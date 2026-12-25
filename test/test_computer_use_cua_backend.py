@@ -543,6 +543,18 @@ class TestSessionGate:
         assert result.text == (
             f"computer use is not supported on this platform (windows): {reason}"
         )
+        # The live view hears it with no call; a call keeps its own order of checks.
+        svc = ComputerUseService(backend=backend)
+        assert backend.session_refusal() == result.text
+        assert svc.live_block(session_key="chat-1") == "no_desktop_session"
+        assert backend.session_refusal_for_call() is None and fake.calls == []
+
+    def test_a_session_the_driver_can_use_or_not_read_blocks_no_live_view(self) -> None:
+        def unreadable() -> desktop_session.SessionInfo:
+            raise RuntimeError("no answer")
+
+        assert _backend()[0].session_refusal() is None
+        assert _backend(session=unreadable)[0].session_refusal() is None
 
 
 class TestLaunch:

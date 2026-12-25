@@ -51,6 +51,9 @@
  *   pulses once, and a press on it in that time takes them (`takeHeard`). Words
  *   a send gives back (`handBack`) join the field at once, or at the end of the
  *   utterance in progress.
+ * - For the session's face it gives the microphone's level (`level`) and
+ *   whether speech is coming in now (`hearing`); both are empty while no
+ *   session is open.
  */
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { api } from '../../api/client'
@@ -73,6 +76,7 @@ import {
   ROLL_LATEST_MS,
   SESSION_IDLE_MS,
   SOUND_WITHOUT_WORDS_MS,
+  SPEECH_ONSET_LEVEL,
   SpeechStart,
   tokens,
   voiceAt,
@@ -184,6 +188,9 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   const [pulse, setPulse] = useState(0)
   /** The words kept for a press, shown on the control that takes them. */
   const [heardWords, setHeardWords] = useState<string | null>(null)
+  /** When they go, as `Date.now()` tells it: the timer's own end, so every
+   *  face that shows them counts down to the one moment. */
+  const [heardUntil, setHeardUntil] = useState(0)
   const holding = heardWords !== null
 
   // The agent's voice, as stretches of audio: what the echo rule reads.
@@ -220,6 +227,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     forgetHeard()
     heard.current = words
     setHeardWords(words)
+    setHeardUntil(Date.now() + FOLLOW_UP_MS)
     setPulse(n => n + 1)
     heardTimer.current = setTimeout(forgetHeard, FOLLOW_UP_MS)
   }, [forgetHeard])
@@ -689,9 +697,9 @@ export function useHandsFreeSession(host: HandsFreeHost) {
 
   /** A press on the ghost while words judged none are kept: they are taken as
    *  meant for the agent. False when none are kept. */
-  const takeHeard = useCallback((): boolean => {
+  const takeHeard = useCallback((shown: string | null = heard.current): boolean => {
     const words = heard.current
-    if (words === null) return false
+    if (words === null || words !== shown) return false
     meant(words)
     return true
   }, [meant])
@@ -708,7 +716,14 @@ export function useHandsFreeSession(host: HandsFreeHost) {
 
   const isOpen = useCallback(() => openRef.current, [])
 
-  return { open, isOpen, openSession, close, onEndpoint, handBack, takeHeard, escape, draft, holding, heard: heardWords, pulse, sameSession }
+  // What a listening face shows, a session's or one capture's: the
+  // microphone's level (0 to 1) for the level bars and the ring, and whether
+  // speech is coming in now (a sound at the speech level, or words).
+  const listens = open || (voice.voice.recording && voice.voiceOwned)
+  const shownLevel = listens ? level : 0
+  const hearing = listens && (level >= SPEECH_ONSET_LEVEL || partial.trim() !== '')
+
+  return { open, isOpen, openSession, close, onEndpoint, handBack, takeHeard, escape, draft, holding, heard: heardWords, heardUntil, pulse, sameSession, level: shownLevel, hearing }
 }
 
 export type HandsFreeSession = ReturnType<typeof useHandsFreeSession>

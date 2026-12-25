@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
+from stray_line_helpers import too_deep_to_decode_depth
 
 from kiro_crew.task_planner import parse_tasks
 from kiro_crew.workflows import schema as workflow_schema
@@ -27,10 +27,6 @@ from kiro_crew.workflows.runner import WorkflowRunner
 from kiro_crew.workflows.schema import coerce_and_validate
 
 NOW = "2026-12-11T00:00:00Z"
-
-# Past the parser's stack limit on every interpreter this repository runs, and a small
-# string (two bytes a level).
-DEPTH = max(20_000, sys.getrecursionlimit() * 20)
 
 GOOD = {"verdict": "ok"}
 SCHEMA = {
@@ -46,14 +42,19 @@ SCRIPT = (
     "    return await ctx.agent('give a verdict', schema=SCH)\n"
 )
 
-SHAPES = {
-    "bare-array": "[" * DEPTH,
-    "closed-array": "[" * DEPTH + "]" * DEPTH,
-    "bare-object": '{"a":' * DEPTH,
-    "closed-object": '{"a":' * DEPTH + "1" + "}" * DEPTH,
-    "fenced-array": "```json\n" + "[" * DEPTH + "\n```",
+SHAPES: dict[str, Callable[[int], str]] = {
+    "bare-array": lambda depth: "[" * depth,
+    "closed-array": lambda depth: "[" * depth + "]" * depth,
+    "bare-object": lambda depth: '{"a":' * depth,
+    "closed-object": lambda depth: '{"a":' * depth + "1" + "}" * depth,
+    "fenced-array": lambda depth: "```json\n" + "[" * depth + "\n```",
 }
 SHAPE_IDS = list(SHAPES)
+
+
+def _deep(shape: str) -> str:
+    """A reply of this shape, nested past the running parser's stack limit."""
+    return SHAPES[shape](too_deep_to_decode_depth())
 
 
 def _plain(deep: str) -> str:
@@ -102,15 +103,16 @@ async def _drive(replies: list[str]) -> dict[str, Any]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shape", SHAPE_IDS)
 async def test_a_deep_reply_is_re_asked_like_any_unparsable_reply(shape: str) -> None:
-    run = await _drive([SHAPES[shape], json.dumps(GOOD)])
+    run = await _drive([_deep(shape), json.dumps(GOOD)])
     assert run == {"turns": 2, "result": GOOD, "agent_errors": {}}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shape", SHAPE_IDS)
 async def test_every_deep_reply_gives_up_as_plain_text_does(shape: str) -> None:
-    deep = await _drive([SHAPES[shape]])
-    plain = await _drive([_plain(SHAPES[shape])])
+    reply = _deep(shape)
+    deep = await _drive([reply])
+    plain = await _drive([_plain(reply)])
     asks = workflow_schema.DEFAULT_SCHEMA_RETRIES + 1
     assert plain["turns"] == asks, "the plain-text run is the baseline: one ask and its re-asks"
     assert deep == plain
@@ -118,8 +120,9 @@ async def test_every_deep_reply_gives_up_as_plain_text_does(shape: str) -> None:
 
 @pytest.mark.parametrize("shape", SHAPE_IDS)
 def test_coerce_and_validate_answers_a_deep_reply_as_plain_text(shape: str) -> None:
-    deep = _outcome(lambda text: coerce_and_validate(text, SCHEMA), SHAPES[shape])
-    plain = _outcome(lambda text: coerce_and_validate(text, SCHEMA), _plain(SHAPES[shape]))
+    reply = _deep(shape)
+    deep = _outcome(lambda text: coerce_and_validate(text, SCHEMA), reply)
+    plain = _outcome(lambda text: coerce_and_validate(text, SCHEMA), _plain(reply))
     assert plain == ("returned", (None, ["model output is not valid JSON"]))
     assert deep == plain
 
@@ -138,7 +141,7 @@ def _error_lines(caplog: pytest.LogCaptureFixture, text: str) -> tuple[Any, list
 def test_parse_tasks_answers_a_deep_reply_as_plain_text(
     caplog: pytest.LogCaptureFixture, shape: str
 ) -> None:
-    deep = SHAPES[shape]
+    deep = _deep(shape)
     out_plain, lines_plain = _error_lines(caplog, _plain(deep))
     out_deep, lines_deep = _error_lines(caplog, deep)
     assert out_plain == ("returned", [])
@@ -148,7 +151,7 @@ def test_parse_tasks_answers_a_deep_reply_as_plain_text(
 
 
 def test_parse_tasks_answers_a_fenced_deep_reply_as_plain_text() -> None:
-    assert _outcome(parse_tasks, SHAPES["fenced-array"]) == ("returned", [])
+    assert _outcome(parse_tasks, _deep("fenced-array")) == ("returned", [])
 
 
 # -- the strict parse forced to overflow ------------------------------------------------
@@ -200,7 +203,7 @@ async def test_control_plain_text_at_each_entry_point() -> None:
 
 @pytest.mark.asyncio
 async def test_control_prose_then_a_deep_array_at_each_entry_point() -> None:
-    reply = "Here is the answer: " + "[" * DEPTH
+    reply = "Here is the answer: " + "[" * too_deep_to_decode_depth()
     plain = await _drive(["Here is the answer: not json"])
     assert await _drive([reply]) == plain
     assert coerce_and_validate(reply, SCHEMA) == (None, ["model output is not valid JSON"])

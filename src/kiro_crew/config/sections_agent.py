@@ -189,7 +189,9 @@ class AgentConfig:
             "exhausted (throttle/capacity). Default 'auto' defers to the "
             "backend's availability-aware routing; a concrete model id (as "
             "advertised by the provider, e.g. 'claude-opus-4.8') is tried "
-            "first with 'auto' as the final fallthrough; empty ('') disables "
+            "first with 'auto' as the final fallthrough, except that a chat "
+            "whose own model is that model stays on it and never moves to "
+            "'auto'; empty ('') disables "
             "fallback entirely (fail loudly, pre-feature behavior). A fallback "
             "swap is announced in chat, sticks until the primary recovers, and "
             "the serving model is recorded in every turn's stats — never "
@@ -1198,12 +1200,14 @@ class AgentConfig:
         default=True,
         metadata=_meta(
             "Deny Rule Override Card",
-            "When a deny rule refuses the agent's shell command in a dashboard "
-            "session you drive, show a card that lets you allow it once or for the "
-            "session. Turn this off to refuse every such command at once, with no "
-            "card and no wait for an answer; session overrides granted earlier "
-            "stop applying while it is off and apply again if it is turned back on, "
-            "until that session ends. Read on each request, so no restart is needed.",
+            "When a deny rule refuses the agent's shell command in one of your "
+            "dashboard sessions, show a card that lets you allow it once or for the "
+            "session. On Trust, one yes covers that kind of command for the session; "
+            "a rule held for you asks each time. Turn this off to refuse every such "
+            "command at once, with no card and no wait for an answer; session "
+            "overrides granted earlier stop applying while it is off and apply again "
+            "if it is turned back on, until that session ends. Read on each request, "
+            "so no restart is needed.",
         ),
     )
     session_control: bool = field(

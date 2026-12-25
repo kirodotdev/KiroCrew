@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { NextRunIn } from '../components/NextRunIn'
 import { useSecondClock } from '../hooks/useSecondClock'
 import { Badge } from '../components/ui'
+import { TableCell } from '../components/ui/table'
 import { HostSignInHeldBadge } from './ScheduleHostSignInHeld'
 import { isAutoPaused } from '../appRunState'
 import { fmtDateTimeNumeric, fmtRelative, fmtTime } from '../i18n/format'
@@ -12,6 +13,7 @@ import { isCancelledByUser } from '../utils/cronCancelled'
 import { isPartlyBlocked } from '../utils/cronPartlyBlocked'
 import { runWaitingUntil } from '../utils/cronRunWait'
 import { isTimedOut } from '../utils/cronTimedOut'
+import { FailedRunReason } from './SchedulePageFailedRunReason'
 
 /** A state pill: the shared Badge, one line (its own whitespace-nowrap); the
  *  Next Run column's width is set so the longest English pill fits, and a
@@ -35,26 +37,42 @@ function Ago({ ts, word = t => t }: { ts: number; word?: (time: string) => strin
   return <>{useSecondClock(nowMs => word(fmtAgo(ts, nowMs)))}</>
 }
 
+/** A run that met a spent usage limit: the wait for its reset while the reset is
+ *  ahead, read against the shared clock so the line clears on a page left open,
+ *  then the plain last-ran line. Never the red Failed badge. */
+function UsageLimitWait({ until, ranAt }: { until?: number | null; ranAt: number }) {
+  const at = typeof until === 'number' && until > 0 ? until : 0
+  const waiting = useSecondClock(nowMs => at * 1000 > nowMs, at > 0)
+  return waiting && at > 0
+    ? <span className="block whitespace-normal text-[11px] leading-tight" data-testid="cron-usage-limit-wait">{i18nT('pages.schedulePage.usage_limit_wait', { time: fmtDateTimeNumeric(at) })}</span>
+    : <span className="block truncate text-[11px]"><Ago ts={ranAt} word={time => i18nT('pages.schedulePage.last_ran_at', { time })} /></span>
+}
+
 /** Why the next run sits later than the schedule says: a job with auto-pause
  *  off (or a raised limit) that keeps failing backs off, and `next_run_ts`
  *  already carries the shift. The gateway sends `failure_backoff_until` only
  *  when the backoff moved the next run; a past value has elapsed and explains
- *  nothing. */
-function backoffNote(j: CronJob): string {
-  return typeof j.failure_backoff_until === 'number' && j.failure_backoff_until > Date.now() / 1000
+ *  nothing. Read against the shared clock, so the note clears on a page left
+ *  open. */
+function useBackoffNote(j: CronJob): string {
+  const until = j.failure_backoff_until ?? 0
+  const delayed = useSecondClock(nowMs => until * 1000 > nowMs, until > 0)
+  return delayed
     ? i18nT('pages.schedulePage.backing_off_after_n_failures', {
       count: j.consecutive_failures ?? 0,
-      time: fmtTime(j.failure_backoff_until),
+      time: fmtTime(until),
     })
     : ''
 }
 
-/** The hover text of the When cell: the next run's full date, and the backoff
- *  that moved it. */
-export function jobWhenTitle(j: CronJob): string {
+/** The When column's table cell around `JobWhen`. Its hover text is the next
+ *  run's full date, and the backoff that moved it while that lasts. `children`
+ *  follow the job's state in the cell. */
+export function JobWhenCell({ job: j, pillInRow, onOpenLog, children }: { job: CronJob; pillInRow?: boolean; onOpenLog?: () => void; children?: ReactNode }) {
   const next = j.next_run_ts ? fmtDateTimeNumeric(j.next_run_ts) : ''
-  const note = backoffNote(j)
-  return note ? `${next}\n${note}\n${i18nT('pages.schedulePage.backoff_ends_on_success')}` : next
+  const note = useBackoffNote(j)
+  const title = note ? `${next}\n${note}\n${i18nT('pages.schedulePage.backoff_ends_on_success')}` : next
+  return <TableCell title={title}><div className="text-muted"><JobWhen job={j} pillInRow={pillInRow} onOpenLog={onOpenLog} />{children}</div></TableCell>
 }
 
 /** The state that stands in for the next run (Waiting, Running, Paused, Paused
@@ -99,10 +117,12 @@ export function jobStatePill(j: CronJob): ReactNode {
  * ended: a run stopped at its time limit reads Timeout, not Failed. A
  * healthy job reads "in 3h / Last run 2h ago" in the muted colour; only a
  * state the user may act on takes a colour, and its reason is the hover text.
+ * A failed or timed-out run also shows, under its badge, the line of its error
+ * that names the failure and a button to its run log (`onOpenLog`).
  */
-export function JobWhen({ job: j, pillInRow = false }: { job: CronJob; pillInRow?: boolean }) {
+export function JobWhen({ job: j, pillInRow = false, onOpenLog }: { job: CronJob; pillInRow?: boolean; onOpenLog?: () => void }) {
   const waitingUntil = runWaitingUntil(j)
-  const note = backoffNote(j)
+  const note = useBackoffNote(j)
   // On a phone the state pill is drawn on the job's own line under it
   // (`ScheduleHostSignInHeld`, given `jobStatePill`), where it has the row's
   // width: beside the pinned Actions column the cell cannot show a long one.
@@ -139,9 +159,16 @@ export function JobWhen({ job: j, pillInRow = false }: { job: CronJob; pillInRow
           // whether it still waits (the badge above) or not.
           : j.host_sign_in_held
             ? <span className="block truncate text-[11px]"><Ago ts={ranAt} word={time => i18nT('pages.schedulePage.last_ran_at', { time })} /></span>
-            : isTimedOut(j)
-              ? ended('err', i18nT('components.executionsView.timeout'), 'cron-timed-out-note')
-              : ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')
+          // Met a spent usage limit: a wait for the reset, never red, and after
+          // the reset the plain last-ran line until the next run.
+          : j.usage_limit_held
+            ? <UsageLimitWait until={j.usage_limit_held_until} ranAt={ranAt} />
+            : <>
+              {isTimedOut(j)
+                ? ended('err', i18nT('components.executionsView.timeout'), 'cron-timed-out-note')
+                : ended('err', i18nT('pages.schedulePage.last_run_failed'), 'cron-failed-note')}
+              {onOpenLog && <FailedRunReason job={j} onOpenLog={onOpenLog} />}
+            </>
   }
 
   return (

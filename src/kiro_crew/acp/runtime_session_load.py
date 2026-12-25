@@ -531,6 +531,7 @@ async def load_session(
     payload_snapshot = None
     request_identity = ""
     withheld_notice = ""
+    names_refusal = False
     # The servers the projection withholds (``SessionExtras.withheld_servers``); empty off KAS.
     withheld: tuple[tuple[str, str], ...] = ()
     # Confidential MCP clients' secrets for ``setClientSecret``; empty off KAS.
@@ -567,6 +568,7 @@ async def load_session(
         # Mirrors create_session: the session-start notice (an unreadable prompt
         # file, withheld server settings) belongs to the resumed session too.
         withheld_notice = kas_extras.withheld_credentials_notice
+        names_refusal = kas_extras.notice_names_refusal
         prereg_clients = getattr(kas_extras, "mcp_prereg_clients", None)
         withheld = getattr(kas_extras, "withheld_servers", ())
         # Same carriage as create_session: a resumed session re-initializes
@@ -952,6 +954,7 @@ async def load_session(
     # boot sweep, as a failed KAS load leaves its batch; track them earlier if that bites.
     handle.kas_launch_snapshots.extend([*launch_snapshots, *crew_bridged])
     handle.kas_withheld_credentials_notice = withheld_notice
+    handle.kas_notice_names_refusal = names_refusal
     if self._kas_telemetry_sent is not None:
         handle.kas_telemetry_notice = await asyncio.to_thread(
             kas_cli_settings.session_telemetry_notice, self._kas_telemetry_sent, session_work_dir
@@ -1403,17 +1406,15 @@ async def _wait_managed_mcp(
         # KAS 0.66.117 and later send the ``model`` select after ``session/new``;
         # read it and run the served-default check on it before any prompt.
         await handle.settle_kas_model_select()
-    except BaseException as failure:
+    except BaseException:
         # No handle escapes on failure. A fresh session/new has no history
         # to preserve, so evict it from the host and reap its MCP children.
-        # KAS has no evict-only verb: session/load is therefore unregistered
-        # locally so its existing native history survives for a later resume.
-        if "sessionId" in params and isinstance(failure, SandboxRuleRefusal):
-            # The load is sent again for the same id, and the engine takes a new
-            # array only for a session it does not hold: close it, keep its record.
+        # A loaded one is closed instead, which frees the same but keeps its
+        # record for a later resume. A SandboxRuleRefusal needs that too: the load
+        # is sent again, and the engine takes a new array only for a session it
+        # does not hold. Shielded, so a second cancel cannot cut the close.
+        if "sessionId" in params:
             await asyncio.shield(self.evict_session(handle.session_id))
-        elif "sessionId" in params:
-            self.unregister_session(handle.session_id)
         else:
             await self.terminate_session(handle.session_id)
         raise
@@ -1520,7 +1521,7 @@ async def _load_session_with_harness_state(
         session_key=kwargs["session_key"],
         channel_id=kwargs["channel_id"],
         memory_mode="persistent",
-        options=kwargs.get("harness_options"),
+        options={**(kwargs.get("harness_options") or {}), "restored": True},
     )
     try:
         return await self.load_session(session_file, resume_sid, **kwargs, harness_state=state)

@@ -700,12 +700,12 @@ class TestTheSharedBackgroundRuntime:
     @pytest.mark.asyncio
     async def test_no_runtime_and_a_closing_manager_park_nothing(self) -> None:
         mgr = self._manager()
-        assert await mgr._background_runtime.retire_for_agent_env_change() is False
+        assert await mgr._background_runtime.retire_for_spawn_change("agent.env changed") is False
 
         rt = self._runtime(busy=False)
         mgr._bg_runtime = rt
         mgr._closing = True
-        assert await mgr._background_runtime.retire_for_agent_env_change() is False
+        assert await mgr._background_runtime.retire_for_spawn_change("agent.env changed") is False
         assert mgr._bg_runtime is rt
         mgr._closing = False
         await mgr.close_all()

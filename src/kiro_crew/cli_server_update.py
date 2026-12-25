@@ -215,8 +215,7 @@ def _release_update_tag(
     an older release. Exits 1 when no tag maps onto *release* or origin has none
     of them, before anything is fetched.
     """
-    from kiro_crew.dashboard.handlers.updates_verdict import _is_newer
-    from kiro_crew.release_channel import release_refs
+    from kiro_crew.release_channel import _is_newer, release_refs
 
     candidates = release_refs(release)
     if not candidates:
@@ -428,6 +427,8 @@ def _update(force: bool = False, release: str | None = None) -> None:
         resolve_remote_url,
         update_blocked_reason,
     )
+    from kiro_crew.platform.update_partial_clone import fetch_missing_objects
+    from kiro_crew.platform.update_stale_dashboard import dashboard_is_stale, has_tracked_changes
 
     # One env for every git call below, built first: it strips an inherited
     # `GIT_DIR`, so the branch, the guards and the reset all judge `proj`, and it
@@ -603,7 +604,25 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print("  ⚠️  git diff timed out — continuing to the divergence check")
         up_to_date = False
     if up_to_date:
-        print("\n✅ Already up to date!")
+        if not dashboard_is_stale(proj, _git_env):
+            print("\n✅ Already up to date!")
+            return
+        # A `git pull` moved the code without building it, or an earlier update's
+        # build did not finish. The build runs the checkout's own scripts, as it does
+        # after a reset, so it gets the reset's guarantee: the files are the upstream
+        # revision's.
+        print("  ℹ️  The code is up to date, but the dashboard was built from another version.")
+        _exec_config = repo_exec_config_reason(proj, git="git", human_transport=True)
+        if _exec_config:
+            print(f"  🛡️  Update refused: {_exec_config}, which git would run during the update.")
+            print("      Remove it from the checkout's git config, then retry.")
+            sys.exit(1)
+        if has_tracked_changes(proj, _git_env):
+            print("  ⚠️  Not rebuilt, because this checkout has uncommitted changes.")
+            print(f"      To build the dashboard with them, run `make build` in {proj}")
+            return
+        _snapshot_memory_or_exit()
+        _build_and_install(proj)
         return
 
     # Divergence guard. The hard reset below discards local COMMITTED work,
@@ -664,6 +683,9 @@ def _update(force: bool = False, release: str | None = None) -> None:
     def _report_up_to_date(ahead: int) -> None:
         suffix = f" ({ahead} local commit(s) ahead of {upstream})" if ahead else ""
         print(f"\n✅ Already up to date!{suffix}")
+        if dashboard_is_stale(proj, _git_env):
+            print("  ⚠️  The dashboard was built from another version.")
+            print(f"      To build it from this checkout, run `make build` in {proj}")
 
     verdict, ahead, behind = _divergence_verdict()
     if verdict == "unreadable":
@@ -681,6 +703,27 @@ def _update(force: bool = False, release: str | None = None) -> None:
             print(f"      kirocrew update{release_opt} --force")
             sys.exit(1)
         print(f"  ⚠️  --force: discarding {ahead} local commit(s) not on {upstream}.")
+
+    # A partial clone's fetch brought commits and no file contents, and every call
+    # below runs with on-demand downloads off. Each download names `origin` again,
+    # so the source pin and the config are judged again right before it: the fetch
+    # above can take its full timeout, and the checkout is agent-writable.
+    def _download_refusal() -> str:
+        blocked = update_blocked_reason(
+            resolve_remote_url(proj, fetch_env=_fetch_env, remote="origin")
+        )
+        if blocked:
+            return f"blocked by security policy: {blocked}"
+        exec_config = repo_exec_config_reason(proj, git="git", human_transport=True)
+        return f"{exec_config} is in the checkout's git config; remove it" if exec_config else ""
+
+    missing_reason = fetch_missing_objects(
+        proj, target, env=_git_env, fetch_env=_fetch_env, refusal=_download_refusal
+    )
+    if missing_reason:
+        print(f"  ❌ Could not download the new version's files: {missing_reason}")
+        print(f"  Nothing was changed. Run `kirocrew update{release_opt}` again to retry.")
+        sys.exit(1)
 
     # Interpreter floor of the pinned revision, read from the commit itself. The
     # reinstall below would refuse it anyway, but only after the reset has moved
@@ -905,8 +948,19 @@ def _update(force: bool = False, release: str | None = None) -> None:
             )
             print(f"  ⚠️  kiro-cli update could not run ({exc}) — run manually: kiro-cli update")
 
+    _build_and_install(proj)
+
+
+def _build_and_install(proj: str) -> None:
+    """Build the dashboard and install the revision *proj* has checked out.
+
+    The last part of an update, also run alone when only the dashboard is behind.
+    Exits 1 when the install or the build fails.
+    """
     # Ensure a supported Node.js for frontend builds
     from kiro_crew.cli import _ensure_node  # circular import: cli -> cli_server -> cli
+    from kiro_crew.platform.update_governance import git_command_env
+    from kiro_crew.platform.update_stale_dashboard import dashboard_is_stale
 
     print("  🔄 Checking Node.js…")
     _ensure_node(proj)
@@ -945,7 +999,12 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print(f"      Do not restart the gateway until the dashboard builds{see_log}.")
         sys.exit(1)
 
-    print("\n✅ Kiro Crew updated!")
+    if build.outcome == "skipped" and dashboard_is_stale(proj, git_command_env()):
+        print("\n⚠️  Kiro Crew updated, except the dashboard, which is still the previous version.")
+        # Not `kirocrew update`: on a release-tag checkout that moves to a branch.
+        print(f"  Fix the warning above, then run `make build` in {proj}")
+    else:
+        print("\n✅ Kiro Crew updated!")
 
     _refresh_agent_config(proj)
 
@@ -1158,7 +1217,7 @@ def _update_wheel(layout) -> None:
     print(f"  📋 Latest:  {remote_version}")
 
     # Compare versions using the same logic as the dashboard
-    from kiro_crew.dashboard.handlers.updates import _is_newer
+    from kiro_crew.release_channel import _is_newer
 
     newer = _is_newer(remote_version, local_version)
     if newer is None:
@@ -1288,8 +1347,8 @@ def _report_already_latest(local_version: str) -> None:
     says so; a gateway that is down, does not name its version, or runs this same
     version gets the plain "already on the latest" line.
     """
-    from kiro_crew.dashboard.handlers.updates import _is_newer
     from kiro_crew.doctor_checks.services import _running_gateway_version
+    from kiro_crew.release_channel import _is_newer
 
     running = _running_gateway_version(resolve_client_port(None))
     if running is not None and _is_newer(local_version, running):

@@ -502,7 +502,11 @@ person's message still runs first.
   to 200 characters.
 - `move` puts one of YOUR entries at `position`. It can always move later. It can
   move earlier only past your own entries, so it never jumps ahead of a person's
-  message or another session's (`move_blocked`).
+  message or another session's (`move_blocked`). Messages that went back on the
+  queue together after a sign-out stay together, as on the queue card: an entry
+  moved among them lands after them, one of them moved earlier takes the rest
+  along, one moved later stays with them, and the reply names the position the
+  entry landed at. Once a Run now has split them, each part moves on its own.
 - A `move` behaves exactly like the queue card's own drag. It changes the queue in memory, tells open tabs, and is saved by the next
   periodic flush. A gateway restart before that flush can bring the old queue
   order back, just as it can after a person drags a card.
@@ -1444,8 +1448,8 @@ card that you apply.
 
 A Bot also has its own limit: how many of its own worker sessions may be open
 at once (`max_workers` on its record, 1 to 32; 0, the default, sets no limit,
-except while the Bot's workers can conduct, `worker_conducts` on its record and
-**Workers can conduct** on its settings page: then 0 means at most 4).
+also while the Bot's workers can conduct, `worker_conducts` on its record and
+**Workers can conduct** on its settings page).
 Its own worker sessions are the ones that run on its worker template. Its owner
 sets it on the Bot's settings page under **Workers at once**; no Bot tool can
 change it. Those worker sessions are not all it counts: it counts every open

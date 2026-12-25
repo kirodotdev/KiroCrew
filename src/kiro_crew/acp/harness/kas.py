@@ -67,7 +67,10 @@ from kiro_crew.acp.harness.kas_spec_projection import (
     withheld_servers,
 )
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
-from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_servers
+from kiro_crew.acp.kas_agents_session_hoist import (
+    without_subagent_dead_tools,
+    without_subagent_refused_servers,
+)
 from kiro_crew.acp.kas_app_identity import resolve_app_identity_launches
 from kiro_crew.acp.kas_endpoints import CLOUD_CONFIG_ENDPOINT_ENV
 from kiro_crew.acp.kas_engine_prompt import engine_applies_agent_prompt
@@ -105,7 +108,10 @@ from kiro_crew.acp.kas_tool_limits import (
     with_switched_off_tools,
 )
 from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN, build_kas_bundle_argv
-from kiro_crew.acp.kas_withheld_notice import withheld_credentials_notice
+from kiro_crew.acp.kas_withheld_notice import (
+    names_withheld_server,
+    withheld_credentials_notice,
+)
 from kiro_crew.acp.node_compile_cache import apply_node_compile_cache, ensure_engine_bundle_cache
 from kiro_crew.acp.session_mcp import session_mcp_disabled_servers, session_mcp_disabled_tools
 from kiro_crew.acp.spec_read_remedy import spec_read_refusal
@@ -129,6 +135,11 @@ from kiro_crew.agent_sdk import kas_machine
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
+from kiro_crew.member_mate_tools import (
+    MATE_SERVER,
+    session_uses_mate_tools,
+    without_idle_mate_server,
+)
 from kiro_crew.platform_compat_metrics import engine_malloc_arena_env
 
 logger = logging.getLogger(__name__)
@@ -646,6 +657,8 @@ class KasHarness(MembershipHarness):
             frozenset[str],
             str,
             str,
+            bool,
+            str,
             tuple[tuple[str, str], ...],
         ]:
             helper_for: list[str] = []
@@ -675,6 +688,10 @@ class KasHarness(MembershipHarness):
             # nothing, has no snapshot, and is resolved nearest-first here.
             agents_dir = paths_mod.kiro_agents_dir()
             spec_notices: list[str] = []
+            # The lines among them that say the agent's own file refuses the shell.
+            shell_refused: list[str] = []
+            # The keys a folder's own agent file set that this session does not take.
+            keys_dropped: list[str] = []
             # A session bound to an app's own agent projects that app's registered
             # file, read by its path, as it starts (an unattended task's as judged); a
             # bound file that is gone refuses the session instead of falling back to a
@@ -690,7 +707,7 @@ class KasHarness(MembershipHarness):
             elif bound is not None:
                 spec, prompt_dir = bound, agents_dir
                 # No file to name: the app's line names the app instead.
-                spec_notices.extend(n for n in (shell_refused_notice(agent, spec, None),) if n)
+                shell_refused.append(shell_refused_notice(agent, spec, None))
             else:
                 kas_agents_mod.refuse_held_spec(paths_mod.spec_dir_for(agent, agents_dir), agent)
                 read_from: list[Path] = []
@@ -705,6 +722,7 @@ class KasHarness(MembershipHarness):
                         spec_notices,
                         project_hooks=session_projects_folder_hooks(session_key),
                         read_from=read_from,
+                        keys_dropped=keys_dropped,
                     )
                 except kas_agents_mod.KasAgentSpecAbsent as exc:
                     # Nothing defines the agent, so name what removed it (an app
@@ -721,7 +739,8 @@ class KasHarness(MembershipHarness):
                     raise AcpAgentUnavailable(reason, agent=agent) from exc
                 # The file the read took, so the line names that file and no other.
                 spec_file = read_from[0] if read_from else None
-                spec_notices.extend(n for n in (shell_refused_notice(agent, spec, spec_file),) if n)
+                shell_refused.append(shell_refused_notice(agent, spec, spec_file))
+            spec_notices.extend(n for n in shell_refused if n)
             # Preview on, a sub-agent run: approved as the chat that founded it is.
             spec, founding = founding_grants_spec(
                 spec, agent, session_key, spec_notices, session_cwd or work_dir
@@ -743,9 +762,9 @@ class KasHarness(MembershipHarness):
                     # Refused, never the bare base: what could not be read may
                     # hold the crewmate's own limits.
                     raise AcpAgentUnavailable(str(exc), agent=agent) from exc
-                spec_notices.extend(
-                    n for n in (worker_shell_refused_notice(spec, session_key),) if n
-                )
+                worker_line = worker_shell_refused_notice(spec, session_key)
+                shell_refused.append(worker_line)
+                spec_notices.extend(n for n in (worker_line,) if n)
             else:
                 from kiro_crew.bot_chat_app_tools import carries_app_tools
 
@@ -756,6 +775,13 @@ class KasHarness(MembershipHarness):
                     from kiro_crew.channel_host.bot_grant import bot_chat_spec
 
                     spec = bot_chat_spec(spec, session_key)
+                else:
+                    # A Bot's own chat on another agent (the reserved default member,
+                    # a Bot bound to an agent of the owner's own) still answers the
+                    # channels given to it; any other session's spec is unchanged.
+                    from kiro_crew.channel_host.bot_grant import granted_chat_spec
+
+                    spec = granted_chat_spec(spec, session_key)
                 # A child a Bot started runs under the Bot's identity: its held
                 # limits ask here too (the worker's are applied in its own merge).
                 from kiro_crew.mate_held_rules import HeldLimitsNotApplied, held_child_spec
@@ -771,6 +797,12 @@ class KasHarness(MembershipHarness):
             spec = with_kas_steering(spec, steering_dir)
             # A Bot's own chat on an agent of the user's: goals are set there.
             spec = with_member_goal_tools(spec, agent, session_key)
+            # And the default agent does not start kirocrew-mate on a session no tool
+            # of it answers: only a Bot's own thread (``session_uses_mate_tools``).
+            # Dropped from the spec here, before the projection, so neither the
+            # session agent's entry nor a sub-agent target's subtraction names it;
+            # its pooled stub is withdrawn below.
+            spec = without_idle_mate_server(spec, agent, session_key)
             spec_notices.extend(
                 n for n in (inheritance_off_notice(steering_dir), use_aws_notice(agent, spec)) if n
             )
@@ -874,6 +906,11 @@ class KasHarness(MembershipHarness):
                     } - withdrawn
                     stubbed = frozenset(stubbed) - gone
                     withdrawn = frozenset(withdrawn) | gone
+            if MATE_SERVER in stubbed and not session_uses_mate_tools(agent, session_key):
+                # Its pooled stub would mount the server the spec above dropped, so it
+                # is withdrawn from the session-level array as a muted one is.
+                stubbed = frozenset(stubbed) - {MATE_SERVER}
+                withdrawn = frozenset(withdrawn) | {MATE_SERVER}
             if member_dispatch:
                 # The member's dashboard server arrives as a session-level entry
                 # too, so it joins the subtraction set for the same reason: an
@@ -1087,6 +1124,13 @@ class KasHarness(MembershipHarness):
                 )
                 if n
             )
+            names_refusal = (
+                any(shell_refused)
+                or "mcpServers" in keys_dropped
+                or names_withheld_server(
+                    withheld, own_registry=not marks_pointers, from_file=registry_files
+                )
+            )
             # Only the route the session head was measured on carries it.
             if self.session_head_sent:
                 head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
@@ -1110,8 +1154,10 @@ class KasHarness(MembershipHarness):
                 # A sub-agent run is refused what the sessions above it are refused.
                 custom_agents = hold_to_parents(custom_agents, agent, session_key, folder)
                 custom_agents = limit_to_founders(custom_agents, agent, spec, founding)
-                # Nor does it start a server it has no use for (SUBAGENT_REFUSED_SERVERS).
+                # Nor does it start a server it has no use for (SUBAGENT_REFUSED_SERVERS),
+                # or list a tool that refuses it (SUBAGENT_DEAD_TOOLS).
                 custom_agents = without_subagent_refused_servers(custom_agents, session_key)
+                custom_agents = without_subagent_dead_tools(custom_agents, session_key)
             except ParentLimitsUnreadable as exc:
                 # Refused, never started without its parents' denies.
                 raise AcpAgentUnavailable(str(exc), agent=agent) from exc
@@ -1145,6 +1191,8 @@ class KasHarness(MembershipHarness):
                 apps,
                 withdrawn,
                 notice,
+                "\n\n".join(n for n in shell_refused if n),
+                names_refusal,
                 "".join(helper_for[-1:]),
                 held,
             )
@@ -1157,6 +1205,8 @@ class KasHarness(MembershipHarness):
                 app_launches,
                 withdrawn_stubs,
                 withheld_notice,
+                shell_refused_line,
+                names_refusal,
                 helper_parent,
                 held_servers,
             ) = await asyncio.to_thread(
@@ -1174,6 +1224,8 @@ class KasHarness(MembershipHarness):
                 withdrawn_stub_names=withdrawn_stubs,
                 withheld_servers=held_servers,
                 withheld_credentials_notice=withheld_notice,
+                shell_refused_notice=shell_refused_line,
+                notice_names_refusal=names_refusal,
                 shipped_helper_parent=helper_parent,
                 mcp_prereg_clients=await asyncio.to_thread(
                     kas_client_secret.declared_clients,

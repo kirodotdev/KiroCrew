@@ -1059,11 +1059,13 @@ async def _dismiss(
     NEWER report brings it back. Nothing reaches the worker. Only while the item still
     waits on the person AND *report_id* (the ask the page showed) is still its newest
     report, judged under the board lock; otherwise ``409 not_waiting``, so a newer ask
-    filed after the page's last poll is never dismissed unseen.
+    filed after the page's last poll is never dismissed unseen. A store that could not
+    be read answers ``503 ledger_unreadable`` and leaves the ask as it was.
     """
     # Through the facade, as every caller outside the family is; deferred because the
     # steer owner reads this module lazily and a module-scope import would close it.
     from kiro_crew.dashboard.handlers.work_ledger import (
+        STEER_STORE_UNREADABLE,
         _last_report_id,
         record_person_steer_result,
     )
@@ -1081,6 +1083,10 @@ async def _dismiss(
             "denied",
             resources=f"conductor={key} item={item_id}:dismiss:{why}",
         )
+        if why == STEER_STORE_UNREADABLE:
+            return _refuse_503(
+                why, "Nothing was skipped: the work ledger could not be read right now; try again."
+            )
         return _refuse(
             why or "not_recorded",
             "Nothing was skipped: this ask changed or was answered since the page loaded.",

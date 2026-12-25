@@ -94,8 +94,10 @@ import {
 import { useGatewayPlatform } from '../hooks/useGatewayPlatform'
 import { artifactSlugFromHref, authoredLinkLabel, classifySessionLink, soleLinkInParagraph, useSessionChip, useUnfurlHref } from './markdown/linkTargets'
 import { dashboardPreviewRef, dashboardPreviewTargetFromHref } from '../utils/dashboardPreview'
+import { claimChatKey, claimChatLink } from '../app-sdk/chatLinkClaims'
 import { openInternalLink } from '../utils/internalNav'
 import { ClosedSessionNotice } from './markdown/ClosedSessionNotice'
+import { withPeerMarkdown } from './markdown/PeerMarkdown'
 import { activatePath, isFileLinkDest, isPathCandidate, splitLineRef, usePathResolution } from './markdown/pathReferences'
 import { ELEMENT_OVERRIDES, sp, textOf } from './markdown/elements'
 import { wearsRefusedLinkCue } from './markdown/refusedLinkCue'
@@ -359,6 +361,9 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
     // external link and keeps navigating as before, never a dead no-op.
     if (sessionLink) {
       e.preventDefault()
+      // Claim before switching: a pinned panel would switch straight back. Open
+      // chats only; a closed one keeps its click-time check and failure notice.
+      if (sessionActions.claimChatLinks && sessionActions.sessions?.has(sessionLink.key) && claimChatKey(sessionLink.key)) return
       sessionLink.open(sessionLink.key)
     } else if (sessionHrefNamesSession && sessionRouting) {
       e.preventDefault()
@@ -1411,7 +1416,7 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
   }
 }
 
-export default memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string }) {
+export default withPeerMarkdown(memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot, claimChatLinks = false }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string; /** Chat message text only: offer a plain click on a chat link to a routed app page's `useClaimChatLinks` claim before the in-app navigator. Off everywhere else, so a link in a notification body or other overlay still navigates and closes that overlay. */ claimChatLinks?: boolean }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // One message = one config-rule scan pool. The blocks below each mount their
   // OWN remark tree, so the rearm cannot live at the plugin's tree entry — a
@@ -1477,11 +1482,12 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
     // handler above or on the anchor (a session link, a file path) took the
     // click. A plain click only: a modified or middle click keeps the anchor's
     // own new-tab target, and a link `openInternalLink` refuses keeps it too.
+    // In chat message text, a routed app page on screen may show a chat link itself (`useClaimChatLinks`).
     if (!e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-      const anchor = el.closest('a[href]')
-      if (anchor && openInternalLink(anchor.getAttribute('href'))) e.preventDefault()
+      const href = el.closest('a[href]')?.getAttribute('href')
+      if (href && ((claimChatLinks && claimChatLink(href)) || openInternalLink(href))) e.preventDefault()
     }
-  }, [onArtifactOpen])
+  }, [onArtifactOpen, claimChatLinks])
 
   // Repeated headings get GitHub's -1/-2 suffixes so each `#` link has one target.
   // `ids` remembers each heading's [own slug, id written here]: an id that still
@@ -1545,9 +1551,10 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
         sessions,
         activeSession,
         writtenAtEpoch: when ? Math.floor(when.getTime() / 1000) : undefined,
+        claimChatLinks,
       }
     },
-    [onSessionOpen, sessions, activeSession, messageTs],
+    [onSessionOpen, sessions, activeSession, messageTs, claimChatLinks],
   )
 
   // Index of the last markdown block — the streaming tail that gets the glow
@@ -1765,4 +1772,4 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
   )
 // A sidebar change rebuilds the roster; only a renderer whose text names a
 // changed session has anything new to draw.
-}, (prev, next) => propsEqualExceptRoster(prev, next, [next.content]))
+}, (prev, next) => propsEqualExceptRoster(prev, next, [next.content])))

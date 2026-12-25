@@ -10,6 +10,7 @@ temp-file cleanup in ``finally``.
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import platform_compat
-from kiro_crew.apps import lifecycle_scripts
+from kiro_crew.apps import lifecycle_scripts, registry
 
 
 class _Process:
@@ -61,6 +62,7 @@ def admit(monkeypatch, tmp_path):
     # IS_POSIX regardless of the host that runs them — otherwise the native-
     # Windows guard short-circuits every one of them on a Windows CI runner.
     monkeypatch.setattr(lifecycle_scripts.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(lifecycle_scripts, "hook_bash", lambda: "/bin/bash")
     calls: list[dict[str, Any]] = []
 
     def _install(proc: _Process) -> list[dict[str, Any]]:
@@ -193,6 +195,7 @@ async def test_sandbox_temp_file_is_removed_after_the_run(monkeypatch, tmp_path)
     monkeypatch.setattr(lifecycle_scripts, "wrap_argv", lambda argv, **k: (argv, str(scratch)))
     monkeypatch.setattr(lifecycle_scripts, "cgroup_scope_argv", lambda argv: argv)
     monkeypatch.setattr(lifecycle_scripts.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(lifecycle_scripts, "hook_bash", lambda: "/bin/bash")
 
     async def _spawn(*argv, **kwargs):
         return _Process(output=b"done\n")
@@ -215,6 +218,7 @@ async def test_temp_file_cleanup_failure_does_not_break_the_result(monkeypatch, 
     )
     monkeypatch.setattr(lifecycle_scripts, "cgroup_scope_argv", lambda argv: argv)
     monkeypatch.setattr(lifecycle_scripts.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(lifecycle_scripts, "hook_bash", lambda: "/bin/bash")
 
     async def _spawn(*argv, **kwargs):
         return _Process(output=b"survived\n")
@@ -268,3 +272,56 @@ async def test_posix_host_still_runs_the_hook(admit, monkeypatch, tmp_path) -> N
     )
     assert result == {"output": "enabled", "failed": False}
     assert calls[0]["argv"][:2] == ["/bin/bash", "-c"]
+
+
+@pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="hooks are refused on native Windows")
+@pytest.mark.asyncio
+async def test_a_host_without_bin_bash_runs_the_hook_through_its_system_bash(
+    admit, monkeypatch, tmp_path
+) -> None:
+    """NixOS: ``/bin`` holds only ``sh`` and bash is on the system profile."""
+    (tmp_path / "demo-app").mkdir()
+    profile_bash = tmp_path / "sw" / "bin" / "bash"
+    profile_bash.parent.mkdir(parents=True)
+    profile_bash.write_text("")
+    profile_bash.chmod(0o755)
+    real_access = os.access
+    # Answered here, not by the host: a noexec temp dir denies X_OK whatever the mode.
+    executable = {"/bin/bash": False, str(profile_bash): True}
+    lookup_threads: list[int] = []
+
+    def _access(path, *a, **k):
+        if path not in executable:
+            return real_access(path, *a, **k)
+        lookup_threads.append(threading.get_ident())
+        return executable[path]
+
+    monkeypatch.setattr(os, "access", _access)
+    monkeypatch.setattr(platform_compat, "_TRUSTED_SYSTEM_BIN_DIRS", (str(profile_bash.parent),))
+    calls = admit(_Process(output=b"enabled\n"))
+    monkeypatch.setattr(lifecycle_scripts, "hook_bash", registry.hook_bash)
+
+    result = await lifecycle_scripts.run_lifecycle_script("demo-app", "true", action="on_enable")
+
+    assert result == {"output": "enabled", "failed": False}
+    assert calls[0]["argv"][:2] == [str(profile_bash), "-c"]
+    # A stalled system directory must not hold the event loop.
+    assert lookup_threads and threading.get_ident() not in lookup_threads
+
+
+@pytest.mark.asyncio
+async def test_a_host_with_no_bash_refuses_the_hook_before_spawning(
+    admit, monkeypatch, tmp_path
+) -> None:
+    (tmp_path / "demo-app").mkdir()
+    calls = admit(_Process())
+    monkeypatch.setattr(lifecycle_scripts, "hook_bash", registry.hook_bash)
+    monkeypatch.setattr(os, "access", lambda *a, **k: False)
+    # No PATH scan either: one on a stalled mount would hang outside the hook timeout.
+    path_scans: list[str] = []
+    monkeypatch.setattr("kiro_crew.platform_compat_trust._UNPINNED_TOOL_PROBED", set())
+    monkeypatch.setattr("shutil.which", lambda name, *a, **k: path_scans.append(name))
+    result = await lifecycle_scripts.run_lifecycle_script("demo-app", "true", action="on_enable")
+    assert result == {"output": registry.NO_BASH_HOOK_REFUSAL, "failed": True}
+    assert calls == []
+    assert path_scans == []

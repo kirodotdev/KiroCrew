@@ -43,6 +43,9 @@ on:
       # `pull_request`, label events included, for every PR.
       - PR Policy
       - Opus 5.5 Review
+      - GPT 6.2 Review
+      # The GPT workflow's name before it was renamed: a re-run of an older run
+      # keeps that name, and its start must still hold readiness.
       - GPT 6.1 Review
       - Design Review
       - UX Review
@@ -1406,7 +1409,7 @@ jobs:
               # means here.
               "checkrun:Internal Content Scan|Internal Content Scan|internal-content-scan-pr-|fast-gate.yml"
               "checkrun:Opus 5.5 Review|Opus 5.5 Review|opus-pr-|fast-gate.yml"
-              "checkrun:GPT 6.1 Review|GPT 6.1 Review|gpt-pr-|fast-gate.yml"
+              "checkrun:GPT 6.2 Review|GPT 6.2 Review|gpt-pr-|fast-gate.yml"
               "checkrun:Design Review|Design Review|design-pr-|fast-gate.yml"
               "checkrun:UX Review|UX Review|ux-pr-|fast-gate.yml"
               "checkrun:First Principles Review|First Principles Review|first-principles-pr-|fast-gate.yml"
@@ -1445,7 +1448,7 @@ jobs:
             fi
             workflow_specs+=(
               "claude-review.yml|Opus 5.5 Review"
-              "codex-review.yml|GPT 6.1 Review"
+              "codex-review.yml|GPT 6.2 Review"
               "design-review.yml|Design Review"
               "ux-review.yml|UX Review"
               "first-principles-review.yml|First Principles Review"
@@ -2897,7 +2900,7 @@ jobs:
                 | jq -rs --arg pr "$PR" --arg fg "$fast_gate" '
                   {"Internal Content Scan": "internal-content-scan-pr-",
                    "Opus 5.5 Review": "opus-pr-",
-                   "GPT 6.1 Review": "gpt-pr-",
+                   "GPT 6.2 Review": "gpt-pr-",
                    "Design Review": "design-pr-",
                    "UX Review": "ux-pr-",
                    "First Principles Review": "first-principles-pr-",
@@ -2906,7 +2909,12 @@ jobs:
                   | [$lanes | to_entries[]
                      | .key as $name | (.value + $pr + "-" + $fg) as $want
                      | ($rows | map(select((.external_id // "") == $want))) as $bound
-                     | ($bound | map(select(.name == $name)) | max_by(.id)) as $row
+                     # A fork GPT row posted before the check was renamed still
+                     # answers for its bound attempt; the evaluation read binds by
+                     # external_id alone, so the re-check must accept it too.
+                     | ($bound | map(select(.name == $name
+                                            or ($name == "GPT 6.2 Review" and .name == "GPT 6.1 Review")))
+                        | max_by(.id)) as $row
                      | {name: $name, row: $row}]
                   | (map(select(.row != null and .row.status == "completed"
                                 and ((.row.conclusion // "")

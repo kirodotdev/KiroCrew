@@ -152,6 +152,7 @@ from kiro_crew.sel import sel
 # package's import graph, and session_allocation imports nothing from messaging,
 # so this direction cannot cycle.
 from kiro_crew.session_allocation import SessionBusyError, SessionClosingError
+from kiro_crew.tool_grant_launch_audit import session_served_agent
 
 logger = logging.getLogger("kiro_crew.messaging.dispatch")
 
@@ -1290,6 +1291,7 @@ class ChannelTurns:
                     session_key=session_key,
                     agent=agent,
                     unattended=monitor is not None,
+                    served_agent=session_served_agent(provider),
                 )
                 if Drift.GENERIC_DENY_REASON in drift:
                     tool_gate = _without_deny_reason(tool_gate)
@@ -1327,9 +1329,11 @@ class ChannelTurns:
                     approval_mode=approval_mode,
                     decider=decider,
                     # The process-wide YOLO grant channels honour (``PROCESS_GRANT``).
-                    # A monitor wake has nobody watching: it runs as before, audited.
+                    # A monitor wake has nobody to ask: its cloud commands run audited,
+                    # and YOLO still lifts a held limit (``person_holds.yolo_answers``).
                     soft_confirm_yolo=_channel_yolo if monitor is None else None,
                     auto_approve_session=auto_approve_session if honor_auto_approve else None,
+                    owners_turn=honor_auto_approve,
                     deny_all_tools=deny_all_tools,
                     auto_approve_tool=(
                         build_auto_approve(ctx_builder) if honor_auto_approve else None
@@ -1343,6 +1347,8 @@ class ChannelTurns:
                     script_hooks=hook_turn,
                     hook_agent=session_agent,
                     is_new_session=is_new,
+                    stopped=lambda: session_stop_generation(sessions, session_key)
+                    != stop_gen_at_entry,
                     **driver_extra,
                 )
                 if replaying and retry_guard is not None:

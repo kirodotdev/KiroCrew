@@ -553,9 +553,15 @@ export function launchDiff(refusal: LaunchRefusal): {
   }
 }
 
-/** Bytes as GiB with one decimal, the number only: the unit is in the catalog. */
-export function gibNumber(bytes: number): number {
-  return Math.round((bytes / 1024 ** 3) * 10) / 10
+/**
+ * Bytes as whole MiB below 1 GiB, else GiB with one decimal, stepping by 1024 as
+ * the Services page does. A reading above zero never rounds down to 0. The
+ * number and unit only: the unit's text is in the catalog.
+ */
+export function memorySize(bytes: number): { value: number; unit: 'mb' | 'gb' } {
+  const mib = Math.round(bytes / 1024 ** 2)
+  if (mib < 1024) return { value: bytes > 0 ? Math.max(1, mib) : 0, unit: 'mb' }
+  return { value: Math.round((bytes / 1024 ** 3) * 10) / 10, unit: 'gb' }
 }
 
 /** One argv as a person would type it: an arg with a space or quote is quoted. */

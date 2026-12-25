@@ -126,6 +126,7 @@ from kiro_crew.browser_harness.live_hub import (
     LiveHub,
     get_live_hub,
 )
+from kiro_crew.browser_harness.recording import clean_url_cut
 from kiro_crew.browser_harness.relay import CdpError, RelayClosed
 from kiro_crew.browser_harness.supervisor import (
     IPC_LEAF,
@@ -1055,14 +1056,19 @@ def _refused_for_tab_move(
     )
 
 
-def _with_tab_move(hub: LiveHub, key: str, answer: Any, *, take: bool = True) -> Any:
+def _with_tab_move(
+    hub: LiveHub, key: str, answer: Any, *, take: bool = True, html: bool = False
+) -> Any:
     """Report the unreported tab move on *answer*, success or refusal alike.
 
     Taking it clears it, so the agent is told exactly once. A non-answer (the
     person holds the browser, or a claim cut the op short) leaves it pending. With
     *take* false (an app's op) the app's own pending move is reported and cleared,
     and the Bot's stays pending, since its next ref would otherwise land on the page
-    it left; the Bot taking its own leaves the app's in place the same way.
+    it left; the Bot taking its own leaves the app's in place the same way. With
+    *html* (an html ``read``) a notice drops its ``title``, which is page text, and
+    its ``url`` is cut by :func:`~kiro_crew.browser_harness.recording.clean_url_cut`,
+    or dropped at :data:`POPUP_URL_CAP`, where the cut may end inside its user part.
     """
     if not isinstance(answer, dict) or answer.get("code") == DENIED_CODE:
         # A governance deny is shown as fixed text, so the move waits for the next answer.
@@ -1072,6 +1078,12 @@ def _with_tab_move(hub: LiveHub, key: str, answer: Any, *, take: bool = True) ->
         return answer
     out = dict(answer)
     for kind, view in notice.items():
+        if html:
+            view = {
+                k: clean_url_cut(v) if k == "url" else v
+                for k, v in view.items()
+                if k != "title" and (k != "url" or len(v) < POPUP_URL_CAP)
+            }
         if kind not in out:
             out[kind] = {**view, "hint": _TAB_MOVE_HINTS[kind]}
     return out
@@ -1686,7 +1698,9 @@ async def _fenced_op(
         # A quick ask's text is its outcome alone (``mcp_tools.browser._ask_text``),
         # so the move would be cleared without being shown: it waits for the next op.
         return answer
-    return _with_tab_move(hub, key, answer, take=not isinstance(request, GatewayCaller))
+    # From the request, so a refused html read gets the same cut notice.
+    html = op == "read" and args.get("format") == "html"
+    return _with_tab_move(hub, key, answer, take=not isinstance(request, GatewayCaller), html=html)
 
 
 async def _run_fenced_op(

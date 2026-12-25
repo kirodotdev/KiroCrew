@@ -35,7 +35,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
-import { SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
+import { KEPT_SETTING_IDS, SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
 import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
@@ -329,6 +329,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The weekly repeated-failures note switch, which MemoryFailuresCard mounts on the
   // Memory page's Failures tab; `focus` opens that tab.
   'RepeatedFailuresNoticeToggle.tsx': { tab: 'memory', params: { focus: 'failures' } },
+  // The removed-lesson chat notice switch, on Global memory's Settings tab.
+  'LessonSweepNoticeToggle.tsx': { tab: 'memory', params: { focus: 'settings' } },
   // Settings > Agent's Subagent Settings and Pre-started Sessions cards
   // (AgentRunSettings), which SettingsPage mounts from pages/overview. Their rows
   // are raw inputs and the file's own CfgNumber and CfgSelect, so they have no
@@ -358,6 +360,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'ChatPanelLinkPatternsEditor.tsx': { tab: 'chat', params: { sub: 'transcript' } },
   // The default-folder picker ChatPanel's Sessions page mounts.
   'DefaultSessionFolderSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The default approval mode picker ChatPanel's Sessions page mounts.
+  'DefaultApprovalModeSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-creator session limit ChatPanel's Sessions page mounts.
   'SessionsPerCreatorSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Optimize prompt instructions editor ChatPanel's Composer page mounts.
@@ -659,6 +663,7 @@ export function panelRoots(srcDir: string): ExtractRoot[] {
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'LessonSweepNoticeToggle.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'KiroCrewCfgTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KasBundleCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KiroSignInCard.tsx' },
@@ -704,7 +709,8 @@ export function extractAll(roots: ExtractRoot[]): { entries: SettingEntry[]; ski
     const base = `${entry.tab}.${toKebab(entry.label)}`
     const count = (idCounts.get(base) ?? 0) + 1
     idCounts.set(base, count)
-    entry.id = count === 1 ? base : `${base}-${count}`
+    const derived = count === 1 ? base : `${base}-${count}`
+    entry.id = KEPT_SETTING_IDS.get(derived) ?? derived
     entry.occurrence = count
   }
 

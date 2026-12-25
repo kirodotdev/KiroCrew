@@ -1,7 +1,10 @@
 """A pod's bundled KAS engine borrows the host's Kiro Crew sign-in.
 
-The ``pod_host_sign_in`` feature preview: off by default, and always off in an
-LTS build (``edition_locks.preview_on``). It covers the bundle route only.
+On while the ``pod_host_sign_in`` feature preview is on, or while the machine owner
+chose ``host_login`` for pods (``pods.host_login_allowed``, :func:`owner_lend_allowed`).
+Both are off by default and always off in an LTS build. The preview lends to every
+pod; the owner's choice lends to a pod whose sign-in is ``host_login``
+(:func:`host_socket_for_pod`). It covers the bundle route only.
 
 * **Pod side** (this module). A pod's gateway is told the host's dashboard unix
   socket in :data:`SOCKET_ENV`. When its KAS engine runs on the bundle route and
@@ -12,7 +15,8 @@ LTS build (``edition_locks.preview_on``). It covers the bundle route only.
 * **Host side** (``dashboard.handlers.pod_host_sign_in``). The host answers only
   on its own dashboard socket, and only when the connecting process is the named
   pod's running gateway itself: its kernel-reported pid is the pod unit's main
-  process, it runs as this user, and it shares the host gateway's namespaces, so
+  process (for a detached pod, the verified process its run record names), it runs
+  as this user, and it shares the host gateway's namespaces, so
   a sandboxed shell inside the pod is refused. Each request re-checks that, the
   owner's grant to an enabled pod app and the preview. The answer comes from the
   host's own Crew vault only (never a workload identity, kiro-cli's sign-in or an
@@ -122,6 +126,84 @@ def preview_on(cfg: Any = None) -> bool:
     return _preview_on(PREVIEW_NAME, cfg)
 
 
+def owner_lend_allowed(cfg: Any = None) -> bool:
+    """Whether the machine owner chose to lend this computer's sign-in to pods.
+
+    ``pods.host_login_allowed`` exactly ``True`` in *cfg* (``None``: the live snapshot,
+    else the config file), and never in an LTS build: there no local setting may turn
+    a control on (RFC ``rfc-crew-lts-edition`` D3). Never raises.
+    """
+    try:
+        from kiro_crew.edition import is_lts
+
+        if is_lts():
+            return False
+        if cfg is None:
+            from kiro_crew.config import live
+
+            cfg = live.snapshot()
+        if cfg is None:
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            cfg = KiroCrewConfig.load()
+        return getattr(getattr(cfg, "pods", None), "host_login_allowed", False) is True
+    except Exception:  # noqa: BLE001 -- unread means off
+        return False
+
+
+def live_lend_on() -> bool:
+    """Whether the host routes answer: the preview, or the owner's choice, in the live
+    snapshot only. Off until one is loaded. For the request path."""
+    if live_preview_on():
+        return True
+    try:
+        from kiro_crew.config import live
+
+        snap = live.snapshot()
+    except Exception:  # noqa: BLE001 -- unread means off
+        return False
+    return snap is not None and owner_lend_allowed(snap)
+
+
+def host_can_lend() -> bool:
+    """Whether this data home holds a Kiro Crew sign-in the lend may hand a pod.
+
+    Signed in as ``kas login`` reads it (``whoami.resolve_signed_in``: one whose refresh
+    the issuer refused does not count), able to renew when it is due
+    (``KasToken.refresh_blocker``: a lapsed sign-in missing what its refresh needs does
+    not count), and not on a start URL an edition registers (``stored_sign_in_registered``, which the
+    host route refuses).
+    Host side; blocking (vault reads); never raises.
+    """
+    try:
+        from kiro_crew.auth.bridge import default_token_store
+        from kiro_crew.auth.login.endpoints import stored_sign_in_registered
+        from kiro_crew.auth.whoami import resolve_signed_in
+
+        token = resolve_signed_in(default_token_store())
+        if token is None:
+            return False
+        if token.is_expired():
+            # Due for a refresh: it must be able to make one, as ``kirocrew doctor``
+            # reads it (the inputs its kind needs, a client registration not lapsed).
+            lapse = token.client_secret_expires_at
+            if token.refresh_blocker() or (isinstance(lapse, int) and lapse <= time.time()):
+                return False
+        return not stored_sign_in_registered()
+    except Exception:  # noqa: BLE001 -- an unread vault lends nothing
+        return False
+
+
+def lend_grant_held() -> bool:
+    """Whether an enabled app holds the owner's grant for the lend routes. Never raises."""
+    try:
+        from kiro_crew.apps.core_route_grants import core_route_grant
+
+        return bool(core_route_grant(TOKEN_ROUTE, GRANT_NAMESPACE).holder)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def live_preview_on() -> bool:
     """:func:`preview_on` from the live snapshot only: off until one is loaded.
 
@@ -164,12 +246,13 @@ def _socket() -> tuple[str, int] | None:
     return path, int(match.group(1))
 
 
-def host_socket_for_pod(live_port: int, cfg: Any = None) -> str | None:
+def host_socket_for_pod(live_port: int, cfg: Any = None, *, host_login: bool = False) -> str | None:
     """The host gateway's dashboard socket to give a pod, or ``None``. Host side.
 
-    ``None`` while this host's preview is off, in a process that is itself a
-    pod (a pod lends nothing on), while no enabled app holds the routes' grant,
-    or when no host dashboard socket exists. *cfg* is the host's loaded
+    ``None`` unless this host's preview is on, or *host_login* (the pod's sign-in is
+    ``host_login``) and the owner chose to lend (:func:`owner_lend_allowed`); and
+    ``None`` in a process that is itself a pod (a pod lends nothing on), while no
+    enabled app holds the routes' grant, or when no host dashboard socket exists. *cfg* is the host's loaded
     configuration (``None``: the live or on-disk config). The
     configured live port is tried first, then the ports of this data home's
     gateway run markers. Blocking (config and file reads). Never raises.
@@ -179,7 +262,9 @@ def host_socket_for_pod(live_port: int, cfg: Any = None) -> str | None:
     the pod re-read the host's run markers on a failed send.
     """
     try:
-        if os.environ.get("KIROCREW_POD") == "1" or not preview_on(cfg):
+        if os.environ.get("KIROCREW_POD") == "1":
+            return None
+        if not (preview_on(cfg) or (host_login and owner_lend_allowed(cfg))):
             return None
         from kiro_crew.apps.core_route_grants import core_route_grant
 
@@ -217,13 +302,16 @@ def host_home_for_pod() -> str:
         return ""
 
 
-def apply_to_pod_env(env: dict[str, str], live_port: int, host_home: str) -> None:
+def apply_to_pod_env(
+    env: dict[str, str], live_port: int, host_home: str, *, host_login: bool = False
+) -> None:
     """Set or drop :data:`SOCKET_ENV` in a pod's environment. Host side.
 
     Always drops an inherited value first, so a pod is given the socket only
     by this host, and only while :func:`host_socket_for_pod` names one, read
     with the data home resolved to *host_home* (the value of
     :data:`HOST_HOME_KEY`). An empty or relative *host_home* gives no socket.
+    *host_login* says the pod's sign-in is ``host_login``.
     """
     env.pop(SOCKET_ENV, None)
     if not os.path.isabs(host_home):
@@ -244,7 +332,7 @@ def apply_to_pod_env(env: dict[str, str], live_port: int, host_home: str) -> Non
         except Exception:  # noqa: BLE001 -- unread means off
             logger.debug("pod host sign-in: host config unreadable", exc_info=True)
             return
-        found.append(host_socket_for_pod(live_port, cfg))
+        found.append(host_socket_for_pod(live_port, cfg, host_login=host_login))
 
     run_with_data_home(Path(host_home), _lookup)
     if found and found[0]:

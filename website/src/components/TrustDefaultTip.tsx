@@ -23,15 +23,15 @@ interface TrustDefaultTipProps {
   remote: boolean
   /** The mode menu or the B2 callout is up: one thing at a time. */
   busy: boolean
-  /** Opens the mode menu, where the Trust row's All chats pill sets the default. */
+  /** Opens Settings > Chat > Sessions at Default Approval Mode, which sets the default. */
   onOpen: () => void
 }
 
 /**
  * A one-time tip anchored to the composer's mode picker, for the owner who
  * keeps switching chats to Trust by hand: Trust can be the new-chat default.
- * It only opens the mode menu, whose Trust row's All chats pill sets it; it
- * changes no setting. Shown only to a
+ * It only opens Settings > Chat > Sessions at Default Approval Mode, where
+ * the default is set; it changes no setting. Shown only to a
  * viewer the gateway confirms is the owner (a teammate cannot change the row),
  * and only while the default is not Trust and the policy offers Trust.
  */

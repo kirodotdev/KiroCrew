@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from pipeline_conductor_fleet_probe_helpers import LOAD_NAME
 from skill_script_helpers import load_skill_script, skill_text
+from stray_line_helpers import too_deep_to_decode_depth
 
 from kiro_crew import agent, hooks, validation
 from kiro_crew.autonudge import NudgeLoop, nudge_cycle_header
@@ -463,7 +464,7 @@ class TestSpecCheckRefusesAnUndeclaredGate:
         anyway, so the stack would never be the reason.
         """
         deep = tmp_path / "deep.json"
-        depth = sys.getrecursionlimit() * 20
+        depth = too_deep_to_decode_depth()
         deep.write_text('{"a":' * depth + "1" + "}" * depth, encoding="utf-8")
         assert self._script().main(["--spec", str(deep)]) == 2
         assert "malformed spec" in capsys.readouterr().err

@@ -15,6 +15,7 @@ import string
 from typing import Any
 
 from kiro_crew.config.sections import AUTOCOMPACT_PCT_MAX, AUTOCOMPACT_PCT_MIN
+from kiro_crew.config.sections_limits import SEARCH_WINDOW_INDEX_MAX
 from kiro_crew.constants import (
     CHANNEL_OWNER_DM_NAMESPACES,
     MAX_SHORT_STRING,
@@ -32,6 +33,8 @@ from kiro_crew.validation_parts.input_bounds import (
     MAX_BROADCAST_TARGETS,
     MAX_LONG_STRING,
     MAX_MEDIUM_STRING,
+    MAX_OPEN_IN_APP_TARGET,
+    MAX_SESSIONS_FIND_QUERY,
     MAX_TRIGGER_SKILL_KEY_LEN,
     MAX_TRIGGER_SKILLS,
     MODEL_NAME_HINT,
@@ -358,6 +361,9 @@ SEARCH_CHAT_HISTORY_SCHEMA = ToolSchema(
         FieldSpec("after", str, required=False, max_len=10, pattern=_ISO_DATE_RE),
         FieldSpec("all_workspaces", bool, required=False, default=False),
         FieldSpec("crew", str, required=False, max_len=MAX_SHORT_STRING, pattern=_CREW_RE),
+        FieldSpec(
+            "window", int, required=False, min_val=0, max_val=SEARCH_WINDOW_INDEX_MAX, default=0
+        ),
     ],
 )
 
@@ -393,6 +399,19 @@ LIST_SESSIONS_SCHEMA = ToolSchema(
         FieldSpec("summarize", bool, required=False, default=False),
         FieldSpec("crew", str, required=False, max_len=MAX_SHORT_STRING, pattern=_CREW_RE),
     ],
+)
+
+# The desktop agent's session tools. Their routes check the caller and the values again.
+SESSIONS_OVERVIEW_SCHEMA = ToolSchema(tool_name="sessions_overview", fields=[])
+
+SESSIONS_FIND_SCHEMA = ToolSchema(
+    tool_name="sessions_find",
+    fields=[FieldSpec("query", str, required=True, max_len=MAX_SESSIONS_FIND_QUERY)],
+)
+
+OPEN_IN_APP_SCHEMA = ToolSchema(
+    tool_name="open_in_app",
+    fields=[FieldSpec("target", str, required=True, max_len=MAX_OPEN_IN_APP_TARGET)],
 )
 
 #: ``skills`` on ``session_create`` and ``work_dispatch``: a worker's trigger list.

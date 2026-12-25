@@ -88,6 +88,7 @@ const authRefusalOf = (error: unknown): 'sign-in' | 'proxy' | null => {
  *  never waits on it; a failed read is returned as `error`, not discarded.
  *  `owner` is the fail-closed reading for a surface that writes owner-only
  *  state: true only once the gateway said this tab clears the owner gate.
+ *  `unsaid` is a read that finished on a gateway that does not say who owns it.
  *  `failed` is a read that failed with no answer yet: a refetch that fails after
  *  one answered keeps that answer (react-query holds `data`), so it is not.
  *  `refusal` names who refused a `failed` read for sign-in: the gateway
@@ -98,10 +99,12 @@ const authRefusalOf = (error: unknown): 'sign-in' | 'proxy' | null => {
  *  answers after the read stopped waiting reads it once more too.
  *  `fetching` is a read in flight.
  *  `client` names the cache for a caller that may render outside the provider. */
-export function useViewerIsNotOwner(client?: QueryClient) {
+export function useViewerIsNotOwner(client?: QueryClient, enabled = true) {
   const query = useQuery({
     queryKey: [...sharedCrewKeys.viewer, 'owner-ok'],
     queryFn: context => readQueryAfterRenewal(context, () => api.viewerOwnerOk()),
+    // `false` reads only the cached answer and sends no request.
+    enabled,
     staleTime: 60_000,
     retry: false,
   }, client)
@@ -109,6 +112,7 @@ export function useViewerIsNotOwner(client?: QueryClient) {
   return {
     notOwner: query.data === false,
     owner: query.data === true,
+    unsaid: query.data === null,
     failed,
     refusal: failed ? authRefusalOf(query.error) : null,
     fetching: query.isFetching,

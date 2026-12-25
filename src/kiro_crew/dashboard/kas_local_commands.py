@@ -56,7 +56,11 @@ from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids
 from kiro_crew.agent_sdk.kas_tool_view import clean_names, kas_tool_view
 from kiro_crew.security import redact
-from kiro_crew.security.paths import is_unverifiable_path_refusal, sensitive_path_refusal
+from kiro_crew.security.paths import (
+    as_written_refusal,
+    is_unverifiable_path_refusal,
+    sensitive_path_refusal,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -468,12 +472,38 @@ async def _inspect_usage_text() -> tuple[str, str]:
 def _usage_without_credits(usage: dict, windows: list[str]) -> tuple[str, str]:
     """The ``/usage`` text for a reading with no credit figure: its windows, or why there is none."""
     if windows:
-        # A reading of usage windows with no credit plan: the windows are the reading.
-        stale = ["This reading is from an earlier refresh; the latest one did not finish."]
-        return (
-            "\n".join(["Usage limits:", *windows, *(stale if usage.get("stale") else [])]),
-            "shown",
-        )
+        # A reading of usage windows: the windows stand in for the monthly numbers,
+        # and the add-on packs and the organization's pool still show.
+        lines = ["Usage limits:", *windows]
+        currency = usage.get("currency")
+        grants = usage.get("bonus_credits")
+        for grant in grants if isinstance(grants, list) else []:
+            if not isinstance(grant, dict) or not isinstance(grant.get("name"), str):
+                continue
+            spent, granted = _number(grant.get("used_amount")), _number(grant.get("limit_amount"))
+            used, total = _number(grant.get("used")), _number(grant.get("total"))
+            if spent is not None and granted and isinstance(currency, str):
+                lines.append(
+                    f"- {grant['name']}: {_amount(spent)} of {_amount(granted)} {currency} used"
+                )
+            elif used is not None and total:
+                lines.append(f"- {grant['name']}: {_amount(used)} of {_amount(total)} credits used")
+        packs = _add_on_left(usage.get("add_on_credits"))
+        if packs is not None:
+            raw = usage.get("add_on_credits") or {}
+            spent, granted = _number(raw.get("used_amount")), _number(raw.get("limit_amount"))
+            if spent is not None and granted and isinstance(currency, str):
+                # Money as the service sent it; never converted from credits.
+                text = f"{_amount(spent)} of {_amount(granted)} {currency} used"
+            else:
+                text = f"{_amount(packs[0])} left of {_amount(packs[1])}"
+            lines.append(f"- Additional credits: {text}")
+        pool_line = _organization_pool_line(usage.get("credit_pool"))
+        if pool_line:
+            lines.append(pool_line)
+        if usage.get("stale"):
+            lines.append("This reading is from an earlier refresh; the latest one did not finish.")
+        return "\n".join(lines), "shown"
     if usage.get("reason") == "signin_required":
         return "No credit reading: sign in again to see your credits.", "signin_required"
     if usage.get("reason") == "plan_without_limit":
@@ -631,7 +661,7 @@ def _checked_path(raw: str, cwd: str) -> tuple[str | None, str]:
     path = _absolute(raw, cwd)
     if path is None:
         return None, f"`{raw}`: use a full path, since this session has no folder."
-    refusal = sensitive_path_refusal(path)
+    refusal = sensitive_path_refusal(path) or as_written_refusal(path)
     if refusal is not None and is_unverifiable_path_refusal(refusal):
         return None, f"`{raw}`: Kiro Crew could not check this path in time. Try again."
     if refusal is not None:

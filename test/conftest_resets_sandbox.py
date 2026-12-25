@@ -58,6 +58,32 @@ def _forget_hook_link_warnings():
 
 
 @per_test_guard
+def _forget_first_policy_reads():
+    """Start and end each test with no policy file name's first plan recorded, and no
+    line about a moved store logged.
+
+    ``sandbox_moved_stores._FIRST_REACHED`` keeps, for the process, the walk each policy
+    file name took to its file at the first plan that saw it, so a name an earlier test on
+    the same worker planned with would keep that test's walk. Read with ``getattr`` so a
+    tree without the record (``prove.py``'s revert of the fix) still runs its tests.
+    ``_NOTED`` keeps what is already logged, which would silence a later test's line.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.sandbox_moved_stores")
+        for record in ("_FIRST_REACHED", "_NOTED"):
+            kept = getattr(module, record, None)
+            if kept is not None:
+                kept.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _pin_scope_oom_policy_answer():
     """Start and end each test with the scope ``OOMPolicy=`` probe answered "no".
 
@@ -86,7 +112,7 @@ def no_host_tmux_socket_dir() -> Iterator[None]:
     The live plan host and ``sandbox_exec_argv`` make ``/tmp/kirocrew-<uid>`` on every
     namespace and Seatbelt spawn, so a test or a collection probe that builds a launcher
     or a Seatbelt argv would make it on the real host. It starts and ends with the
-    process not yet warned about the directory.
+    process not yet warned about the directory and with no spare directory picked.
     """
     try:
         import kiro_crew.sandbox_tmux as sandbox_tmux
@@ -96,11 +122,13 @@ def no_host_tmux_socket_dir() -> Iterator[None]:
     real = sandbox_tmux._tmux_socket_dir
     sandbox_tmux._tmux_socket_dir = lambda uid, base="/tmp": ""
     sandbox_tmux._tmux_socket_dir_warned = False
+    sandbox_tmux._tmux_spare_dir = ""
     try:
         yield
     finally:
         sandbox_tmux._tmux_socket_dir = real
         sandbox_tmux._tmux_socket_dir_warned = False
+        sandbox_tmux._tmux_spare_dir = ""
 
 
 @per_test_guard
@@ -115,15 +143,16 @@ def _hide_host_session_bus_from_plans():
     test of any of them calls the function it imported directly.
     """
     import kiro_crew.gh_keyring_handoff as gh_keyring_handoff
-    import kiro_crew.sandbox_argv as sandbox_argv
+    import kiro_crew.sandbox as sandbox
 
-    real_endpoints = sandbox_argv._session_service_endpoints
+    real_endpoints = sandbox._session_service_endpoints
     real_keyring = gh_keyring_handoff._keyring_token
-    sandbox_argv._session_service_endpoints = lambda uid, environ: ((), ())
+    # Through the facade: the plan in ``sandbox_argv`` reads its own binding of the name.
+    sandbox._session_service_endpoints = lambda uid, environ: ((), ())
     gh_keyring_handoff._keyring_token = lambda host, environ: ""
     try:
         with no_host_tmux_socket_dir():
             yield
     finally:
-        sandbox_argv._session_service_endpoints = real_endpoints
+        sandbox._session_service_endpoints = real_endpoints
         gh_keyring_handoff._keyring_token = real_keyring

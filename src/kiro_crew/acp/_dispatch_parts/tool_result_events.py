@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
+from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import mcp_apps_render, session_directive, spawn_call_receipts
@@ -25,6 +27,7 @@ from kiro_crew.acp._dispatch_parts.surfaced_text import (
 )
 from kiro_crew.acp._dispatch_parts.tool_call_identity import _kiro_tool_name
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import scoped_tool_cache_key
+from kiro_crew.acp.tool_call_facts import read_tool_call_facts
 from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
     KIRO_TOOL_TODO_LIST,
@@ -113,50 +116,127 @@ def _image_only_envelope(payload: Any) -> bool:
 #: Output tab's and the transcript row's text; the image itself is the model's.
 IMAGE_DATA_OMITTED = "[image data omitted]"
 
+#: Stands in for any other binary payload (audio, a resource ``blob``, a PDF
+#: ``source``, a non-image ``data:`` URL) in a serialised tool result.
+BINARY_DATA_OMITTED = "[binary data omitted]"
 
-def _envelope_without_image_data(payload: dict[str, Any]) -> dict[str, Any]:
-    """A copy of one result object with its own image fields' base64 replaced.
+#: Block ``type`` values whose ``data`` field is a binary payload, compared casefolded.
+#: ``base64`` is the Anthropic ``source`` object of an image or document block.
+_BINARY_DATA_TYPES = frozenset({"image", "audio", "base64"})
 
-    The fields are an MCP ``content`` list's ``{"type": "image", "data": ...}``
-    blocks and KAS's flat ``imageBase64Urls`` list of strings.
+
+def _omitted_marker(mime: Any) -> str:
+    """The stand-in for one binary value: the image one for an ``image/*`` type."""
+    if isinstance(mime, str) and mime.strip().casefold().startswith("image/"):
+        return IMAGE_DATA_OMITTED
+    return BINARY_DATA_OMITTED
+
+
+#: The header of a base64 ``data:`` URL (RFC 2397), the text before its first comma:
+#: an optional media type, ``;name=value`` parameters (a name or value is any run
+#: without a separator, whitespace, ``"`` or a brace, so ``name*=`` from RFC 2231
+#: fits), then the ``base64`` flag, with whitespace allowed around the separators.
+#: A text record that merely starts with ``data:`` (an SSE line or a JSON object,
+#: say) has no header of this shape and does not match.
+#: Every quantifier is possessive, so a long header is matched in linear time.
+_DATA_URL_TOKEN = r"[a-z0-9!#$&^_.+-]++"
+_BASE64_DATA_URL_HEADER = re.compile(
+    rf"data:\s*+(?:{_DATA_URL_TOKEN}/{_DATA_URL_TOKEN})?+"
+    rf"(?:\s*+;\s*+[^;,=\s\"{{}}]++\s*+=[^;,\s\"{{}}]*+)*+\s*+;\s*+base64\s*+",
+    re.IGNORECASE,
+)
+
+
+def _scrub_string(value: str) -> str:
+    """*value*, or its stand-in when it is a base64 ``data:`` URL of any header length."""
+    head = value.lstrip()
+    if head[:5].casefold() != "data:":
+        return value
+    comma = head.find(",")
+    if comma < 0 or not _BASE64_DATA_URL_HEADER.fullmatch(head, 0, comma):
+        return value
+    return _omitted_marker(head[5:].lstrip())
+
+
+def _scrub_binary_fields(
+    node: dict[str, Any], out: dict[str, Any], copy_of: Callable[[Any], Any]
+) -> None:
+    """Replace in *out* the binary fields of the dict *node* it copies.
+
+    *copy_of* is the walk's scrubbed copy of a value, for the entries kept.
     """
-    out = dict(payload)
-    blocks = payload.get("content")
-    if isinstance(blocks, list):
-        out["content"] = [
-            (
-                {**block, "data": IMAGE_DATA_OMITTED}
-                if isinstance(block, dict) and block.get("type") == "image" and "data" in block
-                else block
-            )
-            for block in blocks
-        ]
-    urls = payload.get("imageBase64Urls")
+    kind = node.get("type")
+    kind = kind.casefold() if isinstance(kind, str) else ""
+    mime = node.get("mimeType", node.get("media_type", node.get("mediaType")))
+    if kind in _BINARY_DATA_TYPES and "data" in node:
+        out["data"] = IMAGE_DATA_OMITTED if kind == "image" else _omitted_marker(mime)
+    # An MCP resource's ``BlobResourceContents``: inside a ``resource`` block, or
+    # the block itself when a backend flattens it.
+    if isinstance(node.get("blob"), str) and (
+        kind == "resource" or "uri" in node or "mimeType" in node
+    ):
+        out["blob"] = _omitted_marker(mime)
+    urls = node.get("imageBase64Urls")
     if isinstance(urls, list):
-        out["imageBase64Urls"] = [IMAGE_DATA_OMITTED if isinstance(u, str) else u for u in urls]
-    return out
+        out["imageBase64Urls"] = [
+            IMAGE_DATA_OMITTED if isinstance(u, str) else copy_of(u) for u in urls
+        ]
+    elif isinstance(urls, str):
+        out["imageBase64Urls"] = IMAGE_DATA_OMITTED
 
 
 def _without_image_data(payload: Any) -> Any:
-    """*payload* with the base64 of the image fields a tool result carries replaced.
+    """A copy of *payload* with the binary payloads a tool result carries replaced.
 
     For the serialising fallbacks of both tool-result parsers, which dump an object
-    they do not otherwise read. The fields are those of
-    :func:`_envelope_without_image_data`, on the object itself (kiro-cli's
-    ``rawOutput.items[].Json`` MCP result and the ``json`` item of its session JSONL,
-    KAS's flat ``rawOutput``) and on its
-    ``result`` object (codex's MCP result); each value becomes
-    :data:`IMAGE_DATA_OMITTED`. Shallow on purpose: those are the two levels the
-    recorded shapes put an image at, and a fixed depth cannot recurse into a frame
-    the backend nests without bound. Anything that is not a dict is returned as is.
+    they do not otherwise read: kiro-cli's ``rawOutput.items[].Json`` MCP result and
+    the ``json`` item of its session JSONL, KAS's flat ``rawOutput``, codex's
+    ``rawOutput.result``. Every dict and list at any depth is read, so a block
+    nested in ``result.result`` or ``items[].Json`` or under ``structuredContent``
+    is covered too. Replaced, wherever they sit:
+
+    * the ``data`` of a block whose ``type`` is ``image``, ``audio`` or ``base64``
+      (an Anthropic ``source``), compared without case;
+    * the ``blob`` of an MCP resource;
+    * every string of ``imageBase64Urls``, a list or a single string;
+    * any string that is a base64 ``data:`` URL.
+
+    An image value becomes :data:`IMAGE_DATA_OMITTED`, any other
+    :data:`BINARY_DATA_OMITTED`. The walk keeps its own stack, so a frame the
+    backend nests without bound costs no recursion here (the dump that follows
+    degrades on its own); a container met twice is copied once. Anything that is
+    neither a dict nor a list is returned as is, and *payload* is never changed.
     """
-    if not isinstance(payload, dict):
+    if isinstance(payload, str):
+        return _scrub_string(payload)
+    if not isinstance(payload, (dict, list)):
         return payload
-    out = _envelope_without_image_data(payload)
-    result = payload.get("result")
-    if isinstance(result, dict):
-        out["result"] = _envelope_without_image_data(result)
-    return out
+    copies: dict[int, Any] = {}
+    pending: list[Any] = []
+
+    def copy_of(value: Any) -> Any:
+        if isinstance(value, str):
+            return _scrub_string(value)
+        if not isinstance(value, (dict, list)):
+            return value
+        existing = copies.get(id(value))
+        if existing is None:
+            existing = {} if isinstance(value, dict) else []
+            copies[id(value)] = existing
+            pending.append(value)
+        return existing
+
+    root = copy_of(payload)
+    while pending:
+        node = pending.pop()
+        out = copies[id(node)]
+        if isinstance(node, dict):
+            for key, value in node.items():
+                out[key] = copy_of(value)
+            _scrub_binary_fields(node, out, copy_of)
+        else:
+            out.extend(copy_of(value) for value in node)
+    return root
 
 
 # ACP tool-call ``content`` entry types this parser understands: ``content``
@@ -520,6 +600,7 @@ def _build_tool_result_event(
             tool_call_id=tool_use_id,
             tool_final=tool_status == "completed",
             tool_status=tool_status,
+            tool_facts=read_tool_call_facts(update),
             mcp_app=mcp_app,
             mcp_app_input=mcp_app_input,
         )
@@ -553,6 +634,9 @@ def _build_tool_result_event(
         kind=EVENT_TOOL_RESULT,
         tool_call_id=tool_use_id,
         tool_output=final_output,
+        tool_facts=read_tool_call_facts(update).with_output(
+            update, joined, _redacted, session_directive.MAX_TOOL_RESULT_CHARS
+        ),
         tool_output_digest=tool_output_digest,
         tool_output_bytes=tool_output_bytes,
         hook_tool_output=(

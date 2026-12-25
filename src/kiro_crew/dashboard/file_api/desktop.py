@@ -36,6 +36,20 @@ async def api_reveal_path(request: web.Request) -> web.Response:
     assert body is not None  # read_bounded_json returns (dict, None) on success
     path = body.get("path", "")
     action = body.get("action", "reveal")  # "reveal" or "open"
+    # A leading ``~`` is this user's home, as the sibling file routes read it, so
+    # every check below and the launcher see the same path. Only a home the
+    # environment names: on POSIX with no HOME, ``expanduser`` asks the passwd
+    # database, which can block on a directory service, so that path and a
+    # ``~user`` form stay as sent. Windows reads its own variables. A clipboard
+    # answer keeps the spelling the caller sent, so a caller behind a tunnel or
+    # forwarded port learns no home folder from it.
+    sent = path
+    if (
+        isinstance(path, str)
+        and (path == "~" or path.startswith(("~/", "~" + os.sep)))
+        and (os.name == "nt" or os.environ.get("HOME"))
+    ):
+        path = os.path.expanduser(path)
     # A non-string path (a number, list or object) is caller error: Path() and
     # the sensitive-path check below would raise TypeError, a 500.
     if not isinstance(path, str) or not path or ".." in Path(path).parts:
@@ -67,7 +81,7 @@ async def api_reveal_path(request: web.Request) -> web.Response:
         # Degrade to a clipboard copy: `copy` is the path to write. The remote
         # cause is recorded in the SEL audit above (error="remote_request"); the
         # response body carries no path, host, or exception detail beyond `copy`.
-        return web.json_response({"ok": True, "copy": path})
+        return web.json_response({"ok": True, "copy": sent})
     # Every ALLOWED outcome leaves through the single audited return below —
     # including the clipboard answer, which is a granted decision whose host
     # simply had no file manager. An early return here would drop that decision
@@ -149,7 +163,7 @@ async def api_reveal_path(request: web.Request) -> web.Response:
     # A local grant whose host had no working file manager degrades to the
     # clipboard; `copy` is the path to write.
     if copied:
-        return web.json_response({"ok": True, "copy": path})
+        return web.json_response({"ok": True, "copy": sent})
     return web.json_response({"ok": True})
 
 

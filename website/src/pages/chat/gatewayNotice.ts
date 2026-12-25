@@ -154,6 +154,11 @@ const NOTICE_FAMILIES = {
   credentials_refused: { role: 'error', card: 'error' },
   credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
+  terminal_output_not_queued_full: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
+  terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
+  program_wake_failed: { role: 'error', card: 'error' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -270,6 +275,11 @@ const COPY_KEY = {
   credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
   credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
+  terminal_output_not_queued_full: 'pages.chat.gatewayNotice.terminal_output_not_queued_full',
+  terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
+  terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
+  terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
+  program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -691,6 +701,26 @@ const LEGACY: readonly Legacy[] = [
     re: /^Resource subscription (?<subscription>\S+) on (?<server>.+?) reached its (?<limit>\d+) wakes for (?<day>\S+) \(UTC\) and is paused until the next UTC day\. Updates meanwhile are folded into one wake after the pause\.$/u,
     token: 'resource_wake_budget_paused',
   },
+  {
+    re: /^Paste the command's output into your message if the agent needs it\.$/u,
+    token: 'terminal_output_not_queued_full',
+  },
+  {
+    re: /^Paste the output yourself if the agent needs it\. It looked like a password or key\.$/u,
+    token: 'terminal_output_not_queued_secret',
+  },
+  {
+    re: /^The agent can't see this command's output\. Paste it into your message if the agent needs it\.$/u,
+    token: 'terminal_output_not_read',
+  },
+  {
+    re: /^The agent gets this command's output with your next message\.$/u,
+    token: 'terminal_output_waiting',
+  },
+  {
+    re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,
+    token: 'program_wake_failed',
+  },
 ]
 
 /**
@@ -955,6 +985,11 @@ export function isPendingTransientNotice(m: ChatMessage): boolean {
   if (m.role !== 'error') return false
   const shape = shapeOf(m)
   return shape !== null && NOTICE_FAMILIES[shape.token].card === 'pending'
+}
+
+/** True for the row that says an owner's program wake failed and is not run again. */
+export function isProgramWakeFailed(m: ChatMessage): boolean {
+  return m.role === 'error' && shapeOf(m)?.token === 'program_wake_failed'
 }
 
 export type GatewayNotice =

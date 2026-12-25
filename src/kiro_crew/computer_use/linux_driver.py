@@ -688,7 +688,12 @@ class LinuxBackend(ComputerUseBackend):
             self._remember(refs)
             return DriverResult(ok=True, snapshot=snap)
 
-        return _guarded("snapshot", _named("snapshot", run))
+        result = _guarded("snapshot", _named("snapshot", run))
+        if result.ok:
+            from kiro_crew.computer_use import private_desktop
+
+            private_desktop.window_seen()
+        return result
 
     def _walk_window(
         self,

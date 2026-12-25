@@ -3,10 +3,11 @@
 ``run_turn._run_inner_impl`` calls these in order: a continuation's protected memory mode
 (``restore_memory_mode``, before any session exists), the tool-approval policy the run
 inherits (``resolve_parent_policy``), the factory kwargs of its session start and the
-sharing plan they follow (``start_kwargs``), the session it runs on, shared or dedicated
-(``acquire_session``, which holds a new session until its agent spec's MCP servers report,
-at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session and the judgement
-of its backend's guards (``session_started``, over ``capture_cleanup_identity``),
+sharing plan they follow (``start_kwargs``, which reads ``takes_focused_prefix``, the test
+by which ``task_message`` puts ``_SYSTEM_PREFIX`` on the task), the session it runs on, shared
+or dedicated (``acquire_session``, which holds a new session until its agent spec's MCP servers
+report, at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session and the
+judgement of its backend's guards (``session_started``, over ``capture_cleanup_identity``),
 the refusal of a run whose model pin that session withheld (``refuse_withheld_pin``), the
 child's memory, crew activity and folder steering (``prepare_child_context``), the
 records and the spawn event a restart and the panel read (``persist_spawn_records``), and
@@ -14,8 +15,8 @@ the ``AgentSpawn`` and ``UserPromptSubmit`` hooks with their clock bookkeeping
 (``fire_prompt_hooks``). Each takes the run's ``RunEventCoordinator`` as ``self``, except
 ``restore_memory_mode``, which needs only the run's record, ``refuse_withheld_pin``, which
 needs the record and the session, and
-``spec_builtin_tools_notice``, the line naming a named agent's ``model`` pin a claude
-session does not apply, which needs only the session.
+``session_start_notice``, the line saying the agent's file refuses every shell command, or
+naming a named agent's ``model`` pin a claude session does not apply, which needs the same.
 
 The turn body runs on ``kiro_crew.subagent``'s globals (``bind_component_globals``), and
 tests patch names there (``sel``, ``time``, ``_redact``, the session re-projection
@@ -29,7 +30,7 @@ The manager fields this module reads (it writes none): ``_agents``, ``_await_lat
 ``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_get_parent_runtime``,
 ``_global_approval_mode``, ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``,
 ``_parent_steering_dirs``, ``_provider_label_of``, ``_sessions``, ``_sharing_plan``,
-``_shutting_down``, ``_write_state_off_loop``, ``hook_store``.
+``_shutting_down``, ``_write_state_off_loop``, ``hook_store``, ``spawn_dashboard_state``.
 """
 
 from __future__ import annotations
@@ -41,8 +42,13 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.tool_permission import Evidence, Hit, ParentPolicyAuto
+
+from .pid_record import pid_incarnation
 
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.capabilities import SubagentRun
+
     from ..subagent import SubagentInfo
     from .run import RunEventCoordinator
 
@@ -186,18 +192,57 @@ def approval_policy_of(manager: Any, key: str) -> str:
     return "auto" if revoked is not None and not revoked() else ""
 
 
-def parent_auto_starts_spawn(manager: Any, parent_key: str, root_key: str = "") -> bool:
-    """Whether *parent_key*'s ``"auto"`` starts a spawn asked for now with no prompt.
+def parent_auto_starts_spawn(
+    manager: Any, parent_key: str, root_key: str = "", follows: bool | None = False
+) -> bool:
+    """Whether *parent_key*'s ``"auto"`` starts a spawn with no prompt.
 
     Its policy is ``"auto"`` (:func:`approval_policy_of`), and not an ``"auto"`` that
     rests on the chat's own YOLO alone for a spawn a turn that does not follow the
-    chat's mode asked for (``child_deny_override.spawn_not_reached_by_chat_yolo``).
+    chat's mode asked for (*follows* is ``SubagentInfo._deny_follows_chat_mode``;
+    ``child_deny_override.spawn_not_reached_by_chat_yolo``).
     """
     if not parent_key or approval_policy_of(manager, parent_key) != "auto":
         return False
     from kiro_crew.dashboard.child_deny_override import spawn_not_reached_by_chat_yolo
 
-    return not spawn_not_reached_by_chat_yolo(root_key or parent_key)
+    return not spawn_not_reached_by_chat_yolo(root_key or parent_key, follows=follows is True)
+
+
+def mode_answers_with_no_chat(state: Any, info: SubagentInfo) -> bool:
+    """Whether a mode answers now for run *info* and no chat is behind it: the Trust of the
+    scheduled job its spawn tree started from, the one its Bot lends it included, or the
+    gateway's YOLO. Read on each request, so a lowered job or Bot stops it. A chat's own
+    mode is its stored policy's and its approver's to answer."""
+    from kiro_crew.dashboard import answering_mode
+
+    followed = answering_mode.followed_session(info, state)
+    return answering_mode.of_run(state, info, followed).with_no_chat
+
+
+def job_mode_starts(manager: Any, info: SubagentInfo) -> bool:
+    """Whether the spawn *info* starts with no prompt on the mode of the scheduled job behind
+    it (:func:`mode_answers_with_no_chat`), which its parent's stored policy does not carry
+    when the job's Bot lends it."""
+    from kiro_crew.dashboard.deny_override import SPAWN_DASHBOARD_STATE
+
+    state = SPAWN_DASHBOARD_STATE.get() or getattr(manager, "spawn_dashboard_state", None)
+    return bool(info.parent_session_key) and mode_answers_with_no_chat(state, info)
+
+
+class ParentMode(ParentPolicyAuto):
+    """The mode of the parent a run follows: its stored ``"auto"``, else what *answers* says
+    of the scheduled job behind it now (:func:`mode_answers_with_no_chat`)."""
+
+    def __init__(self, parent_policy: str, answers: Callable[[], bool], **held: Any) -> None:
+        super().__init__(parent_policy, **held)
+        self._answers = answers
+
+    async def offer(self, ask: Any) -> Hit | None:
+        hit = await super().offer(ask)
+        if hit is not None or not self._answers():
+            return hit
+        return Hit("parent_policy_auto", Evidence.NONE)
 
 
 async def restore_memory_mode(info: SubagentInfo) -> None:
@@ -240,7 +285,8 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
     parent has ``auto``, and under no session when it does not, since a parent's Trust
     can live on its tab without reaching this policy. Records on *info* the lineage the
     grant's per-request re-check reads (``()`` for a fallback or a grant of the spawn's or
-    the operator's own, ``None`` with no ``"auto"``); a stored ``"auto"`` without one is
+    the operator's own, ``None`` with no ``"auto"``), and the parent's own where such a
+    grant stands beside it (``_parent_auto_lineage``); a stored ``"auto"`` without one is
     not inherited."""
     _sa = _facade()
     sessions = self._manager._sessions
@@ -276,6 +322,7 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
     withheld = getattr(info, "_owner_grants_withheld", False) is True
     if withheld and parent_policy == "auto":
         parent_policy, lineage = "", None
+    info._parent_auto_lineage = (lineage or ()) if parent_policy == "auto" else ()
     rests_on_owner = parent_policy == "auto"
     # Explicit approval_mode from spawn caller (e.g. Mochi bg agent)
     # A spawn's own or the config's ``auto`` is a session Trust: a policy that denies
@@ -350,6 +397,36 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
     info._approval_lineage = (lineage or ()) if parent_policy == "auto" else None
     info._auto_rests_on_owner_grant = rests_on_owner and parent_policy == "auto"
     return parent_policy, ask_key
+
+
+def takes_focused_prefix(info: SubagentInfo) -> bool:
+    """Whether the run's task goes out under ``_SYSTEM_PREFIX``: a focused sub-agent.
+
+    Every run but one whose spawn named a registered agent: an unnamed ``spawn_run``,
+    a ``spawn_sub_agents`` child, a Bot's own worker, and a member dispatch whose name
+    ``is_registered_agent_name`` rejects. It reads ``info.agent``, the name the spawn
+    asked for, never the agent the run resolved to, so only an explicitly requested
+    agent skips the prefix (defense-in-depth). A workflow's ``ctx.agent()`` step never
+    comes here: it runs on ``workflows/agent_exec.py``.
+    """
+    return not (info.agent and _facade().is_registered_agent_name(info.agent))
+
+
+def subagent_run_kind(info: SubagentInfo) -> SubagentRun:
+    """The kind of run its session is started for (``agent_sdk.capabilities.SubagentRun``)."""
+    return "focused" if takes_focused_prefix(info) else "named"
+
+
+def task_message(info: SubagentInfo, raw_task: str) -> str:
+    """The run's task as its model reads it, before any notice goes ahead of it.
+
+    A focused sub-agent's goes out under ``_SYSTEM_PREFIX`` (``takes_focused_prefix``). A
+    run that continues an earlier run's conversation opens with ``_NEXT_TASK_NOTE``, a named
+    agent's too.
+    """
+    facade = _facade()
+    message = facade._SYSTEM_PREFIX + raw_task if takes_focused_prefix(info) else raw_task
+    return facade._NEXT_TASK_NOTE + message if info.conversation_key else message
 
 
 async def start_kwargs(
@@ -449,6 +526,9 @@ async def start_kwargs(
     # A run that withholds memory keeps the harness's own memory out too.
     if not info.include_memory:
         extra_kwargs["include_memory"] = False
+    # The claude session leaves out the built-ins this kind of run has no use for
+    # (``_claude_session_meta``).
+    extra_kwargs["subagent_run"] = subagent_run_kind(info)
     # A dedicated process joins its parent's session tree: the parent's
     # ``$KIROCREW_SCRATCH`` is mounted beside the child's own scratch and is
     # what the child's ``$KIROCREW_SCRATCH`` names, so a brief the parent
@@ -857,10 +937,10 @@ def refuse_withheld_pin(info: SubagentInfo, client: Any) -> None:
     if refused_pin:
         info.error_code = "model_unavailable"
         raise RuntimeError(
-            f"model_unavailable: model {_sa._redact(refused_pin)!r} is not served to this "
-            "account on this backend, so the run stopped before its prompt instead of "
-            "running on the backend default. Spawn again with a model from the "
-            "backend's list, or without model."
+            f"model_unavailable: model {_sa._redact(refused_pin)!r} was not applied when "
+            "the session started, so the run stopped before its prompt instead of running "
+            "on the backend default. Spawn again on the backend that serves this model or "
+            "without model."
         )
 
 
@@ -1054,7 +1134,11 @@ async def persist_spawn_records(
             # may start now (``_note_startup_progress``).
             self._manager._note_startup_progress(info)
             await self._manager._write_state_off_loop(
-                info, "PID record", pid=pid, pid_recorded_at=_sa.time.time()
+                info,
+                "PID record",
+                pid=pid,
+                pid_recorded_at=_sa.time.time(),
+                pid_incarnation=pid_incarnation(pid),
             )
     except Exception:
         _sa.logger.debug("Failed to record PID for %s", info.id, exc_info=True)
@@ -1164,13 +1248,16 @@ async def fire_prompt_hooks(
 _SPEC_NOTICE_TIMEOUT_SECS = 10.0
 
 
-async def spec_builtin_tools_notice(
+async def session_start_notice(
     client: Any, info: SubagentInfo, session_key: str, *, fresh: bool
 ) -> str:
-    """The block a spawn's new session's first prompt carries when its claude session
-    leaves the named agent's ``model`` pin unapplied
-    (``agent_sdk.spec_builtin_tools``).
+    """The block a spawn's new session's first prompt carries when its KAS session
+    refuses every shell command by the agent's own file
+    (``AcpProvider.shell_refused_notice``), or its claude session leaves the
+    named agent's ``model`` pin unapplied (``agent_sdk.spec_builtin_tools``).
 
+    The shell line also goes on the run's ``guard_note``, which its completion and
+    ``spawn_status`` carry, since nobody reads a child's own prompt.
     Only on a *fresh* session, so a continuation or a respawn does not repeat it.
     Logged for the operator too. ``""`` for any other run, so the caller prepends it
     as it is; a spec that cannot be read in time adds nothing.
@@ -1179,7 +1266,19 @@ async def spec_builtin_tools_notice(
     from kiro_crew.agent_sdk.spec_builtin_tools import spec_builtin_tools_notice as _notice
     from kiro_crew.agent_sdk.spec_hooks import spec_project_dir
 
-    if not fresh or not info.agent:
+    if not fresh:
+        return ""
+    refused = getattr(client, "shell_refused_notice", "")
+    if isinstance(refused, str) and refused:
+        refused = _facade()._redact(refused)
+        # One row: ``kirocrew spawn list`` prints the note as a single terminal line.
+        # Line breaks only, since the line names a file whose path may hold any spaces.
+        row = " ".join(part for part in refused.splitlines() if part)
+        if row not in info.guard_note:
+            info.guard_note = " ".join(n for n in (info.guard_note, row) if n)
+        _facade().logger.warning("Subagent %s (agent %s): %s", info.id, info.agent, refused)
+        return f"[Session notice] {refused}\n\n"
+    if not info.agent:
         return ""
     try:
         text = await asyncio.wait_for(

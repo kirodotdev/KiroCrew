@@ -652,6 +652,7 @@ async def _route_subagent_to_tab(
     own turn too: one the user stops before it lands still gets the result.
     """
     # Imported here: this body runs on the gateway's globals.
+    from kiro_crew.cron_turn_agents import report_agent_of
     from kiro_crew.dashboard.chat_runner import stamp_reported_agent
     from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
     from kiro_crew.tracing import subagents as trace_subagents
@@ -829,9 +830,7 @@ async def _route_subagent_to_tab(
                         },
                     )
                     # Its turn is judged as the cron turn's agent the run recorded.
-                    stamp_reported_agent(
-                        _injection_slot, _queue_id, getattr(info, "parent_agent", "")
-                    )
+                    stamp_reported_agent(_injection_slot, _queue_id, report_agent_of(info))
                     trace_subagents.note_delivery(_queue_id, carried)
                     # Queuing is not delivery. The announce promises
                     # result paths the parent can read on demand, but
@@ -900,9 +899,7 @@ async def _route_subagent_to_tab(
                             TEXT_INJECTED_META_KEY: True,
                         },
                     )
-                    stamp_reported_agent(
-                        _injection_slot, _queue_id, getattr(info, "parent_agent", "")
-                    )
+                    stamp_reported_agent(_injection_slot, _queue_id, report_agent_of(info))
                     trace_subagents.note_delivery(_queue_id, carried)
                     self._defer_queued_delivery(
                         _injection_slot, announce, info, flush_only=_flush_only
@@ -1117,6 +1114,14 @@ async def _inject_subagent_into_channel_parent(
             _sid = getattr(client, "session_id", "")
             _continuing = _completion_sent and isinstance(_sid, str) and _sid == _sent_session_id
             _provider = self._cfg.agent.provider if hasattr(self, "_cfg") else "acp"
+            # A Temporary thread reads no memory, and this turn runs in that
+            # thread. The durable record is restored first: after a restart the
+            # trackers start empty, and a completion can land before any message
+            # restores them. Temporary only: Incognito still reads.
+            from kiro_crew.messaging import privacy_mode
+
+            await privacy_mode.hydrate_inbound(self.sessions, parent_key)
+            _blocks_reads = is_thread_temporary(parent_key)
 
             async def _build(text: str) -> str:
                 if not self.ctx_builder:
@@ -1140,6 +1145,7 @@ async def _inject_subagent_into_channel_parent(
                     # not a person's request: it triggers no skill, as on
                     # the dashboard runner.
                     skill_trigger_text="",
+                    blocks_reads=_blocks_reads,
                 )
                 return built
 

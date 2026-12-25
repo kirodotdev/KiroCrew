@@ -540,6 +540,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.channel_host.boot", "host_entries"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_denied"): "rebuilt by each boot",
     ("kiro_crew.channel_host.boot", "host_grants"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_shared"): "rebuilt by each boot",
     # Which apps have a public id, mapped to their version: each boot's
     # refresh_public_app_ids swaps in a new dict read from that boot's install
     # records, so no earlier boot's map carries over.
@@ -583,7 +584,6 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     ("kiro_crew.host_timezone", "_STATE"): "host zone, re-read by each boot",
     # Per-boot objects the next boot replaces wholesale before any read; they
     # hold references, not home-derived decisions a later request would act on.
-    ("kiro_crew.apps.builtins.auto_improvement.backend.crew", "_runtime"): "replaced per boot",
     ("kiro_crew.apps.hook_reconcile", "_cron_service"): "replaced per boot",
     ("kiro_crew.apps.hooks_integration", "_lifecycle_dispatcher"): "replaced per boot",
     ("kiro_crew.apps.hooks_integration", "_route_registry"): "replaced per boot",

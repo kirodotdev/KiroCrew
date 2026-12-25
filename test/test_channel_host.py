@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -598,6 +600,33 @@ def _returning(value: Any) -> Any:
     return resolve
 
 
+@contextlib.asynccontextmanager
+async def _empty_host(cfg: Any, permitted: Any) -> AsyncIterator[list[Any]]:
+    """Start the host on *cfg* with a stand-in ChannelHost; yields the specs it got."""
+    from unittest.mock import patch
+
+    got: list[Any] = []
+    release = asyncio.Event()
+
+    class FakeHost:
+        def __init__(self, specs: list[Any], *args: Any, **kwargs: Any) -> None:
+            got.extend(specs)
+
+        async def run(self) -> None:
+            await release.wait()
+
+    orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
+    with patch("kiro_crew.channel_host.host.ChannelHost", FakeHost):
+        await boot.start_channel_host(orch, permitted)
+        try:
+            assert orch._channel_host_task is not None
+            yield got
+        finally:
+            release.set()
+            await asyncio.wait_for(orch._channel_host_task, 30)
+            await boot.stop_channel_host(orch)
+
+
 class TestBoot:
     @pytest.mark.asyncio
     async def test_off_starts_nothing(self) -> None:
@@ -624,9 +653,10 @@ class TestBoot:
         cfg = KiroCrewConfig()
         cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
         cfg.channel_servers.servers = {"chat": _server()}
-        orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None)
-        await boot.start_channel_host(orch, lambda name: False)
-        assert orch._channel_host_task is None
+        async with _empty_host(cfg, lambda name: False) as specs:
+            # The host runs with no server, so one saved later can start on it.
+            assert specs == [] and boot.host_running()
+            assert boot.config_denied() == frozenset({"chat"})
 
     @pytest.mark.asyncio
     async def test_a_stop_while_a_server_starts_reaps_it(
@@ -748,9 +778,9 @@ class TestBoot:
             asked.append(member)
             return member != "chat"
 
-        orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None)
-        await boot.start_channel_host(orch, permitted)
-        assert orch._channel_host_task is None
+        async with _empty_host(cfg, permitted) as specs:
+            assert specs == []
+            assert boot.config_denied() == frozenset({"chat-a", "chat-b"})
         assert asked == ["chat", "chat"]
 
     @pytest.mark.asyncio

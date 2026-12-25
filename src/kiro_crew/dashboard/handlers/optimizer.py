@@ -14,7 +14,10 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import OPTIMIZER_INSTRUCTIONS_MAX_CHARS
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
-from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.handlers._shared import (
+    require_owner_dashboard_request,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.optimizer_prompt import (
     OPTIMIZER_DEFAULT_INSTRUCTIONS,
     OPTIMIZER_FRAMING,
@@ -231,7 +234,16 @@ async def handle_optimizer_instructions(request: web.Request) -> web.Response:
 
 
 async def handle_optimize(request: web.Request) -> web.Response:
-    """POST /api/optimizer/optimize — rewrite a prompt using session context."""
+    """POST /api/optimizer/optimize — rewrite a prompt using session context.
+
+    A dashboard session that is not the owner's (a messaging allow-list link) is
+    refused before the body is read: it cannot send a chat message, so it has no
+    draft to rewrite, and the rewrite runs on the owner's model session. An app
+    token and an internal caller pass, under the controls they already have.
+    """
+    owner_denied = await require_owner_for_dashboard_caller(request, "optimizer.optimize")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     try:
         data = await request.json()

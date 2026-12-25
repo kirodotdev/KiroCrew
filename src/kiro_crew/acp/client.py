@@ -481,10 +481,10 @@ from kiro_crew.sandbox import (  # noqa: F401
     wrapped_by_crew_sandbox,
 )
 from kiro_crew.security import (  # noqa: F401
+    credential_rule_targets,
     is_sensitive_path,
     redact_credentials,
     redact_exfiltration_urls,
-    sandbox_credential_targets,
     write_protected_home_targets,
 )
 from kiro_crew.security.credential_sources import tool_output_fingerprints  # noqa: F401
@@ -857,6 +857,7 @@ _CLIENT_OWNERS: tuple[str, ...] = (
     "kiro_crew.acp.client_antigravity",
     "kiro_crew.acp.client_copilot",
     "kiro_crew.acp.client_claude_file_asks",
+    "kiro_crew.acp.client_claude_session_name",
     "kiro_crew.acp.client_claude_session",
     "kiro_crew.acp.client_claude_starting_mode",
     "kiro_crew.acp.client_claude_session_reissue",

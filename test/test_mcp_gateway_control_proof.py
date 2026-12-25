@@ -181,3 +181,10 @@ async def test_send_abort_sends_a_signed_frame(monkeypatch) -> None:
     await abort_mod._send_abort_inner("s", [RUNTIME_PID], "stop")
     (frame,) = seen
     assert control_proof.verify(frame)
+
+
+def test_an_abort_frame_carries_the_session_token_and_stays_signed() -> None:
+    frame = abort_mod.build_abort_frame([RUNTIME_PID], "stop", ("tok-a", "tok-c"))
+    assert frame["stub_session_tokens"] == ["tok-a", "tok-c"]
+    assert control_proof.verify(frame)
+    assert "stub_session_tokens" not in abort_mod.build_abort_frame([RUNTIME_PID], "stop")

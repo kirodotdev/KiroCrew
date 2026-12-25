@@ -8,6 +8,17 @@
 
 import type { ClientTransport } from './transport'
 
+/**
+ * The field that GRANTS a scope whose switch's description came to name more, by the
+ * scope's name (`consent.GRANT_FIELDS`). Written here and never read from the GET: it is
+ * this page saying which description it shows. A page older than the gateway sends the
+ * scope's name instead, and the gateway refuses that yes with a 409.
+ */
+const SCOPE_GRANT_FIELD: Record<string, string> = {
+  memory_text: 'memory_text_with_site_notes',
+  nudge_evidence: 'nudge_evidence_with_comments',
+}
+
 /** Decision-seam consent as returned by GET/PUT /api/decisions/consent.
  *  `enabled` is the keystone; `endpoint` is the address it was given for;
  *  `configured_endpoint` is where config.json points now; `permits` is whether a
@@ -16,6 +27,11 @@ export interface DecisionsConsentData {
   enabled: boolean
   endpoint: string
   configured_endpoint: string
+  /** `configured_endpoint` is a literal loopback address. Absent on an older gateway. */
+  loopback?: boolean
+  /** The gate can ask the configured model now: false only for a local one that does not
+   *  serve on that address. Absent on an older gateway. */
+  serving?: boolean
   permits: boolean
   /** The administrator's policy refuses the configured model, which is why `permits`
    *  is false: not a moved address. Absent on an older gateway. */
@@ -65,6 +81,14 @@ export interface DecisionsConsentData {
    */
   browser?: boolean
   browser_images?: boolean
+  /**
+   * What the browser's steps send the configured address once consent stands for it:
+   * now, or after Decisions is turned on. The gateway's own reading of the recorded
+   * answers, the address and what the model takes. Absent on an older gateway.
+   */
+  browser_sends?: { outlines: boolean; screenshots: boolean }
+  /** Scopes whose earlier grant lapsed: its description left out texts already sent. */
+  lapsed_scopes?: string[]
   /**
    * One row per decision point this GATEWAY ships, projected from the seam's own
    * registry (`decisions/gate.py`). The card lists these rather than an array
@@ -252,15 +276,19 @@ export function createDecisionsEndpoints({ get, post, put, del, j }: ClientTrans
   }
 
   const scopesAndFeedback = {
-    // A SCOPE on its own, with `enabled` deliberately OMITTED and no endpoint echo.
+    // A SCOPE on its own, with `enabled` deliberately OMITTED.
     // A per-point scope switch is not a review of an address, so it must not restate
     // consent to one; the gateway preserves the recorded switch and endpoint for an
     // absent `enabled`, and refuses the write outright (409, or 403 under a
     // governance pin) unless consent is already in force for the address config
     // names. So the omission can only ever move a scope under a consent that
     // already stands.
-    saveDecisionsScope: (scope: string, value: boolean) =>
-      put('/api/decisions/consent', { [scope]: value }).then(j) as Promise<DecisionsConsentData>,
+    // A yes goes in the field that names the description this page shows
+    // (`SCOPE_GRANT_FIELD`); a no goes under the scope's name, which every gateway takes.
+    // A yes also names the address its switch was shown for, which the gateway holds the
+    // configured and the recorded one to (409). A no needs none and is always taken.
+    saveDecisionsScope: (scope: string, value: boolean, endpoint: string) =>
+      put('/api/decisions/consent', value ? { [SCOPE_GRANT_FIELD[scope] ?? scope]: true, endpoint } : { [scope]: false }).then(j) as Promise<DecisionsConsentData>,
     // The prior-conversation CEILING, on the keystone beside the switch it belongs to
     // and NOT through the config route. What it bounds is how much of the conversation
     // leaves the machine, so it is consent, and consent does not live in an
@@ -269,8 +297,8 @@ export function createDecisionsEndpoints({ get, post, put, del, j }: ClientTrans
     // scope omits it -- raising a ceiling is not a review of an address -- so the
     // gateway preserves the recorded switch and endpoint and refuses the write unless
     // consent already stands for the address config names.
-    saveDecisionsHistoryBudget: (chars: number) =>
-      put('/api/decisions/consent', { history_budget_chars: chars }).then(j) as Promise<DecisionsConsentData>,
+    saveDecisionsHistoryBudget: (chars: number, endpoint: string) =>
+      put('/api/decisions/consent', { history_budget_chars: chars, ...(chars > 0 ? { endpoint } : {}) }).then(j) as Promise<DecisionsConsentData>,
     // One reader's verdict on one side of one decision, from the transcript's
     // decision strip. `verdict: null` takes an answer back, which is why the field
     // is nullable rather than absent — the server records the retraction.

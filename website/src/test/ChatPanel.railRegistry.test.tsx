@@ -58,6 +58,8 @@ vi.mock('../api/client', () => ({
     // The Title instructions editor renders once the built-in prompt loads.
     titlePrompt: () => Promise.resolve({ default_instructions: 'Short title.', max_chars: 1000, prompts: [] }),
     patchConfig: () => Promise.resolve({}),
+    // The owner: the Default Approval Mode row renders only for the machine owner.
+    viewerOwnerOk: () => Promise.resolve(true),
     updateDashboardConfig: () => Promise.resolve({}),
     updateVoiceConfig: () => Promise.resolve({}),
     updateSttConfig: () => Promise.resolve({}),

@@ -82,6 +82,7 @@ from kiro_crew.telegram.dispatch import pickers as _pickers
 from kiro_crew.telegram.renderer import _GENERIC_ERROR_TEXT
 from kiro_crew.telegram.renderer import TelegramApprovalDecider as _APPROVAL_REGISTRY
 from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES
+from kiro_crew.tool_grant_launch_audit import session_served_agent
 
 if TYPE_CHECKING:
     from kiro_crew.messaging.transport import InboundMessage
@@ -706,6 +707,9 @@ async def _run_turn(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=agent,
+                # The agent that serves the session, so a bound grant's launch is
+                # checked; the driver moves it on this session's own agent switch.
+                served_agent=_tool_gate.served_agent,  # type: ignore[attr-defined]
                 **hook_gate_kwargs(event),
             )
             denied = result.action == TOOL_DENY
@@ -717,6 +721,8 @@ async def _run_turn(
             if result.action == TOOL_AUTO_APPROVE:
                 return "auto_approve"
             return ""
+
+        _tool_gate.served_agent = session_served_agent(provider)  # type: ignore[attr-defined]
 
         # The hooks match the sender's text as the turn will send it, attachments
         # and quoted reply included.
@@ -734,6 +740,7 @@ async def _run_turn(
             auto_approve_tool=(
                 build_auto_approve(self.ctx_builder) if self._is_owner(user_id) else None
             ),
+            owners_turn=self._is_owner(user_id),
             # /yolo: read the grant per request, not once at boot, so turning
             # it on (or letting it expire) takes effect on the very next tool
             # instead of after a gateway restart. TurnDriver runs the
@@ -768,6 +775,7 @@ async def _run_turn(
             # NAME has no spec file, so its template's hooks would never fire.
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
+            stopped=hook_turn.cancelled,
         )
         # The owner's grants above do not reach work another sender's turn dispatches.
         with owner_grants.withheld_turn(session_key, self._is_owner(user_id)):

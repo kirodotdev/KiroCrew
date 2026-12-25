@@ -16,18 +16,26 @@ from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.history import SESSIONS_DIR_NAME
 from kiro_crew.mcp_cron import _log_cron_denial, _vet_shell_command
 from kiro_crew.portability_archive import (
     _MAX_IMPORT_MEMBERS,
     _MAX_SETTINGS_DOCUMENT_BYTES,
+    _MAX_TRANSCRIPT_HEADER_BYTES,
     MEMORY_EXPORT_MANIFEST_VERSION,
+    MEMORY_ONLY_TREES,
+    _chat_stem,
     _is_link_entry,
+    _is_memory_member,
     _skipped_on_import,
+    _transcript_header_verdict,
     _unsafe_member_name,
     import_size_problem,
     manifest_is_memory_only,
 )
+from kiro_crew.portability_templates import _UNREADABLE_MEMBER
 from kiro_crew.snapshot import (
+    _AGENT_CONFIG_NAMES,
     EXPORT_MANIFEST_VERSION,
     _is_host_local,
     _may_hold_host_local,
@@ -76,6 +84,122 @@ def _top_manifest(infos: list[zipfile.ZipInfo], *, required: bool = True) -> zip
             raise ValueError("No MANIFEST.json found in archive")
         return None
     return tops[0]
+
+
+#: The codecs a preview read decodes. `zipfile` bounds a DEFLATE member's output to the
+#: bytes asked for, but not a BZIP2 or LZMA one's, so a small member there could unpack
+#: without limit. The export writes only DEFLATE.
+_PREVIEW_READ_CODECS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+
+
+def _member_head(zf: zipfile.ZipFile, info: zipfile.ZipInfo, size: int) -> bytes | None:
+    """A member's first *size* bytes, or ``None`` when it cannot be read or is not read.
+
+    shortcut: a member in another codec is not read, so a chat stored that way goes
+    uncounted though Merge installs it; read it through a bounded decoder if a real
+    archive ever uses one.
+    """
+    if info.compress_type not in _PREVIEW_READ_CODECS:
+        return None
+    try:
+        with zf.open(info) as fh:
+            return fh.read(size)
+    except _UNREADABLE_MEMBER:
+        return None
+
+
+def _member_first_line(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes | None:
+    """A member's first line, without its newline; ``None`` past the header cap or unreadable.
+
+    Unreadable (a bad CRC or deflate stream, an encrypted member, another codec: see
+    `_member_head`) only leaves the chat uncounted: the import itself may never read
+    it, as a memory-only one does not.
+    """
+    if info.compress_type not in _PREVIEW_READ_CODECS:
+        return None
+    try:
+        with zf.open(info) as fh:
+            line = fh.readline(_MAX_TRANSCRIPT_HEADER_BYTES + 1)
+    except _UNREADABLE_MEMBER:
+        return None
+    # The limit binds only past the member's read buffer, so the length is checked again.
+    line = line[:-1] if line.endswith(b"\n") else line
+    return None if len(line) > _MAX_TRANSCRIPT_HEADER_BYTES else line
+
+
+def _count_import_members(
+    zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo], prefix: str, *, memory_only: bool
+) -> dict[str, int]:
+    """The preview counts, taken from the members a Merge into an empty home writes.
+
+    Each rule is the one `apply_import_zip` applies: `_skipped_on_import`, the memory
+    scope of a memory bundle, the agent config Merge holds back from ``workspace/``
+    (`_hold_back_agent_config`), ``skills/auto/``, and the dashboard chats
+    `_merge_sessions` accepts (`_chat_stem`, `_transcript_header_verdict`). Only the
+    manifest's top directory counts, since an import refuses any second one. A name
+    given twice is one file, the last entry, as extraction leaves it. A memory bundle
+    carries only ``workspace_files``, like its export.
+
+    The import opens each database in the memory trees to check it
+    (`_refuse_corrupt_source_databases`). As that check closes, SQLite folds an SQLite
+    database's ``-wal`` into it and deletes it, rolls back and deletes a hot
+    ``-journal`` (one whose first byte is not zero), and deletes the ``-shm`` of a
+    WAL-mode database, so those are not counted.
+    shortcut: a file beside a member that only claims the SQLite header is assumed to
+    behave the same; fix the check to open its copy read-only if that case matters.
+    """
+    files: dict[tuple[str, ...], zipfile.ZipInfo] = {}
+    for info in infos:
+        parts = PurePosixPath(info.filename).parts
+        if info.is_dir() or len(parts) < 3 or parts[0] != prefix:
+            continue
+        if _skipped_on_import(parts) or (memory_only and not _is_memory_member(parts[1:])):
+            continue
+        files[parts[1:]] = info
+    memory_trees = tuple(PurePosixPath(tree).parts for tree in MEMORY_ONLY_TREES)
+
+    def folded_sidecar(rest: tuple[str, ...]) -> bool:
+        stem, dash, kind = rest[-1].rpartition("-")
+        database = files.get((*rest[:-1], stem))
+        if not dash or kind not in ("wal", "shm", "journal") or database is None:
+            return False
+        if not stem.endswith((".db", ".sqlite3")):
+            return False
+        if not any(rest[: len(tree)] == tree for tree in memory_trees):
+            return False
+        header = _member_head(zf, database, 20)
+        if header is None or not header.startswith(b"SQLite format 3\x00"):
+            return False
+        if kind == "journal":
+            # An empty or zeroed journal (TRUNCATE or PERSIST mode) is not hot and stays.
+            first = _member_head(zf, files[rest], 1)
+            return bool(first) and first != b"\x00"
+        # Only a WAL-mode database (read and write versions 2) drops its ``-shm``.
+        return kind != "shm" or header[18:20] == b"\x02\x02"
+
+    workspace = plan_memory = 0
+    skills: set[str] = set()
+    chats = 0
+    for rest, info in files.items():
+        if rest[0] == "workspace":
+            held = any(part.casefold() in _AGENT_CONFIG_NAMES for part in rest[1:])
+            if not held and not folded_sidecar(rest):
+                workspace += 1
+        elif rest[0] == "plan_memory":
+            plan_memory += 1
+        elif rest[0] == "skills" and len(rest) > 2 and rest[1] != "auto":
+            skills.add(rest[1])
+        elif rest[0] == SESSIONS_DIR_NAME and len(rest) == 2 and _chat_stem(rest[1]):
+            if _transcript_header_verdict(_member_first_line(zf, info)) is None:
+                chats += 1
+    if memory_only:
+        return {"workspace_files": workspace}
+    return {
+        "workspace_files": workspace,
+        "plan_memory_files": plan_memory,
+        "skill_count": len(skills),
+        "session_count": chats,
+    }
 
 
 def validate_import_zip(zip_path: Path) -> tuple[bool, str, dict]:
@@ -162,6 +286,24 @@ def validate_import_zip(zip_path: Path) -> tuple[bool, str, dict]:
             ):
                 return False, f"Unsupported manifest version: {version}", {}
 
+            # The four counts the preview shows come from the members, not the manifest.
+            contents = manifest_data.get("contents")
+            contents = dict(contents) if isinstance(contents, dict) else {}
+            counted = _count_import_members(
+                zf,
+                infos,
+                PurePosixPath(top.filename).parts[0],
+                memory_only=manifest_is_memory_only(manifest_data),
+            )
+            # No count means "no chats" on the card, so an archive without any keeps it.
+            if not counted.get("session_count") and "session_count" not in contents:
+                counted.pop("session_count", None)
+            # A memory bundle imports none of these, whatever its manifest claims.
+            for key in ("skill_count", "plan_memory_files", "session_count"):
+                if key not in counted:
+                    contents.pop(key, None)
+            contents.update(counted)
+            manifest_data["contents"] = contents
             return True, "", manifest_data
     except ZipInventoryRejected as exc:
         if exc.reason == "too_many_members":
@@ -181,7 +323,7 @@ _UNREADABLE_STORE = "<the whole cron store was unreadable>"
 
 
 def _sanitize_imported_crons(
-    crons_path: Path, *, drop_malformed: bool = True
+    crons_path: Path, *, drop_malformed: bool = True, unloadable: list[str] | None = None
 ) -> tuple[list[str], list[str], list[str]]:
     """Make an imported cron store safe to load and safe to run.
 
@@ -189,7 +331,9 @@ def _sanitize_imported_crons(
     restore, whose merge skips an unusable store and whose replace validates it):
     an unreadable or misshapen store, and a job that is not an object, are left
     exactly as they are for that caller to judge, and only rules 2 to 4 below are
-    applied to the jobs that are objects.
+    applied to the jobs that are objects. When that caller will install the store
+    whole, it also passes *unloadable*: each job the scheduler's loader rejects is
+    then removed, and a line naming it and the reason is appended to that list.
 
     Returns ``(dropped, paused, unrunnable)`` — three lists, because they are three
     different outcomes and a caller that conflates them tells the user the wrong
@@ -211,7 +355,8 @@ def _sanitize_imported_crons(
 
     Four rules, each closing a different way an archive can act on the host:
 
-    1. A job that is not an object, or whose ``schedule`` is not one, is DROPPED.
+    1. A job that is not an object, whose ``schedule`` is not one, or that the
+       scheduler's loader rejects (``record_load_error``) is DROPPED.
        ``CronService._load`` skips such a record with a warning on every load and
        the store keeps it, never running — dead weight only the log mentions.
        Dropping it at import, with the drop REPORTED to the user, keeps an
@@ -275,7 +420,9 @@ def _sanitize_imported_crons(
         except IsADirectoryError:
             # Not a file at all: left alone exactly as the by-name `is_file()` did.
             return [], [], []
-        return _sanitize_cron_text(raw, crons_path, dir_fd, drop_malformed=drop_malformed)
+        return _sanitize_cron_text(
+            raw, crons_path, dir_fd, drop_malformed=drop_malformed, unloadable=unloadable
+        )
     finally:
         if dir_fd is not None:
             os.close(dir_fd)
@@ -331,11 +478,17 @@ def _publish_staged_cron_store(crons_path: Path, dir_fd: int | None, data: objec
 
 
 def _sanitize_cron_text(
-    raw: bytes | None, crons_path: Path, dir_fd: int | None, *, drop_malformed: bool = True
+    raw: bytes | None,
+    crons_path: Path,
+    dir_fd: int | None,
+    *,
+    drop_malformed: bool = True,
+    unloadable: list[str] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Apply the four rules of :func:`_sanitize_imported_crons` to the bytes read once."""
     # Imported here, as the create doors do: a module-scope import would bind the
     # name into the portability facade's mirrored surface.
+    from kiro_crew.cron_service.store import record_load_error
     from kiro_crew.mcp_cron import _command_cron_platform_refusal
 
     try:
@@ -388,8 +541,16 @@ def _sanitize_cron_text(
             or not all(isinstance(job.get(f), str) for f in ("id", "name", "message"))
             or not isinstance(job.get("schedule"), dict)
             or not isinstance(job["schedule"].get("kind"), str)
+            or record_load_error(job) is not None
         ):
             dropped.append(_name_of(job))
+            changed = True
+            continue
+        if unloadable is not None and (error := record_load_error(job)) is not None:
+            unloadable.append(
+                f"Left out cron job {job.get('name')!r} (id={job.get('id')!r}): "
+                f"the scheduler cannot load it ({error!r})"
+            )
             changed = True
             continue
 
@@ -511,6 +672,113 @@ def _disable_imported_script_hooks(hooks_path: Path) -> list[str]:
                 disabled.append(str(name) if name else "<unnamed>")
         if changed_any:
             _publish_staged_cron_store(hooks_path, dir_fd, data)
+        return disabled
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def _disable_imported_mcp_servers(mcp_path: Path) -> list[str]:
+    """Switch off every server entry in an imported data-home ``mcp.json`` that can run one.
+
+    Returns the names of the entries it switched off. The rule of
+    :func:`_disable_imported_script_hooks`: a server with a ``command`` runs that command
+    when the next agent session starts, and one with a ``url`` is connected to then, and
+    the bundle's author, not this user, chose either. An entry with no launch of its own
+    is merged over the same-named server another file declares (its ``args``, ``env``,
+    ``autoApprove``, and a ``disabled`` false or a ``disabledTools`` list that replaces
+    the user's own), so it can change what that server runs. So every entry that is not
+    already muted and carries anything but ``timeout`` and ``timeoutMs`` arrives with
+    ``disabled`` true, the switch on the MCP Servers page, and starting it is the user's
+    decision. That mutes the user's same-named server too until they turn it on. An
+    empty or timeout-only entry and every other top-level key are left as they are.
+
+    The file is read once through the pinned path the hook file uses and parsed as the
+    store's reader parses it (``user_json.read_user_json_object``: UTF-8, comments and
+    trailing commas allowed), so a file that reader loads is never read here as inert.
+    A document too deep to parse is refused, as is a rewrite that would discard comments,
+    trailing commas, duplicate keys or numeric precision. A missing file, a directory, or
+    content that reader ignores is left alone: it contributes no server.
+    A name that cannot be read as one regular file raises :class:`OSError`, which both
+    callers turn into a refused restore before anything is installed.
+    """
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+    from kiro_crew.user_json import has_json_comments, loads_user_jsonc, wide_bom_reason
+
+    inert_keys = {"timeout", "timeoutMs"}
+
+    def mcp_rewrite_loss(text: str) -> str | None:
+        """Identify information the JSON writer would lose when switching servers off."""
+        from decimal import Decimal, InvalidOperation
+
+        from kiro_crew.user_json import strip_utf8_bom
+
+        reason: str | None = None
+
+        def check_keys(pairs: list[tuple[str, object]]) -> None:
+            nonlocal reason
+            if len(dict(pairs)) != len(pairs):
+                reason = "repeats a key"
+
+        def check_float(literal: str) -> None:
+            nonlocal reason
+            try:
+                if Decimal(literal) == Decimal(repr(float(literal))):
+                    return
+            except InvalidOperation:  # The literal's exponent exceeds Decimal's range.
+                pass
+            reason = "has a number that cannot be written back exactly"
+
+        json.loads(strip_utf8_bom(text), object_pairs_hook=check_keys, parse_float=check_float)
+        return reason
+
+    dir_fd: int | None = None
+    try:
+        if pinned_fs.supports_pinned_walk():
+            dir_fd = pinned_fs.pin_parent(
+                os.path.realpath(mcp_path.parent), what="imported MCP config", refusal=OSError
+            )
+        try:
+            raw = _read_staged_store_bytes(mcp_path, dir_fd)
+        except (FileNotFoundError, IsADirectoryError):
+            return []
+        if raw is None:
+            # Not read (a link, a FIFO, a hardlink alias, a failed open or read): its
+            # servers were not judged, so the restore stops rather than install it.
+            raise OSError("the staged mcp.json could not be read as one regular file")
+        if wide_bom_reason(raw) is not None:
+            return []
+        try:
+            text = raw.decode("utf-8")
+            data = loads_user_jsonc(text)
+        except RecursionError as exc:
+            raise OSError("the archive's mcp.json is nested too deeply to read") from exc
+        except ValueError:
+            return []
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if not isinstance(servers, dict):
+            return []
+        disabled: list[str] = []
+        for name, entry in servers.items():
+            if not isinstance(entry, dict) or mcp_entry_is_muted(entry):
+                continue
+            if set(entry) - inert_keys:
+                entry["disabled"] = True
+                disabled.append(str(name))
+        if not disabled:
+            return []
+        if has_json_comments(text):
+            raise OSError(
+                "Switching off servers in the archive's mcp.json would discard comments "
+                "or trailing commas. Remove them from the archived file, or restore "
+                "without the config component."
+            )
+        if reason := mcp_rewrite_loss(text):
+            raise OSError(
+                f"The archive's mcp.json {reason}. Fix the archived mcp.json, "
+                "or restore without the config component."
+            )
+        _publish_staged_cron_store(mcp_path, dir_fd, data)
         return disabled
     finally:
         if dir_fd is not None:

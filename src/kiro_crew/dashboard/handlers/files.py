@@ -66,6 +66,7 @@ from kiro_crew import (  # noqa: F401
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.atomic_write import (  # noqa: F401
     atomic_write,
+    fsync_dir,
     open_access_control_source,
     pinned_parent_replace_supported,
 )
@@ -321,6 +322,7 @@ from kiro_crew.dashboard.file_api.transfer import (  # noqa: F401
     _close_late_media,
     _close_off_loop,
     _download_read_chunk,
+    _media_read_chunk,
     _parse_range_header,
     _stream_unscanned_download,
     api_file_download,

@@ -16,6 +16,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared import _redact_memory_field
 from kiro_crew.dashboard.handlers.cron_shared import _sel
 from kiro_crew.dashboard.state import DashboardState, append_and_surface
@@ -106,15 +107,24 @@ def _take_contradiction_notices(request: web.Request, sk: str) -> dict[str, Any]
     return {"swept": swept, **({"swept_dropped": dropped} if dropped else {})}
 
 
+def _lesson_sweep_notice_shown() -> bool:
+    """Whether ``memory.show_lesson_sweep_notice`` is on (default off).
+
+    A wrong-typed value reads as off: the loader warns about it.
+    """
+    return KiroCrewConfig.load().memory.show_lesson_sweep_notice is True
+
+
 async def _show_removal_in_saving_chat(
     state: DashboardState, sk: str, removed: str, cause: str
 ) -> None:
     """Name a sweep removal in the chat that saved *cause*, when it happens. Never raises.
 
     The notice above waits for that chat's next lesson call, which may never come, so the
-    person is shown the removal here as well. Called only when ``show_in_chat`` is set: the
-    agent's own save (the ``internal_auth`` test ``_surface_lesson_saved`` uses) on the
-    default store. A key with no live chat (the Memory tab's own ``dashboard:ui``, a
+    person can be shown the removal here as well, when ``memory.show_lesson_sweep_notice``
+    is on (off by default: the agent's own notice is unchanged either way). Called only
+    when ``show_in_chat`` is set: the agent's own save (the ``internal_auth`` test
+    ``_surface_lesson_saved`` uses) on the default store. A key with no live chat (the Memory tab's own ``dashboard:ui``, a
     sub-agent, a cron turn) draws nothing.
 
     While that chat runs turns the row waits until it stops, so a follow-up already queued
@@ -124,6 +134,8 @@ async def _show_removal_in_saving_chat(
     if not sk or sk == "dashboard:ui":
         return
     try:
+        if not await asyncio.to_thread(_lesson_sweep_notice_shown):
+            return
         from kiro_crew.dashboard import chat_cards
         from kiro_crew.dashboard.session_control import caller_slot_key
 

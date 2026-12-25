@@ -33,18 +33,23 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import sandbox_windows_launcher as launcher
 from kiro_crew.config.paths import config_dir
-from kiro_crew.sandbox_argv import (
-    _LAUNCHER_INTERPRETER_FLAGS,
+from kiro_crew.sandbox_argv import _LAUNCHER_INTERPRETER_FLAGS
+from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox
+from kiro_crew.sandbox_run_dir import (
     _SANDBOX_ARTIFACT_PREFIX,
     _WINDOWS_MASK_PLAN_SUFFIX,
     _ensure_run_dir,
 )
-from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox
+from kiro_crew.sandbox_seals import (
+    _default_kiro_hooks_dirs,
+    _resolved_kiro_hooks_targets,
+)
 from kiro_crew.sandbox_tiers import (
     _IN_SANDBOX_LEVEL_VAR,
     _IN_SANDBOX_MARKER,
     _gateway_package_dir,
     _mode_to_level,
+    _resolved_kiro_agents_targets,
     effective_sandbox_mode,
 )
 
@@ -148,6 +153,27 @@ def _resolved(paths: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(os.path.realpath(path) for path in paths if os.path.isabs(path)))
 
 
+def _kiro_homes() -> list[str]:
+    """The Kiro homes (``~/.kiro``, and ``KIRO_HOME`` when it is set), links resolved:
+    the folder each default hooks folder sits in."""
+    return _resolved(os.path.dirname(d) for d in _default_kiro_hooks_dirs())
+
+
+def _kiro_cli_folders() -> list[str]:
+    """The folders Kiro loads hooks, agents and settings from, links resolved.
+
+    The agents and hooks folders come from the resolvers the Linux and macOS plan
+    seals them with (``sandbox_argv``'s ``kiro_cli_targets``), so a folder one of them
+    adds reaches the mask too. The agents and settings folders of each Kiro home are
+    named as well, so a home whose agents folder the resolvers do not name (``~/.kiro``
+    when ``KIRO_HOME`` is set) keeps all three.
+    The launcher refuses a folder the harness writes that is, or sits in, one of these,
+    or is a Kiro home (:func:`_kiro_homes`).
+    """
+    folders = [os.path.join(h, name) for h in _kiro_homes() for name in ("agents", "settings")]
+    return _resolved([*_resolved_kiro_agents_targets(), *_resolved_kiro_hooks_targets(), *folders])
+
+
 def mask_argv(
     argv: Sequence[str],
     *,
@@ -170,7 +196,10 @@ def mask_argv(
     session works in, which the launcher refuses when it is, or holds, the user
     folder or the data home. The plan also names the folders this gateway's own
     program runs from (its package, its interpreter's environment): a folder the
-    harness writes must neither hold one nor sit in one. The data-home leaves the mask
+    harness writes must neither hold one nor sit in one. It names the folders Kiro
+    loads hooks, agents and settings from (:func:`_kiro_cli_folders`), which such a
+    folder must neither be nor sit in, and the Kiro homes that hold them, which it must
+    not be (:func:`_kiro_homes`). The data-home leaves the mask
     leaves unlabelled (``WINDOWS_MASK_UNHIDDEN_LEAVES``) count as program folders too.
     Its ``ceiling`` lists the policy files the governance variables name that are
     regular files, as their loader spells them and resolved, and its ``own_hosts``
@@ -220,6 +249,8 @@ def mask_argv(
                 ),
             )
         ),
+        "kiro_cli": _kiro_cli_folders(),
+        "kiro_home": _kiro_homes(),
         "set_env": {
             _IN_SANDBOX_MARKER: "1",
             _IN_SANDBOX_LEVEL_VAR: _mode_to_level(effective_sandbox_mode(mode)),
