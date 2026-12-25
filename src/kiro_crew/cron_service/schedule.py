@@ -52,9 +52,9 @@ _MAX_MEMOIZED_CRON_EXPRESSION_LENGTH = 256
 # daily-sized cap within days). Bounding by wall-clock time removes the coupling
 # entirely — a daily cron and a */5 cron both simply look ~2 years ahead for the
 # next non-skipped fire. A large absolute iteration ceiling remains ONLY as an
-# anti-infinite-loop safety net for a pathological all-skipped sub-minute
-# schedule; realistic skip_dates lists are short (hand-entered) and exit far
-# sooner, so the horizon is the binding constraint in every practical case.
+# anti-infinite-loop safety net: the cron walk takes one step for each skipped
+# date, so the horizon is the binding constraint whatever the schedule's
+# granularity.
 _MAX_SKIP_DATE_HORIZON_SECS = 2 * 365 * 24 * 3600  # ~2 years of look-ahead
 _MAX_SKIP_DATE_LOOKAHEAD = 500_000  # absolute safety ceiling (anti-infinite-loop)
 
@@ -905,7 +905,7 @@ def _next_cron_boundary_ts(job: CronJob, now: float) -> float | None:
     For TIMER ARMING only. It answers "when is the next minute this expression
     matches" with a single ``croniter.get_next`` -- O(1), no ``skip_dates``
     traversal -- so a job with many ``skip_dates`` cannot make the on-loop
-    re-arm walk up to ``_MAX_SKIP_DATE_LOOKAHEAD`` occurrences. ``skip_dates`` is
+    re-arm walk a step for each skipped date. ``skip_dates`` is
     still enforced at fire time by :meth:`CronService._is_due`, so a wake that
     lands on a skipped boundary is a cheap no-op that re-arms to the following
     boundary. Returns ``None`` for a non-cron or invalid expression, or when the
@@ -998,26 +998,37 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
             # Advance past any skip_dates, bounded by a wall-clock horizon so the
             # bound does not depend on schedule granularity (a daily and a */5
             # cron both look ~2 years ahead). The iteration count is only a hard
-            # safety ceiling against a pathological all-skipped sub-minute config.
+            # safety ceiling: a skipped date costs one step, so the horizon ends
+            # the walk first.
             horizon = now + _MAX_SKIP_DATE_HORIZON_SECS
             for _ in range(_MAX_SKIP_DATE_LOOKAHEAD):
                 nxt = _next_wall_clock_ts(cron, tz, now)
                 _BAD_CRON_WARNED.pop(_no_next_run_key(job.id), None)
-                # The slot that repeats the last run's occurrence in a new host zone
-                # is not its next run (see _already_ran_by_wall_clock).
-                if _already_ran_by_wall_clock(job, seams.datetime.fromtimestamp(nxt, tz=tz)):
-                    continue
-                if not job.skip_dates:
-                    return nxt
-                if nxt > horizon:
+                local = seams.datetime.fromtimestamp(nxt, tz=tz)
+                if job.skip_dates and nxt > horizon:
                     logger.warning(
                         "No valid next run within ~2y horizon for job %s (all dates skipped)",
                         job.id,
                     )
                     return None
-                local_date = seams.datetime.fromtimestamp(nxt, tz=tz).strftime("%Y-%m-%d")
-                if local_date not in job.skip_dates:
-                    return nxt
+                if job.skip_dates and local.strftime("%Y-%m-%d") in job.skip_dates:
+                    # No slot of a skipped date is a run, so the walk goes on from
+                    # that date's last second without asking more of the slot: one
+                    # step a skipped date, whatever the schedule's granularity.
+                    # Where the clock jumps forward into midnight, 23:59:59 is a
+                    # wall time it jumps over and the slots there fall on the next
+                    # date; fold=1 reads it as an instant before the jump, and the
+                    # walk goes on from that instant's wall time.
+                    end = local.replace(hour=23, minute=59, second=59, fold=1).timestamp()
+                    cron.set_current(
+                        seams.datetime.fromtimestamp(end, tz=tz).replace(tzinfo=None), force=True
+                    )
+                    continue
+                # The slot that repeats the last run's occurrence in a new host zone
+                # is not its next run (see _already_ran_by_wall_clock).
+                if _already_ran_by_wall_clock(job, local):
+                    continue
+                return nxt
             logger.warning(
                 "No valid next run within %d-iteration safety cap for job %s (all dates skipped)",
                 _MAX_SKIP_DATE_LOOKAHEAD,
@@ -1314,8 +1325,8 @@ def next_wake_secs(jobs: Iterable[CronJob], claimed: Container[str], now: float)
             # gap can straddle a cron's single matching minute and drop the
             # occurrence, most visibly on low-frequency crons. Use the
             # skip-free boundary helper: it is O(1), so a job with many
-            # skip_dates cannot make this on-loop re-arm traverse up to
-            # _MAX_SKIP_DATE_LOOKAHEAD occurrences. skip_dates is enforced at
+            # skip_dates cannot make this on-loop re-arm take a step for
+            # each skipped date. skip_dates is enforced at
             # fire time by is_due; a wake on a skipped boundary is a no-op
             # that re-arms to the next one. _effective_delay() still caps the
             # armed delay at _TIMER_POLL_SECS so an externally-added job is

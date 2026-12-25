@@ -219,6 +219,8 @@ Preview a script cron locally with real MCP tools. Notifications are printed ins
 kirocrew cron preview ~/.kiro/crew/crons/my.py:run --message "arguments for ctx.message"
 ```
 
+The preview makes the same check of the script file as a scheduled run. A script that check refuses is not run: the preview prints the refusal and exits 1.
+
 Run the preview from your own terminal. On macOS, a preview started inside a sandbox, such as an agent's shell, cannot start a local MCP server's own sandbox inside it, so its `ctx.call_tool` calls to local servers fail, and the preview ends with a note on stderr that says so, even when the script caught the error. An agent tests a script with a one-shot `cron_add` job or with `cron_trigger` instead; both are real runs, made by the gateway.
 
 ### A long job that must outlive the chat
@@ -292,6 +294,8 @@ cron_add(
 | `persistent_session: true` (default) | `cron:{id}` (stable) | Accumulates across runs; `last_result` is carried as fenced reference data ahead of the request | Digests, trend tracking |
 | `persistent_session: false` | `cron:{id}:{uuid}` (fresh each run) | Clean slate, no `last_result` | Polling, scanners, alerting |
 
+On the Schedule page the switch is **Fresh session each run** in the job form, for a new job and an existing one; it works for a job that runs often. Results you acknowledged are still given to later runs. A reminder (`notify_only`) starts no session, so its form has no such switch. **Minimal context** is a different setting: it trims what each run is given, and its runs still share one session.
+
 A multi-agent job (an app cron's `agent_sequence`) gives each agent its own session: `cron:{id}:{agent}` when persistent, and a fresh `cron:{id}:{uuid}` for each agent on every run when `persistent_session` is false.
 
 The reaper tracks per-run session keys so it can still SIGKILL stuck ephemeral sessions.
@@ -319,7 +323,7 @@ It implies `persistent_session: false` when that is omitted, and `persistent_ses
 
 Each run of a stateless job (`persistent_session: false`) writes its own transcript, `cron_<job id>_<run id>.jsonl` (each id 8 hex characters), at the top of the sessions folder, `~/.kiro/crew/sessions/` (under `KIROCREW_HOME` when it is set). The job's own `cron_<job id>.jsonl` is not one of them and is never removed by this cleanup. The gateway's cron reaper runs the cleanup 5 minutes after the gateway starts and then once an hour. A pass removes a run transcript once it has not been written for 7 days, or once the same job has 20 newer run transcripts. It keeps a run that is still going, a pinned transcript, and a `new_chat_per_run` run's transcript that opened a tab. Each pass writes one line to `gateway.log`: `Cron run transcript prune: removed <n> of <m> run transcript(s) in <sessions folder>`.
 
-On the Schedule page the switch is **Start each run in a new chat** in the job form. Turn it on when you create the job. A job that already starts a fresh session every run can turn it on or off when you edit it; a job that keeps one session cannot, so create a new job for it.
+On the Schedule page the switch is **Start each run in a new chat** in the job form. Turn it on when you create the job, and the job starts a fresh session every run. On an existing job that keeps one session, turn on **Fresh session each run** first. For a job that runs more than once a day, use **Fresh session each run** alone: each run gets a fresh session without a tab.
 
 ### A Fresh Tab After You Close It (`on_tab_close`)
 

@@ -68,6 +68,16 @@ crashes, data loss, corruption, and guard clauses / validation / error handling
 removed without a compensating replacement. These are the classes that matter
 most; they are not a closed list.
 
+Also record a **crew-log history read**: a change under
+`src/kiro_crew/crew_log/`, or a caller that reads the crew log, that adds a
+read or a writer job whose count grows with the units or entries a
+slot has retained. The log is append-only and every read continues from its
+saved state and watermark (docs/system-specs/modules/crew-log-projection.md
+§ 4.1), on a carry, maintenance, fallback or cold path as much as the hot one.
+A long-lived slot is the concrete Input; Outcome is the consequence the call path
+shows: a stalled read or backfill, held writer time, waiting appends or a
+rolled-back write. Name only one the path establishes.
+
 **Lens 2 — repository rules.** Read both base-branch snapshots:
 
 ```
