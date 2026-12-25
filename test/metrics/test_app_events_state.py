@@ -82,15 +82,30 @@ def test_a_name_published_while_forgetting_is_kept(monkeypatch):
     assert "app-a" in app_consent._named
 
 
-def test_a_pass_that_did_not_scan_forgets_nothing(tmp_path, monkeypatch):
-    """With no app declaring telemetry the pass reads no install record, so it cannot tell
-    a shipped built-in (named, no folder) from a removed app: it forgets nothing."""
+def test_a_pass_whose_scan_fails_forgets_nothing(tmp_path, monkeypatch):
+    """Without a scan of the install records the pass cannot tell a shipped built-in (named,
+    no folder) from a removed app: it forgets nothing."""
+    _scan(monkeypatch, {"app-a": "1.0.0"})
+    _scan(monkeypatch, {})
+
+    def unreadable():
+        raise OSError(errno.EIO, "apps folder not listed")
+
+    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", unreadable)
+    monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **kw: [])
+    monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda app: tmp_path / app)
+    ae.drain_once()
+    assert "app-a" in app_consent._named
+
+
+def test_a_removed_app_is_forgotten_with_no_app_declaring_telemetry(tmp_path, monkeypatch):
+    """The last app that declared telemetry was removed: the pass still scans, and forgets."""
     _scan(monkeypatch, {"app-a": "1.0.0"})
     _scan(monkeypatch, {})
     monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **kw: [])
     monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda app: tmp_path / app)
     ae.drain_once()
-    assert "app-a" in app_consent._named
+    assert "app-a" not in app_consent._named
 
 
 def test_an_installed_or_named_app_keeps_its_name(tmp_path, monkeypatch):

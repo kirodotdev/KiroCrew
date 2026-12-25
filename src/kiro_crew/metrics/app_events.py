@@ -1020,7 +1020,12 @@ def _forget_removed(app_root: Callable[[str], Path]) -> None:
         except ValueError:  # a name no app folder can have: nothing of it can be queued
             gone.append(app)
             continue
-        if _forgettable(root):
+        try:
+            forgettable = _forgettable(root)
+        except Exception:  # one odd folder must not keep every other name
+            logger.debug("app telemetry: a removed app's folder not checked", exc_info=True)
+            continue
+        if forgettable:
             gone.append(app)
     if gone and app_consent.forget(gone, gone_now):
         app_consent.persist()
@@ -1069,8 +1074,13 @@ def drain_once() -> int:
         recorded += drain_app(name, root / "data", spec, app_root=root)
     _prune(drained, listed)
     try:
-        # shortcut: only a pass that scanned forgets, so with no app declaring telemetry the
-        # epoch keeps removed apps' names until its next renewal; scan here too if that grows.
+        # Only a pass whose scan read the install records forgets: before one, a shipped
+        # built-in has no name yet. A pass with no app declaring telemetry scans only while
+        # the epoch keeps a name with no public id now, a removed app's or a private one's.
+        from kiro_crew.metrics import app_consent
+
+        if not scanned and any(_label(app) is None for app in app_consent.named_apps()):
+            scanned = feature_usage.refresh_public_app_ids() is not None
         if scanned:
             _forget_removed(app_dir)
     except Exception:
