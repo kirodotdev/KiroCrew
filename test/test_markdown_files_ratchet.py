@@ -25,7 +25,7 @@ import source_corpus
 MARKDOWN_PER_DIR: dict[str, int] = {
     ".": 10,
     ".github": 1,
-    ".github/review-prompts": 17,
+    ".github/review-prompts": 18,
     ".kiro/specs/agent-workspace-bindings": 1,
     ".kiro/specs/app-builder-kit": 3,
     ".kiro/specs/app-sdk-gateway-hooks": 3,
