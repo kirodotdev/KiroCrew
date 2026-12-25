@@ -62,9 +62,11 @@ them). A turn of 499 or more tool rows pushes its own request out of the 500-row
 window, and `is_turn_interrupted` still reads a trailing error row there as an
 interruption, so the bulk Resume offers the chat. An error row or notices alone
 over older rows stay refused with `slot_empty`. `continue_slot_turn` applies the
-same guard and reads that request from the saved rows off the loop, only for its
-Dashboard-card mark and for whether its turn took no chat mode, which the
-continuation keeps (`archived_prefix.RequestMarks`). The request is the prompt that
+same guard and reads that request from the saved rows off the loop
+(`archived_prefix.continued_request_marks`), only for its Dashboard-card mark and for
+whether its turn took no chat mode, which the continuation keeps, and for whether it is
+an app's (`crew_api_app_turn.app_request_replay_refused`), which refuses the Continue
+(`archived_prefix.RequestMarks`). The request is the prompt that
 opened the turn (`archived_prefix.is_opener_row`): a steer (`meta.steer`) belongs to
 the turn it went into, and neither it nor a sub-agent completion stored under `user`
 stands for the request. The older rows are read when the window holds no such prompt.

@@ -1089,9 +1089,19 @@ record is process-local, like the pressure hold's clocks.
   share, a ROOT start of a lane already running at least its own share waits as
   a memory wait, whatever the host reads, and no reading is taken: the cause is
   `lane_share`, the SEL outcome `deferred_lane_share`, the label `low_memory`
-  with no figures, the detail "waiting for its turn: subagents in another lane
+  with no figures and `cause: lane_share`, the detail "waiting for its turn: subagents in another lane
   are waiting to start and this lane already runs its share
-  (agent.lane_weights)". Neither the detail nor the SEL outcome names memory,
+  (agent.lane_weights)" (`LANE_SHARE_DETAIL`). The chip words that label as
+  "waiting for their turn", and the chat sidebar row as "Others go first"
+  (its first word differs from "Waiting for free RAM", since a narrow sidebar
+  cuts the label), never as a memory shortage. A start the share still holds when its
+  wait reaches `agent.subagent_queue_max_wait_secs` ends as
+  `LANE_SHARE_NEVER_STARTED` ("never started: waiting for its turn (...); retry
+  once a running agent finishes") instead of `QUEUED_WAIT_EXPIRED_TEXT`: the
+  deferral in force at that re-check decides (`queued_wait_expired_text`, read
+  off the gate's detail for a start with no durable row and off the newest
+  `deferred` event's `reason` for a durable one), so a start the share held
+  until another lane's wait ended and the floor then held names memory. Neither the detail nor the SEL outcome names memory,
   since the host may have plenty free while the share holds, and the detail
   says lane, not chat, since one person's chats share a lane under Shared Crew
   and background jobs share the system lane. A lane's share is its `agent.lane_weights` weight's
@@ -1200,14 +1210,18 @@ It keeps a start (`_memory_pressure_holds`) when, in addition:
   so a mixed wave's "finished" header cannot hide it and the retry is not read
   as automatic. Each note names the reason its members ended with: the card
   tells this terminal from the low-memory expiry (`QUEUED_WAIT_EXPIRED_TEXT`)
-  by `neverStartedPressurePrefix` in the same file, and gives each its own
+  by `neverStartedPressurePrefix` in the same file, and the per-lane share's
+  (`LANE_SHARE_NEVER_STARTED`, which opens "never started: waiting for its
+  turn") by `neverStartedLaneSharePrefix`, and gives each its own
   counted note. The Subagents panel heads such a run "Never started", not
   "Error", and replaces the backend terminal (written for the parent agent,
   Slack and the CLI, none of which has the control) with a sentence naming the
   same reason and the Retry failed control; it still counts under Retry failed,
   which is the way out that sentence names. The wave digest the parent reads says the same after its tally,
   "K of the ❌ never started", counting members whose error opens with
-  `NEVER_STARTED_MEMORY_PREFIX`, the opening words of both memory terminals (a refusal is not counted, since resubmitting it
+  `NEVER_STARTED_MEMORY_PREFIX`, the opening words of both memory terminals; members whose error
+  opens with the per-lane share's `NEVER_STARTED_LANE_SHARE_PREFIX` are counted on a line of
+  their own that says to resubmit them "once a running agent finishes" (a refusal is not counted, since resubmitting it
   would only be refused again; a member the spent episode ended at once IS
   counted, so the line says to resubmit them "once memory eases", since a
   resubmit while that episode lasts is ended at once too), so the parent
@@ -4973,6 +4987,10 @@ Specified in [taskq.md](taskq.md); this section is the manager's side of it.
   accepts in flight and rows the pump has popped are excluded. Each failed row is reported
   through `_report_queued_stop(params, error=QUEUED_WAIT_EXPIRED_TEXT)`: the
   queued-stop report with `never started: waiting for memory (not enough memory freed up in time); retry once memory frees up` as its `error`
+  (`LANE_SHARE_NEVER_STARTED` instead for a row whose newest `deferred` event
+  carries the per-lane share's sentence; the store row is failed with the same
+  text, and the owed-report replay reports each row with the error its
+  terminal `transition` recorded)
   (outcome `failed`), so batch accounting, the digest and a waiting parent's wake
   are the stop's, and so is the depth: `_report_queued_stop` re-publishes the
   parent's queued depth itself, once per row and before the terminal record is

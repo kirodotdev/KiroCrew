@@ -1239,9 +1239,11 @@ class TestGatewayMetrics:
         assert _payload(resp)["running"] is False
 
     @pytest.mark.asyncio
-    async def test_merges_the_pool_snapshot_and_drops_the_type_tag(self) -> None:
+    @pytest.mark.parametrize("adopted", [False, True])
+    async def test_merges_the_pool_snapshot_and_drops_the_type_tag(self, adopted: bool) -> None:
         manager = MagicMock()
-        manager.is_running = True
+        manager.is_running = not adopted
+        manager._adopted = adopted
         manager.stats = AsyncMock(
             return_value={
                 "type": "pool_stats",
@@ -1258,21 +1260,48 @@ class TestGatewayMetrics:
         assert body["backends"][0]["server"] == "slack-mcp"
         assert "type" not in body  # internal envelope tag never leaks
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("adopted", [False, True])
+    @pytest.mark.parametrize(("snap", "status"), [({}, 503), ({"backends": []}, 200)])
+    async def test_an_unread_pool_is_an_error_not_an_empty_pool(
+        self, snap: dict, status: int, adopted: bool
+    ) -> None:
+        stats = AsyncMock(return_value=snap)  # and no ping: the route must not need one
+        manager = SimpleNamespace(is_running=not adopted, _adopted=adopted, stats=stats)
+        state = SimpleNamespace(_mcp_gateway_manager=manager)
+        resp = await mcp_mod.api_mcp_gateway_metrics(_request(state=state))
+        assert resp.status == status
+
 
 class TestGatewayStatusPing:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("adopted", [False, True])
     async def test_ping_is_reported_when_the_broker_answers(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, adopted: bool
     ) -> None:
         monkeypatch.setattr(mcp_mod, "is_gateway_supported", lambda: True)
         manager = MagicMock()
-        manager.is_running = True
+        manager.is_running = not adopted
+        manager._adopted = adopted
         manager.ping = AsyncMock(return_value=True)
         state = SimpleNamespace(_mcp_gateway_manager=manager)
         resp = await mcp_mod.api_mcp_gateway_status(_request(state=state))
         body = _payload(resp)
         assert body["running"] is True
         assert body["ping_ok"] is True
+
+    @pytest.mark.asyncio
+    async def test_an_adopted_daemon_that_does_not_answer_is_not_running(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The watchdog marks the manager adopted again after a failed respawn."""
+        monkeypatch.setattr(mcp_mod, "is_gateway_supported", lambda: True)
+        manager = SimpleNamespace(
+            is_running=False, _adopted=True, ping=AsyncMock(return_value=False)
+        )
+        state = SimpleNamespace(_mcp_gateway_manager=manager)
+        status = _payload(await mcp_mod.api_mcp_gateway_status(_request(state=state)))
+        assert (status["running"], status["ping_ok"]) == (False, False)
 
 
 # ── POST /api/mcp-gateway/enable — error branches ───────────────────────

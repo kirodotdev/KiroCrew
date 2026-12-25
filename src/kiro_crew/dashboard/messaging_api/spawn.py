@@ -675,7 +675,7 @@ async def api_spawn(request: web.Request) -> web.Response:
             SPAWN_RUN_SCHEMA,
         )
     except ValidationError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"error": str(exc), "code": "validation_error"}, status=400)
     task = (cleaned.get("task") or "").strip()
     if not task:
         return web.json_response({"error": "task is required"}, status=400)

@@ -417,14 +417,35 @@ async def test_a_sharing_toggle_says_a_server_marked_since_the_start_waits_for_a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adopted", "targets", "restart"),
+    [
+        (False, [], False),
+        (True, ["ALPHA_MCP"], False),
+        (True, ["BETA_MCP"], True),
+        (True, None, False),
+    ],
+    ids=["spawned", "adopted", "adopted-without-the-target", "adopted-target-ping-times-out"],
+)
 async def test_a_sharing_toggle_needs_no_restart_when_every_marked_server_is_served(
-    monkeypatch,
+    monkeypatch, adopted: bool, targets: list[str] | None, restart: bool
 ) -> None:
     """A server unmarked since the start is still served until the next one, but
-    that leaves no marked server waiting: sharing is live for every one of them."""
+    that leaves no marked server waiting: sharing is live for every one of them.
+    A start that adopted a daemon is as live as one that spawned it, unless that
+    daemon lacks a marked server's target. A target ping that times out is a failed
+    ping, never a missing target."""
+    answers = targets is not None
+    pong = {"type": "pong", "targets": targets} if answers else None
     orch = _orch(["alpha-mcp"])
     orch._mcp_stub_servers_started = frozenset({"alpha-mcp", "beta-mcp"})
-    manager = SimpleNamespace(is_running=True, ping=AsyncMock(return_value=True))
+    manager = SimpleNamespace(
+        is_running=not adopted,
+        _adopted=adopted,
+        ping=AsyncMock(return_value=True),
+        _ping_payload=AsyncMock(return_value=pong),
+        _required_target_stems=lambda: {"ALPHA_MCP", "BETA_MCP"},
+    )
 
     async def _init(stub_servers: frozenset[str] | None = None) -> None:
         orch._mcp_gateway_manager = manager
@@ -440,7 +461,8 @@ async def test_a_sharing_toggle_needs_no_restart_when_every_marked_server_is_ser
 
     out = await orch._apply_mcp_gateway_enabled(True)
 
-    assert out == {"enabled": True, "running": True, "ping_ok": True, "restart_required": False}
+    assert (out["running"], out["ping_ok"]) == (answers, answers)
+    assert out["restart_required"] is restart
 
 
 @pytest.mark.asyncio

@@ -28,7 +28,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard import token_auth
 from kiro_crew.dashboard.handlers import gateway_footprint as mcp_footprint
-from kiro_crew.mcp_gateway import footprint, footprint_probe
+from kiro_crew.mcp_gateway import footprint, footprint_probe, live_manager
 
 OWNER = "owner-subject"
 PATH = "/api/mcp-gateway/footprint"
@@ -256,6 +256,125 @@ async def test_unanswered_pool_stats_null_both_figures(
     assert status == 200
     assert seen["backends"] is None
     assert body["using_now_bytes"] is None and body["with_sharing_bytes"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adopted", "pong", "expected"),
+    [
+        (True, {"type": "pong"}, [("docs", 900)]),
+        (True, None, None),
+        (False, {"type": "pong"}, None),
+    ],
+    ids=["adopted-daemon", "adopted-daemon-silent", "daemon-respawning"],
+)
+async def test_a_manager_with_no_process_never_reads_as_no_backends(
+    reading: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    adopted: bool,
+    pong: dict[str, Any] | None,
+    expected: list[tuple[str, int]] | None,
+) -> None:
+    """A manager that adopted its daemon holds no process handle, but the daemon's
+    backends run: they are measured, not read as zero. One whose daemon is down
+    cannot say what runs, so its backends are unread."""
+    seen: dict[str, Any] = {}
+
+    def _measure(sessions: Any, specs: Any, backends: Any = (), **_kw: Any) -> footprint.Footprint:
+        seen["backends"] = backends
+        return footprint.Footprint(None, None, 0, [])
+
+    monkeypatch.setattr(footprint, "measure", _measure)
+
+    class _Manager:
+        is_running = False
+        _adopted = adopted
+        _spec = SimpleNamespace(mcp_target_env={})
+
+        async def _ping_payload(self) -> dict[str, Any] | None:
+            return pong
+
+        async def stats(self) -> dict:
+            return {"backends": [{"server": "docs", "pid": 900}]}
+
+    app = _claims_app(user=OWNER, app_claim="")
+    app["state"]._mcp_gateway_manager = _Manager()
+    status, _ = await _get(app)
+    assert status == 200
+    assert seen["backends"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("down", "booting", "figure"),
+    [(True, False, None), (False, True, None), (False, False, 0)],
+    ids=["start-failed", "first-apply-pending", "no-broker-wanted"],
+)
+async def test_no_manager_reads_as_zero_only_when_no_broker_is_wanted(
+    monkeypatch: pytest.MonkeyPatch, down: bool, booting: bool, figure: int | None
+) -> None:
+    """With no manager published, a daemon may still hold the pool while a failed
+    start is retried or the boot's first apply runs; either may land mid-request."""
+    app = _claims_app(user=OWNER, app_claim="")
+    app["state"]._mcp_gateway_down = down
+    if booting:
+        live_manager.hold_starts_until_boot_apply()
+
+    def _start_lands() -> dict[str, Any]:
+        live_manager.release_boot_apply_hold()
+        app["state"]._mcp_gateway_down = False
+        return {}
+
+    monkeypatch.setattr(mcp_footprint, "refused_servers", _start_lands)
+    monkeypatch.setattr(mcp_footprint, "_specs", lambda *a: {})
+    monkeypatch.setattr(footprint.platform_compat, "proc_child_map", lambda **k: {})
+    status, body = await _get(app)
+    assert status == 200
+    assert (body["using_now_bytes"], body["with_sharing_bytes"]) == (figure, figure)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pong", "expected"),
+    [
+        ({"type": "pong", "targets": ["DOCS_MCP", "UNROUTED"]}, {"DOCS_MCP"}),
+        ({"type": "pong"}, set()),
+    ],
+    ids=["reports-targets", "reports-none"],
+)
+async def test_an_adopted_daemon_shares_only_what_both_sides_route(
+    monkeypatch: pytest.MonkeyPatch, pong: dict[str, Any], expected: set[str]
+) -> None:
+    """A target the daemon does not serve, or one this gateway's overlay does not
+    route, is not shared now: a reload would not move a chat onto it."""
+    captured: dict[str, Any] = {}
+
+    def _specs(enabled: bool, refused: Any, routed: frozenset[str] = frozenset()) -> dict:
+        captured["routed"] = routed
+        return {}
+
+    monkeypatch.setattr(mcp_footprint, "refused_servers", dict)
+    monkeypatch.setattr(mcp_footprint, "_specs", _specs)
+    monkeypatch.setattr(footprint, "measure", lambda *a, **k: footprint.Footprint(0, 0, 0, []))
+
+    class _Manager:
+        is_running = False
+        _adopted = True
+        _spec = SimpleNamespace(
+            mcp_target_env={"KIROCREW_MCP_TARGET_DOCS_MCP": "x", "KIROCREW_MCP_TARGET_NEW": "y"}
+        )
+
+        async def _ping_payload(self) -> dict[str, Any]:
+            return pong
+
+        async def stats(self) -> dict:
+            return {"backends": []}
+
+    app = _claims_app(user=OWNER, app_claim="")
+    app["state"]._mcp_gateway_manager = _Manager()
+    status, _ = await _get(app)
+    assert status == 200
+    assert captured["routed"] == expected
 
 
 @pytest.mark.asyncio

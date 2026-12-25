@@ -112,7 +112,7 @@ def shipped_builtin_app_name_at(path: Path) -> str | None:
     """Return the manifest name of the shipped builtin whose root holds *path*.
 
     *path* must already be resolved. A package directory need not match its
-    manifest name (``auto_improvement`` ships ``auto-improvement``), so a
+    manifest name (``aws_control`` ships ``aws-control``), so a
     caller holding a path inside a package asks here instead of reading the
     directory name.
     """

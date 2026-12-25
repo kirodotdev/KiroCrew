@@ -1075,7 +1075,8 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     Reloads config so it acts on the value the handler just wrote.
     Returns ``{enabled, running, ping_ok, restart_required}``.
     ``restart_required`` is true while a marked server (``stub_servers``) is
-    not in the set the broker serves. That server is served from the next
+    not in the set the broker serves, or an adopted daemon does not report its
+    target. That server is served from the next
     gateway start, so sharing that is not live for it is waiting for that
     restart, not failing.
 
@@ -1098,6 +1099,9 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     (``kiro_crew.slack.mcp_broker_fabric``).
     """
     from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.mcp_gateway.launch_approval import target_stem
+    from kiro_crew.mcp_gateway.live_manager import adopted_target_stems
+    from kiro_crew.mcp_utils import mcp_server_alias
 
     # The same lock as the app-install overlay refresh: a refresh that read the
     # old broker's inputs must not publish over the overlays this restart writes.
@@ -1142,9 +1146,17 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
         # would report the start this call just made as failed.
         mgr = self._mcp_gateway_manager
         running = ping_ok = False
-        if mgr is not None:
-            running = bool(mgr.is_running)
-            ping_ok = bool(running and await mgr.ping())
+        if mgr is not None and mgr.is_running:
+            running = True
+            ping_ok = bool(await mgr.ping())
+        elif mgr is not None:
+            served = await adopted_target_stems(mgr)
+            running = ping_ok = served is not None
+            if served is not None:
+                # An adopted daemon keeps the targets it was started with.
+                marked = {target_stem(n) for s in configured for n in (s, mcp_server_alias(s))}
+                if (marked & mgr._required_target_stems()) - served:
+                    restart_required = True
     if self.dashboard_state is not None:
         self.dashboard_state._mcp_gateway_manager = mgr
         # Shared servers with no broker up (a start that failed, retried or not):
