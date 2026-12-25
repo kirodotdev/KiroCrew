@@ -788,9 +788,7 @@ def read_only_builtin_paths_proven(call: ToolCall) -> bool:
     if pattern is not None:
         if not isinstance(pattern, str) or ".." in re.split(r"[\\/]", pattern):
             return False
-        # A leading separator roots it on Windows, where ``isabs`` (3.13+) wants a drive.
-        rooted = os.name == "nt" and pattern[:1] in ("/", "\\")
-        if rooted or _glob_pattern_leaves_root(pattern):
+        if _glob_pattern_leaves_root(pattern):
             prefix = re.split(r"[*?[{]", pattern, maxsplit=1)[0]
             root = prefix if prefix == pattern else os.path.dirname(prefix)
             root = _on_session_drive(root, call.session_cwd) or root
@@ -963,10 +961,19 @@ def _search_root_anchored(path: str, pathmod: Any = os.path) -> bool:
     return pathmod.__name__ != "ntpath" or bool(pathmod.splitdrive(expanded)[0])
 
 
-def _glob_pattern_leaves_root(pattern: str) -> bool:
-    """Whether a glob pattern names a root of its own or climbs out of the one given."""
-    if pattern.startswith("~") or os.path.isabs(pattern):
+def _glob_pattern_leaves_root(pattern: str, pathmod: Any = os.path) -> bool:
+    """Whether a glob pattern names a root of its own or climbs out of the one given.
+
+    ``pathmod`` is ``os.path``; a test passes ``ntpath`` to read a pattern the
+    Windows way on any host. On Windows a leading separator, a drive prefix
+    (``C:``, ``C:\\``) or a UNC root starts a new root even when ``ntpath.isabs``
+    returns false for one separator (Python 3.13+).
+    """
+    if pattern.startswith("~") or pathmod.isabs(pattern):
         return True
+    if pathmod.__name__ == "ntpath":
+        if pattern[:1] in ("/", "\\") or pathmod.splitdrive(pattern)[0]:
+            return True
     # Both separators: kiro-cli on Windows reads either one.
     return ".." in re.split(r"[\\/]", pattern)
 

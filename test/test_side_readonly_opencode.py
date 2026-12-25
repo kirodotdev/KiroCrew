@@ -613,15 +613,17 @@ async def test_an_incomplete_project_scan_refuses_side_confinement(tmp_path, mon
     assert "unverified" in issue
     assert "incomplete project code-dir scan" in issue
 
-    with pytest.raises(
-        side_confinement.SideConfinementError, match="cannot verify its configuration"
-    ):
+    with pytest.raises(side_confinement.SideConfinementError) as raised:
         await side_confinement.side_confinement(
             ACP_BACKEND_OPENCODE,
             kiro_agent=None,
             slot_agent=None,
             project=str(work),
         )
+    message = str(raised.value)
+    assert "cannot verify its configuration" in message
+    assert "closer to the worktree root" in message
+    assert "config file" not in message
 
 
 def _isolate_project_config_consent(tmp_path, monkeypatch):
