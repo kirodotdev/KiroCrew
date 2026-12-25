@@ -125,11 +125,13 @@ _TAIL_CLS_BOUND = 1024
 #: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
 #: row an earlier release wrote with no ``kind``, and a note chip's
 #: ``optionAction`` (``is_option_note_row``), without which the ask the chip
-#: answered reads as waiting on the person. Each is kept only as a short scalar;
-#: a posted note's ``noteSession`` stamp (``is_posted_note_row``) is kept as
-#: ``True``, since the summary reads it as a flag and a session key can run past
-#: the bound. Every other key (tool payloads, variants, records) is left out of
-#: the tail.
+#: answered reads as waiting on the person, and the mark of a row the person wrote
+#: (``human``), by which the notification inbox names what they asked, and of one that
+#: joined a running turn (``steer``), by which it finds where the turn began. Each is kept
+#: only as a short scalar; a posted note's ``noteSession`` stamp
+#: (``is_posted_note_row``) is kept as ``True``, since the summary reads it as a flag
+#: and a session key can run past the bound. Every other key (tool payloads,
+#: variants, records) is left out of the tail.
 _TAIL_META_KEYS = (
     "kind",
     "injectKind",
@@ -139,6 +141,8 @@ _TAIL_META_KEYS = (
     "ends_turn",
     "approval_mode",
     "optionAction",
+    "human",
+    "steer",
 )
 _TAIL_SCALAR_BOUND = 128
 

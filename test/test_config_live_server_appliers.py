@@ -228,6 +228,44 @@ class TestServerAppliers:
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
 
     @pytest.mark.asyncio
+    async def test_the_smart_notification_switch_written_outside_the_dashboard_pushes_a_refresh(
+        self, cfg_file: Path
+    ) -> None:
+        """`kirocrew config set dashboard.smart_notification true` or the switch flipped in
+        another dashboard redraws every open bell: it reads the key through the config
+        query, which only a `config` refresh frame invalidates."""
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            push_refresh=MagicMock(),
+            dismiss_notification=AsyncMock(return_value=(False, True)),
+        )
+        subs = self._register(state)
+        w = live.watch()
+        w.prime(KiroCrewConfig.load())
+        assert KiroCrewConfig.load().dashboard.smart_notification is False
+        _write(
+            cfg_file,
+            {
+                "agent": {"model": "model-a", "log_level": "INFO"},
+                "dashboard": {"smart_notification": True},
+            },
+        )
+        change = await w.refresh_now()
+        assert change is not None
+        assert change.changed == frozenset({"dashboard.smart_notification"})
+        assert [c.args for c in state.push_refresh.call_args_list] == [("config",)]
+        sub = subs["dashboard.smart_notification"]
+        cfg = KiroCrewConfig()
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"overnight_update"})))
+        assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
+        # Session summaries feed the bell's briefs, so a change of theirs reaches it too.
+        assert sub.prefixes == ("dashboard.smart_notification", "session_summary.enabled")
+        changed = frozenset({"session_summary.enabled"})
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=changed))
+        assert state.push_refresh.call_count == 2
+
+    @pytest.mark.asyncio
     async def test_a_workspace_made_outside_this_dashboard_pushes_a_refresh(
         self, cfg_file: Path
     ) -> None:

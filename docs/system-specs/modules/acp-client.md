@@ -2059,21 +2059,26 @@ with nothing new in them. They all go through `kiro_crew.verdict_log.say`:
 | an MCP server not declared or withheld | `kas_agents_mcp_servers._project_mcp_servers` | agent, server |
 | a credential field not relayed | `kas_agents_mcp_servers._project_mcp_servers` | agent, server |
 | an `oauth` block or its `mode` not sent | `kas_engine_features.carry_oauth` | agent, server |
+| the MCP Tool Search decision the handshake sends | `runtime_spawn_launch._handshake_client_capabilities` | agent |
+| MCP switched off for a tool-less agent | `runtime_spawn_launch._send_mcp_off_if_toolless` | agent |
+| the gate row that keeps a spec off KAS's own loader | `kas_engine_loader.defers_behind_engine_loader` | agent |
 
 A line is logged at INFO the first time its key is met and whenever its text for that
 key changes, and at DEBUG while it stays the same. While the logger's gate drops INFO
 (`agent.log_level` is WARNING by default) nothing is remembered, so the first start
 after the level is raised says each line. The outcome no line states ends the key
 (`verdict_log.end`: the allow travels, the guard is off, no hook covers anything, the
-server is declared, the ceiling governs the server or `mcp.honour_auto_approve` is
-off), so the line returns at INFO when the decision does. A server the projection
+server is declared, the ceiling governs the server, `mcp.honour_auto_approve` is
+off, a start leaves MCP on for a tool-less agent's key, or no gate row pins the
+agent), so the line returns at INFO when the decision does. A server the projection
 skips (not declared, a registry pointer, a stubbed name) ends its credential-field and
 oauth keys too. A writer that declines the
 opt-in for its own map, or a read-only filter pass (`audit=False`), does not end the
 honoured line. The memo holds at most `verdict_log.MAX_KEYS` (1,024) keys and drops
 the oldest past that. Only the log line changes: every `_audit_permission_decision`
 call and every SEL row is still made on every start. Pinned by
-`test_start_verdict_log_once.py`.
+`test_start_verdict_log_once.py`, `test_tool_search_handshake_log_once.py`,
+`test_kas_toolless_mcp_off.py` and `test_kas_engine_loader.py`.
 
 On KAS only, the same screen refuses a SHELL command whose batch holds a file
 write (`batch_guard.is_file_edit`: `fs_write`, `fs_append`, `str_replace`, by
@@ -5351,6 +5356,19 @@ with background jobs on read such a turn. Design record:
   before it queues the frame, for a `KasJobsFrameQueue` only. The frame still goes to
   the queue; the pre-turn drain may then discard it, and the record does not depend
   on it.
+- **A notice held for the running turn.** A job that ends while its session is
+  mid-turn gets a notice row with `_meta.kiro.notification.bufferOnly`, and the turn
+  reads it at its next model call, which KAS reports with a `steering_injected`
+  `session_info_update` naming the notice's `notifyId`. `observe_frame` keeps such a
+  notice in `agent_sdk/held_job_notices.py` from its row until that read, or until the
+  turn's `turn_end` or the next `turn_start` (KAS can exit before a `turn_end`). A `wait` holds the turn between two model calls, so the keepalive
+  route ends a sleep while such a notice is unread, one sleep per notice
+  (`end_wait_reason: job_end`, [learn-cron-dashboard](learn-cron-dashboard.md), the
+  `wait` keepalive contract). The record keeps as many sessions, and as many notices for
+  one session, as the job store keeps sessions and jobs (`MAX_SESSIONS`,
+  `MAX_TASKS_PER_SESSION`), and only ids `plain_id` keeps. A notice past a bound, or
+  with an id `plain_id` refuses, is dropped and counted, the log says so the first time and each time a cause's total
+  doubles, and the sleep it would have ended runs to its own end.
 - **Job calls.** `AcpSessionHandle.kas_job_call` sends one of the three job client
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none

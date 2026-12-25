@@ -181,8 +181,6 @@ export interface ComputerUseLiveRefusal {
 export type ComputerUseSetupState =
   | 'disabled'
   | 'not_configured'
-  | 'installing'
-  | 'install_failed'
   | 'validating'
   | 'ready'
   | 'temporarily_unavailable'
@@ -193,11 +191,8 @@ export type ComputerUseSetupState =
  *  on: that stays the keystone enable behind `PUT /api/computer-use/config`. The
  *  private desktop's Start and Stop write only its own keystone key. */
 export type ComputerUseSetupAction =
-  | 'install'
   | 'verify'
-  | 'restart_driver'
   | 'reset'
-  | 'use_builtin_driver'
   | 'start_private_desktop'
   | 'stop_private_desktop'
 
@@ -224,7 +219,7 @@ export interface ComputerUsePrivateDesktop {
 }
 
 export interface ComputerUseSetupStep {
-  id: 'install' | 'session' | 'verify' | 'ready'
+  id: 'verify' | 'ready'
   status: 'done' | 'current' | 'pending' | 'failed' | 'not_applicable'
 }
 
@@ -238,7 +233,7 @@ export type ComputerUseSessionCause = 'nobody_signed_in' | 'other_user_at_consol
 export interface ComputerUseSetupDoc {
   state: ComputerUseSetupState
   platform: 'macos' | 'windows' | 'linux' | 'unknown'
-  driver: { kind: 'upstream' | 'native' | 'none'; version: string; installed: boolean; healthy: boolean }
+  driver: { kind: 'native' | 'none'; installed: boolean }
   /** `cause` says why a session was refused, from a closed set ("" otherwise). */
   session: { kind: 'x11' | 'wayland' | 'windows_interactive' | 'session0' | 'aqua' | 'none'; detail: string; cause: ComputerUseSessionCause | '' }
   capabilities: {
@@ -253,12 +248,9 @@ export interface ComputerUseSetupDoc {
   steps: ComputerUseSetupStep[]
   /** One plain sentence saying what the user should do next, or empty. */
   user_action: string
-  progress: { last_step: string }
   /** What is wrong now (failure states only); null otherwise. Failure reasons
    *  never travel in `limitations`, which holds standing platform limits. */
   problem?: { code: string; message: string; recoverable: boolean } | null
-  /** How the system stopped the upstream driver at launch ("" when it did not). */
-  blocked?: string
   /** Present only on a Linux gateway where the private desktop applies. */
   private_desktop?: ComputerUsePrivateDesktop
 }

@@ -1221,6 +1221,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         crew_api_chat_stream.sent_ids(turn),
     )
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
+    # The chat goes on, so the bell's note that it had stopped waits for nothing.
+    from kiro_crew.dashboard.inbox_settle import settle_stopped_chat
+
+    settle_stopped_chat(turn.state, slot.key)
     # And the chat's own stream's ``turn.started``, when a caller opened it.
     from kiro_crew.dashboard import crew_api_chat_events
 

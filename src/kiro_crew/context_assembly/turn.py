@@ -1263,6 +1263,14 @@ SUGGEST_FOLLOWUP_GUIDANCE = (
     "worker-report, wake or other automated turn, do not call it.)"
 )
 
+#: Added to the ``[OPTIONS:]`` paragraph while Smart notification is
+#: on (``notifications.inbox``), after its last sentence and before its closing ")".
+OPTIONS_BRIEF_SENTENCE = (
+    " Before the tag, say why the person is needed, which choice you recommend and"
+    " why, and what each choice leads to later: they may read it in the"
+    " notification center with no other context."
+)
+
 
 def interactive_guidance(
     *,
@@ -1300,7 +1308,15 @@ def interactive_guidance(
 
     _interactive_guidance: list[str] = []
     if interactive:
-        _interactive_guidance.append(OPTIONS_REMINDER)
+        from kiro_crew.notifications import inbox
+
+        # Smart notification lists the reply in the notification centre, where the
+        # person reads it with no context: the reply before the tag is the brief.
+        _interactive_guidance.append(
+            f"{OPTIONS_REMINDER[:-1]}{OPTIONS_BRIEF_SENTENCE})"
+            if inbox.enabled()
+            else OPTIONS_REMINDER
+        )
         if conductor_thread:
             from kiro_crew import agent as agent_mod
 

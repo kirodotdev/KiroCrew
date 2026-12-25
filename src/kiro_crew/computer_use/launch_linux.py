@@ -1,9 +1,8 @@
 """The Linux launch catalog: desktop entries from root-owned system directories only.
 
 ``computer_launch_app`` on Linux resolves a NAME through this catalog and starts
-the program itself, under either driver. The downloaded driver's ``launch_app`` is
-never called, because it accepts a command line, tries a name as a shell command
-first and hands URLs and paths to ``xdg-open``.
+the program itself: never a command line, never a shell, and never a URL or a path
+handed to ``xdg-open``.
 
 What makes a desktop entry launchable:
 
@@ -541,7 +540,7 @@ def spawn_env(base: Mapping[str, str]) -> dict[str, str]:
     its accessibility bridge on, and
     ``PATH`` is :data:`SYSTEM_PATH`, never the gateway's: a bare name inside a
     root-owned launcher must not resolve to a file the agent wrote. Both Linux
-    launch paths, the built-in driver's and the downloaded driver's, build it here.
+    launch paths, the desktop session's and the private desktop's, build it here.
     """
     return {**desktop_env.desktop_env(base), "PATH": SYSTEM_PATH}
 

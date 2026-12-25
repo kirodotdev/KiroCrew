@@ -5322,7 +5322,9 @@ keeps the same order: a send that waits behind a live turn
 (not marked interrupted, the reply goes on) and writes the person's user row at
 send time, and the drain reuses that row (`reusable_row`) instead of writing
 one after the whole reply -- so the turn-end reconcile and a reload read the
-order the chat drew live. The send also records the row's durable position, so
+order the chat drew live. The drain writes the time that turn begins on the row
+(`stamp_turn_began`, `meta.queuedTurnBeganAt`), since the order of the rows does not
+say which reply answers it. The send also records the row's durable position, so
 a row the capped live window evicts during a long reply is still reused (it is
 already in the transcript) instead of being written a second time. Its echo takes the queued bubble's place and key
 (`reconcileOptimisticEcho`). No row is written for a send that starts its turn

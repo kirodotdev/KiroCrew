@@ -149,6 +149,15 @@ def effective_wake_budget(job: CronJob) -> int:
     return int(raw) if 1 <= raw <= 86400 else seams._JOB_TIMEOUT_SECS
 
 
+def runs_once(job: CronJob) -> bool:
+    """Whether ``job`` is a one-shot: a run that succeeds is its last.
+
+    It is then removed (``delete_after_run``) or, a plain ``at`` job, kept and disabled
+    (:func:`run_parks_one_shot`), as an imported one is.
+    """
+    return job.delete_after_run or job.schedule.kind == "at"
+
+
 def run_parks_one_shot(job: CronJob) -> bool:
     """Whether this run of ``job`` leaves it, a one-shot ``at`` job, disabled.
 

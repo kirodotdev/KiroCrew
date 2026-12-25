@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from kirocrew_channel_slack.owner import (
+from kirocrew_channel_kit.owner import (
     close_proof_fd,
     exit_with_parent,
     hold_state_dir,

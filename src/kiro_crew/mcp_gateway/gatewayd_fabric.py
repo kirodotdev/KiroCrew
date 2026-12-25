@@ -24,6 +24,7 @@ from kiro_crew.mcp_gateway import (
     http_front_carry,
     http_listener,
     per_chat_copy,
+    tab_tenancy_fabric,
 )
 from kiro_crew.mcp_gateway.http_front_stop import leaves_to_next_daemon  # noqa: F401
 from kiro_crew.mcp_gateway.pool import PoolKey
@@ -207,6 +208,12 @@ async def finish_scope_stops(socket_path: Any, budget_secs: float) -> bool:
             atomic_write, Path(f"{socket_path}.backends"), backend_record.render_units(left)
         )
     return True
+
+
+def note_launch(backend: Any, per_chat: Any, argv: list[str], env_keys: list[str]) -> None:
+    """Keep how *backend* was started: its chat's launch, and whether its browser is its own."""
+    per_chat_copy.remember_launch(backend, per_chat)
+    tab_tenancy_fabric.note_launch(backend, argv, env_keys)
 
 
 def copy_env(per_chat: Any) -> dict[str, str]:

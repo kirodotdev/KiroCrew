@@ -246,6 +246,7 @@ class TestNotify:
         payload = bus.push.call_args.args[0]
         assert payload.channel == "system.agent"
         assert payload.group_key == plan_credit_alerts.GROUP_KEY
+        assert payload.waits_on_person is True
         assert "80%" in payload.body
 
     @pytest.mark.asyncio

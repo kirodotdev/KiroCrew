@@ -10,18 +10,17 @@ import {
   GRANT_POLL_MAX_MS,
   GRANT_POLL_MS,
   PANE_URL,
-  SETUP_INSTALL_POLL_MAX_MS,
   SETUP_POLL_MAX_MS,
   SETUP_POLL_MS,
   SETUP_STATES,
   STEP_ACTION_LABEL,
-  blockedKey,
   canAskForGrant,
   checkFailedKey,
   grantPollInterval,
   grantStep,
   holderName,
   macosCheckPassed,
+  namesRetiredDriver,
   openScreenRecordingWatch,
   permissionStep,
   problemText,
@@ -151,19 +150,16 @@ describe('computerUseSetup', () => {
   })
 
   it("gives a problem's own reason, never the backend's next step after it", () => {
-    const doc = setupDoc('install_failed', {
-      problem: { code: 'install_failed', message: 'the download did not finish', recoverable: true },
-      user_action: 'Try the install again.',
+    const doc = setupDoc('error', {
+      problem: { code: 'action_failed', message: 'the click did not land', recoverable: true },
+      user_action: 'Run the desktop check.',
     })
-    expect(problemText(doc, null)).toBe('the download did not finish')
-    expect(problemText(setupDoc('ready', { user_action: 'Run the desktop check.' }), null)).toBeNull()
-    // A launch the system blocked reads its localized reason.
-    const blocked = setupDoc('temporarily_unavailable', { blocked: 'signal 9', problem: { code: 'launch_blocked', message: 'x', recoverable: true } })
-    expect(problemText(blocked, 'The driver was stopped (signal 9).')).toBe('The driver was stopped (signal 9).')
+    expect(problemText(doc)).toBe('the click did not land')
+    expect(problemText(setupDoc('ready', { user_action: 'Run the desktop check.' }))).toBeNull()
   })
 
   it("reads a failed check on the built-in macOS driver as one step, and keeps every other check's reason", () => {
-    const failed = (platform: ComputerUseSetupDoc['platform'], kind: 'native' | 'upstream') =>
+    const failed = (platform: ComputerUseSetupDoc['platform'], kind: 'native' | 'none') =>
       setupDoc('error', {
         platform,
         driver: { kind },
@@ -171,29 +167,29 @@ describe('computerUseSetup', () => {
       })
     const step = 'Open a window in another app for the check to read, then run the check.'
     expect(checkFailedKey(failed('macos', 'native'))).toBe('pages.settings.computerUseSetup.verify_failed_macos')
-    expect(problemText(failed('macos', 'native'), null, step)).toBe(step)
+    expect(problemText(failed('macos', 'native'), step)).toBe(step)
     // The built-in Linux driver's reason names what to fix, so it stays.
-    for (const doc of [failed('linux', 'native'), failed('macos', 'upstream')]) {
+    for (const doc of [failed('linux', 'native'), failed('macos', 'none')]) {
       expect(checkFailedKey(doc)).toBeNull()
-      expect(problemText(doc, null, step)).toBe("the accessibility tree of 'Finder' holds no controls")
+      expect(problemText(doc, step)).toBe("the accessibility tree of 'Finder' holds no controls")
     }
     // Another problem on a Mac keeps its own text.
     const other = setupDoc('error', { platform: 'macos', driver: { kind: 'native' }, problem: { code: 'action_failed', message: 'x', recoverable: true } })
     expect(checkFailedKey(other)).toBeNull()
-    expect(problemText(other, null, step)).toBe('x')
+    expect(problemText(other, step)).toBe('x')
   })
 
   it('reads a Mac check that had not ended as its own step, never as the grants', () => {
     const waiting = setupDoc('error', {
       platform: 'macos',
       session: { kind: 'aqua' },
-      driver: { kind: 'native', version: '' },
+      driver: { kind: 'native' },
       steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
       problem: { code: 'verify_waiting', message: 'the check did not finish within 20 seconds', recoverable: true },
     })
     const step = 'Answer the question macOS shows, then run the check.'
     expect(checkFailedKey(waiting)).toBe('pages.settings.computerUseSetup.verify_waiting_macos')
-    expect(problemText(waiting, null, step)).toBe(step)
+    expect(problemText(waiting, step)).toBe(step)
     // Whatever the probe reads, a check waiting on macOS is not a grant step.
     for (const reading of [grants(), grants({ accessibility: 'missing' }), grants({ screen_recording: 'missing' })]) {
       expect(grantStep(waiting, reading, true)).toBeNull()
@@ -213,7 +209,7 @@ describe('computerUseSetup', () => {
   })
 
   it('reads a passed check only on the built-in macOS driver at Ready', () => {
-    const MAC = { platform: 'macos' as const, session: { kind: 'aqua' as const }, driver: { kind: 'native' as const, version: '' } }
+    const MAC = { platform: 'macos' as const, session: { kind: 'aqua' as const }, driver: { kind: 'native' as const } }
     expect(macosCheckPassed(setupDoc('ready', MAC))).toBe(true)
     for (const doc of [
       setupDoc('not_configured', { ...MAC, steps: [{ id: 'verify', status: 'current' }] }),
@@ -221,19 +217,10 @@ describe('computerUseSetup', () => {
       setupDoc('error', { ...MAC, problem: { code: 'verify_failed', message: 'x', recoverable: true } }),
       setupDoc('error', { ...MAC, problem: { code: 'verify_waiting', message: 'x', recoverable: true } }),
       setupDoc('ready', { platform: 'linux', driver: { kind: 'native' } }),
-      setupDoc('ready', { platform: 'macos', driver: { kind: 'upstream' } }),
+      setupDoc('ready', { platform: 'macos', driver: { kind: 'none', installed: false } }),
     ]) {
       expect(macosCheckPassed(doc)).toBe(false)
     }
-  })
-
-  it.each([
-    ['windows', 'upstream', 'pages.settings.computerUseSetup.driver_blocked'],
-    ['linux', 'upstream', 'pages.settings.computerUseSetup.driver_blocked'],
-    ['windows', 'native', 'pages.settings.computerUseSetup.upstream_blocked_native'],
-  ] as const)('words a launch blocked on %s with the %s driver', (platform, kind, key) => {
-    expect(blockedKey(setupDoc('ready', { platform, blocked: 'signal 9', driver: { kind } }))).toBe(key)
-    expect(blockedKey(setupDoc('ready', { platform, driver: { kind } }))).toBeNull()
   })
 
   it('covers every contract state with a view', () => {
@@ -241,19 +228,16 @@ describe('computerUseSetup', () => {
     for (const state of SETUP_STATES) expect(viewFor(setupDoc(state))).toBeTruthy()
   })
 
-  it('an installed driver that was never checked asks for the check, not another install', () => {
-    const installed = setupDoc('not_configured', {
+  it('a driver that was never checked asks for the check', () => {
+    const fresh = setupDoc('not_configured', {
       platform: 'linux',
       steps: [
-        { id: 'install', status: 'done' },
-        { id: 'session', status: 'done' },
         { id: 'verify', status: 'current' },
         { id: 'ready', status: 'pending' },
       ],
     })
-    expect(viewFor(installed)).toBe('verify')
-    const fresh = setupDoc('not_configured', { platform: 'linux', steps: [{ id: 'install', status: 'current' }] })
-    expect(viewFor(fresh)).toBe('install')
+    expect(viewFor(fresh)).toBe('verify')
+    expect(viewFor(setupDoc('not_configured', { platform: 'linux' }))).toBe('verify')
   })
 
   it('a headless Linux gateway asks for a desktop session, not a driver restart', () => {
@@ -273,12 +257,10 @@ describe('computerUseSetup', () => {
     expect(viewFor(setupDoc('unsupported', { platform: 'linux', session: { kind: 'none' }, driver: { kind: 'native' } }))).toBe('unsupported')
   })
 
-  it('runs a desktop check on the open-source driver and the built-in Linux and macOS drivers only', () => {
-    expect(runsDesktopCheck(setupDoc('ready', { platform: 'windows' }))).toBe(true)
+  it('runs a desktop check on the built-in Linux and macOS drivers only', () => {
     expect(runsDesktopCheck(setupDoc('ready', { platform: 'linux' }))).toBe(true)
-    expect(runsDesktopCheck(setupDoc('ready', { platform: 'linux', driver: { kind: 'native' } }))).toBe(true)
-    expect(runsDesktopCheck(setupDoc('ready', { platform: 'macos', driver: { kind: 'native' } }))).toBe(true)
-    expect(runsDesktopCheck(setupDoc('ready', { platform: 'windows', driver: { kind: 'native' } }))).toBe(false)
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'macos' }))).toBe(true)
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'windows' }))).toBe(false)
     expect(runsDesktopCheck(setupDoc('error', { platform: 'linux', driver: { kind: 'none' } }))).toBe(false)
   })
 
@@ -297,15 +279,11 @@ describe('computerUseSetup', () => {
   describe('setupPollInterval', () => {
     const t0 = 1_000_000
     it('polls moving states, inside the bound only', () => {
-      for (const state of ['installing', 'validating'] as const) {
-        expect(setupPollInterval(state, t0, t0)).toBe(SETUP_POLL_MS)
-      }
+      expect(setupPollInterval('validating', t0, t0)).toBe(SETUP_POLL_MS)
       expect(setupPollInterval('validating', t0, t0 + SETUP_POLL_MAX_MS)).toBe(false)
-      expect(setupPollInterval('installing', t0, t0 + SETUP_POLL_MAX_MS)).toBe(SETUP_POLL_MS)
-      expect(setupPollInterval('installing', t0, t0 + SETUP_INSTALL_POLL_MAX_MS)).toBe(false)
     })
     it('never polls a resting state', () => {
-      for (const state of ['disabled', 'not_configured', 'ready', 'error', 'unsupported', 'temporarily_unavailable', 'install_failed'] as const) {
+      for (const state of ['disabled', 'not_configured', 'ready', 'error', 'unsupported', 'temporarily_unavailable'] as const) {
         expect(setupPollInterval(state, t0, t0)).toBe(false)
       }
       expect(setupPollInterval(undefined, t0, t0)).toBe(false)
@@ -318,11 +296,24 @@ describe('computerUseSetup', () => {
   })
 
   it('falls back to the driver walk when the document carries no steps', () => {
-    expect(stepsFor(setupDoc('error', { platform: 'linux' })).map(s => s.id)).toEqual(['install', 'session', 'verify', 'ready'])
-    expect(stepsFor(setupDoc('error')).map(s => s.id)).toEqual(['install', 'session', 'verify', 'ready'])
-    // macOS has the built-in driver only, which has no install step: its walk is
-    // its desktop check, then Ready.
-    expect(stepsFor(setupDoc('error', { platform: 'macos', driver: { kind: 'native' } })).map(s => s.id)).toEqual(['verify', 'ready'])
+    expect(stepsFor(setupDoc('error', { platform: 'linux' })).map(s => s.id)).toEqual(['verify', 'ready'])
+    expect(stepsFor(setupDoc('error')).map(s => s.id)).toEqual(['ready'])
+    expect(stepsFor(setupDoc('error', { platform: 'macos' })).map(s => s.id)).toEqual(['verify', 'ready'])
+  })
+
+  it('leaves out a step an older gateway names that this page has no label for', () => {
+    const stale = setupDoc('not_configured', {
+      platform: 'linux',
+      steps: [
+        { id: 'install', status: 'done' },
+        { id: 'session', status: 'done' },
+        { id: 'verify', status: 'current' },
+        { id: 'ready', status: 'pending' },
+      ] as unknown as ComputerUseSetupDoc['steps'],
+    })
+    expect(stepsFor(stale).map(s => s.id)).toEqual(['verify', 'ready'])
+    const onlyOld = setupDoc('error', { steps: [{ id: 'install', status: 'failed' }] as unknown as ComputerUseSetupDoc['steps'] })
+    expect(stepsFor(onlyOld).map(s => s.id)).toEqual(['ready'])
   })
 
   it.each<[ComputerUseSetupDoc['platform'], string[]]>([
@@ -330,17 +321,8 @@ describe('computerUseSetup', () => {
     ['windows', ['ready']],
     ['macos', ['verify', 'ready']],
   ])('an early error on %s, which names no driver, walks the built-in driver', (platform, walk) => {
-    const doc = setupDoc('error', { platform, driver: { kind: 'none', installed: false, healthy: false } })
+    const doc = setupDoc('error', { platform, driver: { kind: 'none', installed: false } })
     expect(stepsFor(doc).map(s => s.id)).toEqual(walk)
-  })
-
-  // Only the open-source driver is blocked, and it runs only on Linux and Windows,
-  // which both have the built-in driver to step back to.
-  it.each<ComputerUseSetupDoc['platform']>(['linux', 'windows'])('a blocked open-source driver on %s names the built-in driver', platform => {
-    const doc = setupDoc('temporarily_unavailable', { platform, blocked: 'signal 9' })
-    expect(blockedKey(doc)).toBe('pages.settings.computerUseSetup.driver_blocked')
-    expect(blockedKey({ ...doc, driver: { ...doc.driver, kind: 'native' } })).toBe('pages.settings.computerUseSetup.upstream_blocked_native')
-    expect(blockedKey({ ...doc, blocked: '' })).toBeNull()
   })
 
   it.each([
@@ -371,10 +353,8 @@ describe('computerUseSetup', () => {
       grants({ accessibility: 'unknown', screen_recording: 'unknown' }),
       'ready',
     ],
-    // The badge has no separate "built-in" ready: the reason text says why.
-    ['open-source blocked, built-in in use', setupDoc('ready', { blocked: 'access denied', driver: { kind: 'native' } }), grants(), 'ready'],
     // The grant rows belong to the built-in macOS driver only.
-    ['Windows, a grant reads missing', setupDoc('ready', { driver: { kind: 'native' } }), grants({ accessibility: 'missing' }), 'ready'],
+    ['Windows, a grant reads missing', setupDoc('ready'), grants({ accessibility: 'missing' }), 'ready'],
     ['disabled', setupDoc('disabled'), grants(), 'off'],
     ['not configured', setupDoc('not_configured'), grants(), 'needs_setup'],
     ['error', setupDoc('error', { problem: { code: 'verify_failed', message: 'x', recoverable: true } }), grants(), 'attention'],
@@ -386,16 +366,47 @@ describe('computerUseSetup', () => {
     expect(readinessFor(setupDoc('disabled'), grants())).toBe('off')
     expect(readinessFor(setupDoc('ready'), grants())).toBe('ready')
     expect(readinessFor(setupDoc('unsupported'), grants())).toBe('unavailable')
-    // The open-source driver chosen on a Mac: the Mac works, the choice needs changing.
-    expect(readinessFor(setupDoc('unsupported', { platform: 'macos', driver: { kind: 'upstream' } }), grants())).toBe('attention')
-    expect(readinessFor(setupDoc('unsupported', { platform: 'macos', driver: { kind: 'native' } }), grants())).toBe('unavailable')
+    expect(readinessFor(setupDoc('unsupported', { platform: 'macos' }), grants())).toBe('unavailable')
     expect(readinessFor(setupDoc('temporarily_unavailable'), grants())).toBe('attention')
-    expect(readinessFor(setupDoc('install_failed'), grants())).toBe('attention')
-    expect(readinessFor(setupDoc('installing'), grants())).toBe('needs_setup')
+    expect(readinessFor(setupDoc('validating'), grants())).toBe('needs_setup')
+  })
+
+  it('reads a state an older gateway names as an error, never as a step to take', () => {
+    for (const state of ['installing', 'install_failed'] as unknown as ComputerUseSetupDoc['state'][]) {
+      const stale = setupDoc(state, { driver: { kind: 'upstream' as 'native' } })
+      expect(viewFor(stale)).toBe('error')
+      expect(readinessFor(stale, grants())).toBe('attention')
+      expect(setupPollInterval(state, 0, 0)).toBe(false)
+    }
+  })
+
+  it("reads an older gateway's retired driver as an error in every state, with the badge off while it is off", () => {
+    for (const platform of ['linux', 'windows', 'macos'] as const) {
+      for (const state of SETUP_STATES) {
+        const stale = setupDoc(state, { platform, driver: { kind: 'upstream' as 'native' } })
+        expect(namesRetiredDriver(stale)).toBe(true)
+        expect(viewFor(stale, grants({ accessibility: 'missing' }))).toBe('error')
+        expect(readinessFor(stale, grants({ accessibility: 'missing' }))).toBe(state === 'disabled' ? 'off' : 'attention')
+      }
+    }
+  })
+
+  it('tells an older gateway with no driver to name from this one by its progress key', () => {
+    for (const state of ['error', 'temporarily_unavailable'] as const) {
+      const unread = setupDoc(state, { driver: { kind: 'none', installed: false } })
+      expect(namesRetiredDriver(unread)).toBe(false)
+      const older = { ...unread, progress: { last_step: '' } } as ComputerUseSetupDoc
+      expect(namesRetiredDriver(older)).toBe(true)
+      expect(viewFor(older)).toBe('error')
+    }
+    // An older gateway on its built-in driver keeps every step: they act on that driver.
+    const builtIn = { ...setupDoc('not_configured', { platform: 'linux' }), progress: { last_step: '' } } as ComputerUseSetupDoc
+    expect(namesRetiredDriver(builtIn)).toBe(false)
+    expect(viewFor(builtIn)).toBe('verify')
   })
 
   describe('the macOS permission steps', () => {
-    const MAC = { platform: 'macos' as const, session: { kind: 'aqua' as const }, driver: { kind: 'native' as const, version: '' } }
+    const MAC = { platform: 'macos' as const, session: { kind: 'aqua' as const }, driver: { kind: 'native' as const } }
     const atCheck = setupDoc('not_configured', { ...MAC, steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }] })
     const failedCheck = setupDoc('error', {
       ...MAC,
@@ -445,11 +456,11 @@ describe('computerUseSetup', () => {
         setupDoc('error', { ...MAC, problem: { code: 'status_unreadable', message: 'x', recoverable: true } }),
         setupDoc('ready', { ...MAC, problem: { code: 'action_failed', message: 'x', recoverable: true } }),
         // The grant rows belong to the built-in macOS driver only.
-        setupDoc('ready', { driver: { kind: 'native' } }),
-        setupDoc('ready', { platform: 'linux', driver: { kind: 'native' } }),
-        setupDoc('unsupported', { platform: 'macos', driver: { kind: 'upstream' } }),
-        setupDoc('ready', { platform: 'macos', driver: { kind: 'upstream' } }),
-        // Not configured anywhere but at the check (the view asks for an install there).
+        setupDoc('ready'),
+        setupDoc('ready', { platform: 'linux' }),
+        setupDoc('unsupported', { platform: 'macos', driver: { kind: 'none', installed: false } }),
+        setupDoc('ready', { platform: 'macos', driver: { kind: 'none', installed: false } }),
+        // Not configured anywhere but at the check.
         setupDoc('not_configured', { ...MAC, steps: [{ id: 'verify', status: 'pending' }, { id: 'ready', status: 'pending' }] }),
       ]
       for (const doc of others) expect(grantStep(doc, missing, true)).toBe(null)

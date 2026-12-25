@@ -115,6 +115,7 @@ from kiro_crew.mcp_gateway.backend import INTERNAL_STUB_PREFIXES  # noqa: F401
 from kiro_crew.mcp_gateway.backend import BackendGone  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.backend import Backend, BackendSandboxRefused, spawn_backend
 from kiro_crew.mcp_gateway.backend_tmp import sweep_all_backend_tmp  # noqa: F401
+from kiro_crew.mcp_gateway.backend_wire import _compose_call_meta_provider
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 
 # Every name an owner defines is bound here to the object the owner holds.
@@ -649,8 +650,7 @@ def _has_outstanding_work(pool: BackendPool) -> bool:
          critical section, so invisible to both the pending map and the queue
          depth.
 
-    5.   With the runtime fabric on, ``http_front.calls_in_flight`` -- a loopback
-         HTTP call whose answer the front has not handed to its client yet.
+    5.   Fabric on: an HTTP call the front has not answered (``calls_in_flight``).
 
     Stage 4 is the LAST application-level stage: once ``drain()`` returns the
     bytes are in the kernel socket buffer and delivery is not ours to
@@ -942,6 +942,9 @@ async def run_gatewayd(
     # that read is offloaded, because a slow ledger store would otherwise delay
     # socket readiness and every task already on this loop.
     await asyncio.to_thread(hazards.install_sink, records_dir(socket_path))
+    # The edition's ``mcp_call_meta`` provider, composed before any stub is
+    # served, so the per-call lookup runs on the loop with nothing to await.
+    await asyncio.to_thread(_compose_call_meta_provider)
 
     async def _handle(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter, virtual: Any = None
@@ -1225,9 +1228,8 @@ async def run_gatewayd(
         # into a spawn that the pool teardown below would immediately reap.
         fabric = runtime_fabric_on()
         if fabric:
-            # The HTTP front takes no new work either; drained below, then torn down.
-            # Marked before the gate closes: a connect the closed gate meets is then
-            # left for the next daemon, not refused.
+            # The HTTP front takes no new work either. Marked before the gate closes, so a
+            # connect the closed gate meets is left for the next daemon, not refused.
             from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
 
             await gatewayd_fabric.begin_stop()
@@ -1306,8 +1308,7 @@ async def run_gatewayd(
 
         await pool.shutdown_all(timeout=POOL_SHUTDOWN_SECS)
         mcp_gateway_gauges.unbind_pool(pool)
-        # With the runtime fabric on, a per-chat copy's scope still live after its
-        # bounded stop keeps the record, for the next gatewayd's boot reap.
+        # On, a copy's scope still live after its bounded stop keeps it, for the next reap.
         if not (
             fabric and await gatewayd_fabric.finish_scope_stops(socket_path, _COPY_SCOPE_STOPS_SECS)
         ):
@@ -1415,10 +1416,8 @@ async def _acquire_backend(
     deadline, or when it changed during every attempt
     to spawn a private backend.
 
-    ``per_chat`` (a ``per_chat_copy.PerChatLaunch``, with ``exclusive_stub_uuid``)
-    starts the chat's per-chat copy: the approved command and arguments, the chat
-    engine's environment and the session's folder in place of the daemon's, and
-    the engine's wrap and scope around it (``per_chat_copy.wrap_argv_for_copy``).
+    ``per_chat`` (a ``per_chat_copy.PerChatLaunch``) starts a chat's own copy: the approved
+    command in the chat engine's environment, wrap and scope and the session's folder.
     """
     await _await_owner_port(
         pool_key, admission=admission, deadline=wait_deadline, on_queued=on_queued
@@ -1552,6 +1551,10 @@ async def _acquire_backend(
                 approval_snapshot,
             )
         )
+        # The spawned launch's env identity for ``mcp_call_meta``: the approval's
+        # fingerprint of the declared env this spawn applies, taken from the same
+        # read, before the ``PATH`` and temp handling below.
+        launch_env_hash = launch_approval.env_fingerprint(declared)
         declared_path_key = spec_path_key(declared)
         if declared_path_key is not None:
             declared_path = await asyncio.to_thread(
@@ -1781,14 +1784,12 @@ async def _acquire_backend(
         # gateway answers them (``backend_caller_scope``).
         _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
+        backend.launch_env_hash = launch_env_hash
         if runtime_fabric_on():
-            from kiro_crew.mcp_gateway import (  # noqa: PLC0415 -- on only
-                per_chat_copy,
-                tab_tenancy_fabric,
-            )
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
 
-            per_chat_copy.remember_launch(backend, per_chat)
-            tab_tenancy_fabric.note_launch(backend, [command, *args], [*spawn_env, *_secret_keys])
+            env_keys = [*spawn_env, *_secret_keys]
+            gatewayd_fabric.note_launch(backend, per_chat, [command, *args], env_keys)
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().

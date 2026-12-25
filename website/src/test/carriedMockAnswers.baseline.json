@@ -472,7 +472,6 @@
     "src/pages/settings/ComputerUsePanel.test.tsx": [
       "api.getComputerUseConfig",
       "api.getComputerUseSetup",
-      "api.runComputerUseSetupAction",
       "api.saveComputerUseConfig"
     ],
     "src/pages/settings/ComputerUseSetupDialog.test.tsx": [

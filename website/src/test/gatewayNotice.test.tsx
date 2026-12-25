@@ -422,6 +422,12 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       text: 'The model sent nothing back for 60 s after the message was sent.',
       tone: 'info',
     })
+    // Where a harness behind the Windows mask can write, said before its first card.
+    expect(resolveGatewayNotice(row('notice', 'harness_write_limit', { harness: 'OpenCode' }), [], 0)).toEqual({
+      card: 'notice',
+      text: "On Windows, OpenCode is set up to write in this chat's project folder. Approving can't make a protected folder, such as your user folder, writable. To put a file elsewhere, move it there yourself or pick another project folder.",
+      tone: 'warn',
+    })
     // The mode a harness's session moved to, by the name the session advertised.
     expect(resolveGatewayNotice(row('notice', 'harness_mode_changed', { mode: 'Plan' }), [], 0)).toEqual({
       card: 'notice',

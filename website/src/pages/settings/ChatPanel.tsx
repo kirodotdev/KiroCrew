@@ -175,6 +175,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
       // The side panel reads the flag from each chat's summary query (its +
       // menu row and Pin Summary), which never goes stale on its own.
       qc.invalidateQueries({ queryKey: ['session-summary'] })
+      // The bell's inbox briefs carry a chat's summary intent only while summaries are on.
+      qc.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
     },
     onError: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_session_summaries'))),
   })

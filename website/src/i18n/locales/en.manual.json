@@ -4248,6 +4248,7 @@
       "select_pick_named": "The one you asked about is “{{name}}”.",
       "predicate_goal_loop_running": "No goal loop is running in this chat, so there is nothing to pause.",
       "predicate_monitor_running": "No monitor is watching for this chat, so there is nothing to stop.",
+      "predicate_smart_notification_on": "Smart notification is off, so the bell lists every notification. Turn it on in Settings → Notifications to list only what waits on you.",
       "select_the_only_one_tick": "Tick the box for “{{name}}”, the only one in this list. The guide goes on once it is ticked.",
       "select_the_only_one_app": "Open the ⋯ menu on “{{name}}”, the only app in this list. The guide goes on once its menu is open."
     },
