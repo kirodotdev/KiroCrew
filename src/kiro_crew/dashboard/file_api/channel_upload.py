@@ -30,7 +30,7 @@ if TYPE_CHECKING:
         redaction_seams,
         redaction_switch,
         refuses,
-        safe_read_file_bytes,
+        safe_read_file_bytes_nolink,
         upload_destination,
         wide_content_is_flagged,
     )
@@ -249,8 +249,18 @@ def _gate_upload_file(
             None,
             None,
         )
+
+    root = allowed_outbox if resolved.is_relative_to(allowed_outbox) else allowed_workspace
     try:
-        raw = safe_read_file_bytes(str(resolved))
+        # The opened descriptor must still lie under the root checked above, so a
+        # file swapped for a link after that check is judged where it really is. A
+        # hardlinked file is admitted as before: its bytes get the same scans below.
+        raw = safe_read_file_bytes_nolink(
+            str(resolved),
+            str(root),
+            within_root_is_canonical=True,
+            admit_hardlinked=lambda _path, _data: True,
+        )
     except FileTooLargeError as e:
         _audit_denial(f"file_too_large: {e}")
         return (

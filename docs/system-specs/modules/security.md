@@ -9800,6 +9800,8 @@ not scan, and `GET /api/outbox/{filename}` serves the bytes as-is when
 `is_owner_dashboard_request` holds. The MIME allowlist and the filename check
 apply on every surface.
 
+`_gate_upload_file` reads through `safe_read_file_bytes_nolink` and asks the OPENED descriptor's own path to lie under the outbox or the workspace root, so a file swapped for a link after the containment check is judged where it really is and refused. A hardlinked file is admitted as before (`admit_hardlinked` answers yes): its bytes get the same content scans.
+
 Both upload legs deliver the bytes `_gate_upload_file` read and scanned, never
 the path: the channel leg hands them over as `OutboundFile.data`, and every
 Slack destination rung (a named or session-linked channel, the caller's code

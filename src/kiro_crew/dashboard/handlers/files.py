@@ -429,6 +429,7 @@ from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     is_unc_shape,
     safe_read_file_bytes,
+    safe_read_file_bytes_nolink,
     safe_read_prefix,
     unc_probe_allowed,
     unc_root_refused,
