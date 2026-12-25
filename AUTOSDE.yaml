@@ -2440,6 +2440,8 @@ custom-rules:
       - FLAG a change that lets a later round block on a new item in code the
         author did not change since the last review, outside the dangerous
         classes in `is_dangerous`.
+      - FLAG a change that raises `ROUND_LIMIT`, or that lets an ordinary item
+        block after it while the author is changing the item's file.
       - FLAG a change that moves this decision from the script into a prompt.
         A prompt asks; only the script keeps the list from growing.
       - FLAG a change that closes an open item because a comment says `fixed`,
@@ -2449,6 +2451,9 @@ custom-rules:
       - FLAG a change that runs a Design or First Principles model again after
         a pass while the goal is the same and the change since the judged head
         is within `stay_limit`, or that measures that change from the last push.
+      - FLAG a change that releases a fenced finding without an adjudicator
+        `FLAG` naming it and a footer that adds up, or that releases one on a
+        fork pull request.
       - FLAG a change that carries a `BLOCK` to a later push, or that makes a
         maintainer state one Design or First Principles decision again while
         the goal and `stay_limit` still hold.
