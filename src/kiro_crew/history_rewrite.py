@@ -33,6 +33,7 @@ from kiro_crew.atomic_write import (
 from kiro_crew.history_files import _start_cleanup
 from kiro_crew.history_metadata_line import ROWS_BEFORE_WINDOW_KEY
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
+from kiro_crew.transcript_count import message_row
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -291,24 +292,77 @@ def _tab_bound(metadata_line: str) -> bool:
     )
 
 
-def _consolidated_rows(metadata_line: str) -> int | None:
-    """The rows memory consolidation has read (``last_consolidated``), or ``None``.
+def _stored_marker(metadata: dict) -> int:
+    marker = metadata.get("last_consolidated")
+    return marker if type(marker) is int else 0
 
-    ``None`` when no pass will read the rows: the line records a mode that is
-    never consolidated. A line without a readable marker counts 0. Memory writes
-    being off does not lift the cap: the rows wait for a pass once writes resume.
+
+def _commit_segment(
+    metadata: dict,
+    earlier: list[Path],
+    stem: str,
+    segment: Path | None,
+    holders: list[Path],
+    reused: list[str],
+) -> int:
+    """Name in *metadata* the newest segment whose rows are out of the file.
+
+    *segment* is the one just written, else the newest of *holders*, which already had
+    every row; the name never moves back. A segment between the last named one and
+    this, holding none of these rows, is left by a rotation killed before its rewrite:
+    its rows stayed and are archived again, so it is noted to be passed over.
+
+    Returns how many rows a holder newer than the last named segment has besides the
+    *reused* ones: the marker must count past them to reach the rows that leave.
     """
-    # call-time: history imports this module
-    from kiro_crew.execution_context import MEMORY_MODES
+    from kiro_crew.history_archive_text import oldest_first
 
-    try:
-        meta = json.loads(metadata_line) if metadata_line else {}
-        mode, marker = meta.get("memory_mode"), meta.get("last_consolidated")
-    except (ValueError, RecursionError, AttributeError):
+    previous = metadata.get("archived_through")
+    if not isinstance(previous, str):
+        previous = None
+    newest = oldest_first(holders, stem)[-1] if holders else None
+    last = None
+    fresh = holders
+    if previous is not None and (reference := segment or newest) is not None:
+        last = reference.parent / previous
+        order = oldest_first({*holders, last}, stem)
+        fresh = order[order.index(last) + 1 :]
+    named = segment or newest
+    if named is None:
         return 0
-    if isinstance(mode, str) and mode.strip().lower() in set(MEMORY_MODES) - {"persistent"}:
-        return None
-    return marker if type(marker) is int and marker > 0 else 0
+    if segment is None and last is not None and not fresh:
+        named = last
+    # With the marker at 0 or above, no read reaches back past what leaves now.
+    if last is not None and segment is not None and _stored_marker(metadata) < 0:
+        order = oldest_first({*earlier, last, segment}, stem)
+        killed = order[order.index(last) + 1 : order.index(segment)]
+        orphans = [p.name for p in killed if p not in holders]
+        if orphans:
+            present = {p.name for p in earlier}
+            noted = metadata.get("archive_skip")
+            noted = [n for n in noted if n in present] if isinstance(noted, list) else []
+            metadata["archive_skip"] = [*noted, *orphans]
+    metadata["archived_through"] = named.name
+    return _rows_not_in(fresh, reused)
+
+
+def _rows_not_in(segments: list[Path], reused: list[str]) -> int:
+    """How many rows of *segments* are not lines of *reused*."""
+    if not segments:
+        return 0
+    known = {line.rstrip("\r\n") for line in reused}
+    found = 0
+    for path in segments:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                next(handle, None)
+                found += sum(
+                    bool(line.strip()) and line.rstrip("\r\n") not in known for line in handle
+                )
+        except (OSError, ValueError):
+            # Unreadable now: counting further back only reads some rows twice.
+            found += len(known)
+    return found
 
 
 def _first_line(path: Path) -> str:
@@ -604,37 +658,27 @@ def _facade_archive_lines(
     *,
     base: Path | None = None,
     retain: bool = False,
+    damaged: bool = False,
 ) -> Path | None:
     """Honor post-construction patches of the facade archive helper."""
-    extra = {"retain": True} if retain else {}
+    extra = {name: True for name, on in (("retain", retain), ("damaged", damaged)) if on}
     return _history_facade()._archive_lines(key, lines, reason, base=base, **extra)
 
 
 def save_rotation_limit(path: Path, older: int) -> int:
-    """The most of the *older* rows ahead of a slot's window its rotation may move, or 0.
+    """The *older* rows ahead of a slot's window when the file is due, or 0.
 
-    0 means the file is not due. Read from the file's size and metadata line alone,
-    so a save this holds back does not read the whole file under the lock.
+    Read from the file's size alone, so a save this holds back does not read the whole
+    file under the lock.
     """
-    keep = _facade_session_keep_lines()
     # A prefix shorter than the rows a rotation keeps would cut a segment of a few
     # rows: it waits until it is worth one.
-    if older < keep:
+    if older < _facade_session_keep_lines():
         return 0
     try:
-        if path.stat().st_size <= _facade_session_max_bytes():
-            return 0
-        # Consolidation reads the live file only, so the rows it has not read yet
-        # stay; they leave once a pass has read them.
-        consolidated = _consolidated_rows(_first_line(path))
-    except (OSError, ValueError):
+        return older if path.stat().st_size > _facade_session_max_bytes() else 0
+    except OSError:
         return 0
-    if consolidated is None or consolidated >= older:
-        return older
-    # Each rotation rewrites the rows that stay, so while passes catch up on a long
-    # chat it waits for a quarter of the prefix, not for every few hundred rows a
-    # pass reads.
-    return consolidated if consolidated >= max(keep, older // 4) else 0
 
 
 class HistoryRewriteCoordinator:
@@ -918,10 +962,27 @@ class HistoryRewriteCoordinator:
                 )
                 return 0
         to_archive = [line for i, line in enumerate(dropped) if i not in copies]
+        reused = [dropped[i] for i in sorted(copies)]
         try:
             plan = history_archive_text.rotation_plan(self._log._dir, path, to_archive, kept)
         except (OSError, RecursionError):
             plan = None
+        # The marker counts message rows, and a damaged line that leaves is not one. A
+        # plan exists only for rows that all parse, so the usual rotation parses nothing
+        # more here; the rows left out as copies parsed to be matched.
+        left = present = sum(bool(line.strip()) for line in dropped)
+        if plan is None:
+            left = sum(message_row(line) is not None for line in dropped)
+        damaged = left != present
+        # Listed before anything is written: which segments a killed rotation left
+        # is judged from it, and a guess would let their rows be counted.
+        try:
+            earlier = history_archive_text.rotated_segment_paths(self._log._dir, path.stem)
+        except OSError:
+            _HISTORY_LOGGER.warning(
+                "Declining to rotate %s: the archive cannot be listed", path.stem, exc_info=True
+            )
+            return 0
         try:
             archived = _facade_archive_lines(
                 path.stem,
@@ -929,6 +990,7 @@ class HistoryRewriteCoordinator:
                 reason="rotate",
                 base=self._log._dir,
                 retain=drop_at_most is not None,
+                damaged=damaged,
             )
         except Exception:
             # Fail closed: until the archive lands this transcript is the rows'
@@ -944,33 +1006,30 @@ class HistoryRewriteCoordinator:
             return 0
         history_archive_text.remember_segment(archived, to_archive)
 
-        # Retained row offsets have changed.  Reset consolidation progress and
+        # Retained row offsets have changed. Move the consolidation marker with them and
         # advance the content identity so any in-flight consolidation or derived
         # sidecar tied to the old body is rejected even though mtime is restored.
         if metadata_line:
             try:
                 metadata = json.loads(metadata_line)
-                # A save's rotation drops only rows older than its window, so the
-                # marker moves down by them and the kept rows are not consolidated
-                # again; the generation below still rejects an in-flight run.
-                marker = metadata.get("last_consolidated")
-                metadata["last_consolidated"] = (
-                    max(0, marker - len(dropped))
-                    if drop_at_most is not None and type(marker) is int
-                    else 0
-                )
+                # The marker counts from the first live row, so it moves down by the
+                # rows that left. Below 0, that many unread rows are in the archive,
+                # where consolidation reads them. The generation below still rejects
+                # an in-flight run.
+                marker = _stored_marker(metadata)
+                twice = _commit_segment(metadata, earlier, path.stem, archived, holders, reused)
+                moved = marker - left
+                metadata["last_consolidated"] = moved - twice if moved < 0 else moved
                 metadata["rotated_at"] = _history_facade().metadata_now_iso()
                 generation = _rotation_generation(metadata)
                 metadata["rotation_generation"] = generation + 1
                 # The message at the marker stayed, so how far consolidation has
                 # read into it stays true: carry that position over to the new
-                # generation. A marker reset to 0 points at another message.
-                if (
-                    drop_at_most is not None
-                    and type(marker) is int
-                    and marker >= len(dropped)
-                    and metadata.get("consolidation_sub_offset_generation") == generation
-                ):
+                # generation. Among archived rows, one left out as a copy would leave
+                # the marker on another message.
+                if (marker >= left or not copies) and metadata.get(
+                    "consolidation_sub_offset_generation"
+                ) == generation:
                     metadata["consolidation_sub_offset_generation"] = generation + 1
                 stamp = _rows_before_window(metadata_line)
                 if stamp is not None:
@@ -979,7 +1038,9 @@ class HistoryRewriteCoordinator:
             except json.JSONDecodeError:
                 pass
         else:
-            metadata_line = new_header
+            twice = _commit_segment(header, earlier, path.stem, archived, holders, reused)
+            header["last_consolidated"] = -left - twice
+            metadata_line = json.dumps(header) + "\n"
 
         # Synced before the rename, as compaction is: an unsynced replacement can
         # come back empty after a power loss, and the kept rows are in no archive.

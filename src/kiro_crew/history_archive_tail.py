@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.context_assembly.replay import is_steered_wake
+from kiro_crew.history_archive_rows import _row_offsets
 from kiro_crew.history_archive_text import (
     lost_segment_paths,
     oldest_first,
@@ -39,6 +40,7 @@ from kiro_crew.history_archive_text import (
 from kiro_crew.history_files import archive_segment_stem, damaged_segment_header
 from kiro_crew.history_projection import drop_persisted_tail_prefix
 from kiro_crew.jsonl_util import UnreadableRecord
+from kiro_crew.transcript_count import message_row
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
 if TYPE_CHECKING:
@@ -163,6 +165,131 @@ def segment_rows_newest_first(
                     row = _parsed(raw, path)
                     if "_type" not in row:
                         yield row
+
+
+def _row_of(raw: bytes) -> dict | None:
+    return message_row(raw.decode("utf-8", "replace"))
+
+
+def _rotate_header(path: Path) -> dict | None:
+    """The header of the ``rotate`` segment *path*; ``None`` for another reason, or one gone.
+
+    Raises ``OSError`` for one that cannot be read, has a damaged header, or does not
+    end with a whole line: its rows are not known to be gone.
+    """
+    try:
+        handle = open(path, "rb")
+    except FileNotFoundError:
+        return None
+    with handle:
+        first = handle.readline()
+        if not first:
+            raise OSError(f"rotated segment {path.name} is empty")
+        header = _parsed(first, path)
+        if damaged_segment_header(header):
+            raise OSError(f"rotated segment {path.name} has no header")
+        if header.get("reason") != "rotate":
+            return None
+        handle.seek(-1, os.SEEK_END)
+        # A writer ends every row, so a file that does not is cut short.
+        if handle.read(1) != b"\n":
+            raise OSError(f"rotated segment {path.name} ends inside a row")
+    return header
+
+
+def _rows_at(path: Path, starts: Any, ends: Any, picked: Any) -> Iterator[dict | None]:
+    """The rows *picked* from segment *path* by its row offsets; ``None`` for a damaged line."""
+    with open(path, "rb") as handle:
+        for i in picked:
+            handle.seek(starts[i])
+            yield _row_of(handle.read(ends[i] - starts[i]))
+
+
+def _line_offsets(path: Path) -> tuple[list[int], list[int]]:
+    """``(starts, ends)`` of every line after the header of *path* that is not blank.
+
+    For a damaged segment: the page reader's index refuses one with a torn control line.
+    """
+    starts: list[int] = []
+    ends: list[int] = []
+    with open(path, "rb") as handle:
+        at = len(handle.readline())
+        for raw in handle:
+            if raw.strip():
+                starts.append(at)
+                ends.append(at + len(raw))
+            at += len(raw)
+    return starts, ends
+
+
+def _committed(base: Path, stem: str, meta: dict) -> list[Path]:
+    """*stem*'s segments whose rows left the live file, oldest first.
+
+    ``archived_through`` is written with the live file that drops the rows, so a newer
+    segment is from a rotation killed before that write. ``archive_skip`` names such
+    segments once a later rotation has passed them.
+    """
+    segments = rotated_segment_paths(base, stem)
+    through = meta.get("archived_through")
+    if isinstance(through, str) and segments:
+        end = segments[0].parent / through
+        order = oldest_first({*segments, end}, stem)
+        present = set(segments)
+        segments = [p for p in order[: order.index(end) + 1] if p in present]
+    skip = meta.get("archive_skip")
+    if isinstance(skip, list):
+        segments = [p for p in segments if p.name not in skip]
+    return segments
+
+
+def newest_archived(
+    log: ConversationLog, key: str, count: int, meta: dict
+) -> tuple[int, Callable[..., Iterator[dict]]]:
+    """``(found, rows)``: the newest *count* archived rows of *key*; ``rows(skip)`` reads them, oldest first,
+    from the one after the first *skip*.
+
+    For the rows a rotation moved out before consolidation read them, by the live file's
+    metadata *meta*. *found* is less than *count* when the archive holds fewer. Rows are
+    read one at a time through the page reader's offset index (``history_archive_rows``).
+    Raises ``OSError`` when a segment cannot be read. BLOCKING; the caller holds the
+    chat's lock.
+    """
+    parts: list[tuple[Path, Any, Any, Any]] = []
+    need = count
+    for path in reversed(_committed(log._dir, log._path(key).stem, meta)):
+        if need <= 0:
+            break
+        header = _rotate_header(path)
+        if header is None:
+            continue
+        damaged = header.get("damaged")
+        offsets = _line_offsets(path) if damaged else _row_offsets(path)
+        if offsets is None:
+            raise OSError(f"rotated segment {path.name} cannot be read")
+        starts, ends = offsets
+        recorded = header.get("count")
+        if isinstance(recorded, int) and len(starts) < recorded:
+            # The count includes control records, which have no row offset: count lines.
+            next(segment_rows_newest_first(path, lambda _raw: True, whole=True), None)
+        picked: Any = range(len(starts))
+        # Only a segment a rotation flagged is parsed to be counted.
+        if damaged:
+            rows_found = _rows_at(path, starts, ends, picked)
+            picked = [i for i, row in enumerate(rows_found) if row and "_type" not in row]
+        picked = picked[max(0, len(picked) - need) :]
+        parts.append((path, starts, ends, picked))
+        need -= len(picked)
+
+    def rows(skip: int = 0) -> Iterator[dict]:
+        for path, starts, ends, picked in reversed(parts):
+            passed = min(skip, len(picked))
+            skip -= passed
+            for row in _rows_at(path, starts, ends, picked[passed:]):
+                if row is None:
+                    raise OSError(f"rotated segment {path.name} holds a row that cannot be read")
+                yield row
+
+    return count - need, rows
 
 
 def _check_archive(log: ConversationLog, key: str, recorded: dict[str, int], clear: bool) -> None:

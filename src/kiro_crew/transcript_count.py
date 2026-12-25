@@ -38,7 +38,7 @@ def message_row(line: str) -> dict | None:
         return None
     try:
         data = json.loads(line)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return None
     if not isinstance(data, dict) or data.get("_type") == "metadata":
         return None

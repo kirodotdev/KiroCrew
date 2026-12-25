@@ -154,7 +154,13 @@ def _publish_segment(staged: Path, segment: Path) -> bool:
 
 
 def _archive_lines(
-    key: str, lines: list[str], reason: str, base: Path | None = None, *, retain: bool = False
+    key: str,
+    lines: list[str],
+    reason: str,
+    base: Path | None = None,
+    *,
+    retain: bool = False,
+    damaged: bool = False,
 ) -> Path | None:
     """Append dropped message lines to archive/{key}.{YYYYMMDD-HHMMSS}.jsonl. Returns path or None.
 
@@ -173,7 +179,8 @@ def _archive_lines(
     removes, and then takes the segment's name in one step
     (:func:`_publish_segment`).
     With *retain*, the header carries ``"retain": true`` and the retention sweep
-    leaves the file (:func:`_cleanup_old_archives`).
+    leaves the file (:func:`_cleanup_old_archives`). With *damaged*, the header says
+    that some of *lines* are not message rows.
     """
     if not lines:
         return None
@@ -193,6 +200,8 @@ def _archive_lines(
     }
     if retain:
         fields["retain"] = True
+    if damaged:
+        fields["damaged"] = True
     header = json.dumps(fields) + "\n"
     payload = header + "".join(lines)
     staged = adir / f"{STAGED_ARCHIVE_PREFIX}{os.getpid()}-{secrets.token_hex(8)}"

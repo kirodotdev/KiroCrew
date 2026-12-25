@@ -914,9 +914,13 @@ class HistoryConsolidator:
             result = await self._consolidate(
                 key, include_history=False, prefs_window=window, defer_unattended=True
             )
-        except Exception:
+        except Exception as exc:
             # _consolidate has already logged it and released its claim; a
-            # failed pass leaves the offset alone so the window is retried.
+            # failed pass leaves the offset alone so the window is retried. An
+            # unreadable transcript waits, so each turn does not read it again.
+            if isinstance(exc, OSError):
+                wait = _time.time() + _CONSOLIDATION_STALE_RETRY_SECS
+                self._prefs_retry[key] = (self._prefs_retry.get(key, (0, 0.0))[0], wait)
             return
         finally:
             if (

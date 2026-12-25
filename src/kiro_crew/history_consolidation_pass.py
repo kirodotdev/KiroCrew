@@ -1718,7 +1718,7 @@ async def _consolidate(
         if lease_lost:
             return _CONSOLIDATION_REFUSED
         raise
-    except Exception:
+    except Exception as exc:
         self._logger.exception("Consolidation failed for %s", key)
         # Anything raised between the LLM call and mark_consolidated (memory
         # writes, lesson writes, the marker write itself) re-raises, so the
@@ -1727,7 +1727,7 @@ async def _consolidate(
         # attempt here is what converts that tight loop into backoff.
         if billed and include_history:
             await self._note_failed_attempt(key, attempted, "exception after the LLM call", lease)
-        elif include_history and attempted.total > 0:
+        elif include_history and (attempted.total > 0 or isinstance(exc, OSError)):
             # Setup has a durable retry budget too, but consumes no model
             # attempt and must never abandon a span the model did not read.
             await self._note_environment_failure(key, "memory setup failed before the LLM call")

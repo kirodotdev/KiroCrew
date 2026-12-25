@@ -259,11 +259,8 @@ async def test_a_save_a_turn_waits_for_leaves_rotation_to_the_idle_flush(tmp_pat
     key = _history_key_for("s1")
     monkeypatch.setattr(history, "_SESSION_MAX_BYTES", log._path(key).stat().st_size // 2)
 
-    # Rows consolidation has not read hold the file back, so nothing is owed.
     slot.append("user", "question new")
     assert await save_slot_off_loop(state, slot)
-    assert not slot._rotation_owed
-    await asyncio.to_thread(_all_consolidated, log, key)
     slot.append("assistant", "answer new")
     assert await save_slot_off_loop(state, slot)
     assert slot._rotation_owed and log.rotation_generation(key) == 0
@@ -453,6 +450,7 @@ async def test_an_appends_rotation_leaves_an_unstamped_tab_file_whole(
     # That save stamped the file (and rotated its prefix); an append rotates it again.
     assert log.get_metadata(key)["rows_before_window"] == slot._disk_older_count
     monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size * 4 // 5)
+    await asyncio.to_thread(_all_consolidated, log, key)
     generation = log.rotation_generation(key)
     log.append(key, "assistant", "x" * (path.stat().st_size // 4))
     assert log.rotation_generation(key) == generation + 1
@@ -801,7 +799,7 @@ def test_a_saves_rotation_moves_the_consolidation_marker_down(tmp_path, monkeypa
     [
         (300, 0, (50, 7)),  # a save's rotation: the partly read message stayed
         (300, 5, (50, 0)),  # a position of another generation stays rejected
-        (None, 0, (0, 0)),  # an append's rotation starts the live file again
+        (None, 0, None),  # an append's rotation, which keeps the place too
     ],
 )
 def test_a_saves_rotation_keeps_the_place_in_a_partly_read_message(
@@ -823,45 +821,26 @@ def test_a_saves_rotation_keeps_the_place_in_a_partly_read_message(
     assert log._maybe_rotate(path, "chat", drop_at_most=drop_at_most)
     unread, _total, generation, sub_offset = log.snapshot_for_consolidation("chat")
     assert generation == 1
-    assert (log._read_metadata("chat")["last_consolidated"], sub_offset) == position
-    assert (unread[0] == head) is (drop_at_most is not None)
+    marker = log._read_metadata("chat")["last_consolidated"]
+    left = 500 + 1 - len(path.read_text(encoding="utf-8").splitlines())
+    assert marker == 350 - left
+    assert sub_offset == (position[1] if position else 7)
+    assert unread[0] == head
 
 
-@pytest.mark.parametrize(
-    ("meta", "left"),
-    [
-        ({"last_consolidated": 250}, 250),  # only the rows consolidation has read
-        ({"last_consolidated": 50}, 0),  # too few for a segment: the prefix waits
-        ({}, 0),  # consolidation has read nothing yet
-        ({"memory_mode": "incognito"}, 300),  # never consolidated: nothing waits
-    ],
-)
-def test_a_saves_rotation_keeps_the_rows_consolidation_has_not_read(
-    tmp_path, monkeypatch, meta, left
-):
-    """Consolidation reads the live file only, so a save's rotation leaves its pending rows."""
+@pytest.mark.parametrize("marker", [0, 50, 250, 350])
+def test_a_saves_rotation_waits_for_no_consolidation_pass(tmp_path, monkeypatch, marker):
+    """The rows leave; consolidation reads the unread ones from the archive."""
     import kiro_crew.history as history
 
     rows = _rows(500)
-    log, path = _transcript(tmp_path, {"created_at": "x", **meta}, rows)
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": marker}, rows)
     monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
-    assert log._maybe_rotate(path, "chat", drop_at_most=300) == left
-    live = path.read_text(encoding="utf-8").splitlines(keepends=True)[1:]
-    assert live == rows[left:]
-    if "last_consolidated" in meta:
-        assert log._read_metadata("chat")["last_consolidated"] == meta["last_consolidated"] - left
-
-
-@pytest.mark.parametrize(("marker", "moved"), [(499, 0), (500, 500)])
-def test_a_save_waits_until_a_quarter_of_a_long_prefix_is_read(
-    tmp_path, monkeypatch, marker, moved
-):
-    """Passes that catch up on a long chat do not each make a save rewrite the whole file."""
-    import kiro_crew.history as history
-
-    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": marker}, _rows(2100))
-    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
-    assert log._maybe_rotate(path, "chat", drop_at_most=2000) == moved
+    assert log._maybe_rotate(path, "chat", drop_at_most=300) == 300
+    assert path.read_text(encoding="utf-8").splitlines(keepends=True)[1:] == rows[300:]
+    assert log._read_metadata("chat")["last_consolidated"] == marker - 300
+    unread = log.snapshot_for_consolidation("chat")[0]
+    assert [m["content"] for m in unread] == [f"row {i}" for i in range(marker, 500)]
 
 
 def test_a_rotated_file_change_row_still_lists_its_document(tmp_path, monkeypatch):
@@ -1021,7 +1000,6 @@ async def test_a_whole_read_the_save_rotates_under_leaves_no_row_out(tmp_path, m
     state, slot, key, _path = await _chat_whose_save_will_rotate(tmp_path, monkeypatch)
     log, saved = state.conversation_log, []
     # 50 rows stay ahead of the window.
-    await asyncio.to_thread(log.update_metadata, key, {"last_consolidated": 250})
     whole = [f"{who} {i}" for i in range(400) for who in ("question", "answer")] + ["question new"]
 
     def save_once() -> None:
@@ -1050,7 +1028,7 @@ async def test_a_whole_read_the_save_rotates_under_leaves_no_row_out(tmp_path, m
             before = body["next_before"]
             body = await (await client.get(f"/api/chat/slots/s1?limit=200&before={before}")).json()
             rows = [m["content"] for m in body["messages"]] + rows
-    assert (log.rotation_generation(key), slot._disk_older_count) == (1, 50)
+    assert (log.rotation_generation(key), slot._disk_older_count) == (1, 0)
     assert rows == whole
 
 
@@ -1062,7 +1040,6 @@ async def test_a_whole_read_of_a_chat_rotated_before_keeps_its_cursor(tmp_path, 
 
     state, slot, key, _path = await _chat_whose_save_will_rotate(tmp_path, monkeypatch)
     log = state.conversation_log
-    await asyncio.to_thread(log.update_metadata, key, {"last_consolidated": 250})
     await asyncio.to_thread(_save_slot_to_history, state, slot)
     slot._disk_older_generation = 0
     live = log.read_messages_chained
@@ -1076,8 +1053,8 @@ async def test_a_whole_read_of_a_chat_rotated_before_keeps_its_cursor(tmp_path, 
     monkeypatch.setattr(log, "read_messages_chained", read_live)
     async with TestClient(TestServer(_make_app(state))) as client:
         body = await (await client.get("/api/chat/slots/s1")).json()
-    assert (body["has_more"], body["next_before"]) == (True, 250)
-    assert body["messages"][0]["content"] == "question 125"
+    assert (body["has_more"], body["next_before"]) == (True, 300)
+    assert body["messages"][0]["content"] == "question 150"
     assert log.rotation_generation(key) == 1
 
 
@@ -1131,30 +1108,6 @@ async def test_an_edit_by_id_right_after_the_saves_rotation_lands(tmp_path, monk
     assert {name: after.get(name) for name in archive} == archive
 
 
-def test_a_saves_rotation_with_memory_writes_off_keeps_unread_rows(tmp_path, monkeypatch):
-    """With memory writes off the marker still holds unread rows in the live file."""
-    import kiro_crew.history as history
-    from kiro_crew import history_consolidation
-
-    monkeypatch.setattr(history_consolidation, "_persistence_disabled", lambda: True)
-    rows = _rows(500)
-    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 250}, rows)
-    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
-    assert log._maybe_rotate(path, "chat", drop_at_most=300) == 250
-
-
-def test_a_save_held_for_consolidation_reads_only_the_metadata_line(tmp_path, monkeypatch):
-    """A save the marker holds back returns before it reads the transcript under the lock."""
-    import kiro_crew.history as history
-
-    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 50}, _rows(500))
-    # A last line no read can decode: a whole-file read raises, the first line reads.
-    with open(path, "ab") as handle:
-        handle.write(b"\xff\n")
-    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
-    assert log._maybe_rotate(path, "chat", drop_at_most=300) == 0
-
-
 @pytest.mark.parametrize("stamp", [{}, {"rows_before_window": 50}])
 def test_an_append_that_leaves_an_open_tabs_file_whole_reads_only_its_head(
     tmp_path, monkeypatch, stamp
@@ -1195,6 +1148,8 @@ def test_an_appends_rotation_measures_the_window_as_it_is_on_disk(tmp_path, monk
 
     rows = _rows(500)
     meta = {"created_at": "x", "tab_id": "t", "memory_mode": "persistent", "rows_before_window": 0}
+    # Read rows: only those may leave a window that is over budget on its own.
+    meta["last_consolidated"] = 500
     log, path = _transcript(tmp_path, meta, rows)
     path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
     # The budget sits between the rows' LF size and their size on disk: the stamped
