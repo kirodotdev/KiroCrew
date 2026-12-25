@@ -181,6 +181,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.fallback-model': ['backup model', 'model when default fails', 'model unavailable', 'retry with another model'],
   'chat.feature-tips': ['tips', 'hints', 'onboarding tips', 'hide tips', 'turn off tips'],
   'chat.file-change-chips': ['changed files chips', 'edited files list', 'file chips'],
+  'chat.file-preview-size': ['file preview limit', 'large file preview', 'file too large to open', 'preview size limit', 'open big html file', 'file cut short'],
   'chat.folder-suggestions': ['suggest a folder', 'folder suggestion for a new chat', 'sort chats into folders'],
   'chat.follow-up-bar-layout': ['suggested replies layout', 'follow up suggestions', 'suggestion chips layout'],
   'chat.hide-empty-folders': ['hide folders with no chats', 'empty folders', 'clean up sidebar folders'],

@@ -9804,6 +9804,12 @@
       },
       "chatPanel": {
         "auto_always_visible": "Always visible in chat model pickers",
+        "file_preview_limit": "File Preview Size",
+        "file_preview_limit_hint": "The largest file the side panel opens whole. A longer file opens cut short and cannot be saved. Raise it to open and edit a large file, such as an HTML slide deck with embedded images.",
+        "file_preview_limit_mb": "{{size}} MB",
+        "file_preview_limit_default": "{{size}} MB (default)",
+        "file_preview_limit_kb": "{{size}} KB",
+        "file_preview_limit_save_failed": "Could not save the File Preview Size setting.",
         "click_a_suggested_reply_to_send_it_instantly": "Click a suggested reply to send it instantly. {{mod}}+Click to select multiple.",
         "comfortable": "Comfortable",
         "compact": "Compact",

@@ -1517,6 +1517,12 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             _sections.UPLOAD_MAX_MB_MIN,
             _sections.UPLOAD_MAX_MB_MAX,
         ),
+        file_preview_max_kb=section.read(
+            "file_preview_max_kb",
+            _safe_int,
+            _sections.FILE_PREVIEW_MAX_KB_MIN,
+            _sections.FILE_PREVIEW_MAX_KB_MAX,
+        ),
         attachment_sheet_digest=section.read("attachment_sheet_digest", _safe_bool),
         import_agent_files=section.read("import_agent_files", _safe_bool),
         mcp_probe_timeout_secs=section.read(

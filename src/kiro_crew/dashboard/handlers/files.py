@@ -157,6 +157,7 @@ from kiro_crew.dashboard.file_api.desktop import (  # noqa: F401
 from kiro_crew.dashboard.file_api.editor import (  # noqa: F401
     _decoded,
     _read_safe_end,
+    _redacted_read_body,
     _resolve_diff_path,
     _too_large,
     api_file_diff,
@@ -365,6 +366,10 @@ from kiro_crew.dashboard.file_diff.pair_budget import (  # noqa: F401 - owner: e
 )
 from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa: F401
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
+from kiro_crew.dashboard.file_preview_limits import (  # noqa: F401
+    DEFAULT_FILE_PREVIEW_MAX_CHARS,
+    file_preview_max_chars,
+)
 from kiro_crew.dashboard.git_repo_touches import _GIT_ROOT_WALK_LIMIT  # noqa: F401
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _probe_persisted_session,
@@ -941,10 +946,12 @@ _path_probe_inflight_lock = threading.Lock()
 _FILE_KINDS_MAX_PATHS = 100
 
 
-#: How much of a file /api/file-read returns, in CHARACTERS -- the unit matters,
-#: because the decode is a text wrapper over a byte descriptor and a byte count
-#: here would mis-set ``X-Truncated`` on multi-byte content.
-_FILE_READ_CAP = 512_000
+#: How much of a file /api/file-read returns BY DEFAULT, in CHARACTERS -- the unit
+#: matters, because the decode is a text wrapper over a byte descriptor and a byte
+#: count here would mis-set ``X-Truncated`` on multi-byte content. The cap each
+#: request uses is ``file_preview_max_chars`` (``dashboard.file_preview_max_kb``);
+#: this name is its default, spelled once in ``file_preview_limits``.
+_FILE_READ_CAP = DEFAULT_FILE_PREVIEW_MAX_CHARS
 
 #: One credential-class character (the streaming redactor's ``_CRED_CLASS``).
 #: Matched against the REVERSED read, so finding the trailing run is linear.
@@ -1055,7 +1062,7 @@ _owner_view_pass.redaction_mode = "owner_view"  # type: ignore[attr-defined]
 # OLE reader would grow the dependency tree noticeably for a preview feature.
 _OFFICE_PREVIEWABLE_EXT = {".docx", ".pptx"}
 # Cap the returned text so a huge .docx doesn't blow the JSON payload / DOM.
-# Mirrors api_file_read's 512 KB read cap. Anything larger is truncated and
+# Mirrors api_file_read's default 512 KB read cap. Anything larger is truncated and
 # the frontend shows a "Download for full contents" affordance.
 _OFFICE_PREVIEW_CAP = 512_000
 

@@ -13,11 +13,12 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.dashboard.handlers.files import (
         _CRED_RUN_REVERSED_RE,
         _FILE_BUSY_ERROR,
         _FILE_DIFF_PAIR_MAX_BYTES,
-        _FILE_READ_CAP,
         _LOSSY,
         _MAX_UPLOAD_BYTES,
         _READ_PATH_EXTRA_MAGIC,
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
         _unc_path_refused,
         bounded_read,
         bytes_over_budget,
+        file_preview_max_chars,
         git_command_env,
         git_output_args,
         git_path_output,
@@ -75,6 +77,29 @@ def _read_safe_end(text: str, cap: int) -> int:
     if run_start >= cap or "eyJ" in text[run_start:]:
         return run_start
     return len(text) - _STREAM_HOLDBACK_MAX
+
+
+def _redacted_read_body(
+    redact_fn: Callable[[str], str], whole: str, read_cap: int, truncated: bool
+) -> str:
+    """The body ``api_file_read`` serves for the read *whole* under *redact_fn*.
+
+    Blocking (CPU); the handler runs it on a worker thread. The read runs past
+    the cap by the redactor's own longest-token bound, so a credential
+    straddling the cap is matched whole there. The body keeps only what
+    redacting the capped text and redacting the whole read agree on: it holds no
+    prefix the capped pass alone left unmatched, and no raw text from past the
+    cap that the shorter redacted output exposes. A read that stops short of its
+    bound holds the whole file. A full one is first cut back to an end no token
+    crosses (``_read_safe_end``), so the whole-read pass is one batch call that
+    never sees a severed token.
+    """
+    content = redact_fn(whole[:read_cap])
+    if truncated:
+        if len(whole) >= read_cap + _STREAM_HOLDBACK_JWT_MAX:
+            whole = whole[: _read_safe_end(whole, read_cap)]
+        content = os.path.commonprefix([content, redact_fn(whole)])
+    return content
 
 
 async def api_file_read(request: web.Request) -> web.Response:
@@ -126,7 +151,9 @@ async def api_file_read(request: web.Request) -> web.Response:
         )
         return web.json_response({"error": "invalid input"}, status=400)
 
-    read_cap = _FILE_READ_CAP
+    # dashboard.file_preview_max_kb, read off the loop per request: an edit
+    # applies to the next open. Its default is the panel's old fixed cap.
+    read_cap = await asyncio.to_thread(file_preview_max_chars)
     # ONE off-loop transaction: validation, the stats, the no-follow open and the
     # capped read. Off-loop because each of those blocks for as long as the mount
     # takes; ONE because splitting the open from the validation is a symlink
@@ -226,21 +253,11 @@ async def api_file_read(request: web.Request) -> web.Response:
         if redact_fn is None:
             content = as_written
         else:
-            # The read runs past the cap by the redactor's own longest-token
-            # bound, so a credential straddling the cap is matched whole there.
-            # The body keeps only what redacting the capped text and redacting
-            # the whole read agree on: it holds no prefix the capped pass alone
-            # left unmatched, and no raw text from past the cap that the shorter
-            # redacted output exposes. A read that stops short of its bound holds
-            # the whole file. A full one is first cut back to an end no token
-            # crosses (``_read_safe_end``), so the whole-read pass is one batch
-            # call that never sees a severed token.
-            content = redact_fn(as_written)
-            if truncated:
-                whole = outcome.content
-                if len(whole) >= read_cap + _STREAM_HOLDBACK_JWT_MAX:
-                    whole = whole[: _read_safe_end(whole, read_cap)]
-                content = os.path.commonprefix([content, redact_fn(whole)])
+            # Off the loop: the pass is CPU work that scales with the cap, which
+            # dashboard.file_preview_max_kb can raise to 10 MiB of characters.
+            content = await asyncio.to_thread(
+                _redacted_read_body, redact_fn, outcome.content, read_cap, truncated
+            )
         _sel().log_tool_invocation(
             session_key="dashboard", tool_name="file_read", outcome="success", resources=path
         )
@@ -418,10 +435,22 @@ async def api_file_write(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
 
+    # The schema admits the setting's ceiling; the cap in force is the one
+    # api_file_read cuts at (read off the loop), so a body the panel could not
+    # have read whole is refused exactly as an over-long body always was.
+    content_cap = await asyncio.to_thread(file_preview_max_chars)
+
+    fields = {"path": body.get("path", ""), "content": body.get("content", "")}
+
+    def _validate() -> None:
+        # Off the loop: the content check walks the whole body, which the cap
+        # lets reach 10 MiB of characters.
+        validate_tool_args(fields, FILE_WRITE_SCHEMA)
+        if len(fields["content"]) > content_cap:
+            raise ValidationError("content", f"longer than {content_cap} characters")
+
     try:
-        validate_tool_args(
-            {"path": body.get("path", ""), "content": body.get("content", "")}, FILE_WRITE_SCHEMA
-        )
+        await asyncio.to_thread(_validate)
     except ValidationError:
         _sel().log_tool_invocation(
             session_key="dashboard",

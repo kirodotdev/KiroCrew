@@ -1617,6 +1617,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.file-preview-size",
+    "label": "File Preview Size",
+    "labelKey": "pages.settings.chatPanel.file_preview_limit",
+    "hint": "The largest file the side panel opens whole. A longer file opens cut short and cannot be saved. Raise it to open and edit a large file, such as an HTML slide deck with embedded images.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "sidepanel"
+    },
+    "configKey": "dashboard.file_preview_max_kb"
+  },
+  {
     "id": "chat.folder-suggestions",
     "label": "Folder suggestions",
     "labelKey": "pages.settings.chatPanel.folder_suggestions",
