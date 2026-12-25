@@ -117,6 +117,11 @@ def _user_row(slot) -> dict:
 def _seed(state):
     s1 = state.get_or_create_slot("s1")
     s1._titled = True
+    # Opened by the agent session the sandboxed sends here name, so ``POST /api/chat``
+    # admits them to it (``chat_target_refusal``; its own cases are in
+    # test_sandboxed_caller_own_target_b.py).
+    s1._created_by = "dashboard:other"
+    sic.note_opened(state, s1, "dashboard:other")
     return s1
 
 
@@ -430,7 +435,11 @@ _ROUTES = [
 
 
 def test_the_route_table_matches_the_routes_tested():
-    assert {(m, p.replace("{k}", "{slot}")) for m, p, _ in _ROUTES} == set(sic.OWN_SLOT_ROUTES)
+    # The Slack and mirror link routes are tested in test_sandboxed_caller_own_target_b.py.
+    links = {r for r in sic.OWN_SLOT_ROUTES if r[1].endswith(("/slack-link", "/mirror-link"))}
+    assert {(m, p.replace("{k}", "{slot}")) for m, p, _ in _ROUTES} == set(
+        sic.OWN_SLOT_ROUTES
+    ) - links
 
 
 async def _call(app, method, path, body, headers) -> tuple[int, dict]:
