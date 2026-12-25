@@ -2380,6 +2380,35 @@ custom-rules:
       `test_one_git_call_runs_its_hook_scan_under_the_sandbox`);
       tests in `test_git_config_hooks.py` and `test_worktree_create.py`;
       tests that run plain git.
+  - id: a-later-review-round-only-shrinks-the-list
+    blocking: true
+    file-patterns:
+      - ".github/scripts/review_rounds.py"
+      - ".github/scripts/review-round.sh"
+      - ".github/scripts/gpt-discovery.sh"
+      - ".github/review-prompts/gpt-*.md"
+      - ".github/workflows/codex-review.yml"
+      - ".github/workflows/fork-gpt-review.yml"
+    rule: |
+      One review run finds only part of the defects in a change. A lane that
+      reads the whole diff again on every push draws a new sample each time,
+      so a pull request never ends. The GPT lanes therefore keep an open list,
+      and `review_rounds.py` decides what a later round may still block on.
+      See "Review rounds" in docs/ci/ci-and-reviews.md.
+
+      - FLAG a change that lets a later round block on a new item in code the
+        author did not change since the last review, outside the dangerous
+        classes in `is_dangerous`.
+      - FLAG a change that moves this decision from the script into a prompt.
+        A prompt asks; only the script keeps the list from growing.
+      - FLAG a change that closes an open item because a comment says `fixed`,
+        without the reviewer opening the code.
+      - FLAG a change that reads the memory line from anywhere but the second
+        line of the lane's own bot-authored comment, or that takes the scripts
+        or the prompts from the pull request instead of the base commit.
+
+      Allowed (do NOT flag): a missing or unreadable memory line leading to a
+      full first review; the fallback for a base commit without the scripts.
   - id: an-agent-record-quotes-the-persons-permission
     blocking: true
     file-patterns:

@@ -99,7 +99,14 @@ def test_each_new_lane_is_briefed_from_its_own_workflow(parity_repo, tmp_path, n
     )
     assert (stage / ".review-prompts" / "first-principles.md").is_file()
     assert (stage / ".review-prompts-scope" / "security-scope.md").is_file()
-    assert summary["samples"]["gpt"] == 3
+    assert summary["samples"]["gpt"] == len(_lenses(parity_repo))
+
+
+def _lenses(repo: Path) -> list[str]:
+    """The catalog the fixture's base commit gives CI's first review."""
+    path = "main:.github/review-prompts/gpt-review-lenses.md"
+    catalog = "\n".join(_git(repo, "show", path).splitlines())
+    return [text.strip() for text in catalog.split("\n===\n")]
 
 
 def test_a_ui_diff_with_no_screenshot_refuses_only_the_ux_brief(parity_repo, tmp_path, no_gh):
@@ -455,3 +462,29 @@ def test_unnamed_lanes_keep_distinct_names_when_one_is_skipped(parity_repo, tmp_
     summary = _assemble(parity_repo, tmp_path)
     assert sorted(summary["skipped"]) == ["reviewer1"]
     assert sorted(summary["tasks"]) == ["reviewer2"]
+
+
+def test_the_gpt_brief_numbers_the_lenses_ci_uses(parity_repo, tmp_path, no_gh):
+    """Each local sample takes one lens, as each pass of CI's first review does."""
+    summary = _assemble(parity_repo, tmp_path)
+    brief = Path(summary["tasks"]["gpt"]).read_text(encoding="utf-8")
+    lenses = [f"LENS {n}: {text}" for n, text in enumerate(_lenses(parity_repo), 1)]
+    assert len(lenses) > 1 and [lens for lens in lenses if lens not in brief] == []
+    assert brief.count("\nLENS ") == len(lenses)
+    assert brief.index(lenses[-1]) < brief.index("FALSIFICATION PASS")
+    opus = Path(summary["tasks"]["opus"]).read_text(encoding="utf-8")
+    assert "LENS 1: " not in opus
+
+
+def test_a_base_that_lost_the_lenses_gets_no_brief(parity_repo, tmp_path, no_gh):
+    """CI stops on the same file; a base from before the lenses does not name it."""
+    _git(parity_repo, "checkout", "-q", "main")
+    _git(parity_repo, "rm", "-q", ".github/review-prompts/gpt-review-lenses.md")
+    _git(parity_repo, "commit", "-q", "-m", "ci: drop the lenses")
+    _git(parity_repo, "checkout", "-q", "feature")
+    _git(parity_repo, "rebase", "-q", "main")
+    with pytest.raises(local_review.ParityError, match="gpt-review-lenses.md"):
+        _assemble(parity_repo, tmp_path)
+    assert (
+        local_review._action.with_lenses(local_review, "a lane", "no lenses here", None) == "a lane"
+    )
