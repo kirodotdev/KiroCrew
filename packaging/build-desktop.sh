@@ -611,6 +611,11 @@ build_backend() {
   if [ "$UNIVERSAL" != "1" ]; then
     log "Staging dashboard dist into kiro_crew/static/dist…"
     stage_dashboard_dist "$sp/kiro_crew/static/dist"
+  else
+    # pip installs whatever src/kiro_crew/static/dist a prior `make build` left
+    # in the checkout (setup.py copies it), and a package-local copy would win
+    # over the shared one and ship a third copy.
+    rm -rf "$sp/kiro_crew/static/dist"
   fi
 
   # Beacon provenance, stamped into the INSTALLED tree (not $ROOT) so a

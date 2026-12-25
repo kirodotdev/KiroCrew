@@ -296,41 +296,9 @@ function bundledKasEnvironment(fs, path, resourcesPath, opts) {
   return { KIROCREW_BUNDLED_KAS_DIR: root };
 }
 
-// Where packaging/build-desktop.sh stages the dashboard bundle ONCE for a
-// universal macOS build: both backends serve the same bytes, so neither carries
-// its own `kiro_crew/static/dist` (one copy fewer in the update zip, which must
-// stay under 1 GiB). Single-arch, Linux and Windows builds have no such
-// directory and keep the bundle inside their one backend.
-const BUNDLED_DASHBOARD_DIST_SUBDIR = ["backend-dist", "dashboard-dist"];
-
-/**
- * Point the gateway at the dashboard bundle staged beside a universal app's two
- * backends (`kiro_crew.served_dist`). Spreads nothing when the directory or its
- * `index.html` is missing, so every other build resolves `static/dist` as before.
- * The backend also finds the directory by itself (a terminal start of the bundled
- * launcher has no shell to export this), and uses it only when its own package
- * has no `static/dist`.
- *
- * @param {Pick<typeof import("fs"), "statSync">} fs
- * @param {Pick<typeof import("path"), "join">} path
- * @param {string | undefined} resourcesPath
- * @returns {NodeJS.ProcessEnv}
- */
-function bundledDashboardDistEnvironment(fs, path, resourcesPath) {
-  if (!resourcesPath) return {};
-  const root = path.join(resourcesPath, ...BUNDLED_DASHBOARD_DIST_SUBDIR);
-  try {
-    if (!fs.statSync(path.join(root, "index.html")).isFile()) return {};
-  } catch {
-    return {};
-  }
-  return { KIROCREW_BUNDLED_DASHBOARD_DIST_DIR: root };
-}
-
 module.exports = {
   buildGatewayEnvironment,
   withoutAppImageMount,
-  bundledDashboardDistEnvironment,
   bundledKasEnvironment,
   staysWithinStagedTree,
   gatewayBytecodeEnvironment,

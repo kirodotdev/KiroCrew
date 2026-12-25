@@ -404,10 +404,9 @@ build, because the signing service refuses one, #21842/#22016), and neither
 backend carries its own `kiro_crew/static/dist`. A second copy cost about
 42 MB of the update zip. The backend serves the shared copy only when its own
 package has no `static/dist` and sits under `backend-dist`
-(`kiro_crew.served_dist`); the shell names it in
-`KIROCREW_BUNDLED_DASHBOARD_DIST_DIR` (`gateway-env.js`,
-`bundledDashboardDistEnvironment`), and a terminal start of the bundled launcher
-finds the same directory beside its backend. The sandbox seals it read-only as it
+(`kiro_crew.served_dist`), and finds it beside its own backend tree, whether the
+desktop shell or a terminal started it. Each universal backend also drops the
+`static/dist` pip may install from a checkout that ran `make build`. The sandbox seals it read-only as it
 seals the package directory. Single-arch macOS, Linux and Windows builds keep the
 bundle inside their one backend.
 Each backend passes the same self-containment gate as a per-arch build — the

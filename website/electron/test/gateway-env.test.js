@@ -9,7 +9,6 @@ const path = require("node:path");
 const {
   buildGatewayEnvironment,
   withoutAppImageMount,
-  bundledDashboardDistEnvironment,
   bundledKasEnvironment,
   staysWithinStagedTree,
   gatewayBytecodeEnvironment,
@@ -213,32 +212,6 @@ test("a universal build's one KAS root serves both architectures", () => {
     "/res/backend-dist/kas-arm64/0.66.33/install.json": KAS_RECORD,
   });
   assert.deepStrictEqual(bundledKasEnvironment(suffixedOnly, path.posix, "/res"), {});
-});
-
-/** A fake fs whose `statSync` knows the given files and directories. */
-function statOnly(files, dirs) {
-  return {
-    statSync(target) {
-      if (files.includes(target)) return { isFile: () => true };
-      if (dirs.includes(target)) return { isFile: () => false };
-      throw Object.assign(new Error(`ENOENT ${target}`), { code: "ENOENT" });
-    },
-  };
-}
-
-test("a universal build's one dashboard bundle is exported when its index.html shipped", () => {
-  const fs = statOnly(["/res/backend-dist/dashboard-dist/index.html"], []);
-  assert.deepStrictEqual(bundledDashboardDistEnvironment(fs, path.posix, "/res"), {
-    KIROCREW_BUNDLED_DASHBOARD_DIST_DIR: "/res/backend-dist/dashboard-dist",
-  });
-});
-
-test("no shared dashboard bundle, an index-less one, or no resources exports nothing", () => {
-  // Single-arch, Linux and Windows builds keep the bundle inside their backend.
-  assert.deepStrictEqual(bundledDashboardDistEnvironment(statOnly([], []), path.posix, "/res"), {});
-  const indexIsDir = statOnly([], ["/res/backend-dist/dashboard-dist/index.html"]);
-  assert.deepStrictEqual(bundledDashboardDistEnvironment(indexIsDir, path.posix, "/res"), {});
-  assert.deepStrictEqual(bundledDashboardDistEnvironment(statOnly([], []), path.posix, undefined), {});
 });
 
 test("no KAS payload, a source checkout, or a root without its record exports nothing", () => {

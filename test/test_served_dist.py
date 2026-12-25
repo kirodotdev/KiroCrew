@@ -16,14 +16,8 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import platform_compat_runtime, sandbox_tiers, served_dist
-from kiro_crew.served_dist import BUNDLED_DASHBOARD_DIST_ENV
 
 SCRIPT = Path(__file__).parent.parent / "packaging" / "build-desktop.sh"
-
-
-@pytest.fixture(autouse=True)
-def _no_inherited_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(BUNDLED_DASHBOARD_DIST_ENV, raising=False)
 
 
 def _backend_package(root: Path, *, with_static: bool) -> Path:
@@ -73,31 +67,10 @@ def test_a_universal_backend_serves_the_one_shared_bundle(tmp_path: Path) -> Non
     assert served_dist.dist_dir(pkg) == shared
 
 
-def test_the_shell_named_bundle_wins_and_a_relative_name_is_ignored(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_universal_backend_without_the_shared_bundle_keeps_its_package_path(
+    tmp_path: Path,
 ) -> None:
     pkg = _backend_package(tmp_path, with_static=False)
-    sibling = _shared(tmp_path)
-    named = tmp_path / "Resources" / "backend-dist" / "dashboard-dist"
-    named.mkdir(parents=True)
-    (named / "index.html").write_text("named", encoding="utf-8")
-    monkeypatch.setenv(BUNDLED_DASHBOARD_DIST_ENV, str(named))
-    assert served_dist.dist_dir(pkg) == named
-    monkeypatch.setenv(BUNDLED_DASHBOARD_DIST_ENV, "dashboard-dist")
-    assert served_dist.dist_dir(pkg) == sibling
-
-
-def test_an_inherited_name_never_moves_a_checkout_or_an_index_less_bundle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A shell started from the app inherits the variable; a dev gateway ignores it."""
-    named = _shared(tmp_path / "app")
-    monkeypatch.setenv(BUNDLED_DASHBOARD_DIST_ENV, str(named))
-    checkout = tmp_path / "src" / "kiro_crew"
-    checkout.mkdir(parents=True)
-    assert served_dist.dist_dir(checkout) == checkout / "static" / "dist"
-    pkg = _backend_package(tmp_path / "bare", with_static=False)
-    monkeypatch.delenv(BUNDLED_DASHBOARD_DIST_ENV)
     assert served_dist.dist_dir(pkg) == pkg / "static" / "dist"
 
 
@@ -135,6 +108,8 @@ def test_only_a_non_universal_backend_stages_its_own_bundle() -> None:
     body = _function("build_backend")
     guard = body.index('if [ "$UNIVERSAL" != "1" ]; then')
     assert body.index('stage_dashboard_dist "$sp/kiro_crew/static/dist"') > guard
+    # The copy pip installs from a checkout that ran `make build` would win.
+    assert body.index('rm -rf "$sp/kiro_crew/static/dist"') > body.index("  else\n", guard)
     text = SCRIPT.read_text(encoding="utf-8")
     x64 = text.index('build_backend "$PBS_X64"')
     assert text.index('stage_dashboard_dist "$ELECTRON_DIR/backend-dist/dashboard-dist"') > x64

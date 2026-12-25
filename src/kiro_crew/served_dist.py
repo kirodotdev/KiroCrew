@@ -10,20 +10,15 @@ the update zip, which must stay under 1 GiB (``docs/build/desktop-app.md``).
 The shared copy is used only when the package is the desktop bundle's own (its
 path runs through ``backend-dist``) and has no ``static/dist`` of its own, so a
 source checkout, a wheel and every single-arch app resolve exactly as before.
-The Electron shell names the shared copy in :data:`BUNDLED_DASHBOARD_DIST_ENV`; a backend started from a
-terminal (the ``~/.local/bin/kirocrew`` shim) finds the same directory beside
-its own backend tree.
+The directory is found beside the backend tree, so a backend the desktop shell
+starts and one started from a terminal (the ``~/.local/bin/kirocrew`` shim) find
+the same copy.
 """
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
-
-#: Exported by the Electron shell when a universal build staged the shared copy
-#: (``website/electron/gateway-env.js``, ``bundledDashboardDistEnvironment``).
-#: ``sandbox`` seals the directory it names (``sandbox_tiers``).
-BUNDLED_DASHBOARD_DIST_ENV = "KIROCREW_BUNDLED_DASHBOARD_DIST_DIR"
 
 #: The packaging layer's directory name for the shared bundle (build-desktop.sh,
 #: ``stage_dashboard_dist``) and for the bundled-runtime root, which must match
@@ -43,14 +38,8 @@ def shared_dist_dir(package_dir: Path = _PACKAGE_DIR) -> Path | None:
     if BACKEND_DIST_DIRNAME not in parts:
         return None
     root = Path(*parts[: len(parts) - parts[::-1].index(BACKEND_DIST_DIRNAME)])
-    candidates = [root / SHARED_DIST_DIRNAME]
-    named = os.environ.get(BUNDLED_DASHBOARD_DIST_ENV, "").strip()
-    if named and os.path.isabs(named):
-        candidates.insert(0, Path(named))
-    for candidate in candidates:
-        if (candidate / "index.html").is_file():
-            return candidate
-    return None
+    shared = root / SHARED_DIST_DIRNAME
+    return shared if (shared / "index.html").is_file() else None
 
 
 def dist_dir(package_dir: Path = _PACKAGE_DIR) -> Path:

@@ -12,7 +12,6 @@ const {
 
 const {
   buildGatewayEnvironment,
-  bundledDashboardDistEnvironment,
   bundledKasEnvironment,
   gatewayBytecodeEnvironment,
   withoutAppImageMount,
@@ -1082,9 +1081,6 @@ function createGatewaySupervisor({
         ...bundledKasEnvironment(fs, path, processObj.resourcesPath, {
           log: glog,
         }),
-        // The dashboard bundle a universal macOS build stages once, beside both
-        // backends; spread only when it shipped (gateway-env.js).
-        ...bundledDashboardDistEnvironment(fs, path, processObj.resourcesPath),
         ...gatewayBytecodeEnvironment(processObj.platform, app.isPackaged),
       }, { bundled, platform: processObj.platform, discoverProxyEnv: discoverGatewayProxyEnv }),
     });
