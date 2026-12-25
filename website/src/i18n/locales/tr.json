@@ -11506,6 +11506,7 @@
         "host_sandbox_teammate_named": "Bu Ekibin bilgisayarı şu anda sohbet başlatamıyor. Ekip sahibi {{owner}} ile iletişime geçip kontrol etmesini isteyin.",
         "host_sandbox_teammate_retryable": "Bu Ekip, sohbeti şu anda başlatamadı. Yeniden denemek için “Sürdür” düğmesine basın.",
         "host_sandbox_teammate_unnamed": "Bu Ekibin bilgisayarı şu anda sohbet başlatamıyor. Ekip sahibinden kontrol etmesini isteyin.",
+        "kiro_cli_signed_in": "Kiro'da oturum açtınız. Devam etmek için mesajınızı yeniden gönderin.",
         "kiro_cli_signed_out": "Kiro'da oturum açmadınız. Terminalinizde bu komutlardan birini çalıştırın.",
         "limit_continue": "Şu saatten sonra otomatik devam et: {{time}}",
         "limit_continue_armed": "Bu sohbet şu saatte kendiliğinden bir kez devam edecek: {{time}}. Daha önce mesaj gönderirseniz bu iptal edilir.",
