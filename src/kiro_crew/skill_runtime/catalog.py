@@ -123,8 +123,8 @@ def _builtin_dir_app_name(pkg_dir: str) -> str | None:
     """The manifest name of the builtin app shipped in *pkg_dir*, or ``None``.
 
     A shipped builtin's package directory is named for its Python package
-    (``auto_improvement``) while the app registry keys on the manifest name
-    (``auto-improvement``), so the mapping must come from the manifest itself —
+    (``aws_control``) while the app registry keys on the manifest name
+    (``aws-control``), so the mapping must come from the manifest itself —
     the same source ``apps.discovery`` registers builtins from. Cached for the
     process lifetime: the installed package tree is immutable while running,
     and this is consulted from the per-message trigger-matching pass.
@@ -1850,7 +1850,7 @@ def _owner_roots(loader: SkillsLoader) -> tuple[Path, Path]:
     cached = loader._owner_roots_cache
     if cached is not None and now < cached[0] and cached[1] == spelled:
         return cached[2]
-    package = Path(os.path.realpath(Path(sk.__file__).parent))
+    package = Path(os.path.realpath(sk._INSTALLED_PACKAGE_DIR))
     roots = (Path(os.path.realpath(spelled)), package / "apps" / "builtins")
     loader._owner_roots_cache = (now + sk._ITER_CACHE_TTL_SECS, spelled, roots)
     return roots
@@ -1872,7 +1872,7 @@ def _owning_app(
       the data home's apps root, where the directory name IS the app name.
       A shipped BUILTIN resolves inside the package tree
       (``…/apps/builtins/<pkg dir>/skills/…``), and its package directory
-      (``auto_improvement``) is not its app name (``auto-improvement``) —
+      (``aws_control``) is not its app name (``aws-control``) —
       the manifest in that directory is the authoritative mapping (see
       ``apps.discovery``).
 

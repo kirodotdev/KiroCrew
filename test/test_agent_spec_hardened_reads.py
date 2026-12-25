@@ -1126,9 +1126,6 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("app_agent_launch", "unknown"),
         ("app_agent_launch", "unknown"),
     ],
-    "kiro_crew/apps/builtins/auto_improvement/spine/crew_runner.py": [
-        ("auto_improvement_assignment", "unknown")
-    ],
     "kiro_crew/cli_doctor_parts/mcp_sections.py": [("doctor", "cli")],
     "kiro_crew/cli_doctor_parts/model_section.py": [("doctor", "cli"), ("doctor", "cli")],
     "kiro_crew/config/loader_snapshots.py": [("load_config", "unknown")],

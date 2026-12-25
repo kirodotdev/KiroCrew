@@ -622,7 +622,7 @@ def _validate_scratch_root_override() -> tuple[Path | None, str | None]:
     which pins the result; do not call this directly from allocation/sweep/plan.
 
     This is the supported alternative to junctioning the scratch directory onto
-    another drive, which the auto-improvement clone-setup refuses for safety.
+    another drive, which the Auto-Improvement app's clone setup refuses for safety.
     The returned path is used AS the managed root (not with a ``scratch``
     subcomponent appended), which keeps ``agent_scratch``'s own link/junction
     refusal on the managed root intact: the override names a real directory,

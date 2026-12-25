@@ -1981,7 +1981,7 @@ own row when `approve_tool` returns `False` still labels a batch-guard refusal
 (`cli_chat.py`), the eval runner (`eval/runner.py`), the dashboard hooks handler
 (`dashboard/handlers/hooks.py`), the channel and messaging transports
 (`channel.py`, `messaging/driver.py`), the task planner (`task_planner.py`) and the
-auto-improvement loop (`apps/builtins/auto_improvement/spine/agent_runner.py`).
+Auto-Improvement app's runner, in its own repository.
 The guard's own `source=batch_guard` row for the same `request_id` is the
 one that names the cause there.
 
