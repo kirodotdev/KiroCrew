@@ -99,6 +99,22 @@ describe('surfaces open when the pane goes offline', () => {
     expect(right.defaultPrevented).toBe(false)
   })
 
+  it('keeps a held URL elicitation link live offline and holds its answer buttons', () => {
+    const card = {
+      role: 'assistant', content: '', ts: '2026-12-22T01:00:00Z',
+      meta: { kind: 'elicitation', mode: 'url', server: 'weather', message: 'Sign in', request_id: 'e3', mid: 'm-e3', url: 'https://example.com/login' },
+    } as unknown as ChatMessage
+    const { store } = renderWithProviders(<><OfflineWatcher /><ElicitationCard message={card} slot="s1" /></>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const link = screen.getByRole('link', { name: /example\.com\/login/ })
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    link.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(false)
+    const held = screen.getAllByRole('button').filter(b => !b.closest('[data-offline-local]'))
+    expect(held.length).toBeGreaterThan(0)
+    for (const b of held) expect(b.getAttribute('aria-disabled')).toBe('true')
+  })
+
   it('disables a held elicitation choice offline, so its keys cannot change it', () => {
     const card = {
       role: 'assistant', content: '', ts: '2026-12-22T01:00:00Z',

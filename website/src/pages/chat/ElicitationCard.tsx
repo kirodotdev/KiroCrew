@@ -494,6 +494,9 @@ const ElicitationCardInner = memo(function ElicitationCard({ message, slot }: { 
               href={meta.url}
               target="_blank"
               rel="noopener noreferrer"
+              // Opens the external site, which needs no crew link: live
+              // offline, while the answer buttons stay held.
+              data-offline-local=""
               className="inline-flex items-center gap-1 text-[12px] text-accent hover:underline break-all"
             >
               <ExternalLink size={12} className="shrink-0" />{meta.url}
