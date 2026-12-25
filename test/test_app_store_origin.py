@@ -616,6 +616,19 @@ def test_a_raising_edition_leaves_every_other_id_as_it_was(tmp_path, labels, mon
     assert ids.unread == {"notes-app"}
 
 
+def test_a_raising_edition_hides_names_from_every_other_destination():
+    """A reader is built once: one built while the rows did not read must still hide a name
+    a later refresh publishes, so a failed read counts as "names may exist"."""
+    from kiro_crew.metrics.destination_filter import hides_entity_names
+
+    _edition(RuntimeError("edition down"))
+    assert store_origin.edition_names_apps()
+    assert hides_entity_names(object())
+    assert not hides_entity_names(object(), operator_owned=True)
+    _edition([])
+    assert not store_origin.edition_names_apps()  # rows that read and name none
+
+
 def test_with_no_record_naming_a_registry_the_edition_is_never_asked(tmp_path, labels, monkeypatch):
     """The default build: the scan is today's, and its names are empty."""
 

@@ -2665,8 +2665,10 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   lets it leave the machine, lets personal apps be named), the epoch changes, and lines
   written under the old one are deleted unread. The epoch also changes when an app the
   gateway already named loses or changes its public name (dev mode, an uninstall). While
-  usage data is off, or while your app has no public name (dev mode), the file reads
-  `recording: false` and the gateway deletes the inbox unread.
+  usage data is off, or while your app has no id it may be counted under, the file reads
+  `recording: false` and the gateway deletes the inbox unread. Dev mode removes your
+  app's registry name only: while the person lets personal apps be named, a dev install
+  is counted under its `personal.<id>` like any personal app, so it still records.
 - Per app per pass the gateway reads at most 256 files and 5,000 lines: files past the
   file or line cap wait for the next pass (a file that would cross the line cap waits
   whole, unless it is the first file of the pass). It counts at most 500 distinct

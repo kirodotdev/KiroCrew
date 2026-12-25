@@ -87,7 +87,12 @@ def edition_names_apps() -> bool:
     """True when a ``default_registries()`` row of the edition declares ``appNamespace``.
 
     A cheap read of the raw rows: it says whether names can exist at all, not
-    whether an app has one. False when the rows cannot be read.
+    whether an app has one. True when the rows cannot be read: a metric reader is
+    built once, so one built during a failed read must still hide a name that a
+    later refresh publishes (``destination_filter.hides_entity_names``). That costs a
+    build whose rows name no namespace nothing: none of its app ids holds a ``.``, and
+    the wrapper sends such an id as it is; a build whose rows name one hides the same
+    names it would have hidden had they read.
     """
     from kiro_crew.platform import PlatformCompositionError, current_context, safe_context_call
 
@@ -100,6 +105,8 @@ def edition_names_apps() -> bool:
         )
     except PlatformCompositionError:
         return False
+    if rows is empty:  # the fallback itself: the rows did not read, which is not "none"
+        return True
     if not rows or isinstance(rows, (str, bytes, dict)) or not hasattr(rows, "__iter__"):
         return False
     return any(isinstance(r, dict) and r.get(APP_NAMESPACE_KEY) for r in rows)

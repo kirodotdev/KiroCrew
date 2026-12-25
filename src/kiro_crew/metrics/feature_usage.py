@@ -479,13 +479,20 @@ def refresh_public_app_ids() -> dict[str, str] | None:
             # A failed read keeps the last ids, read or not: an unread app stays unknown.
             # Each app's known name, so a move (to or from private too) voids only that
             # app's queued lines; an app whose identity is unknown just now has not moved.
-            changed = named(
-                set(_public_app_ids) | set(_personal_app_ids),
-                lambda app: app_public_id(app) if app_identity_known(app) else None,
-            )
+            changed = named(set(_public_app_ids) | set(_personal_app_ids), _moved_name)
     if changed:
         app_consent.persist()  # never raises; writes only in the process that drains
     return ids
+
+
+def _moved_name(app: str) -> str | None:
+    """*app*'s exported name as its move count reads it, ``None`` while unknown. A store app
+    named ``private`` is kept apart from the private sentinel (no label holds ``:``), so its
+    move to private or back counts, as every other app's does."""
+    if not app_identity_known(app):
+        return None
+    label = app_public_id(app)
+    return "store:" + label if label == APP_PRIVATE and app in _public_app_ids else label
 
 
 def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:

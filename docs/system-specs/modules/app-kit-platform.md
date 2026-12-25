@@ -19482,16 +19482,20 @@ files still in the inbox and is dropped once the app is no longer drained (`_pru
 `drain_once`). Every read refuses a link at its name (`open_file_no_reparse`, non-blocking,
 regular files only) and is size-bounded; a pass reads at most `MAX_FILES_PER_PASS` files and
 `MAX_LINES_PER_PASS` lines (rejected lines included). The process counts at most
-`MAX_SERIES_PER_APP` distinct shapes per app over all passes (`_SHAPES`, pruned with the
-rest), so one app cannot crowd the two shared instruments' series. The inbox keeps at most
+`MAX_SERIES_PER_APP` distinct shapes per app over all passes (`_SHAPES`, kept while the app's
+folder still holds its manifest or install record, so a record that did not read for one
+listing does not reset them), so one app cannot crowd the two shared instruments' series. The inbox keeps at most
 `MAX_QUEUED_FILES` published files: each pass, even one that counts nothing while a recorder
 is rebuilt, deletes the newest past it unread (`inbox_full`) among the `MAX_NAMES_SCANNED`
 names it looks at, and when those alone hold that many, every published file in the next
 `MAX_NAMES_SCANNED` names listed that is newer than every file kept, so an inbox past the
 window shrinks each pass and keeps its oldest files
 (`shortcut:` an app publishing thousands of files a pass still grows it, as it can any file
-in its data folder). A private app (no public name: dev mode, or a personal app no
-destination names) is told `recording: false` and its inbox is deleted unread; while
+in its data folder). A private app (no public name and no personal id: dev mode or any
+other personal app while personal ids are off) is told `recording: false` and its inbox is
+deleted unread. Dev mode removes only the registry name: while personal ids are on
+(`feature_usage.personal_ids_wanted`) a dev install is a personal app like any other, gets
+`personal.<16 hex>` and records; while
 personal ids were turned on and no read of the install records has succeeded since
 (`feature_usage.personal_app_ids_known`; a failed read keeps it so) such an app is left
 alone, its files kept for a read that succeeds, since it may be a personal one. Each app

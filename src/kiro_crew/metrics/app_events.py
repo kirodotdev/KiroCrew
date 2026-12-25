@@ -210,10 +210,16 @@ def _label(app: object) -> str | None:
     A label the recorder redacts is dropped at each destination that hides names
     (``destination_filter.DROP_HIDDEN_ENTITY_METRICS``), since it has no namespace.
     """
-    label = feature_usage.app_public_id(app)
-    if label in (feature_usage.APP_PRIVATE, OTHER):
+    if not isinstance(app, str):
         return None
-    return label
+    ids = feature_usage._public_app_ids  # one map for both reads: a refresh swaps it whole
+    label = feature_usage.app_public_id(app, ids)
+    if app in ids:
+        # A public id by lookup, even one spelled ``private`` or ``other``. On the drain's two
+        # metrics that is no clash: a private app or a non-string one records no point, so
+        # an ``Entity`` of ``private`` or ``other`` there is always the store app so named.
+        return label
+    return None if label == feature_usage.APP_PRIVATE else label
 
 
 def _folded(declared: Mapping[str, frozenset[str]], attrs: object) -> dict[str, str]:
@@ -952,12 +958,32 @@ def _prune(drained: set[str], listed: set[str]) -> None:
     """Forget what this process kept for inbox folders it does not drain now (an app
     uninstalled, disabled or renamed), so the memory stays bounded by the apps there are.
     The series an app recorded (:data:`_SHAPES`) stay while it is *listed* (installed with
-    a ``telemetry`` block, enabled or not): the instruments keep them too."""
+    a ``telemetry`` block, enabled or not), or while its folder still holds an install: the
+    instruments keep them too, and a record that did not read for one listing must not
+    start the app's series limit again."""
     for kept in (_ATTEMPTS, _GAVE_UP, _STRAYS):
         for key in [k for k in kept if k not in drained]:
             del kept[key]
-    for key in [k for k in _SHAPES if k not in listed]:
+    for key in [k for k in _SHAPES if k not in listed and not _installed_at(Path(k))]:
         del _SHAPES[key]
+
+
+def _installed_at(inbox: Path) -> bool:
+    """Whether the app folder that holds *inbox* (an :func:`inbox_key`) still holds an
+    install: its manifest or its install record, read from disk. True when that cannot be
+    told (a stat error other than a missing name), so a transient error keeps the series."""
+    from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, INSTALLED_META_FILENAME
+
+    root = inbox.parent.parent.parent
+    for name in (APP_MANIFEST_FILENAME, INSTALLED_META_FILENAME):
+        try:
+            os.lstat(root / name)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            pass  # cannot be told: kept
+        return True
+    return False
 
 
 def _refused(data: Path) -> bool:
@@ -1007,7 +1033,7 @@ def _forgettable(root: Path) -> bool:
     go: no line its old token names can be counted again. True when the folder is gone, or
     its inbox holds no published file and its consent file now says ``false`` (written here,
     so a later install there is told its token afresh)."""
-    from kiro_crew.apps.manager_records import APP_MANIFEST_FILENAME
+    from kiro_crew.apps.manager import APP_MANIFEST_FILENAME
 
     if not os.path.lexists(root):
         return True
@@ -1037,7 +1063,7 @@ def _maybe_removed(named: Iterable[str], app_root: Callable[[str], Path]) -> boo
     """Whether one of *named* has no public name now, no install in its folder and no row
     left in its inbox: only then can a scan let a kept name go. A private app still
     installed is not, nor a removed one whose kept data still holds rows."""
-    from kiro_crew.apps.manager_records import APP_MANIFEST_FILENAME
+    from kiro_crew.apps.manager import APP_MANIFEST_FILENAME
 
     for app in named:
         # The same test the forget applies first: a name whose identity is unknown stays.

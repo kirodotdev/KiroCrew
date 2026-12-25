@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 
 import pytest
+from own_thread_patch_helpers import patch_on_this_thread
 
 from kiro_crew.apps.store_origin import PublicAppIds
 from kiro_crew.metrics import app_consent
@@ -260,6 +262,42 @@ def test_a_link_at_a_kept_telemetry_folder_is_not_followed(tmp_path):
     assert ae._forgettable(tmp_path / "app")
     assert (elsewhere / ae.INBOX / "1-ab12.jsonl").exists()
     assert json.loads((elsewhere / ae.CONSENT).read_text())["recording"] is True
+
+
+def test_a_store_app_named_like_a_sentinel_keeps_its_label(monkeypatch):
+    """``private`` and ``other`` are valid app names: a store install so named is public by
+    its lookup, not mistaken for an app with no public name."""
+    _scan(monkeypatch, {"private": "1.0.0", "other": "1.0.0"})
+    assert ae._label("private") == "private" and ae._label("other") == "other"
+    assert ae._label("notes") is None and ae._label(7) is None
+    _scan(monkeypatch, {"other": "1.0.0"})  # ``private`` to dev mode: its name moved
+    assert app_consent.name_moves("private") == 1
+
+
+def test_an_installed_apps_series_survive_a_listing_that_skips_it(tmp_path):
+    """An install record that does not read for one pass leaves the app out of the listing:
+    its recorded series stay while its folder still holds an install, so the per-app limit
+    does not start again."""
+    root = tmp_path / "app-a"
+    root.mkdir()
+    (root / "installed.json").write_text("{not json")
+    key = ae.inbox_key(root / "data")
+    ae._SHAPES[key] = {"shape"}
+    ae._prune(set(), set())
+    assert ae._SHAPES[key] == {"shape"}
+    (root / "installed.json").unlink()
+    real_lstat = os.lstat
+
+    def busy(path, *a, **k):
+        if os.fspath(path).startswith(os.fspath(root)):
+            raise OSError(errno.EIO, "stat failed")
+        return real_lstat(path, *a, **k)
+
+    with patch_on_this_thread("os.lstat", side_effect=busy):
+        ae._prune(set(), set())  # whether it is still installed cannot be told: kept
+    assert ae._SHAPES[key] == {"shape"}
+    ae._prune(set(), set())  # uninstalled: forgotten
+    assert key not in ae._SHAPES
 
 
 def test_the_per_test_reset_forgets_the_recorded_series():
