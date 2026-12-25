@@ -912,16 +912,20 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
                     f"your stored refresh scripts no longer pass ({exc}). Send `refresh` "
                     "with the entry changed, or [] to remove them; nothing was written"
                 ) from None
-        try:
-            return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
-        except ArtifactValidationError as exc:
-            if not widgets:
-                raise
-            raise ArtifactValidationError(
-                f"this save would break the widgets your stored package holds ({exc}). "
-                "Keep the fields they bind in model.types, or change the widgets with "
-                "artifact_update first; nothing was written"
-            ) from None
+        if widgets:
+            from kiro_crew.artifact_store.dashboard_widgets import validate_widgets
+
+            # The widgets alone, against the NEW model, so only their own refusal is
+            # said as a widget problem; anything else (the package cap) passes as is.
+            try:
+                validate_widgets(widgets, (_dashboard.parse_package(content)["model"])["types"])
+            except ArtifactValidationError as exc:
+                raise ArtifactValidationError(
+                    f"this save would break the widgets your stored package holds ({exc}). "
+                    "Keep the fields they bind in model.types, or change the widgets with "
+                    "artifact_update first; nothing was written"
+                ) from None
+        return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
 
     def _write_bound_package(store: Any, content: str) -> tuple[Any, str]:
         """Update the package bound to the caller, or create it. Under the save lock.

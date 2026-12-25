@@ -9,6 +9,7 @@ import pytest
 from test_dashboard_save_tool import _client, _flip, _package_body, _save, store
 
 from kiro_crew.artifact_store.dashboard_package import parse_package
+from kiro_crew.artifacts import ArtifactValidationError
 
 __all__ = ["store"]  # the fixture, imported so pytest finds it here
 
@@ -205,3 +206,42 @@ async def test_a_page_with_every_stored_part_refused_is_repaired_step_by_step(mo
     assert scripts_gone.status == 400 and "widgets" in scripts_gone_error
     final = parse_package(store.records[slug].content)
     assert final["refresh"] == [_ENTRY] and "widgets" not in final
+
+
+@pytest.mark.asyncio
+async def test_a_save_over_the_package_cap_is_not_said_as_a_widget_problem(monkeypatch, store):
+    """Valid stored widgets and scripts carried forward past the package cap: the cap
+    is what the Bot is told, since repairing widgets could not save the page."""
+    from kiro_crew import widgets_preview
+    from kiro_crew.artifact_store import dashboard_package
+
+    monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: True)
+    widget = {
+        "id": "build-health",
+        "title": "Build health",
+        "sizes": ["small", "medium", "large"],
+        "blocks": [
+            {"type": "metric", "label": "Open PRs", "field": "open_prs", "format": "integer"}
+        ],
+        "tap": {"open": "bot"},
+    }
+    async with _client(monkeypatch) as client:
+        first = await _save(client, {**_package_body(), "refresh": [_ENTRY], "widgets": [widget]})
+        assert first.status == 200, await first.text()
+        [slug] = store.records
+        before = store.records[slug].content
+        real = dashboard_package.canonical_package_content
+
+        def capped(content: str) -> str:
+            # Only the merged write is over the cap: the replacement, the scripts and
+            # the widgets each pass on their own.
+            if '"refresh"' in content and '"widgets"' in content:
+                raise ArtifactValidationError("dashboard package: is over the size cap")
+            return real(content)
+
+        monkeypatch.setattr(dashboard_package, "canonical_package_content", capped)
+        refused = await _save(client, _package_body())
+        body = await refused.json()
+    assert refused.status == 400
+    assert body["error"] == "dashboard package: is over the size cap"
+    assert store.records[slug].content == before
