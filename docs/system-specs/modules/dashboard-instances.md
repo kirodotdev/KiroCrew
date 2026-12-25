@@ -131,10 +131,16 @@ or a renamed entry repairs it, and a save that
 leaves `refresh` out is refused saying so, while the run gate refuses the job. The rule
 is policy on write, and again at run time: the fire and claim gates (one function,
 `page_refresh.run_refusal`) apply today's body scan and Schedule mask to the script
-body the job runs (`body_policy_refusal`, over `dashboard_refresh.script_policy_refusal`,
-the save's own check), and Schedule's turn-on refuses the same (`turn_on_refusal`, 409
-`refresh_script_refused`), so a body stored under an older policy and brought back by
-a rollback, Keep, a start-up sync or a file written back never runs and never turns on. Their stored `member_id` is the cron store's
+body the job runs (`script_refusal`: one read, the digest, then policy on that same buffer, over `dashboard_refresh.script_policy_refusal`,
+the save's own check); every turn-on refuses the same, decided under the cron store's
+lock on the record it reloaded (`CronService._enable_job_locked` raises
+`CronTurnOnRefused` from `page_refresh.turn_on_refusal`: the Schedule page answers 409
+`refresh_script_refused`, and `kirocrew cron resume`, MCP `cron_resume`, the Slack
+command and the schedule API refuse with the same reason); and the launcher applies
+the same policy to the verified bytes it sends to the child (`policy_refused`,
+uncounted, no changed-script alert). So a body stored under an older policy and
+brought back by a rollback, Keep, a start-up sync or a file written back never runs
+and never turns on. Their stored `member_id` is the cron store's
 resolved id for the Bot, a paused or auto-paused job stays paused with its history, and
 a job whose interval alone changed is rescheduled in place (`update_job_async`), keeping
 its id, history and on/off state.
@@ -142,7 +148,7 @@ A new or changed script's job is added OFF: a Bot-written script runs on the gat
 host, so it runs only once the owner turns it on (the Schedule page, an owner-only
 write), as a `cron_add` script waits for its approval card; an unchanged script keeps
 its job and with it the owner's earlier yes. That yes is to the bytes the file name
-hashes: `crons/` stays writable by agents, so `page_refresh.tamper_reason` refuses (ahead of any recording or pause skip, so the owner is told) a
+hashes: `crons/` stays writable by agents, so `page_refresh.script_refusal` refuses (ahead of any recording or pause skip, so the owner is told) a
 run whose file no longer matches its name (or is gone, including gone between that check and the path's resolution), inside `mcp_cron_vet.vet_job_at_fire_time` before the script path is resolved,
 (fire time and claim time, so a scheduled run, a Heartbeat and a Run now alike), and the
 run fails with that reason; a refresh job that is off is refused there too, so a

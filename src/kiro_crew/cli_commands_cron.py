@@ -1280,7 +1280,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             sys.exit(1)
 
     elif action == "resume":
-        if svc.enable_job(args.job_id, enabled=True):
+        from kiro_crew.cron import CronTurnOnRefused
+
+        try:
+            resumed = svc.enable_job(args.job_id, enabled=True)
+        except CronTurnOnRefused as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+        if resumed:
             print(f"Resumed job: {args.job_id}")
         else:
             print(f"Job not found: {args.job_id}", file=sys.stderr)

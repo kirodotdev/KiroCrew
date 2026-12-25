@@ -90,6 +90,36 @@ async def test_a_refresh_job_with_no_digest_is_never_launched(
 
 
 @pytest.mark.asyncio
+async def test_a_launch_refused_by_todays_policy_is_told_in_its_own_words(monkeypatch) -> None:
+    """Uncounted, as an integrity refusal, but not a changed script: the bytes matched."""
+    kinds: list[bool] = []
+
+    async def alert(_self: Any, _job: Any, *_a: Any, changed_script: bool = False, **_k: Any):
+        kinds.append(changed_script)
+        return True
+
+    def _runner(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {
+            "status": "error",
+            "error": "Error: refused by the current policy (x)",
+            "integrity_refused": True,
+            "policy_refused": True,
+        }
+
+    job = _job(
+        script=f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh",
+        managed_by=page_refresh.managed_key("ada", "ci"),
+    )
+    orch = _make_orchestrator()
+    monkeypatch.setattr(type(orch), "_alert_cron_failure", alert, raising=False)
+    async with _cron_cb(orch) as cb:
+        with patch.object(gw, "run_script_sandboxed", _runner):
+            await cb(job)
+    assert "current policy" in job.last_error and job.consecutive_failures == 0
+    assert kinds == [False]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("switch", ["crew_dashboard", "crew_log"])
 async def test_a_refresh_skipped_while_a_switch_is_off_never_pauses_the_job(
     monkeypatch, switch: str
@@ -107,7 +137,7 @@ async def test_a_refresh_skipped_while_a_switch_is_off_never_pauses_the_job(
         lambda _slug: (3, [{"type": "ci", "every_min": 10, "script": "x"}]),
     )
     monkeypatch.setattr(page_refresh, "script_spec", lambda _slug, _src: script)
-    monkeypatch.setattr(page_refresh, "tamper_reason", lambda _job: None)
+    monkeypatch.setattr(page_refresh, "script_refusal", lambda _job: None)
     on = {"crew_dashboard": True, "crew_log": True}
     monkeypatch.setattr("kiro_crew.members.crew_panel_enabled", lambda: on["crew_dashboard"])
     monkeypatch.setattr(crew_log_emit, "enabled", lambda: on["crew_log"])
@@ -300,7 +330,7 @@ async def test_a_bot_paused_while_its_refresh_waits_skips_at_claim_time(monkeypa
         lambda _slug: (3, [{"type": "ci", "every_min": 10, "script": "x"}]),
     )
     monkeypatch.setattr(page_refresh, "script_spec", lambda _slug, _src: script)
-    monkeypatch.setattr(page_refresh, "tamper_reason", lambda _job: None)
+    monkeypatch.setattr(page_refresh, "script_refusal", lambda _job: None)
     paused = {"now": False}
     monkeypatch.setattr(page_refresh, "_bot_paused_now", lambda _slug: paused["now"])
     calls = {"n": 0}

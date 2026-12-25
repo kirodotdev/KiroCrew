@@ -959,10 +959,11 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                 # denial the owner is told of, and never record_failure(). Said in the
                 # gates' own words (Schedule's row and the alert), so the reminder
                 # window holds one alert for one change whichever stage caught it.
+                # The launcher's own words for a refusal that compared no digest
+                # (unpinned) or that today's policy made on verified bytes.
+                compared = err != page_refresh.UNPINNED_ERROR and not result.get("policy_refused")
                 told = (
-                    page_refresh.TAMPERED_ERROR
-                    if page_refresh.job_owner(job) and err != page_refresh.UNPINNED_ERROR
-                    else err
+                    page_refresh.TAMPERED_ERROR if page_refresh.job_owner(job) and compared else err
                 )
                 job.clear_carried_result()
                 job.last_status = "error"
@@ -981,9 +982,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                     )
                 # A changed-script alert only for a digest that was compared: an
                 # unpinned refusal compared nothing.
-                await self._alert_cron_failure(
-                    job, told, denied=True, changed_script=err != page_refresh.UNPINNED_ERROR
-                )
+                await self._alert_cron_failure(job, told, denied=True, changed_script=compared)
                 return None
             unrecorded = page_refresh.unrecorded_reason(job, err)
             if unrecorded:

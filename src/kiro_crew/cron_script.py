@@ -292,6 +292,25 @@ def run_script_sandboxed(
         # Nothing ran: an integrity REFUSAL, the one the gates make before launch, so
         # the runner settles it as a denial and never counts it.
         return {"status": "error", "error": verify_err, "integrity_refused": True}
+    if expected_sha256 and checked_body is not None:
+        # Policy on write, and again at run time, on the very bytes the child gets: a
+        # body stored under an older policy is refused here too, after the gates.
+        from kiro_crew.artifact_store.dashboard_refresh import script_policy_refusal
+        from kiro_crew.dashboard.page_refresh import POLICY_SCRIPT_ERROR
+
+        try:
+            refused = script_policy_refusal(checked_body.decode("utf-8-sig"))
+        except UnicodeDecodeError:
+            refused = "it is not valid UTF-8"
+        if refused:
+            if pinned_dir:
+                shutil.rmtree(pinned_dir, ignore_errors=True)
+            return {
+                "status": "error",
+                "error": POLICY_SCRIPT_ERROR.format(why=refused),
+                "integrity_refused": True,
+                "policy_refused": True,
+            }
     # The checked bytes travel over stdin and nothing is imported from a folder: the
     # live crons/ one is agent-writable, and any copy would be reopened by path.
     body_stdin: bytes | None = (
@@ -822,6 +841,7 @@ def run_script_sandboxed(
                 # integrity refusal (which the runner alerts on and never counts).
                 parsed.pop(_CONFIG_SAVE_REFUSED, None)
                 parsed.pop("integrity_refused", None)
+                parsed.pop("policy_refused", None)
                 _log_run_timings(job_id, exited_at - spawned_at, parsed.pop("timings", None))
                 parsed.update(output)
             return parsed

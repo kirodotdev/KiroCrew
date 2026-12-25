@@ -880,7 +880,7 @@ def test_a_file_changed_after_the_repair_read_is_not_written_back(monkeypatch, t
     monkeypatch.setattr(page_refresh, "_swapped_specs", then_swap)
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     assert path.read_text() == _SRC + "import os\n" and store.jobs[0].enabled is True
-    assert page_refresh.tamper_reason(store.jobs[0]) == page_refresh.TAMPERED_ERROR
+    assert page_refresh.script_refusal(store.jobs[0]) == page_refresh.TAMPERED_ERROR
 
 
 def test_a_job_deleted_before_its_turn_off_is_added_again_off(monkeypatch, tmp_path) -> None:
@@ -922,7 +922,7 @@ def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) 
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     (job,) = store.jobs
     job.enabled = True  # the owner's yes, to these bytes
-    assert page_refresh.tamper_reason(job) is None
+    assert page_refresh.script_refusal(job) is None
     path = page_refresh._spec_file(job.script)
     path.write_text(_SRC + "import os\n")  # edited in place, name unchanged
     # Every run passes the fire-time gate: a scheduled run, a Heartbeat, a Run now.
@@ -938,13 +938,13 @@ def test_an_approved_script_edited_in_place_does_not_run(monkeypatch, tmp_path) 
     # Applying the page again writes the package's bytes back, and the job goes off:
     # the owner's yes may have been given to the edited file, never to these bytes.
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    assert path.read_text() == _SRC and page_refresh.tamper_reason(job) is None
+    assert path.read_text() == _SRC and page_refresh.script_refusal(job) is None
     assert store.jobs[0].enabled is False
 
 
 def test_only_a_refresh_job_is_checked_against_its_name() -> None:
     other = _Job("user", managed_by="", script="crons/anything.py:poll")
-    assert page_refresh.tamper_reason(other) is None
+    assert page_refresh.script_refusal(other) is None
 
 
 def test_the_launcher_is_given_the_digest_a_refresh_file_name_holds(tmp_path) -> None:
@@ -1404,24 +1404,20 @@ def test_a_stored_body_todays_policy_refuses_never_runs_or_turns_on(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("refused", [True, False], ids=["refused", "clean"])
-async def test_schedule_turns_on_only_a_refresh_job_todays_policy_would_run(
-    monkeypatch, refused
-) -> None:
+async def test_schedule_turns_on_only_a_refresh_job_todays_policy_would_run(refused) -> None:
+    """The refusal is the store's, under its lock; the route maps it to 409."""
     from unittest.mock import AsyncMock, MagicMock
 
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
 
+    from kiro_crew.cron import CronTurnOnRefused
     from kiro_crew.dashboard.handlers import cron as handlers
 
-    job = _foreign_job(enabled=False)
-    job.managed_by = page_refresh.managed_key("ada-bot", "ci")
-    monkeypatch.setattr(
-        page_refresh, "turn_on_refusal", lambda _job: "Error: no" if refused else None
-    )
     crons = MagicMock()
-    crons.get_job_async = AsyncMock(return_value=job)
-    crons.enable_job_async = AsyncMock(return_value=True)
+    crons.enable_job_async = AsyncMock(
+        side_effect=CronTurnOnRefused("Error: no") if refused else None, return_value=True
+    )
 
     @web.middleware
     async def owner(request: web.Request, handler: Any) -> Any:
@@ -1436,10 +1432,59 @@ async def test_schedule_turns_on_only_a_refresh_job_todays_policy_would_run(
         body = await resp.json()
     if refused:
         assert resp.status == 409 and body["code"] == "refresh_script_refused"
-        crons.enable_job_async.assert_not_awaited()
     else:
         assert resp.status == 200 and body == {"ok": True}
-        crons.enable_job_async.assert_awaited_once()
+
+
+def test_a_refused_resume_leaves_the_job_paused_on_every_path(monkeypatch, tmp_path) -> None:
+    """CLI, MCP, Slack and the Schedule page all end in ``_enable_job_locked``: the
+    refusal is decided there, on the record it reloaded, before anything changes."""
+    from kiro_crew.cron import CronService, CronTurnOnRefused
+
+    svc = CronService(base_dir=tmp_path)
+    svc._load()
+    job = svc.add_job(name="w", message="m", every_secs=600)
+    assert svc.enable_job(job.id, False)
+    monkeypatch.setattr(page_refresh, "turn_on_refusal", lambda _job: "Error: refused")
+    with pytest.raises(CronTurnOnRefused):
+        svc.enable_job(job.id, True)
+    fresh = CronService(base_dir=tmp_path)
+    fresh._load()
+    assert fresh.get_job(job.id).enabled is False
+    monkeypatch.setattr(page_refresh, "turn_on_refusal", lambda _job: None)
+    assert svc.enable_job(job.id, True)
+
+
+def test_one_read_decides_the_digest_and_todays_policy(monkeypatch, tmp_path) -> None:
+    """The policy is applied to the very buffer whose digest was checked."""
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    job.enabled = True
+    reads: list[str] = []
+    real = page_refresh._read_body
+    monkeypatch.setattr(page_refresh, "_read_body", lambda spec: reads.append(spec) or real(spec))
+    assert page_refresh.run_refusal(job) is None and len(reads) == 1
+    reads.clear()
+    assert page_refresh.turn_on_refusal(job) is None and len(reads) == 1
+
+
+def test_a_body_that_is_not_utf8_is_refused_by_policy(monkeypatch, tmp_path) -> None:
+    import hashlib
+
+    store = _Store()
+    _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    (job,) = store.jobs
+    raw = b"def refresh(ctx):\n    pass  # \xff\n"
+    digest = hashlib.sha256(raw).hexdigest()
+    path = page_refresh._spec_file(job.script)
+    named = path.with_name(f"{digest}.py")
+    named.write_bytes(raw)
+    job.script = str(named) + ":refresh"
+    refused = page_refresh.script_refusal(job)
+    assert refused is not None and "not valid UTF-8" in refused
 
 
 def test_a_clean_intact_refresh_job_can_be_turned_on(monkeypatch, tmp_path) -> None:

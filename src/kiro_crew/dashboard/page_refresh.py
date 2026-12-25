@@ -15,7 +15,7 @@ runs that file every ``every_min`` minutes. A new or changed script is
 added OFF and runs only once the owner turns it on (the Schedule page): a Bot-written
 script runs on the gateway host, so a person approves it, as ``cron_add`` asks. The
 ``crons/`` folder stays writable by agents, so that yes holds only for the bytes the
-name hashes: :func:`tamper_reason` refuses a run whose file does not match its
+name hashes: :func:`script_refusal` refuses a run whose file does not match its
 name, at fire time and again at claim time (``mcp_cron_vet.vet_job_at_fire_time``),
 for a scheduled run and a Heartbeat alike, and the launcher runs only
 the bytes it checked against :func:`expected_digest` (``cron_script_verified``). Apply, rollback and a template adopt
@@ -257,25 +257,6 @@ def _read_body(spec: str) -> bytes | None:
         return None
 
 
-def body_policy_refusal(job: Any) -> str | None:
-    """The deny reason for a refresh job whose script body today's policy refuses
-    (the cron body scan, the Schedule mask), else ``None``. Policy on write, and again
-    at run time: a body saved under an older policy, restored by a rollback, Keep, a
-    sync or a file written back, never runs or turns on once the policy refuses it.
-    An unreadable or undecodable body is the tamper check's. Blocking IO."""
-    from kiro_crew.artifact_store.dashboard_refresh import script_policy_refusal
-
-    body = _read_body(str(getattr(job, "script", "")))
-    if body is None:
-        return None
-    try:
-        text = body.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return None
-    refused = script_policy_refusal(text)
-    return POLICY_SCRIPT_ERROR.format(why=refused) if refused else None
-
-
 def turn_on_refusal(job: Any) -> str | None:
     """Why a refresh job may not be turned on, else ``None`` (and ``None`` for every
     other job): what no turn-on could make runnable, the key, today's policy on its
@@ -289,7 +270,7 @@ def turn_on_refusal(job: Any) -> str | None:
 
     if not refresh_type_ok(owner[1]):
         return MASKED_TYPE_ERROR
-    return tamper_reason(job) or body_policy_refusal(job)
+    return script_refusal(job)
 
 
 #: The deny reason a run of a changed refresh script fails with.
@@ -499,10 +480,7 @@ def run_refusal(job: Any) -> str | None:
         return RETIRED_ERROR
     # Refusals before skips: a file changed after the owner's yes is refused and told
     # whatever else holds the run back.
-    tampered = tamper_reason(job)
-    if tampered:
-        return tampered
-    refused = body_policy_refusal(job)
+    refused = script_refusal(job)
     if refused:
         return refused
     off = recording_off()
@@ -525,12 +503,32 @@ def expected_digest(job: Any) -> str:
     return Path(str(getattr(job, "script", "")).rsplit(":", 1)[0]).stem.rpartition("_")[2]
 
 
-def tamper_reason(job: Any) -> str | None:
-    """The deny reason for a refresh job whose file does not match its name, else
-    ``None`` (and ``None`` for every other job). Blocking IO."""
+def script_refusal(job: Any) -> str | None:
+    """Why a refresh job's script bytes may not run or turn on, else ``None`` (and
+    ``None`` for every other job). ONE read of the file, and every check on that same
+    buffer: the bytes its name hashes (``TAMPERED_ERROR`` for a file that is gone,
+    unreadable or changed), then UTF-8, then today's policy, the cron body scan and the
+    Schedule mask (``POLICY_SCRIPT_ERROR``, over ``dashboard_refresh.
+    script_policy_refusal``, the save's own check). Policy on write, and again at run
+    time: a body stored under an older policy, brought back by a rollback, Keep, a sync
+    or a file written back, never runs or turns on once the policy refuses it. The
+    launcher checks the bytes it sends again (``cron_script.run_script_sandboxed``).
+    Blocking IO."""
     if job_owner(job) is None:
         return None
-    return None if script_intact(str(getattr(job, "script", ""))) else TAMPERED_ERROR
+    from kiro_crew.artifact_store.dashboard_refresh import script_policy_refusal
+
+    spec = str(getattr(job, "script", ""))
+    body = _read_body(spec)
+    want = _spec_file(spec).stem.rpartition("_")[2]
+    if body is None or hashlib.sha256(body).hexdigest() != want:
+        return TAMPERED_ERROR
+    try:
+        text = body.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return POLICY_SCRIPT_ERROR.format(why="it is not valid UTF-8")
+    refused = script_policy_refusal(text)
+    return POLICY_SCRIPT_ERROR.format(why=refused) if refused else None
 
 
 #: The name of a file this module writes: ``<sha256>.py``. Only such names are

@@ -1840,26 +1840,14 @@ async def api_cron_enable(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "enabled must be a boolean", "code": "invalid_enabled"}, status=400
         )
-    if enabled:
-        # A page refresh script turns on only while today's policy would let it run:
-        # a body saved under an older policy is never blessed by a turn-on.
-        from kiro_crew.dashboard import page_refresh
+    from kiro_crew.cron import CronTurnOnRefused
 
-        try:
-            job = await state.crons.get_job_async(job_id)
-        except CronStoreBusy:
-            return web.json_response(_CRON_BUSY_BODY, status=_CRON_BUSY_STATUS)
-        except CronStoreUnreadable as exc:
-            return _cron_unreadable_response(exc)
-        refused = (
-            await asyncio.to_thread(page_refresh.turn_on_refusal, job) if job is not None else None
-        )
-        if refused:
-            return web.json_response(
-                {"error": refused, "code": "refresh_script_refused"}, status=409
-            )
     try:
         ok = await state.crons.enable_job_async(job_id, enabled=enabled)
+    except CronTurnOnRefused as exc:
+        # A page refresh script turns on only while today's policy would let it run,
+        # decided under the store's lock (``CronService._enable_job_locked``).
+        return web.json_response({"error": str(exc), "code": "refresh_script_refused"}, status=409)
     except CronStoreBusy:
         return web.json_response(_CRON_BUSY_BODY, status=_CRON_BUSY_STATUS)
     except CronStoreUnreadable as exc:

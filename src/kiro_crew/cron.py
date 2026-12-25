@@ -482,6 +482,11 @@ class CronOwnershipError(PermissionError):
     """Raised when a job a caller must own is missing or not its own under the store lock."""
 
 
+class CronTurnOnRefused(ValueError):
+    """Raised, before anything changes, when a resume would turn on a Dashboard refresh
+    job that today's policy would not let run (``page_refresh.turn_on_refusal``)."""
+
+
 # Reasons ``_merge_terminal_state_locked`` gives for saving no park.
 _PARK_JOB_REMOVED = "the job is no longer in the cron store"
 _PARK_NEWER_RUN = "the cron store already holds a newer run of the job"
@@ -1156,6 +1161,15 @@ class CronService:
                 if job.id == job_id:
                     if expected_owner is not None and job.created_by != expected_owner:
                         raise CronOwnershipError("Cron job ownership violation")
+                    if enabled:
+                        # Every turn-on path ends here, under the store's lock and on
+                        # the record it reloaded: a refresh job whose key, type or
+                        # script bytes today's policy refuses is never turned on.
+                        from kiro_crew.dashboard import page_refresh
+
+                        refused = page_refresh.turn_on_refusal(job)
+                        if refused:
+                            raise CronTurnOnRefused(refused)
                     # A run waiting out its jitter keeps ``job``: with edits, the
                     # edits and the pause state go on the copy the save writes.
                     record = job
