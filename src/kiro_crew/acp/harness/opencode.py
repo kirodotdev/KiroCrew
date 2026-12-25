@@ -1202,10 +1202,15 @@ class OpencodeLaunch(ProcessAdapter):
             # The re-projection re-reads the spec, so it can narrow a server the
             # read-back never judged. Hold the result to the same native mounts.
             refuse_native_mount_of_unhonoured(session)
+        from kiro_crew.members import is_member_session_key
         from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
-        subagent = str(getattr(session, "_session_key", None) or "").startswith("subagent:")
-        bot_session = ctx.agent in (MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT)
+        session_key = str(getattr(session, "_session_key", None) or "")
+        subagent = session_key.startswith("subagent:")
+        bot_session = is_member_session_key(session_key) or ctx.agent in (
+            MATE_CONDUCTOR_AGENT,
+            MATE_WORKER_AGENT,
+        )
         if subagent or bot_session or ctx.agent in INSTALLER_MERGED_TEMPLATES:
             # A Bot's own chat and a conductor run only Crew's servers, and a spawn_run
             # sub-agent those its spec's tools allowlist grants, all riding the
