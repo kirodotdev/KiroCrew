@@ -331,6 +331,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.three-starter-cards-on-a-new-chat': ['first run cards', 'start screen cards', 'new chat suggestions', 'show more ideas'],
   'developer.webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
+  'developer.which-judge-rates-the-turn': ['routing judge', 'model tier judge', 'who picks the model', 'small model or jev for routing'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
 
   // General: the agent import and the Back up & restore configuration card.

@@ -925,6 +925,14 @@ _EDITABLE_CONFIG["decisions.nudge_wake.llm_model"] = {
     "validate_fn": _validate_role_model,
 }
 
+# The routing judge's provider setting. It never widens what a turn can be routed
+# TO: that is the ``decisions.model_route.<tier>`` map. Its LLM lane inherits the
+# background role's model, so there is no model pin beside it.
+_EDITABLE_CONFIG["decisions.model_route_judge.provider"] = {
+    "type": "enum",
+    "values": list(JUDGE_PROVIDERS),
+}
+
 
 def judge_pin_takes(model_id: object) -> bool:
     """Whether Settings saves *model_id* as the ``decisions.nudge_wake.llm_model`` pin.

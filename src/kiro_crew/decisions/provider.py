@@ -115,8 +115,10 @@ class DecisionProvider(Protocol):
 
 
 #: Builds one provider for one decision from the ``decisions.provider`` section
-#: and the model id the gate already scrubbed.
-ProviderFactory = Callable[[Any, str], DecisionProvider]
+#: and the model id the gate already scrubbed. The session-LLM factory also takes
+#: the asking point's ``impl_llm.JudgeSource`` as a third argument, which
+#: :meth:`ProviderSpec.build` passes only when the gate names one.
+ProviderFactory = Callable[..., DecisionProvider]
 
 
 @dataclass(frozen=True)
@@ -175,9 +177,15 @@ class ProviderSpec:
         """Whether ``capabilities.decisions_local`` also narrows this provider."""
         return self.kind == KIND_LOCAL
 
-    def build(self, provider_config: Any, model: str) -> DecisionProvider:
-        """A fresh provider for one decision. May raise; the gate catches it."""
-        return self.factory(provider_config, model)
+    def build(self, provider_config: Any, model: str, source: Any = None) -> DecisionProvider:
+        """A fresh provider for one decision. May raise; the gate catches it.
+
+        *source* reaches the factory only when given, so a two-argument factory
+        keeps working on every lane that names none.
+        """
+        if source is None:
+            return self.factory(provider_config, model)
+        return self.factory(provider_config, model, source)
 
 
 def _build_system_one(provider_config: Any, _model: str) -> DecisionProvider:
@@ -196,11 +204,17 @@ def _build_sagemaker(provider_config: Any, _model: str) -> DecisionProvider:
     return module.SageMakerOracle(provider_config)  # type: ignore[no-any-return]
 
 
-def _build_session_llm(_provider_config: Any, model: str) -> DecisionProvider:
-    """One tool-less model call; the inherit sentinel asks for no model at all."""
+def _build_session_llm(_provider_config: Any, model: str, source: Any = None) -> DecisionProvider:
+    """One tool-less model call; the inherit sentinel asks for no model at all.
+
+    *source* names the asking point; ``None`` is the wake judge's.
+    """
     module = importlib.import_module("kiro_crew.decisions.impl_llm")
     inherit = module.JUDGE_MODEL_DEFAULT
-    return module.LlmProvider(model="" if model == inherit else model)  # type: ignore[no-any-return]
+    return module.LlmProvider(  # type: ignore[no-any-return]
+        model="" if model == inherit else model,
+        source=source if source is not None else module.WAKE_JUDGE_SOURCE,
+    )
 
 
 _REGISTRY: dict[str, ProviderSpec] = {

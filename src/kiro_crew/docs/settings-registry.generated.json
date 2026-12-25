@@ -2216,6 +2216,14 @@
       "guidable": true
     },
     {
+      "id": "developer.which-judge-rates-the-turn",
+      "label": "Which judge rates the turn",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.model_route_judge.provider",
+      "configKey": "decisions.model_route_judge.provider",
+      "guidable": true
+    },
+    {
       "id": "developer.which-judge-answers",
       "label": "Who decides whether to wake",
       "tab": "developer",

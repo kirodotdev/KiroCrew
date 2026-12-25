@@ -235,7 +235,7 @@ describe('each sentence says what the gate does (test_decisions_gate_table.py wr
     'what a switch, a limit or an option does': [
       'egress', 'egress_local', 'egress_others', 'tool_args', 'tool_args_desc', 'compaction', 'compaction_desc', 'memory_text', 'memory_text_desc', 'history_desc', 'history_desc_summary',
       'history_pointer', 'what_skills_select', 'what_message_steer', 'provider_jev_detail', 'provider_sagemaker_detail',
-      'nudge_evidence', 'nudge_evidence_desc', 'nudge_evidence_desc_small', 'nudge_evidence_hint', 'judge_provider_auto_desc',
+      'nudge_evidence', 'nudge_evidence_desc', 'nudge_evidence_desc_small', 'nudge_evidence_hint', 'judge_provider_auto_desc', 'route_judge_provider_desc',
       'browser', 'browser_desc', 'browser_desc_fast', 'browser_desc_limits', 'browser_images', 'browser_images_desc', 'desktop_text', 'desktop_text_desc', 'text_keys', 'text_limits',
     ],
     'held to the table by SAYS above': ['egress_start_both', 'egress_start_outlines', 'egress_agree_both', 'egress_agree_outlines', 'egress_on_both', 'egress_on_outlines', 'egress_on_no_images'],

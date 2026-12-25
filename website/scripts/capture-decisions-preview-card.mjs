@@ -191,7 +191,7 @@ const STATUS_WORDS = { active: 'Switched on', needs_scope: 'Needs your OK', off:
 // lane that would answer instead of the generic word. The card reads that lane off the
 // row rather than deriving it, so this mirrors the same read -- a chip derived from the
 // switch would expect the generic word over a small-model judge.
-const judgeChip = row => (row.lane === 'llm' ? 'Judged by the small model' : STATUS_WORDS.active)
+const judgeChip = row => (row.lane === 'llm' ? 'Your model provider decides' : STATUS_WORDS.active)
 
 const expectRows = state =>
   pointRows(state).map(row => ({
@@ -655,7 +655,7 @@ async function main() {
     // implies live egress -- which is the one thing this card must never imply
     // wrongly. A frame that cannot see the lane-specific words is a failed frame.
     await page
-      .getByText('Judged by the small model', { exact: true })
+      .getByText('Your model provider decides', { exact: true })
       .first()
       .waitFor({ state: 'visible', timeout: 5000 })
     await requireFramed(page, panel, "nudge.wake's panel")
@@ -726,7 +726,7 @@ async function main() {
     }
     // And the chip must NOT name a lane: naming one over a refused provider is the
     // mirror of the defect the lane words exist to prevent.
-    if (await page.getByText('Judged by the small model', { exact: true }).count()) {
+    if (await page.getByText('Your model provider decides', { exact: true }).count()) {
       throw new Error('the row names the small-model lane while the provider is pinned to Jev')
     }
     await requireFramed(page, panel, "nudge.wake's panel on the Jev lane")

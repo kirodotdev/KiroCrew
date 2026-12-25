@@ -288,8 +288,15 @@ KEEP_ENABLED: object = object()
 #: it cannot order two reads against one write. Without the lock the enable PUT
 #: writes back a ceiling the lowering PUT had already reduced, which raises an
 #: egress limit by losing a race. One writer exists in-process, so a thread lock
-#: is the whole boundary.
+#: is the whole boundary. The consent revision is per-process for the same reason;
+#: it is odd while a consent write is in progress and even between writes.
 _SAVE_LOCK = threading.Lock()
+_REVISION = 0
+
+
+def revision() -> int:
+    """Return the per-process consent revision; odd means a write is in progress."""
+    return _REVISION
 
 
 class ConsentEndpointMovedError(RuntimeError):
@@ -692,6 +699,8 @@ def save_enabled(
     owner's answer about that scope and ends its lapsed reason (:data:`STATE_KEY_LAPSED`).
     A KEEP and a disabling write answer nothing about it.
     """
+    global _REVISION
+
     keep_enabled = enabled is KEEP_ENABLED
     if not keep_enabled and not isinstance(enabled, bool):
         raise ValueError("enabled must be a bool")
@@ -726,70 +735,74 @@ def save_enabled(
     if enabled is True and not target:
         raise ValueError("consent needs the endpoint it is given for")
     with _SAVE_LOCK:
-        state: dict[str, Any] = dict(read_state_strict())
-        _settle_moved_scopes(state)
-        if enabled is True and consented_endpoint(state) != target:
-            _drop_grants(state)
-        if keep_enabled:
-            # Both, together: the switch and the address it is bound to are one fact,
-            # and writing the switch from the record while re-deriving the address from
-            # a caller's argument would rebind a consent nobody re-reviewed.
-            enabled = is_enabled(state)
-            recorded = consented_endpoint(state)
-            # And the caller's own endpoint-in-force has to still BE that address. The
-            # caller establishes consent stands for the configured endpoint before
-            # calling; that check ran outside this lock, so a re-bind landing in between
-            # would leave the scope written onto whatever the keystone now records --
-            # authorizing a wider egress category for an address the owner never
-            # reviewed. Comparing the two here closes that window: the write is refused
-            # and the caller re-reads, which is the same answer it would have got had
-            # the re-bind landed one moment earlier. Only meaningful while the switch is
-            # on; a recorded-off keystone has no address, and the clearing branch below
-            # writes the fail-closed values.
-            if enabled and recorded != target:
-                raise ConsentEndpointMovedError(recorded)
-            target = recorded
-        if keep:
-            history_budget_chars = consented_history_budget(state)
-        if keep_scope:
-            tool_args = consented_tool_args(state)
-        if keep_compaction:
-            compaction = consented_compaction(state)
-        if keep_memory:
-            memory_text = consented_memory_text(state)
-        if keep_nudge:
-            nudge_evidence = consented_nudge_evidence(state)
-        if keep_desktop:
-            desktop_text = consented_desktop_text(state)
-        unanswered = {SCOPE_MEMORY_TEXT: keep_memory, SCOPE_NUDGE_EVIDENCE: keep_nudge}
-        _keep_lapsed(
-            state, [name for name in lapsed_scopes(state) if not enabled or unanswered[name]]
-        )
-        state[STATE_KEY_ENABLED] = enabled
-        state[STATE_KEY_ENDPOINT] = target if enabled else ""
-        state[STATE_KEY_GRANTED_ENDPOINT] = state[STATE_KEY_ENDPOINT]
-        state[STATE_KEY_HISTORY_BUDGET] = history_budget_chars if enabled else 0
-        state[STATE_KEY_TOOL_ARGS] = tool_args is True if enabled else False
-        state[STATE_KEY_COMPACTION] = compaction is True if enabled else False
-        state[STATE_KEY_MEMORY_TEXT] = memory_text is True if enabled else False
-        state[STATE_KEY_NUDGE_EVIDENCE] = nudge_evidence is True if enabled else False
-        state[STATE_KEY_DESKTOP_TEXT] = desktop_text is True if enabled else False
-        # Both browser scopes are on by default. A disabling write drops a recorded
-        # yes (back to the default) but KEEPS a recorded no: an owner who turned one
-        # off must not have it back just by cycling consent.
-        for key, value, keep_value in (
-            (STATE_KEY_BROWSER, browser, KEEP_BROWSER),
-            (STATE_KEY_BROWSER_IMAGES, browser_images, KEEP_BROWSER_IMAGES),
-        ):
-            if not enabled:
-                # A no the caller sent is a no, whatever the switch reads now.
-                if value is False:
-                    state[key] = False
-                elif state.get(key) is not False:
-                    state.pop(key, None)
-            elif value is not keep_value:
-                state[key] = value
-        rewrite_in_place(consent_path(), json.dumps(state, indent=2) + "\n")
+        _REVISION += 1
+        try:
+            state: dict[str, Any] = dict(read_state_strict())
+            _settle_moved_scopes(state)
+            if enabled is True and consented_endpoint(state) != target:
+                _drop_grants(state)
+            if keep_enabled:
+                # Both, together: the switch and the address it is bound to are one fact,
+                # and writing the switch from the record while re-deriving the address from
+                # a caller's argument would rebind a consent nobody re-reviewed.
+                enabled = is_enabled(state)
+                recorded = consented_endpoint(state)
+                # And the caller's own endpoint-in-force has to still BE that address. The
+                # caller establishes consent stands for the configured endpoint before
+                # calling; that check ran outside this lock, so a re-bind landing in between
+                # would leave the scope written onto whatever the keystone now records --
+                # authorizing a wider egress category for an address the owner never
+                # reviewed. Comparing the two here closes that window: the write is refused
+                # and the caller re-reads, which is the same answer it would have got had
+                # the re-bind landed one moment earlier. Only meaningful while the switch is
+                # on; a recorded-off keystone has no address, and the clearing branch below
+                # writes the fail-closed values.
+                if enabled and recorded != target:
+                    raise ConsentEndpointMovedError(recorded)
+                target = recorded
+            if keep:
+                history_budget_chars = consented_history_budget(state)
+            if keep_scope:
+                tool_args = consented_tool_args(state)
+            if keep_compaction:
+                compaction = consented_compaction(state)
+            if keep_memory:
+                memory_text = consented_memory_text(state)
+            if keep_nudge:
+                nudge_evidence = consented_nudge_evidence(state)
+            if keep_desktop:
+                desktop_text = consented_desktop_text(state)
+            unanswered = {SCOPE_MEMORY_TEXT: keep_memory, SCOPE_NUDGE_EVIDENCE: keep_nudge}
+            _keep_lapsed(
+                state, [name for name in lapsed_scopes(state) if not enabled or unanswered[name]]
+            )
+            state[STATE_KEY_ENABLED] = enabled
+            state[STATE_KEY_ENDPOINT] = target if enabled else ""
+            state[STATE_KEY_GRANTED_ENDPOINT] = state[STATE_KEY_ENDPOINT]
+            state[STATE_KEY_HISTORY_BUDGET] = history_budget_chars if enabled else 0
+            state[STATE_KEY_TOOL_ARGS] = tool_args is True if enabled else False
+            state[STATE_KEY_COMPACTION] = compaction is True if enabled else False
+            state[STATE_KEY_MEMORY_TEXT] = memory_text is True if enabled else False
+            state[STATE_KEY_NUDGE_EVIDENCE] = nudge_evidence is True if enabled else False
+            state[STATE_KEY_DESKTOP_TEXT] = desktop_text is True if enabled else False
+            # Both browser scopes are on by default. A disabling write drops a recorded
+            # yes (back to the default) but KEEPS a recorded no: an owner who turned one
+            # off must not have it back just by cycling consent.
+            for key, value, keep_value in (
+                (STATE_KEY_BROWSER, browser, KEEP_BROWSER),
+                (STATE_KEY_BROWSER_IMAGES, browser_images, KEEP_BROWSER_IMAGES),
+            ):
+                if not enabled:
+                    # A no the caller sent is a no, whatever the switch reads now.
+                    if value is False:
+                        state[key] = False
+                    elif state.get(key) is not False:
+                        state.pop(key, None)
+                elif value is not keep_value:
+                    state[key] = value
+            rewrite_in_place(consent_path(), json.dumps(state, indent=2) + "\n")
+        finally:
+            _REVISION += 1
     return state
 
 
@@ -851,15 +864,21 @@ def rebind_if_enabled(endpoint: str) -> bool:
     (:func:`_settle_moved_scopes`).
     Raises :class:`ConsentCorruptError` rather than clobbering a corrupt file.
     """
+    global _REVISION
+
     target = normalize_endpoint(endpoint)
     if not target:
         raise ValueError("a re-bind needs the endpoint it moves to")
     with _SAVE_LOCK:
-        state: dict[str, Any] = dict(read_state_strict())
-        if not is_enabled(state):
-            return False
-        _settle_moved_scopes(state)
-        state[STATE_KEY_ENDPOINT] = target
-        state[STATE_KEY_GRANTED_ENDPOINT] = target
-        rewrite_in_place(consent_path(), json.dumps(state, indent=2) + "\n")
+        _REVISION += 1
+        try:
+            state: dict[str, Any] = dict(read_state_strict())
+            if not is_enabled(state):
+                return False
+            _settle_moved_scopes(state)
+            state[STATE_KEY_ENDPOINT] = target
+            state[STATE_KEY_GRANTED_ENDPOINT] = target
+            rewrite_in_place(consent_path(), json.dumps(state, indent=2) + "\n")
+        finally:
+            _REVISION += 1
     return True

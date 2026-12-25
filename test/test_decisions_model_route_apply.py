@@ -1076,7 +1076,7 @@ class TestAHistoryThatWouldNotFit:
         but the 200k-character message adds ~50k tokens and the turn would end at 75%.
 
         The scan bound is raised so the gate does not refuse the message first."""
-        monkeypatch.setattr("kiro_crew.decisions.gate.MAX_UNCLIPPED_SCAN_CHARS", 300_000)
+        monkeypatch.setattr("kiro_crew.decisions.scrub.MAX_UNCLIPPED_SCAN_CHARS", 300_000)
         answered("simple", 0.95)
         slot = _routed_slot("chat-fit-prompt")
         state, client = _wired(tmp_path, serves="model-c", used=100_000, limit=70.0)

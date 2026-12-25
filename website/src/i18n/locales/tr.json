@@ -5977,6 +5977,7 @@
     "modelDropdownList": {
       "auto_default": "Varsayılan",
       "auto_jev": "Otomatik (karar modeli)",
+      "auto_small_model": "Otomatik (küçük model)",
       "credit_multiplier": "Otomatik seçeneğinin kredi maliyetine göre {{value}}",
       "credit_multiplier_baseline": "{{value}}, temel kredi maliyeti",
       "loading_models": "Modeller yükleniyor…",
@@ -11328,7 +11329,14 @@
         "steer_rate_label": "Bu seçim",
         "steer_rate_right": "Karar modeli doğru işleme biçimini seçti",
         "steer_rate_wrong": "Karar modeli yanlış işleme biçimini seçti",
-        "truncated_turns_label": "Kısaltılan önceki turlar"
+        "truncated_turns_label": "Kısaltılan önceki turlar",
+        "model_lane_llm": "Küçük model",
+        "model_lane_jev": "Karar modeli",
+        "model_lane_label": "Değerlendiren",
+        "model_tier_llm": "Küçük model: {{tier}}",
+        "rate_llm": "Küçük model",
+        "rate_right_model_llm": "Küçük model doğru modeli seçti",
+        "rate_wrong_model_llm": "Küçük model yanlış modeli seçti"
       },
       "deepLink": {
         "message_unavailable": "Bu mesaj artık bu konuşmada değil."
@@ -12753,6 +12761,7 @@
       "message_queued_until_session_ready": "{{error}}. Mesajınız sıraya alındı ve bir oturum hazır olduğunda gönderilecek — ancak yalnızca bu sekmede tutuluyor; sayfadan ayrılır veya sayfayı yeniden yüklerseniz mesajı yeniden yazmanız gerekir.",
       "message_saved_as_draft": "{{error}}. Mesajınız, gönderdiğiniz oturumda taslak olarak kaydedildi.{{extra}}",
       "model_auto_jev_description": "Karar modelinin her turu değerlendirmesine ve turu o kademenin modelinde çalıştırmasına izin verin",
+      "model_auto_small_model_description": "Sağlayıcınızdaki küçük modelin her turu değerlendirmesine ve turu o kademenin modelinde çalıştırmasına izin verin",
       "more_actions": "Diğer eylemler",
       "no_session_named": "{{name}} adlı bir oturum yok. Bağlantıyı kontrol edin veya yeni bir sohbet başlatın.",
       "no_tools": "Araç yok",
@@ -14232,6 +14241,7 @@
         "decisions_what_message_steer": "Çalışan bir tura gönderdiğiniz mesajın o turu mu yönlendireceğine yoksa bir sonrakini mi bekleyeceğine karar verir.",
         "decisions_what_model_route": "Bir sohbet turunun ne kadar zor olduğunu derecelendirir ve bu derece modeli seçer; yalnızca kendi model seçicisinde Otomatik (karar modeli) görünen sohbetlerde.",
         "decisions_what_nudge_wake": "İzleme döngüsü birkaç dakikada bir bir oturumu veya çekme isteğini denetler ve asistanı uyandırır. Burada bunun ne zaman gerekmediğine karar verilir. Uyandırma yalnızca atlanabilir, asla eklenemez. Yanıt gelmezse asistan uyandırılır.",
+        "decisions_what_model_route_small_model": "Bir sohbet turunun ne kadar zor olduğunu derecelendirir ve bu derece modeli seçer; yalnızca kendi model seçicisinde Otomatik (küçük model) görünen sohbetlerde.",
         "decisions_what_skills_select": "Az önce gönderdiğiniz mesajın becerilerinizden hangisini yüklemesi gerektiğini veya hiçbirinin uymadığını belirler.",
         "explore": "Keşfet",
         "explore_desc": "Üst çubuğa Keşfet'i ekler: denenecek özellikler, ilerlemeniz ve yeni sohbette bir Bugün dene kartı.",
@@ -14280,7 +14290,12 @@
         "ask_kiro_crew_desc": "Kullandığınız uygulamanın üzerinde küçük bir panel açar; o uygulamada ne yapılacağını {{productName}} uygulamasına buradan söylersiniz.",
         "ask_kiro_crew_mac_app": "Yalnızca Mac masaüstü uygulaması",
         "ask_kiro_crew_mac_app_on": "Mac masaüstü uygulamasında açık",
-        "ask_kiro_crew_setup": "Bilgisayar Kullanımı'nı aç"
+        "ask_kiro_crew_setup": "Bilgisayar Kullanımı'nı aç",
+        "decisions_route_judge_provider_llm": "Sağlayıcınızdaki küçük model",
+        "decisions_route_judge_provider_jev": "Karar modeli (varsayılan)",
+        "decisions_route_judge_lane_note": "Mesaj yalnızca oturumlarınızın model sağlayıcısına gider. Başka bir ajan arka ucundaki oturumlar yönlendirilmez.",
+        "decisions_route_judge_provider_desc": "Karar modeli mesajı karar modelinizin adresine gönderir. Sağlayıcınızdaki küçük model ise oturumlarınızın zaten kullandığı model sağlayıcısına gönderir. İkisi de yalnızca Kararlar açıkken çalışır.",
+        "decisions_route_judge_provider": "Turu hangi hakem puanlar"
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",
