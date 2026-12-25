@@ -34,17 +34,19 @@ _FIXTURE = (
 
 
 @pytest.fixture(autouse=True)
-def _pin_platform_homes(tmp_path_factory, monkeypatch):
+def _pin_platform_homes(tmp_path_factory, _floor_monkeypatch):
     """Pin HOME and USERPROFILE so no test scans the developer's OpenCode config.
 
     ``_opencode_home`` reads USERPROFILE on Windows and HOME elsewhere, then falls
     back to ``Path.home()`` when the env lacks it. Point both at a temporary
     sibling of each test's ``tmp_path`` (not inside it, so a test's search root
     does not read as containing the temporary home's sensitive folders).
+    Patches through ``_floor_monkeypatch`` so a test's ``monkeypatch.undo()``
+    cannot lift it (D11).
     """
     home = tmp_path_factory.mktemp("opencode-home")
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
+    _floor_monkeypatch.setenv("HOME", str(home))
+    _floor_monkeypatch.setenv("USERPROFILE", str(home))
 
 
 def _live_events(tmp_path: Path, *, side_read_only: bool) -> list:
