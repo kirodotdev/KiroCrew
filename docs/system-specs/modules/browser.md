@@ -376,6 +376,9 @@ stop has returned; a teardown cut before its last child sets that handle aside,
 never to be reused, so the next stop reaches the children it never got to
 without retrying the tab close; that best-effort close is bounded at 3 s, so a
 stalled CDP connection cannot spend the stop's bound before the children stop).
+The hard exit's stop cuts every wait of that teardown at its kill deadline
+(`pre_exec_stops.before_kill`) and leaves a cleanup step that is slow to unwind
+(`best_effort`), so each child gets its SIGKILL before the exit.
 On Windows `terminate_and_reap` has no graceful step, so before the forced stop of
 Kiro's Chromium (`_stop_handle`, `_abandon_start`, and the launchers'
 `_stop_unowned`) the supervisor asks it to close and waits up to `_STOP_GRACE_SECS`

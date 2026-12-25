@@ -53,6 +53,9 @@ class _StubLoop:
         self.asked.append(sig)
         raise self.refusal("this loop cannot install signal handlers")
 
+    def time(self) -> float:
+        return 0.0
+
     def call_soon_threadsafe(self, callback: Callable[..., object], *args: object) -> None:
         if self.closed:
             raise RuntimeError("Event loop is closed")

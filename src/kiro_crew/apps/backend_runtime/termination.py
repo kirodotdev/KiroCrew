@@ -33,6 +33,7 @@ from kiro_crew.apps.backend_runtime.tracking import (
     _processes,
     _restart_attempts,
 )
+from kiro_crew.pre_exec_stops import before_kill
 from kiro_crew.sel import sel
 from kiro_crew.session_pid import group_vouching_available, signal_orphaned_spawn_group
 
@@ -259,7 +260,7 @@ def _drain_exited_root_tree(
                 len(vouched),
                 proc.pid,
             )
-        deadline = time.monotonic() + _REAP_SIGTERM_GRACE
+        deadline = time.monotonic() + before_kill(_REAP_SIGTERM_GRACE)
         while any(_facade()._pid_alive(m) for m in signalled) and time.monotonic() < deadline:
             time.sleep(_REAP_POLL_INTERVAL)
         # Final census AND escalation in one reading. ``expected`` keeps the SIGKILL
@@ -403,7 +404,7 @@ def stop_app_backend(
         except (ProcessLookupError, OSError):
             pass
         try:
-            ap.proc.wait(timeout=5)
+            ap.proc.wait(timeout=before_kill(5))
         except subprocess.TimeoutExpired:
             # The audit row records what the kill call did, and is written as soon as
             # it returns or raises, so no later wait can delay or lose it.

@@ -1408,3 +1408,54 @@ async def test_a_close_cut_while_a_callback_unwinds_still_releases_the_connectio
     assert relay._up is None and relay._runner is None
     release.set()
     await _until(lambda: not relay._callbacks)
+
+
+@pytest.mark.asyncio
+async def test_a_close_cut_while_a_client_never_answers_still_frees_the_listener(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    url = await relay.start(browser.ws_url)
+    parker = _Parker()
+    await _browser_pause(relay, browser, parker)
+    await asyncio.wait_for(parker.parked.wait(), _WAIT)
+    async with aiohttp.ClientSession() as session:
+        await session.ws_connect(relay.ws_url)  # never read, so it never answers a close
+        await _until(lambda: relay.client_count == 1)
+        (client,) = relay._clients
+        closing = asyncio.create_task(relay.close())
+        await _until(lambda: client.closed)  # the close has begun with the client
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await finished(closing, "the cut close to end")
+        assert parker.cancelled and relay._reader is not None and relay._reader.done()
+        assert relay._up is None
+        with pytest.raises(aiohttp.ClientConnectorError):
+            await session.get(f"{url}/json/version")
+        await finished(relay.close(), "the second close to return")
+
+
+@pytest.mark.asyncio
+async def test_a_close_cut_while_the_browser_never_answers_still_frees_the_listener(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    url = await relay.start(browser.ws_url)
+    browser.hold_create = asyncio.Event()  # the browser reads nothing more, a close included
+    opening = asyncio.create_task(relay.open_agent_tab())
+    try:
+        await asyncio.wait_for(browser.create_held.wait(), _WAIT)
+        upstream: Any = relay._up
+        closing = asyncio.create_task(relay.close())
+        await _until(lambda: upstream._ws.closed)  # the close has begun with the browser
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await finished(closing, "the cut close to end")
+        assert upstream._session.closed
+        async with aiohttp.ClientSession() as session:
+            with pytest.raises(aiohttp.ClientConnectorError):
+                await session.get(f"{url}/json/version")
+    finally:
+        browser.hold_create.set()
+        with contextlib.suppress(RelayClosed):
+            await finished(opening, "the open to end")

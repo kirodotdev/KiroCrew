@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ from typing import Any
 import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
+from kiro_crew import pre_exec_stops
 from kiro_crew.browser_harness import HARNESS_VERSION, chromium, credentials, discover, supervisor
 from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -749,6 +751,43 @@ async def test_a_stalled_tab_close_is_bounded_and_the_children_are_still_stopped
     sup._handle = _handle(relay=relay, daemon=daemon, worker=worker, browser=browser)
     await finished(sup.stop(), "a stop whose tab close stalls")
     assert stopped == [worker, daemon, browser] and relay.closed
+
+
+@pytest.mark.asyncio
+async def test_the_exit_paths_kill_deadline_cuts_every_wait_before_the_children_are_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    graces: list[tuple[Any, float]] = []
+
+    async def _reap(proc: Any, *, grace: float) -> None:
+        graces.append((proc, grace))
+        proc.returncode = -9
+
+    unwind = asyncio.Event()
+
+    async def _stalls() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await unwind.wait()  # slow to take its cancellation, too
+
+    monkeypatch.setattr(supervisor.platform_compat, "terminate_and_reap", _reap)
+    sup = HarnessSupervisor(tmp_path, config_reader=lambda: {})
+    sup._ipc_shutdown = _stalls  # type: ignore[method-assign]
+    worker, chat_worker, daemon, browser = _Proc(), _Proc(), _Proc(), _Proc()
+    relay = _Relay()
+    relay.close_agent_targets = relay.close = _stalls  # type: ignore[method-assign]
+    sup._handle = _handle(relay=relay, daemon=daemon, worker=worker, browser=browser)
+    sup._handle.workers["chat"] = chat_worker
+    # Ahead of now, so the tab close is under way when the deadline cuts it.
+    monkeypatch.setattr(pre_exec_stops, "stop_kill_by", time.monotonic() + 0.05)
+    try:
+        await finished(sup.stop(), "a stop across the kill deadline")
+    finally:
+        unwind.set()
+    assert [proc for proc, _grace in graces] == [worker, chat_worker, daemon, browser]
+    # A loop timer can fire one clock tick early, so a sliver of the 0.05 s may be left.
+    assert all(0 <= grace <= 0.05 for _proc, grace in graces), graces
 
 
 @pytest.mark.asyncio

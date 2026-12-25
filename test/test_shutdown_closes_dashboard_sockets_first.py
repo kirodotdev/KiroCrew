@@ -8,10 +8,13 @@ reads already failed, so the stop closes them first and the late
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from slack_gateway_helpers import _make_orchestrator, _mock_dashboard_state
+
+from kiro_crew.testing.wait import finished
 
 
 @pytest.mark.asyncio
@@ -34,14 +37,27 @@ async def test_the_stop_closes_the_dashboard_sockets_before_its_slow_steps(monke
     state.close_all_ws = AsyncMock(side_effect=lambda: order.append("close_all_ws"))
     orch.dashboard_state = state
     orch._dashboard_runner = MagicMock()
-    orch._dashboard_runner.cleanup = AsyncMock()
+    orch._dashboard_runner.cleanup = AsyncMock(side_effect=lambda: order.append("release"))
+    # A run-marker clear still running, which ends only once the session close has begun.
+    closing = asyncio.Event()
+    orch.sessions = MagicMock(close_all=AsyncMock(side_effect=closing.set))
+
+    async def _clear_marker():
+        await closing.wait()
+        order.append("marker_cleared")
+
+    marker = orch._marker_write_task = asyncio.create_task(_clear_marker())
     orch.autonudge_svc = MagicMock()
     orch.autonudge_svc.shutdown = AsyncMock(side_effect=lambda: order.append("autonudge_drain"))
     orch.autonudge_svc.settle_admitted_writes = AsyncMock(return_value=0)
     orch.cron_svc = MagicMock()
     orch.cron_svc.stop = AsyncMock(side_effect=lambda: order.append("cron_stop"))
 
-    await orch._shutdown()
+    try:
+        await finished(orch._shutdown(), "the shutdown")
+    finally:
+        marker.cancel()
+        await asyncio.gather(marker, return_exceptions=True)
 
     assert order[0] == "early_close", order
     assert order.index("early_close") < order.index("record_running_slots")
@@ -50,4 +66,6 @@ async def test_the_stop_closes_the_dashboard_sockets_before_its_slow_steps(monke
     assert order.index("early_close") < order.index("cron_stop")
     # The late close still runs, after the cron stop, as before.
     assert order.index("cron_stop") < order.index("close_all_ws")
+    # The listener is released only once this gateway's marker is gone.
+    assert order.index("marker_cleared") < order.index("release")
     state.close_ws_for_shutdown.assert_awaited_once()

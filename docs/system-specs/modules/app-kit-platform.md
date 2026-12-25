@@ -2495,10 +2495,12 @@ still holding its port. A stop drops the backend's tracking and pidfile records
 before it signals, then waits up to 5 seconds before its SIGKILL escalation, so a
 stop the hard exit cuts short leaves a backend nothing records. Every stop either
 sweep hands to a worker is kept in `hooks_integration._unfinished_stops` until it
-returns, and the exit pass waits, under the sweep's 6-second budget, for two
+returns, and the exit pass waits, under the sweep's 6-second budget and no later
+than the exit path's own end for child stops (`EXIT_CHILDREN_END_SECS`), for two
 kinds together: each stop the cleanup hook started that is already running, and a
 fresh stop for each backend still tracked, each on its own worker instead of a
-slot in the shared subprocess pool, so every SIGTERM goes out at once. A
+slot in the shared subprocess pool, so every SIGTERM goes out at once. Either
+kind still waiting at `EXIT_BACKEND_KILL_SECS` sends its SIGKILL then. A
 cleanup-hook stop still queued is cancelled first; it has not dropped its records,
 so its backend is among the tracked ones.
 

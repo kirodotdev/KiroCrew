@@ -1897,6 +1897,7 @@ if _typing.TYPE_CHECKING:
         _facade,
         _signal_backend_tree,
         _wait_for_pids,
+        before_kill,
         group_vouching_available,
         signal_orphaned_spawn_group,
         stop_app_backend,

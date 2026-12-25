@@ -44,7 +44,33 @@ QUEUED_WRITE_DRAIN_DEADLINE_SECS = 8.0
 
 PreExecStop = Callable[[], Awaitable[object]]
 
+#: The ``time.monotonic`` by which a child stop must have sent its SIGKILL. The gateway's
+#: exit path sets it when its clock starts (the first SIGTERM, else the exit's own
+#: start), for the whole process: a stop already running in another task or thread reads
+#: it at its next wait. No deadline until then.
+stop_kill_by = float("inf")
+
 _stops: dict[str, PreExecStop] = {}
+
+
+def before_kill(wait_secs: float) -> float:
+    """*wait_secs* before a SIGKILL, cut at :data:`stop_kill_by` once the exit has set it."""
+    return min(wait_secs, max(0.0, stop_kill_by - time.monotonic()))
+
+
+async def best_effort(step: Awaitable[object], wait_secs: float) -> bool:
+    """Whether cleanup *step* succeeded within :func:`before_kill` of *wait_secs*.
+
+    Past that it is cancelled and left: unlike ``asyncio.wait_for``, this never waits
+    for a step that is slow to unwind, so the kills after it still go out.
+    """
+    task = asyncio.ensure_future(step)
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())
+    try:
+        await asyncio.wait({task}, timeout=before_kill(wait_secs))
+        return task.done() and not task.cancelled() and task.exception() is None
+    finally:
+        task.cancel()
 
 
 def register_pre_exec_stop(name: str, stop: PreExecStop) -> Callable[[], None]:
@@ -140,7 +166,7 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
 
     Neither an exec nor ``os._exit`` runs ``atexit``, where these queues otherwise
     drain: the session's log, whose buffer holds the last thing each session did;
-    queued trace spans; and the member event log, whose tail is the newest
+    queued trace spans (last); and the member event log, whose tail is the newest
     transitions. The two log drains run on the teardown pool and every drain has its
     own deadline, so neither a wedged disk nor a saturated default pool can hold the
     exec or exit, and repeating it is a no-op. Called after any pre-exec stops its
@@ -158,10 +184,6 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
             logger.warning("the session's log did not fully drain before %s", occasion)
     except Exception:  # noqa: BLE001 - the exec or exit must still run
         logger.debug("the session's log drain failed during shutdown", exc_info=True)
-    # A no-op when tracing was never on.
-    from kiro_crew.tracing import provider as tracing_provider
-
-    await tracing_provider.flush_for_exit()
     try:
         from kiro_crew import eventlog_hooks
 
@@ -169,13 +191,18 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
             logger.warning("the member event log did not fully drain before %s", occasion)
     except Exception:  # noqa: BLE001 - the exec or exit must still run
         logger.debug("the member event log drain failed during shutdown", exc_info=True)
+    # Last: its sink can be a remote collector, and the exit path stops waiting for
+    # this whole step at a deadline. A no-op when tracing was never on.
+    from kiro_crew.tracing import provider as tracing_provider
+
+    await tracing_provider.flush_for_exit()
 
 
 def drain_queued_writes_blocking() -> None:
     """:func:`drain_queued_writes` for a thread that cannot await; never raises.
 
     The second-signal force exit drains on a thread of its own, where the loop may be
-    stuck: the same three queues in the same order, each bounded inside its own
+    stuck: the same three queues (trace spans second), each bounded inside its own
     module, so a wedged disk delays the exit and never holds it. It reads none of the
     registered stops, so running off the loop is safe.
     """

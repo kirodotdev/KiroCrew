@@ -12,21 +12,31 @@ replace ``os._exit`` so the test process never exits.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import socket
+import sys
+from asyncio.subprocess import PIPE
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import cli as cli_mod
-from kiro_crew import eventlog_hooks, pre_exec_stops
+from kiro_crew import eventlog_hooks
+from kiro_crew import gateway_shutdown_budget as budget
+from kiro_crew import platform_compat, pre_exec_stops
 from kiro_crew import session as session_mod
 from kiro_crew import skill_usage
+from kiro_crew.browser_harness import supervisor as browser_supervisor
 from kiro_crew.dashboard import server
 from kiro_crew.dashboard.handlers import browser_harness_status
+from kiro_crew.instances.registry import InstancesRegistry
+from kiro_crew.instances.ssh_tunnel_manager import SshTunnelManager, _SshTunnel
 from kiro_crew.slack import gateway as gw
-from kiro_crew.testing.wait import await_until, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until, finished
 
 
 class _NoExitOs:
@@ -134,6 +144,54 @@ async def test_a_timed_out_shutdown_still_stops_the_browser_harness(monkeypatch,
 
 
 @pytest.mark.asyncio
+async def test_a_browser_stop_already_running_kills_its_children_before_the_exit(
+    monkeypatch, no_exit, tmp_path
+) -> None:
+    """A stop another task began reads the kill deadline the exit sets later, even one
+    whose tab close never answers and ends only at its own bound."""
+    killed: list[tuple[str, float]] = []
+
+    async def _reap(proc: Any, *, grace: float) -> None:
+        killed.append((proc.name, grace))
+        proc.returncode = -9
+
+    entered = asyncio.Event()
+
+    async def _close_tabs() -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(browser_supervisor.platform_compat, "terminate_and_reap", _reap)
+    sup = browser_supervisor.HarnessSupervisor(tmp_path, config_reader=lambda: {})
+    sup._ipc_shutdown = AsyncMock()  # type: ignore[method-assign]
+    worker, daemon, browser = (
+        SimpleNamespace(name=name, returncode=None, stdin=None, pid=None)
+        for name in ("worker", "daemon", "browser")
+    )
+    relay = SimpleNamespace(closed=False, close_agent_targets=_close_tabs, close=AsyncMock())
+    sup._handle = SimpleNamespace(  # type: ignore[assignment]
+        relay=relay, worker=worker, workers={}, daemon=daemon, browser=browser
+    )
+    pre_exec_stops.register_pre_exec_stop("Browser Harness", sup.stop)
+    # Room for a slow host: only the kill deadline is past when the exit begins.
+    monkeypatch.setattr(budget, "EXIT_CHILDREN_END_SECS", FALLBACK_TIMEOUT_SECS)
+    before_exit: list[int] = []
+    no_exit._exit.side_effect = lambda _code: before_exit.append(len(killed))
+    orch = _orchestrator(AsyncMock())
+    orch._exit_started = asyncio.get_running_loop().time() - budget.EXIT_BACKEND_KILL_SECS
+    running = asyncio.create_task(sup.stop())
+    try:
+        await await_until(entered, what="the tab close starting")
+        await finished(orch._shutdown_and_exit(), "the exit")
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+
+    assert killed == [("worker", 0), ("daemon", 0), ("browser", 0)]
+    assert before_exit == [3]
+
+
+@pytest.mark.asyncio
 async def test_a_cleanup_hook_cut_mid_stop_leaves_the_stop_to_the_exit_path(
     monkeypatch, no_exit
 ) -> None:
@@ -215,6 +273,56 @@ async def test_an_instance_teardown_cut_mid_stop_leaves_it_to_the_exit_path(
 
     assert shutdowns == [False, False], "the cut teardown was not run again before the exit"
     no_exit._exit.assert_called_once_with(0)
+
+
+#: Holds a local port, prints it, and ignores SIGTERM.
+_FORWARDER = (
+    "import signal, socket, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "s = socket.create_server(('127.0.0.1', 0))\n"
+    "print(s.getsockname()[1], flush=True)\n"
+    "time.sleep(300)\n"
+)
+#: Leaves that forwarder behind in its process group and exits, as ``aws`` can.
+_WRAPPER = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', sys.argv[1]])"
+
+
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX process groups")
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.asyncio
+async def test_a_late_tunnel_stop_frees_the_port_before_the_exit(
+    monkeypatch, no_exit, tmp_path, wrapped: bool
+) -> None:
+    """With 2.5 s left for the child stops, the tunnel's 5 s wait after SIGTERM is cut."""
+    argv = ["-c", _WRAPPER, _FORWARDER] if wrapped else ["-c", _FORWARDER]
+    with unblocked_signals():
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, *argv, stdout=PIPE, start_new_session=True, cwd=str(tmp_path)
+        )
+    try:
+        assert proc.stdout is not None
+        port = int(await finished(proc.stdout.readline(), "the forwarder's port"))
+        if wrapped:
+            await async_wait_until(lambda: proc.returncode is not None)
+        tunnel = _SshTunnel("a", "crew-host", port, 7777, transport="ssm")
+        tunnel._proc, tunnel._child_pgid = proc, proc.pid
+        manager = SshTunnelManager(InstancesRegistry(path=tmp_path / "instances.json"))
+        manager._tunnels["a"] = tunnel
+        pre_exec_stops.register_pre_exec_stop("Instance tunnels", manager.shutdown)
+        # Raises at the hard exit if the forwarder still holds its port.
+        no_exit._exit.side_effect = lambda _code: socket.create_server(("127.0.0.1", port)).close()
+        orch = _orchestrator(AsyncMock())
+        late = budget.EXIT_CHILDREN_END_SECS - 2.5
+        orch._exit_started = asyncio.get_running_loop().time() - late
+
+        await orch._shutdown_and_exit()
+
+        no_exit._exit.assert_called_once_with(0)
+        assert proc.returncode is not None
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            platform_compat.kill_process_group(proc.pid, platform_compat.SIGKILL)
+        await finished(proc.wait(), "the forwarder's exit")
 
 
 @pytest.mark.asyncio

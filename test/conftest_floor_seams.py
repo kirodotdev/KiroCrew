@@ -601,11 +601,13 @@ def _isolate_pre_exec_stops(_floor_monkeypatch):
     ``kiro_crew.pre_exec_stops`` keeps one process-wide registry, filled by a
     startup hook (the instance tunnels) and emptied by its cleanup hook. A test
     that runs the startup hook without the cleanup would leave its stop behind,
-    and a later test's restart in the same worker would call it.
+    and a later test's restart in the same worker would call it. The kill deadline
+    a test's gateway exit sets is process-wide too, and would cut later tests' stops.
     """
     from kiro_crew import pre_exec_stops
 
     _floor_monkeypatch.setattr(pre_exec_stops, "_stops", {})
+    _floor_monkeypatch.setattr(pre_exec_stops, "stop_kill_by", float("inf"))
 
 
 @floor_guard

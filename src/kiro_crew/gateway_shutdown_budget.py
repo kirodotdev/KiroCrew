@@ -38,6 +38,24 @@ SHUTDOWN_WS_CLOSE_SECS = 1.0
 #: SIGTERM-to-SIGKILL deadline shared by systemd and launchd.
 TOTAL_SHUTDOWN_BUDGET_SECS = GRACEFUL_SHUTDOWN_SECS + SIGNAL_MARGIN_SECS
 
+#: When each phase of the gateway's exit path must end, in seconds since the SIGTERM
+#: that asked for the stop, or since the exit path began without one. They share one
+#: clock because their own bounds add up to more than ``SIGNAL_MARGIN_SECS``; one still
+#: running at its end is left behind, so the audit log and ``gateway.log`` keep a slice.
+#: Child stops: past a full graceful wait, a tunnel's 5 s SIGTERM wait, its settle and SIGKILL.
+EXIT_CHILDREN_END_SECS = TOTAL_SHUTDOWN_BUDGET_SECS - 3.5
+#: When an app backend, a tunnel's forwarder or a Browser Harness child still running gets
+#: its SIGKILL, however late its SIGTERM went out: a backend's stop has dropped its records,
+#: so no later gateway could reap it, and a forwarder would keep its local port.
+EXIT_BACKEND_KILL_SECS = EXIT_CHILDREN_END_SECS - 0.5
+#: The other queued writes: skill ledger, session log, member event log, trace spans.
+EXIT_WRITES_END_SECS = TOTAL_SHUTDOWN_BUDGET_SECS - 2.75
+#: The audit log's tail, beside a ``gateway.log`` flush, so an overrun of either is logged.
+EXIT_AUDIT_END_SECS = TOTAL_SHUTDOWN_BUDGET_SECS - 1.25
+#: The drain that stops the log listener. The rest covers the last marks, each with a bound
+#: of its own, and the exit itself.
+EXIT_LOG_END_SECS = TOTAL_SHUTDOWN_BUDGET_SECS - 1.0
+
 #: How long an in-flight update installer has, after SIGTERM, to run its own
 #: rollback before it is SIGKILLed. ``cli.sh`` moves the venv aside before it
 #: rebuilds it and restores it from a TERM trap; SIGKILL skips that trap and

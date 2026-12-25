@@ -67,6 +67,7 @@ from kiro_crew import (
     autonudge_selfarm,
     beacon,
     dep_sync,
+    gateway_shutdown_budget,
     name_grant,
     platform_compat,
     runtime_death,
@@ -887,6 +888,8 @@ class GatewayOrchestrator:
     _force_exit_claimed: threading.Event
     # Set only by the first Ctrl-C (exit_path); read with getattr(..., None).
     _ctrl_c_marking: threading.Thread
+    # Loop time the stop's budget counts from (exit_path); unset until a stop.
+    _exit_started: float
     # The shutdown step running now (exit_path), named by its deadline warning.
     _shutdown_step: str
     _dashboard_runner: web.AppRunner | None

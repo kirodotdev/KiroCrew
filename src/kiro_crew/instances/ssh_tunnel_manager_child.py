@@ -65,6 +65,7 @@ from kiro_crew.instances.token_mint import (
     with_proxy_output,
 )
 from kiro_crew.managed_env.remote import _MINT_LINE
+from kiro_crew.pre_exec_stops import before_kill
 from kiro_crew.sandbox import without_python_env
 
 #: The manager's own logger: this code logs under the facade module's name.
@@ -1256,7 +1257,7 @@ class _SshTunnel:
             try:
                 if not group_signalled:
                     proc.terminate()
-                await asyncio.wait_for(proc.wait(), timeout=_TERMINATE_WAIT_SECS)
+                await asyncio.wait_for(proc.wait(), timeout=before_kill(_TERMINATE_WAIT_SECS))
             except (asyncio.TimeoutError, ProcessLookupError):
                 if tree and await self._signal_group_async(proc.pid, platform_compat.SIGKILL):
                     with contextlib.suppress(Exception):
@@ -1264,7 +1265,7 @@ class _SshTunnel:
                 else:
                     with contextlib.suppress(ProcessLookupError):
                         proc.kill()
-        if not await self._wait_settled(proc, _EXITED_SETTLE_SECS):
+        if not await self._wait_settled(proc, before_kill(_EXITED_SETTLE_SECS)):
             await self._reap_recorded_group(proc, term_sent=term_sent)
         self._proc = None
 
@@ -1359,7 +1360,9 @@ class _SshTunnel:
                     type(exc).__name__,
                 )
                 return
-            if await self._wait_settled(proc, _TERMINATE_WAIT_SECS):
+            last = sig == platform_compat.SIGKILL
+            wait = _TERMINATE_WAIT_SECS if last else before_kill(_TERMINATE_WAIT_SECS)
+            if await self._wait_settled(proc, wait):
                 return
         logger.warning(
             "%s forwarder for %s survived SIGKILL; port 127.0.0.1:%d may still be held",

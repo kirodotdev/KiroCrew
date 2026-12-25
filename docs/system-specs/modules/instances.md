@@ -836,7 +836,9 @@ at the next instance (the `was_connected` intent stays, so the new image
 revives the rest). `?only_if_connected=1` starts nothing and is answered as
 usual. `shutdown()` stops every tunnel at once, so the 5 s wait of each
 forwarder that ignores SIGTERM runs beside the others' and the seam's 10 s
-bound covers any number of them.
+bound covers any number of them. The gateway's exit path can start the seam late,
+so it sets a deadline (`pre_exec_stops.stop_kill_by`) that cuts each tunnel's waits
+before its SIGKILL.
 
 The seam is for owners that supervise a child process. A cleanup hook whose
 resources end with the exec (in-memory state, files, sockets the exec closes)

@@ -105,7 +105,7 @@ async def test_a_restart_drains_the_queued_writes_before_it_ends(
 
     await asyncio.wait_for(run(restart, monkeypatch), timeout=30)
 
-    drains = ["session log", "trace spans", "member event log"]
+    drains = ["session log", "member event log", "trace spans"]
     assert restart.order[-4:] == [*drains, ends_with], restart.order
     assert restart.order.index("close_all") < restart.order.index("session log"), restart.order
     if ends_with == "exec":
@@ -140,7 +140,7 @@ async def test_the_drains_do_not_wait_behind_a_saturated_default_pool(monkeypatc
         release.set()
         one_worker.shutdown(wait=False)
 
-    assert restart.order == ["session log", "trace spans", "member event log"], restart.order
+    assert restart.order == ["session log", "member event log", "trace spans"], restart.order
 
 
 @pytest.mark.asyncio

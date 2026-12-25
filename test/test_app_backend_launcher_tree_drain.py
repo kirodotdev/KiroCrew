@@ -27,6 +27,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import kiro_crew.apps.backend as bmod
+from kiro_crew import pre_exec_stops
 from kiro_crew.apps.backend import AppProcess
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
@@ -611,6 +612,14 @@ class TestStopOnWindows:
             ("wait", 1),
         ]
 
+    def test_a_stop_past_its_kill_deadline_kills_without_the_sigterm_wait(
+        self, windows: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(pre_exec_stops, "stop_kill_by", 0.0)
+        audit = self._escalate(monkeypatch, None)
+        assert bmod.stop_app_backend("svc") is True
+        assert audit.events == [("row", "sigterm"), ("wait", 0.0), ("row", "sigkill_escalation")]
+
     @staticmethod
     def _partial(monkeypatch: pytest.MonkeyPatch, verdict: bool | None) -> MagicMock:
         """A SIGKILL that raised but ended the root, with the drain reporting *verdict*."""
@@ -769,6 +778,21 @@ class TestStopOfAnExitedRoot:
         _track("svc", _FakeProc(pid=6100, returncode=0), "ST-9", spawn_instance="inst-42")
         assert bmod.stop_app_backend("svc") is True
         assert signals == [(6100, SIGTERM, "inst-42"), (6100, SIGKILL, "inst-42")]
+
+    def test_posix_past_its_kill_deadline_drains_without_the_grace(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(pre_exec_stops, "stop_kill_by", 0.0)
+        monkeypatch.setattr(bmod.platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(bmod, "group_vouching_available", lambda: True)
+        monkeypatch.setattr(
+            bmod, "signal_orphaned_spawn_group", lambda *_a, **_k: ({7001: "s"}, {7001: "s"})
+        )
+        polled: list[int] = []
+        monkeypatch.setattr(bmod, "_pid_alive", lambda pid: polled.append(pid) or True)
+        _track("svc", _FakeProc(pid=6100, returncode=0), "ST-9", spawn_instance="inst-42")
+        assert bmod.stop_app_backend("svc") is True
+        assert polled == [7001, 7001]  # one look before the SIGKILL, one census after it
 
     def test_posix_without_a_spawn_instance_signals_nothing(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture

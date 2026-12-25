@@ -192,8 +192,10 @@ class _WsUpstream:
                 yield msg.data
 
     async def close(self) -> None:
-        await _close_quietly(self._ws)
-        await self._session.close()
+        try:
+            await _close_quietly(self._ws)
+        finally:
+            await self._session.close()
 
 
 class PipeUpstream:
@@ -470,35 +472,38 @@ class CdpRelay:
         self._torn_down = True
         self._closed = True
         self._fail_pending(RelayClosed("relay closed"))
-        for ws in list(self._clients):
-            await _close_quietly(ws)
-        self._clients.clear()
-        if self._reader is not None and self._reader is not asyncio.current_task():
-            self._reader.cancel()
-            try:
-                await self._reader
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001 - teardown
-                pass
-        # Cancel every callback and in-flight adoption: callbacks log their own
-        # outcome (``_callback_done``); a tab's adoption logs its own failures.
-        tasks = [*self._callbacks, *self._adopting.values()]
-        tasks = [t for t in tasks if t is not asyncio.current_task()]
-        for task in tasks:
-            task.cancel()
         try:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                for ws in list(self._clients):
+                    await _close_quietly(ws)
+            finally:
+                self._clients.clear()
+                if self._reader is not None and self._reader is not asyncio.current_task():
+                    self._reader.cancel()
+                    try:
+                        await self._reader
+                    except (asyncio.CancelledError, Exception):  # noqa: BLE001 - teardown
+                        pass
+                # Cancel every callback and in-flight adoption: callbacks log their own
+                # outcome (``_callback_done``); a tab's adoption logs its own failures.
+                tasks = [*self._callbacks, *self._adopting.values()]
+                tasks = [t for t in tasks if t is not asyncio.current_task()]
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             # A close cut while it waits still releases the connection and listener:
             # the next close returns at ``_torn_down``.
-            if self._up is not None:
-                try:
+            try:
+                if self._up is not None:
                     await self._up.close()
-                except Exception:  # noqa: BLE001 - teardown of a connection already failing
-                    pass
-            if self._runner is not None:
-                await self._runner.cleanup()
-            self._up = None
-            self._runner = None
+            except Exception:  # noqa: BLE001 - teardown of a connection already failing
+                pass
+            finally:
+                if self._runner is not None:
+                    await self._runner.cleanup()
+                self._up = None
+                self._runner = None
 
     # ── the relay's own requests ──
 

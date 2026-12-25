@@ -94,6 +94,7 @@ from kiro_crew.browser_harness.sign_in_urls import (
     patterns,
 )
 from kiro_crew.config.sections_browser import CREDENTIAL_DOMAIN_PATTERN
+from kiro_crew.pre_exec_stops import before_kill
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -1495,7 +1496,7 @@ async def halt(guard: SignInGuard | None, relay: Any) -> SignInGuard | None:
     for task in tasks:
         task.cancel()
     if tasks:
-        await asyncio.wait(tasks, timeout=SIGN_IN_PROVIDER_S)
+        await asyncio.wait(tasks, timeout=before_kill(SIGN_IN_PROVIDER_S))
     return guard
 
 

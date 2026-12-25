@@ -75,7 +75,6 @@ from kiro_crew.browser_harness.helper_table import HELPERS
 from kiro_crew.browser_harness.relay import (
     CdpRelay,
     PipeUpstream,
-    RelayClosed,
     Upstream,
     fd_at_or_above,
     pipe_upstream_from_fds,
@@ -83,6 +82,7 @@ from kiro_crew.browser_harness.relay import (
 )
 from kiro_crew.browser_harness.retiring_lock import RetiringLock, lock_for
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.pre_exec_stops import before_kill, best_effort
 
 logger = logging.getLogger(__name__)
 
@@ -1069,21 +1069,16 @@ class HarnessSupervisor:
                 if handle.relay is self._credentials_relay:
                     # Chromium can keep session cookies in the profile on disk; the
                     # ones the gateway set go before it stops.
-                    try:
-                        for held in (self._placed, *([guard.placed] if guard else [])):
-                            await asyncio.wait_for(held.delete_all(handle.relay), _TAB_CLOSE_SECS)
-                    except (RelayClosed, Exception):  # noqa: BLE001 - best effort at teardown
-                        pass
-                try:
-                    await asyncio.wait_for(handle.relay.close_agent_targets(), _TAB_CLOSE_SECS)
-                except (RelayClosed, Exception):  # noqa: BLE001 - best effort at teardown
-                    pass
-            await self._ipc_shutdown()
+                    for held in (self._placed, *([guard.placed] if guard else [])):
+                        if not await best_effort(held.delete_all(handle.relay), _TAB_CLOSE_SECS):
+                            break
+                await best_effort(handle.relay.close_agent_targets(), _TAB_CLOSE_SECS)
+            await best_effort(self._ipc_shutdown(), _STOP_GRACE_SECS)
             await _stop_process(handle.worker)
             for owner in list(handle.workers):
                 await _stop_process(handle.workers.pop(owner, None))
             await _stop_process(handle.daemon)
-            await handle.relay.close()
+            await best_effort(handle.relay.close(), _STOP_GRACE_SECS)
             await _stop_browser(handle.browser, self.profile_dir)
             if placed and handle.choice.kind == "kiro_chromium":
                 # A delete Chromium had not committed is lost at its exit.
@@ -1785,7 +1780,7 @@ async def _stop_process(proc: asyncio.subprocess.Process | None) -> None:
     started = time.monotonic()
     outcome = ""
     try:
-        await platform_compat.terminate_and_reap(proc, grace=_STOP_GRACE_SECS)
+        await platform_compat.terminate_and_reap(proc, grace=before_kill(_STOP_GRACE_SECS))
     except Exception as exc:  # noqa: BLE001 - a child that will not die is logged, not raised
         outcome = f"error:{type(exc).__name__}"
         logger.debug("browser harness child did not stop cleanly", exc_info=True)
@@ -1818,10 +1813,8 @@ async def _close_browser_first(proc: asyncio.subprocess.Process | None, profile:
             await request_browser_close(url)
         await proc.wait()
 
-    try:
-        await asyncio.wait_for(_ask_and_wait(), _STOP_GRACE_SECS)
-    except Exception:  # noqa: BLE001 - a browser that will not close is stopped by force next
-        logger.info("browser: Kiro's Chromium did not close on request", exc_info=True)
+    if not await best_effort(_ask_and_wait(), _STOP_GRACE_SECS):  # stopped by force next
+        logger.info("browser: Kiro's Chromium did not close on request")
 
 
 async def _stop_browser(proc: asyncio.subprocess.Process | None, profile: Path) -> None:
