@@ -266,6 +266,7 @@ _SYSTEM_MEMOS: dict[str, Any] = {
 }
 _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.usage": {"_CACHE": dict},
+    _DASH + "handlers.member_usage": {"_SHARD_ROWS": dict},
     _DASH + "handlers.usage_context": {"_CONTEXT_CACHE": None, "_CONTEXT_CACHE_KEY": None},
     _DASH + "handlers.usage_cost": {"_COST_CACHE": None, "_COST_CACHE_KEY": None},
     _DASH + "handlers.usage_history": {"_TOKEN_CACHE": dict, "_TOKEN_CACHE_KEY": None},
