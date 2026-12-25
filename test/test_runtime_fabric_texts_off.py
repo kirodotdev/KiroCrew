@@ -329,15 +329,15 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # Each value is sha256 of `git show MAIN_BASE:src/kiro_crew/<path>`. In CI's merge into
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "79fc5def67f1c89ffa2c632800a85ddae412d84de062b42b0df0a75b487bd64b",
-    "builtin_skills/goal-conductor/SKILL.md": "57b2803d2e494c5a5af027a0263268d22dfd5821d67ae87e5f1ea25f0a58628d",
+    "config/prompt.md": "8c7b66b03736caa1291c1b398d9f368f9661b64298a1f7d68da2adff29300fbf",
+    "builtin_skills/goal-conductor/SKILL.md": "6bab25ea10c2a13c14eec94f2497cd7d9ce10b90a1c1c0b098af02de2e2f0af1",
     "builtin_skills/goal-conductor/references/dispatch.md": "f74017d68c6456603e43a5d212a07452bef0c073086504c475c30c0288923907",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "d871f6b8b050843f11efa3365fad5804163f5a94f5535b575a75cb247fb09cf3",
-    "docs/configuration.md": "292a36d1fadb0d0f72cf19a12d2491e5bf1876d0ee2dbd1872dffc1108eadacc",
+    "docs/agent-spec-fields.md": "586cd7e7e9e351a1a71e4f30bf5aff26d4a6b80086a9b14a2d3ac00fb30a97dc",
+    "docs/configuration.md": "c5ce8da95ba9945a489e22e186988adca7dc7aa40b8351786ac8c8d413f8c938",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "713aab531aef588201ca30006fab27441627898304d8cf78bbd4e2bd65ab252c",
     "docs/session-control.md": "4d2c004d63a3a6edd1fd62c04a6a9f223c00ddd44613a45677159e958d48190f",

@@ -140,9 +140,9 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 # Main's lists at MAIN_BASE, each sha256(json.dumps(<module>._list_tools(), sort_keys=True))
 # with KIROCREW_HOME and HOME both empty folders and KIRO_HOME / XDG_* unset.
 MAINS_LIST_SHAS = {
-    "mcp_core_tool_list": "276ad7fe99a6b1b49d5d6ec896a1fdff196cee9c0ccc645025811c0707e9f725",
-    "mcp_dashboard_tool_list": "ae0b2015139270a83679bf2601b3a72efe03f8b297c77b326fa85a980c7aeff0",
-    "mcp_work_tool_list": "fce280a36fae7877b6afb00a0578da95389d131a2b58f672b6dc1553eed7108c",
+    "mcp_core_tool_list": "2b28b88e0bcf03b25716a977b76608f3d9430f498b63ce61b0aefaa90c3dd1b9",
+    "mcp_dashboard_tool_list": "62486ad9f96b46117775b2d21365891890048dc3eb76f839bc02e14b0a17feb1",
+    "mcp_work_tool_list": "97a6ab709dfee31b37295060793032bb921c7a9d8811ff80d5079330fcf91509",
 }
 #: Main's ``propose_hook`` names this platform's hook shell (``server_request._hook_shell``,
 #: cmd.exe on Windows), so its sentences are put back to the POSIX ones the digest was
