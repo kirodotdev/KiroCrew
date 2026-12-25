@@ -15994,6 +15994,10 @@
         "scope_hint_no_project": "L’ambito workspace richiede un progetto. Apri una chat, scegli una cartella con il pulsante del progetto accanto al campo di scrittura, poi riapri questa finestra di dialogo.",
         "scope_hint_project_conflict": "Le tue chat aperte usano progetti diversi, quindi non si applica un unico progetto. Chiudine una o riassegnala a un altro progetto, poi riapri questa finestra di dialogo.",
         "conflict_while_editing": "Questo file appartiene a un progetto che non è più attivo, quindi non può essere salvato qui. Copia le tue modifiche in un posto sicuro prima di chiudere l’editor.",
+        "content_conflict_hint": "Non salvato: questo file è cambiato dopo che l’hai aperto. Copia il testo che vuoi conservare, poi premi Annulla. Modifica apre l’ultima versione una volta caricata.",
+        "edit_loading": "Caricamento…",
+        "file_too_large_hint": "Non salvato: questo file ora supera i 256 KB che l’editor può aprire. Copia il testo che vuoi conservare, poi premi Annulla. Per modificarlo di nuovo qui, riducilo in un altro editor.",
+        "saving": "Salvataggio…",
         "conflict_list_refreshed": "Il progetto attivo è cambiato, quindi questo elenco è stato aggiornato."
       },
       "tokenDailyChart": {
