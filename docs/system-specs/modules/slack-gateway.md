@@ -1382,7 +1382,8 @@ restart` before its `hard_exit`: the session's log, queued trace spans and the
 member event log, each bounded and off the loop, which the exec would otherwise
 drop with the `atexit` handlers it skips. Right before the exec it awaits
 `cli.flush_log_queue_before_exec()`, which waits (2 s, off the loop) until every
-`gateway.log` record queued so far is written, and keeps the log listener running:
+`gateway.log` record, then the `print()` text (`console_streams`), queued so far
+is written, and keeps the log listener running:
 the stop the exit path's `gateway.log` drain makes would cost a failed exec its
 CRITICAL line. The boot-time update apply awaits the same flush before its exec.
 Both find `kiro_crew.cli` in `sys.modules` rather than import it, since an update

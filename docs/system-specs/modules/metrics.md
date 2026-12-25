@@ -3163,7 +3163,8 @@ consent flow:
   is on, once per notice version: it names Kiro telemetry where the build ships
   that destination and says how to turn usage data off. It is a disclosure, not a
   gate: nothing waits for it, and a failed print or stamp write changes nothing
-  but whether it prints again.
+  but whether it prints again. A gateway's stderr is queued, so the stamp waits
+  until the line is written.
 - **`kirocrew telemetry enable|disable`** write `telemetry.enabled` and
   `telemetry.beacon_enabled` only; they record no acknowledgement.
 - The detail sections are single-sourced in `components/PrivacyDisclosure.tsx`
