@@ -10,7 +10,9 @@ snap confinement breaks the debugging port. A gateway inside WSL is a Linux host
 looks for a Linux Chrome only and never drives the Windows Chrome or Edge, so when it
 falls back to Kiro's Chromium the choice carries a reason that says so.
 
-Every probe is a ``stat``, a directory listing or a policy-file read, never a launch.
+Every probe is a ``stat``, a directory listing or a policy-file read, never a launch of
+a browser. On Linux, a gateway whose environment names no display also asks the user's
+systemd manager for the desktop session (:mod:`.desktop_session`).
 A probe that cannot run answers "not found" rather than raising: the caller is a
 status line, and a wrong guess there costs one Settings click while an exception
 costs the page.
@@ -27,6 +29,8 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+
+from kiro_crew.browser_harness import desktop_session
 
 BrowserKind = Literal["user_chrome", "edge", "kiro_chromium"]
 
@@ -91,10 +95,6 @@ WSL_REASON = (
     "This gateway runs inside WSL, which uses a Linux Chrome only: "
     "the Windows Chrome and Edge are not used."
 )
-
-#: The display variables a Linux desktop session carries. Absent both, there is no
-#: window to show a headed browser in.
-_DISPLAY_ENVS: tuple[str, ...] = ("DISPLAY", "WAYLAND_DISPLAY")
 
 
 @dataclass(frozen=True)
@@ -296,7 +296,7 @@ def _first_file(paths: list[Path]) -> Path | None:
 def _has_display(key: str, env: Mapping[str, str]) -> bool:
     if key != "linux":
         return True
-    return any(env.get(name, "").strip() for name in _DISPLAY_ENVS)
+    return desktop_session.names_display(desktop_session.with_session(env))
 
 
 def _is_wsl() -> bool:

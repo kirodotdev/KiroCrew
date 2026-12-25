@@ -1570,6 +1570,11 @@ class AcpProvider(LLMProvider):
         await self._client.new_conversation()
 
     @property
+    def prompt_unanswered(self) -> bool:
+        """The client's own record; a session on the shared runtime keeps none."""
+        return getattr(self._client, "prompt_unanswered", False) is True
+
+    @property
     def swaps_conversation_in_place(self) -> bool:
         """Whether a fresh conversation can start on this session's live process now.
 
@@ -1797,6 +1802,7 @@ class AcpProvider(LLMProvider):
     _note_zero_tool_servers = _acp_runtime_start._note_zero_tool_servers
     # The start and shutdown sequence: ``kiro_crew.providers.acp_lifecycle``.
     start = _acp_lifecycle.start
+    restart = _acp_lifecycle.restart
     shutdown = _acp_lifecycle.shutdown
     set_work_dir_claim_probe = _acp_lifecycle.set_work_dir_claim_probe
     disown_work_dir = _acp_lifecycle.disown_work_dir

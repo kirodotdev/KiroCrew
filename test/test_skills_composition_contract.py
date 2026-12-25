@@ -1242,16 +1242,20 @@ class TestSeamsReachTheRuntime:
         assert loader._exact_read_while_building("alpha", ["nothing-matches"], None, 4096) is None
         assert calls[-1] == "_matches_any"
 
-    def test_the_ownership_check_anchors_at_the_package_root(self, make_loader) -> None:
+    def test_the_ownership_check_anchors_at_the_package_root(
+        self, make_loader, tmp_path, monkeypatch
+    ) -> None:
         """A builtin app's skill resolves inside ``kiro_crew/apps/builtins``, and its
         owner is the manifest name of that package directory."""
-        builtins_root = FACADE_PATH.parent / "apps" / "builtins"
-        manifest = next(
-            p for p in sorted(builtins_root.glob("*/app.json")) if (p.parent / "skills").is_dir()
-        )
-        skill = next(p for p in sorted((manifest.parent / "skills").rglob("SKILL.md")))
-        name = json.loads(manifest.read_text(encoding="utf-8"))["name"]
-        assert make_loader()._owning_app(skill.parent.name, skill) == name
+        assert sk._INSTALLED_PACKAGE_DIR == FACADE_PATH.parent
+        # No built-in app ships a skill, so the package tree is a stand-in.
+        app = tmp_path / "package" / "apps" / "builtins" / "demo_pkg"
+        skill = app / "skills" / "demo" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: demo\ndescription: d\n---\n", encoding="utf-8")
+        (app / "app.json").write_text('{"name": "demo-pkg"}', encoding="utf-8")
+        monkeypatch.setattr(sk, "_INSTALLED_PACKAGE_DIR", tmp_path / "package")
+        assert make_loader()._owning_app("demo", skill) == "demo-pkg"
 
 
 # ── Characterization of the loader's delta contracts ──────────────────────────

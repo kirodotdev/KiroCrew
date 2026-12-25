@@ -528,6 +528,74 @@ SHIPPED_PINS = [
         "archiveSha256": "903cbcacd29a4acfff78bb64fcc1ff264ca9bf8edd8710de94cf2138ba041629",
         "minAppSdkLevel": 98,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
+        # ``adoption_pin.py freeze auto-improvement``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/auto-improvement",
+                    "/api/apps/auto-improvement/*",
+                    "/api/chat",
+                    "/api/chat/slots/*",
+                    "/api/chat/folders",
+                    "/api/source/pull-request",
+                ],
+                "events": [
+                    "notification",
+                ],
+                "network": True,
+                "storage": True,
+                "members": True,
+                "agentTurns": True,
+                "unattended": True,
+                "pullRequests": True,
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/auto-improvement",
+                    "/api/apps/auto-improvement/*",
+                    "/api/chat",
+                    "/api/chat/slots/*",
+                    "/api/chat/folders",
+                    "/api/source/pull-request",
+                ],
+                "events": [
+                    "notification",
+                ],
+                "members": [
+                    "ownBots",
+                ],
+                "unattended": [
+                    "ownAgentTurns",
+                ],
+                "pullRequests": [
+                    "read",
+                ],
+            },
+            "mcpServers": {
+                "auto-improvement": {
+                    "command": "python3",
+                    "args": [
+                        "-m",
+                        "kiro_crew.apps.builtins.auto_improvement.backend.mcp_server",
+                    ],
+                    "autoApprove": [
+                        "get_status",
+                        "get_ruler",
+                        "list_findings",
+                        "get_finding",
+                        "get_progress",
+                        "get_deps",
+                    ],
+                },
+            },
+            "agentNames": [
+                "auto-improvement-discovery",
+                "auto-improvement-pr-author",
+                "auto-improvement-scout",
+                "auto-improvement-engineer",
+            ],
+        },
     },
     {
         "name": "design-tweak",

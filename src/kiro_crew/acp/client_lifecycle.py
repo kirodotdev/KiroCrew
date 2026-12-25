@@ -31,7 +31,8 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_spawn_start_token``, ``_spawn_work_dir``, ``_spec_denied_tools``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_write_cwd``,
 ``_spec_zero_tools``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
-``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``.
+``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``,
+``prompt_unanswered``.
 
 Instance fields read: ``_acp_backend``, ``_entitlement_probe_inflight``, ``_mcp_gateway_socket``,
 ``_native_skill_projection``, ``_sandbox_hidden_dirs``, ``_sandbox_mode``,
@@ -809,6 +810,7 @@ def _reset_state(self: AcpClient) -> None:
     # replacement process, so release it with the oracle it sampled into.
     self._retire_liveness_state()
     self._session_id = None
+    self.prompt_unanswered = False
     # The next session is opened (or reloaded) on a new process, and which
     # pictures its conversation carries is not known here.
     self._forget_sent_images()

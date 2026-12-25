@@ -1615,7 +1615,8 @@ work from a subsequent keystroke, so launching one and then using
 On the upstream driver both window lookups in `run_launch` (already running, and
 the post-spawn wait) go through `find_launched`, which matches the RESOLVED
 identity the policy just cleared (`LaunchIdentity.key`: the vetted program's
-basename on Linux, also compared with the process's `/proc/<pid>/exe`; the
+basename on Linux, also compared with the process's `/proc/<pid>/exe`, or the script
+an interpreter runs, see **Launching** under the built-in Linux driver; the
 executable on Windows; the bundle id on macOS), never the display name. A
 window of another app whose name or title equals "Calculator" is not taken for
 the launched one; a key-less identity matches nothing. The native drivers keep
@@ -7006,7 +7007,15 @@ uses is Pillow, for the JPEG).
   written (`linux_driver_apps.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
   the one the entry calls the program by or, for an entry that starts its program
   directly, the vetted file's own name (`launch_linux.executed_name`): an
-  alternatives link such as gvim runs as vim.gtk3, and `/proc` reports that. A copy of
+  alternatives link such as gvim runs as vim.gtk3, and `/proc` reports that. A script's
+  process reports its interpreter, so `launch_linux.runs_script` matches a process whose
+  program is that interpreter and whose `/proc/<pid>/cmdline` names the script
+  (`LaunchIdentity.script`) as its first word that is no option. A `#!` program matches
+  by its own name or this way; an entry that starts an interpreter (`_INTERPRETERS`) only
+  this way. A module, inline code, a class, a relative path or a word that may be an unlisted
+  `--option`'s value identifies no app, so such an entry matches no window. The downloaded
+  driver applies the same rule. Limits: a process can rewrite its command line and so pose as
+  the script, and a shell wrapper that execs a program of another name is not found. A copy of
   another program saved under the launch name is neither taken for the launched
   app nor reported as "already running". After the window appears, the launch
   waits up to 5 s (`LAUNCH_TREE_WAIT_SECS`) for its accessibility frame, because

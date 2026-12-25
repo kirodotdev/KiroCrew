@@ -1019,6 +1019,12 @@ def build_message(
         )
         parts.append(_switched)
 
+    # The agent prompt points at this line as its clock, and a Bot's as the zone of each
+    # time it reports, so every message carries the time it was sent. A session start or
+    # an agent switch has sent it above.
+    if not is_new_session and not _switched:
+        parts.append(_session_start.current_date_block())
+
     # The stable session key describes conversation identity, not
     # necessarily the interface carrying this turn: refresh the runtime on
     # every follow-up from trusted dispatcher metadata. A channel's line and its
@@ -1121,10 +1127,6 @@ def build_message(
         from kiro_crew.config import load_memo
 
         _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
-        # The agent prompt points at this line as its clock, and a Bot's as the zone of
-        # each time it reports. A resume or an agent switch has sent it above.
-        if not is_new_session and not _switched:
-            parts.append(_session_start.current_date_block())
         # A resume has sent this one above too.
         if not is_new_session:
             parts.append(_session_start.language_part(_cfg, session_key, runtime_source))

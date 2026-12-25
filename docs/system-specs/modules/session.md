@@ -1235,6 +1235,16 @@ turn semaphore, so without this recycle one-liner traffic (titles, nav labels,
 folder icons, summaries) would grow the shared conversation unboundedly, with
 no context criterion ever evaluated. A runtime handle's session is
 ephemeral and carries no marker, so it is not followed by a recycle.
+A prompt on that conversation can end without an answer: its caller's timeout cut it,
+or the agent refused it. The agent may still answer it, and nothing tells that text
+from the next answer. Claude Code also hands it to the model in one message with the
+next prompt. So each turn on the shared session calls
+`session_background.leave_unanswered_prompt` once it holds the turn permit:
+`_ProviderBgSession.prompt`, `background_turn` (a channel title, a skill judge) and the
+task runner's lesson. It starts an empty conversation when `provider.prompt_unanswered`
+says so. A backend without a reset on its live process, or one that fails it, gets a new
+process (`AcpProvider.restart`), which does not load a session id kept for a reload,
+and the old conversation's record is deleted from the harness's store.
 A `background_turn(fresh_conversation=True)` on `_bg` (the skill dedupe and merge
 judges) replaces this recycle only when the provider swaps conversations in place
 (`swaps_conversation_in_place`). On a backend outside `_bg_runtime_backends()`,

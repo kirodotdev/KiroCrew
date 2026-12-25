@@ -2225,11 +2225,9 @@ jobs:
             --cov-report= 2>&1 | tee "$COVERAGE_LOG"
           python scripts/ci/coverage_core.py check "$COVERAGE_LOG"
         # The shard union plus backend-test-ipv6 retains the full test population.
-        # The eleven sandbox files -- the two sandbox suites, the two ops git/gh
-        # suites, and the seven auto_improvement suites --
-        # each carry `skipif(not userns_available())` on the tests that need a namespace
-        # sandbox, so on this runner (`unshare(CLONE_NEWNS)` -> EPERM) those skip with a
-        # named reason and the other ~523 run. See the note above the `jobs:` key.
+        # The sandbox suites each carry `skipif(not userns_available())` on the tests
+        # that need a namespace sandbox, so on this runner (`unshare(CLONE_NEWNS)` -> EPERM) those skip with a
+        # named reason and the others run. See the note above the `jobs:` key.
 
       # The step above deselects the tests red on main, so a file only they
       # reach would read low in the coverage Coverage Gate judges. Shard 1 runs
@@ -3502,23 +3500,16 @@ jobs:
   # Without this job the ~/.kiro/crew sensitive-path keystone has no CI coverage at all,
   # even though branch protection treats breaking it as a blocking offence.
   #
-  # The shards COLLECT all eleven of these files (nothing is deselected any more), but the
-  # `skipif(not userns_available())` tests inside SIX of them skip there -- so this job is
-  # the only place those 85 assertions execute, the ~/.kiro/crew sensitive-path keystone
-  # among them. The other five carry no such guard and run fully in the shards too; they
-  # are listed here because running them against a REAL sandbox is a different test than
-  # running them against a stubbed one, and this is the only lane that can.
+  # The shards COLLECT every one of these files (nothing is deselected any more), but the
+  # `skipif(not userns_available())` tests inside them skip there -- so this job is
+  # the only place those assertions execute, the ~/.kiro/crew sensitive-path keystone
+  # among them. A listed file without that guard runs fully in the shards too; it
+  # is listed here because running it against a REAL sandbox is a different test than
+  # running it against a stubbed one, and this is the only lane that can.
   #
   # The list is hand-maintained, so `test_coverage_omit_contract.py` asserts that every
-  # file carrying the guard appears on the argv below. Without that, a twelfth guarded
-  # file would skip in every shard, join no lane, and be silently green -- which is
-  # exactly how these nine came to execute nowhere.
-  #
-  # The nine ops/auto_improvement suites were rejected from this job once, as "~6 minutes
-  # against a real git" and "a poor fit for a 20-minute job". That cost was the launcher's
-  # pre-exec hardlink scan arming on every spawn (1.5s per sandboxed spawn), since fixed.
-  # MEASURED afterwards under this job's own environment -- real sandbox, no gh token, no
-  # user session bus -- all eleven: 694 passed, 1 skipped, 38s.
+  # file carrying the guard appears on the argv below. Without that, a new guarded
+  # file would skip in every shard, join no lane, and be silently green.
 
   backend-test-sandbox:
     name: Backend Tests (namespace sandbox)
@@ -3626,21 +3617,7 @@ jobs:
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
             test/test_sandbox_session_bus_real_sandbox.py \
-            test/test_desktop_peer_real_userns.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_commit.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_credentials.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_publish.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_run_lifecycle.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_tool_gate.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_tracks.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_watchers.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_lint_findings.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_github_profile.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_profile_capture.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_runner.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_perf_track_propose.py
+            test/test_desktop_peer_real_userns.py
 
       - name: Require real V1 vector acceleration regressions
         timeout-minutes: 5

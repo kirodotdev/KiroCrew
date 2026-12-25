@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew.apps.registry_git_preflight import per_user_git
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.clone_metadata import (
     _HEAD_READ_LIMIT,
@@ -400,7 +401,7 @@ async def _clone_origin_url(dest: Path) -> str | None:
 def _trusted_git() -> str:
     """The ABSOLUTE git a registry/app-repo spawn runs, or ``""``.
 
-    The ``git`` on ``PATH``, as these spawns have always run, resolved to an
+    The ``git`` on ``PATH``, else :func:`per_user_git`'s, resolved to an
     absolute path so execvp does not re-resolve it at spawn time. A miss returns
     ``""`` and the caller refuses the spawn. Uncached, so a git installed after
     boot is found. Every spawn that uses it goes through the sandbox wrap. The
@@ -408,7 +409,7 @@ def _trusted_git() -> str:
     (see :func:`_git_fetch_ref`), and the owner config read, which runs outside
     the sandbox, uses only the system-folder git (see :func:`_transfer_env`).
     """
-    found = shutil.which("git")
+    found = shutil.which("git") or per_user_git()
     return os.path.abspath(found) if found else ""
 
 

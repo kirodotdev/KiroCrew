@@ -184,6 +184,25 @@ def suspend_slots_push(self: DashboardState) -> "Iterator[Callable[[str], None]]
                     )
 
 
+def publish_restored_slots(self: DashboardState) -> bool:
+    """Send the slots restored so far, from inside the startup restore's own suspension.
+
+    Returns whether a list was sent. Only the restore's block may be open: another
+    request's block (a create, a fork) holds a half-built slot this list would show,
+    so the batch waits for the next call. The mint counter moves first, so no client
+    sees a slot whose index a new chat could take. The push the block owes stays
+    owed: its exit still sends the full list.
+    """
+    if self._slots_push_suspend != 1:
+        return False
+    try:
+        self.reseed_slot_counter()
+        self._do_slots_broadcast()
+    except Exception:
+        logger.error("Slots broadcast failed during the startup restore", exc_info=True)
+    return True
+
+
 def _deferred_slots_flush(self: DashboardState, operation: str, retries_remaining: int) -> None:
     """Publish one fresh snapshot, retrying a deferred failure once.
 
@@ -666,6 +685,7 @@ def broadcast(self: DashboardState, bare: list[dict] | None, bare_secs: float) -
         "slots_partial": self.slot_list_rebuilding,
         "slots_held_keys": held_keys,
         "slots_hold_channels": hold_channels,
+        "slots_restoring": self.restore_progress if self.slot_list_rebuilding else None,
     }
     # Built once: the generic note, the owner frame and the diff senders all
     # carry this key set, so a field added to the envelope reaches each of them.
@@ -1043,6 +1063,7 @@ def _broadcast(self: DashboardState, note: dict[str, Any]) -> None:
                 "slotsPartial": note.get("slotsPartial", False),
                 "slotsHeldKeys": note.get("slotsHeldKeys", ()),
                 "slotsHoldChannels": note.get("slotsHoldChannels", False),
+                "slotsRestoring": note.get("slotsRestoring"),
                 # Consumed by ``_send_ws_all``; never serialized to a client.
                 "_legacy_only": bool(note.get("_legacy_only", False)),
             }
@@ -1067,6 +1088,7 @@ def _broadcast(self: DashboardState, note: dict[str, Any]) -> None:
                     slots_partial=bool(ws_data["slotsPartial"]),
                     slots_held_keys=ws_data["slotsHeldKeys"],
                     slots_hold_channels=bool(ws_data["slotsHoldChannels"]),
+                    slots_restoring=ws_data["slotsRestoring"],
                 )
             )
         elif msg_type == "slot_title":

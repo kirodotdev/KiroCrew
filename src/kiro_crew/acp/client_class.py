@@ -781,6 +781,8 @@ class AcpClient:
         self._steer_turn: _ConcurrentSteerTurn | None = None
         self._orphan_steers: set[int] = set()
         self._orphan_steers_process: Any = None
+        # From the write of a prompt until its answer is read; an error is no answer.
+        self.prompt_unanswered = False
         self._turn_permission_denied = False
         # Serializes whole read turns on this client's single stdout StreamReader.
         # An asyncio StreamReader permits exactly ONE waiting reader; the shared

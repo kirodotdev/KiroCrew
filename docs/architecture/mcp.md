@@ -1688,7 +1688,10 @@ spellings the removal would pop. kiro-cli never reads the stamp
 (`session_mcp._NATIVE_INERT_KEYS`), so it does not withhold an app server's
 per-session identity element. `_app_owned_mcp_servers` reads the agent spec through the hardened
 `_read_agent_spec` reader (operation `mcp_app_owned_servers`), so a spec it refuses
-owns nothing. `_app_owned_server_refusal` answers
+(absent, oversize, a sensitive symlink) owns nothing. A spec another process holds
+past the read retry (Windows) is not read that way: the reader records it in the
+`held` list the refusal passes, and every removal answers `503 mcp_config_busy`
+before any write, whichever server it names, until the hold ends. `_app_owned_server_refusal` answers
 `409 mcp_server_app_owned`, naming the app in `app`, for an `/api/mcp/apply` change
 with `uninstall`, `POST /api/mcp/remove`, `DELETE /api/mcp/servers/{name}` and
 `POST /api/capability/mcp/uninstall`, before any write. Switching the server off is
@@ -8429,7 +8432,7 @@ that round-trip if it needs a result.
 its stdio readers shared too, so a line that is not valid UTF-8, not JSON, not a
 JSON object, or nested past the decoder's ceiling is dropped and the next line is
 read. The line-oriented JSON-RPC readers on either side of a stdio MCP server
-(the stdio loop, the auto-improvement app's server, the gateway's stdout pump and
+(the stdio loop, the Auto-Improvement app's server, the gateway's stdout pump and
 pre-init reader, the stub's and gatewayd's frame readers, the app-call
 round trip, a script cron's `McpToolClient`) parse through
 `kiro_crew.json_line.parse_json_object_line`, which catches `ValueError` (that
@@ -8449,7 +8452,7 @@ as closed (the daemon is not speaking the protocol), and the handshake falls
 back on either.
 
 A dropped line may still be a request someone waits on. Every reader that serves
-requests (the stdio loop, the auto-improvement app's server, gatewayd's
+requests (the stdio loop, the Auto-Improvement app's server, gatewayd's
 connection reader) answers a dropped REQUEST, one whose head shows a top-level
 `method`, that carries a recoverable top-level id with a `-32700` parse error
 under that id, instead of leaving its caller to its own timeout while pings keep

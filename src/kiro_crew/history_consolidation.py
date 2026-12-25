@@ -114,6 +114,7 @@ from kiro_crew.skills_dedupe import (
     VERDICT_NEW,
     VERDICT_UPDATE,
 )
+from kiro_crew.skills_drafting import skill_drafting
 from kiro_crew.skills_script_validator import validate_skill_script
 from kiro_crew.vector_memory_constants import (
     _MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS,
@@ -1608,6 +1609,7 @@ _BOUND_FOR_IMPORTERS = (
     redact_exfiltration_urls,
     run_in_embed_pool,
     scope_is_admissible,
+    skill_drafting,
     strip_image_refs,
     timezone,
     uuid,
@@ -1633,6 +1635,7 @@ _SURFACE = frozenset().union(globals(), *(vars(_sys.modules[o]) for o in _OWNERS
     for n, m in vars(HistoryConsolidator).items()
     if getattr(m, "__module__", None) in _MEMBER_OWNERS
 }
+_SURFACE -= {"_ask_and_stage"}  # a helper the split file lacked: private to its owner
 # Callers import the class from ``kiro_crew.history``, the path it is named by; set here so
 # the name holds however the class is first imported (that facade loads this on first use).
 HistoryConsolidator.__module__ = "kiro_crew.history"
