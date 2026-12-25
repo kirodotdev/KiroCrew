@@ -199,6 +199,23 @@ def _url_allowed(url: Any) -> bool:
     )
 
 
+#: The call's own keys. Anything else at the top level is an op's argument in the wrong
+#: place: the tool, the approval card and the site grants read an op only from ``args``.
+_CALL_KEYS = ("op", "args", "handback_options")
+
+
+def _beside_op_note(op: str, args: dict[str, Any]) -> str:
+    """Names the arguments a call put beside ``op``, where nothing reads them, or ''.
+
+    Their values are left out: one can be text meant for a page.
+    """
+    keys = [str(key)[:40] for key in args if key not in _CALL_KEYS][:8]
+    if not keys:
+        return ""
+    shown = json.dumps({"op": op, "args": dict.fromkeys(keys, "...")})
+    return f"Not read: {', '.join(keys)}. An op's arguments go inside args: {shown}"
+
+
 def _gated_url(op: str, op_args: dict[str, Any]) -> Any:
     """The URL an op would open, or None when it opens none.
 
@@ -722,8 +739,11 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
 
     # The navigate gate, applied to every URL an op would open (see _gated_url).
     gated = _gated_url(op, op_args)
+    beside = _beside_op_note(op, args)
     if gated is not None and not _url_allowed(gated):
-        return _url_refusal_text(gated)
+        if beside and "url" not in op_args:  # no page was refused: the call named none
+            return f"Error: {op} got no url. {beside}"
+        return _url_refusal_text(gated) + (f"\n{beside}" if beside else "")
 
     # The caller's session key, resolved LENIENTLY like every other X-Session-Key
     # tool (artifacts, sessions, skills): on a default install the strict
@@ -750,7 +770,7 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return carded
     text = _settle(op, status, payload)
     if text is not None:
-        return _with_shot_image(op, op_args, payload, text)
+        return _with_shot_image(op, op_args, payload, text + (f"\n{beside}" if beside else ""))
     # The person holds the browser: park, poll for the hand-back, then run the op.
     interrupted = isinstance(payload, dict) and payload.get("code") == "interrupted"
     return _HandbackWait(

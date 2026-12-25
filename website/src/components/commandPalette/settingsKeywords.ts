@@ -406,6 +406,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Memory
   'memory.pinned-memory': ['pin memories', 'pinned memories', 'pin a memory to a chat', 'keep memories after compaction', 'turn on pinned memory'],
+  'memory.show-removed-lesson-notice-in-chat': ['removed lesson notice', 'lesson removed message', 'contradicting lesson removed', 'hide lesson removal notice', 'lesson sweep notice'],
   'memory.weekly-note-in-the-bell': ['repeated failures', 'repeated tool failures', 'tool keeps failing', 'failure notice', 'weekly failure note'],
 
   // Notifications

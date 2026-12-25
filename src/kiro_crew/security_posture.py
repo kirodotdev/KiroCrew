@@ -759,7 +759,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The client's owners: code that was acp/client.py's own, scrubbing the
         # same strings for the same records. The two claude owners hold the
         # substitution-retry warning and the compaction-notice title that
-        # client_start and client_usage scrubbed before they moved there.
+        # client_start and client_usage scrubbed before they moved there. The owner of
+        # a claude session's name scrubs the DEBUG line of a rename the adapter
+        # refused, as client_start scrubs its own log lines.
+        "acp/client_claude_session_name.py",
         "acp/client_claude_session_reissue.py",
         "acp/client_claude_turn.py",
         "acp/client_lifecycle.py",
@@ -855,43 +858,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # run twice. Nothing redacted here is written or shown — the ledger and
         # the transcript keep the original text.
         "dashboard/steer_settle.py",
-        # DETECTOR, not a redactor: the pre-push content scan calls both scanners only
-        # to COUNT findings and then refuses the push. It deliberately discards the
-        # cleaned text — rewriting a code diff would corrupt the very fix the gate
-        # proved — so it is not a redaction egress path. The push it guards is not an
-        # output boundary this panel measures either: nothing reaches GitHub when the
-        # scan hits, and the change degrades to the local queue instead. Lives in
-        # push_policy because all three push paths share this one implementation.
-        "apps/builtins/auto_improvement/spine/push_policy.py",
-        # Source-side pre-pass, same shape as the aws_control scrubbers: pip's
-        # stderr tail is scrubbed with redact_and_truncate at the point the
-        # install-failure payload is BUILT, so the 200-char bound can never cut
-        # a credential mid-match (a sliced fragment does not match the
-        # credential regex, and the route's own redaction pass cannot catch
-        # it). It owns no output — the payload reaches the dashboard only
-        # through ``_handle_deps_install`` in routes.py, the registered sink
-        # for this app.
-        "apps/builtins/auto_improvement/backend/deps.py",
-        # Same source-side pre-pass shape, for the app's git/gh subprocess stderr:
-        # git echoes the remote's userinfo URL on an auth failure, and the fixed
-        # character bound applied to each error string can cut a credential
-        # mid-match, so the companion-aware redact_via_context runs where the
-        # string is BUILT, before the bound.
-        # None of these owns an output boundary:
-        # - gate.py's scrubbed RuntimeError becomes the gate verdict detail, which
-        #   travels to the ledger and the candidate detail — surfaces owned by the
-        #   spine driver and the backend routes, this app's registered sinks.
-        # - clone_setup.py's error strings reach the dashboard only through the
-        #   backend routes (the registered sink for this app).
-        # - profile.py's GateResult.detail follows the same ledger/candidate path as
-        #   gate.py's verdicts.
-        # - driver_publish.py's failed-push note (git's push stderr) goes to the run
-        #   ledger, and its log line through redact_log_via_context; the ledger reaches
-        #   the dashboard only through the backend routes.
-        "apps/builtins/auto_improvement/backend/clone_setup.py",
-        "apps/builtins/auto_improvement/profiles/github_repo/profile.py",
-        "apps/builtins/auto_improvement/spine/driver_publish.py",
-        "apps/builtins/auto_improvement/spine/gate.py",
         # Log/audit hygiene, not an egress boundary: strips ``user:password@`` from
         # an external registry's clone URL before it reaches the SEL credential-grant
         # record and the warning logs. The URL is index-supplied, so it can carry a
@@ -973,6 +939,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/model_fallback.py",
         "dashboard/chat_turn/native_cards.py",
         "dashboard/chat_turn/permission_prompt.py",
+        # A PreToolUse hook's decoded note, redacted again before it is steered to
+        # the model: decoding can rebuild a credential the JSON escapes hid.
+        "dashboard/chat_turn/pre_tool_gate.py",
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/prompt_file_notice.py",
         "dashboard/chat_turn/queue_drain.py",
@@ -1007,6 +976,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/slot_persistence/metadata_values.py",
         "dashboard/chat_regenerate.py",
         "dashboard/chat_title.py",
+        # The title a chat shows until a name is made, from its own first message: composed
+        # into that facade, the same internal persisted copy, no output of its own.
+        "dashboard/chat_title_fallback.py",
         "dashboard/chat_utils.py",
         # The display-redaction owner served by the ``dashboard/chat_utils.py`` facade:
         # the same redactor calls, moved verbatim, under the facade's classification.

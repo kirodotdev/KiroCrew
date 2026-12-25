@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
+from kiro_crew.credential_cut import cut_head
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.messaging import (
         _COLLECTED_ID_MAX_LEN,
@@ -584,7 +586,7 @@ async def api_spawn_lost(request: web.Request) -> web.Response:
         batch_total = max(0, min(body_int(body.get("batch_total", 0) or 0), 1000))
     except (TypeError, ValueError):
         batch_total = 0
-    reason = str(body.get("reason", "") or "spawn submission failed")[:300]
+    reason = cut_head(str(body.get("reason", "") or "spawn submission failed"), 300)
     parent_session = str(body.get("parent_session", "") or "")
     _, refusal = await internal_memory_scope(
         request, "spawn.batch", claimed_session=spawn_parent_claim(request, parent_session)

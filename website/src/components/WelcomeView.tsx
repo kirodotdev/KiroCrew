@@ -98,11 +98,17 @@ export function normalizeSuggestion(item: SuggestionItem): Suggestion {
   return { text: coerceSuggestionText(item.text), kind }
 }
 
-/** Greeting catalog keys the heading picks from; the last one follows the local hour. */
+/** First local hour that counts as morning: before it no time-of-day greeting fits. */
+const MORNING_START_HOUR = 5
+
+/** Greeting catalog keys the heading picks from; from 05:00 on the last one follows the
+ *  local hour, and in the small hours the list holds only the greetings that fit any time. */
 export function welcomeGreetingKeys(hour: number = new Date().getHours()): string[] {
-  const timeOfDay = hour < 12
-    ? 'components.welcomeView.greeting_good_morning'
-    : hour < 18 ? 'components.welcomeView.greeting_good_afternoon' : 'components.welcomeView.greeting_good_evening'
+  const timeOfDay = hour < MORNING_START_HOUR
+    ? null
+    : hour < 12
+      ? 'components.welcomeView.greeting_good_morning'
+      : hour < 18 ? 'components.welcomeView.greeting_good_afternoon' : 'components.welcomeView.greeting_good_evening'
   return [
     'components.welcomeView.what_can_i_do_for_you',
     'components.welcomeView.greeting_what_are_we_building_today',
@@ -110,13 +116,13 @@ export function welcomeGreetingKeys(hour: number = new Date().getHours()): strin
     'components.welcomeView.greeting_whats_on_your_mind',
     'components.welcomeView.greeting_ready_when_you_are',
     'components.welcomeView.greeting_good_to_see_you',
-    timeOfDay,
+    ...(timeOfDay ? [timeOfDay] : []),
   ]
 }
 
 /** Every greeting the heading can show in the active language, for tests that must not pin one. */
 export function welcomeGreetings(): string[] {
-  const keys = [0, 12, 18].flatMap(h => welcomeGreetingKeys(h))
+  const keys = [MORNING_START_HOUR, 12, 18].flatMap(h => welcomeGreetingKeys(h))
   return [...new Set(keys)].map(k => i18nT(k))
 }
 

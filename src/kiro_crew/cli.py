@@ -49,7 +49,14 @@ from typing import TYPE_CHECKING
 # (other names on it may still be read here). The facade keeps binding them, so
 # ``kiro_crew.cli.<name>`` stays the object callers import, type checkers see and patches
 # replace (the mirror at the end of this file sends such a patch to every owner holding it).
-from kiro_crew import _facade_mirror, cli_help, platform_compat, sandbox_launch_mark, version_line
+from kiro_crew import (
+    _facade_mirror,
+    cli_help,
+    console_ascii,
+    platform_compat,
+    sandbox_launch_mark,
+    version_line,
+)
 from kiro_crew.apps import builtins as _builtins_pkg
 from kiro_crew.apps.builtins import BUILTIN_NAMES as _BUILTIN_NAMES
 from kiro_crew.cli_log_files import (  # noqa: F401 -- re-exported for existing callers
@@ -697,6 +704,10 @@ def main() -> None:
     cli_help.hide_internal_commands(sub)
 
     args = parser.parse_args()
+    # A PowerShell capture decodes with the OEM code page, so off a Windows terminal
+    # the symbols are spelled in ASCII instead (no-op on POSIX and on a console).
+    # After parsing, so an abbreviated ``--js`` counts as the ``--json`` it resolves to.
+    console_ascii.use_ascii_symbols_off_windows_terminal(args, sys.argv[1:])
 
     # Before anything can write into the data home, project detection included
     # (its saved-path lookup creates the home): a root run aimed at a person's
@@ -1617,6 +1628,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.cli_logging import (  # noqa: F401
         _CONSOLE_DRAIN_TIMEOUT,
+        _CONSOLE_FORMAT,
         _CONSOLE_OFF_LOOP_COMMANDS,
         _CONSOLE_QUEUE_LISTENER,
         _CONSOLE_QUEUE_MAX,
@@ -1639,6 +1651,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FileLogQueueListener,
         _flush_file_log_queue,
         _forget_at_shutdown,
+        _GatewayConsoleFormatter,
         _held_back_by,
         _kept_on_console,
         _move_console_echo_off_loop,
@@ -1657,6 +1670,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
+    from kiro_crew.config.resolution import NOT_UTF8_AT, NOT_UTF8_NOTICE  # noqa: F401
     from kiro_crew.history import ConversationLog, HistoryConsolidator  # noqa: F401
     from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401
     from kiro_crew.knowledge import store as knowledge_store  # noqa: F401

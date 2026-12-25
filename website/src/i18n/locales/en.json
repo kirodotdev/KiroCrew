@@ -185,32 +185,6 @@
       "refused_page_title": "{{route}} could not load",
       "retry": "Retry"
     },
-    "autoImprovement": {
-      "findingDetail": {
-        "build": "build",
-        "collects": "collects",
-        "green": "GREEN",
-        "lint": "lint",
-        "red": "RED",
-        "staygreen": "STAYGREEN"
-      },
-      "manifest": {
-        "description": "Measures a GitHub or GitLab repository before it changes it. Designs a calibrated performance metric (the ruler), proves the metric is trustworthy against a known win, then runs keep-or-revert improvement cycles: every candidate fix is written in an isolated worktree, gated against an edit allowlist and the repo's own tests, and kept only when the measured win clears the noise band. By default, survivors are drafted as GitHub pull requests or GitLab merge requests you review and publish yourself.",
-        "display_name": "Auto-Improvement",
-        "highlight_1": "Proves its own metric first — a run refuses to start on an untrustworthy ruler",
-        "highlight_2": "Every candidate is measured A/B, or RED/GREEN for bug fixes, never just 'looks right'",
-        "highlight_3": "Keeps a change only when the win clears the measured noise band",
-        "highlight_4": "Drafts GitHub pull requests or GitLab merge requests — draft-only, never published or merged for you",
-        "highlight_5": "Works on a push-disabled clone, so nothing escapes the sandbox unreviewed",
-        "highlight_6": "One resumable chat session per pull or merge request, finding, and run",
-        "page_label": "Auto-Improve",
-        "use_case_1": "Prove measurable performance gains or reproducible bug fixes before turning survivors into reviewable GitHub or GitLab changes.",
-        "configuration_1": "The gateway host needs git and an authenticated GitHub CLI (gh) or GitLab CLI (glab); connect a repository, choose its base branch, and calibrate a ruler before performance runs."
-      },
-      "setupPanel": {
-        "repo_url_placeholder": "https://github.com/owner/repo or https://gitlab.com/group/project"
-      }
-    },
     "mochi": {
       "approval": {
         "approve": "Approve",
@@ -5820,6 +5794,7 @@
         "kiro_cli_description": "Kiro CLI is the kiro-cli program on this computer. It uses the sign-in you made with kiro-cli login.",
         "kas_kiro_agent_description": "Kiro Agent is Kiro's newest agent. It signs in with your Kiro account.",
         "claude_code_description": "Claude Code runs on this computer. It uses your Claude sign-in, not your Kiro account.",
+        "codex_description": "Codex uses your OpenAI sign-in or its own model provider, not your Kiro account.",
         "kiro_account_not_signed_in": "Not signed in",
         "kiro_account_signed_in_as": "Signed in as {{name}}",
         "kiro_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, so new sessions already use it.",
@@ -8806,6 +8781,7 @@
         "list_label": "Versions",
         "load_failed": "Could not load the release notes.",
         "loading": "Loading releases…",
+        "row_date_line_fix": "{{date}} · fix for {{line}} · {{newer}} is newer",
         "row_no_notes": "No notes written",
         "stale_note": "This list comes from your build ({{version}}) and may not include newer entries.",
         "unavailable": "No release notes are available in this build.",

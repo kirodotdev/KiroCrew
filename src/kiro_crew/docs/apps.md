@@ -2,9 +2,8 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Three apps ship inside the Kiro Crew package (Auto-Improvement,
-AWS Control and Workflows), and almost all of them are **off
-until you turn them on**. The App Store is where you turn them on, and where you
+backend process. Two apps ship inside the Kiro Crew package (AWS Control and
+Workflows), and both are **off until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
 
 If you just want to look around: **sidebar → Apps**. Everything shipped is already
@@ -68,12 +67,6 @@ three, and change the setting.
 
 Each line below is drawn from the app's own manifest description.
 
-### Build and ship software
-
-| App | What it does |
-|---|---|
-| **Auto-Improvement** (`auto-improvement`) | Measures a GitHub repository before it changes it, then runs keep-or-revert improvement cycles against that metric. |
-
 ### Run work on its own
 
 | App | What it does |
@@ -101,13 +94,11 @@ entry is created for you; you do not need to know the route.
 Enabling an app can add to your **agent picker** and your skill list, because an app
 may ship its own. Registration happens on enable and is undone on disable.
 
-- **Agents.** Auto-Improvement ships four. They are
-  registered under the app's own namespace, so two apps can ship an agent with the
-  same name without colliding.
-- **Skills.** Auto-Improvement adds its own. They behave exactly
-  like the skills in [skills.md](skills.md).
-- **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
-  into the agents that are allowed them.
+An app's agents are registered under the app's own namespace, so two apps can ship an
+agent with the same name without colliding. Its skills behave exactly like the skills in
+[skills.md](skills.md). If it runs its own MCP server, that server's tools are merged into
+the agents that are allowed them.
+
 - **Agent tools.** An app can give your chats tools it serves itself. An app from
   another developer, or one installed from a folder, lists each tool only once you
   approve it on the app's page (or on the store's install card). An update that adds
@@ -117,8 +108,8 @@ may ship its own. Registration happens on enable and is undone on disable.
   waits for your approval the same way. Each approved tool has a switch on the app's
   page.
 
-An app can also declare command-line tools it wants on your `PATH` — `gh` or
-`glab` for Auto-Improvement. A missing one never blocks the
+An app can also declare command-line tools it wants on your `PATH`, such as `gh` or
+`glab`. A missing one never blocks the
 install: it is reported so you can see what is unmet, and only the part of the app
 that needs it stops working.
 

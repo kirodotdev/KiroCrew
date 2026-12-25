@@ -240,6 +240,11 @@ async def _gateway(
                 "Could not restore the launchd live-gateway launcher: %s", exc
             )
 
+    # Not deferrable: a save the last run left half done refuses the default save below and
+    # feeds the load its unpublished values. Bound: four small files, whatever the profile.
+    from kiro_crew.config import loosening_provenance
+
+    await asyncio.to_thread(loosening_provenance.adopt_interrupted_save)
     # A link whose target is gone reads as absent, but it is the owner's file: a
     # default saved through it would replace the owner's settings.
     cfg_file = config_path()
@@ -503,7 +508,7 @@ sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew import update_next_start  # noqa: F401
+    from kiro_crew import _process_group_supervisor, update_next_start  # noqa: F401
     from kiro_crew._bootstrap import _source_checkout_root  # noqa: F401
     from kiro_crew.cli_server_peer import (  # noqa: F401
         _CLI_LOOPBACK,
@@ -629,10 +634,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _terminal_safe_name,
         _verified_loopback_gateway_pids,
         _wait_for_pids_exit,
+        _wait_for_stopping_gateway,
         desktop_app_supervisor,
     )
     from kiro_crew.cli_server_update import (  # noqa: F401
         _DETACHED_BRANCH_ORDER,
+        _build_and_install,
         _detached_upstream_branch,
         _gateway_holds_update_lock,
         _head_oid,

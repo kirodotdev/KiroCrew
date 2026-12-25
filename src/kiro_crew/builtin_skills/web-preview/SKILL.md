@@ -1,6 +1,6 @@
 ---
 name: web-preview
-description: Emit a hidden preview marker so the right-panel Preview tab opens a Load-preview card for a local server URL (local only; the agent does not drive it). Use whenever you start a dev or static server the user should see (Vite, Next, `npm run dev`, `python -m http.server`, etc.).
+description: "Use whenever you start a dev or static server the user should see (Vite, Next, npm run dev, http.server): emit the marker that offers its local URL in the right-panel Preview tab. You don't drive it."
 triggers: preview, live preview, dev server, serve, http.server, npm run dev, run the site, run the app, view in browser, see the site, localhost
 ---
 

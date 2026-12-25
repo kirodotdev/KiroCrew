@@ -60,7 +60,12 @@ import kiro_crew.agent as _agent_module  # noqa: F401
 # Bindings below that only the ``context_assembly`` owners read stay bound here:
 # callers rebind them on this module, and the owners read them through it at call
 # time, so such a patch still reaches the code that moved.
-from kiro_crew import model_registry, redaction_seams, resource_status  # noqa: F401
+from kiro_crew import (  # noqa: F401
+    history_archive_tail,
+    model_registry,
+    redaction_seams,
+    resource_status,
+)
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.agent import _prompt_path, _shipped_prompt, is_managed_prompt  # noqa: F401
 from kiro_crew.agent_discovery import WHOLE_CATALOG_TEMPLATES, agent_skill_globs
@@ -194,7 +199,9 @@ from kiro_crew.context_assembly.member_gates import (  # noqa: F401
 )
 from kiro_crew.context_assembly.output_contract import (  # noqa: F401
     _CRITICAL_RULES,
+    _CRITICAL_RULES_ASK_HELD,
     _CRITICAL_RULES_CHANNEL,
+    _CRITICAL_RULES_CHANNEL_ASK_HELD,
     _CRITICAL_RULES_HEAD,
     _CRITICAL_RULES_SUBAGENT,
     _CRITICAL_RULES_TAIL,
@@ -1273,7 +1280,9 @@ def build_cancelled_turn_preamble(
         # Whole rows: ``recent()`` keeps only role and content, and the walk reads
         # ``meta`` to step past a steer the person took back. Every caller runs this
         # in a worker thread, since it may read the whole transcript.
-        rows = conversation_log.read_newest_first(session_key, _newest_turn_rows)
+        rows = history_archive_tail.read_newest_first(
+            conversation_log, session_key, _newest_turn_rows
+        )
     except Exception:
         return ""
     return _replay.cancelled_turn_preamble(
@@ -1333,35 +1342,52 @@ def _replay_rows(
 
         # Only the newest rows survive the quotas, so a long transcript is read
         # from its end rather than parsed whole.
+        roles = _replay._ReplayRoles(_REPLAY_CONVERSATION_MAX_ROWS)
+
         def _newest(rows: Iterator[dict]) -> list[dict]:
             rows = itertools.islice(rows, max(0, exclude_last_n), None)
             return _replay._quota_tail_newest_first(
-                _rows_since_clear(rows),
+                roles.over(_rows_since_clear(rows)),
                 conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
                 inject_max=_REPLAY_INJECT_MAX_ROWS,
                 skip_rotation_notices=True,
             )
 
-        return conversation_log.read_newest_first(session_key, _newest, chained=True)
+        return history_archive_tail.read_newest_first(
+            conversation_log, session_key, _newest, chained=True, skip=roles.skip
+        )
     pending = pending_messages or []
     live_rows = [*pending, *([current_message] if current_message is not None else [])]
     live_rows += exclude_messages or []
 
     # The merge may reorder rows by timestamp, so every disk row is read, in one
     # pass, but only the rows that can decide the result are held.
-    def _candidates(rows: Iterator[dict]) -> list[dict]:
+    def _candidates(rows: Iterator[dict], newest_first: bool = False) -> list[dict]:
         return _replay._merge_candidates(
             rows,
             live_rows,
             conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
             inject_max=_REPLAY_INJECT_MAX_ROWS,
+            newest_first=newest_first,
         )
 
-    disk = (
-        conversation_log.read_oldest_first(session_key, _candidates, chained=True)
-        if conversation_log is not None
-        else []
-    )
+    log = conversation_log
+    if log is None:
+        disk = []
+    else:
+        disk = history_archive_tail.live_or_archived(
+            log,
+            session_key,
+            lambda: log.read_oldest_first(session_key, _candidates, chained=True),
+            lambda: history_archive_tail.read_newest_first(
+                log,
+                session_key,
+                functools.partial(_candidates, newest_first=True),
+                chained=True,
+                skip=lambda raw: history_archive_tail.other_role(raw, _replay.REPLAY_ROLES),
+            ),
+            chained=True,
+        )
     messages = _merge_replay_rows(disk, pending, current_message, exclude_messages)
     messages = _without_warm_task_brief_messages(messages)
     messages = [row for row in messages if not _replay.is_context_cap_notice(row)]
@@ -1405,15 +1431,19 @@ def _recall_rows(
     thread-history fallback in ``build_session_context``.
     """
 
+    roles = _replay._ReplayRoles(conv_max)
+
     def _newest(rows: Iterator[dict]) -> list[dict]:
         rows = itertools.islice(rows, max(0, exclude_last_n), None)
         return _replay._quota_tail_newest_first(
-            (row for row in rows if not is_warm_task_brief_message(row)),
+            roles.over(row for row in rows if not is_warm_task_brief_message(row)),
             conv_max=conv_max,
             inject_max=inject_max,
         )
 
-    return conversation_log.read_newest_first(session_key, _newest)
+    return history_archive_tail.read_newest_first(
+        conversation_log, session_key, _newest, skip=roles.skip
+    )
 
 
 def build_session_replay(
@@ -1802,6 +1832,10 @@ class ContextBuilder:
         # The same, for how the contract names KAS's own sub-agent tool.
         self._engine_subagent_gates: dict[str, str] = {}
         self._engine_subagent_gates_lock = threading.Lock()
+        # Each session's latest contract render: its agent and the skills that
+        # contract keeps out of the index; see `_session_unlisted_skills`.
+        self._contract_unlisted: dict[str, tuple[str, tuple[str, ...]]] = {}
+        self._contract_unlisted_lock = threading.Lock()
         # Captured for the Jev decision point at `skills.select`. Production
         # reaches `build_message` only through `run_in_embed_pool`, a thread
         # executor with no running loop, so the point cannot obtain one where it
@@ -1925,6 +1959,7 @@ class ContextBuilder:
     _session_reading = _agent_spec._session_reading
     _live_computer_use_gate = staticmethod(_agent_spec._live_computer_use_gate)
     _session_computer_use_gate = _agent_spec._session_computer_use_gate
+    _session_unlisted_skills = _agent_spec._session_unlisted_skills
     _resolve_prompt_templates = staticmethod(_agent_spec._resolve_prompt_templates)
     _load_agent_prompt = staticmethod(_agent_spec._load_agent_prompt)
     _resolve_agent_prompt = _agent_spec._resolve_agent_prompt

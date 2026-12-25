@@ -13,6 +13,7 @@ import { clearCachedModels } from '../providers/adapters/acp'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
 import type { KasLoginProvider } from '../components/kasProviderLabel'
 import { i18nT } from '../i18n/t'
+import { isPodLinkHost } from '../lib/loopbackHost'
 import { forgetCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
 
 /**
@@ -84,7 +85,10 @@ function rememberLandedCompanySignIn(landed: ActiveSession | null): void {
  *  in which a portal redirect to `http://localhost:<port>` reaches the gateway. */
 function browserOnLoopback(): boolean {
   const h = window.location.hostname
-  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1'
+  return (
+    h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1'
+    || isPodLinkHost(h, window.location.port)
+  )
 }
 
 /** The begin-loopback 409: "take the device flow", not an error to display.

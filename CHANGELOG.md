@@ -2,6 +2,62 @@
 
 All notable changes to KiroCrew are documented in this file.
 
+## [0.18.0] - 2026-12-24
+
+This release gives a long chat a faster way to free its context, and makes a reached Kiro plan limit say what happens next. It also brings back a busy dashboard sooner after a restart, and closes gaps in what an app's browser session and a shell grant can reach.
+
+### Long chats
+
+- **Soft compaction**: Settings > Chat > Advanced > Compaction Method (`session.compaction_method`) gains Soft, which frees context at the Auto-Compact Threshold by restarting the agent with the recent turns and no summary call. Native stays the default, and Soft runs in dashboard chats only.
+- **Chats come back sooner**: with thousands of archived chats, the open ones show again after a restart in about half the time.
+
+### Kiro plan limits
+
+- **A reached limit says what it means**: when a 5-hour or weekly Kiro limit reaches 100%, the bar in the Kiro account window turns amber and says which bonus or add-on credits are in use. With none left, a notice says when work can continue, with links to upgrade the plan or buy add-on credits where the plan allows it.
+
+### Comments and the desktop agent
+
+- **Submit comments from the keyboard**: Command+Enter on macOS, or Ctrl+Enter elsewhere, submits the pending comments on a file tab or an artifact, the same as the Submit All and Submit buttons. The Keyboard Shortcuts list names it, and the Settings switch that turns shortcuts off turns it off too.
+- **A smaller desktop agent panel**: on a Mac, the desktop agent panel rests as a small round button with the Kiro ghost, and every card grows from it. The menu bar icon shows a check or a triangle for a run you have not seen end.
+
+### Watching the work
+
+- **A sub-agent's window, live**: when a sub-agent drives a window with Computer Use, the parent chat shows that window in a card with the sub-agent's name, in the turn that started the run.
+- **Start in Focus Mode**: Settings > General > Start in Focus Mode (`dashboard.focus_mode_default`, off by default) hides the top bar and nav rail until the pointer reaches the window edge.
+- **Fold pending comments**: the side panel's pending comments box folds to its header row and opens again with one click.
+
+### Bots
+
+- **10-minute Heartbeat**: the Heartbeat row of a Bot's goals offers Every 10 minutes, and 1 hour stays the default.
+- **Home channel (Preview)**: with Bot messaging on, a Bot's page shows its home channel as its conversation, so the owner and Shared Crew teammates talk to the Bot in one threaded stream.
+- **Edit a file's comment**: a Bot's Slack `upload_file` returns the post's message id, so the Bot can edit the comment it posted with the file.
+
+### Desktop agent, browser tool and themes
+
+- **Your sessions from the panel**: on a Mac, the desktop agent panel answers questions about your sessions and opens the session or Kiro Crew page you name.
+- **Page structure**: the browser tool's `read` with `format: "html"` returns a page's tags, ids, classes, roles, link targets and image sources, and leaves out every text and field value.
+- **Theme tiles**: a custom theme recolours the Settings section icon tiles.
+
+### For app builders
+
+- **Chats from other clients**: through the Crew API, the owner sends a message to a dashboard chat, renames it and changes its model.
+- **Steer from a script cron**: `ctx.notify(text, session="origin", steer=True)` gives the text to the running turn of the job's chat now, instead of after the turn ends.
+- **Hosts and pods**: an app with `permissions.hosts` starts and removes its own remote hosts through `ctx.hosts`, and `kirocrew pod` runs pods as detached processes on a Linux host without systemd.
+
+### Security
+
+- **App browser sessions**: a click, hover, scroll, drag, selection or file upload from an app's browser session now goes only to a frame of a page its owner approved, as typed text already did.
+- **Shell grants**: a shell command whose text spells the trust key of a file write or an MCP tool offers Allow once only, so a standing grant made on it cannot approve that write or tool.
+- **Secrets stay out of view**: the page reader leaves out what a secret field holds in every view it gives the agent, and `crash.log` masks secrets in its traceback.
+
+### Notable fixes
+
+**Setup and service.** `setup.sh` asks before it adds `~/.local/bin` to your path and only appends a line, so it no longer removes lines from `~/.bashrc` or `~/.zshrc`. `kirocrew config edit` prints one line instead of a traceback when the editor cannot start, and the service unit leaves out relative PATH entries.
+
+**Agents and sandbox.** Codex runs shell commands inside the Kiro Crew sandbox, and an idle background session ends on KAS, Kiro and Codex. A spawn now refuses a sub-agent model pin that the run's agent harness cannot serve.
+
+**Dashboard and Linux.** The composer moves the caret on Home and End on macOS, and the sub-agent chip header wraps on narrow screens. The default approval mode stays the same in every open window, and Computer Use notices every Linux screen lock.
+
 ## [0.17.0] - 2026-12-17
 
 In Kiro Crew 0.17.0, Kiro Agent runs only on Kiro Crew's own engine, and a new approval card shows the whole command. Settings > Display > Theme adds two holiday themes, Kiro Christmas and Kiro New Year. Linux gets a built-in Computer Use driver, each chat browses in its own window, and file changes show whole at any size.

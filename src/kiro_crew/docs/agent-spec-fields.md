@@ -366,7 +366,12 @@ rule), and a file that is missing or cannot be read, never reaches a KAS session
 checks judge that template, so the turn runs and the file is not rewritten. On KAS the hooks
 Crew fires itself for `kirocrew-lite` are read from that template too, so it fires none;
 on every other harness the session runs the file, so they are read from the file. Session
-broker stubs the template does not mount are withdrawn.
+broker stubs the template does not mount are withdrawn. The template also lists KAS's own
+loader tools (`load_resource`, `tool_load`, `tool_call`;
+`agent_sdk.tool_search.KAS_ENGINE_LOADER_TOOLS`) in `excludedTools`: KAS gives them to every
+session whatever `tools` names and only an exclusion takes them away, and lite mounts nothing
+for them to load, so a background one-liner is sent no tool definition. The kiro-cli template
+and the file carry no `excludedTools`.
 kiro-cli loads the file on disk, so there anything in it is refused as before.
 
 1. Delivered ONLY when Crew governs the session's permission surface
@@ -421,9 +426,10 @@ kiro-cli loads the file on disk, so there anything in it is refused as before.
    (`agent_sdk/backends_models.py`, `ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION`).
    `deepseek` also supports that model-switch channel, while its mirror declares
    the initial model delivered by the lane profile before `session/new`.
-   `prompt` arrives as context text on every harness alike (`build_message`
-   appends the `[AGENT SYSTEM PROMPT]` block for a custom agent with no backend
-   condition on it). The mirror decides DeepSeek's MCP surface; Pi has none.
+   `prompt` arrives as context text on both (`build_message`
+   appends the `[AGENT SYSTEM PROMPT]` block for a custom agent on every harness
+   that does not already hold the prompt). The mirror decides DeepSeek's MCP
+   surface; Pi has none.
 10. `strands` runs the Strands CLI in its Python-project ACP mode, which refuses a
    non-empty `session/new` or `session/load` `mcpServers` array. So the mirror's
    array is written to an owner-only `--mcp-config` file the CLI reads at start,
@@ -500,7 +506,9 @@ Four classes cover the rest, and `no-channel` is not one of them:
 - **context-instead** — the effect already reaches every harness as ordinary
   prompt text in the `[AGENT SYSTEM PROMPT]` block, so a config projection would
   be a second channel for one guarantee. `prompt` is the field this genuinely
-  covers: a custom agent's prompt is loaded and appended with no backend gate.
+  covers: a custom agent's prompt is loaded and appended wherever the harness does
+  not already hold it. Claude Code gets it in its session envelope, so a new chat
+  there has it as the system prompt and not in the block.
 - **harness-owns-the-vocabulary** — the harness advertises its own list on
   `session/new` and that list is the only source of ids it accepts, so Crew
   CAPTURES the advertised set instead of sending one; projecting the spec's would
@@ -709,8 +717,8 @@ itself:
 - a missing, unreadable or empty file does not refuse the session: the agent
   runs on KAS's default prompt, as kiro-cli runs it with no prompt, and a
   session-start notice names the file (`kas_prompt.prompt_unread_notice`).
-  Every backend that gets the prompt only from the `[AGENT SYSTEM PROMPT]` block
-  (antigravity, claude, codex, opencode, goose, copilot, deepseek, strands, mimocode, pi)
+  Every backend that gets the prompt only through the `[AGENT SYSTEM PROMPT]` block's
+  reader (antigravity, claude, codex, opencode, goose, copilot, deepseek, strands, mimocode, pi)
   shows the same notice when a new dashboard chat starts (a resumed chat gets
   none; wherever the block is read, the WARNING still names the file) for a file
   that block's reader cannot use, a file it skips for its location included;
@@ -794,10 +802,12 @@ delegation cap moved before the first turn; a Bot's own session keeps the raw te
 its essentials compare. The session head (`session_head.py`: `[AGENT SYSTEM
 PROMPT]`, the dashboard `[CRITICAL RULES]` and `[TOOL NAMES]` sent in place of
 the stub) is not sent: Crew's own engine keeps those blocks in the first
-message. The turn after a compaction re-sends the block on every
-backend but claude, where Claude Code keeps the envelope's system prompt through its
-compaction and the block carries only text that prompt does not hold. On kiro-cli the persona still arrives both
-natively and through the injection.
+message. The turn after a compaction re-sends the block, less the text the harness
+still holds: Claude Code keeps the envelope's system prompt through its compaction, and
+KAS keeps its first message, which carries the recorded prompt. A session with no
+record (a resumed KAS session has none) gets the whole block back, and so does every
+other backend. On kiro-cli the persona still arrives both natively and through the
+injection.
 
 The reader also recognizes an older managed `file://` pointer under a Crew data
 home or installed package. A desktop update or fallback gateway can leave that
@@ -1316,7 +1326,7 @@ not resurrected on the next boot.
 | `kirocrew-dashboard-manager.json` | generated | every gateway start (a page-work subagent; no Bot prompt routes to it, because the gateway refuses a subagent's dashboard calls with `no_dashboard_slot`, so a Bot changes its page in its own thread) |
 | `kirocrew-mate-conductor.json` | generated into `~/.kiro/mates/agents/`, not here, so kiro-cli does not list it (the Kiro CLI harness selects it through the managed skill view it writes for it); an earlier build's copy here is removed at start; (the default template under its own name, with only Crew's own platform MCP servers, `includeMcpJson` off, the default built-ins, and no sub-agent, `task_run` or `workflow_run`; your own servers reach a Bot's worker, never this chat; with the `bot_chat_app_tools` feature preview on, a Bot's chat also gets the servers an enabled app offers in `contributes.botChatServers` once you approve the app's `tools` scope and tick that Bot, added per session and never written to this file) | every gateway start (what a Bot's own chat runs on) |
 | `kirocrew-mate-worker.json` | generated into `~/.kiro/mates/agents/`, not here, so kiro-cli does not list it (the Kiro CLI harness selects it through the managed skill view it writes for it); an earlier build's copy here is removed at start; (the default template under its own name) | every gateway start (what a Bot's worker sessions run on; on KAS the Bot's own `~/.kiro/mates/agents/<id>.json` adds its `prompt`, servers, skills and those servers' approvals at session start, under the governance ceiling) |
-| `kirocrew-heartbeat.json` | DERIVED from `kirocrew.json` (its `kirocrew-core` entry, `autoApprove` included) | every gateway start, and re-checked before every heartbeat session |
+| `kirocrew-heartbeat.json` | DERIVED from `kirocrew.json` (its `kirocrew-core` entry, `autoApprove` included; its `tools` name only the `kirocrew-core` tools a heartbeat may call) | every gateway start, and re-checked before every heartbeat session |
 | an app's generated agent | the App Kit | regenerated on app refresh; containment fields are framework-owned |
 | your own `<name>.json` / `<name>.md` | yours | `model` / `skills` via the Template pane and `toolAliases` on rebuild; nothing else. `.md` is read-only to Crew entirely |
 | `<project>/.kiro/agents/*` | the checkout's | never rewritten; shadows the user-level spec of the same name on kiro-cli only |
@@ -1539,7 +1549,8 @@ runs on KAS, where the rule above applies.
 
 The worker and heartbeat specs each have a freshness contract, because each
 copies the default spec. The heartbeat spec copies only the `kirocrew-core`
-server entry; before every heartbeat session Crew compares its `mcpServers`,
+server entry and names in `tools` the few of its tools that a heartbeat may call;
+before every heartbeat session Crew compares its `mcpServers`,
 `tools`, keys and `includeMcpJson` (which must be literally `false`) against
 what the default spec derives, re-derives once on a mismatch, and refuses the
 start with `DerivedSpecStale` if it still differs.

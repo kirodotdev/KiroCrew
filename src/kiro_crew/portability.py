@@ -152,6 +152,7 @@ from kiro_crew.portability_vetting import (
 )
 from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 from kiro_crew.snapshot import (
+    _AGENT_CONFIG_NAMES,
     _DB_SIDECAR_GLOBS,
     COMPONENTS,
     CRONS_HOME_FILE,
@@ -1444,7 +1445,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _vet_bundled_template,
     )
     from kiro_crew.portability_vetting import (  # noqa: F401
+        _PREVIEW_READ_CODECS,
         _UNREADABLE_STORE,
+        _count_import_members,
+        _member_first_line,
+        _member_head,
         _publish_staged_cron_store,
         _read_staged_store_bytes,
         _sanitize_cron_text,

@@ -113,7 +113,7 @@ def test_shipped_builtins_are_their_app_json_name(labels):
 
     labels()
     names = {a["name"] for a in discover_builtin_apps()}
-    assert "auto-improvement" in names
+    assert "aws-control" in names
     for name in names:
         assert fu.app_public_id(name) == name
 
@@ -285,7 +285,7 @@ def test_the_version_is_read_from_the_install_record(tmp_path, labels):
     from kiro_crew.apps.discovery import discover_builtin_apps
 
     shipped = {a["name"]: a["version"] for a in discover_builtin_apps()}
-    assert fu._public_app_ids["auto-improvement"] == shipped["auto-improvement"]
+    assert fu._public_app_ids["aws-control"] == shipped["aws-control"]
 
 
 # -- end to end through install_from_registry ---------------------------------
@@ -611,7 +611,7 @@ def test_a_raising_edition_leaves_every_other_id_as_it_was(tmp_path, labels, mon
     assert ids is not None
     assert fu.app_public_id("weather-app") == "weather-app"
     assert fu.app_public_id("notes-app") == "private"
-    assert "auto-improvement" in ids
+    assert "aws-control" in ids
     # The registry app's name is unknown, not private: a lookup that failed is no answer.
     assert ids.unread == {"notes-app"}
 

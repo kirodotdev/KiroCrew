@@ -1521,7 +1521,7 @@ async def _load_session_with_harness_state(
         session_key=kwargs["session_key"],
         channel_id=kwargs["channel_id"],
         memory_mode="persistent",
-        options=kwargs.get("harness_options"),
+        options={**(kwargs.get("harness_options") or {}), "restored": True},
     )
     try:
         return await self.load_session(session_file, resume_sid, **kwargs, harness_state=state)

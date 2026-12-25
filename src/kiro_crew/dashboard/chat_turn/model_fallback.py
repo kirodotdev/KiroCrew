@@ -318,6 +318,12 @@ async def _fallback_swap_for_turn(slot: Any, client: Any) -> str | None:
             chain,
             pos=max(0, int(slot._fallback_candidate_idx or 0)),
             primary=slot._fallback_primary_model or "",
+            # A refusal replay runs on another model; the chat's own is the refusal's primary.
+            own=(
+                ""
+                if slot._fallback_primary_model
+                else getattr(slot, "_refusal_fallback_primary", "")
+            ),
         )
         try:
             candidate = await advance_fallback_candidate(

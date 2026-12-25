@@ -57,6 +57,11 @@ from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import LLMEvent, LLMProvider
 from kiro_crew.recovery import ladder as lad
 
+# On one worker: this module grows a worker by about 15 MiB,
+# which the worker keeps for the rest of the run (testing-conventions.md,
+# "Writing a test that is cheap on memory", rule 6).
+pytestmark = pytest.mark.xdist_group(name="memory_once_test_recovery_l1_chat_runner")
+
 
 class _Runtime:
     def __init__(self, queue: asyncio.Queue) -> None:

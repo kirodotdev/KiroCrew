@@ -54,13 +54,14 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
 
     await prepare_gateway(state)
     try:
-        from kiro_crew.dashboard import chat_trust_restart
+        from kiro_crew.dashboard import chat_trust_restart, kept_wake_marks
 
         # The chats that held an approval mode when the previous process stopped,
         # read before the restore rebuilds them without it (``chat_trust_restart``);
         # from here on a mode change is recorded as it happens.
         held_modes = await asyncio.to_thread(chat_trust_restart.arm, state)
         chat_trust_restart.start_prompt_writer(state)
+        clean_chats = await asyncio.to_thread(kept_wake_marks.take)
         from kiro_crew.dashboard import chat_yolo
 
         # Each chat's own YOLO comes back before the chats do, so a restored turn
@@ -125,6 +126,7 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         state._background_tasks.add(_greet)
         _greet.add_done_callback(state._background_tasks.discard)
 
+        kept_wake_marks.give_back(state, clean_chats)
         # Give the kept ones their mode back, and tell the owner which came back
         # without it.
         await chat_trust_restart.restore_or_report(state, held_modes)
