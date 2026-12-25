@@ -1,7 +1,7 @@
 """The crew base image must keep a working CLI toolchain, and keep it pinned.
 
-A crew container runs ``kiro-cli`` with ``--approval yolo``, so every tool it
-calls runs unprompted -- which makes the set of tools present in the image the
+A crew container runs Kiro Crew's own KAS engine with ``--approval yolo``, so
+every tool it calls runs unprompted -- which makes the set of tools present in the image the
 actual boundary on what a crew can do. An image without ``git`` or ``aws``
 still builds and still boots; the agent asked to touch a repository or a cloud
 resource simply gets ``command not found``, at run time, with a crew already
@@ -16,8 +16,8 @@ the ``dnf install`` operand list simply is not there. Nothing in the serving cod
 crew, at run time, discovers the tool is gone.
 
 **Purging a kept tool.** ``curl-minimal`` and ``xz`` are part of the toolchain a
-running crew uses, not build-time helpers that exist only to fetch
-``kiro-cli``, so the recipe installs them and keeps them. A cleanup pass
+running crew uses, not build-time helpers that exist only to fetch a
+download, so the recipe installs them and keeps them. A cleanup pass
 reading the install layer alone sees a fetch-then-keep and can "tidy" it into a
 fetch-then-purge, taking ``curl`` back out of the image.
 :func:`test_kept_tools_are_never_purged` makes that boundary enforceable rather
@@ -86,7 +86,6 @@ PACKAGE_TOOLS: dict[str, str] = {
 #: through the ARG pins rather than by looking for a download in the final
 #: stage.
 FETCHED_TOOLS: dict[str, str] = {
-    "kiro-cli": "KIRO",
     "aws": "AWSCLI",
     "gh": "GH",
 }
@@ -257,8 +256,8 @@ def test_fetched_tools_verify_their_download() -> None:
 #: The boundaries admit ``_`` as a DELIMITER rather than a word character.
 #: ``gh_2.101.0_linux_amd64.tar.gz`` is the common upstream shape, so a
 #: ``(?<![A-Za-z0-9_])`` boundary declines to match ``amd64`` there and passes a
-#: baked-in arch. Both properties are pinned by mutating the real AWS CLI, gh and
-#: kiro-cli URLs, not a synthetic one.
+#: baked-in arch. Both properties are pinned by mutating the real AWS CLI and gh
+#: URLs, not a synthetic one.
 _LITERAL_ARCH_IN_URL = re.compile(r"(?<![A-Za-z0-9])(x86_64|aarch64|amd64|arm64)(?![A-Za-z0-9])")
 
 #: A shell expansion, stripped before the arch scan so ``${AWS_ARCH}`` and
@@ -286,8 +285,7 @@ def _sub_commands(instruction: str) -> list[str]:
     """One shell command per element, so two conditions cannot be met apart.
 
     A ``RUN`` body is one logical instruction holding many commands, and one
-    kiro-cli block both installs ``kiro-cli-chat`` and runs
-    ``test -x /usr/local/bin/kiro-cli``. Asking "does this instruction place a
+    gh block both installs ``gh`` and runs ``test -x /usr/local/bin/gh``. Asking "does this instruction place a
     file" and "does it name this path" separately is then satisfied by two
     different commands, and dropping the real ``install`` line changes neither
     answer. Splitting first is what forces both onto the same command.
@@ -299,23 +297,15 @@ def _bin_path_placement(tool: str) -> re.Pattern[str]:
     """Match ``/usr/local/bin/<tool>`` as a WHOLE path, not as a prefix.
 
     A substring match collides: ``/usr/local/bin/aws`` is a prefix of
-    ``aws_completer`` and ``/usr/local/bin/kiro-cli`` a prefix of
-    ``kiro-cli-chat``, so a prefix test reports ``aws`` placed by the line that
-    only links its completer, and ``kiro-cli`` placed by the line that only
-    installs the chat binary.
+    ``aws_completer``, so a prefix test reports ``aws`` placed by the line that
+    only links its completer.
     """
     return re.compile(re.escape(f"/usr/local/bin/{tool}") + r"(?![\w.-])")
 
 
 #: Executables that must exist on PATH in the final image, whether or not they
 #: carry pins of their own.
-#:
-#: ``kiro-cli-chat`` has no version or checksum of its own -- it ships inside the
-#: same tarball as ``kiro-cli`` -- but it is the binary ``kiro-cli acp``
-#: dispatches to, resolved as a SIBLING through PATH. An image holding only the
-#: launcher builds, boots, and fails on the crew's first turn, so the placement
-#: contract covers it even though the pinning contract cannot.
-REQUIRED_BINARIES: tuple[str, ...] = ("kiro-cli", "kiro-cli-chat", "aws", "gh")
+REQUIRED_BINARIES: tuple[str, ...] = ("aws", "gh")
 
 
 @pytest.mark.parametrize("tool", REQUIRED_BINARIES, ids=REQUIRED_BINARIES)

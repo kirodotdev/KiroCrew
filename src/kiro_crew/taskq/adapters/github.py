@@ -21,6 +21,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew.credential_cut import cut_head
+
 from ..dependency import (
     KIND_AUTH_FAILED,
     KIND_DEPENDENCY_UNAVAILABLE,
@@ -176,7 +178,9 @@ def classify_stderr(
     raw: str, *, scope: str = "", now: float | None = None
 ) -> DependencySignal | None:
     """``gh`` stderr -> signal (``None`` when the text names no dependency error)."""
-    return signal_from_failure(parse_gh_stderr(raw, now=now), scope=scope, detail=raw[:200])
+    return signal_from_failure(
+        parse_gh_stderr(raw, now=now), scope=scope, detail=cut_head(raw, 200)
+    )
 
 
 def classify_response(
@@ -210,14 +214,14 @@ def classify_response(
             dependency_scope=scope or (SCOPE_SECONDARY if secondary else SCOPE_API),
             source=SOURCE,
             retry_at=retry_at if retry_at is not None else reset,
-            detail=f"HTTP {status}: {body[:200]}",
+            detail=f"HTTP {status}: {cut_head(body, 200)}",
         )
     return _http.signal_for_status(
         status,
         scope=scope or SCOPE_API,
         source=SOURCE,
         retry_at=retry_at if retry_at is not None else reset,
-        detail=f"HTTP {status}: {body[:200]}",
+        detail=f"HTTP {status}: {cut_head(body, 200)}",
     )
 
 
@@ -237,21 +241,21 @@ def classify_graphql_errors(
                 dependency_scope=scope or SCOPE_GRAPHQL,
                 source=SOURCE,
                 retry_at=None,
-                detail=message[:200],
+                detail=cut_head(message, 200),
             )
         if etype in ("FORBIDDEN", "INSUFFICIENT_SCOPES") or "authentication" in lowered:
             return DependencySignal(
                 kind=KIND_AUTH_FAILED,
                 dependency_scope=scope or SCOPE_GRAPHQL,
                 source=SOURCE,
-                detail=message[:200],
+                detail=cut_head(message, 200),
             )
         if etype == "NOT_FOUND" or "could not resolve to a" in lowered:
             return DependencySignal(
                 kind=KIND_PERMANENT_PARAM_ERROR,
                 dependency_scope=scope or SCOPE_GRAPHQL,
                 source=SOURCE,
-                detail=message[:200],
+                detail=cut_head(message, 200),
             )
     return None
 

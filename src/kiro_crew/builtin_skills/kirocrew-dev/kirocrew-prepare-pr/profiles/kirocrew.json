@@ -30,6 +30,9 @@
     "isort --check-only src/kiro_crew test",
     "flake8 src/kiro_crew test",
     "mypy src/kiro_crew/",
+    "N=\"${PYTEST_XDIST_AUTO_NUM_WORKERS:-4}\" && { [ \"$N\" -ge 1 ] 2>/dev/null && [ \"$N\" -le 4 ] || N=4; } && PYTEST_XDIST_AUTO_NUM_WORKERS=\"$N\" python3 -m pytest -q -n auto --no-cov test/test_error_code_contract.py test/test_crew_log_exc_info_sites.py test/test_pid_reader_ratchet.py test/test_ci_fleet_routing_expression_parity.py test/test_security_posture.py test/test_backend_cards.py test/test_fold_catalogue.py",
+    "python3 -m pytest -q -n0 --no-cov -W 'error:flake-pattern ratchet compared nothing:UserWarning' test/test_flake_pattern_ratchet.py",
+    "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && LOG=\"$(mktemp)\" && CHECK=\"$(mktemp)\" && trap 'rm -f \"$LOG\" \"$CHECK\"' EXIT && if [ -n \"$(git ls-tree --name-only refs/remotes/origin/main -- .github/scripts/commit_subject_check.py)\" ]; then git show refs/remotes/origin/main:.github/scripts/commit_subject_check.py > \"$CHECK\"; else cp .github/scripts/commit_subject_check.py \"$CHECK\"; fi && git log --no-merges --no-show-signature --format='%H %s' \"$BASE..HEAD\" > \"$LOG\" && PR_TITLE=\"$(git log -1 --no-show-signature --format=%s)\" python3 \"$CHECK\" \"$LOG\"",
     "python3 scripts/check_brand_name.py --test",
     "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && BRAND_BASE_REF=\"$BASE\" python3 scripts/check_brand_name.py",
     "python3 scripts/check_harness_parity.py --test",
@@ -91,10 +94,11 @@
   "reviewers": [
     {
       "name": "gpt",
-      "model": "gpt-6.2-sol",
-      "model_tier": "gpt-6.x",
+      "model": "gpt-6.2-astra",
+      "model_tier": "gpt-6.2-sol",
       "contract": ".github/workflows/codex-review.yml",
-      "rubric": null
+      "rubric": null,
+      "samples": 3
     },
     {
       "name": "opus",
@@ -102,6 +106,38 @@
       "model_tier": "claude-sonnet-5.5",
       "contract": ".github/workflows/claude-review.yml",
       "rubric": null
+    },
+    {
+      "name": "ux",
+      "model": "claude-opus-5.5",
+      "model_tier": "claude-sonnet-5.5",
+      "contract": ".github/workflows/ux-review.yml",
+      "rubric": null,
+      "shape": "action-prompts"
+    },
+    {
+      "name": "first-principles",
+      "model": "claude-opus-5.5",
+      "model_tier": "claude-sonnet-5.5",
+      "contract": ".github/workflows/first-principles-review.yml",
+      "rubric": null,
+      "shape": "action-prompts"
+    },
+    {
+      "name": "design",
+      "model": "claude-opus-5.5",
+      "model_tier": "claude-sonnet-5.5",
+      "contract": ".github/workflows/design-review.yml",
+      "rubric": null,
+      "shape": "action-prompts"
+    },
+    {
+      "name": "security-scope",
+      "model": "claude-opus-5.5",
+      "model_tier": "claude-sonnet-5.5",
+      "contract": ".github/workflows/security-scope-review.yml",
+      "rubric": null,
+      "shape": "action-prompts"
     }
   ],
   "readiness": {

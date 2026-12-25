@@ -89,26 +89,37 @@ Security controls (fixed as acceptance criteria):
   6. The caller runs the returned dict through ``_redact_strings`` before it is
      cached and served.
 """
+
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
-import math
 import ssl
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from kiro_crew import hooks
+from kiro_crew import usage_limit_contract as contract
 
 # The kiro-cli store is also read in this process through the shim; one SQLite
 # library keeps the other readers' locks when this connection closes.
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers.kiro_usage_fields import plan_fields, user_id_field, with_windows
+from kiro_crew.dashboard.handlers.kiro_usage_grants import (
+    MAX_CREDITS,
+    add_on_credits,
+    bonus_grants,
+    bonus_rows,
+)
+from kiro_crew.dashboard.handlers.kiro_usage_grants import bounded as _bounded
+from kiro_crew.dashboard.handlers.kiro_usage_grants import (
+    paying,
+)
 from kiro_crew.identity_stores import (
     AUTH_EXTERNAL_IDP_TOKEN_KEY,
     AUTH_TOKEN_KEYS,
@@ -272,19 +283,8 @@ _SQLITE_TOKEN_KEYS = AUTH_TOKEN_KEYS
 # the audit event's tool_name so the credential access is traceable.
 _SQLITE_AUDIT_READ_ID = "kiro_usage_api.sqlite_token"
 
-# Range guard: reject absurd numbers so a corrupt/hostile response can't render
-# as a wild figure. An individual plan is in the thousands, but a shared credit
-# pool (500 credits per seat a month) can give one user a limit, or a month's
-# use, past a million. A billion credits is far above any one account, keeps
-# every figure it accepts below 2**53 (so a whole figure stays exact in the
-# browser), and still rejects an int32-max "unlimited" placeholder
-# (2,147,483,647). The overage rate, overage charges and bonus grants share it.
-_MAX_CREDITS = 1_000_000_000.0
+_MAX_CREDITS = MAX_CREDITS  #: The range guard, for the text reader's bonus bound.
 _NO_LIMIT_PLACEHOLDER = 999_999.0  #: The service's "no personal limit" stand-in; matched exactly.
-_MAX_BONUS_GRANTS = 32
-_MAX_BONUS_NAME_CHARS = 100
-#: Longest ``days_left`` a nested grant reports, matching the text parser's bound.
-_MAX_BONUS_DAYS_LEFT = 3_650
 
 # Cap the usage response body so an oversized or indefinitely-streamed response
 # cannot exhaust memory or tie up a shared subprocess worker. The usage JSON is
@@ -868,77 +868,65 @@ def _account_name(token: str, expected_arn: str | None = None) -> str | None:
     return _PROFILE_NAME_CACHE.get(_profile_cache_key(token, expected_arn))
 
 
-def _bounded(value: object) -> float | None:
-    """Coerce to a finite float within the safe range, else None."""
-    try:
-        f = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(f) or f < 0 or f > _MAX_CREDITS:
-        return None
-    return f
+def _dimension(entry: dict) -> str:
+    """An entry's ``dimensionType``: ``POOLED`` (a credit pool's own entry), ``NON_POOLED`` or ``""``."""
+    return str(entry.get("dimensionType") or "").upper()
 
 
-def _nested_bonuses(credit: dict) -> list[dict[str, object]]:
-    """The active bonus grants GetUsageLimits nests under the CREDIT entry (``bonuses``).
+def _pooled_without_limit(pool: dict) -> bool:
+    """True when ``pool`` is a shared credit pool's user with no personal limit.
 
-    Each grant names itself in ``displayName``; ``bonusCode`` is a redemption code
-    and is never shown. A grant whose ``status`` is present and not ``ACTIVE`` is
-    over. ``days_left`` is the whole days until ``expiresAt`` (epoch seconds), as
-    kiro-cli's ``/usage`` shows it, and is omitted when the time is missing or out
-    of range.
+    The service marks that user's own share with the no-limit placeholder as the
+    limit, and Kiro's own docs name the placeholder this way; a share tagged
+    ``NON_POOLED`` with no limit at all says the same. The Kiro CLI shows such a
+    user's used amount with no bar. Any other limit-less answer keeps
+    :func:`_plan_without_limit`'s strict reading.
     """
-    grants = credit.get("bonuses")
-    if not isinstance(grants, list):
-        return []
-    out: list[dict[str, object]] = []
-    for g in grants:
-        if len(out) >= _MAX_BONUS_GRANTS:
-            break
-        if not isinstance(g, dict):
-            continue
-        status = g.get("status")
-        if status is not None and str(status).upper() != "ACTIVE":
-            continue
-        used = _bounded(g.get("currentUsageWithPrecision"))
-        if used is None:
-            used = _bounded(g.get("currentUsage"))
-        limit = _bounded(g.get("usageLimitWithPrecision"))
-        if limit is None:
-            limit = _bounded(g.get("usageLimit"))
-        name = g.get("displayName")
-        if used is None or limit is None or limit <= 0:
-            continue
-        if not isinstance(name, str) or not name or not name.isprintable():
-            continue
-        entry: dict[str, object] = {
-            "name": name[:_MAX_BONUS_NAME_CHARS],
-            "used": used,
-            "total": limit,
-        }
-        try:
-            seconds_left = float(g.get("expiresAt")) - time.time()  # type: ignore[arg-type]
-            days: int | None = math.floor(seconds_left / 86400)
-        except (TypeError, ValueError, OverflowError):
-            days = None
-        if days is not None and 0 <= days <= _MAX_BONUS_DAYS_LEFT:
-            entry["days_left"] = days
-        out.append(entry)
-    return out
+    limits = [_no_limit_value(pool.get(key)) for key in ("usageLimitWithPrecision", "usageLimit")]
+    if None in limits:
+        # A value present but unreadable (``"-1"``, ``"abc"``) is a limit this
+        # module cannot rule out, so it is never read as "no personal limit".
+        return False
+    if _NO_LIMIT_PLACEHOLDER in limits:
+        return True
+    return _dimension(pool) == "NON_POOLED"
+
+
+def _no_limit_value(raw: object) -> float | None:
+    """``0.0`` for a missing, null or zero limit, the placeholder for the placeholder, else ``None``."""
+    if raw is None:
+        return 0.0
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if value == 0:
+        return 0.0
+    if value == _NO_LIMIT_PLACEHOLDER:
+        return _NO_LIMIT_PLACEHOLDER
+    return None
 
 
 def _plan_pool(breakdowns: list[dict]) -> dict | None:
-    """The breakdown entry read as the plan: the first ``CREDIT``-typed one.
+    """The breakdown entry read as the plan: the user's own ``CREDIT`` entry.
+
+    An answer for a shared credit pool's user can list the pool's own entry
+    (``dimensionType: POOLED``) beside the user's share (``NON_POOLED``), in any
+    order. The share is the plan, and the pool's entry is never read as the
+    user's. Otherwise the first ``CREDIT``-typed entry is.
 
     Legacy/untyped responses omit resourceType, so with no ``CREDIT`` entry the
     first untyped one is accepted, but never a typed non-CREDIT entry (e.g. a
     TOKEN quota), which would display an unrelated number as the credit total.
     """
-    for b in breakdowns:
-        if b.get("resourceType") == "CREDIT":
+    credit = [b for b in breakdowns if b.get("resourceType") == "CREDIT" and _dimension(b) != "POOLED"]
+    for b in credit:
+        if _dimension(b) == "NON_POOLED":
             return b
+    if credit:
+        return credit[0]
     for b in breakdowns:
-        if not b.get("resourceType"):
+        if not b.get("resourceType") and _dimension(b) != "POOLED":
             return b
     return None
 
@@ -947,6 +935,21 @@ def _pool_used(pool: dict) -> float | None:
     """A pool's used amount: the precision field when it is a valid number, else the legacy one."""
     used = _bounded(pool.get("currentUsageWithPrecision"))
     return used if used is not None else _bounded(pool.get("currentUsage"))
+
+
+def _pool_limit(pool: dict) -> float | None:
+    """A pool's limit: the precision field when it is a real limit, else the legacy one.
+
+    A precision value that is missing, unreadable, zero or below, or the no-limit
+    placeholder falls back to ``usageLimit``, so a zero precision field never hides
+    a legacy limit the service still sends.
+    """
+    limit = _bounded(pool.get("usageLimitWithPrecision"))
+    if limit is None or limit <= 0 or limit == _NO_LIMIT_PLACEHOLDER:
+        legacy = _bounded(pool.get("usageLimit"))
+        if legacy is not None:
+            return legacy
+    return limit
 
 
 def _limit_absent(node: object, depth: int = 0) -> bool:
@@ -972,6 +975,17 @@ def _limit_absent(node: object, depth: int = 0) -> bool:
         if not _limit_absent(value, depth + 1):
             return False
     return True
+
+
+def _breakdowns_of(data: object) -> list[dict]:
+    """An answer's ``usageBreakdownList`` entries that are objects, ``[]`` for none."""
+    rows = data.get("usageBreakdownList") if isinstance(data, dict) else None
+    return [b for b in rows if isinstance(b, dict)] if isinstance(rows, list) else []
+
+
+def _plan_pool_of(data: object) -> dict | None:
+    """The plan pool :func:`_map_response` picks from an answer, ``None`` when there is none."""
+    return _plan_pool(_breakdowns_of(data))
 
 
 def _used_plan_pool(data: object) -> dict | None:
@@ -1013,6 +1027,10 @@ def _map_response(data: dict) -> dict | None:
       overage_rate     per-credit overage rate
       plan, resets     display strings
       source           "api"
+      add_on_credits   purchased packs summed (:func:`~kiro_crew.dashboard.handlers.kiro_usage_grants.add_on_credits`), when there are any
+
+    A shared credit pool's user with no personal limit (:func:`_pooled_without_limit`)
+    gets ``credits_used`` and ``credits_no_limit: True`` instead of the plan fields.
 
     Returns None when no usable CREDIT breakdown with a finite used+limit exists.
     """
@@ -1039,7 +1057,11 @@ def _map_response(data: dict) -> dict | None:
     # vs deterministic pick) against real evidence. Log resource types, counts
     # and per-pool booleans only, never balances or identifiers
     # (billing-adjacent). Additive: nothing about which pool wins changes.
-    _credit_typed = [b for b in breakdowns if b.get("resourceType") == "CREDIT"]
+    # Only rows that could have won the pick compete: a pool's own POOLED entry
+    # never can, and a NON_POOLED share outranks every untagged row.
+    _credit_typed = [b for b in breakdowns if b.get("resourceType") == "CREDIT" and _dimension(b) != "POOLED"]
+    if _dimension(credit) == "NON_POOLED":
+        _credit_typed = [b for b in _credit_typed if _dimension(b) == "NON_POOLED"]
     if len(_credit_typed) > 1:
         logger.warning(
             "Kiro usage API: %d CREDIT-typed pools in usageBreakdownList "
@@ -1057,73 +1079,54 @@ def _map_response(data: dict) -> dict | None:
     # present-but-null/malformed precision value must fall back to the legacy
     # currentUsage/usageLimit rather than reject an otherwise-valid response.
     used = _pool_used(credit)
-    plan = _bounded(credit.get("usageLimitWithPrecision"))
-    if plan is None or plan == _NO_LIMIT_PLACEHOLDER:
-        plan = _bounded(credit.get("usageLimit"))
+    plan = _pool_limit(credit)
+    result: dict[str, object]
     if used is None or plan is None or plan <= 0 or plan == _NO_LIMIT_PLACEHOLDER:
-        return None
+        # A shared credit pool's user with no personal limit: the used amount is
+        # the reading, with no plan, balance or share (``credits_no_limit``).
+        if used is None or not _pooled_without_limit(credit):
+            return None
+        result = {"credits_used": used, "credits_no_limit": True, "source": "api"}
+    else:
+        overage = _bounded(credit.get("currentOverages"))
+        if overage is None:
+            overage = max(0.0, used - plan)
 
-    overage = _bounded(credit.get("currentOverages"))
-    if overage is None:
-        overage = max(0.0, used - plan)
+        result = {
+            "credits_used": used,
+            "credits_plan": plan,
+            "credits_overage": overage,
+            "credits_covered": min(used, plan),
+            "percentage": round(used / plan * 100, 1),
+            "source": "api",
+        }
 
-    result: dict[str, object] = {
-        "credits_used": used,
-        "credits_plan": plan,
-        "credits_overage": overage,
-        "credits_covered": min(used, plan),
-        "percentage": round(used / plan * 100, 1),
-        "source": "api",
-    }
-
-    rate = _bounded(credit.get("overageRate"))
-    if rate is not None:
-        result["overage_rate"] = rate
-    cost = _bounded(credit.get("overageCharges"))
-    if cost is not None:
-        result["cost_usd"] = cost
+        rate = _bounded(credit.get("overageRate"))
+        if rate is not None:
+            result["overage_rate"] = rate
+        cost = _bounded(credit.get("overageCharges"))
+        if cost is not None:
+            result["cost_usd"] = cost
 
     result.update(plan_fields(data))
+    result.update(_balance_fields(breakdowns, credit, windows=False))
+    return result
 
-    # Best-effort bonus / free-trial pools. GetUsageLimits can carry additional
-    # breakdown entries (promotional / welcome or free-trial pools) that are spent
-    # BEFORE the plan; kiro-cli's text output shows the same thing as a "Bonus
-    # Credits" section. The exact resourceType label is not documented, so match
-    # conservatively on known bonus-like markers and never treat the primary
-    # CREDIT entry or an unrelated quota (e.g. TOKEN) as bonus. Emitted only when
-    # a finite used+limit pair exists, mirroring the text-scrape fields so the
-    # dashboard never branches on source. Retain every bounded grant; the legacy
-    # scalar fields mirror the first one for older clients.
-    _bonus_markers = ("FREE_TRIAL", "FREETRIAL", "TRIAL", "BONUS", "PROMO", "GIFT", "WELCOME")
-    bonus_credits: list[dict[str, object]] = _nested_bonuses(credit)
-    for b in breakdowns:
-        if len(bonus_credits) >= _MAX_BONUS_GRANTS:
-            break
-        if b is credit:
-            continue
-        rtype = str(b.get("resourceType") or "").upper()
-        if not any(mk in rtype for mk in _bonus_markers):
-            continue
-        b_used = _bounded(b.get("currentUsageWithPrecision"))
-        if b_used is None:
-            b_used = _bounded(b.get("currentUsage"))
-        b_limit = _bounded(b.get("usageLimitWithPrecision"))
-        if b_limit is None:
-            b_limit = _bounded(b.get("usageLimit"))
-        if b_used is None or b_limit is None or b_limit <= 0:
-            continue
-        label = b.get("title") or b.get("displayName") or rtype.replace("_", " ").title()
-        if not isinstance(label, str) or not label or not label.isprintable():
-            continue
-        bonus_credits.append(
-            {
-                "name": label[:_MAX_BONUS_NAME_CHARS],
-                "used": b_used,
-                "total": b_limit,
-            }
-        )
-        if len(bonus_credits) >= _MAX_BONUS_GRANTS:
-            break
+
+def _balance_fields(breakdowns: list[dict], credit: dict, *, windows: bool) -> dict[str, object]:
+    """The balances beside the plan pool's monthly numbers, read the same with or without them.
+
+    Bonus grants, the add-on packs, the organization's shared pool and the currency
+    of any money amount (:mod:`~kiro_crew.dashboard.handlers.kiro_usage_grants`). A
+    reading of usage windows carries these too (``kiro_usage_fields.with_windows``), so a
+    plan with no usable monthly limit still shows its balances. *credit* is the plan pool
+    :func:`_plan_pool` picked. A reading of *windows* also names the credits that pay once
+    a window is spent (``extra_credits``), lists the packs, and leaves out every grant
+    that has expired. The legacy scalar bonus fields mirror the first row for older clients.
+    """
+    result: dict[str, object] = {}
+    bonuses = bonus_grants(breakdowns, credit, windows=windows)
+    bonus_credits = bonus_rows(bonuses)
     if bonus_credits:
         result["bonus_credits"] = bonus_credits
         first = bonus_credits[0]
@@ -1131,7 +1134,60 @@ def _map_response(data: dict) -> dict | None:
         result["bonus_limit"] = first["total"]
         result["bonus_label"] = first["name"]
 
+    # A typed non-CREDIT quota (e.g. TOKEN) never lends its packs to the credit reading.
+    others = (b for b in breakdowns if b is not credit and b.get("resourceType") in (None, "", "CREDIT"))
+    add_on, packs = add_on_credits([credit, *others], windows=windows)
+    if add_on:
+        result["add_on_credits"] = add_on
+    if windows:
+        # Sent when empty too: that says nothing can pay, where no field says nothing.
+        result["extra_credits"] = paying(bonuses, packs)
+
+    pool = _organization_pool(breakdowns, credit)
+    if pool:
+        result["credit_pool"] = pool
+
+    currency = credit.get(contract.CURRENCY_KEY)
+    # Every dict that may carry money: the bonuses, the packs' sum and each listed pack.
+    amounts: list[Any] = [*bonus_credits]
+    if add_on:
+        amounts += [add_on, *add_on.get("packs", [])]
+    if (
+        isinstance(currency, str)
+        and len(currency) == 3
+        and currency.isascii()
+        and currency.isalpha()
+    ):
+        if any("used_amount" in item for item in amounts):
+            result["currency"] = currency.upper()
+    else:
+        # No currency to show money in: the amounts stay credits only.
+        for item in amounts:
+            item.pop("used_amount", None)
+            item.pop("limit_amount", None)
+
     return result
+
+
+def _organization_pool(breakdowns: list[dict], credit: dict) -> dict[str, float] | None:
+    """The shared credit pool's own entry (``dimensionType: POOLED``) beside the user's reading.
+
+    It is shown as the organization's pool, never as the user's: ``used`` is the
+    whole pool's use this cycle and ``total`` its limit, when the service sends a
+    real one. The first ``POOLED`` CREDIT (or untyped) entry with a readable used amount wins.
+    """
+    for b in breakdowns:
+        if b is credit or b.get("resourceType") not in (None, "", "CREDIT") or _dimension(b) != "POOLED":
+            continue
+        used = _pool_used(b)
+        if used is None:
+            continue
+        out: dict[str, float] = {"used": used}
+        total = _pool_limit(b)
+        if total is not None and 0 < total != _NO_LIMIT_PLACEHOLDER:
+            out["total"] = total
+        return out
+    return None
 
 
 #: Longest e-mail published, matching ``parse_whoami_output``'s bound.
@@ -1296,7 +1352,9 @@ def _get_usage(
     except ValueError:
         logger.debug("Kiro usage API returned a non-JSON body")
         return _Attempt(None, "non-JSON body")
-    mapped = with_windows(_map_response(body), body)
+    pool = _plan_pool_of(body)
+    balances = _balance_fields(_breakdowns_of(body), pool, windows=True) if pool is not None else {}
+    mapped = with_windows(_map_response(body), body, pool, balances)
     if mapped is None:
         # A shape problem, not an auth one: another token would return the same
         # body, so the caller stops here.

@@ -22,9 +22,10 @@ vi.mock('../../components/ChatPane', async () => {
   const { useContext } = await import('react')
   const { RunInTerminalScope } = await import('../../components/runInTerminalScope')
   return {
-    default: function ChatPaneStub({ slotKey, focused, pushToTalk, onFocus }: { slotKey: string; focused?: boolean; pushToTalk?: boolean; onFocus?: () => void }) {
+    default: function ChatPaneStub({ slotKey, focused, pushToTalk, onFocus, onOpenCapabilities }: { slotKey: string; focused?: boolean; pushToTalk?: boolean; onFocus?: () => void; onOpenCapabilities?: (member: string, fix: 'profile') => void }) {
       const scope = useContext(RunInTerminalScope)
       return <>
+        {onOpenCapabilities && <button type="button" data-testid="chat-pane-open-bot" onClick={() => onOpenCapabilities('Ada', 'profile')}>Open Ada</button>}
         <button type="button" data-testid="chat-pane-stub" data-chat-pane={focused ? 'focused' : ''} data-push-to-talk={pushToTalk ? '1' : '0'} data-scope={scope ?? ''} onFocus={onFocus}>{slotKey}</button>
         <textarea aria-label="session composer" onKeyDown={e => { if (e.key === 'Escape' && composer.takesEscape) e.preventDefault() }} />
       </>
@@ -168,14 +169,14 @@ describe('BotSessionsPanelTab Escape order', () => {
 })
 
 describe('BotSessionsPanelTab open session pane', () => {
-  function mountLive(onPaneFocusChange = vi.fn()) {
+  function mountLive(onPaneFocusChange = vi.fn(), onOpenCapabilities?: (member: string, fix: string) => void) {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const store = createTestStore({ dashboard: { slots: [{ key: 'chat-live', title: 'Live task', mate_root: ROOT, project: '/w/live', messages: 1, running: false }] } } as never)
     const tree = (panelHidden: boolean) => (
       <QueryClientProvider client={qc}><Provider store={store}>
         <RunInTerminalScope.Provider value="page-scope">
           <BotSessionsPanelTab root={ROOT} mateName="Ada" liveSlots={[]} slotsLoaded openKey="chat-live"
-            onOpenKey={vi.fn()} onOpenInChat={vi.fn()} onPaneFocusChange={onPaneFocusChange} panelHidden={panelHidden} />
+            onOpenKey={vi.fn()} onOpenInChat={vi.fn()} onPaneFocusChange={onPaneFocusChange} panelHidden={panelHidden} onOpenCapabilities={onOpenCapabilities} />
           <div data-chat-pane=""><input aria-label="bot composer" /></div>
           <p>Bot reply text</p>
         </RunInTerminalScope.Provider>
@@ -184,6 +185,13 @@ describe('BotSessionsPanelTab open session pane', () => {
     const { rerender } = render(tree(false))
     return { hide: (hidden: boolean) => rerender(tree(hidden)) }
   }
+
+  it('hands the host\'s bot-settings opener to the session pane', async () => {
+    const open = vi.fn()
+    mountLive(vi.fn(), open)
+    fireEvent.click(await screen.findByTestId('chat-pane-open-bot'))
+    expect(open).toHaveBeenCalledWith('Ada', 'profile')
+  })
 
   it('gives the dictation key back while the side panel is hidden with focus still inside', async () => {
     const onPaneFocusChange = vi.fn()
@@ -417,6 +425,20 @@ describe('BotSessionsPanelTab app wake', () => {
     expect(await screen.findByTestId('soft-confirm-warning')).toHaveTextContent('Deletes the bucket.')
     expect(screen.getByTestId('bot-session-wake-approve')).toHaveTextContent('Allow once')
     expect(screen.getByTestId('bot-session-wake-approve')).not.toHaveClass('bg-accent')
+  })
+
+  it('names the service a yes covers for the session', async () => {
+    mountWake(
+      [{ key: 'resp-g-wabc', title: '', agent: 'ada', messages: 1, running: true, pending_approval: true,
+        pending_approval_info: { origin: 'native', request_id: 'r1', request_mid: 'm1', tool: 'aws s3 rb', tool_input: 's3://b', tool_kind: 'execute', soft_confirm: 'aws-s3-rb', soft_confirm_why: 'Deletes the bucket.', session_allow: 'aws s3' } }],
+      RUNNING,
+    )
+    const allow = await screen.findByTestId('bot-session-wake-approve')
+    expect(allow).toHaveTextContent('Allow for this session: all aws s3 commands')
+    expect(screen.getByTestId('soft-confirm-warning')).not.toHaveTextContent('Allow once')
+    api.decideApproval.mockResolvedValue({ ok: true })
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith({ origin: 'native', id: 'r1', slot: 'resp-g-wabc', mid: 'm1', scope: 'session' }, 'approve'))
   })
 
   it('offers Reject alone for a deny-rule override', async () => {

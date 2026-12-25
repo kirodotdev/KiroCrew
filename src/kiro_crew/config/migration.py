@@ -67,6 +67,12 @@ MIGRATE_SUPERSEDED_DEFAULTS = "superseded_defaults"
 #: full ``to_dict()`` rewrite carries only schema fields and would drop it.
 CONNECTIONS_UI_MIGRATION_MARKER = "connections_ui_migrated.json"
 
+#: The field this build adds to that marker when it writes it, so on a home no earlier
+#: build used. A marker without it is an earlier build's: the gateway's start reads
+#: that as an upgrade and keeps Task Runner as it was
+#: (``taskrunner_switch.settle_task_runner_default``).
+NEW_HOME_MARKER_FIELD = "taskrunner_new_home"
+
 #: Remove a ``skills.lazy_load: false`` that a 0.6.x-or-earlier build materialized.
 #: Those builds wrote every default into ``config.json``, and their default was
 #: ``false`` -- the full skills listing. Since 0.7.0 ``false`` selects the short skill

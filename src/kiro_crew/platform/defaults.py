@@ -389,6 +389,9 @@ class DefaultMcpToolingProvider:
     def extra_skills(self) -> List[Path]:
         return []
 
+    def agent_owned_skill_roots(self) -> List[Path]:
+        return []
+
     def extra_mcp_scopes(self) -> List["McpScope"]:
         return []
 
@@ -400,6 +403,11 @@ class DefaultMcpToolingProvider:
 
     def launch_token_normalizer(self, token: str) -> str:
         return token
+
+    def mcp_call_meta(
+        self, server: str, session_key: str, command_args_hash: str, env_hash: str
+    ) -> Dict[str, Optional[str]]:
+        return {}
 
     def folder_free_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()

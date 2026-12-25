@@ -231,7 +231,8 @@ export const LOCATIONS = {
     },
     placements: [{ surface: 'shell', entry: 'header' }],
   },
-  // The bell popover's footer link to the Notifications page. (The popover's
+  // The bell popover's link to the Notifications page: the feed's footer, or the
+  // inbox list's header while Smart notification is on. (The popover's
   // crash fallback has a second link, "Open the full inbox", which is a
   // different site and not registered.)
   'shell.notifications.open-inbox': {

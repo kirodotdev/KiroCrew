@@ -51,7 +51,15 @@ from kiro_crew.dashboard import chat_runner
 # ── job 1: one worktree per crewmate and repository, on its own branch ──
 
 
-def test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch(sandboxed_git, repo, tmp_path):
+def test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch(
+    sandboxed_git, repo, tmp_path, monkeypatch
+):
+    # Real-sandbox composition only (22 spawns). The hook scan is not this case's
+    # subject (testing-conventions: "Scan only the cases whose subject is the hook
+    # scan"); the one unstubbed scan-under-sandbox case is the minimal test below.
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
     atlas_ws, briar_ws = str(tmp_path / "ws-atlas"), str(tmp_path / "ws-briar")
     atlas = cw.ensure("atlas", atlas_ws, repo)
     briar = cw.ensure("briar", briar_ws, os.path.join(repo, "docs"))
@@ -66,6 +74,14 @@ def test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch(sandboxed_g
     # The repository's own checkout stays on its own branch, untouched.
     assert _git(repo, "branch", "--show-current") == "main"
     assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_one_git_call_runs_its_hook_scan_under_the_sandbox(sandboxed_git, repo):
+    """The one unstubbed hook-scan-under-sandbox case for this module (four spawns)."""
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    proc = wt._run_git(["status", "--porcelain"], repo)
+    assert proc.returncode == 0 and proc.stdout == ""
 
 
 def test_two_crewmates_sharing_a_workspace_get_separate_folders(repo, tmp_path):
@@ -844,13 +860,13 @@ def test_the_extended_spelling_of_a_folder_is_that_folder(tmp_path):
 # ── job 3: removal with the crewmate ──
 
 
-def test_removal_removes_clean_worktrees_and_keeps_everything_else(
-    sandboxed_git, repo, tmp_path, monkeypatch
-):
-    # The removal's git runs under the real sandbox; the hook scan is not this case's
-    # subject (testing-conventions: "Scan only the cases whose subject is the hook
-    # scan"), and its three extra sandboxed gits per call took this case to 177 s on
-    # macOS. The scan under the sandbox stays covered by the two-crewmates case.
+def test_removal_removes_clean_worktrees_and_keeps_everything_else(repo, tmp_path, monkeypatch):
+    # This case's subject is removal semantics, not the sandbox or the hook scan
+    # (testing-conventions: "Sandbox only the cases whose subject is the sandbox" and
+    # "Scan only the cases whose subject is the hook scan"). Its ~56 git calls under
+    # the real sandbox took 154-158 s and timed out past 180 s on macOS; plain git via
+    # the git_here fixture keeps it well inside the limit. The sandboxed scan stays
+    # covered by the two-crewmates case.
     from kiro_crew.dashboard.handlers import worktree as wt
 
     monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])

@@ -27,6 +27,8 @@ _READ_TIMEOUT_SECS = 5.0
 
 _server: asyncio.AbstractServer | None = None
 _path = ""
+#: The gateway's dashboard state, which says what a sub-agent or a step follows.
+_dashboard: Any = None
 
 
 def socket_path(port: int) -> Path:
@@ -69,7 +71,10 @@ async def _serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
         # The peer's pid is the kernel's, read off the connection; the request
         # cannot state it.
         answer = await handout.hand_out(
-            request.get("bearer"), request.get("profile") or "", get_peer_pid(writer)
+            request.get("bearer"),
+            request.get("profile") or "",
+            get_peer_pid(writer),
+            dashboard=_dashboard,
         )
         writer.write(_answer(answer))
         del answer
@@ -96,13 +101,14 @@ def _prepare(path: Path) -> None:
         path.unlink()
 
 
-async def start(port: int) -> Path | None:
-    """Bind the listener for the gateway bound on *port*. ``None`` when it cannot.
+async def start(port: int, dashboard: Any = None) -> Path | None:
+    """Bind the listener for the gateway bound on *port*, whose dashboard state is
+    *dashboard*. ``None`` when it cannot.
 
     Without it no spawn is wired for a hand-out, so a session keeps today's
     behaviour; the gateway starts either way.
     """
-    global _server, _path
+    global _server, _path, _dashboard
     from kiro_crew import platform_compat
     from kiro_crew.mcp_gateway.socketsec import chmod_socket_0600
 
@@ -118,18 +124,18 @@ async def start(port: int) -> Path | None:
     except Exception as exc:  # noqa: BLE001
         logger.warning("aws hand-out listener unavailable (%s)", exc)
         return None
-    _server, _path = server, str(path)
+    _server, _path, _dashboard = server, str(path), dashboard
     logger.info("aws hand-out listener on %s", path)
     return path
 
 
 async def stop() -> None:
     """Close the listener, remove its socket and forget every confirm."""
-    global _server, _path
+    global _server, _path, _dashboard
     from kiro_crew.aws_vend import state
 
     server, path = _server, _path
-    _server, _path = None, ""
+    _server, _path, _dashboard = None, "", None
     state.reset()
     if server is None:
         return

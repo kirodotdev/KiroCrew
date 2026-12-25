@@ -41,12 +41,13 @@ in the **same commit** when you change what it documents.
 | `computer_use/` | [computer-use](docs/system-specs/modules/computer-use.md) |
 | monitoring loops, `monitoring/`, `irq.py`, watches | [monitor-architecture](docs/system-specs/modules/monitor-architecture.md) (the paradigm) + [agent-interrupt-controller](docs/system-specs/modules/agent-interrupt-controller.md) + [babysit-pr-watch](docs/system-specs/modules/babysit-pr-watch.md) |
 | registering or changing an HTTP route, a route's action name or tier | [route-access](docs/system-specs/modules/route-access.md) |
-| `acp/`, kiro-cli transport, providers | [acp-client](docs/system-specs/modules/acp-client.md) + [providers](docs/system-specs/modules/providers.md) |
+| `acp/`, the ACP transport, providers | [acp-client](docs/system-specs/modules/acp-client.md) + [providers](docs/system-specs/modules/providers.md) |
 | picking or defaulting a model anywhere | [model-selection](docs/system-specs/common/model-selection.md) + [model-fallback](docs/system-specs/modules/model-fallback.md) |
 | adding or adapting an agent harness (BYO, KAS, claude) | [harness-parity](docs/system-specs/modules/harness-parity.md) (invariants) + [harness-parity-gate](docs/ci/harness-parity-gate.md) (CI) |
 | an agent spec: `agent_discovery.py` and its `agent_discovery_parts/` owners, `agent_spec_format.py`, `agent.py`'s spec writers, its `agent_parts/` owners and `agent_materialization/`, `acp/kas_agents.py`, or any field a spec carries | [agent-spec-fields](src/kiro_crew/docs/agent-spec-fields.md) (what each field does, per backend) + [agent-host-contract](docs/system-specs/modules/agent-host-contract.md) (the per-harness table) |
 | the publicly selectable Claude backend | [claude-code-provider](docs/system-specs/modules/claude-code-provider.md) |
 | sessions, slots, session keys, PIDs | [session](docs/system-specs/modules/session.md) + [history](docs/system-specs/modules/history.md) |
+| the crew log: `crew_log/`, a fold, a carry, a savepoint, any code that reads a unit's entries | [crew-log-projection](docs/system-specs/modules/crew-log-projection.md) (the [delta-only rule](docs/system-specs/modules/crew-log-projection.md#41-read-budget)) + [Crew log reads](#crew-log-reads-continue-from-the-watermark) |
 | `shared_crew/`, attributing work to a person, per-person fair admission, presence, shared approvals | [shared-crew](docs/system-specs/modules/shared-crew.md) |
 | killing a runtime, leases and tenancies, sweeps and reapers, `runtime_ownership.py`, `runtime_reconcile.py`, the kill paths of `session_pid.py` and its `session_pid_*.py` owners | [runtime-ownership](docs/system-specs/modules/runtime-ownership.md) |
 | session summaries, the chat summary panel, intent extraction | [session-summary](docs/system-specs/modules/session-summary.md) |
@@ -59,7 +60,7 @@ in the **same commit** when you change what it documents.
 | `stt/`, `transcribe.py` and its `transcribe_*.py` owners, `voice_reply.py`, the mic, dictation, TTS | [stt-streaming](docs/system-specs/modules/stt-streaming.md) + [voice-streaming](docs/system-specs/modules/voice-streaming.md) |
 | cron, learn, dashboard handlers | [learn-cron-dashboard](docs/system-specs/modules/learn-cron-dashboard.md) |
 | Slack, Discord, any channel, messaging, approvals | [messaging](docs/system-specs/modules/messaging.md) + [slack-gateway](docs/system-specs/modules/slack-gateway.md) |
-| `channel_host/`, `kirocrew_channel_slack/`, a chat app served as a channel MCP server | [channel-host](docs/system-specs/modules/channel-host.md) |
+| `channel_host/`, `kirocrew_channel_kit/`, `kirocrew_channel_slack/`, a chat app served as a channel MCP server | [channel-host](docs/system-specs/modules/channel-host.md) |
 | subagents, spawn, orphan recovery | [subagent](docs/system-specs/modules/subagent.md) |
 | crews, `select_crew`, crew bindings, conductor mode slots | [crew-mode](docs/system-specs/modules/crew-mode.md) |
 | the pipeline conductor agent or its skill | [pipeline-conductor](docs/system-specs/modules/pipeline-conductor.md) |
@@ -119,8 +120,12 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   pins the union of the three dispositions equal to the crew-home half of
   `security.sensitive_home_dirs()`, so a new leaf cannot land in none of them — that
   pin, not a regex, is what keeps the ceiling un-disableable. One residual worth
-  carrying: `sel_hmac.key` is `VISIBLE`, so the SEL audit key has no OS fence; closing
-  that means moving its in-sandbox reader behind the gateway, never another matcher.
+  carrying: `sel_hmac.key` is `VISIBLE`, so the SEL audit key has no OS fence for the
+  agent tiers; closing that means moving its in-sandbox reader behind the gateway, never
+  another matcher. An app backend that has the gateway route (the owner-enable marker, an origin and a secret, which the gateway signals with the one variable `KIROCREW_SEL_ROUTE`)
+  is the first reader moved: its spawn masks the key (on macOS, until caller masks get
+  ancestor rename guards) and its rows go through `_sel` (`apps/sel_client.py`). A backend without the route (no valid bound port, a gateway
+  bound to a specific interface, no secret, or no owner-enable marker, which the app token needs) keeps the key and a warning. The origin and its proof go to every app as before, marker or not; only the route and the mask read `KIROCREW_SEL_ROUTE`.
   An ENFORCED harness is the one exception — `tool_gate`'s credential mask keeps that
   leaf, and the other credential-bearing crew leaves, from a foreign child
   (`sandbox._CREW_CHILD_WITHHELD_LEAVES`), which is why the features whose
@@ -194,31 +199,45 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   tool can skip that gate. `click_method: "auto"` must NEVER resolve onto
   `"global"`: that is the only thing between an ordinary click and the operator's
   real cursor.
-- **YOLO and Trust stay unbound.** On an owner-sent dashboard turn, a live YOLO or an
-  owner-set "Trust all tools" answers deny-rule override cards and confirm-only MCP asks
-  with no card and no limit; only the maintainer's held set keeps a card, and only
-  under Trust: a live YOLO answers it too
-  ([2026-12-12](docs/decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md)).
-  Never add a condition, card, held rule, cap or extra approval beyond what the
-  decisions name without a new decision entry that supersedes them
-  ([2026-12-08](docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)).
-  A held rule id, held under Trust only, in a category the decisions already hold (a whole-disk or home wipe,
-  mkfs, dd onto a device, a refused protected-branch push, a reverse shell), or a scope
-  check that closes a leak to a caller the decision does not name, is allowed. A live
-  YOLO also answers a sub-agent's call and the chat's own background turns
-  ([2026-12-13](docs/decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md)).
-  A grant reaching a non-owner, a card turn, a turn that does not follow the chat's
-  mode or, under Trust, a sub-agent, or skipping hooks, the transport floor or the
-  audit, is still a defect. One exception: on a Bot connected to Slack through a
-  channel server, a message its own server proved live, from a sender whose id is
+- **YOLO and Trust stay unbound.** In every kind of session (the owner's chat, a
+  conductor, a worker, a Bot, a job wake, a loop, a sub-agent, a workflow's step, a cron
+  run) neither shows a card for an ordinary tool, a browser operation or the AWS access tool; Trust shows
+  one card a session for a dangerous cloud command (per CLI and service), for a kind of
+  command an owner's deny rule refuses and for a held Bot limit, and YOLO shows none; a
+  rule held for a person (`deny_scope.HELD_FOR_A_PERSON_*`: a whole-disk or home wipe,
+  mkfs, dd onto a device, a refused protected-branch push, a reverse shell) shows its
+  card on every call under both
+  ([2026-12-21](docs/decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)).
+  **Only the owner (@bolichen97) adds a card**, because frequent cards are what users
+  complain about: never add a condition, card, held rule, cap or extra approval, show a
+  card more often, or keep Trust or YOLO from a kind of turn, a new kind included,
+  without a new decision entry that quotes the owner and links their comment
+  ([2026-12-22](docs/decisions/2026-12-22-only-the-owner-adds-an-approval-card.md)).
+  A new kind of session or turn follows this table from its first version. A scope check that closes a leak to a caller the
+  decision does not name is allowed. A grant reaching a teammate's turn, a turn a
+  Dashboard card's reply, an app or an untrusted channel sender opened, or an app-bound
+  slot, or skipping hooks, the transport floor or the audit, is still a defect. One
+  exception: on a Bot connected to Slack through a channel server, a message its own server proved live, from a sender whose id is
   written in the Bot's `allow_senders`, starts a turn whose tool calls follow the
   chat's Trust, a live YOLO and the saved always-allow patterns
   ([2026-12-18](docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md)).
+  The written id counts whoever posts under it, another Bot or an app included,
+  and a `*` in that list is every person in a conversation the Bot's
+  `allow_conversations` lists, never a one-to-one direct message
+  ([2026-12-21](docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md)),
+  and every other bot there too, with a bound on the turns in a row a thread
+  takes from bots heard only through `*`
+  ([2026-12-23](docs/decisions/2026-12-23-star-in-a-slack-bots-sender-list-includes-other-bots-and-a-thread-takes-a-bounded-run-of-their-posts.md)).
+  Proven live is every message that server read from Slack itself in its current
+  run: off the socket, from an envelope Slack sent again, or from Slack's history
+  on a backfill; one it read back from its own files is not
+  ([2026-12-20](docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md)).
   An override card, confirm-only ask or Approve-for-me answered on that turn, a new
   "Always allow" saved by anything but the owner's own click in the dashboard, and a
-  grant for what that entry keeps untrusted (a `*` sender, an app's post, a message
-  not proven live, an MCP event wake, every Slack turn under the `--approval yolo`
-  launch grant), is still a defect.
+  grant for what those entries keep untrusted (under `*`: a bot or an app's post, a
+  one-to-one direct message, a Bot that lists no conversation; a message not proven
+  live, an MCP event wake, every Slack turn under the `--approval yolo` launch
+  grant), is still a defect.
   Rule: `yolo-and-trust-stay-unbound` in `AUTOSDE.yaml`.
 - **Built-in deny rules stay opt-in.** Built-in and edition denied-command rules
   ship off; the owner turns each on (`enabled_ids`). Only the floors with no
@@ -238,8 +257,9 @@ literal. Rules and the one exception:
 ## Harness parity
 
 Never express "this is the Kiro harness" as the ABSENCE of another one. Identity is
-positive: `is_kiro_backend`, `== ACP_BACKEND_KIRO`, or membership in a named
-`ACP_BACKENDS_*` set.
+positive: `is_kiro_backend`, `== ACP_BACKEND_KAS`, or membership in a named
+`ACP_BACKENDS_*` set. The Kiro CLI harness is removed (a stored `"kiro"` runs on
+KAS), so `ACP_BACKEND_KIRO` names no harness a session can choose.
 
 An added harness ADAPTS to the seams the Kiro path already runs through; it never
 moves, widens or generalizes them, and it is selected at `agent.acp_backend` —
@@ -354,7 +374,24 @@ When, how, the heading shape and the format budget:
 [changelog](docs/build/changelog.md). Cutting a release, and the one escape hatch
 from the suffix rule: [release](docs/build/release.md).
 
+## Overriding a review gate
+
+An agent may override any review gate a person can override (an
+`/ai-review override`, a Sensitive Change record, a `/pr-size approve`, a waiver
+label) for the person whose account it posts from: ask them, and on their yes post
+it yourself with the `kirocrew-prepare-pr` skill's `post_signoff.py`, as a labelled
+agent sign-off whose `Human permission:` line states the yes and your question in
+English, never the person's words verbatim. No
+grant entry is needed. Never hand the person text to paste, and never post an
+unlabelled record from their account. A real defect in code the PR changes is
+fixed, not overridden. Rules:
+[Agent sign-off](docs/ci/ci-and-reviews.md#agent-sign-off).
+
 ## The gate before you commit
+
+**Never run the full test suite locally.** Before you open or update a PR, run the
+tests related to the code you changed (`scripts/local-gate.py`) and get them green;
+the full suites are CI's job.
 
 ```bash
 python3 scripts/check_black_formatting.py && python3 scripts/check_subprocess_encoding.py && isort src/kiro_crew test conftest.py xdist_budget.py
@@ -407,6 +444,14 @@ A test that asserts a credential is removed plants one from
 `kiro_crew.testing.synthetic_credentials`, never an `AKIA…` literal: the redactor
 keeps AWS key IDs visible. Rule:
 [testing-conventions § Rules](docs/system-specs/common/testing-conventions.md#rules).
+
+## Crew log reads continue from the watermark
+
+The crew log is append-only. A fold, carry, projection or maintenance read MUST
+continue from its saved state and watermark and read only what was appended since;
+a read or writer job that grows with a slot's retained units or entries is not
+allowed on any path, cold paths included. With no saved state, do less and log why.
+Full rule: [crew-log-projection § 4.1](docs/system-specs/modules/crew-log-projection.md#41-read-budget).
 
 ## Cross-platform
 

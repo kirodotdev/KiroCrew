@@ -958,12 +958,14 @@ async def test_resolve_permission_reports_the_floor_rule(monkeypatch):
 _IDENTITY_GATED_APPROVAL_CALLERS = Counter(
     {
         ("acp/client_permissions.py", "_handle_permission"): 1,
-        ("apps/builtins/auto_improvement/spine/agent_runner.py", "_approve"): 1,
         ("channel.py", "_stream_task"): 4,
         ("cli_chat.py", "_answer_permission"): 1,
         # An installed App's listed tool: matched only on the host-read identity
         # (``agent_turn_limits.call_names`` needs ``mcp_identity_trusted``).
         ("dashboard/crew_api_unattended.py", "approve_listed_call"): 1,
+        # A ``json_schema`` turn's own result call: matched only on the host-read
+        # identity ``@kirocrew-core/submit_result`` (``mcp_identity_trusted``).
+        ("dashboard/crew_api_structured_output.py", "approve_result_call"): 1,
         # A live grant's Allow once on an override offer: only for a verified
         # shell call (``deny_override.slot_may_override``).
         ("dashboard/chat_turn/grant_override.py", "_answer_override_by_grant"): 1,

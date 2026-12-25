@@ -35,7 +35,7 @@ def fresh_table(monkeypatch):
     table = RuntimeOwnership()
     monkeypatch.setattr(share_mod, "RUNTIME_OWNERSHIP", table)
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
-    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t: False)
+    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: False)
     return table
 
 

@@ -916,6 +916,14 @@ export default [
               // above. Matched with `startsWith` and sliced off before render;
               // byte-identical to HOOK_HALTED_RECOVERY_PREFIX in state.py.
               '^\\[Stop-hook nudge cap reached\\]$',
+              // Leads the prompt that tells the agent of a late approval answer, enumerated
+              // for the same reason; byte-identical to APPROVAL_ANSWERED_RECOVERY_PREFIX in injected_turns.py.
+              '^\\[Approval answered\\]$',
+              // Three lines inside that prompt, found by RecoveryCard and sliced off before
+              // render; byte-identical to the lines approval_defer.py writes.
+              '^It is a further question about this call:$',
+              '^It did not run\\.\\nThey wrote:$',
+              '^Do not make it again\\.$',
               // The knowledge envelope's close marker, enumerated for the same
               // closed-set reason. `expandKnowledgeBlock` writes it into the
               // model-facing wire text (`pages/chat/useKnowledgeFetch.ts`), so it
@@ -1058,15 +1066,13 @@ export default [
               // string is compared, never shown. Anchored with the colon so it cannot
               // swallow the word "queued" used as prose.
               '^QUEUED:$',
-              // Persisted IDENTITY, not copy: this prefix builds the chat-folder NAME that
-              // is also the lookup key (`folders.find(f => f.name === name)`, because there
-              // is no upsert endpoint). Translating it would make a language switch fail to
-              // find the existing folder and silently create a second one per language,
-              // orphaning every prior session. Anchored WITHOUT the trailing space: the
-              // plugin trims the literal before matching (`no-literal-string.js`: `const
-              // trimed = value.trim()`), so a pattern that requires the space can never
-              // match. Verified — the space-bearing version left the warning in place.
-              '^Auto-Improve -$',
+              // What a backend writes before a tool's name in a call's title: kiro-cli's
+              // `Running: @<server>/`, and `mcp__<server>__` from Claude and others (pi
+              // folds the server's name). `pages/desktop-agent/desktopAgentSteps.ts`
+              // compares them and slices them off, so none is shown. Enumerated, so
+              // "Running" as prose stays reported.
+              '^Running: @$',
+              '^mcp__(?:kirocrew_computer__)?$',
               // Electron accelerator API tokens, which are the INPUT side of the key
               // caps above: `accelerator: "CmdOrCtrl+R"` is the string Electron parses
               // to bind the shortcut, and the Windows titlebar menu rewrites those

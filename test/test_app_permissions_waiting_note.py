@@ -142,6 +142,7 @@ async def test_an_update_holding_back_an_api_entry_rings_one_note(tmp_path, app_
     assert "Display Name" not in note["title"] + note["body"]
     assert note["i18n"] == {"id": "app_permissions_waiting", "params": {"name": APP}}
     assert not note.get("actions")
+    assert note["waits_on_person"] is True
     assert note["key"] == f"app-permissions-waiting:{APP}"
     assert note_mod.waiting_permissions(APP) == {"api": [NEW_API]}
 
@@ -307,7 +308,12 @@ def test_a_declaration_the_page_offers_none_of_does_not_wait(
     data[section] = value
     manifest_path.write_text(json.dumps(data), encoding="utf-8")
     approved = note_mod._effective_approved_grants(APP, note_mod._read_installed(APP))
-    assert note_mod._widening_entries(APP, approved, grant_source(get_app_manifest(APP)))[family]
+    from kiro_crew.apps.app_agent_tools import tool_approval
+
+    live = get_app_manifest(APP)
+    assert note_mod._widening_entries(
+        APP, approved, grant_source(live), tools=tool_approval(APP, live)
+    )[family]
 
     assert note_mod.waiting_permissions(APP) == {"api": [NEW_API]}
 

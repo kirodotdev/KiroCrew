@@ -8,8 +8,10 @@ session's calls of those tools with 403 and one sentence the agent can relay:
 
 * the owner's other conversations: ``list_sessions``, ``search_chat_history`` and
   ``get_chat_session``. They read the transcripts in their own process, so each asks
-  :data:`HISTORY_ACCESS_PATH` first and stops on this refusal;
-* saved memory and lessons: ``memory_recall`` and the ``learn_*`` tools. A session
+  :data:`HISTORY_ACCESS_PATH` first and stops on this refusal. The desktop agent's
+  ``sessions_overview``, ``sessions_find`` and ``open_in_app`` answer from their own
+  routes, so those are refused by path;
+* saved memory and lessons: ``memory_recall``, ``memory_rate`` and the ``learn_*`` tools. A session
   only ``member`` people drove keeps the look-up, the lesson list and, in a turn a
   member's own message opened, the lesson save (:data:`_MEMBER_ROUTES`);
 * artifacts, runs and schedules: the ``artifact_*`` tools and ``deploy_artifact``,
@@ -61,7 +63,9 @@ HISTORY_ACCESS_PATH = "/api/sessions/history-access"
 _Shape = tuple[str | None, ...]
 
 #: Every route whose first segment is one of these belongs to the listed tools alone.
-_OWNER_DATA_AREAS = frozenset({"artifacts", "artifact-folders", "workflows"})
+_OWNER_DATA_AREAS = frozenset(
+    {"artifacts", "artifact-folders", "workflows", "desktop-agent-sessions"}
+)
 
 #: The other routes the listed tools call, by method (``"*"`` = any method). Each shape
 #: is the path's segments after ``/api/``; ``None`` stands for any one non-empty
@@ -78,6 +82,8 @@ _OWNER_DATA_ROUTES: dict[str, frozenset[_Shape]] = {
     ),
     "POST": frozenset(
         {
+            # ``memory_rate`` writes a verdict on the owner's memory; no role keeps it.
+            ("memory", "rate"),
             ("sessions", "history-access"),
             ("sessions", "summarize"),
             ("deploy", "deploy"),

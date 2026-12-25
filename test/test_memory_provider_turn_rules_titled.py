@@ -82,6 +82,11 @@ def test_rules_the_start_showed_are_not_chosen_again() -> None:
     assert render.turn_lessons_block(ROUTE, scope=SCOPE, text="commit", shown=record.shown) == []
 
 
+def test_a_blank_message_chooses_no_rule() -> None:
+    # A turn the person did not write, in a session with no request kept, ranks by "".
+    assert render.turn_lessons_block(ROUTE, scope=SCOPE, text="", shown=lambda _rule: False) == []
+
+
 def test_a_shadow_receipt_counts_only_the_rule_the_start_did_not_show(
     monkeypatch, tmp_path
 ) -> None:

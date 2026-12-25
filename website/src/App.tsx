@@ -69,7 +69,6 @@ import EmbedTabStrip from './components/EmbedTabStrip'
 // bundle — it is a developer route, not a shipped surface.
 const LayoutEditorHarnessPage = lazy(() => import('./pages/LayoutEditorHarnessPage'))
 
-import LazyComputerUseLiveView from './components/LazyComputerUseLiveView'
 import BottomTerminalPanel, { TerminalDetachedBar } from './components/BottomTerminalPanel'
 import { toggleBottomTerminal, useTerminalFullscreen } from './hooks/useBottomTerminal'
 import { RunInTerminalShellNotice, useRunInTerminalShellBridge } from './shell/runInTerminalShellBridge'
@@ -103,7 +102,7 @@ import { i18nT } from './i18n/t'
 import { KIRO_SIGN_IN_PATH } from './pages/developer/kiroSignInLink'
 import { useLanguageGeneration } from './i18n/useLanguageGeneration'
 import { isAppNavId } from './appNotificationBadges'
-import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OrchestratedRedirect, TerminalRoute, ShareTargetRedirect } from './shell/routes'
+import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OnboardingRoute, OrchestratedRedirect, TerminalRoute, ShareTargetRedirect } from './shell/routes'
 import { NAV_ITEMS } from './shell/nav/navItems'
 import { RailHeaderGlyph } from './shell/nav/railChrome'
 import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
@@ -124,6 +123,7 @@ import { DockMatesTiles, useDockMates } from './shell/nav/matesDock'
 const KiroSignInNotice = lazy(() => import('./components/KiroSignInNotice'))
 const KasEngineNotice = lazy(() => import('./components/KasEngineNotice'))
 const YoloMigrationNotice = lazy(() => import('./components/YoloMigrationNotice'))
+const KiroCliRemovedNotice = lazy(() => import('./components/KiroCliRemovedNotice'))
 
 // Route-level code splitting for the App Store split (PR1): Discover and
 // Library are independent surfaces, and neither belongs in the app-core
@@ -142,7 +142,7 @@ const ArtifactPopoutFrame = lazyPage(() => import('./pages/ArtifactPopoutFrame')
 // A file popout window's frame: it holds the side panel's file tab body, which
 // the dashboard's first load does not draw.
 const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
-const DesktopAgentPage = lazyPage(() => import('./pages/desktop-agent/DesktopAgentPage'))
+const DesktopAgentRoute = lazyPage(() => import('./pages/desktop-agent/DesktopAgentRoute'))
 const PermissionGuidePage = lazyPage(() => import('./pages/desktop-agent/PermissionGuidePage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
@@ -267,6 +267,8 @@ const MainRoutes = memo(function MainRoutes() {
       {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}
       <Route path="/go/:kind/:id" element={<Suspense fallback={null}><GoLinkPage /></Suspense>} />
       <Route path="/terminal" element={<TerminalRoute />} />
+      {/* The address form of the `/onboarding` slash command. */}
+      <Route path="/onboarding" element={<OnboardingRoute />} />
       <Route path="/:builtinApp/*" element={<BuiltinAppRoute />} />
       <Route path="*" element={<ChatRedirect />} />
     </Routes>
@@ -558,7 +560,7 @@ export default function App() {
         <Route path="/popout/terminal" element={<ErrorBoundary><TerminalPopoutFrame /></ErrorBoundary>} />
         <Route path="/popout/file" element={<ErrorBoundary><FilePopoutFrame /></ErrorBoundary>} />
         <Route path={CREW_POPOUT_ROUTE} element={<ErrorBoundary><CrewPopoutFrame /></ErrorBoundary>} />
-        <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentPage /></ErrorBoundary>} />
+        <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentRoute /></ErrorBoundary>} />
         {/* The guide's hard-exit sink sits above its route boundary, so its
             "Ask the agent", from the page or from the boundary's crash card,
             reaches the main window's chat instead of loading the dashboard
@@ -613,7 +615,7 @@ export default function App() {
     <div
       ref={shellRef}
       data-testid="dashboard-shell"
-      className={`relative z-[1] h-full grid ${shellEntered ? '' : 'animate-rise'} overflow-hidden bg-bg p-safe ${isMacElectron ? `mac-electron ${macFullscreen ? 'mac-fullscreen' : ''}` : ''} ${isWinElectron ? 'win-electron' : ''} ${isLinuxFramelessElectron ? 'linux-electron' : ''} ${isMobile ? 'grid-cols-[minmax(0,1fr)] grid-rows-[minmax(42px,auto)_minmax(0,1fr)]' : bottomDock ? 'grid-rows-[42px_minmax(0,1fr)_auto]' : 'grid-rows-[42px_minmax(0,1fr)]'}`}
+      className={`relative z-[1] h-full grid ${shellEntered ? '' : 'animate-rise'} overflow-hidden bg-bg p-safe-shell ${isMacElectron ? `mac-electron ${macFullscreen ? 'mac-fullscreen' : ''}` : ''} ${isWinElectron ? 'win-electron' : ''} ${isLinuxFramelessElectron ? 'linux-electron' : ''} ${isMobile ? 'grid-cols-[minmax(0,1fr)] grid-rows-[minmax(42px,auto)_minmax(0,1fr)]' : bottomDock ? 'grid-rows-[42px_minmax(0,1fr)_auto]' : 'grid-rows-[42px_minmax(0,1fr)]'}`}
       // Retire the entrance animation once it has played, so re-showing this
       // pane cannot replay it. Guarded on BOTH the keyframe name and the event
       // target: `animationend` bubbles, and descendants (banners, cards) use
@@ -762,6 +764,21 @@ export default function App() {
           <MobileConnectDialog mobileConnect={mobileConnect} />
 
           <FirstRunChapters firstRun={firstRun} onboarded={onboarded} markOnboarded={markOnboarded} markImportOnboarded={markImportOnboarded} />
+          {/* Once per install, for an install that used Kiro CLI before this release.
+              Its own boundary keeps a chunk that failed to load from taking down the
+              dashboard. No visible fallback: this block sits in the shell grid, not in
+              <main>, so a banner would take a row of the rail column; a notice that
+              failed to load shows nothing and comes back on the next visit. */}
+          {!isEmbed && !isPopout && (
+            <ErrorBoundary scope="kiro-cli-removed-notice" fallback={null}>
+              <Suspense fallback={null}>
+                <KiroCliRemovedNotice
+                  firstRunDone={onboarded && firstRun.importOnboarded}
+                  chapterOpen={firstRun.showAgentImport || firstRun.showOnboarding}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
         </>
       )}
 
@@ -884,11 +901,6 @@ export default function App() {
         </div>{/* /flex-row or flex-col wrapper */}
         {terminalEnabled && terminalPoppedOut && <TerminalDetachedBar />}
 
-        {/* Self-managed floating panels: lifecycle-driven (hidden → small → chip),
-            not motion.* children, so they live outside AnimatePresence. The browse
-            mirror docks bottom-right and the computer-use PiP bottom-left, so both
-            can be open at once. */}
-        <LazyComputerUseLiveView />
       </div>
     </div>{/* /Local dashboard grid */}
       {/* Opened from the local Crew, so they hide with it (components/overlayRoot).

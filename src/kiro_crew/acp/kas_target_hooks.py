@@ -60,7 +60,10 @@ from __future__ import annotations
 import dataclasses
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.spec_hooks import CarriedNames
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +86,7 @@ def declared_hooks(
     origin: str = "",
     folder: Path | None = None,
     session_key: str,
+    carried: CarriedNames = frozenset(),
 ) -> OwnHooks:
     """*spec*'s own enabled ``preToolUse`` hooks, in order, each as the record the
     hook runner reads without its naming fields; and whether it declares an
@@ -91,13 +95,15 @@ def declared_hooks(
     Each record carries where the spec came from (``spec_origin``): *origin*, or
     the one of the *folder* the spec was read from (``spec_hooks._user_dir_origin``).
     The hook runner vets a hook by it, so the same entry from another kind of
-    folder is another hook.
+    folder is another hook. *carried* names hooks as the turn names them
+    (``spec_hooks.spec_script_hooks``): only :func:`session_hooks` passes any.
     """
     from kiro_crew.acp.kas_parent_grants import _HOOK_NAMING_FIELDS
     from kiro_crew.agent_sdk.spec_hooks import _user_dir_origin, spec_script_hooks
     from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE
 
-    hooks = [h for h in spec_script_hooks(agent, spec) if h.enabled and h.command.strip()]
+    hooks = spec_script_hooks(agent, spec, carried=carried)
+    hooks = [h for h in hooks if h.enabled and h.command.strip()]
     pre = [h for h in hooks if h.event == HOOK_EVENT_PRE_TOOL_USE]
     if pre and folder is not None:
         origin = _user_dir_origin(folder)
@@ -135,11 +141,13 @@ def session_hooks(agent: str, session_key: str) -> OwnHooks | None:
     when that spec cannot be read.
 
     Read as the turn reads them (``spec_hooks._agent_spec_with_origin``, a
-    crewmate's worker as its session's merged spec), less a folder agent's
-    consented hooks: whether those fire follows the kind of turn.
+    crewmate's worker as its session's merged spec, named as the Bot-move ledger
+    names them), less a folder agent's consented hooks: whether those fire follows
+    the kind of turn.
     """
     from kiro_crew.agent_files import LITE_AGENT_FILENAME
     from kiro_crew.agent_sdk.spec_hooks import _agent_spec_with_origin
+    from kiro_crew.mate_restriction_carry import session_hook_names
 
     if not agent:
         return [], False
@@ -150,7 +158,8 @@ def session_hooks(agent: str, session_key: str) -> OwnHooks | None:
         spec, origin = _agent_spec_with_origin(
             agent, None, session_key, kas_folder="" if lite else None
         )
-        return declared_hooks(agent, spec, origin=origin, session_key=session_key)
+        carried = session_hook_names(agent, session_key)
+        return declared_hooks(agent, spec, origin=origin, session_key=session_key, carried=carried)
     except Exception:  # noqa: BLE001 - the callers read ``None`` toward refusing
         logger.warning("spec hooks of %r could not be read; they cover no sub-agent", agent)
         return None
@@ -194,7 +203,9 @@ def unfired_under(agent: str, batch: dict[str, OwnHooks | None], session_key: st
     return sorted(name for name, own in others.items() if own is None or hooks_left_out(own, cover))
 
 
-def native_targets_stale(provider: Any, agent: str, session_key: str) -> bool:
+def native_targets_stale(
+    provider: Any, agent: str, session_key: str, *, project_hooks: bool = True
+) -> bool:
     """Whether an agent *provider*'s live session may hand work to declares, as its
     file stands now, a ``preToolUse`` hook that running agent *agent*'s turn does
     not fire.
@@ -205,18 +216,20 @@ def native_targets_stale(provider: Any, agent: str, session_key: str) -> bool:
     spec as it stands now. So the running agent losing or changing a hook, and a
     target gaining one, answer True, before and after a switch to another entry.
     A target whose file is gone declares nothing; one that cannot be read answers
-    True, and the re-projection then leaves it out. A running agent with no entry
+    True, and the re-projection then leaves it out. With *project_hooks* False a
+    target is read without its folder's consented hooks, as a turn that applies
+    none reads it, whatever the batch kept. A running agent with no entry
     of its own (a KAS built-in mode) is not asked. Any other failure answers True:
     re-projecting is the safe direction. Blocking file I/O.
     """
     try:
-        return _targets_stale(provider, agent, session_key)
+        return _targets_stale(provider, agent, session_key, project_hooks)
     except Exception:  # noqa: BLE001 - re-projecting is the safe direction
         logger.warning("sub-agent hooks under %r could not be checked; re-projecting", agent)
         return True
 
 
-def _targets_stale(provider: Any, agent: str, session_key: str) -> bool:
+def _targets_stale(provider: Any, agent: str, session_key: str, project_hooks: bool) -> bool:
     from kiro_crew.acp.kas_engine_subagent_target import KAS_HELPER_AGENT
     from kiro_crew.acp.kas_subagent_rules import refuses_agent
     from kiro_crew.agent_files import kas_wire_agent_id
@@ -250,7 +263,7 @@ def _targets_stale(provider: Any, agent: str, session_key: str) -> bool:
     # keeps apart from the session's (``kas_project_hooks.person_turn_reprojects``).
     cwd = getattr(provider, "cwd", "")
     work_dir = str(getattr(runtime, "_work_dir", "") or (cwd if isinstance(cwd, str) else ""))
-    project_hooks = _folder_hooks_projected(provider, session_key)
+    project_hooks = project_hooks and _folder_hooks_projected(provider, session_key)
     for name in targets:
         try:
             spec, folder = resolve_projected_spec(

@@ -41,6 +41,7 @@ from kiro_crew.apps.routes_lifecycle import (
     _deregister_app_off_loop,
     _get_app_or_refuse,
     _record_damaged_refusal,
+    _redact_warning,
     _refuse_while_startup_hook_runs,
     _stop_backend_and_observe,
     _unregister_notification_channels,
@@ -663,6 +664,11 @@ async def _run_uninstall(
             deregistered = await _deregister_app_off_loop(name)
             if retired_builtin:
                 backend_warnings.extend(deregistered.errors)
+            else:
+                for error in deregistered.errors:
+                    warning = _redact_warning(error)
+                    backend_warnings.append(warning)
+                    uninstall_log.append(warning)
 
         # Step 4: Clean dependencies (atomic classify + ledger update)
         cleaned_deps: list[str] = []
@@ -874,6 +880,10 @@ async def _run_uninstall(
             error=result.error,
         )
         return web.json_response(result.to_dict(), status=400)
+    # What the uninstall left for the owner to do by hand (a kept work folder, a grant
+    # record that could not be withdrawn): the dashboard shows ``warnings``, not
+    # ``message``.
+    backend_warnings.extend(result.warnings)
     invalidate_app_secret_cache(name)
     _unregister_notification_channels(request, name)
     # The App is gone even if its grant's revoke could not be written. Stop the

@@ -292,7 +292,9 @@ def kas_never_defer_ids(
 #: (``context_assembly/mcp_servers.py``), and a load in front of it would spend a model round
 #: trip on a wait whose point is to spend none.
 _MCP_LOADING = ("kirocrew-core::mcp_server_wait",)
-#: Fanning work out to sub-agents, and the status read every fan-out makes.
+#: Fanning work out to sub-agents, and the status read every fan-out makes. The blocking
+#: ``spawn_sub_agents`` is listed although few turns use it: behind the loader, small
+#: models asked to wait for their helpers started ``spawn_run`` and ended the turn.
 _SUB_AGENTS = (
     "kirocrew-core::spawn_run",
     "kirocrew-core::spawn_status",
@@ -323,6 +325,9 @@ _WORK_ITEM = ("kirocrew-work::work_brief", "kirocrew-work::work_report", *_MCP_L
 #: ``resource_status`` is the host check every dispatch wave opens with and
 #: ``session_status`` the read after a dispatch: deferred, each load costs a model
 #: step of its own, and the host check cannot share a conductor's first step.
+#: ``monitor_start`` is a quarter of the row and the gateway arms a goal's patrol itself,
+#: but behind the loader small models asked to check something every few minutes sent a
+#: worker to do it instead of arming their own loop.
 _DISPATCH = (
     "kirocrew-core::monitor_start",
     "kirocrew-core::resource_status",
@@ -356,7 +361,10 @@ _DISPATCH_UNDER_A_PARENT = (*_DISPATCH, "kirocrew-work::work_brief")
 JOB_TOOLS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         "kirocrew": (*_SUB_AGENTS, *_MAIN_CHAT_MOST_USED),
-        "kirocrew-worker": _WORK_ITEM,
+        # The prompt sends a worker to hand the independent parts of its item to
+        # sub-agents without naming a tool; ``spawn_run`` is the tool that does it
+        # when the engine mounts no sub-agent tool of its own.
+        "kirocrew-worker": (*_WORK_ITEM, "kirocrew-core::spawn_run"),
         "kirocrew-mate-worker": _WORK_ITEM,
         "kirocrew-mate-conductor": _QUIET_END,
         "kirocrew-conductor": _DISPATCH_UNDER_A_PARENT,
@@ -379,9 +387,11 @@ def job_tool_ids(
     (``@server/tool``) and the row does not is dropped, so the list is never
     wider than the row. The answer depends on the agent and its spec alone, never
     on the session, so the tool definitions an agent's requests open with are the
-    same in every session of it. *custom* says Kiro Crew added its own servers to
-    the spec of a custom agent (``acp.default_crew_servers.crew_added_servers``);
-    such an agent has no row, and :data:`CUSTOM_AGENT_JOB_TOOLS` stands in for one.
+    same in every session of it but a sub-agent's, which leaves one out
+    (``kas_agents_session_hoist.SUBAGENT_DEAD_TOOLS``). *custom* says Kiro Crew
+    added its own servers to the spec of a custom agent
+    (``acp.default_crew_servers.crew_added_servers``); such an agent has no row, and
+    :data:`CUSTOM_AGENT_JOB_TOOLS` stands in for one.
     """
     declared = CUSTOM_AGENT_JOB_TOOLS if custom else JOB_TOOLS.get(agent or "")
     if declared is None:

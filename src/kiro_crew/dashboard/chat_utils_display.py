@@ -27,6 +27,7 @@ from kiro_crew.dashboard import display_verdicts as _display_verdicts
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.display_battery import display_battery
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot, parse_cls_meta
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import (
     CREDENTIAL_REDACTION_TAGS,
@@ -848,7 +849,9 @@ def _same_preview_context(held: tuple | None, context: tuple) -> bool:
 
 
 def _cut_preview(text: str, limit: int) -> str:
-    return text[:limit] + "…" if len(text) > limit else text
+    if len(text) <= limit:
+        return text
+    return text[: _grapheme_boundary(text, limit)] + "…"
 
 
 def _redacted_preview(text: str, limit: int) -> str:
@@ -1333,6 +1336,8 @@ def _prepare_messages(
 
 def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child: str) -> list[dict]:
     """:func:`_prepare_messages` inside its allowed-host scope."""
+    from kiro_crew.dashboard import crew_tool_data
+
     out: list[dict] = []
     for m in _collapse_wire_rows(messages):
         role = m.get("role", "")
@@ -1390,6 +1395,9 @@ def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child:
             wire = serialize_wire_content(text)
             if wire is not text:
                 m = {**m, "content": wire}
+        if isinstance(m.get("meta"), dict) and crew_tool_data.META_KEY in m["meta"]:
+            # The owner's Crew API reads it from the row; no dashboard reader does.
+            m = {**m, "meta": crew_tool_data.without_tool_data(m["meta"])}
         msg_out = without_unknown_row_fields(m)
         if msg_out.get("variants"):
             # Snapshot for the same reason as _redact_meta — this runs in a

@@ -193,12 +193,13 @@ function rearmBlankedCompanionWindows() {
 /**
  * Keep the HOST app in the Dock (macOS).
  *
- * macOS flips a window-owning app to the accessory activation policy — which drops
- * its Dock icon — when it shows a window shaped like this overlay (frameless,
- * transparent, always-on-top). Re-assert "regular" and the Dock icon right after
+ * The overlay and the panel go on every Space with `visibleOnFullScreen` and no
+ * `skipTransformProcessType`, so Electron makes the app an accessory there, which
+ * drops its Dock icon. They keep that change on purpose: they are plain windows,
+ * not panels, and a plain window of a regular app does not show over another
+ * app's full-screen Space. Re-assert "regular" and the Dock icon right after
  * showing, so opening the companion never makes Kiro Crew vanish from the Dock.
- * Mirrors Mochi's assertHostStaysInDock (mochi/petOverlays.js), which carries the
- * same note; the crew-companion overlay was missing it.
+ * A window that will not show calls giveBackDockTile instead.
  */
 function assertHostStaysInDock() {
   if (process.platform !== "darwin") return;
@@ -208,6 +209,16 @@ function assertHostStaysInDock() {
   } catch {
     /* older Electron / already regular */
   }
+}
+
+/**
+ * Give the Dock tile back for a companion window that took it and will not show:
+ * its load failed, it closed first, or its renderer died with no load left to
+ * finish. Only while the tile is gone: the reconcile can reload a failed overlay
+ * every tick, and a Dock show moves activation away from an active app and back.
+ */
+function giveBackDockTile() {
+  if (!app.dock?.isVisible?.()) assertHostStaysInDock();
 }
 
 // ── Position persistence ────────────────────────────────────────────────────
@@ -606,6 +617,7 @@ function createOverlayFor(display) {
   win.setContentProtection(overlayContentProtection);
   // Follow the user across spaces and over full-screen apps — a companion that
   // vanished when you switched desktops would not be company.
+  // No `skipTransformProcessType`: see assertHostStaysInDock.
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
   win.loadURL(companionPageUrl(baseUrl, "pet.html", credential));
@@ -618,6 +630,9 @@ function createOverlayFor(display) {
   win.webContents.on("did-navigate", (_e, _url, httpResponseCode) => {
     overlayErrorLatch.handleNavigation(win, httpResponseCode);
   });
+  // did-finish-load puts the Dock tile back on both of its paths. Until it has run,
+  // a close or a renderer that dies has to (see giveBackDockTile).
+  let loaded = false;
   // Activation handshake. The renderer draws NOTHING until it receives
   // set-active(true); we send the flag BEFORE revealing so the avatar only ever
   // appears on the active overlay. This first send is a best-effort fast path — the
@@ -627,9 +642,14 @@ function createOverlayFor(display) {
   // mounted later (e.g. a slow theme load) and left the avatar hidden forever.
   win.webContents.on("did-finish-load", () => {
     if (win.isDestroyed()) return;
+    loaded = true;
     // An error document finished loading: it has no companion renderer to
     // activate and must stay hidden until the reconcile re-arms the overlay.
-    if (overlayErrorLatch.isBlanked(win)) return;
+    if (overlayErrorLatch.isBlanked(win)) {
+      // Creating the overlay took the Dock tile; give it back.
+      giveBackDockTile();
+      return;
+    }
     // Route through the one drag-aware choke so a reveal landing mid-drag carries the
     // drag state rather than a bare activation that would clear the carried bubble.
     // Pass the known display id: the overlay is not in the map yet at did-finish-load.
@@ -639,7 +659,13 @@ function createOverlayFor(display) {
     // on macOS; put the host back in the Dock (see assertHostStaysInDock).
     assertHostStaysInDock();
   });
+  // A renderer that dies mid-navigation gets a new one and the load goes on. One
+  // that dies with no load left never reaches did-finish-load (measured, Electron 44).
+  win.webContents.on("render-process-gone", () => {
+    if (!loaded && !win.isDestroyed() && !win.webContents.isLoading()) giveBackDockTile();
+  });
   win.on("closed", () => {
+    if (!loaded) giveBackDockTile();
     hitboxes.delete(win);
     lastIgnore.delete(win);
     readyOverlays.delete(win);
@@ -1080,6 +1106,7 @@ function registerOverlayIpc() {
 module.exports = {
   assertHostStaysInDock,
   broadcastToPets,
+  giveBackDockTile,
   isPetWindow,
   overlayMayBeNonActivatable,
   openPetWindow,

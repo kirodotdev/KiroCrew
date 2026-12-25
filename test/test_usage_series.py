@@ -12,6 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer
 import kiro_crew.dashboard.handlers.usage as usage_mod
 import kiro_crew.dashboard.handlers.usage_series as series_mod
 import kiro_crew.sel as sel_mod
+import kiro_crew.usage_rows as rows_mod
 from kiro_crew.dashboard.handlers.usage_series import (
     OTHER_KEY,
     UNATTRIBUTED_KEY,
@@ -222,14 +223,16 @@ class TestBuildSeries:
 def _freeze(monkeypatch) -> ManualClock:
     """Freeze the clocks the shard window, the day axis and the scan cache read.
 
-    One clock on both modules: ``usage`` picks the shards by their date and
-    ``usage_series`` builds the axis and stamps the cache, and the two must agree
-    on what day it is. ``FROZEN_LOCAL.timestamp()`` is read in the process's zone,
-    so the installed ``datetime.now()`` answers that wall time whatever the zone.
+    One clock on all three modules: ``usage`` picks the shards by their date,
+    ``usage_rows`` builds the scan's axis and stamps the cache, and ``usage_series``
+    builds the chart's axis, and they must agree on what day it is.
+    ``FROZEN_LOCAL.timestamp()`` is read in the process's zone, so the installed
+    ``datetime.now()`` answers that wall time whatever the zone.
     """
     clock = ManualClock(start=FROZEN_LOCAL.timestamp())
     clock.install(monkeypatch, usage_mod, time=False, datetime=True)
-    clock.install(monkeypatch, series_mod, time=True, datetime=True)
+    clock.install(monkeypatch, series_mod, time=False, datetime=True)
+    clock.install(monkeypatch, rows_mod, time=True, datetime=True)
     return clock
 
 
@@ -238,9 +241,9 @@ def _patch_shards(monkeypatch, tmp_path):
     shard_dir = tmp_path / "tokens"
     shard_dir.mkdir()
     monkeypatch.setattr(usage_mod, "_TOKEN_USAGE_DIR", shard_dir)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE", None)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE_KEY", None)
-    monkeypatch.setattr(series_mod, "_SCAN_CACHE_TS", 0.0)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE", None)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE_KEY", None)
+    monkeypatch.setattr(rows_mod, "_SCAN_CACHE_TS", 0.0)
     return shard_dir
 
 
@@ -365,16 +368,16 @@ class TestLoadRows:
 
     def test_retained_strings_are_clipped_at_the_field_bound(self, tmp_path, monkeypatch):
         shard_dir = _patch_shards(monkeypatch, tmp_path)
-        long = "a" * (series_mod.MAX_FIELD_CHARS + 50)
+        long = "a" * (rows_mod.MAX_FIELD_CHARS + 50)
         _write_shard(shard_dir, _day(), [_record(_stamp(), slot=long, agent=long, model=long)])
 
         (row,) = load_rows().rows
 
-        assert len(row.slot) == len(row.agent) == len(row.model) == series_mod.MAX_FIELD_CHARS
+        assert len(row.slot) == len(row.agent) == len(row.model) == rows_mod.MAX_FIELD_CHARS
 
     def test_row_cap_keeps_the_newest_rows_and_counts_the_rest(self, tmp_path, monkeypatch):
         shard_dir = _patch_shards(monkeypatch, tmp_path)
-        monkeypatch.setattr(series_mod, "MAX_ROWS", 3)
+        monkeypatch.setattr(rows_mod, "MAX_ROWS", 3)
         yesterday = timedelta(days=-1)
         _write_shard(
             shard_dir,
@@ -399,7 +402,7 @@ class TestLoadRows:
         self, tmp_path, monkeypatch
     ):
         shard_dir = _patch_shards(monkeypatch, tmp_path)
-        monkeypatch.setattr(series_mod, "MAX_ROWS", 3)
+        monkeypatch.setattr(rows_mod, "MAX_ROWS", 3)
         three_back, two_back = timedelta(days=-3), timedelta(days=-2)
         _write_shard(shard_dir, _day(three_back), [_record(_stamp(three_back))] * 2)
         _write_shard(shard_dir, _day(two_back), [_record(_stamp(two_back))] * 2)
@@ -415,20 +418,20 @@ class TestLoadRows:
 
     def test_complete_from_stops_at_an_unreadable_shard(self, tmp_path, monkeypatch):
         shard_dir = _patch_shards(monkeypatch, tmp_path)
-        monkeypatch.setattr(series_mod, "MAX_ROWS", 2)
+        monkeypatch.setattr(rows_mod, "MAX_ROWS", 2)
         three_back, two_back, yesterday = timedelta(days=-3), timedelta(days=-2), timedelta(days=-1)
         _write_shard(shard_dir, _day(three_back), [_record(_stamp(three_back))] * 2)
         _write_shard(shard_dir, _day(two_back), [_record(_stamp(two_back))])
         _write_shard(shard_dir, _day(yesterday), [_record(_stamp(yesterday))])
         _write_shard(shard_dir, _day(), [_record(_stamp())])
-        real_shard_rows = series_mod._shard_rows
+        real_shard_rows = rows_mod._shard_rows
 
-        def unreadable_yesterday(path, budget):
+        def unreadable_yesterday(path, budget, channel_of=None):
             if path.stem == _day(yesterday):
                 raise OSError("simulated unreadable shard")
-            return real_shard_rows(path, budget)
+            return real_shard_rows(path, budget, channel_of)
 
-        monkeypatch.setattr(series_mod, "_shard_rows", unreadable_yesterday)
+        monkeypatch.setattr(rows_mod, "_shard_rows", unreadable_yesterday)
 
         scan = load_rows()
 
@@ -441,7 +444,7 @@ class TestLoadRows:
         self, tmp_path, monkeypatch
     ):
         shard_dir = _patch_shards(monkeypatch, tmp_path)
-        monkeypatch.setattr(series_mod, "MAX_ROWS", 1)
+        monkeypatch.setattr(rows_mod, "MAX_ROWS", 1)
         _write_shard(shard_dir, _day(), [_record(_stamp())] * 2)
 
         scan = load_rows()
@@ -473,17 +476,17 @@ class TestLoadRows:
                 nonlocal live
                 live -= 1
 
-        monkeypatch.setattr(series_mod, "_Row", _CountedRow)
+        monkeypatch.setattr(rows_mod, "_Row", _CountedRow)
         _write_shard(shard_dir, _day(), [_record(_stamp(), credits=float(c)) for c in range(1, 11)])
 
-        kept, refused = series_mod._shard_rows(shard_dir / f"{_day()}.jsonl", 3)
+        kept, refused = rows_mod._shard_rows(shard_dir / f"{_day()}.jsonl", 3)
 
         assert ([r.credits for r in kept], refused) == ([8.0, 9.0, 10.0], 7)
         assert peak == 4, f"{peak} rows were live at once for a budget of 3"
 
     def test_row_cap_is_silent_when_the_window_fits(self, tmp_path, monkeypatch):
         shard_dir = _patch_shards(monkeypatch, tmp_path)
-        monkeypatch.setattr(series_mod, "MAX_ROWS", 2)
+        monkeypatch.setattr(rows_mod, "MAX_ROWS", 2)
         _write_shard(shard_dir, _day(), [_record(_stamp()) for _ in range(2)])
 
         scan = load_rows()
@@ -499,7 +502,7 @@ class TestLoadRows:
         shortened window while every charted day is whole.
         """
         shard_dir = _patch_shards(monkeypatch, tmp_path)
-        monkeypatch.setattr(series_mod, "MAX_ROWS", 2)
+        monkeypatch.setattr(rows_mod, "MAX_ROWS", 2)
         before_axis = timedelta(days=-series_mod.WINDOW_DAYS)
         _write_shard(shard_dir, _day(before_axis), [_record(_stamp(before_axis)) for _ in range(3)])
         _write_shard(shard_dir, _day(), [_record(_stamp()) for _ in range(2)])

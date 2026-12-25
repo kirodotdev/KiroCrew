@@ -10,7 +10,8 @@ address); and the config entries one invocation carries (``-c``,
 ``--config-env``, ``GIT_CONFIG_PARAMETERS``), the alias definitions git can run
 from them, and the keys whose value is a transport URL.
 ``argv_floor_git_tar`` judges what a git command read with these dials and owns
-everything else.
+everything else. The self-protection kill floor reads the pager a ``git grep`` opens
+with the same extractor, ``_git_grep_pagers`` (``self_kill_git_pager``).
 
 A remote host is read LITERALLY: only a loopback name or address or one of this
 host's own cached names and addresses is self, with no DNS or hosts-file alias
@@ -24,7 +25,7 @@ through it reaches this module (:mod:`kiro_crew._facade_mirror`).
 from __future__ import annotations
 
 import shlex
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from .argv_floor_git_tar_parallel import _unmasked
@@ -311,7 +312,12 @@ def _git_shell_lines(verb: str, tokens: "list[str]") -> "tuple[str, ...]":
 _GIT_GREP_FLAG_LETTERS = frozenset("acefghilnpqrvwz0123456789()")
 
 
-def _git_grep_pagers(verb: str, tokens: "list[str]") -> "Iterator[str]":
+def _git_grep_pagers(
+    verb: str,
+    tokens: "Iterable[str]",
+    overrides: "Iterable[tuple[str, str]]" = (),
+    env: "dict[str, list[str]] | None" = None,
+) -> "Iterator[str]":
     """The commands ``git grep`` may open its matches with (``-O`` / ``--open-files-in-pager``).
 
     Before the first ``--``: the attached ``=`` value of every long option word, since
@@ -321,9 +327,17 @@ def _git_grep_pagers(verb: str, tokens: "list[str]") -> "Iterator[str]":
     bare ``e`` / ``f`` is that option's value, so the read goes on past it.  The words
     arrive lower-cased, so ``e`` / ``f`` may be the no-value ``-E`` / ``-F`` (whose
     ``--`` is then read past too): they do not end the scan, and a glued ``-e``
-    pattern is read on until a letter no flag spells (refused only when its tail
-    dials this host).  ``-O`` with nothing attached takes no value.  Lazy, so a caller
-    that stops at the first refusal never builds every tail of a long word.
+    pattern is read on until a letter no flag spells (the git/tar floor refuses it
+    only when its tail dials this host; the kill floor hands no option's value on,
+    ``self_kill_git_pager._option_cut``).  ``-O`` with nothing attached takes no
+    value.  Lazy, so a caller that stops at the first refusal never builds every tail
+    of a long word.
+
+    Then the pager git takes from its global *overrides* (a ``-c`` / ``--config``
+    ``core.pager`` or ``pager.grep`` value; a ``--config-env`` one names a variable and is
+    not read) and every ``GIT_PAGER`` / ``PAGER`` value in *env* (names lower-cased).
+    Every value is read, not only the one git would pick, and ``-P`` / ``--no-pager`` /
+    ``-q`` are not modelled, so the read names every pager git can run and more.
     """
     if verb != "grep":
         return
@@ -346,6 +360,12 @@ def _git_grep_pagers(verb: str, tokens: "list[str]") -> "Iterator[str]":
                 break
         else:
             value_next = letters[-1:] in ("e", "f")
+    for option, config in overrides:
+        key, _, value = _unmasked(config).partition("=")
+        if option != "--config-env" and key.lower() in ("core.pager", "pager.grep"):
+            yield value
+    for name in ("git_pager", "pager"):
+        yield from (env or {}).get(name, ())
 
 
 def _git_options_before_terminator(tokens: "list[str]") -> "tuple[str, ...]":
@@ -397,9 +417,10 @@ def _git_transport_modes(verb: str, tokens: "list[str]") -> "tuple[bool, bool]":
     return False, False
 
 
-def _git_verb_at(tokens: "list[str]") -> "tuple[int, str, list[tuple[str, str]]]":
-    """``(index, verb word, global config overrides)`` of git's subcommand in *tokens*."""
-    i = 0
+def _git_verb_at(tokens: "list[str]", start: int = 0) -> "tuple[int, str, list[tuple[str, str]]]":
+    """``(index, verb word, global config overrides)`` of git's subcommand in *tokens*,
+    read from *start* (the word after ``git``)."""
+    i = start
     n = len(tokens)
     global_overrides: "list[tuple[str, str]]" = []
     # Locate the subcommand first.  Global ssh-command overrides are collected

@@ -13,7 +13,10 @@ operator's deny rule is not a question for whoever is watching the run.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.answering_mode import Answer
 
 #: Longest command text screened. A longer one is refused unscreened: a deny
 #: regex can only vouch for text it actually read.
@@ -157,7 +160,12 @@ def _screen_event(event: Any, params: Mapping[str, Any] | None) -> Any | None:
     return screened
 
 
-def step_input_denial(event: Any, params: Mapping[str, Any] | None = None) -> str | None:
+def step_input_denial(
+    event: Any,
+    params: Mapping[str, Any] | None = None,
+    *,
+    waived: frozenset[str] = frozenset(),
+) -> str | None:
     """Why a step's tool call is refused on its inputs, or None when nothing refuses it.
 
     The chat turn's tool-name check (``dashboard.chat_utils._validate_tool_name``),
@@ -166,7 +174,8 @@ def step_input_denial(event: Any, params: Mapping[str, Any] | None = None) -> st
     shell and deny-rule checks and its size ceiling) over *event*, the step's
     identity event (:mod:`kiro_crew.kas_workflows.step_identity`), with the
     request's own inputs added (:func:`_screen_event`). The router runs it at
-    admission and again before the mode sweep's or a person's allow.
+    admission and again before the mode sweep's or a person's allow. *waived* are the
+    deny rules the chat's mode passes (``answering_mode.Answer.waivers``).
 
     Fails closed: inputs that cannot be rendered, or a screen that raises, refuse.
     Blocking: call it off the loop.
@@ -191,13 +200,13 @@ def step_input_denial(event: Any, params: Mapping[str, Any] | None = None) -> st
     except ValueError as e:
         return str(e)
     # The event as the chat turn screens it, then the request's own inputs too.
-    hit = tool_input_screen(event, None, title, title, regexes)
+    hit = tool_input_screen(event, None, title, title, regexes, waived)
     if hit is not None:
         return hit[1]
     screened = _screen_event(event, params)
     if screened is None:
         return "the step's tool inputs could not be read"
-    hit = tool_input_screen(screened, None, title, title, regexes)
+    hit = tool_input_screen(screened, None, title, title, regexes, waived)
     return hit[1] if hit is not None else None
 
 
@@ -209,6 +218,9 @@ class StepGate:
     refusal: str | None = None
     #: A moved Bot's held rule covers the call: only a person may allow it.
     held: bool = False
+    #: The held Bot limits among what holds it: under Trust one yes covers each for the
+    #: chat's session (``dashboard.session_approvals``).
+    limits: tuple[str, ...] = ()
 
 
 #: Why a step whose chat's ``(agent, app)`` cannot be read is refused: the
@@ -235,9 +247,14 @@ def _has_own_profile(agent: str) -> bool:
 
 
 def _gate_refusal(
-    event: Any, session_key: str, chat: tuple[str, str], step_agent: str
+    event: Any,
+    session_key: str,
+    chat: tuple[str, str],
+    step_agent: str,
+    waived: frozenset[str] = frozenset(),
 ) -> str | None:
-    """The gate's refusal of *event* under the chat's ``(agent, app)``, then *step_agent*'s.
+    """The gate's refusal of *event* under the chat's ``(agent, app)``, then *step_agent*'s,
+    with the deny rules *waived* stepped aside.
 
     The second, with no app, runs only when the first allows and *step_agent* is
     another agent than the chat's with a profile of its own
@@ -248,16 +265,22 @@ def _gate_refusal(
     from kiro_crew.permission_floor import refusal_for
 
     agent, app = chat
+    waivers: dict[str, Any] = {"deny_waivers": waived} if waived else {}
     # A step under Trust runs with nobody watching: a governance check that
     # cannot be evaluated refuses, as on a monitor wake.
     with unattended_turn(True):
         reason = refusal_for(
-            event, session_key=session_key, agent=agent, app=app, security_only=False
+            event, session_key=session_key, agent=agent, app=app, security_only=False, **waivers
         )
         if reason or step_agent == agent or not _has_own_profile(step_agent):
             return reason
         return refusal_for(
-            event, session_key=session_key, agent=step_agent, app="", security_only=False
+            event,
+            session_key=session_key,
+            agent=step_agent,
+            app="",
+            security_only=False,
+            **waivers,
         )
 
 
@@ -270,17 +293,19 @@ def _chat_hooks_agent(provider: Any, chat_agent: str) -> str:
     return session_agent(provider, "") or chat_agent
 
 
-def _held(event: Any, session_key: str, chat_agent: str, step_agent: str) -> bool:
-    """Whether a moved Bot's held rule covers *event* under the chat's agent, or under
+def _held(event: Any, session_key: str, chat_agent: str, step_agent: str) -> list[str]:
+    """The held rules of a moved Bot that cover *event* under the chat's agent, and under
     *step_agent* when a profile is bound to it (:func:`_has_own_profile`)."""
     from kiro_crew import mate_held_rules
 
     agents = [chat_agent]
     if step_agent != chat_agent and _has_own_profile(step_agent):
         agents.append(step_agent)
-    return any(
-        mate_held_rules.held_for(event, session_key=session_key, agent=agent) for agent in agents
-    )
+    return [
+        limit
+        for agent in agents
+        for limit in mate_held_rules.held_for(event, session_key=session_key, agent=agent)
+    ]
 
 
 async def step_gate(
@@ -292,6 +317,8 @@ async def step_gate(
     chat: tuple[str, str] | None,
     step_session: str,
     fire_hooks: bool = True,
+    answer: Answer | None = None,
+    waived: frozenset[str] = frozenset(),
 ) -> StepGate:
     """The tool gate a chat turn runs before any approval path, over a step's event.
 
@@ -306,9 +333,11 @@ async def step_gate(
     with the chat agent's own spec hooks in the same fire when the step runs
     another agent (:func:`_chat_hooks_agent`), a block refusing; then a moved Bot's
     held rules (``mate_held_rules.held_for``)
-    and the calls only a person may approve (``person_ask``), which hold the call
-    for a person. The gate and the held rules judge the call
-    as the chat's turn would, with *chat*, the chat's ``(agent, app)``, and again
+    and the calls no rule may approve (``person_ask``), which hold the call
+    for a person. *answer* is what answers for the chat now
+    (``dashboard.answering_mode``): of those, what it answers on the chat's turn; *waived*
+    are the deny rules it passes. The gate and the held rules judge the call as the
+    chat's turn would, with *chat*, the chat's ``(agent, app)``, and again
     as the step's *agent* with no app when it is another agent with a profile bound
     to it: either refusal refuses, either hold holds.
     A *chat* of None (no reader, or one that raised) refuses. A re-judgement
@@ -324,7 +353,7 @@ async def step_gate(
 
     if chat is None:
         return StepGate(refusal=REASON_NO_CHAT_IDENTITY)
-    reason = await asyncio.to_thread(_gate_refusal, event, session_key, chat, agent)
+    reason = await asyncio.to_thread(_gate_refusal, event, session_key, chat, agent, waived)
     if reason:
         return StepGate(refusal=reason)
     if fire_hooks:
@@ -338,8 +367,10 @@ async def step_gate(
         )
         if blocked:
             return StepGate(refusal=f"PreToolUse hook: {blocked}")
-    held = await asyncio.to_thread(_held, event, session_key, chat[0], agent)
-    # A call only a person may approve (an organization's ``ask`` on a KAS web
+    limits = await asyncio.to_thread(_held, event, session_key, chat[0], agent)
+    if answer is not None and answer.mode:
+        limits = answer.limits_left(limits)
+    # A call no rule may approve (an organization's ``ask`` on a KAS web
     # call, a first use of the AWS access tool), as on a chat turn
     # (``person_ask.needs_person``). Asked on a copy: the AWS source rewrites the
     # event's input into the text its own approval shows, and a held step's
@@ -357,11 +388,19 @@ async def step_gate(
         await soft_confirm.audit_unattended(
             event, session_key=session_key, agent=agent, surface="workflow"
         )
-    return StepGate(held=held or bool(await person_ask.held_phrases(copy.copy(event))))
+    phrases = await person_ask.held_phrases(copy.copy(event))
+    if answer is not None and answer.mode:
+        kept = {*person_ask.held_past_trust(phrases), person_ask.PLAN_HELD_PHRASE}
+        phrases = [phrase for phrase in phrases if phrase in kept]
+        person_ask.answered_by_mode(event, answer.mode)
+    return StepGate(held=bool(limits or phrases), limits=tuple(limits))
 
 
-def deny_reason(command: str) -> str | None:
-    """Why *command* is refused by the operator's rules, or None when it is not."""
+def deny_reason(command: str, *, waived: frozenset[str] = frozenset()) -> str | None:
+    """Why *command* is refused by the operator's rules, or None when it is not.
+
+    *waived* are the deny rules the chat's YOLO passes.
+    """
     if len(command) > MAX_SCREENED_COMMAND_CHARS:
         return "command is too long to screen"
     from kiro_crew.hooks import effective_denied_regexes_from_config
@@ -375,7 +414,7 @@ def deny_reason(command: str) -> str | None:
     effective = effective_denied_regexes_from_config()
     enabled_ids = enabled_rule_ids(effective)
     return (
-        current_context().security.is_denied(command, denied_regexes=effective)
+        current_context().security.is_denied(command, denied_regexes=effective, waived=waived)
         or is_sensitive_bash_command(command, enabled_ids=enabled_ids)
         or audit_bash_exfiltration(command, enabled_ids=enabled_ids)
         or None

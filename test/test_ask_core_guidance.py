@@ -148,6 +148,8 @@ def test_the_refusal_recovery_prompt_reroutes_instead_of_stopping(answered):
         "Act on a ruling already made",
         # A refused protected-branch push takes the pull-request path.
         "a refused push to a protected branch goes to a feature branch and a pull request",
+        # A repository reviewed through its own tool keeps that tool's flow.
+        "or to the repository's own review tool where it uses one instead",
     ],
 )
 def test_the_core_names_what_is_not_an_ask(phrase, builder):

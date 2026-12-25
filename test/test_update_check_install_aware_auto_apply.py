@@ -28,7 +28,7 @@ from kiro_crew.platform.update_capability import AutoUpdateEffect
 from kiro_crew.platform.update_provider import CommandProvider, UpdateCheckResult
 
 _GATEWAY_LOGGER = "kiro_crew.slack.gateway"
-_BUILDING = "Auto-update enabled for managed install — building beside it"
+_BUILDING = "Update overnight is on, building the update beside the install"
 _SHUTTING_DOWN = "Auto-update not started: the gateway is shutting down"
 
 

@@ -1055,6 +1055,22 @@ describe('CrewChatWindow', () => {
     expect(mocks.rewind).not.toHaveBeenCalled()
   })
 
+  it('sends the row id with a rewind, and again when a refused one is retried', async () => {
+    detail = { running: false, messages: [
+      { role: 'user', content: 'first', ts: 't1', meta: { mid: 'm1' } }, { role: 'assistant', content: 'a1', ts: 't2' },
+    ] }
+    renderWindow()
+    const box = await screen.findByRole('textbox', { name: 'Message the agent on devbox…' })
+    mocks.crewPeerPost.mockRejectedValueOnce(new Error('peer refused'))
+    await editAndResend('first edit')
+    await waitFor(() => expect(box).toHaveValue('first edit'))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(posted().filter(c => c[0] === 'api/chat/slots/k1/rewind')).toHaveLength(2))
+    for (const call of posted().filter(c => c[0] === 'api/chat/slots/k1/rewind')) {
+      expect(call[1]).toEqual({ ts: 't1', content: 'first edit', at_message_id: 'm1' })
+    }
+  })
+
   it('sends to the PEER slot and stops the PEER turn', async () => {
     renderWindow()
     const box = await screen.findByRole('textbox', { name: 'Message the agent on devbox…' })

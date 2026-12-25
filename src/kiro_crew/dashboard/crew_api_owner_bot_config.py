@@ -137,12 +137,12 @@ def _load_config() -> Any:
     return KiroCrewConfig.load()
 
 
-async def _resolve_bot(request: web.Request) -> tuple[str, Any] | web.Response:
-    """``(config name, loaded config)`` of the Bot the path names, or the refusal."""
+async def _resolve_bot(request: web.Request, cfg: Any = None) -> tuple[str, Any] | web.Response:
+    """``(config name, config)`` of the Bot the path names in *cfg* or a new load, or the refusal."""
     from kiro_crew.dashboard.handlers.members import _member_names_for_slug
 
     slug = request.match_info.get("slug", "")
-    cfg = await asyncio.to_thread(_load_config)
+    cfg = cfg or await asyncio.to_thread(_load_config)
     names = _member_names_for_slug(cfg, slug)
     member = request.query.get("member")
     if member is not None:
@@ -379,7 +379,11 @@ def _bot_twin(twin: Handler, operation: str, step: Step) -> Handler:
         request.match_info["name"] = name
         return await step(request, twin, name, cfg)
 
-    gated = owner_route(_served, operation)
+    return audit_gated(owner_route(_served, operation), twin)
+
+
+def audit_gated(gated: Handler, twin: Handler) -> Handler:
+    """*gated*, answered ``503 audit_unavailable`` while the audit log cannot start."""
 
     async def _logged(request: web.Request) -> web.StreamResponse:
         from kiro_crew.sel import sel, sel_is_warm

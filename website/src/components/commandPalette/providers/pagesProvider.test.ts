@@ -88,7 +88,8 @@ describe('createPagesProvider — registry + extras', () => {
     // Tasks is a real route with no rail surface, the kind of entry this
     // test exists for.
     const { nav, spy } = navigate()
-    const p = createPagesProvider(nav)
+    // Tasks follows Task Runner's switch, which is off until the config says on.
+    const p = createPagesProvider(nav, () => ({ taskrunner: { enabled: true } }))
 
     const arr = await run(p, 'tasks')
     const hit = arr.find((r) => r.title === 'Tasks')

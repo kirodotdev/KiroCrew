@@ -378,6 +378,31 @@ class TestRound2Fixes:
         assert "default-src *" not in csp
 
     @pytest.mark.asyncio
+    async def test_a_url_the_artifact_api_masks_is_never_returned(self, env, monkeypatch) -> None:
+        """A credential in the recorded URL's query: the mint answers not framable,
+        never probes, and returns no remote_url, as the artifact API masks it."""
+        store, app_dir = env
+        meta = webapp_metadata_from_dict({
+            "slug": "terrace",
+            "app_dir": str(app_dir / "missing"),
+            "deploy_target": {
+                "public_url": f"https://d1.cloudfront.net/terrace/?token={github_classic(seed=7)}"
+            },
+            "lifecycle": {"status": "live"},
+        })
+        store.create(slug="cred-app", name="Cred", kind="webapp", content="app", webapp_metadata=meta)
+        probed: list[str] = []
+
+        async def _framable(url: str) -> bool:
+            probed.append(url)
+            return True
+
+        monkeypatch.setattr(wp, "_remote_framable", _framable)
+        resp = await wp.api_artifact_app_preview(_req({"slug": "cred-app"}))
+        assert _body(resp) == {"available": False, "remote_framable": False}
+        assert probed == []
+
+    @pytest.mark.asyncio
     async def test_unsupported_platform_reports_unavailable(self, env, monkeypatch) -> None:
         """Where the local copy is off, a direct-local mint is an ordinary
         miss carrying remote_framable (the card's remote fallback), any other
@@ -393,7 +418,11 @@ class TestRound2Fixes:
 
         monkeypatch.setattr(wp, "_remote_framable", _framable)
         resp = await wp.api_artifact_app_preview(_req({"slug": "plat-app"}))
-        assert _body(resp) == {"available": False, "remote_framable": True}
+        assert _body(resp) == {
+            "available": False,
+            "remote_framable": True,
+            "remote_url": "https://d1.cloudfront.net/terrace/",
+        }
         proxied = _req({"slug": "plat-app"}, headers={"X-Forwarded-For": "203.0.113.7"})
         assert _body(await wp.api_artifact_app_preview(proxied)) == {"available": False}
         assert probed == ["https://d1.cloudfront.net/terrace/"]
@@ -612,6 +641,7 @@ class TestRound7Fixes:
         class _Resp:
             def __init__(self, headers):
                 self.headers = headers
+                self.status = 200
 
             async def __aenter__(self):
                 return self
@@ -636,6 +666,9 @@ class TestRound7Fixes:
                 return _Resp(self._h)
 
         url = "https://dtest0000000.cloudfront.net/x/"
+        # The probe runs only for a host this install deployed (deployed_hosts).
+        monkeypatch.setattr(wp, "is_deployed_host", lambda h: h == "dtest0000000.cloudfront.net")
+        monkeypatch.setattr(wp, "_REMOTE_FRAME_SUPPORTED", True)
         monkeypatch.setattr(
             wp.aiohttp, "ClientSession",
             lambda **kw: _Session({"X-Frame-Options": "SAMEORIGIN"}))

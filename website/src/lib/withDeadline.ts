@@ -19,12 +19,22 @@
  * ladder so a 429 recovers instead of reading as an absence of matches.
  */
 
+import { ApiError } from '../api/apiError'
+
 /** An `Error` and not a `DOMException`, which the abort reason would otherwise be:
  *  the i18n gate exempts `Error` as a diagnostic callee, `DOMException` it reports. */
 function timeoutReason(): Error {
   const e = new Error('deadline exceeded')
   e.name = 'TimeoutError'
   return e
+}
+
+/** What a bound may keep of the attempt's own rejection. */
+export interface DeadlineOptions {
+  /** A non-2xx the server already answered stays that refusal (an `ApiError`) when
+   *  the deadline cuts only its body: the status is the verdict, the body its
+   *  explanation. Off by default, where a caller names the timeout's own cause. */
+  keepRefusal?: boolean
 }
 
 /** Run `attempt` under a deadline, rejecting with TimeoutError if it has not
@@ -38,6 +48,7 @@ export function withDeadline<T>(
   ms: number,
   outer: AbortSignal | undefined,
   attempt: (signal: AbortSignal) => Promise<T>,
+  { keepRefusal = false }: DeadlineOptions = {},
 ): Promise<T> {
   const ac = new AbortController()
   // Set when the deadline fires. The rejection is decided by this, not by the
@@ -64,7 +75,7 @@ export function withDeadline<T>(
   try {
     return attempt(ac.signal).then(
       (value) => { release(); return value },
-      (e: unknown) => { release(); throw expired ?? e },
+      (e: unknown) => { release(); throw expired && !(keepRefusal && e instanceof ApiError) ? expired : e },
     )
   } catch (e) {
     release()   // a synchronous throw never reaches the handlers above

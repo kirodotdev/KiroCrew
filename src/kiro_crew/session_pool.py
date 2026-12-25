@@ -22,11 +22,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew import kiro_cli
-from kiro_crew.agent_sdk.kas_floor_wait import (
-    await_kas_floor_verdict,
-    note_warm_pool_start_failed,
-    warm_pool_start_held,
-)
+from kiro_crew.agent_sdk.kas_floor_wait import note_warm_pool_start_failed, warm_pool_start_held
 from kiro_crew.config.loader import resolve_agent_identity
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 
@@ -355,6 +351,11 @@ class WarmSessionPool:
         await self._ensure_background_unless_lazy()
         self._deps.logger.info("Background session ready")
 
+        # This start runs in its caller's task, which ``close_all`` does not
+        # cancel; a close that began during the awaits above has already
+        # cancelled the pool's tasks, so a fill or loop made now outlives it.
+        if getattr(self._owner, "final_drain_started", False) is True:
+            return
         if self._pool_size:
             task = asyncio.create_task(self._owner._fill_warm_pool())
             self._owner._background_tasks.add(task)
@@ -444,9 +445,6 @@ class WarmSessionPool:
                 # identity change is discarded at the enqueue re-check below
                 # rather than seeded behind the drain, and refused on age at
                 # claim time, whatever order it and the teardown run in.
-                # A defaulted KAS waits (bounded) for the kiro-cli floor first, so a
-                # pooled process is never KAS on a kiro-cli that rejects it.
-                await await_kas_floor_verdict()
                 async with self._pool_fill_lock:
                     factory = self._owner._provider_factory
                     if factory is None or self._warm_pool.qsize() >= self._pool_size:

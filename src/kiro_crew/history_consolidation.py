@@ -70,8 +70,13 @@ from kiro_crew.history_consolidation_selection import (
     _record_rotation,
     _relevance_scores,
     _select_semantic_block,
+    _select_semantic_rows,
+    _SemanticSelection,
 )
-from kiro_crew.history_consolidation_skills import _session_touched_sensitive
+from kiro_crew.history_consolidation_skills import (
+    _rotated_session_touched_sensitive,
+    _session_touched_sensitive,
+)
 from kiro_crew.history_consolidation_span import (  # noqa: F401 - facade re-exports
     _CONSOLIDATION_DEFERRED,
     _CONSOLIDATION_EMPTY,
@@ -108,6 +113,7 @@ from kiro_crew.skills_dedupe import (
     VERDICT_NEW,
     VERDICT_UPDATE,
 )
+from kiro_crew.skills_drafting import skill_drafting
 from kiro_crew.skills_script_validator import validate_skill_script
 from kiro_crew.vector_memory_constants import (
     _MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS,
@@ -1315,7 +1321,9 @@ class HistoryConsolidator:
             return total, unconsolidated, False
         if not self.retry_eligible(key, message_count=total):
             return None
-        sensitive = self._log.read_newest_first(key, _session_touched_sensitive)
+        sensitive = self._log.read_newest_first(
+            key, _session_touched_sensitive
+        ) or _rotated_session_touched_sensitive(self._log, key)
         return total, unconsolidated, sensitive
 
     async def _session_end_pass(self, key: str, claim: _CountClaim) -> None:
@@ -1488,7 +1496,9 @@ class HistoryConsolidator:
         if remaining < 1:
             return True
         messages = await asyncio.to_thread(self._log._read_messages, key)
-        if _session_touched_sensitive(messages):
+        if _session_touched_sensitive(messages) or await asyncio.to_thread(
+            _rotated_session_touched_sensitive, self._log, key
+        ):
             self._logger.info("consolidate_now skipped for %s: sensitive session", key)
             return True
         first_pass = True
@@ -1501,7 +1511,9 @@ class HistoryConsolidator:
                 # deliberately consolidates a sensitive session for memory and
                 # suppresses only skill synthesis.
                 messages = await asyncio.to_thread(self._log._read_messages, key)
-                if _session_touched_sensitive(messages):
+                if _session_touched_sensitive(messages) or await asyncio.to_thread(
+                    _rotated_session_touched_sensitive, self._log, key
+                ):
                     self._logger.info(
                         "consolidate_now stopped for %s: session turned sensitive mid-drain",
                         key,
@@ -1561,7 +1573,9 @@ _BOUND_FOR_IMPORTERS = (
     _record_rotation,
     _relevance_scores,
     _select_semantic_block,
+    _select_semantic_rows,
     _semantic_snapshot,
+    _SemanticSelection,
     authored_lesson_applies,
     background_turn,
     copy,
@@ -1579,6 +1593,7 @@ _BOUND_FOR_IMPORTERS = (
     redact_exfiltration_urls,
     run_in_embed_pool,
     scope_is_admissible,
+    skill_drafting,
     strip_image_refs,
     timezone,
     uuid,
@@ -1604,6 +1619,7 @@ _SURFACE = frozenset().union(globals(), *(vars(_sys.modules[o]) for o in _OWNERS
     for n, m in vars(HistoryConsolidator).items()
     if getattr(m, "__module__", None) in _MEMBER_OWNERS
 }
+_SURFACE -= {"_ask_and_stage"}  # a helper the split file lacked: private to its owner
 # Callers import the class from ``kiro_crew.history``, the path it is named by; set here so
 # the name holds however the class is first imported (that facade loads this on first use).
 HistoryConsolidator.__module__ = "kiro_crew.history"

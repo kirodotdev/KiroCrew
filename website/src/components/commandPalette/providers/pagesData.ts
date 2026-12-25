@@ -24,7 +24,7 @@ import { PREVIEW_WEBHOOKS } from '../../../utils/previewFlags'
  * preview-gated one has to carry and be filtered on its own flag — otherwise
  * hiding a surface from the rail would smuggle it back in through ⌘K.
  */
-export const EXTRA_PAGES: readonly { key: string; route: string; previewFlag?: string; configSwitch?: string }[] = [
+export const EXTRA_PAGES: readonly { key: string; route: string; previewFlag?: string; configSwitch?: string; configSwitchDefault?: boolean }[] = [
   // The App Store surface is `hiddenFromNav` (it renders as the Apps-header
   // "Explore" accent link, not a rail row), so it must be listed here to
   // stay reachable from the palette.
@@ -45,7 +45,10 @@ export const EXTRA_PAGES: readonly { key: string; route: string; previewFlag?: s
   { key: 'logs', route: '/logs' },
   // `/tasks` redirects to Task Runner, so it carries Task Runner's switch and
   // leaves Search Everywhere with it.
-  { key: 'tasks', route: '/tasks', configSwitch: BUILTIN_SURFACE_NAV.projects.configSwitch },
+  {
+    key: 'tasks', route: '/tasks', configSwitch: BUILTIN_SURFACE_NAV.projects.configSwitch,
+    configSwitchDefault: BUILTIN_SURFACE_NAV.projects.configSwitchDefault,
+  },
   { key: 'mc-agents', route: '/mc-agents' },
   { key: 'instances', route: '/instances' },
 ]

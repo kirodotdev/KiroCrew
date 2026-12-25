@@ -12,7 +12,6 @@ app-specific fields.
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import re
 import sys  # noqa: F401 -- callers patch manifest.sys.platform, which PlatformConfig reads
@@ -446,6 +445,34 @@ def app_endpoint_allowed(
     return False
 
 
+#: The separator of a URL path (never a filesystem path), as the router splits it.
+_URL_PATH_SEP = "/"
+
+
+def api_entry_errors(app_name: str, entries: list[str]) -> list[str]:
+    """Refuse a ``permissions.api`` prefix entry that names fewer than two path
+    segments before its first ``*``.
+
+    ``dashboard.token_auth_app_scope._api_pattern_matches`` reads such an entry
+    (``*``, ``/*``, ``/api``, ``/api/*``, ``/api*``, ``/a*``, ``/*/*``) as a grant of
+    every dashboard route. An ``=`` exact entry names one path and is kept, and so is
+    an inner one-segment ``*`` after two literal segments (``/api/crons/*/enable``).
+    """
+    errors: list[str] = []
+    for entry in entries:
+        pattern = entry.strip()
+        # A blank entry matches nothing at runtime, and an ``=`` entry names one path.
+        if not pattern or pattern.startswith("="):  # EXACT_API_ENTRY_MARK
+            continue
+        literal = pattern.split("*", 1)[0]
+        if len([seg for seg in literal.split(_URL_PATH_SEP) if seg]) < 2:
+            errors.append(
+                f"permissions.api entry {entry!r} covers too wide a prefix: name at "
+                f"least two path segments before any '*', such as '/api/apps/{app_name}/*'"
+            )
+    return errors
+
+
 #: Bounds for top-level config ownership declarations. These mirror the generic
 #: foreign-manifest container and key bounds in ``apps.plugin_import`` so every
 #: manifest-facing parser retains the same maximum amount of untrusted input.
@@ -764,6 +791,7 @@ class AppManifest:
         # UI overlay validation
         errors.extend(self.ui.frame_source_errors())
         errors.extend(self.permissions.list_errors())
+        errors.extend(api_entry_errors(self.name, self.permissions.api))
         seen_overlay_ids: set[str] = set()
         for overlay in self.ui.overlays:
             if not overlay.id:
@@ -1507,7 +1535,7 @@ NODE_ENTRY_POINT_SUFFIXES: tuple[str, ...] = (".js", ".mjs", ".cjs")
 
 #: The suffix the backend spawn launches as a shell script (``backend.type:
 #: "exec"`` chooses the same branch by declaration, and so does an extensionless
-#: executable whose first line is a shebang naming no ``python``).
+#: file whose first line is a shebang naming no ``python``).
 SHELL_ENTRY_POINT_SUFFIX = ".sh"
 
 
@@ -1522,28 +1550,29 @@ def spawn_launches_entry_point_as_python(manifest: AppManifest, app_root: Path) 
     transport block after the launch is built) -- and a node or shell child gets
     none of the three: its dependencies land beside it, unreachable. Mirrors the
     spawn's own dispatch (``_start_app_backend_body``, ``_is_shell_entry``): an
-    explicit ``backend.type`` of ``node`` or ``exec``, a node suffix, or ``.sh``
-    is not Python; an extensionless EXECUTABLE whose first line is a shebang
-    naming no ``python`` is a shell launcher; everything else -- ``.py``, a dotted
+    explicit ``backend.type`` alone decides, and only ``node`` and ``exec`` are
+    not Python. With none, a node suffix or ``.sh`` is not Python; an
+    extensionless file whose first line is a shebang naming no ``python`` is a
+    shell launcher, executable or not; everything else -- ``.py``, a dotted
     file name such as ``server.main``, an extensionless script the spawn feeds
     to the interpreter -- is Python. Asked of the tree the spawn will resolve
-    the name under, like :func:`file_entry_point_refusal`; an extensionless
-    entry that is not there yet is judged by name alone.
+    the name under; an extensionless entry :func:`file_entry_point_refusal`
+    refuses, one that is not there yet included, is judged by name alone.
     """
     entry_point = manifest.backend.entryPoint
-    if manifest.backend.type in ("node", "exec"):
-        return False
+    if manifest.backend.type:
+        return manifest.backend.type not in ("node", "exec")
     if entry_point.endswith(NODE_ENTRY_POINT_SUFFIXES) or entry_point.endswith(
         SHELL_ENTRY_POINT_SUFFIX
     ):
         return False
     if "." in entry_point.rsplit("/", 1)[-1]:
         return True
-    entry = app_root / entry_point
+    # Never open what the spawn would refuse: a FIFO with no writer blocks the open.
+    if file_entry_point_refusal(entry_point, app_root):
+        return True
     try:
-        if not os.access(entry, os.X_OK):
-            return True
-        with open(entry, "rb") as fh:
+        with open(app_root / entry_point, "rb") as fh:
             first_line = fh.readline(256)
     except OSError:
         return True

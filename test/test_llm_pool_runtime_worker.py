@@ -16,6 +16,7 @@ import pytest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
 from kiro_crew.agent_sdk import backends as acp_backends
+from kiro_crew.agent_sdk.engine_sign_in import api_key_identity
 from kiro_crew.knowledge import llm_pool as llm_pool_mod
 from kiro_crew.knowledge import llm_pool_runtime as runtime_mod
 from kiro_crew.knowledge.extractor import EntityExtractor
@@ -222,12 +223,18 @@ class TestTheRoute:
     def test_a_kas_pick_runs_on_kas_while_chats_run_another_harness(self):
         assert _get_acp_backend(_config(), sessions=FakeSessions(), pick_key=KEY) == KAS
 
-    def test_without_the_gateway_it_falls_back_as_before(self):
-        assert _get_acp_backend(_config(), pick_key=KEY) == KIRO
+    def test_without_the_gateway_a_kas_pick_is_refused(self):
+        # No session manager to run KAS on, and no Kiro CLI harness to fall back to.
+        with pytest.raises(KnowledgeHarnessUnavailable):
+            _get_acp_backend(_config(), pick_key=KEY)
 
-    @pytest.mark.parametrize("pick", [None, "kiro", CLAUDE], ids=["no-pick", "kiro", "claude"])
-    def test_only_an_explicit_kas_pick_starts_it(self, pick):
+    @pytest.mark.parametrize("pick", [None, CLAUDE], ids=["no-pick", "claude"])
+    def test_only_a_kas_pick_starts_it(self, pick):
         assert _get_acp_backend(_config(pick), sessions=FakeSessions(), pick_key=KEY) != KAS
+
+    def test_a_stored_kiro_pick_runs_on_kas_as_a_kas_pick_does(self):
+        # The removed Kiro CLI harness's id reads as KAS (``backend_from_stored``).
+        assert _get_acp_backend(_config("kiro"), sessions=FakeSessions(), pick_key=KEY) == KAS
 
     def test_a_pool_without_the_key_never_starts_it(self):
         assert _get_acp_backend(_config(), sessions=FakeSessions()) == CLAUDE
@@ -413,32 +420,6 @@ class TestTheBatchStops:
         assert str(caught.value) == str(refusal)
         assert runtimes.built == []
 
-    @pytest.mark.asyncio
-    async def test_the_spawn_waits_for_the_kas_floor_verdict(self, monkeypatch, toolless, runtimes):
-        verdict = asyncio.Event()
-        waited = []
-
-        async def _wait(*, member=False):
-            waited.append(member)
-            await verdict.wait()
-
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_floor_wait.await_kas_floor_verdict", _wait)
-        pool = _pool(FakeSessions())
-        try:
-            send = asyncio.ensure_future(pool.send("chunk"))
-            await async_wait_until(
-                lambda: waited,
-                timeout=default_timeout(),
-                describe=lambda: f"spawn waiting on the floor verdict: {waited=}",
-            )
-            assert runtimes.built == []
-            verdict.set()
-            assert await asyncio.wait_for(send, timeout=default_timeout()) == REPLY
-        finally:
-            verdict.set()
-            await pool.shutdown()
-        assert len(runtimes.built) == 1
-
 
 class TestTheProcessIsRetired:
     @pytest.mark.asyncio
@@ -473,6 +454,87 @@ class TestTheProcessIsRetired:
             await pool.shutdown()
         assert runtimes.built[1].spawn_identity == "store-b"
         assert first.kills
+
+    @pytest.mark.asyncio
+    async def test_a_replaced_key_spawns_a_new_process_for_one_handed_the_old_key(
+        self, monkeypatch, toolless, runtimes
+    ):
+        # The account readings carry no key (FakeSessions.identity stays "store-a", as
+        # beside a relocated, unreadable or social-login store): only the key the
+        # launch handed, as its harness recorded it, shows the replacement.
+        key_signs_in = {"now": True}
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.api_key_sign_in_applies",
+            lambda environ, *, warn=True: key_signs_in["now"],
+        )
+        monkeypatch.setenv("KIRO_API_KEY", "key-old")
+        handed = PoolKasRuntime()
+        handed.manager = FakeSessions()
+        await handed.get_bg_session()
+        first = runtimes.built[0]
+        # As the launch records it: Crew's engine, signed in with the key it was handed.
+        first.acp_backend = KAS
+        first._kas_engine_bundle, first._kas_machine_auth, first._kas_host_auth = True, None, False
+        first._harness_resolved = SimpleNamespace(
+            spawn_api_key_identity=api_key_identity("key-old")
+        )
+        await handed.get_bg_session()
+        assert len(runtimes.built) == 1, "the same key: the process is kept"
+        first.busy = True
+        monkeypatch.setenv("KIRO_API_KEY", "key-new")
+        await handed.get_bg_session()
+        assert len(runtimes.built) == 2, "the key it was handed is replaced: a new process"
+        assert runtimes.opened[-1].runtime is runtimes.built[1]
+        assert first.alive, "its running session finishes first"
+        first.busy = False
+        await handed.reap_retired()
+        assert first.kills == ["retired knowledge pool runtime drained"]
+        # Crew-owned: the stored sign-in signs it in, so no key was handed.
+        key_signs_in["now"] = False
+        crew_owned = PoolKasRuntime()
+        crew_owned.manager = FakeSessions()
+        await crew_owned.get_bg_session()
+        kept = runtimes.built[-1]
+        kept.acp_backend = KAS
+        kept._kas_engine_bundle, kept._kas_machine_auth, kept._kas_host_auth = True, None, True
+        kept._harness_resolved = SimpleNamespace(spawn_api_key_identity="")
+        monkeypatch.setenv("KIRO_API_KEY", "key-newer")
+        await crew_owned.get_bg_session()
+        assert len(runtimes.built) == 3, "a process never handed the key is kept"
+        assert runtimes.opened[-1].runtime is kept
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "host_auth", [True, False], ids=["the-key-now-signs-in", "the-stored-sign-in-now-signs-in"]
+    )
+    async def test_a_launch_that_would_sign_in_otherwise_spawns_a_new_process(
+        self, monkeypatch, toolless, runtimes, host_auth
+    ):
+        # A priority switch changes no credential, so the spawn stamp still matches the
+        # live one; the spawn's own sign-in rule, asked again, sees it. The owner its
+        # launch recorded: the stored sign-in unless the key signs in.
+        now = {"key": not host_auth}
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.api_key_sign_in_applies",
+            lambda environ, *, warn=True: now["key"],
+        )
+        runtime = PoolKasRuntime()
+        runtime.manager = FakeSessions()
+        await runtime.get_bg_session()
+        first = runtimes.built[0]
+        first._kas_engine_bundle, first._kas_machine_auth = True, None
+        first._kas_host_auth = host_auth
+        await runtime.get_bg_session()
+        assert len(runtimes.built) == 1, "nothing changed: the process is kept"
+        first.busy = True
+        now["key"] = not now["key"]
+        await runtime.get_bg_session()
+        assert len(runtimes.built) == 2, "a launch now signs in otherwise: a new process"
+        assert runtimes.opened[-1].runtime is runtimes.built[1]
+        assert first.alive, "its running session finishes first"
+        first.busy = False
+        await runtime.reap_retired()
+        assert first.kills == ["retired knowledge pool runtime drained"]
 
     @pytest.mark.asyncio
     async def test_a_retired_process_a_session_runs_on_is_killed_once_drained(

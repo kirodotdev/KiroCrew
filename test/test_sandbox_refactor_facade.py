@@ -74,8 +74,10 @@ from kiro_crew import (
     sandbox_precreate,
     sandbox_probe,
     sandbox_rlimit,
+    sandbox_run_dir,
     sandbox_seals,
     sandbox_seatbelt,
+    sandbox_session_services,
     sandbox_slice,
     sandbox_spawn,
     sandbox_staging,
@@ -106,6 +108,8 @@ _CARVED: dict[str, ModuleType] = {
         sandbox_aliases,
         sandbox_staging,
         sandbox_workspace,
+        sandbox_run_dir,
+        sandbox_session_services,
         sandbox_argv,
         sandbox_artifact_sweep,
         sandbox_delegation,
@@ -210,6 +214,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
         _linked_kiro_hook_files _LINK_WARNED _LINK_WARNED_MAX _warn_link_once
+        _broken_hook_link_seals
         """.split()),
     "kiro_crew.sandbox_aliases": tuple("""
         _CREW_ALIAS_TOLERATED_LEAVES _CREW_ALIAS_CHAIN_DEGRADE_LEAVES _CREW_HARDLINK_REFUSED_LEAVES
@@ -252,17 +257,22 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _bound_agent_workspace_matches bound_agent_workspace_target BoundWorkspaceMismatch
         resolve_bound_session_workspace
         """.split()),
-    "kiro_crew.sandbox_argv": tuple("""
+    "kiro_crew.sandbox_run_dir": tuple("""
         _LAUNCHER_MAX_AGE_SECONDS _SANDBOX_ARTIFACT_PREFIX _LAUNCHER_SCRIPT_SUFFIX
         _SEATBELT_PROFILE_SUFFIX _PI_GATE_ARTIFACT_PREFIX _PI_GATE_ARTIFACT_SUFFIXES
         _WINDOWS_MASK_PLAN_SUFFIX
         _RUN_DIR_ARTIFACTS _DSH_GATE_ARTIFACT_PREFIX _DSH_PATCH_ARTIFACT_PREFIX
         _DSH_GATE_ARTIFACT_SUFFIXES _PI_GATE_DIR_ARTIFACTS _LEGACY_LAUNCHER_DIR
-        _resolve_agent_executable _ssh_supports_accept_new _runtime_dir_is_durable
-        _SESSION_SERVICE_DIR_LEAVES _BUS_ADDRESS_ENV_KEYS _session_service_endpoints
-        _precreate_service_dir _SESSION_SERVICES_KEPT session_services_kept
-        namespace_launcher_script_dir
-        _ensure_run_dir _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
+        namespace_launcher_script_dir _ensure_run_dir
+        """.split()),
+    "kiro_crew.sandbox_session_services": tuple("""
+        _runtime_dir_is_durable _SESSION_SERVICE_DIR_LEAVES _BUS_ADDRESS_ENV_KEYS
+        _session_service_endpoints _precreate_service_dir _SESSION_SERVICES_KEPT
+        session_services_kept
+        """.split()),
+    "kiro_crew.sandbox_argv": tuple("""
+        _resolve_agent_executable _ssh_supports_accept_new
+        _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
         _carveout_probes _plan_cwd _live_plan_host _spawn_plan _build_launcher_script
         _build_seatbelt_profile namespace_argv _pinned_env_bin sandbox_exec_argv
         _sandbox_env_scrub_keys _sandbox_env_unset_args
@@ -384,6 +394,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         RLIMIT_PROFILE_SESSION_HOST RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST RLIMIT_PROFILE_EXTRACTOR _EXTRACTOR_MAX_AS_BYTES
         _EXTRACTOR_MAX_CPU_SECS _EXTRACTOR_MAX_NOFILE RLIMIT_PROFILE_NONE _PROFILE_OOM_BIAS
         _SHIM_ARGV_SEPARATOR _SHIM_CHDIR_FD_FLAG _SHIM_CTTY_FD_FLAG _SHIM_ARGV_CACHE
+        _SHIM_GROUP_ANCHOR_FD_FLAG
         _SHIM_UNAVAILABLE_LOGGED _rlimit_spec spawn_shim_argv _shim_prefix_entering_fd
         _pass_fds_including _preexec_for_profile _resolve_spawn_target _pinned_spawn_path
         _needs_path_search create_subprocess_limited _prepare_limited_spawn run_limited
@@ -437,20 +448,23 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_aliases",
             "kiro_crew.sandbox_launcher",
             "kiro_crew.sandbox_leaves",
+            "kiro_crew.sandbox_run_dir",
             "kiro_crew.sandbox_seals",
             "kiro_crew.sandbox_seatbelt",
+            "kiro_crew.sandbox_session_services",
             "kiro_crew.sandbox_staging",
             "kiro_crew.sandbox_tiers",
             "kiro_crew.sandbox_workspace",
         }
     ),
     "kiro_crew.sandbox_artifact_sweep": frozenset(
-        {"kiro_crew.sandbox_argv", "kiro_crew.sandbox_mount_sweep"}
+        {"kiro_crew.sandbox_mount_sweep", "kiro_crew.sandbox_run_dir"}
     ),
     "kiro_crew.sandbox_delegation": frozenset(
         {
             "kiro_crew.sandbox_argv",
             "kiro_crew.sandbox_precreate",
+            "kiro_crew.sandbox_run_dir",
             "kiro_crew.sandbox_tiers",
         }
     ),
@@ -483,6 +497,8 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_delegation",
             "kiro_crew.sandbox_probe",
             "kiro_crew.sandbox_rlimit",
+            "kiro_crew.sandbox_run_dir",
+            "kiro_crew.sandbox_session_services",
             "kiro_crew.sandbox_slice",
             "kiro_crew.sandbox_tiers",
             "kiro_crew.sandbox_unavailable",
@@ -1481,7 +1497,9 @@ _LAYERED: dict[str, frozenset[str]] = {
     "kiro_crew.sandbox_launcher_parts.sealed_roots": frozenset(
         {"kiro_crew.sandbox_launcher_program"}
     ),
-    "kiro_crew.sandbox_launcher_parts.exec_lockdown": frozenset(),
+    "kiro_crew.sandbox_launcher_parts.exec_lockdown": frozenset(
+        {"kiro_crew.sandbox_launcher_program"}
+    ),
     "kiro_crew.sandbox_launcher": frozenset({"kiro_crew.sandbox_plan"}),
     "kiro_crew.sandbox_seatbelt": frozenset({"kiro_crew.sandbox_plan"}),
 }

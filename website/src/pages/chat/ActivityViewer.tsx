@@ -56,6 +56,7 @@ const RemoteGitPanel = lazyRetry(() => import('./RemoteGitPanel'), {
 import SessionSummaryTab from './SessionSummaryTab'
 import ThinkingBlock from './ThinkingBlock'
 import { SubagentToolCalls } from './SubagentToolCalls'
+import RunBackgroundJobs from '../../components/RunBackgroundJobs'
 import { followsAfterScroll, tailPosition, type TailPosition } from './tailFollow'
 import { i18nT } from '../../i18n/t'
 import { isNeverStarted, neverStartedKind, queuedWaitText } from './subagentQueuedReason'
@@ -178,6 +179,8 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
   // Auto-collapse when transitioning to done (not on mount)
   const wasDone = useRef(isDone)
   useEffect(() => {
+    // Its agent works again: a running card shows its output and has no control to unfold it.
+    if (!isDone && wasDone.current) { wasDone.current = false; setCollapsed(false) }
     if (isDone && !wasDone.current) { const t = setTimeout(() => setCollapsed(true), 2000); wasDone.current = true; return () => clearTimeout(t) }
   }, [isDone])
   const isRunning = a.status === 'running' || a.status === 'tool'
@@ -347,9 +350,11 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
   const neverStarted = neverStartedKind(a.error)
   const errorMessage = neverStarted === 'memory_pressure'
     ? i18nT('pages.chat.activityViewer.never_started_memory_pressure_reason')
-    : neverStarted === 'low_memory'
-      ? i18nT('pages.chat.activityViewer.never_started_low_memory_reason')
-      : a.error
+    : neverStarted === 'lane_share'
+      ? i18nT('pages.chat.activityViewer.never_started_lane_share_reason')
+      : neverStarted === 'low_memory'
+        ? i18nT('pages.chat.activityViewer.never_started_low_memory_reason')
+        : a.error
   // The rewording is for the reader; "Ask the agent" still hands off the
   // backend terminal, so the agent sees what the gate actually reported.
   const errorReport: ErrorReport | undefined = neverStarted && a.error
@@ -517,6 +522,9 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
         </div>
       </div>
       <SubagentToolCalls a={a} slot={slot} isRunning={isRunning} />
+      {/* A spawn_run run's KAS background jobs, each with its Stop.
+          Hand-off on: nothing in this panel is unsaved. */}
+      {isRunning && !isNative && !a.engine && <RunBackgroundJobs source="spawn" id={a.id} askAgent className="px-3 pb-2" />}
       {/* Error details — a backend-reported subagent failure, so it takes the
           shared notice (hand-off on: nothing in this panel is unsaved). */}
       {a.error && (

@@ -38,6 +38,11 @@ from kiro_crew.dashboard.handlers.pod_host_sign_in import (
     api_pod_host_sign_in_refused,
     api_pod_host_sign_in_token,
 )
+from kiro_crew.dashboard.handlers.pod_sign_in import (
+    api_pod_sign_in_get,
+    api_pod_sign_in_remove,
+    api_pod_sign_in_save,
+)
 from kiro_crew.dashboard.handlers.relay_viewer import (
     api_relay_viewer_browser_open,
     api_relay_viewer_crews,
@@ -276,6 +281,11 @@ def register(app: web.Application) -> None:
     # liveness source for that lane (the EC2 lane's is the Instances registry).
     app.router.add_get("/api/cloud/launch/{id}/task", handlers_cloud.api_cloud_launch_task)
     app.router.add_post("/api/cloud/launch/{id}/cancel", handlers_cloud.api_cloud_launch_cancel)
+    # Forgets an app's host whose removal kept failing: its own path, so an app page
+    # can declare it without the launch, cancel and delete routes.
+    app.router.add_post(
+        "/api/cloud/launch/{id}/forget", handlers_cloud_launch_close.api_cloud_launch_forget
+    )
     app.router.add_post("/api/cloud/launch/{id}/signin", handlers_cloud.api_cloud_launch_signin)
     # Re-runs ONLY the sign-in step on a crew that ended up unsigned; never
     # re-provisions (see api_cloud_launch_signin_restart).
@@ -304,3 +314,8 @@ def register(app: web.Application) -> None:
     # only the named pod's gateway process on this gateway's unix socket.
     app.router.add_post("/api/pods/host-sign-in/token", api_pod_host_sign_in_token)
     app.router.add_post("/api/pods/host-sign-in/refused", api_pod_host_sign_in_refused)
+    # How the pods `kirocrew pod up` starts sign in, and the Kiro API key they use.
+    # The machine owner sets the key; an app granted these routes changes the mode only.
+    app.router.add_get("/api/pods/sign-in", api_pod_sign_in_get)
+    app.router.add_post("/api/pods/sign-in", api_pod_sign_in_save)
+    app.router.add_post("/api/pods/sign-in/remove", api_pod_sign_in_remove)

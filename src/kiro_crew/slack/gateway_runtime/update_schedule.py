@@ -3,8 +3,8 @@
 The scheduled update checks (provider-driven and the legacy layout-aware one) only
 stage a managed-venv build or announce an update. The one unattended restart is
 the overnight update (:mod:`kiro_crew.update_overnight`), which the coordinator loop
-runs after its midnight check; it restarts even while work runs, after a short
-grace, and the chats it cuts resume after the restart.
+runs after its midnight check; it restarts even while work runs, without
+waiting, and the chats it cuts resume after the restart.
 Also here: the effect an update would have, the in-flight-work census, and the
 callback drain and pause release the user-clicked restart takes
 (:mod:`kiro_crew.restart_admission`).
@@ -502,8 +502,9 @@ async def _look_again_tonight(
 
     A version installed after the night's first look (an install manager's sweep
     at 01:46, say) still comes in that night rather than the next. No update check
-    runs here, so the looks add no network call: ``run_night`` reads what is
-    installed or staged. Returns the window end while it is still open, else None.
+    runs here: ``run_night`` reads what is installed or staged, and only a headless
+    Windows desktop install that finds a version stages its installer before the
+    restart. Returns the window end while it is still open, else None.
     """
     from kiro_crew import update_overnight
 
@@ -519,7 +520,7 @@ async def _look_again_tonight(
         # The one line a night stays one line: a look that found the same nothing
         # logs below the default level.
         log = logger.info if outcome == last else logger.warning
-        log("Overnight update (look again): %s", outcome)
+        log("Overnight update (look again): %s", update_overnight.said(outcome))
     return open_end
 
 
@@ -549,6 +550,8 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
         # Time a night spent looking again, taken off the next full check's wait so
         # the looks do not push the regular check later.
         looked = 0.0
+        # When this check began: the wait logs a night whose window ended during it.
+        checked_from = update_overnight._wall()
         try:
             await self._check_for_updates()
             # A staging build put off for now (busy, memory still preparing) keeps
@@ -563,7 +566,7 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
                 )
                 # One line a night, kept at the default log level: why a night
                 # did or did not bring an update in is what a person asks next.
-                logger.warning("Overnight update: %s", outcome)
+                logger.warning("Overnight update: %s", update_overnight.said(outcome))
                 if not self._update_apply_deferred:
                     started = update_overnight._wall()
                     window_end = await self._look_again_tonight(outcome, window_end)
@@ -582,7 +585,9 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
             # The short retry, inside the same night: the window stays this night's.
             window_end = await update_overnight.retry_in_window(delay, window_end)
             continue
-        window_end = await update_overnight.sleep_until_next(delay, handled=handled)
+        window_end = await update_overnight.sleep_until_next(
+            delay, handled=handled, since=checked_from
+        )
 
 
 async def _check_for_updates(self: GatewayOrchestrator) -> None:
@@ -1075,7 +1080,7 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
                     # be cancelled moments later, before its outcome is audited.
                     logger.info("Auto-update not started: the gateway is shutting down")
                     return
-                logger.info("Auto-update enabled for managed install — building beside it")
+                logger.info("Update overnight is on, building the update beside the install")
                 await self._auto_apply_wheel_update(
                     str(info.get("channel") or ""), str(info.get("latest_version") or "")
                 )

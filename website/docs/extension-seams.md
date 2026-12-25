@@ -9,14 +9,15 @@ The backend has the sibling mechanism, Composed Platform Providers: see
 [`docs/system-specs/modules/platform-context.md`](../../docs/system-specs/modules/platform-context.md).
 The two are independent. Nothing here reads `CONTRACT_VERSION`.
 
-## The twenty registry seams
+## The twenty-one registry seams
 
 Each entry is one registrar the edition may call, paired with the reader the core
-already calls. `src/extensions.ts` names exactly these twenty in its header.
+already calls. `src/extensions.ts` names exactly these twenty-one in its header.
 `src/test/extensionSeams.test.tsx` exercises each one except the source-provider
 seam (`src/test/sourceProviderSeam.test.ts`), the Feature Preview row seam
-(`src/pages/settings/FeaturePreviewsEditionRows.test.tsx`) and the document-tab
-seam (`src/pages/chat/DocumentPanelTabs.test.tsx`), which have their own suites.
+(`src/pages/settings/FeaturePreviewsEditionRows.test.tsx`), the document-tab
+seam (`src/pages/chat/DocumentPanelTabs.test.tsx`) and the side-panel tab seam
+(`src/test/editionPanelTab.test.tsx`), which have their own suites.
 
 File/tree/folder menu rows are **not** a composition-root seam: an installed app
 declares them in its manifest under `contributes.fileMenuItems[]` and core
@@ -49,6 +50,7 @@ core POSTs `{ item_id }` to the app's endpoint and creates the session on the
 | Artifact actions on library entries and the viewer (menu items and a detail line; refuses an empty or padded id, no component and a duplicate) | `components/library/artifactActions.tsx` | `registerArtifactActions()` to `ArtifactActionsMenu` / `ArtifactActionMenuItems` / `ArtifactActionDetails` |
 | Bare-token autolink rules | `utils/autolinkRules.ts` | `registerAutolinkRules()` to `getAutolinkRules()` |
 | Tabs beside an opened file or artifact (side panel) | `pages/chat/documentPanelTabRegistry.ts` | `registerDocumentPanelTabs()` to `getDocumentPanelTabs()`, rendered by `DocumentPanelTabs` |
+| Side-panel tabs with an edition component (optionally pinned in every chat; refuses an empty id and a duplicate) | `hooks/panelTabRegistry.ts` | `registerPanelTabs()` to `usePanelTabDescriptors()`, rendered by `AppPanelTabBody` |
 
 Plus two **exported-setter** seams for a value the core consumes itself (the
 product name and the feedback tracker), one **exported-transport** seam for
@@ -58,9 +60,9 @@ methods" and "Highlighting languages" below.
 
 Other `register*()` functions in `src/` (built-in surfaces, command-palette
 providers, tool pills, terminal sockets) are core-internal wiring, not edition
-seams. Only the twenty above are called from the composition root.
+seams. Only the twenty-one above are called from the composition root.
 
-Nineteen of the twenty are **additive** — the edition contributes a surface. The
+Twenty of the twenty-one are **additive** — the edition contributes a surface. The
 remaining one is **subtractive**: `suppressOverviewBuiltin()` removes a built-in
 Overview surface for a distribution whose environment makes it permanently
 inapplicable, which no additive seam can express. It is named `suppress*` rather
@@ -561,6 +563,27 @@ contributions follow. Each tab body sits in its own `ErrorBoundary`. A
 working-tree diff gets no strip, and with no visible tab the document renders
 exactly as in the stock build.
 
+**Side-panel tabs.** `registerPanelTabs([{ id, title, menuLabel, menuDescription?, icon, component, pinned? }])`
+adds a free-standing side-panel tab whose body is the edition's own component, which
+receives `active` and `slot` (the chat that owns the body). `title`, `menuLabel` and
+`menuDescription` are functions, read at render, so they follow the language picked
+after registration. App tabs
+(`contributes.panelTabs`) need an installed, enabled app and mount its ESM entry;
+an edition tab needs no app record and no app enable state removes it. Its kind is
+`app:(edition):<id>`: an app name cannot hold a parenthesis, so no app can collide
+with it, and the strip, chip, icon, persistence and prune code treat it as any
+contributed tab. A host that withholds app tabs (`hiddenViews` with `'app'`)
+withholds it too. `pinned: true` keeps it in every chat after the core's pinned
+block, without a close control and out of the + menu and launcher; otherwise it
+opens from those like an app tab. The body sits in its own `ErrorBoundary`.
+Unlike an app tab body, it is not hosted across chats: it is mounted only while it
+is the shown tab of the open chat, and unmounts when another tab or chat is shown,
+so it keeps across that whatever state it needs. Closing the panel can unmount it
+too; while the panel stays mounted but collapsed, `active` is false. Registration is read at module load: a later call does not reach a
+chat already open. A duplicate or empty `id` is a collision (`reportSeamCollision`:
+it throws in dev and test builds, and is warned about and ignored in production).
+The stock build registers none.
+
 **Registry fetch notice footer.** `registerRegistryFetchNoticeFooter({ id, component })`
 claims one line under the message of the notice the App Store's Discover page shows
 when registries failed to fetch. Only an edition knows what a reader can do about a
@@ -862,7 +885,7 @@ method that reads its own response calls, and `withJournaledDeadline` (a
 deadline that also records a timed-out read in the error journal). The
 route-specific parsers (`jInstancesDisabled`, `jCrewBoard`, `jSlotEnvironment`,
 `jRemoteBrowse`, `jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer`, `jConfigPending`,
-`jKasLoginRead`, `jCrewPeerFolders`, `jInstanceChatSlots` and `jMobileLinkStatus`)
+`jKasLoginRead`, `jCrewPeerFolders`, `jInstanceChatSlots`, `jCrewPeerRooms` and `jMobileLinkStatus`)
 are core-only and deliberately absent from `ApiTransport` above: each opts one
 specific benign denial on one core route out of the error journal (a disabled
 instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, a
@@ -873,8 +896,10 @@ for a caller that is not the dashboard owner, the app list's 403
 relay viewer's routine refusals of `GET /api/relay-viewer/crews`, and the 503
 `proxy_peer_not_connected` and `proxy_peer_restarting` returned to the sidebar's
 folder and chat-slots polls of a remote crew (`crewPeerFolders`,
-`instanceChatSlots`) while the hub still calls an offline crew connected, or
-while the hub itself restarts it, and the sign-in link status read's 404
+`instanceChatSlots`) and to the Channels page's crew room polls (`crewPeerRooms`)
+while the hub still calls an offline crew connected, or
+while the hub itself restarts it, the crew's own 503 `channels_unavailable` to the
+room polls while the crew boots, and the sign-in link status read's 404
 `not_found` for a link the caller's session did not lend),
 which is not an edition's decision to make. The reads a person starts on a remote
 crew (`crewPeerGet`) keep `j`. None of them imports a

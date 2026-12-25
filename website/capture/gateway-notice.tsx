@@ -7,7 +7,7 @@
  * from fabricated rows carrying the gateway's English content and its notice
  * token, nothing stubbed but the data.
  *
- * Query: ?theme=dark|light&lang=en|de
+ * Query: ?theme=dark|light&lang=en|de&scene=rows|more|recovery|turn|budget (default: every scene)
  */
 import { createRoot } from 'react-dom/client'
 import type { ReactNode } from 'react'
@@ -21,6 +21,8 @@ import '../src/index.css'
 const params = new URLSearchParams(location.search)
 const theme = params.get('theme') || 'dark'
 const lang = params.get('lang') || 'en'
+// The listed name, never the address's own text: it goes into a style sheet below.
+const scene = ['rows', 'more', 'recovery', 'turn', 'budget'].find(name => name === params.get('scene'))
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
 const row = (role: string, content: string, meta: Record<string, unknown>): ChatMessage =>
@@ -96,6 +98,7 @@ const RECOVERY_ROWS: ChatMessage[] = [
 
 /** End-of-turn, queue, agent-switch and admission rows. */
 const TURN_ROWS: ChatMessage[] = [
+  row("notice", "⚠️ On Windows, OpenCode is set up to write in this chat's project folder. Approving can't make a protected folder, such as your user folder, writable. To put a file elsewhere, move it there yourself or pick another project folder.", {"notice": "harness_write_limit", "notice_args": {"harness": "OpenCode"}}),
   row("notice", "ℹ️ The model sent nothing back for 60 s after the message was sent.", {"notice": "first_event_wait", "notice_args": {"seconds": 60}}),
   row("notice", "ℹ️ The model wrote a tool call as plain text instead of making it, so nothing was run. If this happens again in this chat, start a new chat (or compact this one): the text stays in this chat's context, so a plain re-send often repeats it.", {"notice": "tool_call_as_text"}),
   row("notice", "ℹ️ The model wrote its last tool call as plain text instead of making it, so that call did not run — the 3 call(s) before it were attempted and may already have taken effect, so part of this turn may have landed and part did not. Check what landed before re-sending. If this happens again in this chat, start a new chat (or compact this one).", {"notice": "tool_call_as_text_partial", "notice_args": {"tool_calls": 3}}),
@@ -160,6 +163,7 @@ function draw(m: ChatMessage, index: number): ReactNode {
 initI18n(lang)
 createRoot(document.getElementById('root')!).render(
   <div style={{ background: 'var(--bg)', color: 'var(--text)', padding: 16 }}>
+    {scene && <style>{`[data-scene]:not([data-scene="${scene}"]) { display: none !important }`}</style>}
     <div data-scene="rows" style={{ width: 640, padding: 8, display: 'grid', gap: 8 }}>
       <div className="font-mono text-[11px] text-muted">Gateway status rows ({lang})</div>
       {ROWS.map((m, i) => (

@@ -106,6 +106,7 @@ class Restore:
     and *effort_marker* feed the model restore: the restore config, the agent-to-model map
     for a legacy line with no ``model``, and the off-loop validated-effort marker read.
     *first_row_at*, prefetched as *agent* is, is a line with no ``created_at``'s first row time.
+    *transcript_key* is the file read when *name* does not lead to it (a result tab).
     """
 
     purpose: ClassVar[str] = RESTORE
@@ -117,6 +118,10 @@ class Restore:
     model_map: Mapping[str, str] = field(default_factory=dict)
     effort_marker: bool = False
     first_row_at: str | None = None
+    transcript_key: str = ""
+
+    def own_transcript_key(self) -> str:
+        return self.transcript_key or slot_transcript_key(self.name)
 
 
 @dataclass(frozen=True)
@@ -387,7 +392,7 @@ def _read_agent(r: _Read) -> None:
         agent = r.purpose.agent
         if agent is None:
             # The session the conversation runs on names the committed choice.
-            history_key = slot_transcript_key(r.purpose.name)
+            history_key = r.purpose.own_transcript_key()
             session = own_linked_session_key(r.meta, history_key) or history_key
             agent = cp._restored_agent_name(str(session), r.meta)
         r.slot.agent = agent
@@ -639,9 +644,14 @@ def _read_participants(r: _Read) -> None:
     from kiro_crew.shared_crew import participants as shared_crew_participants
 
     shared_crew_participants.restore_from_metadata(r.slot, r.meta)
-    # Who wrote before the restore is unknown, so its background turns keep the
-    # deny-rule refusal (``deny_override.note_turn_opener``).
-    r.slot._others_wrote = True
+    # Who wrote before the restore is unknown, so under the Shared Crew preview its
+    # sub-agents' deny refusals stand (``deny_override.others_may_steer``) and its job
+    # wakes take no grant (``background_tasks.wake_withholds_grants``). Never read from the file:
+    # the session file is agent-editable, so a stored "clean" would be forgeable.
+    r.slot._others_wrote = r.slot._wake_foreign_wrote = True
+    # Until a writer marks it, a kept clean mark in the signed kept-grant record may
+    # clear it again (``chat_trust_restart``); the file itself never can.
+    r.slot._wake_mark_restored = True
 
 
 def _participants_value(slot: Any, folds: SaveFolds) -> object:
@@ -883,7 +893,7 @@ def _read_linked_session_key(r: _Read) -> None:
 
     slot, meta, purpose = r.slot, r.meta, r.purpose
     history_key = (
-        purpose.history_key if isinstance(purpose, Recent) else slot_transcript_key(purpose.name)
+        purpose.history_key if isinstance(purpose, Recent) else purpose.own_transcript_key()
     )
     link = own_linked_session_key(meta, history_key)
     if meta.get("linked_session_key") and not link:
@@ -1863,12 +1873,12 @@ def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
     else:
         args["app"] = meta.get("app", "")
         if purpose.purpose == RESTORE:
-            # PERSISTED provenance only: a name is not evidence. A job's tab is not a channel's.
             from kiro_crew.dashboard import chat_persistence as cp
 
-            own = own_linked_session_key(meta, slot_transcript_key(purpose.name))
+            own = own_linked_session_key(meta, purpose.own_transcript_key())
             flagged = bool(meta.get("channel_origin") or own)
-            args["channel_origin"] = flagged and not cp.is_cron_link(own)
+            unattended = cp.is_cron_link(own) or cp.is_task_review_link(own)
+            args["channel_origin"] = flagged and not unattended
     args["origin"] = str(meta.get("origin") or "")
     return args
 
@@ -1908,7 +1918,7 @@ class AppliedMeta:
             transcript_key = (
                 self.purpose.history_key
                 if isinstance(self.purpose, (Recent, Resume))
-                else slot_transcript_key(self.purpose.name)
+                else self.purpose.own_transcript_key()
             )
             # The LIVE hold, never the line: a sidebar row's loader clears
             # ``meta`` before its window loads, so by the time this runs the

@@ -1,14 +1,17 @@
-"""Windows sources for the System page's process count and network counters.
+"""Windows sources for the System page's process count, network counters and architecture.
 
-Windows has neither ``ps`` nor ``/proc``, so the two probes in
-``handlers_system`` read these instead, both without spawning a process:
+Windows has neither ``ps`` nor ``/proc``, so the probes in ``handlers_system``
+read these instead, all without spawning a process:
 
 - process command lines from a Toolhelp snapshot of the pids plus
   ``ntdll!NtQueryInformationProcess(ProcessCommandLineInformation)`` per pid,
   which reads a busy host's table in well under a second;
 - interface byte counters from ``iphlpapi!GetIfTable2``, which reports 64-bit
   ``InOctets`` / ``OutOctets`` per interface, cheap enough for the page's live
-  network graph.
+  network graph;
+- the host's own architecture from ``kernel32!IsWow64Process2``, which names it
+  even to an x64 process that Windows on ARM64 emulates. The diagnostics
+  bundle's ``machine:`` line reads it too, through ``windows_machine_label``.
 
 Each reader answers ``None`` when its source cannot be read, so a caller can tell
 "could not measure" apart from a real zero.
@@ -252,3 +255,74 @@ def windows_network_octets() -> tuple[int, int] | None:
         return _sum_interface_octets(list(rows))
     finally:
         free_table(table)
+
+
+#: ``IMAGE_FILE_MACHINE_*`` values ``IsWow64Process2`` answers for the host, spelled
+#: as ``platform.machine()`` spells an architecture on Windows (the names
+#: ``PROCESSOR_ARCHITECTURE`` takes).
+_IMAGE_FILE_MACHINE_NAMES = {
+    0x014C: "x86",
+    0x01C4: "ARM",
+    0x8664: "AMD64",
+    0xAA64: "ARM64",
+}
+
+
+def windows_host_machine() -> str | None:
+    """The host's native architecture, spelled as ``platform.machine()`` spells it.
+
+    Read from the native machine ``kernel32!IsWow64Process2`` answers for this
+    process. The ``PROCESSOR_*`` variables cannot tell it: an x64 process that
+    Windows on ARM64 emulates reads ``PROCESSOR_ARCHITECTURE=AMD64`` and gets no
+    ``PROCESSOR_ARCHITEW6432``, which only a WOW64 (32-bit) process is given, so
+    ``platform.machine()`` names the process, not the host. Answers ``None`` off
+    Windows, on a Windows without the call (before Windows 10 1709), when the
+    call fails, or for a machine value not in the table.
+    """
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        is_wow64_process2 = kernel32.IsWow64Process2
+        current_process = kernel32.GetCurrentProcess
+    except (AttributeError, OSError) as exc:
+        logger.debug("IsWow64Process2 unavailable: %s", exc)
+        return None
+    current_process.argtypes = []
+    current_process.restype = ctypes.c_void_p
+    is_wow64_process2.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint16),
+        ctypes.POINTER(ctypes.c_uint16),
+    ]
+    is_wow64_process2.restype = ctypes.c_int
+    process_machine = ctypes.c_uint16(0)
+    native_machine = ctypes.c_uint16(0)
+    if not is_wow64_process2(
+        current_process(), ctypes.byref(process_machine), ctypes.byref(native_machine)
+    ):
+        error = ctypes.get_last_error()  # type: ignore[attr-defined]
+        logger.debug("IsWow64Process2 failed: error %s", error)
+        return None
+    return _IMAGE_FILE_MACHINE_NAMES.get(native_machine.value)
+
+
+def machine_label(process_machine: str, host_machine: str | None) -> str:
+    """*process_machine*, with the host's architecture when the two differ.
+
+    ``AMD64 (emulated on ARM64)`` for an x64 process on Windows on ARM64. The
+    process architecture alone when the host is the same or could not be read,
+    and the host's alone when the process architecture is empty.
+    """
+    if not host_machine or host_machine.casefold() == process_machine.casefold():
+        return process_machine
+    if not process_machine:
+        return host_machine
+    return f"{process_machine} (emulated on {host_machine})"
+
+
+def windows_machine_label(process_machine: str) -> str:
+    """*process_machine* labelled with this Windows host's architecture (``machine_label``).
+
+    One helper for the System page's ``arch`` and the diagnostics bundle's
+    ``machine:`` line, so the two name an emulated host the same way.
+    """
+    return machine_label(process_machine, windows_host_machine())

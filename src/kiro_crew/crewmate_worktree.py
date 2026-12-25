@@ -520,8 +520,10 @@ def ensure(
     crewmate's own workspace (a home folder under git is not a repository it was
     handed), or in one the edition works in place (its build needs the checkout
     where it is). Raises :class:`WorktreeRefused` when the gateway will not make it (a
-    checkout filter, an unlistable worktree table, something else at the place, a
-    registration still locked ``initializing`` by an add that did not finish and
+    checkout filter, an unlistable worktree table, something else at the place (not
+    a folder git half-removed, below parents holding no link (:func:`_parents_plain`), that
+    :func:`~kiro_crew.crewmate_worktree_leftover.reclaim` removes), a registration still
+    locked ``initializing`` by an add that did not finish and
     that :func:`~kiro_crew.crewmate_worktree_disposable.remove_dead_add` did not
     remove, one still locked as unprepared (:data:`_UNPREPARED_LOCK_REASONS`) that
     holds anything (:func:`_unprepared_keep_reason`) or whose folder could not be
@@ -532,6 +534,8 @@ def ensure(
     key) and a per-worker layout from the edition, the worktree is that worker's
     own (:func:`worker_path_for`, :func:`worker_branch_for`).
     """
+    from kiro_crew import crewmate_worktree_leftover as leftover
+
     wt = _wt()
     repo = repo_root(path)
     if repo is None or _contains(repo, os.path.realpath(workspace_dir)) or _works_in_place(repo):
@@ -551,7 +555,9 @@ def ensure(
             raise WorktreeRefused("git could not list this repository's worktrees")
         registered = trees.get(wt._norm_path(dest))
         if registered is None or not os.path.isdir(dest):
-            if os.path.lexists(dest):
+            if os.path.lexists(dest) and not (
+                _parents_plain(workspace_dir, parents) and leftover.reclaim(wt, repo, dest)
+            ):
                 raise WorktreeRefused(f"{dest} exists and is not a worktree of {repo}")
             if registered is not None:
                 # Its folder was deleted by hand: drop this one stale registration,
@@ -851,6 +857,19 @@ def _make_dest(workspace_dir: str, parents: tuple[str, ...], dest: str) -> tuple
         raise WorktreeRefused(f"{dest} already exists") from None
     except PinnedPathRefusal as exc:
         raise WorktreeRefused(f"{dest} is not a plain folder: {exc}") from None
+
+
+def _parents_plain(workspace_dir: str, parents: tuple[str, ...]) -> bool:
+    """Whether *parents* open from the workspace down with no link, as :func:`_make_dest` walks them."""
+    from kiro_crew.pinned_fs import PinnedPathRefusal, open_pinned_descendant_dir
+
+    try:
+        with open_pinned_descendant_dir(
+            os.path.realpath(workspace_dir), parents, what="Bot worktree folder", create=False
+        ):
+            return True
+    except PinnedPathRefusal:
+        return False
 
 
 def _unwind_add(
@@ -1251,7 +1270,8 @@ def remove_crewmate_worktrees(
     every worker's own folder that way. A shared worktree in *keep_shared* (real
     paths) stays too: a session may still resume into it. Every kept one is listed
     in ``kept``, and one git left half-removed is cleared as
-    :func:`~kiro_crew.crewmate_worktree_leftover.clear_half_removed` says. Branches
+    :func:`~kiro_crew.crewmate_worktree_leftover.clear_half_removed` says, or
+    recorded for :func:`ensure` to clear once nothing in it is held. Branches
     stay, and the repository's own checkout is never touched. A link where the folder
     should be is not followed.
     """
@@ -1466,6 +1486,8 @@ def _remove_one_locked(
     force: list[str] = []
     try:
         repo = repo_root(dest) or ""
+        # Read before the check, so an entry saved after it is never recorded for removal.
+        entries = leftover.folder_entries(dest)
         if not repo or repo == os.path.realpath(dest):
             why = "it is not a worktree of a repository"
         elif wt._lock_reason(repo, dest) in _UNPREPARED_LOCK_REASONS:
@@ -1487,6 +1509,8 @@ def _remove_one_locked(
         return
     if proc.returncode != 0:
         left = leftover.clear_half_removed(wt, repo, dest, identity)
+        if left == leftover.PARTLY_REMOVED:
+            leftover.record_half_removed(repo, dest, identity, entries)
         if left != "":
             partly = f"{left}: " if left else ""
             logger.warning("Bot worktree %s kept: %s%s", dest, partly, wt._git_error(proc))

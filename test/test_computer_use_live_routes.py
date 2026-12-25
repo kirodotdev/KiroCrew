@@ -67,8 +67,8 @@ class Facts:
         return self.facts
 
 
-@pytest.fixture
-def facts(monkeypatch: pytest.MonkeyPatch) -> Facts:
+@pytest.fixture(name="facts")
+def facts_fixture(monkeypatch: pytest.MonkeyPatch) -> Facts:
     reader = Facts()
     monkeypatch.setattr(hub_mod, "computer_use_on", lambda: reader.facts.computer_use_enabled)
     monkeypatch.setattr(
@@ -79,8 +79,8 @@ def facts(monkeypatch: pytest.MonkeyPatch) -> Facts:
     return reader
 
 
-@pytest.fixture
-def hub(monkeypatch: pytest.MonkeyPatch, facts: Facts) -> hub_mod.ComputerUseLiveHub:
+@pytest.fixture(name="hub")
+def hub_fixture(monkeypatch: pytest.MonkeyPatch, facts: Facts) -> hub_mod.ComputerUseLiveHub:
     """A fresh hub as the gateway's, which never starts its thread here."""
     registry = ls.DrivingRegistry()
     fresh = hub_mod.ComputerUseLiveHub(
@@ -245,6 +245,16 @@ async def test_computer_use_off_is_refused(hub, facts, path: str) -> None:
     status, body = await _post("owner", path, GOOD[path])
     assert (status, body["code"]) == (403, "computer_use_disabled")
     assert hub.source.idle() is True
+
+
+@pytest.mark.parametrize("path", ROUTES)
+async def test_a_policy_over_computer_use_is_refused_as_one(hub, facts, monkeypatch, path) -> None:
+    monkeypatch.setattr(hub_mod, "computer_use_locked", lambda: True)
+    # While Computer Use reads as on, no policy is over it.
+    assert (await _post("owner", path, GOOD[path]))[0] == 200
+    facts.facts = ls.LiveFacts(False, True, 5, True, True)
+    status, body = await _post("owner", path, GOOD[path])
+    assert (status, body["code"]) == (403, "computer_use_not_allowed")
 
 
 @pytest.mark.parametrize("path", ROUTES)

@@ -77,22 +77,6 @@ def test_app_pages_answer_in_the_label_the_rail_shows() -> None:
     assert d["results"][0]["label"] == zh_label
 
 
-def test_the_app_name_finds_a_page_whose_label_differs() -> None:
-    # Auto-Improvement's page is labelled "Auto-Improve" on the rail.
-    by_label = {
-        p["label"]: m["displayName"]
-        for m in _manifests()
-        for p in (m.get("ui") or {}).get("pages", [])
-        if p["label"] != m["displayName"]
-    }
-    assert by_label, "no packaged app page has a label other than its app's name"
-    label, app = sorted(by_label.items())[0]
-    d = ui_index.find_ui(app, "en")
-    assert d["status"] == "ok", d
-    assert d["results"][0]["app"] == app
-    assert d["results"][0]["label"] == label
-
-
 def test_committed_index_matches_the_packaged_manifests() -> None:
     """A manifest edit that changes an indexed page must regenerate the index."""
     index = _committed()

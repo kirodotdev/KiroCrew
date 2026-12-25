@@ -39,6 +39,7 @@ from kiro_crew.acp.harness_tool_names import (  # noqa: F401
     start_event_tool_id,
 )
 from kiro_crew.acp.kas_permissions import CREW_ONLY_ENTRY_KEYS
+from kiro_crew.acp.tool_call_facts import facts_event, read_tool_call_facts  # noqa: F401
 from kiro_crew.acp.types import (  # noqa: F401
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
@@ -574,16 +575,38 @@ def parse_metadata(params: dict[str, Any]) -> tuple[float | None, float]:
         # OverflowError: a JSON integer beyond float range — malformed telemetry
         # must degrade to "absent", never raise inside the turn dispatch path.
         pct_val = None
+    return pct_val, sum_credit_values(params.get("meteringUsage"))
+
+
+def sum_credit_values(metering: object) -> float:
+    """The credit total of one ``meteringUsage`` list, kept finite.
+
+    Each entry is read by :func:`parse_credit_value`; an entry that would push
+    the total past float range (two ``1e308`` entries) is left out.
+    """
     credits = 0.0
-    metering = params.get("meteringUsage")
     if isinstance(metering, list):
         for entry in metering:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
-                try:
-                    credits += float(entry.get("value", 0) or 0)
-                except (TypeError, ValueError, OverflowError):
-                    pass
-    return pct_val, credits
+                credits = add_credits(credits, parse_credit_value(entry.get("value")))
+    return credits
+
+
+def add_credits(total: float, more: float) -> float:
+    """``total + more``, or *total* unchanged when the sum would pass float range."""
+    added = total + more
+    return added if math.isfinite(added) else total
+
+
+def parse_credit_value(value: object) -> float:
+    """One ``meteringUsage`` credit entry's value, or 0.0 when it is not a finite non-negative number."""
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        credit = float(value or 0)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return credit if math.isfinite(credit) and credit >= 0 else 0.0
 
 
 def classify_notification(msg: JsonRpcMessage) -> str:
@@ -822,21 +845,27 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         scoped_tool_cache_key,
     )
     from kiro_crew.acp._dispatch_parts.tool_result_events import (  # noqa: F401
+        _BASE64_DATA_URL_HEADER,
+        _BINARY_DATA_TYPES,
+        _DATA_URL_TOKEN,
         _INNER_ABSENT,
         _KNOWN_CONTENT_BLOCK_TYPES,
         _KNOWN_TOOL_CONTENT_TYPES,
         _MAX_SHAPE_DIAGNOSTIC,
         _MAX_SHAPE_KEYS,
         _SPAWN_SUB_AGENTS_NAMES,
+        BINARY_DATA_OMITTED,
         IMAGE_DATA_OMITTED,
         _build_tool_result_event,
-        _envelope_without_image_data,
         _image_only_envelope,
         _mcp_content_text,
         _mcp_result_text,
         _measure_tool_output,
+        _omitted_marker,
         _rendered_key_names,
         _rendered_shape_type,
+        _scrub_binary_fields,
+        _scrub_string,
         _todo_payload,
         _without_image_data,
         log_unrenderable_content,
@@ -857,6 +886,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import shlex  # noqa: F401
     import unicodedata  # noqa: F401
     from collections.abc import (  # noqa: F401
+        Callable,
         Iterable,
         Iterator,
     )

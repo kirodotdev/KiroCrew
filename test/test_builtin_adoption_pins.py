@@ -728,12 +728,19 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ),
         ({"permissions": {"pullRequests": True}}, {}, {"app.json permissions.pullRequests": 97}),
         ({"permissions": {"pullRequests": "true"}}, {}, {}),
+        ({"permissions": {"hosts": True}}, {}, {"app.json permissions.hosts": 105}),
+        ({"permissions": {"hosts": "true"}}, {}, {}),
         (
             {},
             {
                 "backend/_host.py": "async def f(ctx, url):\n    return await ctx.source.pull_request(url)\n"
             },
             {"ctx.source": 97},
+        ),
+        (
+            {},
+            {"backend/_host.py": "async def f(ctx):\n    return await ctx.hosts.list()\n"},
+            {"ctx.hosts": 105},
         ),
         (
             {},

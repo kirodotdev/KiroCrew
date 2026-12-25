@@ -88,7 +88,6 @@ const ROUTES = [
   // its answers in APP_FIXTURES below, so it renders its real page rather than
   // an error boundary or a "could not reach the backend" notice.
   { path: '/channels', name: 'app-channels', ready: 'No channels yet' },
-  { path: '/auto-improvement', name: 'app-auto-improvement', ready: 'Measures a repository before it changes it' },
   { path: '/aws-control', name: 'app-aws-control', ready: 'sandbox-dev' },
   { path: '/workflows', name: 'app-workflows', ready: 'Run a workflow to see its phases' },
   { path: '/projects', name: 'app-task-runner', ready: 'No runs yet' },

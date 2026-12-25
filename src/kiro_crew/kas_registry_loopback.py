@@ -34,8 +34,11 @@ knows the session from the request and still requires the caller to be that
 session's engine.
 
 Recording a session is bookkeeping with no I/O, so it adds nothing to a session
-start. The process table is read in one place, :func:`candidate_pids`, which
-the site calls off the event loop.
+start. The recorded runtimes are checked against the process table in one
+place, :func:`candidate_pids`, which the site calls off the event loop. It
+answers each engine with the start id recorded for it, and the site compares
+the start id of the peer its lookup names with that one: a pid alone is a
+number the host hands to a later process.
 """
 
 from __future__ import annotations
@@ -107,8 +110,7 @@ def _is_control_plane(element: Any) -> bool:
 
 def harness_marks_pointers(harness: object) -> bool:
     """:func:`marks_pointers` for the engine *harness* last spawned; False on another host's."""
-    bundle = getattr(harness, "bundle_engine_version", "")
-    version = bundle or getattr(harness, "relay_engine_version", "")
+    version = getattr(harness, "bundle_engine_version", "")
     return isinstance(version, str) and marks_pointers(version)
 
 
@@ -170,6 +172,10 @@ class _Runtime:
     #: ``0`` while the started process is taken to be the engine itself.
     engine: int = 0
     engine_started: str | None = None
+
+    def engine_identity(self, started_pid: int) -> tuple[int, str | None]:
+        """The engine's pid and recorded start id: the started process where none is below."""
+        return (self.engine, self.engine_started) if self.engine else (started_pid, self.started)
 
 
 # started pid -> _Runtime
@@ -337,56 +343,87 @@ def _is_process(pid: int, started: str | None) -> bool:
     return now is not None and started == now
 
 
-def candidate_pids() -> frozenset[int]:
-    """The engine pids that currently have a recorded session.
+def candidate_pids() -> dict[int, str | None]:
+    """The engine pids that currently have a recorded session, each with its start id.
 
     Reads the process table, so the site calls it off the event loop. A started
     pid whose process has ended, or that now names another process, is pruned.
     For each one left, the engine is the process found below it
     (:func:`kiro_crew.loopback_peer.engine_pid`), kept for as long as that
     process lives; the started pid itself stands where none is found.
+
+    The start id is the one recorded for that engine (None where it could not be
+    read, or the walk named another process once it was). A caller that goes on to
+    match a pid from a later read of the process
+    table must compare that process's start id with it: the pid may by then
+    name another process.
     """
     with _LOCK:
         runtimes = dict(_TABLE)
-    engines: set[int] = set()
+    engines: dict[int, str | None] = {}
     for pid, runtime in runtimes.items():
-        if not _is_process(pid, runtime.started):
+        alive = _is_process(pid, runtime.started)
+        if alive and not (runtime.engine and _is_process(runtime.engine, runtime.engine_started)):
+            engine = engine_pid(pid)
+            below = engine if engine != pid else 0
+            below_started = platform_compat.get_process_start_id(engine) if below else None
+            if below and engine_pid(pid) != below:
+                # The walk names a pid and the start id is read after it. Only a
+                # second walk that names the same pid shows the id is the found
+                # engine's, not that of a process given its pid in between.
+                below_started = None
+            # Both walks read below a pid: what they found is this runtime's only
+            # if that pid was the started process until they were done.
+            alive = not below or _is_process(pid, runtime.started)
+            if alive:
+                with _LOCK:
+                    # Together: a reader must never pair one engine's pid with
+                    # another's start id.
+                    runtime.engine, runtime.engine_started = below, below_started
+        if not alive:
             with _LOCK:
                 if _TABLE.get(pid) is runtime:
                     del _TABLE[pid]
             continue
-        if not (runtime.engine and _is_process(runtime.engine, runtime.engine_started)):
-            engine = engine_pid(pid)
-            runtime.engine = engine if engine != pid else 0
-            if runtime.engine:
-                runtime.engine_started = platform_compat.get_process_start_id(engine)
-        engines.add(runtime.engine or pid)
-    return frozenset(engines)
+        with _LOCK:
+            engine, started = runtime.engine_identity(pid)
+        engines[engine] = started
+    return engines
 
 
-def recorded_engines() -> frozenset[int]:
-    """The engine pids the table holds now, read in memory with no process lookup."""
+def recorded_engines() -> dict[int, str | None]:
+    """The engine pids the table holds now, each with its recorded start id.
+
+    Read in memory with no process lookup.
+    """
     with _LOCK:
-        return frozenset(runtime.engine or pid for pid, runtime in _TABLE.items())
+        return dict(runtime.engine_identity(pid) for pid, runtime in _TABLE.items())
 
 
-def _sessions_of(pid: int) -> dict[str, _Session]:
-    """The sessions of the runtime whose engine is *pid*; the lock is held."""
+def _sessions_of(pid: int, started: str | None = None) -> dict[str, _Session]:
+    """The sessions of the runtime whose engine is *pid*; the lock is held.
+
+    Given *started*, only while that is the start id recorded for the engine:
+    the pid may by now be recorded for a later process.
+    """
     for started_pid, runtime in _TABLE.items():
-        if (runtime.engine or started_pid) == pid:
+        engine, recorded = runtime.engine_identity(started_pid)
+        if engine == pid and (started is None or started == recorded):
             return runtime.sessions
     return {}
 
 
-def resolve(pid: int, server: str) -> Launch | None:
+def resolve(pid: int, server: str, started: str | None = None) -> Launch | None:
     """The launch *server* runs for the one session engine *pid* hosts, else None.
 
     None when the pid hosts no recorded session or more than one: a shared
     engine process cannot be told apart per session from its TCP peer, so it is
-    refused rather than handed one of its sessions' identities.
+    refused rather than handed one of its sessions' identities. Given *started*,
+    the start id the caller attested for that engine, None as well when the
+    engine recorded under *pid* has another.
     """
     with _LOCK:
-        sessions = _sessions_of(pid)
+        sessions = _sessions_of(pid, started)
         if len(sessions) != 1:
             if len(sessions) > 1:
                 logger.warning(
@@ -407,15 +444,16 @@ def token_live(pid: int, token: str) -> bool:
         return token in _sessions_of(pid)
 
 
-def resolve_token(pid: int, token: str, server: str) -> Launch | None:
+def resolve_token(pid: int, token: str, server: str, started: str | None = None) -> Launch | None:
     """The launch *server* runs for the session of engine *pid* that *token* names.
 
     For a web entry, whose request names its session: an engine process that
     hosts several sessions is served, each by its own token. None when *pid*
-    does not host that session.
+    does not host that session, or, given *started*, when the engine recorded
+    under *pid* has another start id.
     """
     with _LOCK:
-        session = _sessions_of(pid).get(token)
+        session = _sessions_of(pid, started).get(token)
         return session.launches.get(server) if session else None
 
 

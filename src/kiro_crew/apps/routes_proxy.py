@@ -268,9 +268,12 @@ def _is_memory_provider_route(name: str, path: str) -> bool:
     # ``apps.routes`` facade, and a stray import would join that surface.
     from pathlib import PurePosixPath
 
-    parts = PurePosixPath(path.lstrip("/")).parts
+    # Letter case is folded on both sides: a backend whose router ignores case
+    # serves ``MEMORY-PROVIDER`` as its provider route, so that spelling is the
+    # declared route too. Only the compare folds; the path forwarded is unchanged.
+    parts = tuple(part.casefold() for part in PurePosixPath(path.lstrip("/")).parts)
     for decl in manifest.contributes.memoryProviders.usable():
-        route = PurePosixPath(decl.route.lstrip("/")).parts
+        route = tuple(part.casefold() for part in PurePosixPath(decl.route.lstrip("/")).parts)
         if route and parts[: len(route)] == route:
             return True
     return False

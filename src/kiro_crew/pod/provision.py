@@ -92,6 +92,12 @@ _STEP_INDEX = itertools.count()
 _last_failed_step: tuple[int, list[str]] | None = None
 
 
+#: Set by the gateway on the pod CLI child it runs for an app (``apps/pods_cli.py``): that
+#: ``pod up`` refuses a checkout without a current venv instead of building one, so a
+#: checkout's build hooks run only in the app's own sandbox.
+NO_BUILD_ENV = "KIROCREW_POD_NO_BUILD"
+
+
 def _say(msg: str) -> None:
     """Progress goes to STDERR so a ``pod up --json`` stdout stays pure JSON.
 

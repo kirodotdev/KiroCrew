@@ -124,6 +124,17 @@ def _prefers_structured_arming() -> bool:
         return False
 
 
+def smart_notification_on() -> bool:
+    """Whether Smart notification is on, read per descriptor build like the setting above
+    and off on any error. Read here and not through ``notifications.inbox``: every chat's
+    server would then keep the notification modules loaded for one setting."""
+    try:
+        return KiroCrewConfig.load().dashboard.smart_notification is True
+    except Exception:
+        logger.debug("dashboard.smart_notification unreadable; using off", exc_info=True)
+        return False
+
+
 def _ending_clause() -> str:
     """The one thing that ENDS a watch, capitalised to open a sentence."""
     return ending_phrase()
@@ -145,6 +156,55 @@ def _also_wake_on_property(lead: str) -> dict[str, Any]:
     }
 
 
+#: The ``ask_question`` text and fields that ask for a card the person can decide
+#: from alone, away from the chat. Advertised only while Smart notification is on
+#: (``schemas``); the handler accepts the fields either way (``validate_ask_brief``).
+_ASK_BRIEF_SENTENCE = (
+    "The person may read the card later in the notification center, "
+    "away from this chat and with no context, and must be able to "
+    "decide from the card alone: say what led here (background), why "
+    "only they can decide (why_you), what each option leads to later "
+    "(each option's consequence), and which option you recommend and "
+    "why (recommended, recommended_reason). Leave out any you cannot "
+    "say truthfully. "
+)
+_ASK_BRIEF_PROPERTIES: dict[str, Any] = {
+    "background": {
+        "type": "string",
+        "description": (
+            "Optional: what you were doing and what led to the "
+            "question, for a reader with no context (max 1500 chars)"
+        ),
+    },
+    "why_you": {
+        "type": "string",
+        "description": "Optional: why only the person can decide this (max 500 chars)",
+    },
+}
+_ASK_BRIEF_QUESTION_PROPERTIES: dict[str, Any] = {
+    "recommended": {
+        "type": "string",
+        "description": (
+            "Optional: the exact label of the option you "
+            "recommend; one that names no option is dropped"
+        ),
+    },
+    "recommended_reason": {
+        "type": "string",
+        "description": "Optional: why you recommend it (max 500 chars)",
+    },
+}
+_ASK_BRIEF_OPTION_PROPERTIES: dict[str, Any] = {
+    "consequence": {
+        "type": "string",
+        "description": (
+            "Optional: what choosing it leads to, including what it "
+            "commits the person to later (max 500)"
+        ),
+    },
+}
+
+
 def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
     """Descriptors for the control tools.
 
@@ -159,6 +219,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
     stdio server serving a model) always wants the live values.
     """
     prefer_structured = False if names_only else _prefers_structured_arming()
+    # The question card's brief is asked for only while Smart notification is on
+    # (``notifications.inbox``), so with it off the tool reads as it always did.
+    smart_brief = False if names_only else smart_notification_on()
     # A failed descriptive read must not withdraw every control tool, and the
     # actual invocation still validates the current policy at the mutation
     # boundary -- so a default here is safe. The names-only path skips the read
@@ -199,16 +262,17 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         },
         {
             "name": "wait",
+            # No ``cmd &`` example: a session whose long commands move to background
+            # jobs must not hold its turn on its own command. A session without jobs
+            # is shown the ``until_pid`` recipe by ``config/prompt.md``.
             "description": (
-                "Pause for a set duration, keeping full session context. Use when "
-                "waiting for external systems (code review, CI pipeline, "
-                "deployment). Range 60-1800s. After it returns, check the results "
-                "yourself. A wait can end early (the user's End-wait button, a "
-                "mid-turn steer or a message queued for this session stops it), so "
-                "read the returned end reason instead of assuming the full "
-                "duration elapsed, and do not re-issue a wait that was ended "
-                "deliberately. until_pid ends it within 5s of that process exiting "
-                "(`cmd > log 2>&1 & echo $!`); its exit code is not reported, so "
+                "Pause 60-1800s in this turn, keeping full session context, for an outside "
+                "system such as CI, a review or a deployment; check it yourself afterwards. "
+                "Not for a background job of your own or a sub-agent: each one's result "
+                "reaches you by itself, so go on working or end your turn. It can end early "
+                "(the user's End-wait button, a steer, a queued message or one of your jobs "
+                "ending): read the returned end reason, and do not re-issue a wait that was "
+                "ended deliberately. until_pid ends it within 5s of that process exiting; "
                 "read its log."
             ),
             "inputSchema": {
@@ -216,7 +280,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "properties": {
                     "seconds": {
                         "type": "integer",
-                        "description": "Duration to wait in seconds (60-1800)",
+                        "description": "Seconds to wait (60-1800)",
                     },
                     "reason": {
                         "type": "string",
@@ -337,12 +401,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         {
             "name": "autonudge_stop",
             "description": (
-                "Stop the auto-nudge loop driving your current session. Call this "
-                "when you determine the loop should halt (e.g. goal complete, "
-                "blocked on user input, or a STOP sentinel file indicates shutdown). "
-                "Legacy loops are removed. For a structured monitor, this compatibility "
+                "Stop the auto-nudge loop driving this session, e.g. when the goal is "
+                "done, you are blocked on the user, or a STOP sentinel file says shut "
+                "down. Removes a legacy loop; on a structured monitor this compatibility "
                 "alias records a durable user-stop outcome and retains the record for "
-                "inspection. Safe to call even if no loop is active."
+                "inspection. Safe to call with no loop active."
             ),
             "inputSchema": {
                 "type": "object",
@@ -372,7 +435,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "decide everything you can read, run or infer yourself and say in "
                 "one line what you picked; never ask just because a choice exists "
                 "or to confirm a step you already recommend. "
-                "When you are ending "
+                + (_ASK_BRIEF_SENTENCE if smart_brief else "")
+                + "When you are ending "
                 "your turn anyway a final [OPTIONS: a | b | c] tag is cheaper and "
                 "renders on every channel — the card's advantage is several "
                 "questions at once, multi-select and the free-text field. "
@@ -382,6 +446,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    **(_ASK_BRIEF_PROPERTIES if smart_brief else {}),
                     "questions": {
                         "type": "array",
                         "description": ("1-4 questions to show in one card, each with 1-6 options"),
@@ -416,6 +481,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                                     "the label (max 500)"
                                                 ),
                                             },
+                                            **(_ASK_BRIEF_OPTION_PROPERTIES if smart_brief else {}),
                                         },
                                         "required": ["label"],
                                     },
@@ -426,6 +492,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                         "Allow selecting several options (default false)"
                                     ),
                                 },
+                                **(_ASK_BRIEF_QUESTION_PROPERTIES if smart_brief else {}),
                             },
                             "required": ["question", "options"],
                         },
@@ -438,19 +505,17 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         {
             "name": "nothing_to_do",
             "description": (
-                "End this turn with NO reply. The turn-end contract: after your tool "
-                "calls, a turn ends either with a closing text or with this call — "
-                "never by simply stopping after a tool. Call it when the turn ran tools "
-                "and found nothing the user needs to read: a quiet patrol cycle, a check "
-                "that found no change, a cron wake with nothing to report. It is "
-                "TERMINAL: after it, write only the end token its result gives you, and "
-                "call nothing. Never use it to skip answering a direct question, to end "
-                "a turn the user is waiting on, or "
-                "when work is still unfinished — the host REFUSES it on a turn a person "
-                "opened, unless its own note allows it, and the normal empty-reply "
-                "handling then runs. The user can see the optional note in the chat's "
-                "steps pane, not as a chat reply; a linked thread may post it. Write it "
-                "in your reply language."
+                "End this turn with NO reply. Turn-end contract: after tool calls a turn "
+                "ends with closing text or with this call, never by just stopping after a "
+                "tool. Call it when the tools found nothing the user needs to read: a "
+                "quiet patrol cycle, a check with no change, a cron wake with nothing to "
+                "report. It is TERMINAL: after it, write only the end token its result "
+                "gives you, and call nothing. Never use it to skip a direct question, to "
+                "end a turn the user is waiting on, or with work unfinished: the host "
+                "REFUSES it on a turn a person opened, unless its own note allows it, and "
+                "the normal empty-reply handling then runs. The user can see the optional "
+                "note in the chat's steps pane, not as a chat reply; a linked thread may "
+                "post it. Write it in your reply language."
             ),
             "inputSchema": {
                 "type": "object",
@@ -808,11 +873,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "anything you must act on costs no turn, and a worker's "
                             "report of 'blocked', 'question' or 'done' pulls the next "
                             "cycle forward to within seconds instead of "
-                            "waiting out interval_secs. Nothing else does: a report of "
+                            "waiting out interval_secs. A silent worker gets a "
+                            "reason=stall wake when a patrol check finds it "
+                            "stale. A report of "
                             "'progress', a worker ending its turn and a worker's session "
-                            "closing all leave the interval as it is, so a worker that "
-                            "crashed or went silent is found by the item's stale flag on "
-                            "an ordinary cycle. Once every item is closed and your "
+                            "closing leave the interval as it is. A wake names only the "
+                            "item it is about, so read the whole board every turn. Once every item is closed and your "
                             "turn has ended with no new item, the gateway ends the "
                             "watch itself: send your final report in the turn that "
                             "closes the last item, and open the next item in that "
@@ -1104,7 +1170,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "remove=[ids] removes labels. Each entry may be a tag id or a "
                 "tag's display name; both resolve case-insensitively against "
                 "the board's vocabulary (an id wins when a name collides with "
-                "a different tag's id)."
+                "a different tag's id). A name two tags share is refused "
+                "(ambiguous_tag_name): pass the id."
                 "\n\n"
                 "PERMISSION: each tag carries an agent policy — a tag the human "
                 "reserved for themselves is refused (tag_policy_denied), an "

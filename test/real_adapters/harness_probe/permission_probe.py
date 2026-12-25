@@ -45,7 +45,7 @@ async def run(turn_s: float = 120.0) -> dict:
     rec: dict = {"permissions": 0, "tool_calls": 0, "stop_reason": None}
     rec.update({"mcp_permissions": 0, "mcp_tool_calls": 0, "mcp_stop_reason": None})
     try:
-        await asyncio.wait_for(client.ensure_ready(), timeout=240)
+        await client.ensure_ready()
         rec["mode"] = getattr(client, "_claude_confirmed_mode", None)
         seed = drive.WORK / ".claude" / "settings.local.json"
         if seed.exists():

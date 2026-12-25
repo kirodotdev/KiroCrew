@@ -12,12 +12,14 @@ import type { BackgroundTask, BackgroundTaskList } from '../../../api/client/bac
 import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { fmtElapsed, fmtTime } from '../../../i18n/format'
-import type { AppDispatch } from '../../../store'
-import { openActivityPanel } from '../../../store/chatSlice'
+import { useAppSelector, type AppDispatch } from '../../../store'
+import { openActivityPanel, selectSlotTurnRunning } from '../../../store/chatSlice'
+import type { ChatMessage } from '../../../types'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import { focusTaskOutput } from './taskFocus'
 import { sanitizeLlmOutput } from '../../../utils/sanitize'
-import { isEndUnknown, isTaskRunning, useBgQueryClient } from './backgroundTasksData'
+import { isEndUnknown, isTaskRunning, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
+import { turnIsWake } from './wakeTurns'
 
 export function TaskKindIcon({ kind, size = 13 }: { kind: BackgroundTask['kind']; size?: number }) {
   if (kind === 'subagent') return <Bot size={size} className="shrink-0 text-accent" />
@@ -141,11 +143,40 @@ export function useStopTask(slot: string) {
   // first settles replaces the observed mutation, and its success would hide
   // the first one's failure.
   const [failed, setFailed] = useState(false)
-  const m = useMutation({ mutationFn: (taskId: string) => api.backgroundTaskCancel(slot, taskId), onError: () => setFailed(true) }, client)
+  const m = useMutation({ mutationFn: async (taskId: string) => assertStopConfirmed(await api.backgroundTaskCancel(slot, taskId)), onError: () => setFailed(true) }, client)
   const stop = useCallback((taskId: string) => m.mutate(taskId), [m])
   const { reset: resetMutation } = m
   const reset = useCallback(() => { setFailed(false); resetMutation() }, [resetMutation])
   return { stop, pendingId: m.isPending ? m.variables ?? null : null, failed, reset }
+}
+
+/** Stop every task of the chat at once (one `cancel-all` call, which also stops
+ *  a task the list has not shown yet), and with *wake* the turn the agent
+ *  started for a finished task: what the person asked to stop is the
+ *  background work. The ends arrive on the live channel. */
+export async function stopAllTasks(slot: string, wake: boolean): Promise<void> {
+  // One request: the gateway stops the agent's turn only while it is the one
+  // running, so a queued prompt that took over is left alone, and never as a
+  // second (hard) Stop.
+  assertStopConfirmed(await api.backgroundTaskCancelAll(slot, wake))
+}
+
+/** Throw unless the engine confirmed the stop: an engine that did not answer in
+ *  time (`timed_out`), or a job it found running and could not confirm stopped,
+ *  is told through the stop error notice, not taken as done. */
+export function assertStopConfirmed(answer: unknown): void {
+  const a = (answer ?? {}) as { timed_out?: unknown; results?: unknown }
+  if (a.timed_out === true) throw new Error('stop not answered')
+  const rows = Array.isArray(a.results) ? (a.results as { was_running?: unknown; confirmed?: unknown }[]) : []
+  if (rows.some(r => r?.was_running === true && r?.confirmed !== true)) throw new Error('stop not confirmed')
+}
+
+/** Whether the chat runs a turn the agent started for a finished task now. */
+export function useWakeRunning(slot: string, messages: readonly ChatMessage[]): boolean {
+  // The active chat's turn state lives outside `slotRun`; this selector reads both.
+  const slotRunning = useAppSelector(s => selectSlotTurnRunning(s, slot))
+  const live = useLiveWakeTurn(slot)
+  return slotRunning && turnIsWake(messages, live)
 }
 
 export function StopTaskBtn({ task, onStop, pending, iconOnly = false }: { task: BackgroundTask; onStop: (id: string) => void; pending: boolean; iconOnly?: boolean }) {

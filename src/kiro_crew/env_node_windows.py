@@ -29,6 +29,11 @@ MANAGER_DIRS = (
 )
 # The nodejs.org installer's machine-wide folder: ranked after every version manager.
 INSTALLER_DIRS = ("{programfiles}/nodejs",)
+# npm's default global prefix, where ``npm i -g`` writes a package's shims
+# (``<name>``, ``<name>.cmd``, ``<name>.ps1``). NOT on ``env.augmented_path``:
+# only the self-served harness resolver (``acp.launch._resolve_self_served_bin``)
+# searches it, for a row that installs with ``npm i -g``.
+NPM_GLOBAL_DIRS = ("{appdata}/npm",)
 
 
 def roots(home: str, pinned_home: str | None) -> dict[str, str]:
@@ -86,3 +91,12 @@ def manager_dirs(
         if os.path.isabs(entry) and os.pathsep not in entry and "\0" not in entry:
             out.append(entry)
     return out
+
+
+def npm_global_dirs(home: str) -> list[str]:
+    """:data:`NPM_GLOBAL_DIRS` for this host's account; empty off Windows.
+
+    The folder npm writes ``npm i -g`` shims into joins the user PATH only for
+    new shells, so a gateway started before the install never has it on PATH.
+    """
+    return manager_dirs(home, None, NPM_GLOBAL_DIRS)

@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import subprocess
 import sys
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
@@ -283,4 +284,92 @@ def test_a_windows_setup_script_alone_logs_one_warning(
     assert all("HTTPS_PROXY" in notice for notice in notices)
     read_registry = platform == "win32" and route is None
     assert reads == ([("HKCU", http_proxy._INTERNET_SETTINGS_KEY)] if read_registry else [])
+    assert http_proxy.resolve_proxy("https://updates.example/feed") == route
+
+
+#: ``scutil --proxy`` on a Mac whose only proxy setting is a setup script.
+_SCUTIL_PAC = f"""<dictionary> {{
+  ExceptionsList : <array> {{
+    0 : *.local
+    1 : 169.254/16
+  }}
+  FTPPassive : 1
+  ProxyAutoConfigEnable : 1
+  ProxyAutoConfigURLString : {_PAC_URL}
+  __SCOPED__ : <dictionary> {{
+    en0 : <dictionary> {{
+      ProxyAutoConfigEnable : 1
+      ProxyAutoConfigURLString : {_PAC_URL}
+    }}
+  }}
+}}
+"""
+#: The global setting off; ``en0``'s nested copy still on.
+_SCUTIL_PAC_OFF = _SCUTIL_PAC.replace("ProxyAutoConfigEnable : 1", "ProxyAutoConfigEnable : 0", 1)
+#: A setup script set for one interface only, none in the global settings.
+_SCUTIL_ONE_INTERFACE_PAC = f"""<dictionary> {{
+  FTPPassive : 1
+  __SCOPED__ : <dictionary> {{
+    en0 : <dictionary> {{
+      ProxyAutoConfigEnable : 1
+      ProxyAutoConfigURLString : {_PAC_URL}
+    }}
+  }}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    ("environment", "system", "dump", "warned", "route"),
+    [
+        ({}, {}, _SCUTIL_PAC, True, None),
+        ({"NO_PROXY": "internal.example"}, {}, _SCUTIL_PAC, True, None),
+        ({}, {"https": _HTTPS_PROXY}, _SCUTIL_PAC, False, _HTTPS_PROXY),
+        ({"HTTPS_PROXY": _HTTP_PROXY}, {}, _SCUTIL_PAC, False, _HTTP_PROXY),
+        ({}, {}, _SCUTIL_PAC_OFF, False, None),
+        ({}, {}, _SCUTIL_ONE_INTERFACE_PAC, False, None),
+    ],
+    ids=[
+        "pac-only",
+        "pac-and-lone-no-proxy",
+        "static-proxy",
+        "env-proxy",
+        "pac-off",
+        "one-interface-pac",
+    ],
+)
+def test_a_macos_setup_script_alone_logs_one_warning(
+    monkeypatch, caplog, environment, system, dump, warned, route
+):
+    _clear_proxy_env(monkeypatch)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delattr(http_proxy.urllib.request, "getproxies_registry", raising=False)
+    monkeypatch.setattr(
+        http_proxy.urllib.request, "getproxies_macosx_sysconf", lambda: dict(system), raising=False
+    )
+    monkeypatch.setattr(
+        http_proxy.urllib.request,
+        "proxy_bypass",
+        http_proxy.urllib.request.proxy_bypass_environment,
+    )
+    monkeypatch.setattr(http_proxy, "sys", SimpleNamespace(platform="darwin"))
+    runs = []
+
+    def scutil(argv, **_kwargs):
+        runs.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=dump, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", scutil)
+
+    with caplog.at_level(logging.WARNING, logger=http_proxy.__name__):
+        http_proxy.warn_pac_only_proxy()
+
+    notices = [r.getMessage() for r in caplog.records if r.name == http_proxy.__name__]
+    assert len(notices) == int(warned)
+    assert all(
+        notice.startswith("macOS proxy:") and "HTTPS_PROXY" in notice and "NO_PROXY" in notice
+        for notice in notices
+    )
+    assert runs == ([["/usr/sbin/scutil", "--proxy"]] if route is None else [])
     assert http_proxy.resolve_proxy("https://updates.example/feed") == route

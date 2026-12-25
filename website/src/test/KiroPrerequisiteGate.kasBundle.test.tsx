@@ -4,7 +4,7 @@
  * real reason KAS cannot start -- sandbox, agent specs, the engine download --
  * and the same status without `kas_bundle_route` keeps today's Kiro CLI screens.
  */
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import KiroPrerequisiteGate, { kiroPrerequisiteIsBlocking } from '../components/KiroPrerequisiteGate'
 import { renderWithProviders } from './helpers'
@@ -112,6 +112,19 @@ describe('KiroPrerequisiteGate: KAS on Crew\'s own engine', () => {
     expect(document.body).not.toHaveTextContent(/Kiro CLI|kiro-cli/)
     fireEvent.click(screen.getByTestId('kas-setup-check-again'))
     await waitFor(() => expect(api.repairKiroPrerequisiteSpecs).toHaveBeenCalledTimes(1))
+  })
+
+  it('says the check ran when Check again still finds the engine missing', async () => {
+    const missing = kasRow({ installed: 'missing', missing_components: ['kas'] })
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ ...LTS_BUNDLE }))
+    vi.mocked(api.acpBackends).mockResolvedValue({ backends: [missing] })
+    vi.mocked(api.acpBackendRecheck).mockResolvedValue({ backend: missing })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }, WAIT))
+    expect(await screen.findByTestId('agent-recheck-still-missing', {}, WAIT)).toHaveTextContent(
+      'Checked: Kiro Agent is not ready to use on the gateway host.',
+    )
   })
 
   it('names rejected agent specs on an established install without the Kiro CLI card', async () => {
@@ -389,5 +402,148 @@ describe('KiroPrerequisiteGate: KAS on Crew\'s own engine', () => {
 
     expect(await screen.findByText('Dashboard loaded', {}, WAIT)).toBeInTheDocument()
     expect(screen.queryByText(/Update Kiro CLI/)).not.toBeInTheDocument()
+  })
+})
+
+/** An `oss` build where nothing runs kiro-cli: no `kiro_cli_offered`, unlike LTS. */
+const OSS_ENGINE_ONLY = { kas_bundle_route: true, kiro_cli_unused: true } as const
+
+describe('KiroPrerequisiteGate: an oss first run where nothing runs kiro-cli', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    localStorage.clear()
+    vi.mocked(api.kasBundleInstall).mockResolvedValue(engine({ installing: true }))
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'kas' } })
+    vi.mocked(api.acpBackends).mockResolvedValue({ backends: [kasRow()] })
+    vi.mocked(api.kasBundleStatus).mockResolvedValue(engine())
+    vi.mocked(api.acpBackendRecheck).mockResolvedValue({ backend: kasRow() })
+  })
+
+  it('shows the KAS setup, not the Update Kiro CLI card, beside an old kiro-cli', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      ...noSandbox, installed: true, acp_supported: false, initial_setup_complete: false,
+      ...OSS_ENGINE_ONLY,
+    }))
+    render()
+
+    expect(await screen.findByTestId('kas-setup', {}, WAIT)).toBeInTheDocument()
+    expect(screen.queryByText(/Update Kiro CLI/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Get Kiro CLI' })).not.toBeInTheDocument()
+    expect(api.updateKiroPrerequisiteCli).not.toHaveBeenCalled()
+    // Not an LTS build: nothing records one.
+    expect(localStorage.getItem('kirocrew:lts-edition')).toBeNull()
+  })
+
+  const PROFILE = '/mnt/kc/kirocrew sandbox install-profile --path /opt/KiroCrew.AppImage'
+
+  it.each([
+    { label: 'an AppArmor denial', over: { sandbox_remedy: 'apparmor_userns' }, commands: ['kirocrew service install', 'kirocrew doctor'] },
+    { label: 'an AppArmor denial on an AppImage', over: { sandbox_remedy: 'apparmor_userns', sandbox_fix_command: PROFILE }, commands: [PROFILE] },
+    { label: 'another sandbox failure on an AppImage', over: { sandbox_remedy: 'userns_cap_zero', sandbox_fix_command: '/mnt/kc/kirocrew doctor' }, commands: ['/mnt/kc/kirocrew doctor'] },
+  ])('leads the first run with the sandbox and runnable commands on $label', async ({ over, commands }) => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      ...noSandbox, initial_setup_complete: false, ...OSS_ENGINE_ONLY, ...over,
+    }))
+    render()
+
+    await screen.findByTestId('kas-setup-reason', {}, WAIT)
+    const card = screen.getByTestId('kas-setup')
+    expect(within(card).getByRole('heading', { name: 'Sandbox unavailable' })).toBeInTheDocument()
+    expect(screen.getByText(/isolates the agent in an OS-level sandbox/)).toBeInTheDocument()
+    expect(screen.queryByText('Your crew is almost ready')).not.toBeInTheDocument()
+    expect(within(card).getAllByText(/kirocrew /, { selector: 'code' }).map(c => c.textContent)).toEqual(commands)
+    expect(document.body).not.toHaveTextContent(/Kiro CLI/)
+  })
+
+  it('keeps the Kiro Agent heading on a team pod, whose hint names the setting', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      ...noSandbox, initial_setup_complete: false, ...OSS_ENGINE_ONLY, container_boundary_hint: true,
+    }))
+    render()
+
+    await screen.findByTestId('workload-pod-no-sandbox', {}, WAIT)
+    expect(within(screen.getByTestId('kas-setup')).getByRole('heading', { name: 'Kiro Agent' })).toBeInTheDocument()
+  })
+
+  it('shows another harness its own setup, never a Kiro CLI card', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } })
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [kasRow(), probe({ id: 'claude', name: 'Claude Code', policy_id: 'claude' })],
+    })
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      ...noSandbox, acp_supported: false, initial_setup_complete: false,
+      kas_bundle_route: false, kiro_cli_unused: true,
+    }))
+    render()
+
+    expect(await screen.findByRole('heading', { name: 'Set up Claude Code' }, WAIT)).toBeInTheDocument()
+    expect(screen.queryByText(/Update Kiro CLI/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Get Kiro CLI' })).not.toBeInTheDocument()
+  })
+
+  it('does not block an established install on an old kiro-cli it does not run', () => {
+    const old = { initial_setup_complete: true, acp_supported: false }
+    expect(kiroPrerequisiteIsBlocking(status({ ...old, kiro_cli_unused: true }), true)).toBe(false)
+  })
+
+  it('names the policy refusal on the Kiro Agent card, never the dashboard, where a policy denies every harness', async () => {
+    // A ready, sandboxed host whose KAS row would otherwise finish setup.
+    vi.mocked(api.acpBackends).mockResolvedValue({ backends: [kasRow({ installed: 'installed' })] })
+    vi.mocked(api.kasBundleStatus).mockResolvedValue(engine({ installed: { version: '0.66.33' } as never }))
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      initial_setup_complete: false, sandbox_backend_available: true,
+      ...OSS_ENGINE_ONLY, policy_denies_every_harness: true,
+    }))
+    render()
+
+    expect(await screen.findByTestId('kiro-gate-policy-denied', {}, WAIT)).toHaveTextContent('Blocked by policy')
+    expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
+  })
+
+  const REFUSAL = 'policy_denies_every_harness: ask the administrator.'
+
+  it('tells a non-owner the policy refusal, not that the owner must finish setup', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      initial_setup_complete: false, setup_allowed: false,
+      ...OSS_ENGINE_ONLY, policy_denies_every_harness: true, policy_refusal: REFUSAL,
+    }))
+    render()
+
+    expect(await screen.findByTestId('kiro-gate-policy-denied', {}, WAIT)).toHaveTextContent(REFUSAL)
+    expect(screen.queryByText(/owner needs to finish setup/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the policy refusal for the owner when the harness rows cannot be read', async () => {
+    vi.mocked(api.acpBackends).mockRejectedValue(new Error('backends read failed'))
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      initial_setup_complete: false, sandbox_backend_available: true,
+      ...OSS_ENGINE_ONLY, policy_denies_every_harness: true, policy_refusal: REFUSAL,
+    }))
+    render()
+
+    expect(await screen.findByTestId('kiro-gate-policy-denied', {}, WAIT)).toHaveTextContent(REFUSAL)
+    expect(screen.queryByTestId('kas-setup')).not.toBeInTheDocument()
+  })
+
+  it('reads the policy before a probe error and a Kiro CLI update', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } })
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      initial_setup_complete: false, acp_supported: false, probe_error: 'kiro-cli exited 2',
+      policy_denies_every_harness: true, policy_refusal: REFUSAL,
+    }))
+    render()
+
+    expect(await screen.findByTestId('kiro-gate-policy-denied', {}, WAIT)).toHaveTextContent(REFUSAL)
+    expect(screen.queryByText(/Update Kiro CLI/)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('kiro-gate-status-error')).not.toBeInTheDocument()
+  })
+
+  it('keeps an established install on its dashboard, as every first-run screen does', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      initial_setup_complete: true, ...OSS_ENGINE_ONLY, policy_denies_every_harness: true,
+    }))
+    render()
+
+    expect(await screen.findByText('Dashboard loaded', {}, WAIT)).toBeInTheDocument()
   })
 })

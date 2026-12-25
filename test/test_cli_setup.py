@@ -546,7 +546,6 @@ class TestManifest:
                 "commands",
                 "files:read",
                 "files:write",
-                "groups:history",
                 "groups:read",
                 "im:history",
                 "im:read",
@@ -555,21 +554,10 @@ class TestManifest:
                 "users:read",
                 "users:read.email",
             ],
-            "user": [
-                "channels:history",
-                "channels:read",
-                "groups:history",
-                "groups:read",
-                "im:history",
-                "im:read",
-                "mpim:history",
-                "mpim:read",
-                "search:read",
-                "users:read",
-            ],
         }
         bot_events = manifest["settings"]["event_subscriptions"]["bot_events"]
-        assert "message.groups" in bot_events
+        assert "message.groups" not in bot_events
+        assert "app_mention" in bot_events
 
     def _patch_template(
         self, content="name: KiroCrew-{{ALIAS}}\ndisplay_name: KiroCrew-{{ALIAS}}\n"  # brand-ok
@@ -688,12 +676,12 @@ class TestEnsurePrerequisites:
 
     @pytest.mark.parametrize("bundle_route", [True, False])
     def test_node_advice_follows_the_kas_bundle_route(self, monkeypatch, capsys, bundle_route):
-        """On the bundle route the engine runs its bundle's own Node, as doctor says."""
+        """When every role runs on the bundle the engine runs its own Node, as doctor says."""
         from kiro_crew.agent_sdk import kas_bundle
         from kiro_crew.cli_setup import _ensure_prerequisites
 
         monkeypatch.setattr("kiro_crew.cli_setup.shutil.which", lambda name, **_kw: None)
-        monkeypatch.setattr(kas_bundle, "kas_bundle_route", lambda: bundle_route)
+        monkeypatch.setattr(kas_bundle, "kas_selected_for_every_role", lambda: bundle_route)
         monkeypatch.setattr(
             kas_bundle, "installed_bundle", lambda: SimpleNamespace(node_version="22.23.3")
         )

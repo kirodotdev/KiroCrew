@@ -123,19 +123,22 @@ def test_kas_is_the_default_backend() -> None:
     assert _field_default("acp_backend") == ACP_BACKEND_KAS
 
 
-def test_kiro_is_always_selectable() -> None:
-    """H1: the Kiro harness is never gated behind a preview flag or an edition.
+def test_kas_is_always_selectable_and_kiro_cli_never() -> None:
+    """H1: the Kiro harness, KAS, is never gated behind a preview flag or an edition.
 
     Every other member is a policy decision; this one is the floor. Without it
     an operator can persist a configuration in which no harness is selectable.
+    The Kiro CLI harness is removed, so its id is in neither set.
 
     Reads the registry, not a frozen constant: the selectable set is now extended
     at boot by an edition, so a snapshot taken at import would not be the set the
     dashboard offers. The floor is a property of the BASELINE, which is what makes
     it independent of whatever an edition registers on top.
     """
-    assert ACP_BACKEND_KIRO in BASELINE_SELECTABLE_BACKENDS
-    assert ACP_BACKEND_KIRO in selectable_backends()
+    assert ACP_BACKEND_KAS in BASELINE_SELECTABLE_BACKENDS
+    assert ACP_BACKEND_KAS in selectable_backends()
+    assert ACP_BACKEND_KIRO not in BASELINE_SELECTABLE_BACKENDS
+    assert ACP_BACKEND_KIRO not in selectable_backends()
 
 
 def test_provider_enum_is_acp_only() -> None:
@@ -153,15 +156,16 @@ def test_unselectable_backend_degrades_to_default(persisted: object) -> None:
     """H3: an unusable persisted value degrades safely and never raises.
 
     Only an absent value (``None``) earns the KAS default. A malformed, denied
-    or host-unservable explicit value takes the unconditional Kiro floor, so the
-    resolved value always belongs to the live selectable set.
+    or host-unservable explicit value takes the floor, KAS, so the resolved value
+    always belongs to the live selectable set. ``""`` is the removed Kiro CLI
+    harness's id, which runs on KAS too.
     """
     resolved = _normalize_acp_backend(persisted)
     assert resolved in selectable_backends()
     if persisted is None:
         assert resolved == ACP_BACKEND_KAS
     elif persisted not in selectable_backends():
-        assert resolved == ACP_BACKEND_KIRO
+        assert resolved == ACP_BACKEND_KAS
 
 
 def test_registering_a_backend_makes_it_survive_load() -> None:
@@ -187,7 +191,7 @@ def test_registering_a_backend_makes_it_survive_load() -> None:
     try:
         acp_backends._baseline.discard(ACP_BACKEND_CLAUDE)
         acp_backends._selectable.discard(ACP_BACKEND_CLAUDE)
-        assert _normalize_acp_backend(ACP_BACKEND_CLAUDE) == ACP_BACKEND_KIRO
+        assert _normalize_acp_backend(ACP_BACKEND_CLAUDE) == ACP_BACKEND_KAS
 
         acp_backends.register_selectable_backend(ACP_BACKEND_CLAUDE)
         assert _normalize_acp_backend(ACP_BACKEND_CLAUDE) == ACP_BACKEND_CLAUDE
@@ -482,27 +486,26 @@ def test_is_kiro_cli_is_positive(tmp_path) -> None:
     launched through the driver that serves it -- each per-session host on
     ``AcpClient``, and every host the shared runtime serves on ``AcpRuntime`` --
     with the pod-bundle step that decides the flag left real, and the flag the
-    sandbox wrap receives must be exactly membership: ``ACP_BACKENDS_INTERNAL_SANDBOX``
-    on every route, plus ``ACP_BACKENDS_RELAY_INTERNAL_SANDBOX`` where the runtime's
-    harness builds the kiro-cli relay argv AND kiro-cli's sandbox is live on the host
-    (KAS's default route; its bundle route is pinned apart in
-    ``test_kas_bundle_route_keeps_crew_sandbox``). Asked once with that sandbox live
-    and once with it off, so the pin holds on every host the suite runs on.
-    ``AcpClient`` builds no relay argv, so a relay member launched there gets
-    membership alone.
+    sandbox wrap receives must be exactly ``ACP_BACKENDS_INTERNAL_SANDBOX``
+    membership. KAS never builds a kiro-cli relay argv any more (every KAS spawn
+    runs Kiro Crew's own engine), so no route of it delegates; its engine launch is
+    pinned apart in ``test_kas_bundle_route_keeps_crew_sandbox``.
     """
+    import os
     from unittest.mock import AsyncMock, patch
 
     import acp_launch_capture as capture_mod
 
     from kiro_crew.acp_backends import ACP_BACKENDS_ACP_RUNTIME, ACP_BACKENDS_KNOWN
+    from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
 
+    # KAS spawns Kiro Crew's own engine: give it one, so the launch does not start
+    # the background engine install a host without one gets.
+    engine_env = fake_kas_engine_env(tmp_path / "kas-engine")
     client_hosts = ACP_BACKENDS_KNOWN - capture_mod.RUNTIME_ONLY_BACKENDS
     launches = [(acp_client, backend) for backend in sorted(client_hosts)]
     launches += [(acp_runtime, backend) for backend in sorted(ACP_BACKENDS_ACP_RUNTIME)]
-    for live, (driver, backend) in [
-        (live, launch) for live in (True, False) for launch in launches
-    ]:
+    for driver, backend in launches:
         flags: list[object] = []
 
         async def _wrap(argv, _flags=flags, **kwargs):
@@ -517,21 +520,19 @@ def test_is_kiro_cli_is_positive(tmp_path) -> None:
                 "_resolve_kiro_bin_for_spawn",
                 new=AsyncMock(return_value=capture_mod._KIRO_BIN),
             ),
-            patch("kiro_crew.acp.harness.kas._kiro_cli_sandbox_owns_relay", return_value=live),
             patch("kiro_crew.sandbox.delegated_workspace_exposes_sealed_target", return_value=None),
+            patch.dict(os.environ, engine_env),
         )
-        where = tmp_path / str(live) / driver.__name__ / (backend or "kiro")
+        where = tmp_path / driver.__name__ / (backend or "kiro")
         if driver is acp_runtime:
             capture_mod._capture_runtime_served(
                 backend, where, capture_mod.fixed_parent_env(), patches
             )
         else:
             capture_mod.capture(backend, where, extra_patches=patches)
-        relay = live and driver is acp_runtime and backend in ACP_BACKENDS_RELAY_INTERNAL_SANDBOX
-        assert flags == [backend in ACP_BACKENDS_INTERNAL_SANDBOX or relay], (
-            f"{driver.__name__} launched {backend or 'kiro'!r} (kiro-cli sandbox "
-            f"live={live}) with is_kiro_cli={flags}"
-        )
+        assert flags == [
+            backend in ACP_BACKENDS_INTERNAL_SANDBOX
+        ], f"{driver.__name__} launched {backend or 'kiro'!r} with is_kiro_cli={flags}"
 
     assert ACP_BACKENDS_INTERNAL_SANDBOX == frozenset({ACP_BACKEND_KIRO}), (
         "only kiro-cli ships an internal OS sandbox; adding a member here waives "
@@ -544,12 +545,10 @@ def test_is_kiro_cli_is_positive(tmp_path) -> None:
 
 
 def test_kas_bundle_route_keeps_crew_sandbox(tmp_path) -> None:
-    """H7: KAS's bundle route runs Node with no kiro-cli, so it never delegates.
+    """H7: KAS runs Kiro Crew's own engine on Node with no kiro-cli, so it never delegates.
 
-    The relay half of the same harness delegates (``test_is_kiro_cli_is_positive``);
-    this is the other half, through the same launch and with kiro-cli's sandbox
-    live, so a route verdict that leaked onto the bundle would leave KAS's Node
-    process unconfined on macOS.
+    Through the runtime launch, so a sandbox verdict that leaked onto the engine
+    would leave KAS's Node process unconfined on macOS.
     """
     from unittest.mock import patch
 
@@ -570,7 +569,6 @@ def test_kas_bundle_route_keeps_crew_sandbox(tmp_path) -> None:
         patch.object(acp_runtime, "apply_pod_bundle_spawn", new=acp_client.apply_pod_bundle_spawn),
         patch.object(acp_runtime, "wrap_argv_async", side_effect=_wrap),
         patch("kiro_crew.acp.harness.kas.KasHarness.resolve_spawn", new=_bundle_plan),
-        patch("kiro_crew.acp.harness.kas._kiro_cli_sandbox_owns_relay", return_value=True),
     )
     capture_mod._capture_runtime_served(
         ACP_BACKEND_KAS, tmp_path / "kas-bundle", capture_mod.fixed_parent_env(), patches

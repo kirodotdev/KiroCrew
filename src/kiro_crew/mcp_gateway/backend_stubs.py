@@ -13,10 +13,11 @@ Instance fields written: ``_dead_reason``, ``_forward_id_seq``, ``_grant_callers
 ``_init_pending``, ``_lease_pending_riders``, ``_lease_release_waiters``,
 ``_lease_replacement_subscribes``, ``_orphaned_leases``, ``_pending_requests``,
 ``_rekey_generation``, ``_resource_subscriptions``, ``_served_tool_surfaces``,
-``_stub_agents``, ``_stub_inboxes``, ``refcount``.
+``_stub_agents``, ``_stub_inboxes``, ``last_attached_at``, ``refcount``.
 
 Instance fields read: ``_gone_broadcast``, ``_inbox_lock``, ``_lease_awaiting_release``,
-``exclusive_token``, ``pool_key``, ``stdin``, ``supports_caller_identity``.
+``exclusive_token``, ``last_used_at``, ``launch_env_hash``, ``launch_hash``, ``pool_key``,
+``stdin``, ``supports_caller_identity``.
 """
 
 from __future__ import annotations
@@ -41,7 +42,9 @@ from kiro_crew.mcp_gateway.backend_wire import (
     TOOL_SURFACE_STUB_PREFIX,
     BackendGone,
     ForwardWithdrawn,
+    _apply_edition_call_meta,
     _carry_tool_call_id,
+    _edition_call_meta,
     _inject_caller_meta,
     _inject_tenant_meta,
     _PendingRequest,
@@ -94,6 +97,7 @@ async def attach_stub(self: Backend, stub_uuid: str, *, agent: str = "") -> "asy
             self._stub_agents[stub_uuid] = agent
         self.refcount = len(self._stub_inboxes)
     self.touch()
+    self.last_attached_at = self.last_used_at
     logger.debug(
         "attach_stub pool=%s stub=%s refcount=%d",
         self.pool_key.human_readable(),
@@ -529,6 +533,21 @@ async def forward_from_stub(
         # identity on EVERY forwarded request regardless of method, then
         # inject the authoritative caller block when known.
         msg = _strip_caller_meta(msg)
+        # After the strip: the keys the edition names are the gateway's alone, set
+        # for this caller (``McpToolingProvider.mcp_call_meta``), whatever the stub
+        # sent. Looked up here, synchronously, with the same ``caller`` as the block
+        # below and the launch this process was spawned from (``launch_hash``,
+        # ``launch_env_hash``), so no await separates the two.
+        if method == "tools/call":
+            msg = _apply_edition_call_meta(
+                msg,
+                _edition_call_meta(
+                    self.pool_key.server_name,
+                    caller.session_key if caller is not None else "",
+                    self.launch_hash,
+                    self.launch_env_hash,
+                ),
+            )
         if self.supports_caller_identity and caller is not None:
             # Carry the harness ACP toolCallId (kiro-cli sends it as the
             # ``tools/call`` progressToken) through the gateway-authored caller

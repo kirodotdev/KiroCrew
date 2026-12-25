@@ -559,6 +559,169 @@ class TestSpawnIdentityStamp:
         assert smap._subagent_runtimes["claude"] is foreign
 
     @pytest.mark.asyncio
+    async def test_a_key_replaced_in_use_parks_busy_companions_on_the_old_key(self) -> None:
+        """A key replaced while in use changes only the fingerprint's key part.
+
+        No stamp check can prove that change, so a busy companion or background
+        runtime on the old key was left claimable until idle. The sweep parks each
+        one to drain without killing it, and spares one already on the new key.
+        """
+
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.kiro_prerequisite_identity import _combine_identity_fingerprints
+        from kiro_crew.session import SessionManager
+
+        old = _combine_identity_fingerprints("cli-a", "", "key-old")
+        new = _combine_identity_fingerprints("cli-a", "", "key-new")
+        assert not kp.identity_stamp_mismatch(old, new)
+        smap = SessionManager(KiroCrewConfig())
+        bg = self._fake_runtime(old, busy=True)
+        sub = self._fake_runtime(old, busy=True)
+        current = self._fake_runtime(new, busy=True)
+        unstamped = self._fake_runtime("", busy=True)
+        smap._bg_runtime = bg  # type: ignore[assignment]
+        smap._subagent_runtimes["parent"] = sub  # type: ignore[index]
+        smap._subagent_runtimes["parent-new"] = current  # type: ignore[index]
+        smap._subagent_runtimes["parent-unstamped"] = unstamped  # type: ignore[index]
+
+        _, complete = await smap.retire_kiro_identity_sessions(fingerprint=new, spare_children=True)
+
+        assert bg.killed == [] and sub.killed == [] and current.killed == []
+        assert smap._bg_runtime is None and bg in smap._draining_bg_runtimes
+        assert "parent" not in smap._subagent_runtimes
+        assert sub in smap._draining_subagent_runtimes
+        assert smap._subagent_runtimes["parent-new"] is current
+        # No stamp proves nothing: left as before, until a sweep finds it idle.
+        assert smap._subagent_runtimes["parent-unstamped"] is unstamped
+        assert unstamped.killed == []
+        assert complete is False
+
+    @pytest.mark.asyncio
+    async def test_an_older_key_sweep_parks_no_busy_companion_on_a_newer_key(self) -> None:
+        """A key B sweep whose reapers run after a key C sweep recorded its change leaves
+        a busy companion on C claimable: C may be the newest key, not a replaced one."""
+
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.kiro_prerequisite_identity import _combine_identity_fingerprints
+        from kiro_crew.session import SessionManager
+
+        older = _combine_identity_fingerprints("cli-a", "", "key-b")
+        newest = _combine_identity_fingerprints("cli-a", "", "key-c")
+        smap = SessionManager(KiroCrewConfig())
+        smap._lifecycle_state_boundary().identity_sweep_fingerprint = newest
+        bg = self._fake_runtime(newest, busy=True)
+        sub = self._fake_runtime(newest, busy=True)
+        smap._bg_runtime = bg  # type: ignore[assignment]
+        smap._subagent_runtimes["parent"] = sub  # type: ignore[index]
+
+        assert await smap._retire_kiro_subagent_runtimes(live=older) is False
+        assert await smap._retire_kiro_bg_runtime(live=older) is False
+
+        assert smap._bg_runtime is bg and smap._subagent_runtimes["parent"] is sub
+        assert smap._draining_bg_runtimes == [] and smap._draining_subagent_runtimes == []
+        assert bg.killed == [] and sub.killed == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["respawned", "newer-key"])
+    async def test_a_key_sweep_rechecks_a_busy_companion_after_waiting_for_its_lock(
+        self, change: str
+    ) -> None:
+        """A sweep that waited behind a respawn or a newer key change parks nothing:
+        what is registered now is a replacement on the new key, or the newer change's."""
+
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.kiro_prerequisite_identity import _combine_identity_fingerprints
+        from kiro_crew.session import SessionManager
+        from kiro_crew.testing.wait import await_until, until_parked
+
+        old = _combine_identity_fingerprints("cli-a", "", "key-old")
+        new = _combine_identity_fingerprints("cli-a", "", "key-new")
+        smap = SessionManager(KiroCrewConfig())
+        smap._lifecycle_state_boundary().identity_sweep_fingerprint = new
+        sub = self._fake_runtime(old, busy=True)
+        replacement = self._fake_runtime(new, busy=True)
+        smap._subagent_runtimes["parent"] = sub  # type: ignore[index]
+        lock = asyncio.Lock()
+        smap._subagent_runtime_locks["parent"] = lock
+        await lock.acquire()
+
+        sweep = asyncio.create_task(smap._retire_kiro_subagent_runtimes(live=new))
+        await until_parked(lock)
+        if change == "respawned":
+            smap._subagent_runtimes["parent"] = replacement  # type: ignore[index]
+        else:
+            newer = _combine_identity_fingerprints("cli-a", "", "key-newer")
+            smap._lifecycle_state_boundary().identity_sweep_fingerprint = newer
+        lock.release()
+        complete = await await_until(sweep, what="the companion reaper")
+
+        kept = replacement if change == "respawned" else sub
+        assert smap._subagent_runtimes.get("parent") is kept
+        assert smap._subagent_runtime_locks.get("parent") is lock
+        assert smap._draining_subagent_runtimes == []
+        assert sub.killed == [] and replacement.killed == []
+        assert complete is (change == "respawned")
+
+    @pytest.mark.asyncio
+    async def test_a_key_sweep_parking_a_busy_companion_keeps_its_lock_for_a_queued_step(
+        self,
+    ) -> None:
+        """A task-run step queued behind the park resumes on the lock a newcomer takes too."""
+
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.kiro_prerequisite_identity import _combine_identity_fingerprints
+        from kiro_crew.session import SessionManager
+        from kiro_crew.testing.wait import await_until, until_parked
+
+        old = _combine_identity_fingerprints("cli-a", "", "key-old")
+        new = _combine_identity_fingerprints("cli-a", "", "key-new")
+        smap = SessionManager(KiroCrewConfig())
+        smap._lifecycle_state_boundary().identity_sweep_fingerprint = new
+        sub = self._fake_runtime(old, busy=True)
+        smap._subagent_runtimes["parent"] = sub  # type: ignore[index]
+        lock = asyncio.Lock()
+        smap._subagent_runtime_locks["parent"] = lock
+        still_canonical: list[bool] = []
+
+        async def _queued_step() -> None:
+            # Like _get_or_bootstrap_run_runtime: read the lock once, never re-check it.
+            taken = smap._subagent_runtime_locks["parent"]
+            async with taken:
+                still_canonical.append(smap._subagent_runtime_locks.get("parent") is taken)
+
+        await lock.acquire()
+        sweep = asyncio.create_task(smap._retire_kiro_subagent_runtimes(live=new))
+        await until_parked(lock)
+        step = asyncio.create_task(_queued_step())
+        await until_parked(lock, count=2)
+        lock.release()
+        await await_until(sweep, what="the companion reaper")
+        await await_until(step, what="the queued task-run step")
+
+        assert "parent" not in smap._subagent_runtimes
+        assert sub in smap._draining_subagent_runtimes
+        assert sub.killed == []
+        assert still_canonical == [True]
+        assert smap._subagent_runtime_locks.get("parent") is lock
+
+    @pytest.mark.asyncio
+    async def test_a_sweep_with_no_live_reading_parks_no_busy_companion(self) -> None:
+        """An unreadable store sweeps with an empty fingerprint, which proves nothing."""
+
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.kiro_prerequisite_identity import _combine_identity_fingerprints
+        from kiro_crew.session import SessionManager
+
+        smap = SessionManager(KiroCrewConfig())
+        bg = self._fake_runtime(_combine_identity_fingerprints("cli-a", "", "key-old"), busy=True)
+        smap._bg_runtime = bg  # type: ignore[assignment]
+
+        _, complete = await smap.retire_kiro_identity_sessions(fingerprint="")
+
+        assert smap._bg_runtime is bg and bg.killed == []
+        assert complete is False
+
+    @pytest.mark.asyncio
     async def test_a_sign_in_priority_switch_parks_a_companion_still_starting(self) -> None:
         """A companion launched before the switch can publish after the park pass.
 

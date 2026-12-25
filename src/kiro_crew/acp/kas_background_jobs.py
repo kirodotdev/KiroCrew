@@ -1,16 +1,15 @@
 """KAS-native background jobs: the setting, which sessions get it, and the frames it brings.
 
-With the ``kas_background_jobs`` Feature Preview on, a person's own dashboard chat, a
-dispatched worker or a conductor on Kiro Agent (KAS) (:data:`JOB_CHAT_KINDS`), and a
-Bot's own thread (:func:`is_bot_thread`), starts
+A person's own dashboard chat, a
+dispatched worker, a conductor or a native Slack thread on Kiro Agent (KAS)
+(:data:`JOB_CHAT_KINDS`), and a Bot's own thread (:func:`is_bot_thread`), starts
 with ``universalBackgroundTool`` on and ``autoMoveToBackground`` on
 (``_meta.kiro.settings``, :func:`jobs_settings`): a long tool call moves to a job when
 the turn stops waiting for it, and when the job ends KAS starts a turn of its own on the
 session (its ``job-end-wake``). A model cron run and a ``spawn_run`` sub-agent state it
 on the same way and read those turns themselves before they end, so their result
 still carries what each job did (:func:`run_reads_jobs`, ``agent_sdk.background_settle``). Every other session on the
-process states the setting off, as does every session while the preview is off, so
-off is main's behaviour.
+process states the setting off.
 
 What this module reads, before any session reader sees the frame
 (:func:`observe_frame`, called by the runtime's reader loop for each frame it routes to
@@ -32,15 +31,15 @@ Design record: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Mapping
 from typing import Any
 
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk import held_job_notices
+from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_NAME = bt.PREVIEW_NAME
 METHOD_JOB_UPDATE = "_kiro/job/update"
 METHOD_JOB_CANCEL = bt.METHOD_JOB_CANCEL
 METHOD_JOB_OUTPUT = bt.METHOD_JOB_OUTPUT
@@ -58,10 +57,6 @@ ORIGIN_CHECK_IN = "check_in"
 
 MAX_RUNNING_JOBS = bt.MAX_RUNNING_JOBS
 
-#: A Slack thread timestamp, the part of ``slack:<thread ts>`` a native thread mints
-#: (``messaging.link._SLACK_TS_RE``; read here without importing ``messaging``).
-_SLACK_THREAD_TS = re.compile(r"\d{1,20}\.\d{1,20}")
-
 _KAS_STATUS = {
     "running": bt.STATUS_RUNNING,
     "completed": bt.STATUS_COMPLETED,
@@ -74,14 +69,42 @@ _KAS_STATUS = {
 _KAS_STOP_REASONS = frozenset({"user", "model", "session_close", "shutdown"})
 
 
-preview_on = bt.preview_on
+def jobs_settings(enabled: bool, *, auto_move: bool = True) -> dict[str, Any]:
+    """The ``_meta.kiro.settings`` entry a session's start states, on or off.
 
-
-def jobs_settings(enabled: bool) -> dict[str, Any]:
-    """The ``_meta.kiro.settings`` entry a session's start states, on or off."""
+    *auto_move* off (:func:`auto_background_on`) keeps a long call in its turn until
+    the person moves it. KAS's shell tool then takes no ``start_in_background`` either,
+    so the model can start no job itself.
+    """
     if enabled:
-        return {SETTING_KEY: {"enabled": True, "autoMoveToBackground": True}}
+        return {SETTING_KEY: {"enabled": True, "autoMoveToBackground": auto_move}}
     return {SETTING_KEY: {"enabled": False}}
+
+
+def auto_background_on(session_key: str, cfg: Any = None) -> bool:
+    """Whether a session's start states ``autoMoveToBackground`` on.
+
+    The person's Auto background switch (``agent.kas_auto_background``, on unless
+    stored ``false``; unreadable is on, the default). A cron run or a sub-agent that
+    reads its own jobs (:func:`run_reads_jobs`) keeps it on whatever the switch says:
+    no person is there to move its calls. *cfg* ``None`` reads the live snapshot,
+    else the config file, as :func:`started_turns_on`.
+    """
+    if run_reads_jobs(session_key):
+        return True
+    try:
+        if cfg is None:
+            from kiro_crew.config import live
+
+            cfg = live.snapshot()
+            if cfg is None:
+                from kiro_crew.config.loader import KiroCrewConfig
+
+                cfg = KiroCrewConfig.load()
+        return cfg.agent.kas_auto_background is not False
+    except Exception:  # noqa: BLE001 -- unread keeps the default
+        logger.debug("kas_auto_background unreadable; on", exc_info=True)
+        return True
 
 
 def run_reads_jobs(session_key: str) -> bool:
@@ -117,6 +140,7 @@ CHAT_WORKER = bt.CHAT_WORKER
 CHAT_CONDUCTOR = bt.CHAT_CONDUCTOR
 CHAT_BOT = bt.CHAT_BOT
 CHAT_CHANNEL = bt.CHAT_CHANNEL
+CHAT_SLACK_THREAD = bt.CHAT_SLACK_THREAD
 CHAT_CRON = bt.CHAT_CRON
 CHAT_SUBAGENT = bt.CHAT_SUBAGENT
 CHAT_OTHER = bt.CHAT_OTHER
@@ -124,41 +148,6 @@ JOB_CHAT_KINDS = bt.JOB_CHAT_KINDS
 chat_kind = bt.chat_kind
 is_bot_thread = bt.is_bot_thread
 chat_gets_jobs = bt.chat_gets_jobs
-
-
-def is_native_slack_chat(session_key: str, agent: str) -> bool:
-    """Whether *session_key* / *agent* is a native Slack thread's own conversation.
-
-    ``slack:<thread ts>``, which only a Slack thread mints (:func:`chat_kind` reads it
-    as a channel's session), on no worker, conductor or Bot agent. The wake turn there
-    is read by the Slack handler (``slack.wake_turns``). A thread linked to a dashboard
-    chat runs under that chat's key, so :func:`chat_gets_jobs` decides it. Every other channel's
-    namespace (Discord, Telegram and the rest) is refused: nothing reads a wake there.
-    So is a thread its typed turn ran bound to a Bot or a Crew agent record, and one no
-    typed turn recorded (``background_tasks.slack_thread_unbound``): Bots are not in
-    this change.
-    """
-    from kiro_crew.constants import SLACK_NAMESPACE
-    from kiro_crew.crew_mode import conductor_agents
-    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
-
-    namespace, _, thread = (session_key or "").partition(":")
-    return (
-        namespace == SLACK_NAMESPACE
-        and _SLACK_THREAD_TS.fullmatch(thread) is not None
-        and agent not in ("kirocrew-worker", MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT)
-        and agent not in conductor_agents()
-        and bt.slack_thread_unbound(session_key)
-    )
-
-
-def chat_type_gets_jobs(session_key: str, agent: str) -> bool:
-    """Whether a session of *session_key* / *agent* is a chat jobs are for.
-
-    Main's classifier (:func:`chat_gets_jobs`), plus a native Slack thread, which it
-    reads as a channel's session and whose wake :mod:`kiro_crew.slack.wake_turns` reads.
-    """
-    return chat_gets_jobs(session_key, agent) or is_native_slack_chat(session_key, agent)
 
 
 def session_gets_jobs(
@@ -169,22 +158,21 @@ def session_gets_jobs(
 ) -> bool:
     """Whether a KAS session's start states the setting on.
 
-    The preview, ``agent.agent_started_turns`` (off, nothing reads the turn a job's end
-    starts, so no job may start one), the engine floor, and a kind of chat jobs are for
-    (:func:`chat_type_gets_jobs`) or a run that reads its own jobs (:func:`run_reads_jobs`).
+    ``agent.agent_started_turns`` (off, nothing reads the turn a job's end starts, so
+    no job may start one), the engine floor, and a kind of chat jobs are for
+    (:func:`chat_gets_jobs`) or a run that reads its own jobs (:func:`run_reads_jobs`).
     """
     return (
-        preview_on(cfg)
-        and started_turns_on(cfg)
+        started_turns_on(cfg)
         and engine_has_jobs(agent_capabilities)
-        and (chat_type_gets_jobs(session_key, agent) or run_reads_jobs(session_key))
+        and (chat_gets_jobs(session_key, agent) or run_reads_jobs(session_key))
     )
 
 
 def started_turns_on(cfg: Any = None) -> bool:
     """Whether ``agent.agent_started_turns`` is an exact ``True``; unreadable is off.
 
-    *cfg* ``None`` reads the live snapshot, else the config file, as ``preview_on``.
+    *cfg* ``None`` reads the live snapshot, else the config file.
     """
     try:
         if cfg is None:
@@ -223,11 +211,24 @@ async def kas_jobs_on(runtime: Any, session_key: str, agent: str) -> bool:
             on = await asyncio.to_thread(session_gets_jobs, session_key, agent, caps)
         except Exception:  # noqa: BLE001 -- unread means off
             logger.debug("KAS background jobs: setting unreadable; off", exc_info=True)
-    # The operating contract says how jobs behave only where this start stated them on.
-    # It tells a chat how to tell its person about a job; a run that reads its own
-    # jobs answers when they end, so it keeps today's contract.
-    bt.record_session_jobs(session_key, on and not run_reads_jobs(session_key))
+    # The operating contract says how jobs behave only where this start stated them on
+    # with long calls moving to jobs (``background_job_contract``). The start's request
+    # reads the same record (:func:`moves_long_calls`), so both follow one read of the
+    # person's Auto background switch.
+    stated: JobsStated = on
+    if on and not await asyncio.to_thread(auto_background_on, session_key):
+        stated = MOVED_JOBS
+    bt.record_session_jobs(session_key, stated)
     return on
+
+
+def moves_long_calls(session_key: str) -> bool:
+    """Whether the last start for *session_key* stated ``autoMoveToBackground`` on.
+
+    From the start's own record (:func:`kas_jobs_on`); a missing record reads as on,
+    the default, as :func:`auto_background_on` does.
+    """
+    return bt.session_jobs_record(session_key) != MOVED_JOBS
 
 
 def starts_wake_turn(msg: Any) -> bool:
@@ -318,11 +319,18 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             if reason is not None:
                 bt.STORE.note_wake_reason(session_id, reason)
             return False
+        read = _read_notice(update)
+        if read is not None:
+            held_job_notices.note_read(session_id, read)
+            return False
         if is_turn_end(msg):
             bt.STORE.note_turn_end(session_id, msg)
             bt.STORE.note_wake_running(session_id, False)
+            held_job_notices.note_turn_boundary(session_id)
             return False
         start = _turn_start_of(msg)
+        if start is not None:
+            held_job_notices.note_turn_boundary(session_id)
         if start == "wake":
             if bt.STORE.note_wake_start(session_id, msg):
                 # From here the engine runs a turn no message opened, whoever reads
@@ -343,16 +351,38 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
 
 
 def _notification_row(session_id: str, update: dict[str, Any]) -> bool:
-    """A job's end notification row (``_meta.kiro.notification.jobId``); its text unread."""
+    """A job's end notification row (``_meta.kiro.notification.jobId``); its text unread.
+
+    A row KAS holds for the running turn (``bufferOnly``) is kept in
+    ``agent_sdk.held_job_notices`` until that turn reads it (:func:`_read_notice`).
+    """
     from kiro_crew.acp import kas_wire
 
     kiro = kas_wire.kiro_meta(update) or {}
     note = kiro.get("notification")
-    job_id = bt.plain_id(note.get("jobId")) if isinstance(note, dict) else None
+    if not isinstance(note, dict):
+        return False
+    job_id = bt.plain_id(note.get("jobId"))
     if job_id is None:
         return False
     bt.STORE.note_wake_notification(session_id, job_id)
+    if note.get("bufferOnly") is True:
+        # Held for the running turn, which reads it at its next model call. The record
+        # keeps only an id the job store would, and counts one it does not.
+        held_job_notices.note_held(session_id, note.get("notifyId"))
     return True
+
+
+def _read_notice(update: dict[str, Any]) -> str | None:
+    """The id a ``steering_injected`` frame says the running turn read, else None."""
+    from kiro_crew.acp import kas_wire
+
+    if update.get("sessionUpdate") != "session_info_update":
+        return None
+    kiro = kas_wire.kiro_meta(update) or {}
+    if kiro.get(kas_wire.FIELD_KIND) != kas_wire.KIND_STEERING_INJECTED:
+        return None
+    return bt.plain_id(kiro.get("messageId"))
 
 
 def _job_update(session_id: str, params: dict[str, Any], runtime_tag: str) -> None:
@@ -415,17 +445,15 @@ __all__ = [
     "METHOD_JOB_UPDATE",
     "ORIGIN_CHECK_IN",
     "ORIGIN_JOB_END",
-    "PREVIEW_NAME",
     "chat_gets_jobs",
     "engine_has_jobs",
     "chat_gets_jobs",
     "chat_kind",
     "is_bot_thread",
-    "chat_type_gets_jobs",
-    "is_native_slack_chat",
+    "auto_background_on",
+    "moves_long_calls",
     "jobs_settings",
     "observe_frame",
-    "preview_on",
     "run_reads_jobs",
     "session_gets_jobs",
     "started_turns_on",

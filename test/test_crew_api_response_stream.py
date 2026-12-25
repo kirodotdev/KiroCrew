@@ -305,7 +305,9 @@ async def test_owner_redaction_off_does_not_bypass_the_response_reader(client, m
     client.turn.rows = [("chunk", "key " + SECRET, None)]
     _json, body = await _ask(client)
     _sse, events = await _ask_stream(client)
-    assert reader_bypasses == [False]
+    # The live stream reads the row once, and the stream of the reply the record keeps
+    # reads it once: neither bypasses the credential pass.
+    assert reader_bypasses == [False, False]
     assert _deltas(events) == body["output"][0]["content"][0]["text"] == _redact("key " + SECRET)
     assert SECRET not in _deltas(events)
 
@@ -504,6 +506,9 @@ async def test_a_failed_turn_keeps_its_stream_text_without_changing_the_json_ans
     assert final["status"] == answer["status"] == "failed"
     assert final["error"] == answer["error"]
     assert final["metadata"] == answer["metadata"] == {"k": "v"}
+    # Only the chat stream lists sent messages; this route's crew never does.
+    assert all("message_ids" not in e["response"].get("crew", {}) for e in out if "response" in e)
+    assert "message_ids" not in answer["crew"]
     assert final["id"] == out[0]["response"]["id"]
     assert final["output"][0]["status"] == "incomplete"
     assert final["output"][0]["id"] == out[2]["item"]["id"]

@@ -27,8 +27,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from kiro_crew import platform_compat
-from kiro_crew.atomic_write import fsync_dir, retry_read_sharing_window
+from kiro_crew.atomic_write import atomic_write, fsync_dir, retry_read_sharing_window
 from kiro_crew.dashboard.boot_id import current_boot_id
 from kiro_crew.dashboard.revocation_gen import (
     bump_revocation_gen,
@@ -64,8 +63,10 @@ class RevokedNonceStore:
     gateway restart — unlike the in-memory link-nonce set in
     :class:`TokenStateManager`, which is restart-cleared and intentionally NOT
     consulted for cookies. Each entry stores the token's own ``session_exp`` as
-    an eviction floor: once that passes, the expiry check rejects the token
-    anyway, so the record is dropped and the file cannot grow without bound.
+    an eviction floor: the record is dropped ``REVOCATION_RECORD_MARGIN_SECS``
+    past it (see ``refresh_tokens.revocation_record_lapsed``), so a forward step
+    of the wall clock cannot drop it while the cookie is still inside its real
+    lifetime, and the file cannot grow without bound.
 
     Two locks, so a slow disk never reaches the event loop. ``_lock`` guards the
     in-memory dict only and is never held across I/O: :meth:`is_revoked` runs on
@@ -87,16 +88,18 @@ class RevokedNonceStore:
         self._unreadable = not self._load()
 
     def revoke(self, nonce: str, session_exp: float) -> bool:
-        """Record *nonce* as revoked until *session_exp*, evicting expired entries.
+        """Record *nonce* as revoked until *session_exp*, evicting lapsed entries.
 
         Returns False when the file could not be read or written, so the record is kept in
         memory only (the next write that lands stores it). Callers run it off the loop.
         """
+        from kiro_crew.dashboard.refresh_tokens import revocation_record_lapsed
+
         now = time.time()
         with self._lock:
             self._revoked[nonce] = session_exp
             # Opportunistic eviction so a stream of logouts cannot grow the file.
-            expired = [n for n, exp in self._revoked.items() if exp < now]
+            expired = [n for n, exp in self._revoked.items() if revocation_record_lapsed(exp, now)]
             for n in expired:
                 self._revoked.pop(n, None)
         if not self.readable():
@@ -105,15 +108,20 @@ class RevokedNonceStore:
 
     def is_revoked(self, nonce: str) -> bool:
         """Return True if *nonce* is on the denylist and not yet past its floor."""
+        from kiro_crew.dashboard.refresh_tokens import revocation_record_lapsed
+
         now = time.time()
         with self._lock:
             exp = self._revoked.get(nonce)
             if exp is None:
                 return False
             if exp < now:
-                # Stale entry — the token is already rejected by the expiry
-                # check, so drop it lazily (no persist on this hot read path).
-                self._revoked.pop(nonce, None)
+                # Past its floor — the token is already rejected by the expiry
+                # check. The record is kept until it lapses, so a wall clock set
+                # ahead and then back finds it again; a lapsed one is dropped
+                # lazily (no persist on this hot read path).
+                if revocation_record_lapsed(exp, now):
+                    self._revoked.pop(nonce, None)
                 return False
             return True
 
@@ -146,6 +154,8 @@ class RevokedNonceStore:
         if not isinstance(entries, list):
             logger.warning("could not read revoked-nonce store; failing closed")
             return False
+        from kiro_crew.dashboard.refresh_tokens import revocation_record_lapsed
+
         now = time.time()
         with self._lock:
             for entry in entries:
@@ -154,7 +164,7 @@ class RevokedNonceStore:
                         exp = float(entry["exp"])
                     except (TypeError, ValueError):
                         continue
-                    if exp >= now:  # skip already-expired records on load
+                    if not revocation_record_lapsed(exp, now):  # skip lapsed records on load
                         self._revoked[str(entry["nonce"])] = exp
         return True
 
@@ -206,34 +216,18 @@ class RevokedNonceStore:
                 }
             try:
                 self._state_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
-                # Create the temp file EMPTY, lock it down, and only then write the nonces, so the
-                # denylist never sits under the parent-inherited DACL; O_TRUNC empties a stale temp
-                # file a crash left, so the lockdown never lands on someone else's contents. The
-                # data, then the rename, are synced: a crash must not revive a logged-out session.
-                os.close(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
-                try:
-                    # restrict_to_owner (fail-loud), NOT a raw chmod: on Windows
-                    # os.chmod only toggles the read-only attribute and leaves the
-                    # inherited DACL intact, so the nonces stay readable by other
-                    # local accounts — and because that chmod SUCCEEDS, the
-                    # warning below never fires. Matches token_secret.py and the
-                    # app-token secret written further down this module.
-                    platform_compat.restrict_to_owner(tmp)
-                except OSError:
-                    # Security-sensitive state (revoked session nonces). A
-                    # lockdown failure must be observable, matching token_secret.py.
-                    logger.warning(
-                        "SECURITY: could not restrict revoked-nonce store %s to its owner; "
-                        "file may be readable by other users",
-                        tmp,
-                        exc_info=True,
-                    )
-                with open(tmp, "w", encoding="utf-8") as handle:
-                    handle.write(json.dumps(data, separators=(",", ":")))
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(tmp, self._state_path)
+                # atomic_write stages under a random O_EXCL|O_NOFOLLOW name, so a link
+                # planted at a fixed temp name cannot redirect the write. The temp is
+                # locked to its owner before the nonces reach it; a lockdown failure
+                # warns and still writes (losing a revocation is worse). The data, then
+                # the rename, are synced: a crash must not revive a logged-out session.
+                atomic_write(
+                    self._state_path,
+                    json.dumps(data, separators=(",", ":")),
+                    fsync=True,
+                    restrict_to_owner=True,
+                    restrict_on_error="warn",
+                )
                 fsync_dir(self._state_path.parent)
             except OSError:
                 logger.warning("could not persist revoked-nonce store", exc_info=True)

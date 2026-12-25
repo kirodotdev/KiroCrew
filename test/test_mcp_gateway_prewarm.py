@@ -23,10 +23,12 @@ pytestmark = pytest.mark.xdist_group("mcp_gateway")
 def _register(server: str = "test-mcp") -> dict[str, object]:
     """A payload complete enough for ``PoolKey.from_register`` -- ``record()``
     silently drops anything that will not parse, so a partial dict would make
-    every assertion below vacuous."""
+    every assertion below vacuous. It asks for the pool, as only a pooled key is
+    ever prewarmed."""
     return {
         "type": "register",
         "stub_uuid": "stub-1",
+        "poolable": True,
         "server_name": server,
         "agent_name": "test-agent",
         "command_args_hash": "a" * 64,

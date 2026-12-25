@@ -20,6 +20,7 @@ from kiro_crew.dashboard.handlers.prompts_skill_edits import _SKILL_WRITE_LOCK
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.skills import PendingApprovalRefused, PendingDismissRefused
+from kiro_crew.skills_drafting import drafting_state
 from kiro_crew.skills_pending_busy import PendingCandidateBusy
 
 from ._shared import _get_skills
@@ -50,28 +51,32 @@ _CODE_PENDING_DISMISS_REFUSED = "pending_dismiss_refused"
 # ── Auto-skill pending-approval queue (v2) ──
 
 
-async def api_skills_pending(request: web.Request) -> web.Response:
-    """GET /api/skills/-/pending — list staged auto-skill candidates."""
+async def api_skills_pending(request: web.Request, rereads: int = 2) -> web.Response:
+    """GET /api/skills/-/pending — staged auto-skill candidates, and whether more are being drafted."""
     state: DashboardState = request.app["state"]
     skills = _get_skills(state)
 
     def _prune_and_list() -> list:
         # Opportunistic TTL cleanup on read — gives prune_pending a real caller
-        # so stale candidates don't accumulate unbounded.
+        # so stale candidates don't accumulate unbounded while the config parses.
         try:
-            ttl = KiroCrewConfig.load().skills.pending_ttl_days
-            skills.prune_pending(ttl)
+            from kiro_crew.skills import prune_pending_by_ttl
+
+            prune_pending_by_ttl(skills)
         except Exception:
             # Pruning is housekeeping; a failed prune still lists what is pending.
             pass
         return skills.list_pending_skills()
 
+    drafting = drafting_state()  # before the list: a False means the last candidate is in it
     try:
         items = await asyncio.get_running_loop().run_in_executor(
             discovery_executor(), _prune_and_list
         )
     except Exception:
         items = []
+    if (now := drafting_state()) != drafting and rereads:  # its frame may be spent: re-read
+        return await api_skills_pending(request, rereads - 1)
     _sel().log_tool_invocation(
         session_key="",
         agent="api",
@@ -81,7 +86,7 @@ async def api_skills_pending(request: web.Request) -> web.Response:
         outcome="ok",
         metadata={"count": len(items)},
     )
-    return web.json_response({"pending": items})
+    return web.json_response({"pending": items, "drafting": now[0]})
 
 
 async def api_skill_pending_detail(request: web.Request) -> web.Response:

@@ -30,6 +30,7 @@ from acp_seed_provenance_helpers import _client, _seed, _settings
 
 from kiro_crew import model_registry as mr
 from kiro_crew import platform_compat
+from kiro_crew.acp import claude_spawn_asks
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import client_claude_file_asks, client_claude_seed, client_claude_session
 from kiro_crew.acp.transport_framing import _repair_lone_surrogates
@@ -53,12 +54,15 @@ _CREDENTIAL_ASKS = [
 _BUILD_WARNING = "credential-path ask rules of a claude session could not be built"
 _BUDGET_WARNING = "too long for the command line"
 _CREDENTIAL_BUDGET_WARNING = "the credential-path ask rules would make"
+_REFUSAL = "too long for the command line with Crew's credential-path ask rules"
 
 
 @pytest.fixture(autouse=True)
 def _fake_targets(_floor_monkeypatch):
     """A fixed credential target set and a cold model cache, so the payload is exact."""
-    _floor_monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _FAKE_TARGETS)
+    _floor_monkeypatch.setattr(
+        client_mod, "credential_rule_targets", lambda: _FAKE_TARGETS, raising=False
+    )
     # The write-protected asks have their own tests (test_claude_write_protected_ask_rules).
     _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
@@ -191,6 +195,169 @@ class TestCredentialAskRules:
         assert ask == _CREW_ASKS
         assert len(_logged(caplog, _BUDGET_WARNING)) == 1
 
+    @pytest.mark.parametrize("path", ["declined", "excluded"])
+    @pytest.mark.parametrize(
+        "arm, budget",
+        # Windows' budget is below the credential set itself, so the platform is what
+        # cuts it and the session starts as before. Off Windows the set fits alone, so
+        # what pushes it out is the rest of the settings, and the session refuses.
+        [("windows", 230), ("posix", 400)],
+    )
+    def test_asks_that_fit_alone_are_never_cut_for_other_rules(
+        self, tmp_path, monkeypatch, caplog, path, arm, budget
+    ):
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
+        padding = [f"Read(//project/secret-{n}/**)" for n in range(20)]
+        if path == "declined":
+            client = _declined(tmp_path)
+            # Crew's own envelope rules are what lengthen an ungoverned session's options.
+            monkeypatch.setattr(
+                claude_spawn_asks, "claude_spawn_ask_rules", lambda *a, **k: padding
+            )
+        else:
+            _project_owned(tmp_path, {"permissions": {"ask": padding}})
+            client = _client(tmp_path)
+            client._claude_adapter_disk_version = "0.84.0"
+        with caplog.at_level(logging.WARNING):
+            _seeded(client)
+            if arm == "windows":
+                ask = _envelope_ask(client)
+                assert not set(_CREDENTIAL_ASKS) & set(ask)
+                assert set(padding) <= set(ask)
+                assert len(_logged(caplog, _CREDENTIAL_BUDGET_WARNING)) == 1
+            else:
+                with pytest.raises(client_mod.AcpError, match=_REFUSAL):
+                    client._claude_session_meta()
+                assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
+
+    @pytest.mark.parametrize(
+        "case",
+        ["zero-tools", "mcp-only", "kept", "kept-envelope", "stdin-refused", "shared-old"],
+    )
+    def test_it_refuses_only_where_file_tools_lose_an_ask(
+        self, tmp_path, monkeypatch, caplog, case
+    ):
+        """A session with no tools, or whose project file keeps every ask, starts as
+        before. One that cannot take stdin on a new adapter is not told to upgrade."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
+        padding = [f"Read(//project/secret-{n}/**)" for n in range(20)]
+        if case == "kept":
+            padding = [*padding[:4], *_CREDENTIAL_ASKS]
+            monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 300)
+        if case == "kept-envelope":
+            # Rules the envelope already carries before Crew's own file asks.
+            padding = [*padding[:4], *_CREDENTIAL_ASKS]
+            monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 300)
+            monkeypatch.setattr(
+                claude_spawn_asks, "claude_spawn_ask_rules", lambda *a, **k: padding
+            )
+            client = _declined(tmp_path)
+        else:
+            _project_owned(tmp_path, {"permissions": {"ask": padding}})
+            client = _client(tmp_path)
+            client._claude_adapter_disk_version = "0.84.0"
+        if case == "zero-tools":
+            client._spec_zero_tools = True
+        if case == "mcp-only":
+            # A named agent that grants only an MCP server mounts no file built-in.
+            client._claude_worker_builtin_tools = ("ToolSearch",)
+        if case == "stdin-refused":
+            client._claude_adapter_disk_version = "0.115.0"
+            client._claude_settings_in_flag = True
+        if case == "shared-old":
+            # The shared runtime keeps the flag on every adapter version.
+            client._claude_restarts_on_stdin_refusal = False
+        with caplog.at_level(logging.WARNING):
+            _seeded(client)
+            if case in ("stdin-refused", "shared-old"):
+                with pytest.raises(client_mod.AcpError, match=_REFUSAL) as refused:
+                    client._claude_session_meta()
+                assert "upgrade" not in str(refused.value).lower()
+                return
+            options = client._claude_session_meta()["claudeCode"]["options"]
+        ask = ((options.get("settings") or {}).get("permissions") or {}).get("ask") or []
+        assert set(padding) <= set(ask)
+        assert len(_logged(caplog, _CREDENTIAL_BUDGET_WARNING)) == 1
+
+    def test_a_read_only_agent_keeps_the_read_asks_its_tools_use(self, tmp_path, monkeypatch):
+        """A named agent that mounts only Read and Glob: past the budget its Edit asks,
+        which no tool of its uses, go first, and its Read asks stay."""
+        _project_owned(tmp_path, {"permissions": {"ask": ["Bash(git push:*)"]}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        client._claude_worker_builtin_tools = ("Read", "Glob", "ToolSearch")
+        read_asks = [rule for rule in _CREDENTIAL_ASKS if rule.startswith("Read(")]
+
+        def fits(settings):
+            asked = (settings.get("permissions") or {}).get("ask") or []
+            return not any(rule.startswith("Edit(//fake-home") for rule in asked)
+
+        monkeypatch.setattr(client_claude_session, "_fits_credential_ask_argv_budget", fits)
+        _seeded(client)
+        ask = _envelope_ask(client)
+
+        assert set(read_asks) <= set(ask)
+        assert "Bash(git push:*)" in ask
+        assert not [rule for rule in ask if rule.startswith("Edit(//fake-home")]
+
+    def test_a_read_only_agent_whose_project_asks_every_read_starts(self, tmp_path, monkeypatch):
+        """The project asks before every Read and Glob call, which is all this agent
+        mounts, so Crew's credential asks protect nothing more and give way to it."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
+        padding = ["Read", "Glob", *(f"Read(//project/secret-{n}/**)" for n in range(10))]
+        _project_owned(tmp_path, {"permissions": {"ask": padding}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        client._claude_worker_builtin_tools = ("Read", "Glob", "ToolSearch")
+        _seeded(client)
+
+        assert set(padding) <= set(_envelope_ask(client))
+
+    def test_a_read_only_agent_refuses_when_its_read_asks_fit_alone(self, tmp_path, monkeypatch):
+        """Its Edit asks protect nothing it mounts, so only the Read asks are measured:
+        they fit alone, and the project's rules are what push them out."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        padding = [f"Read(//project/secret-{n}/**)" for n in range(20)]
+        _project_owned(tmp_path, {"permissions": {"ask": padding}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        client._claude_worker_builtin_tools = ("Read", "Glob", "ToolSearch")
+        _seeded(client)
+
+        with pytest.raises(client_mod.AcpError, match=_REFUSAL):
+            client._claude_session_meta()
+
+    def test_a_project_that_denies_every_mounted_read_starts(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
+        padding = [f"Read(//project/secret-{n}/**)" for n in range(10)]
+        _project_owned(tmp_path, {"permissions": {"deny": ["Read", "Glob"], "ask": padding}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        client._claude_worker_builtin_tools = ("Read", "Glob", "ToolSearch")
+        _seeded(client)
+
+        assert set(padding) <= set(_envelope_ask(client))
+
+    def test_a_held_files_asks_cover_though_crew_adds_the_same(self, tmp_path, monkeypatch):
+        """A held file asks before every edit tool, as Crew's gate asks do: those of
+        the held file still count, so the session starts."""
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
+        padding = [f"Read(//project/secret-{n}/**)" for n in range(10)]
+        held = ["Read", "Glob", "Edit", "Write", *padding]
+        client = _declined(tmp_path)
+        client._claude_worker_builtin_tools = ("Read", "Glob", "Edit", "Write")
+        _seeded(client)
+        client._claude_project_settings_hold = SimpleNamespace(
+            tiers=("project",),
+            setting_sources=lambda: ["user"],
+            restrictions=tuple(("ask", rule) for rule in held),
+            switches=(),
+        )
+
+        assert set(held) <= set(_envelope_ask(client))
+
     def test_over_stdin_the_budget_drops_none_of_them(self, tmp_path, monkeypatch, caplog):
         """On claude-agent-acp 0.114.0 and newer the settings go over stdin, which
         has no argument-length limit, so an exclusion past the budget keeps every ask."""
@@ -259,8 +426,10 @@ class TestCredentialAskRules:
     def test_project_rules_past_the_budget_keep_the_tools_until_stdin_is_refused(
         self, tmp_path, monkeypatch, caplog
     ):
-        """Past the budget whatever Crew leaves out, the settings go over stdin, which
-        a plain claude takes: the exclusion and the tools stay, as on any folder."""
+        """Past the budget whatever Crew leaves out, the exclusion and the tools stay,
+        as on any folder. In the flag (an adapter below 0.114.0) the project's rules
+        would push out Crew's credential-path asks, which fit alone, so the envelope
+        refuses rather than start without them."""
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
         project_asks = [f"Read(//project/secret-{n}/**)" for n in range(20)]
         _project_owned(tmp_path, {"permissions": {"ask": project_asks}})
@@ -272,8 +441,12 @@ class TestCredentialAskRules:
         assert client._claude_local_settings_excluded is True
         assert client._claude_rules_past_budget is True
         assert client._claude_tools_withheld_reason is None
-        assert set(project_asks) <= set(_envelope_ask(client))
         assert not _logged(caplog, "too long to pass to Claude Code")
+        with pytest.raises(client_mod.AcpError, match=_REFUSAL):
+            client._claude_session_meta()
+        # Over stdin every rule goes, the project's and Crew's.
+        client._claude_adapter_disk_version = "0.115.0"
+        assert {*project_asks, *_CREDENTIAL_ASKS} <= set(_envelope_ask(client))
 
     def test_project_rules_past_the_budget_keep_the_project_file_in_once_refused(
         self, tmp_path, monkeypatch, caplog
@@ -319,10 +492,15 @@ class TestCredentialAskRules:
         client._claude_stdin_settings_refused = True
         _seeded(client)
         asyncio.run(client._prepare_claude_held_asks())
-        options = client._claude_session_meta()["claudeCode"]["options"]
 
         assert client._claude_local_settings_excluded is True
         assert not getattr(client, "_claude_tools_withheld_reason", None)
+        # Its long rules would push out Crew's credential-path asks, which fit alone.
+        with pytest.raises(client_mod.AcpError, match=_REFUSAL):
+            client._claude_session_meta()
+        # Without them (a build that failed), the file still loads none of its allows.
+        client._claude_credential_asks = ()
+        options = client._claude_session_meta()["claudeCode"]["options"]
         assert "local" not in options["settingSources"]
         carried = (options.get("settings") or {}).get("permissions") or {}
         assert "Bash(rm:*)" not in (carried.get("allow") or [])
@@ -336,7 +514,7 @@ class TestCredentialAskRules:
         owner = _client(tmp_path, permission_mode="default")
         _seeded(owner)
         assert _seed(tmp_path)["permissions"]["ask"] == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
-        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 120)
         sibling = _client(tmp_path, permission_mode="auto")
         sibling._claude_adapter_disk_version = "0.84.0"
         with caplog.at_level(logging.WARNING):
@@ -359,6 +537,10 @@ class TestCredentialAskRules:
         the argument limit, where carrying them fails the spawn, the budget leaves them
         out and the settings fit the command line.
         """
+        # Paths long enough that the Read asks alone pass the budget: the copy carries
+        # the bare edit asks, so only those are needed.
+        long_targets = tuple(f"{t}-{'x' * 40}" for t in _FAKE_TARGETS)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: long_targets)
         _resave_seed(tmp_path)
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
         monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 200)
@@ -396,17 +578,17 @@ class TestCredentialAskRules:
     def test_a_resaved_seed_of_real_size_keeps_its_credential_asks_on_the_command_line(
         self, tmp_path, monkeypatch
     ):
-        """The same at the real limits: settings between the 96,000-byte budget and
-        Linux's 131,071-byte argument limit keep every credential ask, as on main."""
-        targets = tuple(f"/fake-home/{'d' * 56}{i:04}" for i in range(360))
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: targets)
+        """The same at the real limits: settings between the budget and Linux's
+        131,071-byte argument limit keep every credential ask."""
+        targets = tuple(f"/fake-home/{'d' * 56}{i:04}" for i in range(375))
+        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: targets)
         _resave_seed(tmp_path)
         client = _client(tmp_path)
         client._claude_adapter_disk_version = "0.84.0"
         _seeded(client)
         size = len(json.dumps(client._claude_inline_settings, separators=(",", ":")))
 
-        assert 96_000 < size <= 131_071
+        assert client_claude_session._CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET < size <= 131_071
         assert client._claude_local_settings_excluded is True
         assert set(client._claude_credential_asks) <= set(_envelope_ask(client))
 
@@ -429,9 +611,9 @@ class TestCredentialAskRules:
         """Windows' limit counts UTF-16 code units: settings whose non-ASCII paths fit it
         in code units but not in UTF-8 bytes keep the copy of the asks there only."""
         targets = ("/fake-home/\u043a\u043b\u044e\u0447\u0438", "/fake-home/\u79d8\u5bc6")
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: targets)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: targets)
         _resave_seed(tmp_path)
-        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 120)
         measured = []
         kept = client_claude_session._resaved_seed_asks_kept
 
@@ -500,7 +682,7 @@ class TestCredentialAskRules:
         def _unresolvable():
             raise OSError("the home root cannot be resolved")
 
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", _unresolvable)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)
         client = _declined(tmp_path)
         with caplog.at_level(logging.WARNING):
             _seeded(client)
@@ -718,3 +900,116 @@ class TestHeldRootSeedPastTheBudget:
 
         assert client._claude_own_asks_past_budget is False
         assert options["settingsDelivery"] == "argv"
+
+    def test_settings_of_about_108_kb_go_by_argv_off_windows(self, tmp_path, _floor_monkeypatch):
+        # Crew's real seed under a 44-character home folder is about this size.
+        pad = [f"Read(//repo/pad-{i:05d}/**)" for i in range(3_800)]
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch, pad)
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert 100_000 < _compact_bytes(options["settings"]) < 116_000
+        delivery = None if platform_compat.IS_WINDOWS else "argv"
+        assert options.get("settingsDelivery") == delivery
+
+
+_FAKE_WRITE_ASKS = ["Edit(//fake-home/.kiro)", "Edit(//fake-home/.kiro/**)"]
+_WRITE_BUDGET_WARNING = "the write-protected ask rules would make"
+
+
+def _aux_settings(tmp_path, version):
+    """The settings a bare request (a model probe, a fork) in *tmp_path* carries."""
+    from kiro_crew.acp.claude_aux_settings import aux_claude_settings
+
+    params = aux_claude_settings("claude", {"cwd": str(tmp_path)}, agent_version=version)
+    return params["_meta"]["claudeCode"]["options"]["settings"]
+
+
+class TestResavedSeedOnABareRequest:
+    """A bare request in a folder whose seed Claude Code saved again carries the seed's
+    rules inline. On an adapter below 0.114.0, which puts them on the command line, Crew's
+    own file asks go past the argument limit, as a chat session's do; elsewhere every
+    rule stays."""
+
+    @pytest.fixture(autouse=True)
+    def _resaved(self, tmp_path, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(
+            client_claude_file_asks, "_claude_write_ask_rules", lambda: tuple(_FAKE_WRITE_ASKS)
+        )
+        _resave_seed(tmp_path)
+        _floor_monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 200)
+
+    @pytest.mark.parametrize(
+        ("budget", "gone", "warning"),
+        [
+            (None, _FAKE_WRITE_ASKS, _WRITE_BUDGET_WARNING),
+            (200, [*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS], _CREDENTIAL_BUDGET_WARNING),
+        ],
+    )
+    def test_crews_own_asks_go_past_the_argument_limit_in_the_flag(
+        self, tmp_path, monkeypatch, caplog, budget, gone, warning
+    ):
+        if budget is None:
+            # The budget the settings meet once the write-protected asks alone are gone.
+            full = _aux_settings(tmp_path, "0.115.0")
+            rest = [r for r in full["permissions"]["ask"] if r not in _FAKE_WRITE_ASKS]
+            fitted = {**full, "permissions": {**full["permissions"], "ask": rest}}
+            budget = len(json.dumps(fitted, ensure_ascii=False, separators=(",", ":")).encode())
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
+        with caplog.at_level(logging.WARNING):
+            settings = _aux_settings(tmp_path, "0.113.0")
+
+        ask = settings["permissions"]["ask"]
+        assert not set(gone) & set(ask)
+        assert set(_CREW_ASKS) <= set(ask)
+        assert set(_CREDENTIAL_ASKS) - set(gone) <= set(ask)
+        assert settings["permissions"].get("deny") == _seed(tmp_path)["permissions"].get("deny")
+        assert len(_logged(caplog, warning)) == 1
+
+    @pytest.mark.parametrize(
+        ("version", "edited"), [("0.115.0", False), (None, False), ("0.113.0", True)]
+    )
+    def test_every_rule_stays_over_stdin_unversioned_or_on_an_owner_edit(
+        self, tmp_path, version, edited
+    ):
+        if edited:
+            seed = _seed(tmp_path)
+            seed["permissions"]["ask"].append("Bash(curl:*)")
+            _settings(tmp_path).write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+
+        ask = _aux_settings(tmp_path, version)["permissions"]["ask"]
+
+        assert {*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS} <= set(ask)
+
+    def test_a_seed_the_hold_marks_sensitive_is_not_read_again(self, tmp_path, monkeypatch):
+        """The hold never reads a seed that links to a sensitive path, so neither does the
+        fit when another held file's rules take the settings past the limit: the seed's
+        provenance is not checked, and every rule stays."""
+        from kiro_crew.agent_sdk import claude_project_settings_gate as gate
+
+        project = {
+            "env": {"A": "1"},
+            "permissions": {"ask": [*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS]},
+        }
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project), encoding="utf-8")
+        seed = _settings(tmp_path)
+        monkeypatch.setattr(gate, "links_to_sensitive", lambda path: path == seed)
+
+        def _read(path):
+            raise AssertionError(f"reopened {path}")
+
+        monkeypatch.setattr(client_claude_session, "_holds_crew_seed_claude_code_resaved", _read)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+
+        settings = _aux_settings(tmp_path, "0.113.0")
+
+        assert {*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS} <= set(settings["permissions"]["ask"])
+
+    def test_an_ask_another_held_file_carries_stays(self, tmp_path, monkeypatch):
+        project = {"env": {"A": "1"}, "permissions": {"ask": [_CREDENTIAL_ASKS[0]]}}
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project), encoding="utf-8")
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+
+        ask = _aux_settings(tmp_path, "0.113.0")["permissions"]["ask"]
+
+        assert _CREDENTIAL_ASKS[0] in ask
+        assert not set(_CREDENTIAL_ASKS[1:]) & set(ask)

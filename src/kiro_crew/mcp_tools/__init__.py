@@ -49,9 +49,19 @@ DOMAIN_MODULES: tuple[str, ...] = (
     "aws_access",
     "app_store",
     "permissions",
+    "result",
+    # Given to the desktop agent's chat alone, through its tool policy.
+    "desktop_sessions",
     # Last: the tools installed apps declare. A core name always wins over an app's.
     "app_tools",
 )
+
+#: Domains whose tools a session has only from its tool policy, with those tools' names.
+#: The full list holds none of them, and a reader that needs the names alone has them here,
+#: so neither loads the module: every chat's helper would keep it for its life.
+GIVEN_DOMAINS: dict[str, tuple[str, ...]] = {
+    "desktop_sessions": ("sessions_overview", "sessions_find", "open_in_app"),
+}
 
 
 def build_tool_list(*, names_only: bool = False) -> list[dict[str, Any]]:
@@ -62,7 +72,7 @@ def build_tool_list(*, names_only: bool = False) -> list[dict[str, Any]]:
     reading for the life of the server process. A domain's ``advertised()``,
     when it defines one, is read in place of its ``schemas()`` on the full build
     -- that is where the ``app_tools`` domain drops the tools of an app that is
-    switched off.
+    switched off. A domain in ``GIVEN_DOMAINS`` is skipped there, and not loaded.
 
     ``names_only`` is the read path for a caller that keeps only tool NAMES and
     discards every description (``build_tool_names`` / in-process discovery). The
@@ -70,16 +80,19 @@ def build_tool_list(*, names_only: bool = False) -> list[dict[str, Any]]:
     ``spawn.schemas`` (a user-level agents directory scan) and ``control.schemas``
     (a config read) -- are told not to, so a names-only read never performs that
     work. The names and their order are identical to a full build with every app
-    enabled and every shipped app installed (``app_tools.schemas`` names the tools of
+    enabled, every shipped app installed and the ``GIVEN_DOMAINS`` included (``app_tools.schemas`` names the tools of
     every shipped manifest, the deny universe); only the descriptions differ (empty under ``names_only``), and the
     caller discards those anyway. This is what lets those builders carry NO
     ``get_running_loop`` skip of their own: asking for descriptors does not pull
     in the live reads. The same rule covers ``advertised()``: the names-only path
     never consults it, so no app's enablement record is read there either -- it
-    lists every name a domain DECLARES, including the tools of a disabled app.
+    lists every name a domain DECLARES, including the tools of a disabled app and
+    of a ``GIVEN_DOMAINS`` one.
     """
     tools: list[dict[str, Any]] = []
     for name in DOMAIN_MODULES:
+        if name in GIVEN_DOMAINS and not names_only:
+            continue
         # The catalogue module, never the handler module of the same name: listing
         # the tools must not import the code that runs them. Imported here, not at
         # module scope, because ``app_tools`` reads this package back for the other
@@ -101,8 +114,9 @@ def build_tool_list(*, names_only: bool = False) -> list[dict[str, Any]]:
 def build_tool_names() -> list[str]:
     """Ordered ``kirocrew-core`` tool names, WITHOUT assembling descriptions.
 
-    Returns exactly the names ``build_tool_list`` would, in the same order, but
-    takes the ``names_only`` path so a names-only caller never triggers the
+    Returns every name a domain declares, in the order ``build_tool_list`` has them.
+    That is more than its full build lists: the tools ``advertised()`` leaves out and
+    those of ``GIVEN_DOMAINS`` too. It takes the ``names_only`` path so a names-only caller never triggers the
     live-value reads some descriptions carry. ``mcp_discovery`` reads this when it
     wants only names, which is every time it reaches the in-process path.
     """

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.credential_cut import cut_head
+
 from ._component import ManagerComponent
 from .admission.taskq_bridge import _in_memory_queued_entries
 
@@ -276,7 +278,7 @@ class WaveDigestCoordinator(ManagerComponent):
             agent="",
             parent_session_key=parent_session_key,
             done=True,
-            error=f"spawn submission lost: {reason[:300]}",
+            error=f"spawn submission lost: {cut_head(reason, 300)}",
             batch_id=batch_id,
             batch_total=max(0, int(batch_total)),
         )

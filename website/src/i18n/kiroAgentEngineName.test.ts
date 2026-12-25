@@ -16,8 +16,6 @@ const KEYS = [
   'components.kasEngineNotice.failed_title',
   'pages.developer.featurePreviewsTab.kas_subagents',
   'pages.developer.featurePreviewsTab.kas_subagents_desc',
-  'pages.developer.featurePreviewsTab.kas_background_jobs',
-  'pages.developer.featurePreviewsTab.kas_background_jobs_desc',
   'pages.settings.chatPanel.context_usage_at_which_auto_compaction_triggers',
 ]
 

@@ -199,6 +199,10 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   // Only a store whose recall fades experiences sends this.
   const storeDecay = counts.data?.decay
   const total = pages?.[0]?.total || 0
+  // A removed row listed for its proposal is never part of a whole-search pick.
+  const selectable = total - (pages?.[0]?.removed || 0)
+  // The loaded rows a pick can take; a page of removed rows offers no pick.
+  const pickable = rows.filter(row => !row.removed).length
   const weaker = meaning && !weak ? pages?.[pages.length - 1]?.hidden || 0 : 0
   // A new search or list shows only the strong matches again.
   useEffect(() => { setWeak(false) }, [query, meaning])
@@ -338,12 +342,12 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   const railHide = useMemo(() => <IconButton aria-label={t('memoryPage.hide_filters')} title={t('memoryPage.hide_filters')} aria-expanded className="pi-morph -mr-2.5 flex h-9 w-9 shrink-0 items-center justify-center text-muted" onClick={() => ui.current.setRailOpen(false)}><PanelLeftLight size={16} aria-hidden="true" /></IconButton>, [t])
   const toolbar = <div className="space-y-3">
     {selecting ? <div className="flex min-h-[52px] flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-card px-3 py-2" role="toolbar" aria-label={t('memoryPage.selection_toolbar')}>
-      {listed.rows.length > 0 && <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]"><input type="checkbox" className="h-4 w-4 accent-accent" aria-label={t('memoryEditing.select_page')} checked={listed.rows.every(isSelected)} disabled={!!all && all.exclude.size >= MANUAL_LIMIT && listed.rows.every(isSelected)} onChange={() => picked.choosePage(listed.rows)} />{t('memoryEditing.select_page')}</label>}
+      {listed.rows.some(row => !row.removed) && <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]"><input type="checkbox" className="h-4 w-4 accent-accent" aria-label={t('memoryEditing.select_page')} checked={picked.pageSelected(listed.rows)} disabled={!!all && all.exclude.size >= MANUAL_LIMIT && picked.pageSelected(listed.rows)} onChange={() => picked.choosePage(listed.rows)} />{t('memoryEditing.select_page')}</label>}
       {/* Cancel leaves select mode; it sits with the count, apart from the two actions on the right. */}
       <span className="flex items-center gap-2"><span className="text-[13px] font-medium tabular-nums text-text" role="status">{t('memoryEditing.selected', { count: fmtNumber(selectedCount) })}</span>
         <Btn className="min-h-11 border-transparent" onClick={stopSelecting}>{t('pages.overview.memoryTab.cancel')}</Btn></span>
       {/* Also once every page is loaded: a hand selection stops at MANUAL_LIMIT. */}
-      {!all && !meaning && selectedCount > 0 && (total > rows.length || total > MANUAL_LIMIT) && <Btn className="min-h-11 border-transparent text-accent" disabled={searching || !!records.error} onClick={() => picked.selectAll(query, total)}>{t('memoryEditing.select_all', { count: fmtNumber(total) })}</Btn>}
+      {!all && !meaning && selectedCount > 0 && (selectable > pickable || selectable > MANUAL_LIMIT) && <Btn className="min-h-11 border-transparent text-accent" disabled={searching || !!records.error} onClick={() => picked.selectAll(query, selectable)}>{t('memoryEditing.select_all', { count: fmtNumber(selectable) })}</Btn>}
       <div className="ml-auto flex flex-wrap items-center gap-2" data-testid="memory-selection-actions">
         {/* Two controls a row: the bulk edits share one menu, so Forget is never one stray click away. */}
         <DropdownMenu>

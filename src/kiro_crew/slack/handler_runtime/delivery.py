@@ -485,6 +485,8 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                 # nothing streamed — so a primary-send failure raises and books a
                 # failure; a send that returns is confirmed delivery.
                 final_text = _convert_tables(clean_text) if clean_text else _NO_RESPONSE
+                # The reply carries the answer from here: a stopped wake's seal leaves it.
+                answer.shown = None
                 await _final_update_landed(
                     slack,
                     channel,
@@ -605,8 +607,10 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             _url_redactions += _thinking_urls
             thinking_block = _condense_thinking(thinking_mrkdwn)
             if answer.thinking_ts:
+                # It holds the reasoning from here: a stopped wake's seal leaves it.
+                thinking_ts, answer.thinking_ts = answer.thinking_ts, None
                 try:
-                    await slack.update_message(channel, answer.thinking_ts, thinking_block)
+                    await slack.update_message(channel, thinking_ts, thinking_block)
                 except Exception:
                     logger.warning("Failed to update thinking message", exc_info=True)
             else:

@@ -255,7 +255,7 @@ async def _judge_results(
         for sr in result.sessions:
             for tr in sr.turns:
                 if tr.error:
-                    # Its assertions already failed with the turn; there is no reply to judge.
+                    # Its assertions already failed with the turn: no finished reply to judge.
                     continue
                 for idx, (a, _) in enumerate(tr.assertion_results):
                     if a.type == AssertionType.JUDGE:
@@ -322,12 +322,6 @@ async def _run_eval(args: argparse.Namespace) -> None:
 
     gate = await asyncio.to_thread(gate_from_args, args)
 
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence before the
-    # load reads the pick. Probes only for a Kiro CLI pick; off the event loop.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-
-    await asyncio.to_thread(ensure_kiro_cli_kas_verdict)
     config = KiroCrewConfig.load()
     provider_factory = build_provider_factory(config)
 

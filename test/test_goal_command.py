@@ -180,6 +180,7 @@ async def test_arm_max_flag_is_clamped(monkeypatch: pytest.MonkeyPatch) -> None:
     await chat_runner._handle_goal_command(state, slot, "/goal --max 999 big goal")
 
     assert svc.add.await_args.kwargs["max_cycles"] == 50  # clamped to the ceiling
+    assert "(50-turn budget)" in _last_assistant_body(slot)
 
 
 @pytest.mark.asyncio

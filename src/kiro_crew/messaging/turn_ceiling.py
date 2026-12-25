@@ -515,10 +515,10 @@ def shared_ceiling() -> ConversationTurnCeiling:
 
 #: Set once, by whoever owns a notification feed. Module-level rather than
 #: per-channel, so a channel that forgets to wire it cannot hide its pauses.
-_notification_sink: Optional[Callable[[str, str], None]] = None
+_notification_sink: Optional[Callable[[str, str], object]] = None
 
 
-def set_notification_sink(sink: Optional[Callable[[str, str], None]]) -> None:
+def set_notification_sink(sink: Optional[Callable[[str, str], object]]) -> None:
     """Register the ``(session_key, surface) -> None`` observer for a pause.
 
     Called by the process that owns a notification feed. Passing ``None``
@@ -607,4 +607,6 @@ def gate(
             return
         (ceiling or _SHARED).check(session_key)
 
+    # For a turn that sends its message again (``retry_refused_model``): it is counted already.
+    setattr(_gate, "again", inner)
     return _gate
