@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
@@ -22,6 +22,9 @@ const POLL_MS = 60_000
  *  age known): the page's own first read builds them, often within seconds, and a
  *  read of records not yet built costs nothing. */
 const UNBUILT_POLL_MS = 5_000
+/** How long the fast re-read lasts: records too large to keep never get an age, so
+ *  past this the bar falls back to its normal poll. */
+const UNBUILT_POLL_FOR_MS = 60_000
 
 /** Whether a press's 503 says its scripts started (`started` in the body), so the press
  *  was spent; a store that could not be read starts none and spends nothing. */
@@ -127,6 +130,8 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   const queryClient = useQueryClient()
   // Under the page's own key, so a page change (`dashboard_instance_changed`) re-reads it.
   const key = [MEMBER_DASHBOARD_QUERY_PREFIX, slug, member, 'refresh-state']
+  // Since when the answer had no age, for the fast re-read's limit.
+  const unbuiltSince = useRef<number | null>(null)
   const state = useQuery({
     queryKey: key,
     queryFn: () => api.memberDashboardRefreshState(slug, member),
@@ -134,7 +139,12 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
     refetchInterval: (query) => {
       const data = query.state.data
       if (data === null) return false
-      return data?.sources.some((source) => source.aged === false) ? UNBUILT_POLL_MS : POLL_MS
+      if (!data?.sources.some((source) => source.aged === false)) {
+        unbuiltSince.current = null
+        return POLL_MS
+      }
+      unbuiltSince.current ??= Date.now()
+      return Date.now() - unbuiltSince.current < UNBUILT_POLL_FOR_MS ? UNBUILT_POLL_MS : POLL_MS
     },
     // Read again on return and remount (a job turned on in Schedule meanwhile), but
     // never again from a gateway with no refresh route.

@@ -591,6 +591,20 @@ describe('DashboardRefreshBar', () => {
     expect(screen.queryByTestId('dashboard-refresh-summary-turn-off')).toBeNull()
   })
 
+  it('stops the fast re-read after a minute when the records never get an age', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    // Too large to keep: never built, so never an age.
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { aged: false })], wait_s: 0 })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(65_000) })
+    const afterFast = read.mock.calls.length
+    expect(afterFast).toBeGreaterThan(5)
+    // Then the normal poll: at most one more read in the next 50 s.
+    await act(async () => { await vi.advanceTimersByTimeAsync(50_000) })
+    expect(read.mock.calls.length - afterFast).toBeLessThanOrEqual(1)
+  })
+
   it('a failed read is an error notice, not an empty bar', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(new ApiError(500, 'boom', '{}'))
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
