@@ -682,6 +682,7 @@ kiro_crew.runtime_death	note_shared_death	7725bc5065f3962b	main	?		kiro_crew.run
 kiro_crew.runtime_ownership	_reset_for_tests	9a76c2ce259df465	ungated	L6b	SAME (unread-rows-2.md row 74)	kiro_crew.runtime_ownership:_reset_for_tests	ec815d5b34281096	cacdac238581ef3f
 kiro_crew.runtime_ownership	authorize_runtime_kill	4f1feb7b748f2dd6	main	L6b		kiro_crew.runtime_ownership:authorize_runtime_kill	4f1feb7b748f2dd6	e3b0c44298fc1c14
 kiro_crew.runtime_ownership	outstanding_leases	875904c2b2a8d217	ungated	L6b	SAME (unread-rows-2.md row 75)	kiro_crew.runtime_ownership:outstanding_leases	b3cee190da4a9b7e	a46f57f9d5f5285e
+kiro_crew.runtime_ownership	prewarm_place	b32e8e334c9f136c	shaped	L6b	P3: a helper whose off branch returns its first argument (new; off the body is `return cap`, the semaphore main itself enters)			
 kiro_crew.runtime_ownership	session_keys_bound_to_pid	730d01a8fe078237	ungated	L6b	SAME (unread-rows-2.md row 76)	kiro_crew.runtime_ownership:session_keys_bound_to_pid	f13710f00b646a94	512acd5b056f107b
 kiro_crew.runtime_ownership	table	60e6bc1748d9109b	shaped	L6b	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return RUNTIME_OWNERSHIP`: main's constant, main's call, or its input unchanged)			
 kiro_crew.runtime_reconcile	_leases_on_pid	5e3226d2ccd4bdac	ungated	?	same-as-main (reason 4) (ungated-read-4.md)	kiro_crew.runtime_reconcile:_leases_on_pid	fd0a9fc24a9805b3	972be5e7d1675154

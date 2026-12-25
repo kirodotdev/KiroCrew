@@ -648,6 +648,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.kas_start_agent", "parking_load"),
         ("kiro_crew.providers.chat_share", "resolve_chat_share"),
         ("kiro_crew.runtime_ownership", "authorize_runtime_kill"),
+        ("kiro_crew.runtime_ownership", "prewarm_place"),
         ("kiro_crew.runtime_ownership", "table"),
         ("kiro_crew.background_backend", "empty_reason"),
         ("kiro_crew.background_backend", "note_in_use"),
