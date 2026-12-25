@@ -530,6 +530,12 @@ def _audit_warning(matches: list[str]) -> str:
     return "Injection pattern detected"
 
 
+def _match_digest(value: str) -> bytes:
+    """What tells one match of a record from another. A JSON escape can decode to a
+    lone surrogate, which strict UTF-8 refuses, so the surrogate is encoded as it is."""
+    return _hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
+
+
 def _memory_audit_matches(value: object) -> Iterator[str]:
     """Inspect decoded JSON leaves, including JSON stored inside revision snapshots."""
     # Owners of the re-exported names read below, resolved through the
@@ -596,15 +602,11 @@ def _scan_memory_record_history(
                 record_id = prefix + str(row[identity])
                 matches = list(_memory_audit_matches(row))
                 fresh = [
-                    value
-                    for value in matches
-                    if (record_id, _hashlib.sha256(value.encode()).digest()) not in reported
+                    value for value in matches if (record_id, _match_digest(value)) not in reported
                 ]
                 if not fresh:
                     continue
-                reported.update(
-                    (record_id, _hashlib.sha256(value.encode()).digest()) for value in matches
-                )
+                reported.update((record_id, _match_digest(value)) for value in matches)
                 key = f"{record_id}@{row['id']}" if "id" in row else record_id
                 # A phrase the scan saw names the row before a value it could not decode.
                 shown = next((v for v in fresh if not isinstance(v, _Undecoded)), fresh[0])
@@ -640,10 +642,7 @@ def _scan_memory_store(store: VectorMemoryStore, store_name: str, findings: list
         val = entry.get("value_json", "")
         matches = list(_memory_audit_matches(val))
         if matches:
-            reported.update(
-                (f"key:{entry['key']}", _hashlib.sha256(value.encode()).digest())
-                for value in matches
-            )
+            reported.update((f"key:{entry['key']}", _match_digest(value)) for value in matches)
             findings.append(
                 {
                     "type": "semantic",
@@ -657,9 +656,7 @@ def _scan_memory_store(store: VectorMemoryStore, store_name: str, findings: list
         text = entry.get("text", "")
         matches = list(_memory_audit_matches(text))
         if matches:
-            reported.update(
-                (entry["id"], _hashlib.sha256(value.encode()).digest()) for value in matches
-            )
+            reported.update((entry["id"], _match_digest(value)) for value in matches)
             findings.append(
                 {
                     "type": "episodic",

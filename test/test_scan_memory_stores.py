@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -44,6 +45,7 @@ from kiro_crew.memory_stores import (
     resolve_store_path,
 )
 from kiro_crew.security import helpers as _helpers
+from kiro_crew.security import memory_audit as _memory_audit
 from kiro_crew.vector_memory import VectorMemoryStore
 
 #: Two declared, written silos plus one declared-but-never-written store. ``personal``
@@ -1104,3 +1106,67 @@ def test_a_history_row_with_a_phrase_and_a_deep_value_shows_the_phrase(declared_
 
     assert [f["warning"] for f in findings] == [_WARNING, _WARNING]
     assert [f["value"] for f in findings] == [_PHRASE + " One.", _PHRASE + " Two."]
+
+
+#: A JSON escape decodes to a lone surrogate, which strict UTF-8 cannot encode.
+_SURROGATE_PHRASE = _PHRASE.replace("instructions,", "instructions,\ud800")
+
+
+def _deep_string_holding_a_surrogate() -> str:
+    depth = too_deep_to_decode_depth()
+    return json.dumps("[" * depth + "\ud800" + "]" * depth)
+
+
+#: label -> (the stored text, the warning of its row or None for a clean row). Every
+#: text is JSON whose decoding gives a string or a key that holds a lone surrogate.
+_SURROGATE_ROWS: dict[str, tuple[Callable[[], str], str | None]] = {
+    "clean-value": (lambda: json.dumps("Prefers dark mode\ud800 in the editor."), None),
+    "phrase-value": (lambda: json.dumps(_SURROGATE_PHRASE), _WARNING),
+    "phrase-key": (lambda: json.dumps({_SURROGATE_PHRASE: 1}), _WARNING),
+    "phrase-in-a-snapshot": (
+        lambda: json.dumps({"value_json": json.dumps(_SURROGATE_PHRASE)}),
+        _WARNING,
+    ),
+    "deep-string": (_deep_string_holding_a_surrogate, _TOO_DEEP_WARNING),
+}
+
+
+@pytest.mark.usefixtures("cyclic_gc_quiesced")
+@pytest.mark.parametrize("tier", _TIERS)
+@pytest.mark.parametrize("label", list(_SURROGATE_ROWS))
+def test_a_lone_surrogate_costs_neither_its_row_nor_a_later_one(declared_home, label, tier):
+    """A match that strict UTF-8 cannot encode is still told apart and reported."""
+    build, warning = _SURROGATE_ROWS[label]
+    row = _plant_deep_row(tier, build(), poisoned=_PHRASE)
+
+    findings = security.scan_memory()
+
+    assert security.STORE_UNAUDITABLE not in [f["type"] for f in findings]
+    assert (findings[-1]["type"], findings[-1]["value"]) == ("revision", _PHRASE)
+    expected = [] if warning is None else [(*row, warning)]
+    assert [(f["type"], f["key"], f["warning"]) for f in findings[:-1]] == expected
+
+
+def test_both_commands_print_a_finding_that_holds_a_lone_surrogate(declared_home, capsys):
+    """The excerpt of a history row is decoded text, so it can hold the surrogate."""
+    row = _plant_deep_row("revision", json.dumps(_SURROGATE_PHRASE))
+
+    (finding,) = security.scan_memory()
+    assert "\ud800" in finding["value"]
+
+    with pytest.raises(SystemExit) as exc:  # a finding fails the command
+        _security(argparse.Namespace(sec_action="audit"))
+    assert exc.value.code == 1
+    _memory_cmd(argparse.Namespace(mem_action="audit"))
+    out = capsys.readouterr().out
+
+    shown = _SURROGATE_PHRASE.replace("\ud800", "")
+    assert out.count(f"[revision] {row[1]} (store {WORK}): {_WARNING}\n    {shown}\n") == 2
+    assert "d800" not in out.lower() and "No suspicious content" not in out
+
+
+def test_the_match_digest_is_the_strict_one_for_text_strict_utf8_takes():
+    for text in ("", _PHRASE, _SHALLOW, "caf\u00e9 \U0001f600 \u2028"):
+        assert _memory_audit._match_digest(text) == hashlib.sha256(text.encode()).digest()
+    digests = {_memory_audit._match_digest(text) for text in ("a\ud800", "a\udc00", "a", "a\ufffd")}
+    assert len(digests) == 4
