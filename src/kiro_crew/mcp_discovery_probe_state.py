@@ -476,7 +476,13 @@ def _probe_identity(server: McpServerInfo) -> str:
     if server.is_remote:
         headers = server.headers if isinstance(server.headers, dict) else {}
         url = _hashable_text(server.url or "")
-        return f"remote:{hash_command(url, sorted(_hashable_text(k) for k in headers))}"
+        names = sorted(_hashable_text(k) for k in headers)
+        if server.runs_headers_helper:
+            # Adding or dropping a helper changes how the entry signs in, so a
+            # verdict cached without it is not restored (never the command itself;
+            # the space keeps it apart from any header name).
+            names.append(" headersHelper")
+        return f"remote:{hash_command(url, names)}"
     raw_args = server.args or []
     try:
         args = [_hashable_text(a) for a in raw_args]

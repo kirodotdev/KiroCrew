@@ -1418,6 +1418,11 @@ def _refresh_dynamic_fields(
                 if key in extra_spec:
                     value = extra_spec[key]
                     entry[key] = list(value) if isinstance(value, list) else value
+            # A helper the edition ships reaches an existing entry at its url, and
+            # never one whose url is another's.
+            from kiro_crew.agent_materialization.mcp_helpers import reconcile_edition_helper
+
+            reconcile_edition_helper(entry, extra_spec, own_helper=False)
             extra_env = extra_spec.get("env")
             if isinstance(extra_env, dict) and extra_env:
                 user_env = entry.get("env")

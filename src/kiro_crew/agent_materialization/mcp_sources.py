@@ -26,6 +26,7 @@ from kiro_crew import agent as agent_mod
 from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases, mcp_pin
+from kiro_crew.agent_materialization import mcp_helpers
 from kiro_crew.agent_spec_format import mcp_file_digest
 from kiro_crew.env import (
     MCP_PATH_HINT,
@@ -564,13 +565,12 @@ def _same_launch(entry: dict, spec: dict, *, server: str) -> bool:
     the discovery module's "same program" test (the rendering holds the resolved
     path, ``npx`` -> ``/opt/node/bin/npx``), ``args`` and ``env`` after the same
     home/login expansion and ``emit_env`` normalization. ``url``, ``headers`` and
-    ``type`` are written verbatim, so they compare as-is. ``env``, ``headers`` and
-    ``type`` count: the same program or endpoint with another environment,
-    credential or transport is another server. A spec declaring no server (:func:`_declares_server`) proves nothing.
+    ``type`` are written verbatim, so they compare as-is (``headersHelper`` too). ``env``,
+    ``headers``, ``headersHelper`` and ``type`` count: the same program or endpoint with another environment, credential or transport is another server. A spec declaring no server (:func:`_declares_server`) proves nothing.
     """
     if not _declares_server(spec):
         return False
-    if any(entry.get(k) != spec.get(k) for k in ("url", "headers", "type")):
+    if any(entry.get(k) != spec.get(k) for k in ("url", "headers", "headersHelper", "type")):
         return False
     source_cmd, entry_cmd = spec.get("command"), entry.get("command")
     if isinstance(source_cmd, str) and source_cmd:
@@ -684,7 +684,7 @@ def _adopt_stale_alias_rendering(
             # written in (the rendering holds the resolved command). ``disabled`` is
             # the shared-server sync's to set or lift from the scopes, so a mute on
             # one side says nothing about who wrote the list.
-            launch = ("command", *_COMMAND_UNIT_KEYS, "url", "headers", "disabled")
+            launch = ("command", *_COMMAND_UNIT_KEYS, "url", "headers", "headersHelper", "disabled")
             return {k: v for k, v in entry.items() if k not in launch}
 
         # No source claimed the alias this pass, so the store is the only source of
@@ -926,11 +926,11 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 if name in _stale:
                     _project_modifier_keys(mcps[name], spec)
                 if answered and _declares_server(spec) and name in _unclaimed - edition_names:
-                    for key in {"command", *_COMMAND_UNIT_KEYS, "url", "headers"}.difference(spec):
+                    for key in mcp_helpers.STORE_LAUNCH_KEYS.difference(spec):
                         mcps[name].pop(key, None)
                 if name not in edition_names:  # no global url beside a store command, or back
                     adopt_copied_launch(mcps[name], spec)
-                mcps[name].update(own)  # a private copy (globals were copied in above)
+                mcp_helpers.update_from_store(mcps[name], own, name, edition_servers, edition_names)
                 # An edition-supplied name keeps the env keys the edition ships:
                 # the store's own env keys win, but a same-named store entry
                 # must not drop the keys the server needs to run as shipped.

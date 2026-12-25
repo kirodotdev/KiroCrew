@@ -108,7 +108,7 @@ def _extra_rows(entry: Mapping[str, Any], was: Mapping[str, str] | None) -> list
     *was* holds value digests, so a changed field shows its new value only.
     """
     from kiro_crew.change_card_catalog_plans import _display, _plain
-    from kiro_crew.project_mcp_approvals import _digest, extra_fields
+    from kiro_crew.project_mcp_approvals import LAUNCH_KEYS, _digest, extra_fields
 
     now = extra_fields(entry)
     was = was if isinstance(was, Mapping) else None
@@ -118,8 +118,13 @@ def _extra_rows(entry: Mapping[str, Any], was: Mapping[str, str] | None) -> list
         if was is None or was.get(k) != _digest(now[k])
     ]
     if was is not None:
+        # A field an older record kept as extra that is now a launch key (a
+        # headersHelper) is shown by the launch rows while the entry still has it;
+        # once it is gone it is shown removed.
         rows += [
-            {"label": _display(k), "remove": [_display(k)]} for k in sorted(was) if k not in now
+            {"label": _display(k), "remove": [_display(k)]}
+            for k in sorted(was)
+            if k not in now and not (k in LAUNCH_KEYS and k in entry)
         ]
     return rows
 
@@ -156,7 +161,11 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
         now_keys = {key for _label, key, _text in launch}
         gone = [
             (label, key)
-            for label, key in (("Runs", "launch"), ("URL", "url"))
+            for label, key in (
+                ("Runs", "launch"),
+                ("URL", "url"),
+                ("Runs for headers", "headers_helper"),
+            )
             if key not in now_keys and key in was
         ]
         for label, key, text in moved or ([] if gone else launch):

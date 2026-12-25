@@ -28,8 +28,9 @@ recorded url's origin. No header value is ever written to stderr or into an erro
 the engine sees.
 
 Standard library only, plus the standard-library leaf
-:mod:`kiro_crew.mcp_structured_text`, until a request fails: the engine starts
-this once per server. A failed request then imports
+:mod:`kiro_crew.mcp_structured_text`, until a request fails or a
+``headersHelper`` runs (that imports the platform layer, to stop the helper's
+whole tree): the engine starts this once per server. A failed request then imports
 :mod:`kiro_crew.asset_downloader`, which carries the platform layer, to name its
 cause in plain words (``connection refused``). A result whose payload is only in
 ``structuredContent`` is relayed with that object added as a JSON text block,
@@ -41,13 +42,17 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import os
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from typing import IO, Any, Iterator
 
 from kiro_crew.mcp_structured_text import with_structured_text
@@ -72,6 +77,78 @@ _REPEAT_ID = "kirocrew-bridge-reinitialize"
 #: and each request in a renewed streamable-HTTP session's handshake may wait.
 _REPEAT_SECS = 30.0
 _STREAM_CLOSED = "stopped answering (its event stream closed)"
+#: The env var a ``headersHelper`` is run with: the url its headers will be sent to.
+HELPER_TARGET_ENV = "KIROCREW_MCP_TARGET_URL"
+#: How long one ``headersHelper`` run may take.
+_HELPER_TIMEOUT_SECS = 20.0
+#: Most a helper may print; more is a failed run (the holder's limit,
+#: ``remote_sign_in.MAX_HELPER_OUTPUT_BYTES``). Its stderr is discarded.
+_HELPER_MAX_OUTPUT_BYTES = 16 * 1024
+#: How long a stopped helper's tree is waited for.
+_HELPER_STOP_SECS = 2.0
+
+
+
+#: The characters of an HTTP header name (RFC 9110 ``token``).
+_TOKEN_CHARS = frozenset("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
+def _sendable_header(name: object, value: object) -> bool:
+    """Whether ``http.client`` can put this helper header on the wire as given: a
+    token name and a value it encodes (Latin-1) with no line break or control byte.
+    Checked before the answer is cached, so a bad one fails the run (and the next
+    request asks the helper again) instead of failing every request locally."""
+    if not (isinstance(name, str) and name and set(name) <= _TOKEN_CHARS):
+        return False
+    if not isinstance(value, str):
+        return False
+    try:
+        raw = value.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return not any(b < 0x20 and b != 0x09 or b == 0x7F for b in raw)
+
+
+def _stop_helper_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Kill a late or flooding helper with every process it started, then reap it.
+
+    A supervised helper: closing its control pipe makes the supervisor end the
+    helper's group (SIGTERM, then SIGKILL after its grace) and exit. Otherwise, or
+    if it did not, *proc*'s own session or tree Job is killed: on Windows the run's
+    tree Job ends even when its root already exited. Called before *proc* is
+    reaped, so its pid still names it.
+    """
+    from kiro_crew import platform_compat
+
+    if _release_control(proc):
+        from kiro_crew.supervised_tree import STOP_GRACE_SECS
+
+        try:
+            proc.wait(STOP_GRACE_SECS + _HELPER_STOP_SECS)
+            return
+        except subprocess.TimeoutExpired:
+            pass  # a supervisor that did not: its own session goes below
+    platform_compat.kill_popen_tree(proc)
+    try:
+        proc.wait(_HELPER_STOP_SECS)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+#: A supervised helper's control pipe write end, by its supervisor process.
+_CONTROLS: "weakref.WeakKeyDictionary[subprocess.Popen[bytes], int]" = weakref.WeakKeyDictionary()
+
+
+def _release_control(proc: subprocess.Popen[bytes]) -> bool:
+    """Close *proc*'s control pipe, when it is a supervisor; whether it was one."""
+    control = _CONTROLS.pop(proc, None)
+    if control is None:
+        return False
+    try:
+        os.close(control)
+    except OSError:
+        pass
+    return True
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -258,11 +335,25 @@ class Bridge:
         out: IO[bytes],
         err: IO[str],
         opener: urllib.request.OpenerDirector | None = None,
+        headers_helper: list[str] | None = None,
     ) -> None:
         self._url = url
-        self._headers = dict(headers)
-        if not any(name.lower() == "user-agent" for name in self._headers):
-            self._headers["User-Agent"] = _USER_AGENT
+        self._static_headers = dict(headers)
+        if not any(name.lower() == "user-agent" for name in self._static_headers):
+            self._static_headers["User-Agent"] = _USER_AGENT
+        self._headers = dict(self._static_headers)
+        #: ``headersHelper``: a command whose stdout is a JSON object of headers, run
+        #: before the first request and once more after a 401 (:meth:`_refresh_helper`).
+        self._helper = list(headers_helper) if headers_helper else None
+        self._helper_gen = 0
+        self._helper_ok = False
+        self._helper_lock = threading.Lock()
+        #: The helpers running now, stopped at shutdown; none starts once it began.
+        self._running: set[subprocess.Popen[bytes]] = set()
+        self._closing = False
+        #: The helper generation of the headers this thread last sent, so a 401
+        #: refreshes against the headers that were refused.
+        self._sent = threading.local()
         self._server = server
         self._out, self._err = out, err
         self._opener = opener or _opener(url)
@@ -278,8 +369,195 @@ class Bridge:
         #: The older transport, once a stream it opened named where to POST.
         self._sse: _LegacySse | None = None
 
+    def _run_helper(self) -> dict[str, str] | None:
+        """The headers the helper prints now (``{}`` is a valid answer), or ``None`` when
+        it failed. Nothing it prints is echoed."""
+        assert self._helper is not None
+        # Once shutdown began only its own DELETE refresh may run a helper.
+        exempt = getattr(self._sent, "shutdown_refresh", False)
+        with self._lock:
+            if self._closing and not exempt:
+                return None
+        argv = list(self._helper)
+        if os.name == "nt":
+            # A bare name must never resolve to the working directory (CreateProcess
+            # searches it first): the same PATH-only lookup the launcher uses.
+            from kiro_crew.kas_env_shim import windows_child_command
+
+            found = windows_child_command(argv[0], dict(os.environ))
+            if found is None:
+                print(
+                    f"kirocrew: headersHelper for {self._server!r} was not found on PATH",
+                    file=self._err,
+                    flush=True,
+                )
+                return None
+            argv[0] = found
+        # The platform layer only once a helper runs, as the cause naming does on a
+        # failed request: it keeps the helper's whole tree stoppable.
+        from kiro_crew import platform_compat
+
+        from kiro_crew import supervised_tree
+
+        # The url the headers are sent to, set by the bridge (not the entry), so a
+        # helper can refuse to sign in to a server it does not serve.
+        env = {**os.environ, HELPER_TARGET_ENV: self._url}
+        try:
+            if os.name != "nt" and supervised_tree.can_stop_a_tree():
+                # The process-group supervisor ends the helper's whole tree when the
+                # bridge closes its control pipe (a timeout, shutdown) or is gone
+                # however it ended, and once the helper exits it ends what it left.
+                program = argv[0] if os.path.isabs(argv[0]) else shutil.which(
+                    argv[0], path=env.get("PATH")
+                )
+                if not program:
+                    self._helper_said("was not found on PATH")
+                    return None
+                # A relative path (``./bin/tok``, or one a relative PATH entry gave)
+                # names the same file from this working directory, where an unsupervised
+                # start would find it; the supervisor execs absolute programs only.
+                program = os.path.abspath(program)
+                proc, control = supervised_tree.spawn_supervised(
+                    argv,
+                    env=env,
+                    pass_fds=(),
+                    log=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    exec_path=program,
+                )
+                _CONTROLS[proc] = control
+            else:
+                # shortcut: without the supervisor (Windows, or POSIX without pidfd
+                # such as macOS) the helper gets a session or tree Job of its own, which
+                # a timeout and shutdown stop; there a bridge killed outright leaves a
+                # hung helper to its own end, and a background process a successful
+                # helper started (stdout redirected away) is not stopped either, since
+                # its group is never signalled by a number once the helper is reaped.
+                # Give those hosts the supervisor when it can pin members on them.
+                # The operator's own entry names the helper, an argv run with no shell
+                # (a string helper is the operator's /bin/sh -c).
+                proc = subprocess.Popen(  # noqa: S603 - the operator's own helper argv
+                    argv,  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args  # noqa: E501
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    # Suspended until it is in its tree Job on Windows; 0 on POSIX.
+                    start_new_session=True,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                    | platform_compat.CREATE_SUSPENDED,
+                )
+                platform_compat.start_in_tree_job(proc)
+        except (OSError, ValueError) as exc:
+            self._helper_said(f"could not run ({type(exc).__name__})")
+            return None
+        with self._lock:
+            closing = self._closing and not exempt
+            if not closing:
+                self._running.add(proc)
+        if closing:  # shutdown began while it started: it never runs on
+            _stop_helper_tree(proc)
+            return None
+        try:
+            return self._collect_helper(proc)
+        finally:
+            with self._lock:
+                self._running.discard(proc)
+
+    def _collect_helper(self, proc: subprocess.Popen[bytes]) -> dict[str, str] | None:
+        """The headers a started helper prints, or ``None``; see :meth:`_run_helper`."""
+        # Bounded in time and bytes: the deadline covers the read and the exit, and a
+        # helper that is late or writes without end is stopped with its whole tree.
+        deadline = time.monotonic() + _HELPER_TIMEOUT_SECS
+        stdout = proc.stdout
+        assert stdout is not None
+        got: list[bytes] = []
+        reader = threading.Thread(
+            target=lambda: got.append(stdout.read(_HELPER_MAX_OUTPUT_BYTES + 1)), daemon=True
+        )
+        reader.start()
+        reader.join(_HELPER_TIMEOUT_SECS)
+        out = got[0] if got else b""
+        code: int | None = None
+        if not reader.is_alive() and len(out) <= _HELPER_MAX_OUTPUT_BYTES:
+            try:
+                code = proc.wait(max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
+        if code is None:
+            _stop_helper_tree(proc)
+            reader.join(_HELPER_STOP_SECS)
+            if not reader.is_alive():  # else a child outside the tree still holds it
+                stdout.close()
+            self._helper_said("printed too much" if len(out) > _HELPER_MAX_OUTPUT_BYTES
+                              else "timed out")
+            return None
+        stdout.close()
+        _release_control(proc)  # the supervisor has exited; its tree is gone
+        try:
+            doc = json.loads(out) if code == 0 and out else None
+        except (ValueError, RecursionError):  # nesting past the decoder's limit too
+            doc = None
+        if not isinstance(doc, dict):
+            self._helper_said(f"gave no headers (exit {code})")
+            return None
+        if not all(_sendable_header(k, v) for k, v in doc.items()):
+            # One bad member fails the whole answer, so no header is silently dropped.
+            self._helper_said("gave a malformed header")
+            return None
+        return dict(doc)
+
+    def _helper_said(self, what: str) -> None:
+        """A value-free line about the helper; nothing it printed is echoed."""
+        print(f"kirocrew: headersHelper for {self._server!r} {what}", file=self._err, flush=True)
+
+    def _refresh_helper(self, seen: int) -> bool:
+        """Run the helper again unless another request already did since *seen*;
+        whether there are helper headers to retry with."""
+        if self._helper is None:
+            return False
+        with self._helper_lock:
+            if self._helper_gen == seen:
+                fresh = self._run_helper()
+                with self._lock:
+                    self._headers = {**self._static_headers, **(fresh or {})}
+                    self._helper_gen += 1
+                    self._helper_ok = fresh is not None
+            return self._helper_ok
+
+    def _open_signed(self, build: Any, **kwargs: Any) -> Any:
+        """``_open(build(headers))`` with the helper's headers; after a 401 the helper
+        runs once more and the request is rebuilt and sent again (legacy ``sse``)."""
+        self._ensure_helper()
+        try:
+            return self._open(build(self._signed_headers()), **kwargs)
+        except _NoAnswer as exc:
+            if exc.status != 401 or not self._refresh_helper(getattr(self._sent, "gen", -1)):
+                raise
+        return self._open(build(self._signed_headers()), **kwargs)
+
+    def _signed_headers(self) -> dict[str, str]:
+        """A copy of the headers to send, taken under the lock with their helper
+        generation (kept for this thread's 401 refresh). With a helper whose last run
+        failed (another request's refresh) the request is refused, never sent with
+        the static headers alone."""
+        with self._lock:
+            if self._helper is not None and not self._helper_ok:
+                raise _NoAnswer("got no headers from its headersHelper")
+            self._sent.gen = self._helper_gen
+            return dict(self._headers)
+
+    def _ensure_helper(self) -> None:
+        """Run the helper when it has not given headers yet; a failure refuses the
+        request (:class:`_NoAnswer`) instead of sending it without credentials."""
+        if self._helper is None:
+            return
+        seen = self._helper_gen
+        if (seen == 0 or not self._helper_ok) and not self._refresh_helper(seen):
+            raise _NoAnswer("got no headers from its headersHelper")
+
     def _request_headers(self) -> dict[str, str]:
-        headers = dict(self._headers)
+        headers = self._signed_headers()
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "application/json, text/event-stream"
         with self._lock:
@@ -365,6 +643,18 @@ class Bridge:
         again without the id. The bridge does so once and sends *body* once more
         with the new id; the answer to that second try is relayed as it is.
         """
+        self._ensure_helper()
+        try:
+            return self._post_once(body, retry_forgotten=retry_forgotten)
+        except _NoAnswer as exc:
+            # A headersHelper's bearer the server refused: ask the helper once more
+            # (a fresh sign-in), unless another request already replaced the headers
+            # this one sent, and send the request again; a second 401 stands.
+            if exc.status != 401 or not self._refresh_helper(getattr(self._sent, "gen", -1)):
+                raise
+        return self._post_once(body, retry_forgotten=retry_forgotten)
+
+    def _post_once(self, body: bytes, *, retry_forgotten: bool) -> tuple[Any, str | None]:
         headers = self._request_headers()
         request = urllib.request.Request(self._url, data=body, headers=headers, method="POST")
         try:
@@ -492,12 +782,36 @@ class Bridge:
             session_id = self._session_id
         if not session_id:
             return
-        headers = {**self._headers, _SESSION_HEADER: session_id}
-        request = urllib.request.Request(self._url, headers=headers, method="DELETE")
         try:
-            self._opener.open(request, timeout=_DRAIN_SECS).close()
-        except (urllib.error.URLError, OSError, ValueError):
-            pass
+            # The signed headers, so a helper whose last run failed sends nothing.
+            headers = {**self._signed_headers(), _SESSION_HEADER: session_id}
+        except _NoAnswer:
+            return
+        try:
+            self._delete(headers)
+        except _NoAnswer as exc:
+            # A helper bearer that expired while the chat was idle: one bounded
+            # refresh for this DELETE only (no worker may start a helper now).
+            if exc.status != 401 or self._helper is None:
+                return
+            self._sent.shutdown_refresh = True
+            try:
+                if not self._refresh_helper(getattr(self._sent, "gen", -1)):
+                    return
+                headers = {**self._signed_headers(), _SESSION_HEADER: session_id}
+            except _NoAnswer:
+                return
+            finally:
+                self._sent.shutdown_refresh = False
+            try:
+                self._delete(headers)
+            except _NoAnswer:
+                pass
+
+    def _delete(self, headers: dict[str, str]) -> None:
+        """End the server's session with *headers*; :class:`_NoAnswer` says why not."""
+        request = urllib.request.Request(self._url, headers=headers, method="DELETE")
+        self._open(request, timeout=_DRAIN_SECS).close()
 
     def serve(self, stdin: IO[bytes]) -> int:
         """Relay every line of *stdin* until it closes; the process exit status.
@@ -523,8 +837,18 @@ class Bridge:
             worker.join(_DRAIN_SECS)
         if self._sse is not None:
             self._sse.drain()
+        self._stop_helpers()
         self.close()
         return 0
+
+    def _stop_helpers(self) -> None:
+        """Start no helper from now on and stop each one still running, with its tree:
+        a worker the drain gave up on can no longer enforce its timeout."""
+        with self._lock:
+            self._closing = True
+            running = list(self._running)
+        for proc in running:
+            _stop_helper_tree(proc)
 
 
 class _LegacySse:
@@ -578,10 +902,13 @@ class _LegacySse:
             self._bridge._fail(ids, _STREAM_CLOSED)
             return
         body = json.dumps(msg, separators=(",", ":")).encode("utf-8")
-        headers = {**self._bridge._headers, "Content-Type": "application/json"}
-        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+
+        def build(current: dict[str, str]) -> urllib.request.Request:
+            headers = {**current, "Content-Type": "application/json"}
+            return urllib.request.Request(url, data=body, headers=headers, method="POST")
+
         try:
-            self._bridge._open(request).close()
+            self._bridge._open_signed(build).close()
         except _NoAnswer as exc:
             self._bridge._fail(self._take(ids), exc.reason)
 
@@ -590,9 +917,13 @@ class _LegacySse:
         with why. *repeat* first sends the engine's ``initialize`` again, for a server
         that restarted and so does not know the engine's session."""
         bridge = self._bridge
-        headers = {**bridge._headers, "Accept": "text/event-stream"}
+        def build(current: dict[str, str]) -> urllib.request.Request:
+            return urllib.request.Request(
+                bridge._url, headers={**current, "Accept": "text/event-stream"}
+            )
+
         try:
-            stream = bridge._open(urllib.request.Request(bridge._url, headers=headers))
+            stream = bridge._open_signed(build)
         except _NoAnswer as exc:
             bridge._fail(ids, exc.reason)
             return None
@@ -653,7 +984,16 @@ class _LegacySse:
         self._take(self._bridge._emit(msg))
 
 
-def run_bridge(url: str, headers: dict[str, str], *, server: str) -> int:
+def run_bridge(
+    url: str, headers: dict[str, str], *, server: str, headers_helper: list[str] | None = None
+) -> int:
     """Serve the engine on this process's stdio; the exit status."""
-    bridge = Bridge(url, headers, server=server, out=sys.stdout.buffer, err=sys.stderr)
+    bridge = Bridge(
+        url,
+        headers,
+        server=server,
+        out=sys.stdout.buffer,
+        err=sys.stderr,
+        headers_helper=headers_helper,
+    )
     return bridge.serve(sys.stdin.buffer)

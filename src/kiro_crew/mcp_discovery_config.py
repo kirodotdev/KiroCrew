@@ -22,6 +22,7 @@ from kiro_crew.mcp_cleanup import (
     invalid_disabled_flag,
     mcp_entry_is_muted,
     mcp_entry_is_registry_governed,
+    mcp_entry_is_remote,
     warn_invalid_disabled,
 )
 from kiro_crew.mcp_discovery_managed import _fix_stale_managed_command
@@ -336,6 +337,27 @@ def _declared_type(spec: dict) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _runs_headers_helper(spec: dict, source: str = "agent") -> bool:
+    """Whether the KAS bridge runs this url entry's ``headersHelper`` (never its command).
+
+    An agent-spec entry whenever the bridge dials its url (``kas_env_launch.bridgeable``,
+    the projection's own check). A settings-file entry (*source* ``mcp.json``) also
+    needs what its shadow needs (``kas_settings_mcp_env._needs_shadow``): no ``${``
+    reference and a url KAS accepts; otherwise the engine opens it, helper unused.
+    """
+    from kiro_crew.acp import kas_env_launch
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    url = spec.get("url")
+    if not (isinstance(url, str) and url and helper_argv(spec.get("headersHelper"))):
+        return False
+    if not mcp_entry_is_remote(spec):  # a stdio command runs; its url and helper do not
+        return False
+    if not kas_env_launch.bridgeable({k: v for k, v in spec.items() if k != "command"}):
+        return False
+    return source != "mcp.json" or ("${" not in url and kas_env_launch.kas_accepts_url(url))
+
+
 def _server_from_spec(name: str, spec: dict, source: str) -> McpServerInfo:
     return McpServerInfo(
         name=name,
@@ -344,6 +366,7 @@ def _server_from_spec(name: str, spec: dict, source: str) -> McpServerInfo:
         env=spec.get("env", {}),
         url=_display_transport(spec.get("url", "")),
         declared_type=_declared_type(spec),
+        runs_headers_helper=_runs_headers_helper(spec, source),
         headers=spec.get("headers", {}),
         scopes=_spec_scopes(spec),
         client_id=_spec_client_id(spec),
@@ -679,7 +702,9 @@ def list_servers() -> list[McpServerInfo]:
                 s.auth_grant_present = cached.auth_grant_present
             elif key := crew_oauth.routed_slug(
                 s.name,
-                {"url": s.url, "headers": s.headers, "type": s.declared_type},
+                crew_oauth.discovered_entry(
+                    s.url, s.headers, s.declared_type, runs_helper=s.runs_headers_helper
+                ),
                 provider_for_server,
             ):
                 s.auth_crew_held = True

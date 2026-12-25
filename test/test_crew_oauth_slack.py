@@ -1144,7 +1144,7 @@ def _configured_slack(tmp_path, monkeypatch, entry: dict, *, preview: bool = Tru
     monkeypatch.setenv("KIROCREW_CONNECTIONS_SLACK_CLIENT_SECRET", "sec")
     monkeypatch.setattr(crew_oauth, "enabled", lambda: preview)
     monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "kas")
-    server = types.SimpleNamespace(**entry)
+    server = types.SimpleNamespace(runs_headers_helper=False, **entry)
     monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [server])
     monkeypatch.setattr(status, "_CONNECTION_STATE_PATH", tmp_path / "connected-since.json")
     monkeypatch.setattr(status, "_UNPERSISTED_RECORD", None)

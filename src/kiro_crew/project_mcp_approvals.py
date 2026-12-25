@@ -54,7 +54,7 @@ _VERSION = 1
 #: The entry fields the card shows in their own rows. :func:`fingerprint` covers
 #: these and every other field outside :data:`NOT_LAUNCH_KEYS` (the card shows
 #: those by name, :func:`extra_fields`).
-LAUNCH_KEYS = ("command", "args", "env", "url", "type", "headers", "cwd")
+LAUNCH_KEYS = ("command", "args", "env", "url", "type", "headers", "headersHelper", "cwd")
 #: Bounds on the stored launch display and folder count, not on held servers.
 _MAX_LAUNCH_CHARS = 16384
 _MAX_FOLDERS = 4096
@@ -146,8 +146,8 @@ def extra_fields(entry: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def launch_digest(entry: Mapping[str, Any]) -> str:
-    """The full command, arguments and URL, independent of display text."""
-    return _digest({k: entry[k] for k in ("command", "args", "url") if k in entry})
+    """The full command, arguments, URL and headers helper, independent of display text."""
+    return _digest({k: entry[k] for k in ("command", "args", "url", "headersHelper") if k in entry})
 
 
 def launch_rows(entry: Mapping[str, Any]) -> list[tuple[str, str, str]]:
@@ -172,7 +172,34 @@ def launch_rows(entry: Mapping[str, Any]) -> list[tuple[str, str, str]]:
         rows.append(("Runs", "launch", shlex.join(parts)))
     if has_url:
         rows.append(("URL", "url", str(url)))
+    # A headersHelper is a command the KAS bridge runs: shown in full like one, so
+    # the card's full-display check covers it too.
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    raw = entry.get("headersHelper")
+    helper = helper_argv(raw)
+    if has_url and helper is not None:
+        rows.append(("Runs for headers", "headers_helper", shlex.join(helper)))
+    elif raw is not None:
+        # One the bridge does not run here (a string on Windows, no url, a malformed
+        # value) is still shown as written: another host reading the file may run it.
+        text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+        rows.append(("Runs for headers", "headers_helper", text))
     return rows
+
+
+def _names_helper(entry: Mapping[str, Any]) -> bool:
+    """Whether the card shows a ``headersHelper`` row for *entry*."""
+    return any(key == "headers_helper" for _label, key, _text in launch_rows(entry))
+
+
+def _helper_approved(entry: Mapping[str, Any], held: Mapping[str, Any]) -> bool:
+    """Whether a record whose fingerprint matches also approved the helper the entry
+    runs. A record made before the card showed helpers holds an older launch digest,
+    so such an entry is asked again; an entry with no runnable helper is unchanged."""
+    if not _names_helper(entry):
+        return True
+    return held.get("launch_digest") == launch_digest(entry)
 
 
 def _pairs_digest(value: Any) -> dict[str, str]:
@@ -543,7 +570,9 @@ def _migrate(path: Path, folders: list[str]) -> None:
                 return
             for server in servers:
                 recorded = doc["folders"].get(server.folder, {}).get(server.file, {})
-                if server.name not in recorded:
+                # An entry with a headersHelper is left to ask: the KAS bridge runs
+                # that command, and no card has shown it to anyone yet.
+                if server.name not in recorded and not _names_helper(server.entry):
                     _record(doc, server)
             doc["migrated"] = True
             _write_store(path, doc)
@@ -597,6 +626,7 @@ def check_folder(
             server.fingerprint
             and held is not None
             and held.get("fingerprint") == server.fingerprint
+            and _helper_approved(server.entry, held)
         ):
             continue
         status = STATUS_NEW if held is None else STATUS_CHANGED

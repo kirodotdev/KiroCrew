@@ -169,7 +169,9 @@ async def test_kas_offers_crew_sign_in_only_where_turning_it_on_would_serve(isol
         mcp_discovery,
         "list_servers",
         lambda *a, **kw: [
-            SimpleNamespace(name="github", url=GITHUB_MCP_URL, headers=entry_headers)
+            SimpleNamespace(
+                name="github", url=GITHUB_MCP_URL, headers=entry_headers, runs_headers_helper=False
+            )
         ],
     )
     github = _by_slug(await status.collect_connection_statuses())["github"]

@@ -1351,15 +1351,21 @@ def _annotate_unconfigured_connection(rows: list[dict]) -> None:
             continue
         if slug not in configured:
             configured[slug] = _oauth_client_configured(provider)
+        entry = crew_oauth.discovered_entry(
+            url, row.get("headers"), runs_helper=row.get("runsHeadersHelper")
+        )
+        # An entry that signs in by itself (a credential header, a helper the chat
+        # backend runs) needs no Crew sign-in; one with such a helper needs no app.
+        own = crew_oauth.signs_in_itself(entry)
+        # Whether the chat backend runs the helper, whatever headers ride along.
+        helper_own = crew_oauth.signs_in_itself({**entry, "headers": {}})
         if not configured[slug]:
             row["connectionUnconfigured"] = True
-            headers = row.get("headers")
-            entry = {"url": url, "headers": headers if isinstance(headers, dict) else {}}
-            if not row.get("clientId") or crew_oauth.routed_slug(name, entry, provider_for_server):
+            if not helper_own and (
+                not row.get("clientId") or crew_oauth.routed_slug(name, entry, provider_for_server)
+            ):
                 row["connectionNeedsApp"] = True
-        elif not crew_oauth.has_credential_header(row.get("headers")) and (
-            slug in _crew_sign_in_off_slugs([provider])
-        ):
+        elif not own and slug in _crew_sign_in_off_slugs([provider]):
             row["connectionNeedsCrewSignIn"] = True
 
 
@@ -1470,12 +1476,14 @@ async def _annotate_harness_sign_in(rows: list[dict], servers: list[McpServerInf
     types = {s.name: s.declared_type for s in servers}
 
     def _entry(row: dict) -> dict[str, Any]:
-        headers = row.get("headers")
-        return {
-            "url": row["url"],
-            "headers": headers if isinstance(headers, dict) else {},
-            "type": types.get(row["name"], ""),
-        }
+        from kiro_crew.connections.crew_oauth import discovered_entry
+
+        return discovered_entry(
+            row["url"],
+            row.get("headers"),
+            types.get(row["name"], ""),
+            runs_helper=row.get("runsHeadersHelper"),
+        )
 
     flags = await asyncio.to_thread(
         lambda: [bridge_serves_entry(r["name"], _entry(r), provider_for_server) for r in candidates]
