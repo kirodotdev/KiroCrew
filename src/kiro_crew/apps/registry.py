@@ -1093,6 +1093,7 @@ if _typing.TYPE_CHECKING:
         _sweep_stale_checkouts_sync,
         app_source_dir,
         checkout_write_carveout,
+        rename_with_retry,
         uuid,
     )
     from kiro_crew.apps.registry_pipeline.sources import (  # noqa: F401

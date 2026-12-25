@@ -949,7 +949,7 @@ class TestPinnedInstallNeverReusesAnExistingTree:
         def boom(*a, **k):
             raise OSError("cross-device link")
 
-        monkeypatch.setattr(pathlib.Path, "rename", boom)
+        monkeypatch.setattr(reg.os, "rename", boom)
         aside = await reg._move_checkout_aside(dest, [])
         assert aside is None
         assert (dest / "user-file.txt").read_text() == "keep me"

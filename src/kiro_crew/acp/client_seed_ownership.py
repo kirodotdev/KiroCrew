@@ -37,6 +37,7 @@ from kiro_crew.acp import seed_provenance
 from kiro_crew.acp.client_claude_seed import _remove_seed_folder_ignore, _write_seed_folder_ignore
 from kiro_crew.acp.session_mcp_crewmate import worker_array_outruns_seed
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.bounded_read import bounded_read_fd
 
 if TYPE_CHECKING:
@@ -168,7 +169,7 @@ def _rename_aside_noreplace(aside: Path, path: Path) -> bool:
             return False
         pin = platform_compat.pin_directory(path.parent)
         try:
-            os.rename(aside, path)
+            rename_with_retry(aside, path)
         finally:
             os.close(pin)
         return True

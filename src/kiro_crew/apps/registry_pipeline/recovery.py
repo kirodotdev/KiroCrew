@@ -18,6 +18,7 @@ from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.registry_pipeline import _FACADE
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config.loader import config_dir
 
 logger = logging.getLogger(_FACADE)
@@ -68,12 +69,12 @@ def _rename_and_refresh_mtime(dest: Path, aside: Path) -> None:
     retention window (:data:`_STALE_CHECKOUT_RETENTION_DAYS`). A ``utime`` failure
     re-raises before anything moves, and :func:`_move_checkout_aside` turns it into
     ``None`` and the non-destructive ``stale_clone_not_removed`` refusal.
-    ``Path.rename`` is atomic, so a rename failure also strands nothing.
+    The rename is atomic, so a rename failure also strands nothing.
     """
     # Never rename after a failed refresh: that strands an un-refreshed copy
     # under a swept name.
     os.utime(dest)
-    dest.rename(aside)
+    rename_with_retry(dest, aside)
 
 
 async def _move_checkout_aside(dest: Path, log_lines: list[str]) -> Path | None:
