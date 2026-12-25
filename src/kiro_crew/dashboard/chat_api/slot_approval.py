@@ -1,5 +1,6 @@
 """The approval-mode change (``POST /api/chat/mode`` and its core ``apply_approval_mode``),
-and the caller gates and card readers it shares with the approve route (``slot_approve``).
+and the caller gates and card readers it shares with the approve route (``slot_approve``);
+and the turn-start sweep of approvals no turn waits on (``_sweep_stale_permissions``).
 """
 
 from __future__ import annotations
@@ -1192,3 +1193,44 @@ def _deny_approval_mode(
 def _is_deny_override_card(owner: Any, request_id: str) -> bool:
     """Whether *owner*'s pending card for *request_id* is a deny-rule override card."""
     return is_deny_override_card(owner.messages, request_id)
+
+
+def _sweep_stale_permissions(slot: "_ChatSlot") -> None:
+    """Mark unresolved permissions from prior turns as stale.
+
+    Called once at turn-start, before the new user message is appended.
+    Safe: if we're starting a new turn, any prior unresolved permission
+    is definitionally orphaned — the LLM that requested it is gone.
+
+    Note: if the same slot is open in multiple tabs, an in-flight pending
+    approval in tab A may be marked stale by a turn-start in tab B. The
+    failure mode is benign (user re-clicks approve); single-tab use is
+    unaffected.
+    """
+    for msg in slot.messages:
+        if msg.get("role") != "permission":
+            continue
+        try:
+            cls = json.loads(msg.get("cls", "{}"))
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(cls, dict):
+            # Valid JSON but not an object (e.g. [], "x", 123, null) — cannot
+            # carry a "resolved" key; skip rather than raise TypeError and
+            # abort the whole sweep. Mirrors parse_cls_meta() in state_parts/transcript_rows.py.
+            continue
+        if "resolved" in cls:
+            continue
+        if slot.approval_instance(str(cls.get("request_id") or ""), msg):
+            # Still open: its turn went on without the answer (``deferred_approvals``).
+            continue
+        cls["resolved"] = "stale"
+        msg["cls"] = json.dumps(cls)
+        slot._dirty = True
+        sel().log_api_access(
+            caller="gateway",
+            operation="permission.resolve_stale",
+            outcome="allowed",
+            source="turn_start_sweep",
+            resources=cls.get("request_id", ""),
+        )

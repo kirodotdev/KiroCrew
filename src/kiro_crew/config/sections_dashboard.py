@@ -1367,6 +1367,16 @@ class DashboardConfig:
             "effect on the next return; no restart.",
         ),
     )
+    smart_notification: bool = field(
+        default=False,
+        metadata=_meta(
+            "Smart notification",
+            "When it is on, notifications that need nothing from you are no longer "
+            "shown, make no sound, banner or push and are not forwarded to a chat app; "
+            "the bell lists what waits on you and you answer it there. They are still stored, so "
+            "turning it off shows them again. Read at each delivery; no restart.",
+        ),
+    )
     show_unread_dot: bool = field(
         default=True,
         metadata=_meta(

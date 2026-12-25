@@ -1088,6 +1088,9 @@ async def _on_permission_prompt(
                     event.tool_name or "", slot.display_title, _approval_window
                 ),
                 meta={"slot": slot.key},
+                # The request leaves the bell with its card, unanswered: this note is what
+                # tells a person who was away that the call they were asked about was declined.
+                waits_on_person=True,
             )
         except Exception:
             logger.warning("approval-expiry notification failed", exc_info=True)

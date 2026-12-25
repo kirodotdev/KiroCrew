@@ -532,10 +532,19 @@ async def _deliver_script_result(
     delivered = False
     # `result_ts` names the stored result the note carries (`message` is it).
     note_meta: dict[str, str | float | bool] = {"job_id": job.id, "result_ts": job.last_result_ts}
-    # Every caller delivers a run that succeeded, after which a one-shot is
-    # removed: its note offers Done, since no later run reads an Acknowledge.
-    if job.delete_after_run:
+    from kiro_crew.cron_service.execution import runs_once
+    from kiro_crew.notifications import inbox
+
+    # Every caller delivers a run that succeeded, after which a one-shot is removed, as
+    # is a job its script ended (*remove*): the note offers Done, since an Acknowledge
+    # finds no job. The second only with Smart notification on: off, notes are as before,
+    # with a mark the bell reads if it is turned on later (``inbox.is_one_shot``).
+    if job.delete_after_run or (remove and inbox.enabled()):
         note_meta["one_shot"] = True
+    elif remove:
+        note_meta["job_ended"] = True
+    # No later run tells the person this result, so the note waits on them.
+    last_word = remove or runs_once(job)
     try:
         if message and not job.silent and self.dashboard_state and job.session_key and to_session:
             slot_key = job.session_key.removeprefix("dashboard:")
@@ -583,12 +592,18 @@ async def _deliver_script_result(
                     # Nothing in the full queue could give way, or the session
                     # closed meanwhile: the result goes out as a notification,
                     # as it does when the session is gone.
-                    self.dashboard_state.notify("cron", f"{label}", message, meta=note_meta)
+                    self.dashboard_state.notify(
+                        "cron", f"{label}", message, meta=note_meta, waits_on_person=last_word
+                    )
             else:
-                self.dashboard_state.notify("cron", f"{label}", message, meta=note_meta)
+                self.dashboard_state.notify(
+                    "cron", f"{label}", message, meta=note_meta, waits_on_person=last_word
+                )
         elif message and not job.silent and self.dashboard_state:
             label = redact(job.name)
-            self.dashboard_state.notify("cron", f"{label}", message, meta=note_meta)
+            self.dashboard_state.notify(
+                "cron", f"{label}", message, meta=note_meta, waits_on_person=last_word
+            )
         delivered = True
     except Exception as notify_exc:
         logger.warning("Cron '%s' delivery failed: %s", job.name, notify_exc)

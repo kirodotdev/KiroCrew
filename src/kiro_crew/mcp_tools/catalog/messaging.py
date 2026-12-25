@@ -51,8 +51,30 @@ _CHANNEL_SESSIONS: tuple[str, ...] = CHANNEL_OWNER_DM_NAMESPACES
 _SESSION_TARGETS: tuple[str, ...] = ("origin", "slack", *_CHANNEL_SESSIONS)
 
 
-def schemas() -> list[dict[str, Any]]:
-    """Descriptors for the messaging tools."""
+#: Added to ``send_notification``'s ``priority`` while Smart notification is on: the bell
+#: then shows only what waits on the person (``notifications.inbox``).
+_SMART_PRIORITY_SENTENCE = (
+    " The user has Smart notification on: only critical is shown to them. Use it when "
+    "they must act or asked to be told; anything else is stored and not shown."
+)
+
+
+#: ``send_message``'s way to say the same, advertised only while Smart notification is on.
+_WAITS_ON_PERSON = {
+    "type": "boolean",
+    "description": (
+        "The user has Smart notification on: a dashboard notification with no [OPTIONS:] is "
+        "stored and NOT shown to them unless this is true. Set it when they must act or asked "
+        "to be told (an alert they set up, a reminder); leave it out for a routine report."
+    ),
+}
+
+
+def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
+    """Descriptors for the messaging tools (``names_only``: see ``control``'s builder)."""
+    from kiro_crew.mcp_tools.control_parts.schemas import smart_notification_on
+
+    smart = False if names_only else smart_notification_on()
     return [
         {
             "name": "send_message",
@@ -230,6 +252,7 @@ def schemas() -> list[dict[str, Any]]:
                             "dashboard origin/tunnel is available. Defaults to false."
                         ),
                     },
+                    **({"waits_on_person": _WAITS_ON_PERSON} if smart else {}),
                     "session": {
                         "type": "string",
                         "enum": list(_SESSION_TARGETS),
@@ -280,6 +303,7 @@ def schemas() -> list[dict[str, Any]]:
                             "critical = badge+sound+banner, default = badge, with "
                             "sound and banner per the channel's settings, "
                             "passive = feed-only. Omit for the channel default."
+                            + (_SMART_PRIORITY_SENTENCE if smart else "")
                         ),
                     },
                     "url": {

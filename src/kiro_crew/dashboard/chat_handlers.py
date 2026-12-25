@@ -164,7 +164,6 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
     _send_harness_command,
-    _sweep_stale_permissions,
     api_chat,
 )
 from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
@@ -282,6 +281,10 @@ from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     _composer_locked_answer,
     _send_id_of,
     _settle_send_race,
+    _wait_over_refusal,
+    late_wait_over_refusal,
+    retire_answered_card,
+    steered_answer,
 )
 from kiro_crew.dashboard.chat_api.session_relaunch import (  # noqa: F401
     _report_reload_respawn,
@@ -304,6 +307,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     _shared_crew_teammate,
     _still_owning,
     _sweep_pending_approvals,
+    _sweep_stale_permissions,
     api_chat_mode,
     apply_approval_mode,
     deny_session_approval_caller,

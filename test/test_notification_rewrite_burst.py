@@ -181,6 +181,37 @@ async def test_a_change_after_the_snapshot_gets_a_rewrite_of_its_own(monkeypatch
     assert [note["ts"] for note in _load_notifications()] == held[2:]
 
 
+async def test_the_last_of_two_changes_to_one_note_is_the_one_made(monkeypatch, tmp_path):
+    state = _make_state(monkeypatch, tmp_path)
+    held = await _seed(state, 3)
+    frames: list[tuple[str, str]] = []
+    monkeypatch.setattr(state, "broadcast_ws", lambda kind, data: frames.append((kind, data["ts"])))
+    rewrites = _count_rewrites(state)
+
+    changed = await finished(
+        asyncio.gather(
+            state.ack_notification(held[0]),
+            state.unack_notification(held[0]),
+            state.delete_notification(held[1]),
+            # A note on its way out is not brought back by a later mark.
+            state.ack_notification(held[1]),
+            state.ack_notification(held[2]),
+        ),
+        what="every change returned",
+    )
+
+    assert all(changed)
+    assert rewrites[0] == 1
+    expected = [(held[0], False), (held[2], True)]
+    assert [(n["ts"], n.get("acked")) for n in state._notification_log] == expected
+    assert [(n["ts"], n.get("acked")) for n in _load_notifications()] == expected
+    assert frames == [
+        ("notification_unack", held[0]),
+        ("notification_dismiss", held[1]),
+        ("notification_ack", held[2]),
+    ]
+
+
 async def test_a_cancelled_caller_does_not_drop_the_rewrite_others_joined(monkeypatch, tmp_path):
     state = _make_state(monkeypatch, tmp_path)
     held = await _seed(state, 10)
@@ -193,7 +224,7 @@ async def test_a_cancelled_caller_does_not_drop_the_rewrite_others_joined(monkey
         await until_parked(state._notification_coordinator._rewrite_lock())
         callers.append(asyncio.create_task(state.delete_notification(held[2])))
         await async_wait_until(
-            lambda: held[2] not in {note["ts"] for note in state._notification_log}
+            lambda: held[2] in state._notification_coordinator._queued_rewrite[1]
         )
         callers[1].cancel()
     except BaseException:

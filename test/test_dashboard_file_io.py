@@ -859,6 +859,7 @@ class TestSendMessage:
                 member=None,
                 publisher_session=None,
                 dnd_exempt=False,
+                waits_on_person=False,
             )
 
     @pytest.mark.asyncio
@@ -883,6 +884,7 @@ class TestSendMessage:
                 member=None,
                 publisher_session=None,
                 dnd_exempt=False,
+                waits_on_person=False,
             )
             slack.open_dm.assert_called_once_with("U123")
             slack.post_message.assert_called_once_with(

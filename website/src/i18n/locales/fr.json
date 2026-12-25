@@ -5103,6 +5103,37 @@
       },
       "notificationCard": {
         "from_app": "De {{name}}"
+      },
+      "notificationInbox": {
+        "approve_leads_to": "Approuver une fois : cet appel s’exécute maintenant. Le prochain appel qui demande une approbation redemandera.",
+        "approve_request_leads_to": "Approuver : la demande ci-dessus s’exécute maintenant. Une demande ultérieure qui nécessite une approbation redemandera.",
+        "approve_session_leads_to": "{{button}} : la demande ci-dessus s’exécute maintenant. Les demandes ultérieures du même type s’exécutent sans demander jusqu’à la fin de cette session.",
+        "bell_count_many": "{{count}} d’éléments t’attendent",
+        "bell_count_one": "{{count}} élément t’attend",
+        "bell_count_other": "{{count}} éléments t’attendent",
+        "brief_background": "Contexte",
+        "brief_consequences": "Conséquences",
+        "brief_last_reply": "Dernière réponse",
+        "brief_truncated": "Raccourci ici. Ouvre le chat pour lire la suite.",
+        "brief_reason_given": "Motif indiqué",
+        "brief_why_you": "Pourquoi toi",
+        "brief_you_asked": "Ta demande",
+        "done": "Terminé",
+        "mark_read_leads_to": "Marquer comme lu : retire seulement cet avis de la liste. Rien n’est annulé, et le travail t’attend toujours.",
+        "continue_in_task_runner": "Continuer dans Task Runner",
+        "done_failed": "Impossible de retirer « {{title}} » de la liste. Réessaie.",
+        "decision_not_taken": "Ta décision sur « {{title}} » n'a pas pris effet : la demande a été tranchée ailleurs ou s'est terminée avant.",
+        "brief_load_failed": "Impossible de charger le contexte de cet élément. Tu peux quand même répondre.",
+        "done_unknown": "Impossible de vérifier si tu peux retirer ceci de la liste. Le bouton s'affiche dès que la vérification fonctionne.",
+        "chat_only": "Tu ne peux y répondre que dans son chat.",
+        "chat_only_options": "Certaines options ne peuvent être choisies que dans le chat.",
+        "empty": "Rien ne t’attend",
+        "open_chat": "Ouvrir le chat",
+        "reject_leads_to": "Refuser une fois : cet appel ne s’exécute pas, et l’agent en est informé. Il peut redemander ou essayer autrement.",
+        "reject_request_leads_to": "Refuser : la demande ne s’exécute pas, et ce qui l’a faite apprend qu’elle a été refusée.",
+        "row_meta": "{{chat}} · {{time}}",
+        "title": "En attente de toi",
+        "waiting_title": "En attente de ta réponse"
       }
     },
     "onboardingChapterShell": {
@@ -5476,7 +5507,8 @@
       "question_x_of_y": "Question {{current}} sur {{total}}",
       "submit": "Envoyer",
       "select_one_rule": "Choisis une option. Choisis-la de nouveau pour l’effacer.",
-      "select_many_rule": "Choisis une ou plusieurs options."
+      "select_many_rule": "Choisis une ou plusieurs options.",
+      "recommended": "Recommandé"
     },
     "queueStack": {
       "cancel_and_move_back_to_input": "Annuler et revenir à la saisie",
@@ -7691,6 +7723,7 @@
       "select_pick_named": "Celui dont tu parles est « {{name}} ».",
       "predicate_goal_loop_running": "Aucune boucle d’objectif ne tourne dans ce chat, donc il n’y a rien à mettre en pause.",
       "predicate_monitor_running": "Aucun moniteur ne surveille ce chat, donc il n’y a rien à arrêter.",
+      "predicate_smart_notification_on": "La notification intelligente est désactivée : la cloche liste toutes les notifications. Active-la dans Paramètres → Notifications pour ne voir que ce qui t’attend.",
       "select_the_only_one_tick": "Coche la case de « {{name}} », le seul de cette liste. Le guide continue dès qu’elle est cochée.",
       "select_the_only_one_app": "Ouvre le menu ⋯ de « {{name}} », la seule app de cette liste. Le guide continue dès que son menu est ouvert."
     },
@@ -18562,6 +18595,10 @@
         "owner_only": "Seul le propriétaire de la Crew peut gérer les crews distantes."
       },
       "notificationsPanel": {
+        "smart_notification": "Notifications intelligentes",
+        "smart_notification_hint": "La cloche n’affiche que ce qui t’attend dans tous les chats, comme les approbations, les questions et les choix. Tu peux répondre à la plupart directement. Ce qu’une tâche planifiée envoie elle-même à une appli de chat arrive toujours.",
+        "smart_notification_hides": "Masque et rend silencieux tout ce qui n’attend rien de toi, y compris les tâches planifiées et les autres tâches qui ont échoué. Les échecs restent visibles dans les pages Planification et Task Runner, et désactiver ce réglage réaffiche les notifications masquées.",
+        "smart_notification_save_failed": "Impossible d’enregistrer les notifications intelligentes. Réessaie.",
         "deliver_floor_all": "Toutes les priorités",
         "deliver_floor_critical": "Critiques uniquement",
         "deliver_floor_default": "Par défaut et critiques",

@@ -396,6 +396,10 @@ class CronJob:
     # writer that changed the items without the ids (an older build) leaves a
     # digest that does not match them, so the ids then name no entry.
     acked_item_ids_digest: str = ""
+    # Ids of saved acks whose notification does not say so yet. They outlive the
+    # last-20 trim, so an ack cut short by a restart is not added a second time
+    # (``dashboard/cron_note_ack.py``). Emptied as the notifications settle.
+    ack_receipts: list[str] = field(default_factory=list)
     created_by: str = ""  # Slack user ID of the creator (for DM fallback)
     # Provenance of a job seeded from a Schedule-page template, written once
     # by the dashboard create path only (other surfaces leave both ""):
