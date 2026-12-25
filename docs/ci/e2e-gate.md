@@ -1162,7 +1162,7 @@ release and a release failure never hides a scenario result. `workflow_dispatch`
 on the workflow makes it runnable on a branch -- but the workflow also PUBLISHES,
 so a branch dispatch is not how a Windows change gets validated. The suite is not
 a default PR gate on any OS; a Windows PR opts into it with the `ci:pod-scenarios`
-label; completed hosted Windows runs are recorded
+label, and a PR touching the pod runtime or the suite runs it on Windows without one; completed hosted Windows runs are recorded
 under
 [What has actually run on hosted Windows](#what-has-actually-run-on-hosted-windows)
 below.
@@ -1251,7 +1251,7 @@ Two different things run on `windows-latest`, and they must not be conflated:
 | Lane | Workflow / job | What runs | Cadence |
 |---|---|---|---|
 | Boot canary | `ci.yml` -> `pod-boot-windows` (`Pod Boot Canary (Windows)`) | `test/test_pod_windows_boot.py`, 3 tests, anchored `3 passed` grep | every PR and every push to `main` |
-| Full suite, opt-in | the same `pod-boot-windows` job, extra steps gated on `env.POD_SCENARIOS == 'true'` | the boot canary above PLUS `test/e2e/scenarios/`, 55 tests, anchored `55 passed` grep, against a real Vite-built SPA | only a `pull_request` carrying the `ci:pod-scenarios` label |
+| Full suite, opt-in | the same `pod-boot-windows` job, extra steps gated on `env.POD_SCENARIOS == 'true'` | the boot canary above PLUS `test/e2e/scenarios/`, 55 tests, anchored `55 passed` grep, against a real Vite-built SPA | a `pull_request` carrying the `ci:pod-scenarios` label, or touching `src/kiro_crew/pod/**` or `test/e2e/scenarios/**` |
 | Full suite | `nightly.yml` -> `pod-scenarios` (`windows-latest` leg) | `test/e2e/scenarios/`, 55 tests, anchored `55 passed` grep | nightly |
 
 The default job is boot-only on purpose. It boots the pod against a ONE-FILE SPA
@@ -1271,8 +1271,14 @@ The job evaluates one expression once, into a job-level env var:
 
 ```yaml
 env:
-  POD_SCENARIOS: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:pod-scenarios') }}
+  POD_SCENARIOS: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:pod-scenarios') || needs.changes.outputs.pod_scenarios == 'true') }}
 ```
+
+The label is not the only way in. A pull request whose diff touches
+`src/kiro_crew/pod/**` or `test/e2e/scenarios/**` (the `pod_scenarios` filter
+of the `changes` job) runs the suite with no label, because the label was a
+rule people forgot: the 2026-12-19 and 2026-12-24 Nightly reds on Windows both
+came from unlabelled pod PRs.
 
 Every step the label pays for carries the identical `if: env.POD_SCENARIOS ==
 'true'`: `actions/setup-node` (the repo's pinned SHA, `.nvmrc` major, npm cache
