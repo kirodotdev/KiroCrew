@@ -140,12 +140,9 @@ async def _turn_kas_workflows(
         _run_origin = get_kas_workflow_router().observe_from_channel(message)
         # The teammates whose turn started the run: this turn runs their work, so each
         # call asks again whether they are still admitted (``contributors_admitted``).
-        from kiro_crew.shared_crew.turn_sender import merge
+        from kiro_crew.shared_crew.turn_sender import reached
 
-        slot._turn_contributors = merge(
-            getattr(slot, "_turn_contributors", ()),
-            get_kas_workflow_router().observe_senders(message),
-        )
+        reached(slot, get_kas_workflow_router().observe_senders(message))
         _observe_refusal = observe_kas_workflow_from_turn(
             slot.key, message, client, is_new=is_new and not observes_run_parent
         )

@@ -356,7 +356,13 @@ async def continue_slot_turn(
         older_unread = False
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
         older_read = any(counts) and not any(row.get("role") == "user" for row in slot.messages)
-        if older_read and counts[0] and state.conversation_log is not None:
+        # The continued turn's request is not in the window, a steer of it may be: its
+        # senders and outside mark are read from the saved rows (``turn_sender.of_rows``).
+        opener_gone = any(counts) and not any(
+            row.get("role") in ("user", "inject") and not (row.get("meta") or {}).get("steer")
+            for row in slot.messages
+        )
+        if opener_gone and counts[0] and state.conversation_log is not None:
             # Imported here: this module's functions run on chat_handlers' globals.
             import asyncio
 
@@ -365,14 +371,16 @@ async def continue_slot_turn(
 
             older = (state.conversation_log, slot_history_key(slot), counts[0])
             try:
-                older_card = await asyncio.to_thread(card_send.older_request_is_card, *older)
+                if older_read:
+                    older_card = await asyncio.to_thread(card_send.older_request_is_card, *older)
                 older_row = await asyncio.to_thread(outside_text.older_request, *older)
                 if older_row is not None:
                     older_outside = outside_text.request_is_outside([older_row], _owner_id)
                     older_senders = turn_sender.of_row(slot, older_row)
             except Exception:
                 logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
-                older_unread = True
+                older_unread = older_read
+                older_senders = None
             if replaced is not None and replaced():
                 raise SlotContinueRefusal("not found", "slot_not_found", status=404)
         # Background sub-agents are still running (or waiting to start) for this

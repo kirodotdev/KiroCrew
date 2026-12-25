@@ -53,6 +53,7 @@ __all__ = [
     "of_row",
     "of_rows",
     "of_turn",
+    "reached",
     "rights_hold",
     "row_noted_at_end",
     "run_steer_refused",
@@ -174,50 +175,82 @@ def start_turn(slot: Any, opener: object, entries: Any = ()) -> None:
     slot._turn_contributors = merge(
         opener, *(entry.get("_directive_teammate_origin") for entry in entries or ())
     )
+    slot._turn_steer_holds = {}
+    slot._turn_pre_steer = None
 
 
-_STEER_FIELDS = (
-    "_turn_owner_sent",
-    "_turn_teammate_sent",
-    "_turn_teammate_who",
-    "_turn_contributors",
-)
+def reached(slot: Any, senders: object) -> None:
+    """*senders*' words reached *slot*'s running turn by a way no refusal takes back (the
+    end of a workflow run the turn reads): it rests on them for the rest of the turn."""
+    senders = merge(senders)
+    if not senders:
+        return
+    slot._turn_contributors = merge(getattr(slot, "_turn_contributors", ()), senders)
+    holds = _holds(slot, "_turn_steer_holds")
+    holds[object()] = (senders, NO_SENDER)
 
 
-def steer_reached(slot: Any, sender: object, *, keeps_rights: bool) -> tuple[Any, Any] | None:
+def _holds(obj: Any, name: str) -> dict[object, tuple[Senders, Senders]]:
+    """The steers into *obj* not refused so far: each one's senders and those it added."""
+    held = getattr(obj, name, None)
+    if not isinstance(held, dict):
+        held = {}
+        setattr(obj, name, held)
+    return held
+
+
+def _gone(holds: dict[object, Any], fresh: Senders) -> set[str]:
+    """Of *fresh*, the senders that no steer still in *holds* names."""
+    others = {key for entry in holds.values() for key in entry[0]}
+    return {key for key in fresh if key not in others}
+
+
+def steer_reached(slot: Any, sender: object, *, keeps_rights: bool) -> object | None:
     """A text *sender* wrote is being steered into *slot*'s running turn: it is not the
     owner's, so the turn loses ``_turn_owner_sent``; a teammate's steer in a session
     (*keeps_rights*) keeps the turn's rights while every sender is admitted.
 
     Set before the delivery is attempted (the model can read the text before it is
-    confirmed). Returns what :func:`steer_refused` puts back when the delivery is
-    refused, ``None`` when there is nothing to put back.
+    confirmed). Returns the steer's own token for :func:`steer_refused`, ``None`` for a
+    text no teammate wrote, whose narrowing stays.
     """
-    before = tuple(getattr(slot, name, None) for name in _STEER_FIELDS)
+    sender = merge(sender)
+    holds = _holds(slot, "_turn_steer_holds")
+    if not holds:
+        slot._turn_pre_steer = (
+            getattr(slot, "_turn_owner_sent", False),
+            getattr(slot, "_turn_teammate_sent", False),
+            getattr(slot, "_turn_teammate_who", ()),
+        )
+    contributors = merge(getattr(slot, "_turn_contributors", ()))
+    fresh = tuple(key for key in sender if key not in contributors)
     slot._turn_teammate_who = (
         merge(getattr(slot, "_turn_teammate_who", ()), sender) if keeps_rights else NO_SENDER
     )
     slot._turn_owner_sent = False
     slot._turn_teammate_sent = keeps_rights
-    if isinstance(sender, tuple) and sender:
-        slot._turn_contributors = merge(getattr(slot, "_turn_contributors", ()), sender)
-    after = tuple(getattr(slot, name, None) for name in _STEER_FIELDS)
-    if not (isinstance(sender, tuple) and sender):
-        return None
-    return before, after
+    slot._turn_contributors = merge(contributors, sender)
+    token = object()
+    holds[token] = (sender, fresh)
+    return token if sender else None
 
 
-def steer_refused(slot: Any, undo: tuple[Any, Any] | None) -> None:
-    """Put back what :func:`steer_reached` changed, for a teammate's steer refused before
-    any of it reached the turn. Left as it is when something else changed the turn's
-    senders since: more senders only ask more people."""
-    if undo is None:
+def steer_refused(slot: Any, token: object | None) -> None:
+    """Take back what the steer *token* names added, refused before any of it reached the
+    turn: a sender it added whom no other steer still names leaves the turn, and when no
+    steer is left at all the turn's marks are as before the first one."""
+    holds = _holds(slot, "_turn_steer_holds")
+    entry = holds.pop(token, None) if token is not None else None
+    if entry is None:
         return
-    before, after = undo
-    if tuple(getattr(slot, name, None) for name in _STEER_FIELDS) != after:
-        return
-    for name, value in zip(_STEER_FIELDS, before):
-        setattr(slot, name, value)
+    gone = _gone(holds, entry[1])
+    pre = getattr(slot, "_turn_pre_steer", None)
+    if not holds and pre is not None:
+        slot._turn_owner_sent, slot._turn_teammate_sent, slot._turn_teammate_who = pre
+        slot._turn_pre_steer = None
+    keep = lambda held: tuple(key for key in merge(held) if key not in gone)  # noqa: E731
+    slot._turn_teammate_who = keep(getattr(slot, "_turn_teammate_who", ()))
+    slot._turn_contributors = keep(getattr(slot, "_turn_contributors", ()))
 
 
 def of_retry(slot: Any, user_origin: object) -> Senders:
@@ -309,23 +342,41 @@ def of_rows(slot: Any, rows: list[dict[str, Any]]) -> Senders | None:
 # --- A sub-agent run ----------------------------------------------------------------
 
 
-def run_steered(info: Any, senders: object) -> tuple[Senders, Senders] | None:
+def run_steered(info: Any, senders: object, *, stops_following: bool = False) -> object:
     """A text *senders* asked for is being steered into the sub-agent run *info*: the run
-    rests on them too from now, as soon as the text may reach it. Returns what
-    :func:`run_steer_refused` puts back, ``None`` when nothing changed."""
-    held = merge(getattr(info, "_spawn_senders", ()))
-    grown = merge(held, senders)
-    if grown == held:
-        return None
-    info._spawn_senders = grown
-    return held, grown
+    rests on them too from now, as soon as the text may reach it, and it stops following
+    the chat's mode when the asker does not keep it (*stops_following*). Returns the
+    steer's token for :func:`run_steer_refused`."""
+    senders = merge(senders)
+    holds = _holds(info, "_steer_holds")
+    if not holds:
+        info._pre_steer_follows = getattr(info, "_deny_follows_chat_mode", None)
+    current = merge(getattr(info, "_spawn_senders", ()))
+    fresh = tuple(key for key in senders if key not in current)
+    info._spawn_senders = merge(current, senders)
+    if stops_following and getattr(info, "_deny_follows_chat_mode", None) is not False:
+        info._deny_follows_chat_mode = False
+    token = object()
+    holds[token] = (senders, fresh, stops_following)
+    return token
 
 
-def run_steer_refused(info: Any, undo: tuple[Senders, Senders] | None) -> None:
-    """Put back the run's senders :func:`run_steered` grew, for a steer the run refused
-    before it saw any of it. Left as it is when something else changed them since."""
-    if undo is not None and getattr(info, "_spawn_senders", ()) == undo[1]:
-        info._spawn_senders = undo[0]
+def run_steer_refused(info: Any, token: object) -> None:
+    """Take back what the steer *token* names did to the run, for a steer the run refused
+    before it saw any of it: senders no other steer still names, and, once no steer is
+    left, its following of the chat's mode as before the first."""
+    holds = _holds(info, "_steer_holds")
+    entry = holds.pop(token, None)
+    if entry is None:
+        return
+    gone = _gone(holds, entry[1])
+    info._spawn_senders = tuple(
+        key for key in merge(getattr(info, "_spawn_senders", ())) if key not in gone
+    )
+    if not holds:
+        if getattr(info, "_pre_steer_follows", None) is True:
+            info._deny_follows_chat_mode = True
+        info._pre_steer_follows = None
 
 
 def of_follow_ups(info: Any, messages: Any) -> Senders:

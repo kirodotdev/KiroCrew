@@ -482,6 +482,9 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             or (not _persons_row and row_is_outside(msgs[u_idx]))
         ):
             _regen_kwargs["_outside_text"] = True
+        if _reached is None:
+            # Nor the owner's turn rights: whose words these are is not known here.
+            _owner_sent = False
         # An API request's row keeps its last user message, the only part read for
         # skills: the plain text re-run here does not say where it starts.
         _carried = _request_meta.get(CARRIED_USER_SEGMENT_META_KEY)
@@ -506,7 +509,9 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 # request's flattened prompt), so it never starts an MCP sign-in.
                 _message_is_typed=False,
                 _directive_owner_origin=_owner_sent,
-                _directive_teammate_origin=turn_sender.merge(sender_of(request), _reached),
+                _directive_teammate_origin=(
+                    () if _reached is None else turn_sender.merge(sender_of(request), _reached)
+                ),
                 # See ``api_chat``: an observed app must be NAMED, because the
                 # actor resolver's fallback is ``user``. ``""`` is the parameter's
                 # own default and reads as "not named".

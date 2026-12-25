@@ -957,3 +957,36 @@ async def test_a_send_from_an_allow_listed_channel_user_is_refused_before_any_ma
         assert (await resp.json())["code"] == "owner_only"
     ran.assert_not_called()
     assert not slot._queue
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remembered", [True, False], ids=["remembered", "restarted"])
+async def test_the_owners_regenerate_of_a_row_a_teammates_words_reached(
+    tmp_path, monkeypatch, remembered: bool
+) -> None:
+    """The rerun names them (``turn_sender.of_row``); with nobody named here it takes
+    neither the chat's mode nor the owner's turn rights."""
+    from kiro_crew.shared_crew import turn_sender
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    seen: list[dict] = []
+
+    async def fake_run_chat(_st, _sl, _msg, **kwargs):
+        seen.append(kwargs)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat)
+    state = _make_state(tmp_path)
+    slot = _conversation(state)
+    who = ("ssm:a11ce0000001",)
+    turn_sender.note_row(slot, slot.messages[0], who)
+    if not remembered:
+        slot._row_senders.clear()
+
+    async with TestClient(TestServer(_app(state, None))) as client:
+        resp = await client.post("/api/chat/slots/s1/regenerate")
+        assert resp.status == 200
+        await async_wait_until(lambda: bool(seen), describe=lambda: "the regenerated turn")
+    (kwargs,) = seen
+    assert kwargs["_directive_owner_origin"] is remembered
+    assert kwargs["_directive_teammate_origin"] == (who if remembered else ())
+    assert kwargs.get("_outside_text", False) is (not remembered)

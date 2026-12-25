@@ -418,6 +418,8 @@ class _ChatSlot:
         "_turn_teammate_who",
         "_turn_contributors",
         "_row_senders",
+        "_turn_steer_holds",
+        "_turn_pre_steer",
         "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
@@ -868,6 +870,10 @@ class _ChatSlot:
     _turn_contributors: tuple[str, ...]
     #: Who each row's turn rested on, by the row's ``mid`` (``turn_sender.note_row``).
     _row_senders: dict[str, tuple[str, ...]]
+    #: The running turn's steers not refused so far, and its marks before the first
+    #: (``turn_sender.steer_reached``): a refused one takes back only its own senders.
+    _turn_steer_holds: dict[object, tuple[tuple[str, ...], tuple[str, ...]]]
+    _turn_pre_steer: tuple[bool, bool, tuple[str, ...]] | None
     #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
     _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts

@@ -417,7 +417,6 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
 
     # The teammates the run already rests on, and those who ask for this.
     asking = deny_override.asking_senders(request, state)
-    followup_senders = turn_sender.merge(getattr(steered, "_spawn_senders", ()), asking)
     withheld = owner_grants.dispatch_withheld(
         state, request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
     )
@@ -468,21 +467,24 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             )
         owner_grants.withhold_run(run)
     if mode == "follow_up":
-        with deny_override.spawn_mode(state, followup_follows, followup_senders):
+        # Only the asker's: the dispatch adds whoever the run rests on by then
+        # (``turn_sender.of_follow_ups``), so a steer refused meanwhile adds nobody.
+        with deny_override.spawn_mode(state, followup_follows, asking):
             ok, detail = await state.subagents.follow_up_run(agent_id, message)
     else:
-        undo = None
-        if not keeps_following:
-            deny_override.stop_following_chat_mode(state, agent_id)
-        elif steered is not None:
-            # A teammate directs the run from here on, as soon as the text may reach
-            # it: it follows the chat's mode only while they are admitted too.
-            undo = turn_sender.run_steered(steered, asking)
+        token = None
+        if steered is not None:
+            # Whoever asks directs the run from here on, as soon as the text may reach
+            # it: it follows the chat's mode only while each teammate is admitted, and
+            # not at all for an asker who does not keep it.
+            token = turn_sender.run_steered(
+                steered, asking if keeps_following else (), stops_following=not keeps_following
+            )
         ok, detail = await state.subagents.steer_run(agent_id, message)
-        if not ok and not detail.startswith("steer failed"):
+        if token is not None and not ok and not detail.startswith("steer failed"):
             # Refused before the run saw it (a provider that raised may have): it
-            # rests on nobody new.
-            turn_sender.run_steer_refused(steered, undo)
+            # changes nothing.
+            turn_sender.run_steer_refused(steered, token)
     if not ok:
         if detail == "not_found":
             native = _native_child_refusal(state, agent_id)

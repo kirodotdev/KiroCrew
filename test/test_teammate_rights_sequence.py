@@ -217,15 +217,15 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         model.run, model.run_off, model.follow_ups = set(model.turn), not follows, []
     elif op == "run-steer":
         # ``run_control``: the run rests on the steerer once the text may reach it.
-        undo = turn_sender.run_steered(world.run, _sender(person))
+        token = turn_sender.run_steered(world.run, _sender(person))
         if not accepted:
-            turn_sender.run_steer_refused(world.run, undo)
+            turn_sender.run_steer_refused(world.run, token)
         else:
             model.run |= {person} - {OWNER}
     elif op == "follow-up":
+        # ``run_control``: the message names its asker; the dispatch adds the run's.
         follows = answering_mode.run_follows(world.run)
-        senders = turn_sender.merge(world.run._spawn_senders, _sender(person))
-        with deny_override.spawn_mode(None, follows, senders):
+        with deny_override.spawn_mode(None, follows, _sender(person)):
             world.follow_ups.append(QueuedFollowUp.asked_now(world.text()))
         model.follow_ups.append((model.run | ({person} - {OWNER}), model.run_follows()))
     elif op == "dispatch":
@@ -346,3 +346,82 @@ async def test_each_found_order_rests_on_whose_words_reached_it(name: str) -> No
     for step in _FOUND[name]:
         await _step(_Script(step), world, model, log)  # type: ignore[arg-type]
         _check(world, model, log)
+
+
+def _chat_turn():
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("chat-1")
+    slot._turn_user_sent = slot._turn_owner_sent = True
+    turn_sender.start_turn(slot, (), [])
+    return slot
+
+
+def test_a_refused_steer_takes_back_only_its_own_sender_while_another_is_pending() -> None:
+    slot = _chat_turn()
+    first = turn_sender.steer_reached(slot, _sender("A"), keeps_rights=True)
+    turn_sender.steer_reached(slot, _sender("A"), keeps_rights=True)
+    turn_sender.steer_refused(slot, first)
+    assert slot._turn_contributors == _sender("A"), "the second steer of A still stands"
+    other = _chat_turn()
+    refused = turn_sender.steer_reached(other, _sender("A"), keeps_rights=True)
+    turn_sender.steer_reached(other, _sender("B"), keeps_rights=True)
+    turn_sender.steer_refused(other, refused)
+    assert other._turn_contributors == _sender("B")
+    assert other._turn_teammate_who == _sender("B")
+    assert other._turn_owner_sent is False, "B's steer still narrows the turn"
+
+
+def test_a_refused_steer_alone_leaves_the_owners_turn_as_it_was() -> None:
+    slot = _chat_turn()
+    token = turn_sender.steer_reached(slot, _sender("A"), keeps_rights=True)
+    turn_sender.steer_refused(slot, token)
+    assert (slot._turn_owner_sent, slot._turn_teammate_sent) == (True, False)
+    assert slot._turn_contributors == slot._turn_teammate_who == ()
+
+
+def _run(follows: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(
+        id="r0",
+        conversation_key="",
+        app="",
+        done=False,
+        _deny_follows_chat_mode=follows,
+        _spawn_senders=(),
+    )
+
+
+def test_overlapping_run_steers_take_back_only_the_refused_one() -> None:
+    run = _run()
+    first = turn_sender.run_steered(run, _sender("A"))
+    turn_sender.run_steered(run, _sender("A"))
+    turn_sender.run_steer_refused(run, first)
+    assert run._spawn_senders == _sender("A")
+    run = _run()
+    refused = turn_sender.run_steered(run, _sender("A"))
+    turn_sender.run_steered(run, _sender("B"))
+    turn_sender.run_steer_refused(run, refused)
+    assert run._spawn_senders == _sender("B")
+
+
+def test_a_refused_steer_that_would_end_the_runs_mode_leaves_it_on() -> None:
+    run = _run()
+    token = turn_sender.run_steered(run, (), stops_following=True)
+    assert answering_mode.run_follows(run) is False, "ended while the text may reach it"
+    turn_sender.run_steer_refused(run, token)
+    assert answering_mode.run_follows(run) is True
+    # A revoke's end stays, whatever a refused steer pending then says.
+    token = turn_sender.run_steered(run, (), stops_following=True)
+    state = SimpleNamespace(subagents=SimpleNamespace(_agents={"r0": run}))
+    deny_override.stop_following_chat_mode(state, "r0")
+    turn_sender.run_steer_refused(run, token)
+    assert answering_mode.run_follows(run) is False
+
+
+def test_a_follow_up_queued_while_a_steer_waits_keeps_nobody_the_refusal_took_back() -> None:
+    run = _run()
+    token = turn_sender.run_steered(run, _sender("A"))
+    with deny_override.spawn_mode(None, True, ()):
+        queued = QueuedFollowUp.asked_now("and then")
+    turn_sender.run_steer_refused(run, token)
+    assert turn_sender.of_follow_ups(run, [queued]) == ()

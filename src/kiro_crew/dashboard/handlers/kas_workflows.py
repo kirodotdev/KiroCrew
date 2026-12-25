@@ -360,11 +360,9 @@ def _mark_running_turn(slot: Any, message: str) -> None:
     router = getattr(router_mod, "_ROUTER", None)
     origin = router.observe_from_channel(message) if router is not None else None
     if router is not None and getattr(slot, "turn_running", False) is True:
-        from kiro_crew.shared_crew.turn_sender import merge
+        from kiro_crew.shared_crew.turn_sender import reached
 
-        slot._turn_contributors = merge(
-            getattr(slot, "_turn_contributors", ()), router.observe_senders(message)
-        )
+        reached(slot, router.observe_senders(message))
     if not origin:
         return
     from kiro_crew.dashboard.deny_override import mark_wake_foreign
