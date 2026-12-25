@@ -508,7 +508,7 @@ async def _system_tls_backend(git_bin: str) -> str:
 
 
 async def _index_tls_config(git_bin: str, git_url: str) -> list[tuple[str, str]]:
-    """The TLS config an index-originated transfer of *git_url* by *git_bin* gets back.
+    """The TLS config an index or ``gh`` sign-in transfer of *git_url* by *git_bin* gets.
 
     Git for Windows keeps ``http.sslBackend=schannel`` in the system gitconfig the
     transfer masks. Without it schannel checks certificate revocation strictly, and

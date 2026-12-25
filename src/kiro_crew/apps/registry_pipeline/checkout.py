@@ -574,8 +574,8 @@ async def _transfer_env(
     the gateway's own credential rewrite (:func:`_git_transport_env`), and -- for an
     OWNER-designated fetch only -- a vetted subset of the operator's real config
     (:func:`_read_owner_transfer_config`). Any other fetch gets only what
-    :func:`_index_tls_config` says for *git_bin*, the git that runs it (the ``gh``
-    sign-in fetch names none). ``LC_ALL`` is pinned for the classifier.
+    :func:`_index_tls_config` says for *git_bin*, the git that runs it; the ``gh``
+    sign-in fetch is one of these. ``LC_ALL`` is pinned for the classifier.
 
     *forward_applied* is the ``forward_ssh_auth_sock_out`` list of the same spawn's
     wrap: without an applied forward the transfer gets no ssh-agent variable.
@@ -885,15 +885,15 @@ async def _git_fetch_ref(
         )
         sandboxed = cgroup_scope_argv(sandboxed)
         if network:
-            # The fetch that signs in through ``gh`` reads no system or global git
-            # config at all, so it gets no owner-config subset either.
+            # The fetch that signs in through ``gh`` gets no owner-config subset: only
+            # the TLS backend its own git's system config names, as an index fetch does.
             process_env = await _transfer_env(
                 clone_env,
                 git_url,
                 credential_target,
                 owner_designated=not index_originated and not gh_path,
                 forward_applied=forward_applied,
-                git_bin="" if gh_path else git_bin,
+                git_bin=git_bin,
             )
             if gh_path:
                 process_env = _gh_credential_env(process_env, gh_path)
