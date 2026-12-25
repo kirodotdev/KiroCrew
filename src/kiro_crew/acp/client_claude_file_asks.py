@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection
 from kiro_crew import project_mcp_files
 from kiro_crew.agent_sdk import native_allow_stores
 from kiro_crew.security import write_protected_home_targets
+from kiro_crew.security.paths_resolver import _WIN_LOCAL_NS_RE
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
@@ -55,10 +56,11 @@ def _claude_root_pattern(path: str, *, windows: bool = os.name == "nt") -> str:
     """*path* as a Claude Code ``//`` rule pattern: absolute from the filesystem root.
 
     Claude Code matches POSIX spellings, and writes a Windows drive path as
-    ``/c/Work/...``, so ``C:\\Work\\a`` becomes ``//c/Work/a``.
+    ``/c/Work/...``, so ``C:\\Work\\a`` becomes ``//c/Work/a``. A local-namespace drive
+    (``\\\\?\\C:\\Work\\a``) is that drive and gets the same rule; a share keeps its spelling.
     """
     if windows:
-        win = PureWindowsPath(path)
+        win = PureWindowsPath(_WIN_LOCAL_NS_RE.sub("", path, count=1))
         path = win.as_posix()
         if len(win.drive) == 2 and win.drive[1] == ":":
             path = f"/{win.drive[0].lower()}{path[2:]}"
