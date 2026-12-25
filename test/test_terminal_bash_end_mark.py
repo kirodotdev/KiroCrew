@@ -781,8 +781,7 @@ async def test_a_profiles_array_hook_still_runs(real_tab):
 @pytest.mark.parametrize("where", ["profile", "array", "typed", "nested"])
 @pytest.mark.parametrize("sep", [" && ", "&&", "  \t&& "])
 async def test_a_command_chained_behind_our_line_runs_after_a_failure(real_tab, sep, where):
-    """There our line leaves 0, or the failed command's status would skip it, and a run
-    ends as with no mark."""
+    """There our line leaves 0, or the failed command's status would skip it."""
     chained = f"PROMPT_COMMAND=\"${{PROMPT_COMMAND:+$PROMPT_COMMAND{sep}}}echo SAW''IT\""
     profile = {"typed": "", "array": chained + "; PROMPT_COMMAND+=(:)"}.get(where, chained)
     async with real_tab(profile) as tab:
@@ -793,9 +792,14 @@ async def test_a_command_chained_behind_our_line_runs_after_a_failure(real_tab, 
         for n in range(2, 5):
             await async_wait_until(lambda n=n: tab.seen.count(b"SAWIT") >= n - 1)
             await tab.ws.send_bytes(b"false\n")
-        if where == "profile":
-            out = await tab.run("echo a")
-            assert (out.done, out.exit_code, tab.sess.run_marks) == (True, None, 0)
+
+
+@real_bash
+@pytest.mark.asyncio
+async def test_a_run_ends_as_with_no_mark_where_a_command_is_chained(real_tab):
+    async with real_tab('PROMPT_COMMAND="$PROMPT_COMMAND && :"') as tab:
+        out = await tab.run("echo a")
+        assert (out.done, out.exit_code, tab.sess.run_marks) == (True, None, 0)
 
 
 @real_bash
