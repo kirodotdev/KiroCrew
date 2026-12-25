@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Bot,
   GitBranch,
   Library,
   ListTree,
@@ -39,6 +40,8 @@ import SegmentedControl from '../../components/SegmentedControl'
 import WorkflowSourceCode from '../../components/workflows/WorkflowSourceCode'
 import WorkflowsRuns from '../../components/workflows/WorkflowsRuns'
 import { queryReadFailed } from '../../utils/queryReadFailed'
+import KasWorkflowsPanel from '../../components/workflows/kas/KasWorkflowsPanel'
+import { KasEngineGate } from '../../components/workflows/kas/KasEngineGate'
 
 interface EditorState {
   name: string
@@ -135,7 +138,81 @@ function errorText(error: unknown): string {
     : i18nT('pages.overview.workflowLibrary.request_failed')
 }
 
+/**
+ * Customize > Workflows. On a Kiro Agent backend (with the KAS workflows
+ * preview on) it opens in Kiro Agent mode, with the Crew library one segment
+ * away as "Crew scripts"; on every other backend it is the Crew library alone,
+ * exactly as before.
+ */
 export default function WorkflowLibraryTab() {
+  return (
+    <KasEngineGate fallback={<CrewWorkflowLibrary />}>
+      <KasWorkflowLibrary />
+    </KasEngineGate>
+  )
+}
+
+type WorkflowEngineView = 'kas' | 'crew'
+
+function checkedSegment(group: HTMLElement | null): HTMLElement | null {
+  return group?.querySelector<HTMLElement>('[aria-checked="true"]') ?? null
+}
+
+/** The switch between the two sides. Each side draws its own, so with
+ *  `takeFocus` (the person picked this side) it takes the focus the other
+ *  side's switch had. */
+function EngineSwitch({
+  value,
+  onChange,
+  takeFocus,
+}: {
+  value: WorkflowEngineView
+  /** `checked` is the segment of the side on screen. */
+  onChange: (view: WorkflowEngineView, checked: HTMLElement | null) => void
+  takeFocus: boolean
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (takeFocus) checkedSegment(ref.current)?.focus({ preventScroll: true })
+  }, [takeFocus])
+  return (
+    <div className="mb-4" ref={ref}>
+      <SegmentedControl<WorkflowEngineView>
+        segments={[
+          { key: 'kas', label: i18nT('apps.workflows.kas.kiro_agent'), icon: <Bot size={14} /> },
+          { key: 'crew', label: i18nT('apps.workflows.kas.crew_scripts'), icon: <Library size={14} /> },
+        ]}
+        value={value}
+        onChange={(view) => onChange(view, checkedSegment(ref.current))}
+        layoutId="workflow-engine-view"
+        collapse={false}
+      />
+    </div>
+  )
+}
+
+function KasWorkflowLibrary() {
+  /** The side the person picked, null until they pick one. */
+  const [picked, setPicked] = useState<WorkflowEngineView | null>(null)
+  if (picked === 'crew') return <CrewWorkflowLibrary onPickEngine={setPicked} />
+  return (
+    <Card className="min-h-[520px]">
+      <CardTitle className="flex-wrap">
+        <Workflow className="lucide-inline" />
+        {i18nT('apps.workflows.workflowsPage.workflows')}
+      </CardTitle>
+      <EngineSwitch value="kas" onChange={setPicked} takeFocus={picked !== null} />
+      <KasWorkflowsPanel />
+    </Card>
+  )
+}
+
+function CrewWorkflowLibrary({
+  onPickEngine,
+}: {
+  /** Given on a Kiro Agent backend, where the switch to its side is drawn. */
+  onPickEngine?: (view: WorkflowEngineView) => void
+} = {}) {
   const queryClient = useQueryClient()
   const [view, setView] = useState<WorkflowManagementView>('library')
   const [filter, setFilter] = useState('')
@@ -503,10 +580,11 @@ export default function WorkflowLibraryTab() {
 
   // Unsaved source is typed work, so replacing it asks first, with the same
   // dialog the artifact editor shows before it discards a draft.
-  const askDiscardEdits = () =>
+  const askDiscardEdits = (returnFocusTo?: RefObject<HTMLElement | null>) =>
     confirm({
       title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
       confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+      returnFocusTo,
     })
 
   const show = (definition: WorkflowDefinition) => {
@@ -557,6 +635,24 @@ export default function WorkflowLibraryTab() {
     if (!(await askDiscardEdits())) return
     const current = latest.current.definitions.find((d) => d.id === definition.id)
     if (current) show(current)
+  }
+
+  // What a save of this editor that still runs will store, or null. A save the
+  // editor let go of (`resetEditorOutcomes`) is of text the person already left.
+  const saving = saveRevision.isPending
+    ? saveRevision.variables.editorSnapshot
+    : saveDraft.isPending
+      ? saveDraft.variables.editorSnapshot
+      : null
+  // The other side takes this editor's place. While a save runs, the text can
+  // match the definition the library still holds and yet differ from the one it
+  // is about to hold: a change undone by hand after Save.
+  const pickEngine = async (view: WorkflowEngineView, checked: HTMLElement | null) => {
+    const unsaved = editorDirty || (saving !== null && !editorsMatch(editor, saving))
+    // Safari does not focus a button on a press, so the question is told where
+    // the focus goes back to.
+    if (view !== 'crew' && unsaved && !(await askDiscardEdits({ current: checked }))) return
+    onPickEngine?.(view)
   }
 
   const beginCreate = async () => {
@@ -613,6 +709,7 @@ export default function WorkflowLibraryTab() {
           </span>
         ) : null}
       </CardTitle>
+      {onPickEngine ? <EngineSwitch value="crew" onChange={pickEngine} takeFocus /> : null}
       <div className="mb-4">
         <SegmentedControl<WorkflowManagementView>
           segments={[

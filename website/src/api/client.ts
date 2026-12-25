@@ -286,7 +286,7 @@ export type {
   WorkflowDefinitionWrite,
   // Kiro Workflows (Kiro Agent), several to a line to keep this facade under 2,000 lines.
   WorkflowEngineInfo, KasNodeDescriptor, KasRecipe, KasRunNode, KasRunStatus, KasRunDisplay, KasRunControls, KasRunRow,
-  KasApprovalOption, KasApproval, KasRunsSnapshot, KasStepEntry, KasStepModelOption, KasStepTranscript, KasRunAction, KasLaunchBody,
+  KasApprovalOption, KasOptionGrant, KasApproval, KasRunsSnapshot, KasStepEntry, KasStepModelOption, KasStepTranscript, KasRunAction, KasLaunchBody,
   KasNodeAction, KasRunCapability, KasPauseReason, KasRunPause, KasQuestion, KasQuestionItem, KasQuestionAnswers,
 } from './client/workflows'
 export { KAS_EFFORT_LEVELS } from './client/workflows'

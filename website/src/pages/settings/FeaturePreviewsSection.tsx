@@ -14,7 +14,7 @@ import { clearPreviewFlagWriteError, usePreviewFlagWriteError, whenPreviewFlagSa
 import ErrorNotice from '../../components/ErrorNotice'
 import { Badge, Btn } from '../../components/ui'
 import { api } from '../../api/client'
-import { ApiError } from '../../api/apiError'
+import { ApiError, saveFailureText } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
 import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
@@ -24,7 +24,9 @@ import { RemoteDispatchCard } from './RemoteDispatchCard'
 import { EditionPreviewRows } from './EditionPreviewRows'
 import { ReplyThreadsRow } from './ReplyThreadsRow'
 import { ChatRuntimeSharingHarnessRows } from './ChatRuntimeSharingHarnessRows'
+import { KAS_WORKFLOWS_CONFIG_KEY, useKasWorkflowsSetting } from '../../components/workflows/kas/useKasWorkflows'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { LOCKED_FEATURE_PREVIEWS, useControlLocked } from '../../utils/editionLocks'
@@ -445,6 +447,8 @@ export function FeaturePreviewsSection() {
     setGatewayRestarting(false)
     setRestartFailed(false)
   }, [sharedCrewNeedsRestart])
+  const kasWorkflows = useKasWorkflowsSetting()
+  const kasSaveError = kasWorkflows.save.error
   return (
     // The wrapper exists for the legacy redirect: `?highlight=key:<anchor>`
     // rings whatever element carries that `data-setting-key`, so this rings
@@ -909,6 +913,43 @@ export function FeaturePreviewsSection() {
         <ErrorBoundary scope="feature-preview-remote-dispatch" fallback={null}>
           <RemoteDispatchCard />
         </ErrorBoundary>
+        {/* Kiro Workflows on Kiro Agent: ONE gateway-wide opt-in
+            (`agent.kas_workflows`) that turns on every KAS-native surface at once
+            — the Workflows tab, the Task Runner, chat workflow tools and boot
+            recovery — but only when the agent backend is Kiro Agent. The single
+            switch replaced a per-device preview flag and a separate chat-workflows
+            toggle, so this row holds nothing else: creator-step effort and the
+            dock layout moved to the Kiro Agent section of Customize > Workflows,
+            shown there only while this switch is on.
+
+            A gateway setting, not a localStorage preview flag, so it carries a
+            `configKey` and is reached from Settings search like any other setting.
+            When the backend is not Kiro Agent the switch still saves (gateway-wide,
+            each chat picks it up on its next session) but says it has no effect
+            until the backend is Kiro Agent. */}
+        <div>
+          <SettingsToggle
+            label={i18nT('pages.developer.featurePreviewsTab.kas_workflows')}
+            description={
+              kasWorkflows.loaded && !kasWorkflows.kasBackend
+                ? i18nT('pages.developer.featurePreviewsTab.kas_workflows_off_backend')
+                : i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc_summary')
+            }
+            hint={i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc')}
+            checked={kasWorkflows.on}
+            disabled={kasWorkflows.save.isPending}
+            configKey={KAS_WORKFLOWS_CONFIG_KEY}
+            onChange={v => kasWorkflows.save.mutate(v)}
+          />
+          {/* One notice for the card: a failed save, else a failed read of the
+              switch's state, which then draws Off whatever is saved. */}
+          <ErrorNotice
+            title={kasSaveError ? i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed') : i18nT('settings.advanced.load_error')}
+            message={kasSaveError ? saveFailureText(kasSaveError, kasSaveError.message) : kasWorkflows.readError}
+            report={kasSaveError ? reportForError(kasSaveError) : undefined}
+            askAgent
+          />
+        </div>
       </PreviewGroup>
 
       <PreviewGroup title={i18nT('pages.settings.developerPanel.group_publishing_and_sign_in')}>

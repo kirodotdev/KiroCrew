@@ -175,7 +175,7 @@ export interface KasRunNode {
    *  before the first poll. Gap 23. */
   watchOutcome?: { outcome: 'idle' | 'new-activity' | 'terminal-state'; at: string | null } | null
   /** This instance has an open wait in `attention`: a tool/plan approval, or a
-   *  question/reply. Drives "Needs approval" / "Waiting for you". Gap 23. */
+   *  question/reply. Drives "Needs approval" / "Needs you". Gap 23. */
   waitingFor?: 'approval' | 'input' | null
   /** Top-level not-yet-started node the queued plan (`queuedSteps`) will replace
    *  ("Will be replaced"). False below the top level and when nothing is queued. Gap 11. */
@@ -300,10 +300,20 @@ export interface KasRunRow {
   lastPlanUpdate?: { outcome: 'applied' | 'rejected' | 'dropped'; reason: string | null; at: string } | null
 }
 
+/** What picking an option grants. `session`: the yes is also kept for the chat's
+ *  session, for each held Bot limit in `sessionLimits`. */
+export interface KasOptionGrant {
+  scope: 'once' | 'step' | 'session'
+  match: 'command' | 'tool' | null
+  sessionLimits?: string[]
+}
+
 export interface KasApprovalOption {
   optionId: string
   kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
   name: string
+  /** Null on a plan's options, absent from an older gateway. */
+  grant?: KasOptionGrant | null
 }
 
 /** One step permission request waiting for a person. `plan` is KAS's
