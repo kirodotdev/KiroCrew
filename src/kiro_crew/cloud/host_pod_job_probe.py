@@ -96,7 +96,9 @@ def gone_since_up(j: Any, name: str, state: dict, pod: dict) -> dict:
     waits to restart the unit and during a ``restart``, so a later read of the healthy pod
     reads ``up`` again and ``start`` still finds it ``already_running``.
     """
-    if state.get("phase") != "up" or not pod or pod.get("status") == "up":
+    # A read that failed (``unknown``) says nothing about the pod: only a status the pod
+    # CLI reported marks it gone.
+    if state.get("phase") != "up" or not pod or pod.get("status") in ("up", "unknown"):
         return state
     was, now = str(state.get("boot_id") or ""), j.boot_id()
     if was and now and was != now:

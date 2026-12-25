@@ -187,6 +187,12 @@ async def api_hosts_attach(request: web.Request) -> web.Response:
         seen = await asyncio.to_thread(st.read_config, dest, number)
     except PodTransportError as exc:
         return _refuse(request, op, resources, "ssh_config_unreadable", str(exc), 400)
+    try:
+        # Every later call names this account (``st.pin``): one it cannot name is refused
+        # here, before a record is made.
+        st.pin(seen.hostname, seen.user)
+    except st.DestinationRefused as exc:
+        return _refuse(request, op, resources, exc.code, exc.detail, 400)
     facts = {
         "user": seen.user,
         "hostname": seen.hostname,

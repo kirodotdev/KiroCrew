@@ -398,4 +398,5 @@ def test_a_pod_read_that_fails_reads_unknown_never_down(
         raise job_mod.JobError(refusal, "")
 
     monkeypatch.setattr(job_mod, "own_pod", _own_pod)
-    assert job_mod.status(POD)["pod"] == pod
+    seen = job_mod.status(POD)
+    assert seen["pod"] == pod and seen["phase"] == "up" and not seen.get("error")

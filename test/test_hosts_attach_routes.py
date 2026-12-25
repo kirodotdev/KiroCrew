@@ -135,6 +135,23 @@ async def test_an_attach_first_answers_what_attaching_means(world) -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_account_the_calls_cannot_name_is_refused_before_a_record(
+    world, monkeypatch
+) -> None:
+    """A user or host name from ``ssh -G`` that the calls cannot pin answers 400 and
+    makes no record, so no later check or detach of it fails."""
+    monkeypatch.setenv(
+        "FAKE_SSH_G",
+        "user CORP\\\\alice\nhostname box.example.test\nport 22\nstricthostkeychecking ask\n",
+    )
+    status, body = await _call(
+        world, "owner", "POST", routes.ATTACHED_PATH, _attach_body(acknowledged=True)
+    )
+    assert status == 400 and body["code"] == "invalid_destination"
+    assert world.state.cloud_launch_store.list() == []
+
+
+@pytest.mark.asyncio
 async def test_an_acknowledged_attach_records_the_host_and_its_preflight(world) -> None:
     status, body = await _call(
         world, "owner", "POST", routes.ATTACHED_PATH, _attach_body(acknowledged=True, port=2222)
