@@ -184,7 +184,8 @@ def _rows_a_search_may_return(query: str, rows: list[dict]) -> list[dict]:
         for asked, answers in (
             (spelled, lambda row: str(row["key"])),
             (folded, lambda row: str(row["key"]).casefold()),
-            (folded, lambda row: str(row["name"]).casefold()),
+            # Spaces as the query has them, and as the startup list shows the name.
+            (folded, lambda row: " ".join(str(row["name"]).split()).casefold()),
             (folded, lambda row: str(row["key"]).casefold().rsplit("/", 1)[-1]),
         ):
             if any(answers(row) == asked for row in rows):

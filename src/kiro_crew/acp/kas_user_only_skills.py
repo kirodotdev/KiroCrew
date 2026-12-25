@@ -29,6 +29,16 @@ def is_user_only(text: str) -> bool:
     return user_only(parse_frontmatter(_normalize_skill_text(text), SKILL_LOADER))
 
 
+#: What an ``excludedTools`` entry can match ``skill_search`` by on KAS: the engine's id for
+#: the tool (``mcp_<server>_<tool>``, each dash an underscore) and the tags it carries.
+_SEARCH_ON_KAS = (
+    "mcp_kirocrew_core_skill_search",
+    "@mcp",
+    "@kirocrew-core",
+    "@kirocrew-core/skill_search",
+)
+
+
 def _has_skill_search(agent: str, spec: dict[str, Any]) -> bool:
     """Whether a KAS session of *agent*'s *spec* has Crew's ``skill_search``, which reads a skill
     by its key on every surface.
@@ -39,6 +49,7 @@ def _has_skill_search(agent: str, spec: dict[str, Any]) -> bool:
     """
     from kiro_crew.acp.batch_guard import _rule_matches
     from kiro_crew.acp.default_crew_servers import _registry_mode, opted_out
+    from kiro_crew.acp.kas_engine_loader import kas_exclusions
     from kiro_crew.acp.kas_tool_limits import kas_globs
     from kiro_crew.acp.session_mcp import session_mcp_disabled_tools
     from kiro_crew.agent_discovery import skill_search_refusal
@@ -49,6 +60,8 @@ def _has_skill_search(agent: str, spec: dict[str, Any]) -> bool:
     if not isinstance(servers, dict) or "kirocrew-core" not in servers or _registry_mode():
         return False
     if skill_search_refusal(spec) is not None or opted_out(spec, "kirocrew-core"):
+        return False
+    if any(fnmatch.filter(_SEARCH_ON_KAS, entry) for entry in kas_exclusions(spec)):
         return False
     if mcp_server_muted_in_any_store("kirocrew-core", servers["kirocrew-core"]):
         return False

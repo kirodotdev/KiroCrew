@@ -195,6 +195,15 @@ def test_a_search_finds_one_whose_own_name_holds_the_word_skill(tmp_path):
     assert not held.search_skills_report("builder").matches
 
 
+@pytest.mark.parametrize("query", ["Code Review", "Code  Review"])
+def test_a_search_finds_one_whose_name_repeats_a_space(tmp_path, query):
+    key = "skillsh/code-check-0123456789ab"
+    _create_skill(tmp_path / "skills", key, HELD.format("Code  Review", FLAG))
+    held = _settled(SkillsLoader(tmp_path / "skills", install_builtins=False))
+
+    assert [r["key"] for r in held.search_skills_report(query).matches] == [key]
+
+
 @pytest.mark.parametrize("name", ["R", "how"])
 def test_a_search_finds_one_whose_name_is_no_search_term(tmp_path, name):
     _create_skill(tmp_path / "skills", name, HELD.format(name, FLAG))
@@ -628,6 +637,10 @@ def _deny(*match: str, **extra: list[str]) -> dict:
         ({"tools": []}, False),
         ({"excludedTools": ["@kirocrew-core"]}, False),
         ({"excludedTools": ["@kirocrew-core/skill_search"]}, False),
+        ({"excludedTools": ["mcp_*"]}, False),
+        ({"excludedTools": ["@mcp"]}, False),
+        ({"excludedTools": ["@*"]}, False),
+        ({"excludedTools": ["mcp_other_*", "shell"]}, True),
         ({"mcpServers": {"kirocrew-core": {"command": "x", "disabled": True}}}, False),
         ({"permissions": _deny("kirocrew-core/skill_*")}, False),
         ({"permissions": _deny("kirocrew-core/spawn_run")}, True),
