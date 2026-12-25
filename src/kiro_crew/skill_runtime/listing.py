@@ -211,6 +211,7 @@ def list_skills(
     size and cache token come from bytes admitted by the no-link reader.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.frontmatter import user_only
 
     started = time.monotonic()
     cached_metadata = loader._search_index.metadata_snapshot() if loader._search_index else {}
@@ -386,6 +387,7 @@ def list_skills(
                 "path": str(skill_file),
                 "dir": str(skill_file.parent),
                 "always": always,
+                "user_only": user_only(meta),
                 # Carried so a caller assembling context can drop a
                 # repo-scoped skill from the INDEX, not just from the
                 # injected body: a summary line the agent is told to read

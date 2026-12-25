@@ -108,6 +108,7 @@ from kiro_crew.acp.kas_tool_limits import (
     with_switched_off_tools,
 )
 from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN, build_kas_bundle_argv
+from kiro_crew.acp.kas_user_only_skills import as_subagent_parent
 from kiro_crew.acp.kas_withheld_notice import (
     names_withheld_server,
     withheld_credentials_notice,
@@ -933,8 +934,16 @@ class KasHarness(MembershipHarness):
             # The session's own agent only: a sub-agent target's drops are not its.
             dropped: dict[str, str] = {}
             prompt_unread: list[Path] = []
+            # Set when a skill is held back for the user, which its sub-agents would lose.
+            took: list[str] = []
             scope_rules, skill_copies = _skill_scope(
-                agent, spec, prompt_dir, work_dir, spec_notices, session_dir=session_cwd
+                agent,
+                spec,
+                prompt_dir,
+                work_dir,
+                spec_notices,
+                session_dir=session_cwd,
+                took_out=took,
             )
             if required is not None:
                 # The spec rules again, on the spec object this session projects: an
@@ -1091,6 +1100,24 @@ class KasHarness(MembershipHarness):
                 # The same projection, for the person's own agents: called only
                 # once the default agent's engine mount is accepted.
                 own_agents=partial(project_targets, every_agent=True),
+                as_parent=(
+                    (
+                        lambda entry: as_subagent_parent(
+                            entry,
+                            scope_rules,
+                            _skill_scope(
+                                agent,
+                                spec,
+                                prompt_dir,
+                                work_dir,
+                                session_dir=session_cwd,
+                                kas_subagent=True,
+                            ),
+                        )
+                    )
+                    if took
+                    else None
+                ),
                 # A required run gets no engine-mounted tool on its own entry,
                 # whatever the preview and ``engine_subagents_on`` say.
                 mount_nothing=required is not None,
