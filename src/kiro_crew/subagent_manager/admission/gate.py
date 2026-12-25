@@ -142,7 +142,6 @@ class _GateMixin(ManagerComponent):
         _guard_consent: "tuple | None" = None,
         _owner_grants_withheld: bool = False,
         _teammate_words: bool = False,
-        _spawn_senders: "list[str] | None" = None,
     ) -> "SubagentInfo | PreparedSpawn | ClaimPoint | MemoryReadPoint | None":
         """Spawn a subagent for *task*.
 
@@ -798,7 +797,7 @@ class _GateMixin(ManagerComponent):
             self._manager, parent_session_key, _owner_grants_withheld, _from_queue
         )
         _row_mark = _turn_sender.queue_row_mark(
-            _teammate_words, _spawn_senders, _from_queue, self._manager, conversation_key
+            _teammate_words, _from_queue, self._manager, conversation_key
         )
         queue_params: dict = {
             "task": task,

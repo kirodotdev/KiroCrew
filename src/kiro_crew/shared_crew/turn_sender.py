@@ -414,15 +414,12 @@ def run_steer_refused(info: Any, token: object) -> None:
     _run_steers_apply(info, holds)
 
 
-def queue_row_mark(
-    carried: object, listed: object, from_queue: bool, manager: Any, conversation_key: str
-) -> bool:
+def queue_row_mark(carried: object, from_queue: bool, manager: Any, conversation_key: str) -> bool:
     """Whether a sub-agent's queue row says a teammate's words are in it
-    (:data:`RECORD_MARK_KEY`): what the row it was drained from said (*carried*, or a
-    non-empty sender list this branch's earlier builds kept, *listed*), else whether the
-    spawning route named anyone (``deny_override.SPAWN_SENDERS``) or the conversation it
-    continues rests on anyone (:func:`of_conversation`)."""
-    if carried is True or (isinstance(listed, list) and bool(listed)):
+    (:data:`RECORD_MARK_KEY`): what the row it was drained from said (*carried*), else
+    whether the spawning route named anyone (``deny_override.SPAWN_SENDERS``) or the
+    conversation it continues rests on anyone (:func:`of_conversation`)."""
+    if carried is True:
         return True
     if from_queue:
         return False
@@ -465,26 +462,19 @@ def keep_conversation(kept: dict[str, Senders], run: Any) -> None:
 #: (:func:`marked_conversation`): which teammates, and whether they are still admitted,
 #: is what this process cannot know then.
 RECORD_MARK_KEY = "teammate_words"
-#: The list of senders this branch's earlier builds saved instead: a non-empty one counts
-#: as the mark.
-_RECORD_LIST_KEY = "spawn_senders"
 
 
 def record_marked(record: Any) -> bool:
     """Whether a run's ``state.json`` *record* says a teammate's words are in it."""
-    if not isinstance(record, dict):
-        return False
-    held = record.get(_RECORD_LIST_KEY)
-    return record.get(RECORD_MARK_KEY) is True or (isinstance(held, list) and bool(held))
+    return isinstance(record, dict) and record.get(RECORD_MARK_KEY) is True
 
 
 def marked_conversation(conv_id: str) -> bool:
     """Whether the sub-agent conversation a continuation of run *conv_id* goes on holds a
     teammate's words: that run's record or its conversation's first run's says so (every
     run of it marks that one). A record that exists and cannot be read counts as marked;
-    a missing one leaves nothing to continue. Records this branch's earlier builds wrote
-    kept a sender list on each run instead, so those are read too. BLOCKING."""
-    from kiro_crew.subagent_persistence import _agent_dir, _subagents_dir, read_state
+    a missing one leaves nothing to continue. BLOCKING."""
+    from kiro_crew.subagent_persistence import _agent_dir, read_state
 
     def marked(run_id: str) -> tuple[bool, dict[str, Any] | None]:
         record = read_state(run_id)
@@ -500,17 +490,7 @@ def marked_conversation(conv_id: str) -> bool:
     root = key.partition(":")[2]
     if not found and root and root != conv_id:
         found, record = marked(root)
-    if found or not (isinstance(record, dict) and _RECORD_LIST_KEY in record):
-        return found
-    # shortcut: a scan of every record, for conversations this branch's earlier builds
-    # wrote only; drop it once no such record is left.
-    base = _subagents_dir()
-    for folder in base.iterdir() if base.is_dir() else ():
-        other = read_state(folder.name) if folder.is_dir() else None
-        if isinstance(other, dict) and str(other.get("conversation_key") or "") == key:
-            if record_marked(other):
-                return True
-    return False
+    return found
 
 
 async def save_mark(manager: Any, run: Any) -> bool:

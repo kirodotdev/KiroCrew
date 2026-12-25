@@ -344,7 +344,6 @@ def spawn(
     _guard_consent: "tuple | None" = None,
     _owner_grants_withheld: bool = False,
     _teammate_words: bool = False,
-    _spawn_senders: "list[str] | None" = None,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -405,7 +404,6 @@ def spawn(
         _guard_consent=_guard_consent,
         _owner_grants_withheld=_owner_grants_withheld,
         _teammate_words=_teammate_words,
-        _spawn_senders=_spawn_senders,
     )
     assert not isinstance(result, PreparedSpawn)
     if isinstance(result, SubagentInfo):

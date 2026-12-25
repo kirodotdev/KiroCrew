@@ -66,16 +66,8 @@ async def test_an_owner_only_conversation_keeps_its_mode_after_a_restart(records
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "record",
-    [
-        {turn_sender.RECORD_MARK_KEY: True},
-        {"spawn_senders": list(WHO)},  # this branch's earlier builds
-    ],
-    ids=["marked", "a-sender-list"],
-)
-async def test_a_marked_conversation_asks_after_a_restart(records, record) -> None:
-    records("r0", conversation_key="", **record)
+async def test_a_marked_conversation_asks_after_a_restart(records) -> None:
+    records("r0", conversation_key="", **{turn_sender.RECORD_MARK_KEY: True})
     assert await _continued(_state(), "r0") == (False, turn_sender.UNNAMED)
 
 
@@ -101,11 +93,6 @@ async def test_a_conversation_that_started_here_is_decided_live(records) -> None
         admission_surface._take_spawn_senders(state.subagents, "r0", False, "")
     records("r0", conversation_key="", **{turn_sender.RECORD_MARK_KEY: True})
     assert await deny_override.continuation_senders_known(state, "r0") is True
-
-
-def test_an_empty_sender_list_from_this_branch_is_no_mark() -> None:
-    assert turn_sender.record_marked({"spawn_senders": []}) is False
-    assert turn_sender.record_marked({}) is False
 
 
 def test_a_record_with_the_mark_reads_as_before(records) -> None:
@@ -177,21 +164,13 @@ async def test_a_continuation_of_a_later_run_reads_its_first_runs_mark(records) 
     assert await _continued(_state(), "r1") == (False, turn_sender.UNNAMED)
 
 
-@pytest.mark.asyncio
-async def test_this_branchs_sender_lists_are_read_across_the_conversation(records) -> None:
-    """An owner's first run with an empty list and a teammate's continuation with one."""
-    records("r0", conversation_key="", spawn_senders=[])
-    records("r1", conversation_key="subagent:r0", spawn_senders=list(WHO))
-    assert await _continued(_state(), "r0") == (False, turn_sender.UNNAMED)
-
-
 def test_a_queued_continuation_of_a_conversation_resting_on_someone_is_marked() -> None:
     manager = SimpleNamespace(
         _agents={}, _conversation_senders={"subagent:r0": turn_sender.UNNAMED}
     )
     with deny_override.spawn_mode(None, True, ()):
-        assert turn_sender.queue_row_mark(False, None, False, manager, "subagent:r0") is True
-        assert turn_sender.queue_row_mark(False, None, False, manager, "subagent:r9") is False
+        assert turn_sender.queue_row_mark(False, False, manager, "subagent:r0") is True
+        assert turn_sender.queue_row_mark(False, False, manager, "subagent:r9") is False
 
 
 @pytest.mark.asyncio
