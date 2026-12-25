@@ -424,7 +424,7 @@ class _SpawnCaptured(RuntimeError):
 
 
 def _captured_daemon_spawn(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sock_dir: Path
 ) -> tuple[list[str], dict[str, str]]:
     captured: dict[str, Any] = {}
 
@@ -434,7 +434,7 @@ def _captured_daemon_spawn(
         raise _SpawnCaptured
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
-    manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    manager = GatewayManager(GatewaySpec(socket_path=sock_dir / "gateway.sock"))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
     monkeypatch.setattr(manager, "_credential_watch_paths", lambda: [])
     with pytest.raises(_SpawnCaptured):
@@ -444,14 +444,14 @@ def _captured_daemon_spawn(
 
 @_POSIX_ONLY
 def test_no_grant_leaves_the_daemon_env_unchanged(
-    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, short_sock_dir: Path
 ) -> None:
     agent_socket.record_boot_agent_socket({"SSH_AUTH_SOCK": "/run/boot.sock"})
-    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path)
+    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path, short_sock_dir)
     assert _DAEMON_ENV not in env
     # Control: the same gateway with a grant hands the daemon its boot socket.
     _grant(home, {_FIELD: ["notes-mcp"]})
-    argv, env = _captured_daemon_spawn(monkeypatch, tmp_path)
+    argv, env = _captured_daemon_spawn(monkeypatch, tmp_path, short_sock_dir)
     assert env[_DAEMON_ENV] == "/run/boot.sock"
     # Never on the command line, which every local process can read.
     assert not [part for part in argv if "/run/boot.sock" in part]
@@ -459,12 +459,12 @@ def test_no_grant_leaves_the_daemon_env_unchanged(
 
 @_POSIX_ONLY
 def test_the_daemon_gets_the_boot_socket_not_the_live_one(
-    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, short_sock_dir: Path
 ) -> None:
     agent_socket.record_boot_agent_socket({"SSH_AUTH_SOCK": "/run/boot.sock"})
     monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/ssh-x/agent.9")
     _grant(home, {_FIELD: ["notes-mcp"]})
-    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path)
+    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path, short_sock_dir)
     assert env[_DAEMON_ENV] == "/run/boot.sock"
     # The daemon's own SSH_AUTH_SOCK stays scrubbed; DAEMON_ENV is the only channel.
     assert [key for key in env if key.startswith("SSH_AUTH_SOCK")] == [_DAEMON_ENV]
@@ -472,11 +472,11 @@ def test_the_daemon_gets_the_boot_socket_not_the_live_one(
 
 
 def test_the_agent_spawn_grant_alone_hands_nothing(
-    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, short_sock_dir: Path
 ) -> None:
     agent_socket.record_boot_agent_socket({"SSH_AUTH_SOCK": "/run/boot.sock"})
     _grant(home, {"enabled": True})
-    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path)
+    _argv, env = _captured_daemon_spawn(monkeypatch, tmp_path, short_sock_dir)
     assert _DAEMON_ENV not in env
 
 

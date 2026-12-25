@@ -24,6 +24,7 @@ from token_auth_helpers import (  # noqa: F401 -- the autouse fixture registers 
     clear_nonces,
 )
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard import create_rate_limit, crew_api_auth, crew_api_entry_grants
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_entry as entry
@@ -149,6 +150,22 @@ async def test_the_owner_makes_an_entry_grant_and_sees_its_secret_once(gateway) 
     assert made["client_secret"] not in json.dumps(rows)
     assert la._digest(made["client_secret"]) in stored
     assert "public_key" not in json.loads(stored)["grants"][grant["id"]]
+
+
+def test_a_wait_for_the_records_lock_takes_nothing_off_a_grants_lifetime(
+    store, clock, sel_rows, monkeypatch
+) -> None:
+    take = platform_compat.open_lock_file
+
+    def after_a_wait(path):
+        clock.now += 9
+        return take(path)
+
+    monkeypatch.setattr(platform_compat, "open_lock_file", after_a_wait)
+    terms = entry.EntryTerms("Ticket desk", ["responses:write"], [], {}, days=1)
+    grant, _client_id, _secret = entry.create(store, terms, caller=OWNER)
+    assert grant["created_at"] == int(clock.now)
+    assert grant["expires_at"] == int(clock.now + 24 * 3600)
 
 
 @pytest.mark.asyncio

@@ -26,8 +26,8 @@ pool's decision and nobody else's.
     can still take a process out from under its tenants.
 
 :class:`PidRefcount`
-    The same rule one layer down, for the sweep shields: a pid stays shielded
-    until its LAST holder drops it.
+    The same rule one layer down, for the sweep shields and the teardown barrier:
+    a pid stays held until its LAST holder drops it.
 
 Why the gate does NOT read the sweep shield
 -------------------------------------------
@@ -762,8 +762,10 @@ class RuntimeTenancy:
         #: granted, because the first signal cannot be recalled: a claim accepted
         #: after SIGTERM leaves is delivered would hand its holder a defence that
         #: defends nothing, and the turn it belongs to dies on a process it
-        #: believed was protected. Entries are removed when the teardown finishes.
-        self._committed: set[int] = set()
+        #: believed was protected. COUNTED, because two kill paths may commit one
+        #: pid at once: it stays barred until the LAST of them releases, so the
+        #: first to finish cannot open it while the other is still signalling.
+        self._committed = PidRefcount()
         # A threading lock, not an asyncio one: claims are taken and dropped from
         # SYNCHRONOUS code (the mint's pid claim, the gate itself), so an awaitable
         # lock could not be acquired at the call sites that need it.
@@ -999,8 +1001,8 @@ class RuntimeTenancy:
           comes and goes between the two asks cannot refuse it again, and an idle
           orphan is not left running.
 
-        True raises the barrier, and the caller MUST pair it with
-        :meth:`release_teardown` on every exit. An unreleased barrier is a pid no
+        True takes one hold on the barrier, and the caller MUST pair it with exactly
+        one :meth:`release_teardown` on every exit. An unreleased barrier is a pid no
         tenant can ever claim again, which is the leak that made a reservation
         released at each of the killer's early exits the wrong shape; one release in
         a ``finally`` around the whole signalling section is the right one.
@@ -1022,10 +1024,11 @@ class RuntimeTenancy:
             return True
 
     def release_teardown(self, target: object) -> None:
-        """Drop the barrier :meth:`commit_teardown` raised, on every exit path.
+        """Drop the ONE hold a granted :meth:`commit_teardown` took, on every exit path.
 
-        Idempotent and silent about a pid that holds none, so a ``finally`` can call
-        it without knowing whether the commit succeeded.
+        The pid opens to tenants again when the last hold goes. Call it once per
+        commit that answered True and never after one that answered False: a surplus
+        release drops another killer's hold. Silent about a pid nobody holds.
         """
         pid = self._pid_of_target(target)
         if pid is None:
@@ -1295,7 +1298,11 @@ def commit_runtime_teardown(target: object, epoch: int, *, idle_only: bool = Fal
 
 
 def release_runtime_teardown(target: object) -> None:
-    """Drop the teardown barrier on *target*'s pid. Idempotent, for a ``finally``."""
+    """Drop the one hold a granted :func:`commit_runtime_teardown` took on *target*'s pid.
+
+    Once per granted commit, in its ``finally``. See
+    :meth:`RuntimeTenancy.release_teardown`.
+    """
     RUNTIME_TENANCY.release_teardown(target)
 
 

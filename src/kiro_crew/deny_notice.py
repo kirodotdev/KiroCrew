@@ -61,6 +61,10 @@ DENY_CAUSE_DESKTOP_RUN_ENDED = "desktop_run_ended"
 #: (``dashboard.background_tasks.wake_asks_nobody``). Kept here as the two above are.
 DENY_CAUSE_BOT_WAKE_NO_ASKER = "bot_wake_no_asker"
 
+#: A call whose approval card is still open: the turn went on without the answer
+#: (``dashboard.deferred_approvals``). Kept here as the three above are.
+DENY_CAUSE_APPROVAL_DEFERRED = "approval_deferred"
+
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
 #: above and re-exported here) so the messaging core can name a cause without
@@ -163,6 +167,13 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "it. Do not immediately reissue the same call: the person who did not "
         "answer is still away, and re-prompting re-arms the same wait for the "
         "same silence.",
+    ),
+    DENY_CAUSE_APPROVAL_DEFERRED: (
+        "has not run yet: it needs a person's approval, and its approval card is still open",
+        "nobody refused the call. Go on with the work that does not depend on it. Do not "
+        "make the same call again and do not look for another way to do the same thing "
+        "while the card is open: you are told when the person answers. When nothing else "
+        "is left to do, name the step that waits for approval and end your turn.",
     ),
     DENY_CAUSE_APPROVAL_NO_BUDGET: (
         "was auto-declined because the turn had no budget left to host its approval prompt",
@@ -524,9 +535,16 @@ async def steer_notice_into_refused_turn(
     notice, a steer failure, or the bound expiring is False and swallowed at
     debug -- the caller's reject must still run -- while ``CancelledError``
     propagates to the caller, which knows how to answer the wire as it unwinds.
+
+    A refusal notice names the call (its title, the tool's own arguments), so the
+    running turn stops being a Bot's own check-in before it goes
+    (``slack.turn_requester.end_bound_goal_checkin``).
     """
     if not notice or not getattr(provider, "supports_refusal_steer", False):
         return False
+    from kiro_crew.slack.turn_requester import end_bound_goal_checkin
+
+    end_bound_goal_checkin()
     try:
         sent = await asyncio.wait_for(provider.steer(notice, origin=origin), timeout=bound_secs)
     except asyncio.CancelledError:

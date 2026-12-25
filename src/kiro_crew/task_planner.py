@@ -12,9 +12,10 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly.budget import window_for_provider_client
+from kiro_crew.credential_cut import MARK, cut_head, without_credentials
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
 from kiro_crew.hooks import TOOL_DENY, hook_gate_kwargs
-from kiro_crew.llm_helpers import _extract_json_of_type, _steer_host_deny
+from kiro_crew.llm_helpers import _extract_json_of_type, _steer_host_deny, read_llm_flag
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
@@ -64,26 +65,41 @@ def auto_name(spec_content: str, spec_path: str = "", first_step: str = "") -> s
     """Derive a human-readable name from spec content.
 
     *first_step* stands in for the first-line fallback: a YAML workflow's first
-    line is a key such as ``agents:``, never a name.
+    line is a key such as ``agents:``, never a name. Credentials are taken out of the
+    whole text before a line is chosen: a line read alone (a private key's body line)
+    can hold part of one that nothing recognises there. A spec with no usable line gives
+    "", and the places that show a run fall back to its task id or spec file name.
     """
-    lines = [line.strip() for line in spec_content.splitlines()]
+    lines = [line.strip() for line in without_credentials(spec_content).splitlines()]
+    first = [line.strip() for line in without_credentials(first_step).splitlines()]
+    return _named(lines, first, spec_path)
+
+
+def _named(lines: list[str], first: list[str], spec_path: str) -> str:
     for line in lines:
         if line.startswith("# Task:"):
-            return line[7:].strip()[:60]
+            return _short(line[7:].strip())
     for line in lines:
         if line.startswith("# ") and not line.startswith("# #"):
-            return line[2:].strip()[:60]
+            return _short(line[2:].strip())
     if spec_path:
-        return Path(spec_path).stem.replace("_", " ").title()[:60]
-    # Fallback: first non-empty line (of first_step, if any), trimmed to word boundary
-    fallback = [step_line.strip() for step_line in first_step.splitlines()] or lines
-    for line in fallback:
-        if line and not line.startswith(("#", "---", "```")):
-            if len(line) <= 60:
-                return line
-            cut = line[:60].rsplit(" ", 1)[0] or line[:60]
-            return cut + "…"
+        return _short(without_credentials(Path(spec_path).stem).replace("_", " ").title())
+    # Fallback: first non-empty line (of first_step, if any), cut at a word's end
+    for line in first or lines:
+        if line and line != MARK and not line.startswith(("#", "---", "```")):
+            return _short(line)
     return ""
+
+
+def _short(name: str) -> str:
+    """*name*, already without credentials, in at most 60 characters.
+
+    The cut drops a run with no space that it falls in, so a long file name or link
+    would leave only the mark; that run was cleaned with the whole text, so its first
+    60 characters are shown instead.
+    """
+    cut = cut_head(name, 60)
+    return name[:60] if cut == MARK else cut
 
 
 # ── Parallel Task Grouping ──
@@ -204,6 +220,16 @@ def _plan_shaped(parsed: Any) -> bool:
     return any(isinstance(item, dict) and "title" in item for item in parsed)
 
 
+def approval_flag(value: object) -> bool:
+    """A step's approval flag from a plan reply or a plan edit.
+
+    The text ``"false"`` is no approval, as the boolean is. A value that names no
+    boolean keeps its truthiness, so an unclear flag asks rather than runs.
+    """
+    flag = read_llm_flag(value)
+    return bool(value) if flag is None else flag
+
+
 def parse_tasks(text: str) -> list[Task]:
     """Parse LLM output into Task objects.
 
@@ -281,8 +307,8 @@ def parse_tasks(text: str) -> list[Task]:
                     index=i,
                     title=title,
                     description=title if raw_description is None else str(raw_description),
-                    requires_approval=bool(item.get("requires_approval")),
-                    force_approval=bool(item.get("force_approval")),
+                    requires_approval=approval_flag(item.get("requires_approval")),
+                    force_approval=approval_flag(item.get("force_approval")),
                     depends_on=valid_deps,
                 )
             )
@@ -554,11 +580,11 @@ def plan_to_chat_context(run: Project) -> str:
 
     if run.original_input:
         parts.append("## Original Input\n")
-        parts.append(run.original_input[:3000] + "\n")
+        parts.append(cut_head(run.original_input, 3000) + "\n")
 
     if run.spec_content and run.spec_content != run.original_input:
         parts.append("## Spec\n")
-        parts.append(run.spec_content[:3000] + "\n")
+        parts.append(cut_head(run.spec_content, 3000) + "\n")
 
     # Grouped tasks
     completed = {t.index for t in run.tasks if t.status in (TaskStatus.PASSED, TaskStatus.SKIPPED)}
@@ -573,7 +599,7 @@ def plan_to_chat_context(run: Project) -> str:
             )
             parts.append(f"{t.index}. **{t.title}**{dep_str}")
             if t.description and t.description != t.title:
-                parts.append(f"   {t.description[:200]}")
+                parts.append(f"   {cut_head(t.description, 200)}")
         parts.append("")
 
     # JSON block for round-trip
@@ -637,7 +663,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
         # force_approval is user-controlled. Preserve existing value when key absent
         # to avoid silent gate removal by callers that don't include the field.
         if "force_approval" in item:
-            new_fa = bool(item["force_approval"])
+            new_fa = approval_flag(item["force_approval"])
         else:
             new_fa = existing_map[i].force_approval if i in existing_map else False
         # An item that names status_file sets it (null or "" clears it), so a step
@@ -660,7 +686,7 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
                 index=i,
                 title=item["title"],
                 description=item["title"] if desc is None else desc,
-                requires_approval=bool(item.get("requires_approval")),
+                requires_approval=approval_flag(item.get("requires_approval")),
                 force_approval=new_fa,
                 status_file=status_file,
                 depends_on=valid_deps,

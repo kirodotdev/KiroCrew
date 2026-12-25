@@ -46,9 +46,11 @@ export function kiroPrerequisiteIsBlocking(
   // too-old latch only when the probe finds a different binary). Only when a
   // loaded config runs a Kiro harness (*kiroGated*): another harness's user sees
   // the dashboard, not this card, and must not drive host probes behind it.
-  // On Crew's own engine (`kas_bundle_route`) an old kiro-cli is not what runs and
-  // the gate shows no card for it, so it blocks nothing.
-  if (status.acp_supported === false && kiroGated && status.kas_bundle_route !== true) return true
+  // On Crew's own engine (`kas_bundle_route`), or where nothing runs kiro-cli
+  // (`kiro_cli_unused`), an old kiro-cli is not what runs and the gate shows no
+  // card for it, so it blocks nothing.
+  if (status.acp_supported === false && kiroGated && status.kas_bundle_route !== true
+    && status.kiro_cli_unused !== true) return true
   return !status.initial_setup_complete
 }
 
@@ -89,16 +91,19 @@ export function useKiroPrerequisite({
       ? (query) => kiroPrerequisiteRefetchInterval(query.state.data, kiroGated())
       : false,
   })
-  const checkAgain = useCallback(async () => {
+  // Resolves to the explicit probe's own answer, or null when it failed or was
+  // replaced, so a caller never mistakes a later latch read for this probe.
+  const checkAgain = useCallback(async (): Promise<KiroPrerequisiteStatus | null> => {
     await queryClient.cancelQueries({ queryKey: KIRO_PREREQUISITE_KEY })
     try {
-      await queryClient.fetchQuery({
+      return await queryClient.fetchQuery({
         queryKey: KIRO_PREREQUISITE_KEY,
         queryFn: () => api.kiroPrerequisite('explicit'),
         staleTime: 0,
       })
     } catch {
       // The failure is on the shared entry: its readers render it.
+      return null
     }
   }, [queryClient])
   return { statusQuery, checkAgain, checking: statusQuery.isFetching }

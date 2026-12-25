@@ -49,7 +49,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.computer_use import desktop_session, floors, keymap
+from kiro_crew.computer_use import desktop_session, floors, keymap, launch_linux
 from kiro_crew.computer_use.backend import ComputerUseBackend, run_launch
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import session as session_mod
@@ -60,6 +60,7 @@ from kiro_crew.computer_use.driver_runtime.supervisor import (
     OutcomeUnknown,
     get_supervisor,
 )
+from kiro_crew.computer_use.linux_driver import exe_is_trusted
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -421,13 +422,10 @@ class CuaBackend(ComputerUseBackend):
                 if failed
                 else ERR_NOT_INSTALLED
             )
-        info = self._session()
-        if not info.supported:
+        refusal = self._session_refused()
+        if refusal is not None:
             # Never report an empty desktop where the session cannot be seen at all.
-            reason = info.limitations[0] if info.limitations else info.detail
-            raise ComputerUseError(
-                REFUSAL_UNSUPPORTED.format(platform=self.platform_id, reason=reason)
-            )
+            raise ComputerUseError(refusal)
         sup.ensure()
         self._check_tools(sup)
         if tool in self._missing_tools:
@@ -474,6 +472,25 @@ class CuaBackend(ComputerUseBackend):
             )
 
     # ── status ──
+
+    def session_refusal(self) -> "str | None":
+        """Why the driver cannot reach this session's desktop: the read :meth:`_call` makes."""
+        try:
+            return self._session_refused()
+        except Exception:  # noqa: BLE001 -- a session that cannot be read refuses in the call
+            logger.debug("computer-use driver session read failed", exc_info=True)
+            return None
+
+    def _session_refused(self) -> "str | None":
+        info = self._session()
+        if info.supported:
+            return None
+        reason = info.limitations[0] if info.limitations else info.detail
+        return REFUSAL_UNSUPPORTED.format(platform=self.platform_id, reason=reason)
+
+    def session_refusal_for_call(self) -> "str | None":
+        """``None``: each call refuses for itself, after it checked the install."""
+        return None
 
     def status(self) -> BackendStatus:
         """Supported wherever a pinned driver exists for this host.
@@ -594,17 +611,25 @@ class CuaBackend(ComputerUseBackend):
         against the window's process name or bundle id, and on Linux against the
         basename of the process's own executable and its Flatpak app id. Never
         the display name: a window of another app whose title or name merely
-        equals "Calculator" is not the app that was launched.
+        equals "Calculator" is not the app that was launched. A Linux script is known
+        by the script its process's command line names (``who.script``), and by that
+        alone when ``who.key`` is only the interpreter's name.
         """
         key = who.key.strip().casefold()
         if not key:
             return None
+        named = who.script is None or not who.script.interpreter_led
         hits = [
             a
             for a in self._per_process(self._windows())
-            if key in (a.name.casefold(), a.bundle_id.casefold())
-            or self._exe_name(a.pid) == key
-            or self._flatpak_id(a.pid) == key
+            if named
+            and (
+                key in (a.name.casefold(), a.bundle_id.casefold())
+                or self._exe_name(a.pid) == key
+                or self._flatpak_id(a.pid) == key
+            )
+            or launch_linux.runs_script(who.script, a.pid)
+            and exe_is_trusted(f"/proc/{a.pid}/exe")
         ]
         if not hits:
             return None
@@ -614,8 +639,6 @@ class CuaBackend(ComputerUseBackend):
         """*pid*'s Flatpak app id (Linux), casefolded, or ``""``."""
         if self._os != OS_LINUX:
             return ""
-        from kiro_crew.computer_use import launch_linux
-
         return launch_linux.flatpak_app_id(pid).casefold()
 
     def _exe_name(self, pid: int) -> str:
@@ -650,8 +673,6 @@ class CuaBackend(ComputerUseBackend):
         if self._launcher is not None:
             return self._launcher
         if self._os == OS_LINUX:
-            from kiro_crew.computer_use import launch_linux
-
             return {
                 "resolve": launch_linux.resolve_target,
                 "identity": launch_linux.target_identity,

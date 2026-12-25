@@ -773,7 +773,7 @@ class TestCliUpdate:
             raise self._Stop
 
         # The first step after `git reset --hard`: stop there, the git work is done.
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_bundle.kas_bundle_route", _stop)
+        monkeypatch.setattr("kiro_crew.agent_sdk.kas_bundle.kas_selected_for_a_role", _stop)
 
     def test_fetch_status_and_reset_run_no_planted_program(self, monkeypatch, tmp_path):
         from kiro_crew import cli_server

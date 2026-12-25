@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock
 import pytest
 from kiro_prerequisite_helpers import _agents_dir_never_the_real_home  # noqa: F401
 from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _FakeRuntime, _make_executable, _no_audit
 
 from kiro_crew import kiro_prerequisite as prerequisite_module
@@ -1104,6 +1105,18 @@ class TestAcpSubcommandSupportNarrowsReadiness:
     asks `acp --help` and narrows `ready` when the subcommand is unknown, with
     an UPDATE (not a reinstall) as the remedy.
     """
+
+    @pytest.fixture(autouse=True)
+    def _kiro_cli_in_use(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+        """A host whose main harness is not KAS, where the update path still runs.
+
+        On a KAS host ``update_cli`` refuses before it spawns anything
+        (``test_kas_bundle_runs_no_kiro_cli.py`` pins that refusal), so these
+        tests pin the rule's answer instead of reading the default config.
+        """
+        _floor_monkeypatch.setattr(
+            "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation", lambda: False
+        )
 
     def _service(
         self,

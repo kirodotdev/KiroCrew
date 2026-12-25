@@ -258,7 +258,7 @@ def test_the_crewmate_overlay_pass_removes_nothing_through_a_linked_gateway_fold
         mate_overlays.MateSources(),
         overlay_dir=gateway / "agents",
         taken_identities=set(),
-        publish=lambda spec, path: 0,
+        publish=lambda spec, path, source: 0,
     )
     assert _snapshot(outside_dir) == before
 

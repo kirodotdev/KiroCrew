@@ -132,6 +132,15 @@ def _project_dir(raw: Any, *, server_held: str = "") -> str | None:
     return confine_project_dir(raw, allowed_project_roots(extra))
 
 
+def _keeps_its_mode(request: web.Request) -> bool:
+    """Whether a run this caller starts or directs takes its chat's mode: the machine
+    owner's own request does, a Shared Crew teammate's or a relayed pane's does not
+    (``deny_override.steer_keeps_following``)."""
+    from kiro_crew.dashboard.deny_override import steer_keeps_following
+
+    return steer_keeps_following(request, request.app.get("state"))
+
+
 def _router_error(exc: Exception) -> web.Response:
     from kiro_crew.kas_workflows.router import KasWorkflowError
 
@@ -334,23 +343,31 @@ def _mark_running_turn(slot: Any, message: str) -> None:
     Kiro Agent folds a run's end into the turn its parent session is running, so
     that turn reads it and, as an observe turn does (``kas_workflow_turn``), keeps
     the ``--approval yolo`` grant from its later calls and from a run its model
-    starts when channel content started the run or its origin was not kept. Read
+    starts when the run is a channel's or its origin was not kept. The end of a run no
+    mode answers for (``RunOrigin.OUTSIDE``) is text of that someone's steered into the
+    turn, so a run its model starts is theirs too. Read
     before the router drops the message's token.
 
-    A channel run's end also sets ``_others_wrote`` when no turn task runs: a
-    chat that Pause all holds or a send has reserved is idle on Kiro Agent's
-    side, so Kiro Agent's own turn reads the end in its session.
+    A job started from here on may run work the channel asked for, so the chat is also
+    marked as one whose job wakes take no Trust or YOLO
+    (``background_tasks.wake_withholds_grants``), turn task or none: a chat that Pause
+    all holds or a send has reserved is idle on Kiro Agent's side, whose own turn reads
+    the end in its session.
     """
     from kiro_crew.kas_workflows import router as router_mod
 
     router = getattr(router_mod, "_ROUTER", None)
-    if router is None or not router.observe_from_channel(message):
+    origin = router.observe_from_channel(message) if router is not None else None
+    if not origin:
         return
-    # Channel content reached the chat, as other work does (``deny_override``),
-    # so its sub-agents and later background turns get no YOLO answer after this.
-    slot._others_wrote = True
+    from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+    slot._others_wrote = slot._wake_card_wrote = True
+    mark_wake_foreign(slot)
     if getattr(slot, "turn_running", False) is True:
         slot._turn_run_from_channel = True
+        if origin is router_mod.RunOrigin.OUTSIDE:
+            slot._turn_foreign_steered = True
 
 
 def observe_turn_starter(state: Any) -> Any:
@@ -965,6 +982,8 @@ async def _settle_idle_chat(state: Any, slot: Any, key: str) -> bool:
             # has no claim that re-projects a scheduled run's batch, so it resets it here.
             person_projection=True,
             require_binding=require_binding,
+            # The launch claims this session; a background switch is a chat turn's.
+            switch_background=False,
         )
     except _ChatRebound:
         return False
@@ -1127,46 +1146,53 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     if state.get_slot(slot_key) is not slot:
         return _error("slot must name an open chat", "invalid_slot", 400)
     router = get_router()
-    try:
-        provider = await _live_chat_provider(request, state, slot)
-    except Exception as exc:  # noqa: BLE001
-        return _router_error(exc)
-    # The chat can be closed while its session comes up, after its close removed
-    # nothing yet registered; a session the route's own claim created is removed.
-    if state.get_slot(slot_key) is not slot:
-        return _error("slot must name an open chat", "invalid_slot", 400)
-    # Bringing a cold chat's session up takes seconds: a Pause all pressed
-    # meanwhile holds the chat before its run would start.
-    paused = _paused_refusal(slot)
-    if paused is not None:
-        return paused
-    try:
-        if provider is None:
-            raise KasWorkflowError(_NO_SESSION_TO_START)
-        binding = session_binding(provider)
-        if binding is None:
-            raise KasWorkflowError(_NOT_ON_KIRO_AGENT)
-        launch = router.launch_request(
-            cwd,
-            source.strip(),
-            inputs,
-            run_label=run_label,
-            model=options.get("model"),
-            effort=options.get("effort"),
-        )
-        router.note_chat_session(
-            slot.key,
-            provider,
-            _kas_step_mode_reader(state, slot),
-            identity=_kas_step_identity_reader(slot),
-            turn_channel=_kas_turn_channel_reader(slot),
-        )
-        # The run is the session's engine state even where nobody typed, so a
-        # teardown keeps the record of the run's parent; set before it goes out.
-        mark_holds_engine_state(provider)
-        row = await router.start_in_session(*binding, launch)
-    except Exception as exc:  # noqa: BLE001
-        return _router_error(exc)
+    from kiro_crew.dashboard.chat_runner import _bg_compact_launch_hold
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    # From the settle to the run's registration, no background compaction switch
+    # discards the session this run starts under (the router's hold then takes over).
+    with _bg_compact_launch_hold(effective_session_key(slot)):
+        try:
+            provider = await _live_chat_provider(request, state, slot)
+        except Exception as exc:  # noqa: BLE001
+            return _router_error(exc)
+        # The chat can be closed while its session comes up, after its close removed
+        # nothing yet registered; a session the route's own claim created is removed.
+        if state.get_slot(slot_key) is not slot:
+            return _error("slot must name an open chat", "invalid_slot", 400)
+        # Bringing a cold chat's session up takes seconds: a Pause all pressed
+        # meanwhile holds the chat before its run would start.
+        paused = _paused_refusal(slot)
+        if paused is not None:
+            return paused
+        try:
+            if provider is None:
+                raise KasWorkflowError(_NO_SESSION_TO_START)
+            binding = session_binding(provider)
+            if binding is None:
+                raise KasWorkflowError(_NOT_ON_KIRO_AGENT)
+            launch = router.launch_request(
+                cwd,
+                source.strip(),
+                inputs,
+                run_label=run_label,
+                model=options.get("model"),
+                effort=options.get("effort"),
+            )
+            router.note_chat_session(
+                slot.key,
+                provider,
+                _kas_step_mode_reader(state, slot),
+                identity=_kas_step_identity_reader(slot),
+                turn_channel=_kas_turn_channel_reader(slot),
+            )
+            # The run is the session's engine state even where nobody typed, so a
+            # teardown keeps the record of the run's parent; set before it goes out.
+            mark_holds_engine_state(provider)
+            owners = _keeps_its_mode(request)
+            row = await router.start_in_session(*binding, launch, owners=owners)
+        except Exception as exc:  # noqa: BLE001
+            return _router_error(exc)
     workflow_id = row.get("workflowId")
     name = _redact_obj(str(row.get("name") or launch.source))
     slot.append(
@@ -1261,7 +1287,7 @@ async def api_kas_run_control(request: web.Request) -> web.Response:
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
     try:
-        await router.control(workflow_id, action, reason)
+        await router.control(workflow_id, action, reason, owners=_keeps_its_mode(request))
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
     _audit_authorization(request, f"workflow.kas.{action}", "allowed")
@@ -1288,7 +1314,13 @@ async def api_kas_step_reply(request: web.Request) -> web.Response:
 
     workflow_id = request.match_info["workflow_id"]
     try:
-        await get_router().reply_to_step(workflow_id, request.match_info["node_id"], path, text)
+        await get_router().reply_to_step(
+            workflow_id,
+            request.match_info["node_id"],
+            path,
+            text,
+            owners=_keeps_its_mode(request),
+        )
     except StepNotStarted as exc:
         return _error(str(_redact_obj(str(exc))), "step_unknown", 404)
     except Exception as exc:  # noqa: BLE001
@@ -1352,10 +1384,12 @@ async def api_kas_approval_answer(request: web.Request) -> web.Response:
     option_id = body.get("optionId") if body else None
     if not isinstance(option_id, str) or not option_id:
         return _error("optionId is required", "invalid_option", 400)
+    from kiro_crew.dashboard.session_approvals import owners_press
     from kiro_crew.kas_workflows.router import get_router
 
     try:
-        await get_router().answer(request.match_info["key"], option_id)
+        standing = owners_press(request, teammates=True)
+        await get_router().answer(request.match_info["key"], option_id, standing=standing)
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
     _audit_authorization(request, "workflow.kas.approve", f"answered:{option_id[:64]}")
@@ -1426,7 +1460,9 @@ async def api_kas_run_retry(request: web.Request) -> web.Response:
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
     try:
-        retried = await router.retry(workflow_id, raw_node, _body_path(body))
+        retried = await router.retry(
+            workflow_id, raw_node, _body_path(body), owners=_keeps_its_mode(request)
+        )
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
     _audit_authorization(request, "workflow.kas.retry", "allowed")
@@ -1447,7 +1483,7 @@ async def api_kas_run_restart(request: web.Request) -> web.Response:
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
     try:
-        await router.restart(workflow_id)
+        await router.restart(workflow_id, owners=_keeps_its_mode(request))
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
     _audit_authorization(request, "workflow.kas.restart", "allowed")
@@ -1483,7 +1519,11 @@ async def api_kas_step_grant(request: web.Request) -> web.Response:
     router = get_router()
     try:
         await router.grant(
-            workflow_id, request.match_info["node_id"], iterations, _body_reason(body)
+            workflow_id,
+            request.match_info["node_id"],
+            iterations,
+            _body_reason(body),
+            owners=_keeps_its_mode(request),
         )
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
@@ -1516,6 +1556,7 @@ async def api_kas_step_complete(request: web.Request) -> web.Response:
             status,
             _body_reason(body),
             _body_path(body),
+            owners=_keeps_its_mode(request),
         )
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
@@ -1588,7 +1629,9 @@ async def api_kas_question_answer(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     try:
-        await get_router().answer_question(request.match_info["key"], answers, dismiss=dismiss)
+        await get_router().answer_question(
+            request.match_info["key"], answers, dismiss=dismiss, owners=_keeps_its_mode(request)
+        )
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
     _audit_authorization(request, "workflow.kas.question", "dismissed" if dismiss else "answered")

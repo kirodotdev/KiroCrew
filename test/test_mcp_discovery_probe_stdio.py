@@ -18,6 +18,7 @@ import logging
 import os
 import shlex
 import sys
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -33,7 +34,12 @@ from stray_line_helpers import too_deep_line
 from conftest import host_abs
 from kiro_crew import platform_compat
 from kiro_crew.mcp_discovery import McpServerInfo, _read_stdio_jsonrpc_response, probe_server
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import (
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    default_timeout,
+    wait_until,
+)
 
 # The stopped-server, start-up-wait and stderr cases each start a real interpreter
 # child whose exit or reply IS the case under test, so one shared module-scoped child
@@ -1347,9 +1353,11 @@ class TestWindowsTeardownOffLoop:
     def test_kill_process_tree_is_offloaded(self) -> None:
         import inspect
 
-        from kiro_crew import mcp_discovery
+        from kiro_crew import mcp_discovery, mcp_discovery_probe
 
-        src = inspect.getsource(mcp_discovery.probe_server)
+        src = inspect.getsource(mcp_discovery.probe_server) + inspect.getsource(
+            mcp_discovery_probe._reap_windows_tree
+        )
         assert "kill_process_tree" in src, "teardown moved -- retarget this guard"
         # Every kill_process_tree call in the probe path must be wrapped.
         for line in src.splitlines():
@@ -1452,3 +1460,173 @@ class TestWindowsProbeReapLogging:
         assert any(
             r.exc_info is not None for r in failed
         ), "genuine reap failure must retain a traceback"
+
+
+class TestWindowsProbeReapOrder:
+    """A probe that will not stop on stdin close has its tree walked while the root lives.
+
+    ``proc.kill()`` ends only the root on Windows, and ``taskkill /T`` walks down from
+    a live root, so a reap that runs after the kill finds nothing and the server the
+    launcher started keeps running. Driven on this POSIX host by flipping
+    ``IS_WINDOWS``/``IS_POSIX`` and recording the calls; no process is signaled.
+    """
+
+    async def _run(
+        self, monkeypatch, *, stops_on_stdin_close: bool, walk_fails: bool = False
+    ) -> list[str]:
+        from kiro_crew import mcp_discovery
+
+        for mod in (platform_compat, mcp_discovery.platform_compat):
+            monkeypatch.setattr(mod, "IS_WINDOWS", True)
+            monkeypatch.setattr(mod, "IS_POSIX", False)
+        calls: list[str] = []
+        proc = TestWindowsProbeReapLogging()._make_mock_proc(pid=4242)
+
+        def _reap(pid: int, _sig: int) -> None:
+            calls.append(f"tree:{pid}" if proc.returncode is None else "tree:root-gone")
+            if walk_fails:
+                raise OSError("[taskkill rc=1] access denied")
+
+        def _kill() -> None:
+            calls.append("kill")
+            proc.returncode = 1
+
+        async def _wait() -> int:
+            if proc.stdin.close.called and not stops_on_stdin_close and "kill" not in calls:
+                raise asyncio.TimeoutError
+            return 0
+
+        proc.kill = MagicMock(side_effect=_kill)
+        proc.wait = AsyncMock(side_effect=_wait)
+        monkeypatch.setattr(mcp_discovery.platform_compat, "kill_process_tree", _reap)
+        server = McpServerInfo(name="win-order", command="echo")
+        with (
+            patch("kiro_crew.mcp_discovery.asyncio.create_subprocess_exec", return_value=proc),
+            patch("kiro_crew.mcp_discovery.shutil.which", return_value="C:\\echo.exe"),
+        ):
+            await probe_server(server)
+        return calls
+
+    @pytest.mark.asyncio
+    async def test_a_probe_that_ignores_stdin_close_is_reaped_before_the_kill(
+        self, monkeypatch
+    ) -> None:
+        # One taskkill, against the live root, then the root kill; no second reap.
+        assert await self._run(monkeypatch, stops_on_stdin_close=False) == ["tree:4242", "kill"]
+
+    @pytest.mark.asyncio
+    async def test_a_probe_that_stops_on_stdin_close_is_still_reaped_once(
+        self, monkeypatch
+    ) -> None:
+        assert await self._run(monkeypatch, stops_on_stdin_close=True) == ["tree:4242"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_walk_before_the_kill_is_not_repeated_after_it(
+        self, monkeypatch
+    ) -> None:
+        # A second walk would start from a dead root and could reach nothing.
+        calls = await self._run(monkeypatch, stops_on_stdin_close=False, walk_fails=True)
+        assert calls == ["tree:4242", "kill"]
+
+
+_WIN_SERVER_SRC = """\
+import os, pathlib, sys, time
+here = pathlib.Path(__file__).resolve().parent
+pidfile, stop = here / "server.pid", here / "server.stop"
+# Written whole, then renamed, so a reader never sees a partial pid.
+partial = pidfile.with_suffix(".tmp")
+partial.write_text(str(os.getpid()), encoding="utf-8")
+os.replace(partial, pidfile)
+# Never reads stdin, so closing it does not end this process. The lifetime cap
+# sits under the 180 s pytest timeout, so a worker the timeout kills before the
+# finalizer runs leaves nothing behind for long.
+deadline = time.monotonic() + float(sys.argv[1])
+while not stop.exists():
+    if time.monotonic() >= deadline:
+        # Ended by its own cap, not by the reap: the test reads this as a failure.
+        pidfile.with_suffix(".expired").write_text("", encoding="utf-8")
+        break
+    time.sleep(0.1)
+"""
+
+
+@pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="Windows process tree")
+class TestWindowsProbeReapsTheLaunchedServer:
+    """A real ``.cmd`` launcher (``cmd.exe`` root, as ``npx.cmd`` is) starts a server
+    that ignores stdin close; once the probe returns, that server is gone."""
+
+    # Half the 180 s pytest timeout. A server this cap ends writes an ``.expired``
+    # marker, so the gone-check cannot pass on the cap instead of the reap.
+    _SERVER_LIFETIME_SECS = 90
+
+    @pytest.mark.asyncio
+    async def test_the_server_a_cmd_launcher_started_ends_with_the_probe(
+        self, monkeypatch, tmp_path, request
+    ) -> None:
+        server_py = tmp_path / "server.py"
+        server_py.write_text(_WIN_SERVER_SRC, encoding="utf-8")
+        pidfile = tmp_path / "server.pid"
+        stop = tmp_path / "server.stop"
+
+        def _cleanup() -> None:
+            # The stop file ends whatever the probe left running; no pid is signalled.
+            stop.write_text("", encoding="utf-8")
+
+        request.addfinalizer(_cleanup)
+        # The base interpreter, so the pid the server records is the process the
+        # launcher started, not a venv redirector's extra child.
+        python = getattr(sys, "_base_executable", sys.executable)
+        # cmd.exe decodes a batch file in the console code page, so the file holds
+        # only ASCII. No temp path crosses the launch line either: the launcher
+        # finds server.py from its own directory (``%~dp0``, inside quotes) and the
+        # server finds its pid and stop files beside itself, so a temp path holding
+        # non-ASCII text or a batch metacharacter such as ``&`` reaches the server
+        # intact. The interpreter is the one argument a path rides in, as an
+        # ``npx.cmd`` server's own arguments do in the probe's spawn.
+        launcher = tmp_path / "launch.cmd"
+        launcher.write_text('@"%~1" "%~dp0server.py" %2\r\n', encoding="ascii")
+        launch_args = [python, str(self._SERVER_LIFETIME_SECS)]
+        monkeypatch.setattr("kiro_crew.mcp_discovery._get_probe_timeout", lambda: 0.25)
+        monkeypatch.setattr("kiro_crew.mcp_discovery._PROBE_TEARDOWN_WAIT_SECS", 0.5)
+
+        def _server_pid() -> int | None:
+            with contextlib.suppress(OSError, ValueError):
+                return int(pidfile.read_text(encoding="utf-8").strip())
+            return None
+
+        # Readiness barrier: the reap waits for the server to record its pid, so a
+        # slow worker cannot reach teardown before the launcher has started it.
+        real_reap = platform_compat.kill_process_tree
+        ready: list[bool] = []
+
+        # Readiness and the gone-check share one default budget, so the two waits
+        # together end with a readable failure and time left for the finalizer.
+        deadline = time.monotonic() + default_timeout()
+
+        def _left() -> float:
+            return max(deadline - time.monotonic(), 0.0)
+
+        def _reap_once_ready(pid: int, sig: int) -> None:
+            try:
+                wait_until(_server_pid, timeout=_left())  # flake-ok: one default_timeout() deadline
+                ready.append(True)
+            except AssertionError:
+                ready.append(False)
+            real_reap(pid, sig)
+
+        monkeypatch.setattr(platform_compat, "kill_process_tree", _reap_once_ready)
+
+        result = await probe_server(
+            McpServerInfo(name="win-cmd", command=str(launcher), args=launch_args)
+        )
+
+        assert result.status == "error"  # timed out, as designed
+        assert ready == [True], "the launcher never started the server before the reap"
+        server_pid = _server_pid()
+        assert server_pid is not None
+        await async_wait_until(
+            lambda: not platform_compat.pid_exists(server_pid),
+            timeout=_left(),  # flake-ok: the rest of the readiness wait's default_timeout() deadline
+            describe=lambda: f"server pid {server_pid} outlived its launcher's probe",
+        )
+        assert not pidfile.with_suffix(".expired").exists(), "the server outlived the reap"

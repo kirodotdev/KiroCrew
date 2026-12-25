@@ -159,6 +159,20 @@ describe('BotLinkedChannels', () => {
     expect(onOpenSearch).toHaveBeenCalledTimes(1)
   })
 
+  it('with a link, a lead row (a Bot\'s Working transcript) is the menu\'s first row in Search\'s place', () => {
+    const onLead = vi.fn()
+    renderWithProviders(
+      <BotLinkedChannels slotKey={BOT_SLOT} inBar={false} searchFallback={<span data-testid="search-fallback" />} leadRow={<button type="button" onClick={onLead}>Working transcript</button>} />,
+      { store: storeWith([slackLink()]) },
+    )
+    const first = screen.getByRole('menu').firstElementChild as HTMLElement
+    expect(first).toHaveTextContent('Working transcript')
+    expect(first.nextElementSibling).toBe(screen.getByTestId('menu-separator'))
+    expect(screen.queryByTestId('member-header-search')).toBeNull()
+    fireEvent.click(first)
+    expect(onLead).toHaveBeenCalledTimes(1)
+  })
+
   it('with no chip, the header gets the Search button in its place', () => {
     renderWithProviders(
       <BotLinkedChannels slotKey={BOT_SLOT} inBar={false} onOpenSearch={vi.fn()} searchFallback={<span data-testid="search-fallback" />} />,

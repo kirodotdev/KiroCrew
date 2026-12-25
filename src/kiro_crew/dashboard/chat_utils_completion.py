@@ -19,7 +19,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     signout_hold_active,
     teardown_hold_active,
 )
-from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key, effective_session_key
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_utils")
@@ -401,9 +401,10 @@ def wire_session_subagent_probe(state: DashboardState) -> None:
 
     The manager cannot see the dashboard's sub-agent registry or slots, so the
     predicate is built here, over :func:`subagents_attached_async`, and
-    installed via ``set_subagent_probe``. The slot is resolved through
-    :func:`dashboard_slot_key` (the same mapping the recycle notice uses); a
-    session with no open tab passes ``None``, which the predicate accepts.
+    installed via ``set_subagent_probe``. The slot is the open tab showing the
+    session (``_displaying_slot``, so a Task Runner result chat and a workflow
+    result tab are found); a session with no open tab passes ``None``, which the
+    predicate accepts.
 
     A COROUTINE predicate: the RSS sweep that consults it runs on the gateway
     loop, and the queued half of the guard reads the task store. The manager
@@ -412,8 +413,9 @@ def wire_session_subagent_probe(state: DashboardState) -> None:
     """
 
     async def _probe(session_key: str) -> bool:
-        slot_key = dashboard_slot_key(session_key)
-        slot = state.get_slot(slot_key) if slot_key else None
+        from kiro_crew.dashboard.state import _displaying_slot
+
+        slot = _displaying_slot(state, session_key)
         return await subagents_attached_async(state, slot, session_key, "rss_recycle")
 
     state.sessions.set_subagent_probe(_probe)
@@ -435,8 +437,9 @@ def idle_compaction_blocker(
     dashboard. *cache_left_secs* is how long the prompt cache still lives
     (``None`` when unknown); an active loop refuses only when it fires within it.
     """
-    slot_key = dashboard_slot_key(session_key)
-    slot = state.get_slot(slot_key) if slot_key else None
+    from kiro_crew.dashboard.state import _displaying_slot
+
+    slot = _displaying_slot(state, session_key)
     if slot is None:
         return "no_slot"
     if slot.running:

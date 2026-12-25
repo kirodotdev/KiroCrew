@@ -43,12 +43,23 @@ export const COMPUTER_TOOLS = [
 export type ComputerTool = (typeof COMPUTER_TOOLS)[number]
 
 const TOOL_SET: ReadonlySet<string> = new Set(COMPUTER_TOOLS)
-const PREFIX = 'computer_'
-/** Characters a tool name is spelled with. */
-const NAME_CHARS = 'abcdefghijklmnopqrstuvwxyz_'
-/** What may stand before the name in a title or a qualified name
- *  (`@server/computer_click`, `mcp__server__computer_click`, `server.computer_click`). */
-const NAME_BOUNDARY = ' /._:@'
+/** The MCP server that ships them (`mcp_computer.py`). */
+const SERVER = 'kirocrew-computer'
+/** What each backend writes before the tool's name when it names one of its calls. The
+ *  whole of a title must be one of these and the name; the recorded frames are under
+ *  `test/fixtures/acp_frames/`. */
+const NAME_LEADS = [
+  '', // the bare name: Strands, and a stamped name with its server apart
+  `Running: @${SERVER}/`, // kiro-cli
+  `@${SERVER}/`, // KAS
+  `${SERVER}___`, // the pooled MCP gateway
+  `mcp__${SERVER}__`, // DeepSeek and Strands, and Claude's own stamp
+  'mcp__kirocrew_computer__', // pi, which writes `-` as `_`
+  `mcp.${SERVER}.`, // Codex
+  `${SERVER}_`, // opencode, MiMo Code and Antigravity
+] as const
+/** Claude writes `<server>: <tool>`, and goose the same with the name's `_` as spaces. */
+const SPACED_LEAD = `${SERVER}: `
 /** Longest app or key text a step shows. */
 const MAX_FIELD = 40
 /** What a Computer Use tool's error answer starts with (`ERROR_PREFIX` in
@@ -76,6 +87,8 @@ export interface DesktopAgentFeed {
   steps: DesktopAgentStep[]
   /** The reply text so far, '' before it starts. */
   reply: string
+  /** The reply came after the last step, so it can say why that one failed. */
+  replyLast: boolean
   /** The reply is still streaming. */
   streaming: boolean
   /** The request row this feed follows, as one comparable value ('' before
@@ -83,22 +96,14 @@ export interface DesktopAgentFeed {
   request?: string
 }
 
-/** The Computer Use tool *text* names, or null. Plain string reads: the name is
- *  the last `computer_` word, standing alone or after a separator, and must be a
- *  tool the gateway ships. */
-export function computerToolIn(text: string): ComputerTool | null {
-  let at = text.lastIndexOf(PREFIX)
-  while (at >= 0) {
-    const before = at === 0 ? '' : text.charAt(at - 1)
-    if (at === 0 || NAME_BOUNDARY.includes(before)) {
-      let end = at + PREFIX.length
-      while (end < text.length && NAME_CHARS.includes(text.charAt(end))) end += 1
-      const name = text.slice(at, end)
-      if (TOOL_SET.has(name)) return name as ComputerTool
-    }
-    at = at === 0 ? -1 : text.lastIndexOf(PREFIX, at - 1)
-  }
-  return null
+/** The Computer Use tool *text* is the name of, or null. The whole text must be the name
+ *  in a form a backend writes: a command, a path or a sentence that mentions a tool is
+ *  not a call of it, and neither is another server's tool of the same name. */
+export function computerToolNamed(text: string): ComputerTool | null {
+  const title = text.trim()
+  const names = NAME_LEADS.filter(lead => title.startsWith(lead)).map(lead => title.slice(lead.length))
+  if (title.startsWith(SPACED_LEAD)) names.push(title.slice(SPACED_LEAD.length).replaceAll(' ', '_'))
+  return (names.find(name => TOOL_SET.has(name)) as ComputerTool | undefined) ?? null
 }
 
 /** Whether a tool's answer is an error answer. */
@@ -113,14 +118,15 @@ function shortField(value: unknown): string {
 }
 
 /** The step one tool row is, or null for any other row. A row that names its
- *  tool (`meta.tool_name`) is that tool only, so a shell call whose title
- *  mentions `computer_click` is no step; a row without the name is read from
- *  its title. */
+ *  tool (`meta.tool_name`) is that tool only; a row without the name (a Claude,
+ *  Codex or opencode call) is read from its title. Either must be the tool's
+ *  name (`computerToolNamed`), so a shell call whose title mentions
+ *  `computer_click` is no step. */
 export function stepFromRow(row: ChatMessage, index: number): DesktopAgentStep | null {
   if (row.role !== 'tool' || !isToolCallRow(row.content)) return null
   const meta = row.meta ?? {}
   const named = typeof meta.tool_name === 'string' && meta.tool_name !== ''
-  const tool = computerToolIn(named ? meta.tool_name as string : stripToolCallLead(row.content))
+  const tool = computerToolNamed(named ? meta.tool_name as string : stripToolCallLead(row.content))
   if (!tool || tool === 'computer_end_turn') return null
   const args = parseToolArgs(meta.input) ?? {}
   const callId = typeof meta.tool_call_id === 'string' && meta.tool_call_id ? meta.tool_call_id : ''
@@ -179,6 +185,7 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
   const notDone = notDoneCalls(messages.slice(start), log)
   const steps: DesktopAgentStep[] = []
   let reply = ''
+  let replyLast = false
   let streaming = false
   for (let i = start; i < messages.length; i += 1) {
     const row = messages[i]
@@ -186,16 +193,17 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
     if (step) {
       const callId = row.meta?.tool_call_id
       steps.push(typeof callId === 'string' && notDone.has(callId) ? { ...step, failed: true } : step)
+      replyLast = false
       continue
     }
     if (row.role === 'assistant' || row.role === 'streaming') {
       const text = replyWords(row.content ?? '', row.role === 'streaming')
-      if (text) { reply = text; streaming = row.role === 'streaming' }
+      if (text) { reply = text; replyLast = true; streaming = row.role === 'streaming' }
     }
   }
   const asked = start > 0 ? messages[start - 1] : undefined
   const request = asked ? [asked.ts ?? '', asked.content ?? ''].join('\u0000') : ''
-  return { steps, reply, streaming, request }
+  return { steps, reply, replyLast, streaming, request }
 }
 
 /** One row of the step list: a run of consecutive steps that read the same

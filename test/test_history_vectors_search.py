@@ -10,6 +10,7 @@ section 9 ownership test, and the section 12 deletion and count tests.
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -280,7 +281,8 @@ class TestPrivacyAndOwnership:
         for base in (visible, mixed):
             _write(base, "late", "pipeline release rollout", age=3600)
 
-        found = [_search(base, "deploy") for base in (visible, mixed)]
+        # As a caller that hides private rows asks: the owner's counts include them.
+        found = [_search(base, "deploy", visible_only=True) for base in (visible, mixed)]
 
         assert found[0].semantic == found[1].semantic == {"complete": False}
         notes = [(search_coverage_note(rows), semantic_coverage_note(rows)) for rows in found]
@@ -495,7 +497,12 @@ class TestPickerAndStore:
             # The same text again: the shared chunk is already embedded, so the
             # reference and vector counts come back as they were.
             _write(tmp_path, "c", "The rollout went through the pipeline.", age=3800)
-            chunking.backfill_chunks(ConversationLog(base_dir=tmp_path), store, _TOKENIZER)
+            chunking.backfill_chunks(
+                ConversationLog(base_dir=tmp_path),
+                store,
+                _TOKENIZER,
+                budget_secs=math.inf,  # flake-ok: no budget, not a wait
+            )
 
             assert len(store.vector_rows("topics-1", chunking.chunker_value(_TOKENIZER))) == 2
             assert store.vectors_fingerprint("topics-1") != before
@@ -742,7 +749,12 @@ class TestUnits:
                 "food",
                 "We moved the schema to postgres and ran the migration on the table.",
             )
-            chunking.backfill_chunks(ConversationLog(base_dir=tmp_path), store, _TOKENIZER)
+            chunking.backfill_chunks(
+                ConversationLog(base_dir=tmp_path),
+                store,
+                _TOKENIZER,
+                budget_secs=math.inf,  # flake-ok: no budget, not a wait
+            )
             after = store.vectors_fingerprint("topics-1"), store.vector_rows(
                 "topics-1", chunking.chunker_value(_TOKENIZER)
             )

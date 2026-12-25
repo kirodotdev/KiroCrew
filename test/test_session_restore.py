@@ -1354,7 +1354,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
     async def test_every_read_runs_off_the_loop_and_the_build_runs_on_it(
         self, tmp_path, monkeypatch
     ):
-        """list_sessions, get_metadata and the transcript walk must all be offloaded."""
+        """The listing, get_metadata and the transcript walk must all be offloaded."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         from kiro_crew.dashboard import chat_persistence
         from kiro_crew.dashboard.chat_persistence import restore_recent_sessions_async
@@ -1374,7 +1374,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
         reads: list[str] = []
         builds: list[str] = []
 
-        real_list = log.list_sessions
+        real_list = log.list_sessions_indexed
         real_meta = log.get_metadata
         real_chained = log.read_messages_chained
         real_apply = chat_persistence._apply_recent_session
@@ -1395,7 +1395,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
             builds.append(threading.current_thread().name)
             return real_apply(*a, **kw)
 
-        monkeypatch.setattr(log, "list_sessions", _list)
+        monkeypatch.setattr(log, "list_sessions_indexed", _list)
         monkeypatch.setattr(log, "get_metadata", _meta)
         monkeypatch.setattr(log, "read_messages_chained", _chained)
         monkeypatch.setattr(chat_persistence, "_apply_recent_session", _apply)
@@ -1465,7 +1465,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
 
         state = _make_state(tmp_path)
         with patch.object(
-            state.conversation_log, "list_sessions", side_effect=RuntimeError("boom")
+            state.conversation_log, "list_sessions_indexed", side_effect=RuntimeError("boom")
         ):
             with pytest.raises(RuntimeError):
                 await restore_recent_sessions_async(state, window_minutes=60)
@@ -1672,7 +1672,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
     ):
         """An empty metadata line must skip, not build a phantom slot.
 
-        A session deleted after ``list_sessions()`` reads back ``{}``, which passes
+        A session deleted after the listing reads back ``{}``, which passes
         every filter. Reaching ``get_or_create_slot`` would register a phantom slot
         whose flush recreates the deleted transcript.
         """
@@ -1696,7 +1696,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
 
         state = _make_state(tmp_path)
         log = state.conversation_log
-        real_list = log.list_sessions
+        real_list = log.list_sessions_indexed
 
         def _list_then_delete():
             listed = real_list()
@@ -1704,7 +1704,7 @@ class TestAsyncRestoreRecentSessionsOffLoop:
             log.delete_session("dashboard:vanished")
             return listed
 
-        monkeypatch.setattr(log, "list_sessions", _list_then_delete)
+        monkeypatch.setattr(log, "list_sessions_indexed", _list_then_delete)
 
         restored = await restore_recent_sessions_async(state, window_minutes=60)
 

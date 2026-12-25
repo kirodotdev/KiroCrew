@@ -40,6 +40,7 @@ vi.mock('../hooks/useGatewayPlatform', () => ({
 
 vi.mock('../lib/electron', () => ({
   canOpenFileInEditor: () => false,
+  canPickFolderNatively: () => Promise.resolve(false),
   openFileInEditor: vi.fn(),
 }))
 

@@ -1039,10 +1039,10 @@ def policy_document() -> dict[str, Any]:
         #   only because run_command() must poll a send-command's result. We do
         #   NOT grant ListCommandInvocations (never called by the launcher):
         #   narrowing the command-history read surface limits how easily a
-        #   leaked launcher credential could enumerate + recover the dashboard
-        #   token that mint_token transits through send-command output (that
-        #   token is already TTL-short and loopback-only; this shrinks the
-        #   discovery path further). The agent chokepoint additionally denies
+        #   leaked launcher credential could enumerate command output. The
+        #   dashboard token is never in it: cloud/ssm_handout.py hands it over a
+        #   port forward and fails closed on a host with no Python, so this only
+        #   narrows what else that output may say. The agent chokepoint additionally denies
         #   GetCommandInvocation from an agent session (see cloud.aws).
         {
             "Sid": "SsmAmi",

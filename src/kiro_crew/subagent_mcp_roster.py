@@ -19,6 +19,7 @@ import asyncio
 import logging
 import threading
 import time
+from typing import NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +36,14 @@ _PER_SERVER_GB = 0.13
 #: How long one reading of the spec is reused.
 _CACHE_SECS = 60.0
 
+
+class _Reading(NamedTuple):
+    expires_monotonic: float
+    gb: float
+
+
 _cache_lock = threading.Lock()
-_cache: tuple[float, float] | None = None  # (monotonic expiry, GiB)
+_cache: _Reading | None = None
 #: The refresh in flight on the event loop's executor, so one runs at a time.
 _refresh_future: "asyncio.Future[float] | None" = None
 
@@ -84,7 +91,7 @@ def _refresh() -> float:
         logger.debug("MCP roster price unavailable; pricing starts without it", exc_info=True)
         gb = 0.0
     with _cache_lock:
-        _cache = (time.monotonic() + _CACHE_SECS, gb)
+        _cache = _Reading(time.monotonic() + _CACHE_SECS, gb)
         _refresh_future = None
     return gb
 
@@ -103,9 +110,9 @@ def session_mcp_roster_gb() -> float:
     global _refresh_future
     with _cache_lock:
         cached = _cache
-        if cached is not None and time.monotonic() < cached[0]:
-            return cached[1]
-        last = cached[1] if cached is not None else 0.0
+        if cached is not None and time.monotonic() < cached.expires_monotonic:
+            return cached.gb
+        last = cached.gb if cached is not None else 0.0
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:

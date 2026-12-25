@@ -23,6 +23,10 @@ import pytest
 
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 
+#: These tests start background helper turns, which are refused while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+
 _LITE = "kirocrew-lite"
 _SERVER = "other-tool"
 _ENTRY = {"command": "other-tool", "args": ["serve"]}

@@ -319,6 +319,27 @@ def build_candidate_command(
     )
 
 
+def run_marker_words(port: int) -> tuple[str, tuple[str, ...]]:
+    """The run-marker paths for *port* as double-quoted remote shell words.
+
+    ``(pointer, markers)``: the ``gateway-<port>.home`` pointer (a home line, then a
+    launcher line) and the ``gateway-<port>.bin`` markers (one launcher line each) in
+    the order :func:`_run_marker_clause` probes them. ``${KIROCREW_HOME:+...}`` expands
+    to the value only when KIROCREW_HOME is set and non-empty (else an empty word, which
+    a reader skips), so an unset override never degrades to a bare ``/run/...`` path.
+    The home segments come from the shared config.paths constants, so reader and writer
+    never drift apart on a home move.
+    """
+    fname = f"run/gateway-{int(port)}.bin"
+    pointer = f'"$HOME/{CONFIG_DIR_NAME}/run/gateway-{int(port)}.home"'
+    markers = (
+        f'"${{KIROCREW_HOME:+$KIROCREW_HOME/{fname}}}"',
+        f'"$HOME/{CONFIG_DIR_NAME}/{fname}"',
+        f'"$HOME/{LEGACY_CONFIG_DIR_NAME}/{fname}"',
+    )
+    return pointer, markers
+
+
 def _run_marker_clause(subcommand: str, port: int) -> str:
     """Shell prelude that execs the gateway's recorded launcher for *port*.
 
@@ -364,19 +385,8 @@ def _run_marker_clause(subcommand: str, port: int) -> str:
     nothing regresses.
     """
     fname = f"run/gateway-{int(port)}.bin"
-    # ``${KIROCREW_HOME:+...}`` expands to the value only when KIROCREW_HOME is
-    # set and non-empty (else an empty word, skipped below) — so an unset
-    # override never degrades to a bare ``/run/...`` absolute path. The default
-    # and legacy home segments come from the shared config.paths constants (not
-    # re-hardcoded here) so reader and writer never drift apart on a home move.
-    homes = " ".join(
-        [
-            f'"${{KIROCREW_HOME:+$KIROCREW_HOME/{fname}}}"',
-            f'"$HOME/{CONFIG_DIR_NAME}/{fname}"',
-            f'"$HOME/{LEGACY_CONFIG_DIR_NAME}/{fname}"',
-        ]
-    )
-    pointer = f'"$HOME/{CONFIG_DIR_NAME}/run/gateway-{int(port)}.home"'
+    pointer, markers = run_marker_words(port)
+    homes = " ".join(markers)
     # The pointed home is not the default one, so a bare ``restart`` would miss this
     # gateway. Every ``restart`` form gets the port, its idle-gated one included.
     if subcommand == "restart" or subcommand.startswith("restart "):
@@ -509,6 +519,9 @@ def _build_ssh_argv(
     has open still works.
     ``ssh_host`` is validated by the caller (registry / tunnel manager) before
     reaching here.
+    The remote command goes last as ``sh -c '<command>'`` (:func:`_under_sh`):
+    sshd runs it through the remote user's login shell, and every command built
+    here is POSIX ``sh``, which a fish login shell refuses.
     """
     return [
         "ssh",
@@ -525,8 +538,19 @@ def _build_ssh_argv(
         "-o",
         "ControlMaster=no",  # wokeignore:rule=master
         ssh_host,
-        remote_command,
+        _under_sh(remote_command),
     ]
+
+
+def _under_sh(command: str) -> str:
+    """``sh -c <command>``, quoted so a POSIX shell and fish read the same word.
+
+    The text goes in single quotes. Its ``'`` and ``\\`` go in double quotes
+    instead, because fish reads ``\\'`` and ``\\\\`` as escapes even inside
+    single quotes, where ``sh`` reads every character literally.
+    """
+    quoted = command.replace("'", "'\"'\"'").replace("\\", "'\"\\\\\"'")
+    return f"sh -c '{quoted}'"
 
 
 #: The :func:`resolve_ssh_bin` answers this process has logged.

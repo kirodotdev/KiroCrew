@@ -23,6 +23,11 @@ const BACKEND = "http://localhost:5476";
 // The person's saved frame: maximized on the last run.
 const SAVED = { x: 10, y: 20, width: 900, height: 700, maximized: true, fullScreen: false, alwaysOnTop: false };
 
+const DISPLAYS = [
+  { workArea: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1.25 },
+  { workArea: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+];
+
 function dashboardContents() {
   const wc = new EventEmitter();
   const session = Object.assign(new EventEmitter(), {
@@ -46,7 +51,10 @@ function dashboardContents() {
 }
 
 /** A main window as createWindow builds it, recording what changes its frame. */
-function windowHarness({ saved = SAVED, quitting = false, remembered } = {}) {
+function windowHarness({
+  saved = SAVED, quitting = false, remembered, onMainWindowCreated, platform = "darwin",
+  frameOf = () => ({ x: 10, y: 20, width: 900, height: 700 }),
+} = {}) {
   const made = [];
   class BaseWindow extends EventEmitter {
     constructor(opts) {
@@ -55,6 +63,7 @@ function windowHarness({ saved = SAVED, quitting = false, remembered } = {}) {
       this.calls = [];
       this.maximized = false;
       this.fullScreen = false;
+      this.frame = frameOf(opts);
       this.contentView = { addChildView() {}, removeChildView() {} };
       made.push(this);
     }
@@ -66,7 +75,7 @@ function windowHarness({ saved = SAVED, quitting = false, remembered } = {}) {
     isAlwaysOnTop() { return false; }
     maximize() { this.calls.push("maximize"); this.maximized = true; }
     setFullScreen(on) { this.calls.push(`setFullScreen:${on}`); this.fullScreen = on; }
-    getNormalBounds() { return { x: 10, y: 20, width: 900, height: 700 }; }
+    getNormalBounds() { return this.frame; }
     getBounds() { return this.getNormalBounds(); }
     getContentBounds() { return { x: 0, y: 0, width: 900, height: 700 }; }
     setTitle() {}
@@ -92,7 +101,11 @@ function windowHarness({ saved = SAVED, quitting = false, remembered } = {}) {
       shell: { openExternal: async () => {} },
       dialog: { showMessageBox: async () => ({ response: 1 }) },
       nativeTheme: { shouldUseDarkColors: false, themeSource: "system", on() {} },
-      screen: { getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }], on() {} },
+      screen: {
+        getAllDisplays: () => DISPLAYS,
+        getDisplayMatching: (frame) => DISPLAYS[frame.x < 1920 ? 0 : 1],
+        on() {},
+      },
       app: { name: "Kiro Crew", getVersion: () => "0.8.0", getPath: () => "/virtual/logs", getAppMetrics: () => [], on() {} },
     },
     store: {
@@ -101,11 +114,106 @@ function windowHarness({ saved = SAVED, quitting = false, remembered } = {}) {
       delete: (key) => { delete data[key]; },
     },
     isQuitting: () => quitting,
-    platform: "darwin",
+    platform,
     env: {},
+    ...(onMainWindowCreated ? { onMainWindowCreated } : {}),
   }));
   return { lifecycle, data, writes, made, saved: (key) => writes.filter((name) => name === key).length };
 }
+
+// main.js arms its Windows session-end stop on each main window through this hook.
+describe("the main window's created hook", () => {
+  it("is told about every main window as it is built, a rebuilt one too", () => {
+    const told = [];
+    const h = windowHarness({ onMainWindowCreated: (win) => told.push(win) });
+    const first = h.lifecycle.createMainWindow({ show: false });
+    const second = h.lifecycle.createMainWindow();
+    assert.deepEqual(told, [first, second]);
+  });
+
+  it("a hook that throws does not stop the window being built", () => {
+    const h = windowHarness({ onMainWindowCreated: () => { throw new Error("hook broke"); } });
+    const win = h.lifecycle.createMainWindow();
+    assert.equal(h.made[0], win);
+  });
+});
+
+// At 125% display scaling Windows reports a larger frame than the one asked for.
+describe("the main window's saved frame across Windows restarts", () => {
+  const FRAME = { x: 100, y: 80, width: 1234, height: 773 };
+  // Only the 125% display inflates; the one at 100%, from x 1920, reports what was asked.
+  const inflate = (o) => (o.x < 1920
+    ? { x: o.x, y: o.y + 1, width: o.width + 4, height: o.height + 6 }
+    : { x: o.x, y: o.y, width: o.width, height: o.height });
+
+  /** Launch from *saved*, let *act* use the window, quit; the state left on disk. */
+  function run(saved, { act = () => {}, platform = "win32" } = {}) {
+    const h = windowHarness({ saved, quitting: true, platform, frameOf: inflate });
+    const win = h.lifecycle.createMainWindow();
+    h.lifecycle.persistMainWindowState();
+    act(win);
+    win.emit("close", { preventDefault() {} });
+    const { x, y, width, height } = h.data.windowState;
+    return { x, y, width, height };
+  }
+
+  it("does not grow when nobody touches it", () => {
+    let saved = FRAME;
+    for (let launch = 0; launch < 3; launch += 1) saved = run(saved);
+    assert.deepEqual(saved, FRAME);
+  });
+
+  it("comes back at the size a person gave it, a small change included", () => {
+    for (const change of [{ width: 1100, height: 700 }, { width: 1241, height: 777 }]) {
+      const saved = run(FRAME, {
+        act: (win) => {
+          win.emit("will-resize");
+          win.frame = { ...win.frame, ...change };
+        },
+      });
+      const next = inflate(saved);
+      assert.deepEqual([next.width, next.height], [change.width, change.height]);
+      assert.deepEqual(run(saved), saved, "and stays there");
+    }
+  });
+
+  it("comes back at a size set with no resize event, the known drift still taken off", () => {
+    const set = { ...inflate(FRAME), width: 1600, height: 900 };
+    const saved = run(FRAME, { act: (win) => { win.frame = set; } });
+    assert.deepEqual(inflate(saved), set, "the next launch shows the size that was set");
+    assert.deepEqual(run(saved), saved, "and it stays there");
+  });
+
+  it("comes back as it was left after a move to a display with another scale", () => {
+    const left = { x: 2100, y: 90, width: 1234, height: 773 };
+    const moveTo = (frame) => (win) => { win.emit("will-move"); win.frame = frame; };
+    const saved = run(FRAME, { act: moveTo(left) });
+    assert.deepEqual(saved, left, "the 125% drift is not taken off at 100%");
+    assert.deepEqual(inflate(saved), left, "the next launch shows the frame that was left");
+    assert.deepEqual(run(saved), left, "and it stays there");
+
+    // Moved there and back in one run: the drift measured at 125% applies again.
+    const back = run(FRAME, {
+      act: (win) => { moveTo(left)(win); moveTo(inflate(FRAME))(win); },
+    });
+    assert.deepEqual(back, FRAME);
+
+    // From 100% to 125% the drift there is unknown: one step, then it is steady.
+    const arrived = run(left, { act: moveTo(inflate(FRAME)) });
+    assert.deepEqual(arrived, inflate(FRAME));
+    assert.deepEqual(run(arrived), arrived);
+  });
+
+  it("takes no drift off when another program moves the window to a 100% display", () => {
+    const there = { x: 2100, y: 80, width: 1600, height: 900 };
+    const saved = run(FRAME, { act: (win) => { win.frame = there; } });
+    assert.deepEqual(saved, there);
+  });
+
+  it("saves the frame as reported on the other platforms", () => {
+    assert.deepEqual(run(FRAME, { platform: "darwin" }), inflate(FRAME));
+  });
+});
 
 describe("the main window of a launch for the Ask app", () => {
   it("is built hidden, its saved maximized frame waiting for the first show", () => {

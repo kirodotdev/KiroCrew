@@ -365,13 +365,15 @@ export function CompletionCardFrame({
           <span className="text-[10px] leading-4 text-muted font-mono truncate hidden sm:inline">
             {parsed.agentId}
           </span>
-        ) : parsed.chunks > 1 ? (
-          // A one-chunk wave's "1/1" is noise; a multi-chunk one tells the
-          // reader this card is a slice of a bigger wave, which the headline
-          // alone does not. The label is spelled out rather than left as a bare
-          // fraction: beside "10 of 18 results delivered" a second, smaller
-          // "1/2" reads as a competing ratio, and a tooltip-only explanation is
-          // invisible to touch and keyboard.
+        ) : parsed.final && parsed.chunks > 1 ? (
+          // A one-chunk wave's "1/1" is noise; on a multi-chunk wave's last
+          // card it tells the reader the card is a slice, which "18 of 18
+          // subagents finished" alone does not. Only that last chunk knows the
+          // count: a mid-wave total is a forecast an early partial delivery
+          // outgrows ("Part 1 of 4" ... "Part 5 of 6"), and the mid-wave
+          // headline's "10 of 18 results delivered" already marks a slice.
+          // Spelled out, not a bare fraction: a second "2/2" beside the
+          // headline reads as a competing ratio.
           <span className="text-[10px] leading-4 text-muted truncate hidden sm:inline">
             {i18nT('pages.chat.subagentCompletionCard.digest_chunk_n_of_n', {
               chunk: parsed.chunk,

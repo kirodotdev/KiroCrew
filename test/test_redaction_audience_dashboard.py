@@ -186,6 +186,7 @@ async def test_a_chat_sse_stream_is_raw_only_for_the_owner_with_redaction_off(
         *,
         _directive_user_origin,
         _directive_owner_origin=False,
+        _from_composer=False,
         _current_message=None,
     ):
         for part in _streamed(_SLICES):

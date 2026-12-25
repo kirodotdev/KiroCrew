@@ -36,7 +36,6 @@ from kiro_crew.acp.harness_tool_names import (
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import (
-    ACP_BACKEND_KIRO,
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_COMPACT,
@@ -1469,10 +1468,13 @@ def test_the_compact_finishes_inside_the_prompt_turn() -> None:
     assert messaging_commands.compact_unsupported_backend(provider) is None
 
 
-def test_the_knowledge_pool_degrades_the_backend_to_kiro() -> None:
+def test_the_knowledge_pool_refuses_the_backend() -> None:
     # Mirrored, enforced, spawnable like opencode; some native tools never ask, so the
-    # zero-tool refusal misses them.
-    assert _get_acp_backend({"agent": {"acp_backend": ACP_BACKEND_MIMOCODE}}) == ACP_BACKEND_KIRO
+    # zero-tool refusal misses them, and no Kiro CLI harness is left to fall back to.
+    from kiro_crew.knowledge.llm_pool import KnowledgeHarnessUnavailable
+
+    with pytest.raises(KnowledgeHarnessUnavailable):
+        _get_acp_backend({"agent": {"acp_backend": ACP_BACKEND_MIMOCODE}})
 
 
 def _independent_setup(tmp_path, monkeypatch, **kwargs):

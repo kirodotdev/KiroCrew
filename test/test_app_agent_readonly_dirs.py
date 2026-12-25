@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -28,10 +29,11 @@ from sandbox_absent_ceiling_seal_helpers import (  # noqa: F401 -- fixtures are 
     crew_home_fixture,
 )
 
-from kiro_crew import sandbox, sandbox_plan, security
+from kiro_crew import executors, sandbox, sandbox_plan, security
 from kiro_crew.apps import agent_readonly_dirs, credential_masks
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.security import paths_targets
+from kiro_crew.subprocess_pool import executor as subprocess_pool_executor
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sandbox only")
@@ -509,6 +511,181 @@ class TestTheDeclarationsAreListedWithinADeadline:
         self._let_the_listing_finish()
         assert later and security.is_unverifiable_path_refusal(later[0])
         assert len(threads) == 1, "the late listing is not started again"
+
+    def test_a_listing_that_never_returns_is_abandoned_and_taken_afresh(
+        self, home, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        inside = str(_install(home, "demo", ["notes"]) / "notes" / "n.md")
+        self._take_the_mask_listing()
+        monkeypatch.setattr(
+            paths_targets,
+            "_APP_ROWS_BUDGET_SECS",
+            0.05,  # flake-ok: the first listing is held until the test ends, so it always runs out
+        )
+        listed = paths_targets._list_app_readonly_dir_rows
+        held = threading.Event()
+        entered = threading.Event()
+        threads: list[int] = []
+
+        def the_first_never_returns():
+            threads.append(threading.get_ident())
+            if len(threads) == 1:
+                entered.set()
+                assert held.wait(FALLBACK_TIMEOUT_SECS)
+            return listed()
+
+        monkeypatch.setattr(paths_targets, "_list_app_readonly_dir_rows", the_first_never_returns)
+        stuck = None
+        try:
+            for _ in range(2):  # the miss, then a refusal at once while it is in flight
+                refusal = security.sensitive_write_path_refusal(inside)
+                assert security.is_unverifiable_path_refusal(refusal)
+                stuck = paths_targets._APP_READONLY_ROWS.pending[2]
+            assert entered.wait(FALLBACK_TIMEOUT_SECS)
+            # An hour on, the next check lists afresh, under a deadline a loaded host meets.
+            self.now += 3600.0
+            monkeypatch.setattr(paths_targets, "_APP_ROWS_BUDGET_SECS", FALLBACK_TIMEOUT_SECS)
+            with caplog.at_level(logging.WARNING, logger="kiro_crew.security.paths"):
+                refusal = security.sensitive_write_path_refusal(inside)
+        finally:
+            held.set()
+            if stuck is not None:
+                stuck.result(FALLBACK_TIMEOUT_SECS)
+        assert refusal and not security.is_unverifiable_path_refusal(refusal)
+        assert len(threads) == 2, "one fresh listing replaced the one that never returned"
+        assert "app-readonly-dirs listing has not returned" in caplog.text
+
+    def test_a_listing_is_not_abandoned_while_the_one_abandoned_before_it_runs(
+        self, home, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        inside = str(_install(home, "demo", ["notes"]) / "notes" / "n.md")
+        # The clock moves hours below: the mask listing taken here stays reused throughout.
+        monkeypatch.setattr(
+            paths_targets,
+            "_APP_ROWS_TTL_SECS",
+            float("inf"),  # flake-ok: an expiry that never comes; nothing waits on it
+        )
+        self._take_the_mask_listing()
+        monkeypatch.setattr(
+            paths_targets,
+            "_APP_ROWS_BUDGET_SECS",
+            0.05,  # flake-ok: every listing is held until the test ends, so each runs out
+        )
+        listed = paths_targets._list_app_readonly_dir_rows
+        held = threading.Event()
+
+        def none_return():
+            assert held.wait(FALLBACK_TIMEOUT_SECS)
+            return listed()
+
+        monkeypatch.setattr(paths_targets, "_list_app_readonly_dir_rows", none_return)
+        started = []
+        try:
+            with caplog.at_level(logging.WARNING, logger="kiro_crew.security.paths"):
+                for _ in range(3):  # the miss, then an hour on twice
+                    refusal = security.sensitive_write_path_refusal(inside)
+                    assert security.is_unverifiable_path_refusal(refusal)
+                    pending = paths_targets._APP_READONLY_ROWS.pending[2]
+                    if pending not in started:
+                        started.append(pending)
+                    self.now += 3600.0
+        finally:
+            held.set()
+            for future in started:
+                future.result(FALLBACK_TIMEOUT_SECS)
+        assert len(started) == 2, "the second stuck listing is kept while the first runs"
+        warned = [
+            r
+            for r in caplog.records
+            if r.name == paths_targets.logger.name
+            and "app-readonly-dirs listing has not returned" in r.getMessage()
+        ]
+        assert len(warned) == 1
+
+    def test_a_replacement_listing_leaves_the_pool_a_worker(self, home, monkeypatch):
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        # A non-gateway process's pool, built for this test so it has exactly that size.
+        monkeypatch.setattr(
+            executors, "_MAX_PATH_RESOLVE_WORKERS", executors._PATH_RESOLVE_WORKERS_DEFAULT
+        )
+        monkeypatch.setattr(executors, "_path_resolve_pool", None)
+        # No child starts in this pool (below): each resolution runs in-process on a submit
+        # worker too, and the warning flag that fallback latches is restored after.
+        monkeypatch.setattr(security.paths, "_child_fallback_warned", True)
+        inside = str(_install(home, "demo", ["notes"]) / "notes" / "n.md")
+        ordinary = str(Path.home() / "notes.md")
+        listed = paths_targets._list_app_readonly_dir_rows
+        held = threading.Event()
+        entered = threading.Semaphore(0)
+        names: list[str] = []
+
+        def none_return():
+            names.append(threading.current_thread().name)
+            entered.release()
+            assert held.wait(FALLBACK_TIMEOUT_SECS)
+            return listed()
+
+        class _NoChild(subprocess_pool_executor._Child):
+            def _spawn(self) -> subprocess.Popen[bytes]:
+                raise OSError("no resolver child in this test")
+
+        started = []
+        with monkeypatch.context() as only_this_pool:  # the shared pool's slots stay real
+            only_this_pool.setattr(subprocess_pool_executor, "_Child", _NoChild)
+            pool = executors.path_resolve_executor()
+        try:
+            # Wait until the pool reports that no child starts, before the first budgeted check.
+            with pytest.raises(OSError, match="could not be started"):
+                pool.realpath_spellings(str(home), timeout=FALLBACK_TIMEOUT_SECS)
+            self._take_the_mask_listing()
+            monkeypatch.setattr(
+                paths_targets,
+                "_APP_ROWS_BUDGET_SECS",
+                0.05,  # flake-ok: every listing is held until the test ends, so each runs out
+            )
+            monkeypatch.setattr(paths_targets, "_list_app_readonly_dir_rows", none_return)
+            assert security.is_unverifiable_path_refusal(
+                security.sensitive_write_path_refusal(inside)
+            )
+            started.append(paths_targets._APP_READONLY_ROWS.pending[2])
+            assert entered.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+            # An hour on, a write check abandons it and lists afresh; it takes the mask
+            # listing first, so take that one under a deadline a loaded host meets.
+            self.now += 3600.0
+            monkeypatch.setattr(paths_targets, "_APP_ROWS_BUDGET_SECS", FALLBACK_TIMEOUT_SECS)
+            self._take_the_mask_listing()
+            monkeypatch.setattr(
+                paths_targets,
+                "_APP_ROWS_BUDGET_SECS",
+                0.05,  # flake-ok: the replacement is held too, so it always runs out
+            )
+            assert security.is_unverifiable_path_refusal(
+                security.sensitive_write_path_refusal(inside)
+            )
+            started.append(paths_targets._APP_READONLY_ROWS.pending[2])
+            assert entered.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+            # Past the mask listing's reuse, a read takes a new one from the pool, within a
+            # deadline a loaded host meets and shorter than the held listings wait.
+            self.now += paths_targets._APP_ROWS_TTL_SECS
+            monkeypatch.setattr(
+                paths_targets,
+                "_APP_ROWS_BUDGET_SECS",
+                10.0,  # flake-ok: lists one app in ms; well under the held listings' wait
+            )
+            refusal = security.sensitive_path_refusal(ordinary)
+        finally:
+            held.set()
+            try:
+                for future in started:
+                    future.result(FALLBACK_TIMEOUT_SECS)
+            finally:
+                pool.shutdown(wait=True)
+        assert refusal is None or not security.is_unverifiable_path_refusal(refusal)
+        assert started[0] is not started[1]
+        assert all(n.startswith("mc-pathres-inline") for n in names), "both on pool workers"
+        assert names[0] != names[1], "each holding a worker of its own"
 
     def test_off_the_loop_every_check_lists_afresh_off_its_thread(self, home, monkeypatch):
         monkeypatch.setenv("KIROCREW_HOME", str(home))

@@ -1310,6 +1310,7 @@ test("registerUpdater owns the preload's update handlers and preserves lazy gate
     disabled: "test-disabled",
     policyGoverned: false,
     overnightFailed: "",
+    installRetryFailed: "",
   });
   assert.deepEqual(h.handlers.get("update:check")(), { ok: true });
   assert.deepEqual(h.handlers.get("update:download")(), { ok: true });
@@ -1502,6 +1503,21 @@ test("an oss build hands the updater no required channel and keeps the switcher"
   assert.equal(h.store.data.updateChannel, "insider");
 });
 
+test("an updater that cannot run the overnight cycle still settles last night's record", () => {
+  // The app already runs 9.8.7, the version last night's failed restart queued.
+  const h = harness({
+    storeValues: {
+      overnightUpdateRecord: { from: "9.8.6", to: "9.8.7", settled: true },
+      overnightUpdateNotice: "9.8.7",
+    },
+    initAutoUpdate() {
+      return updaterHandle();
+    },
+  });
+  h.registerUpdater(h.registrar);
+  assert.equal(h.store.data.overnightUpdateNotice, "", "the stale notice is dropped before any gateway takes it");
+});
+
 test("updater initialization is fail-open and still installs all IPC", async () => {
   const h = harness({
     initAutoUpdate() {
@@ -1520,6 +1536,7 @@ test("updater initialization is fail-open and still installs all IPC", async () 
     disabled: "init-failed",
     policyGoverned: false,
     overnightFailed: "",
+    installRetryFailed: "",
   });
   assert.deepEqual(h.handlers.get("update:check")(), { ok: true });
   assert.deepEqual(h.handlers.get("update:download")(), { ok: true });

@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import AskAgentButton from '../../components/AskAgentButton'
-import reducer, { sseConnected, sseDisconnected, sseStatus } from '../../store/dashboardSlice'
+import reducer, { selectSlotListWaiting, sseConnected, sseDisconnected, sseStatus } from '../../store/dashboardSlice'
 import type { StatusData } from '../../types'
 import { __resetGatewayConnectedForTests, isGatewayConnected } from '../../utils/errorReport'
 import { markGatewayConnected, markGatewayDisconnected } from './gatewayConnectivity'
@@ -45,6 +45,25 @@ describe('gatewayConnectivity helpers', () => {
     expect(state.status?.uptime).toBe('1h')
     expect(state.connected).toBe(false)
     expect(isGatewayConnected()).toBe(false)
+  })
+
+  // The look-preview frame drops every socket frame, so no socket list ever
+  // confirms its fixture list: a wait for one would never end there.
+  it('in the look-preview frame, a connect waits for no socket list', () => {
+    const at = window.location.href
+    const waitsAfterConnect = () => {
+      let state = reducer(undefined, { type: '@@INIT' })
+      const dispatch = (action: Parameters<typeof reducer>[1]) => { state = reducer(state, action) }
+      markGatewayConnected(dispatch as never)
+      return selectSlotListWaiting({ dashboard: state })
+    }
+    try {
+      expect(waitsAfterConnect()).toBe(true)
+      window.history.replaceState(null, '', '/chat?look-preview=1')
+      expect(waitsAfterConnect()).toBe(false)
+    } finally {
+      window.history.replaceState(null, '', at)
+    }
   })
 
   it('moves app embeds\' push channel with the same flag', () => {

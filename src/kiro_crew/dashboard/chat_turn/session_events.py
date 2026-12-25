@@ -42,6 +42,9 @@ if TYPE_CHECKING:
         save_slot_off_loop,
         sel,
     )
+    from kiro_crew.dashboard.chat_turn.background_compaction import (
+        _drop_background_summary,
+    )
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_repeat_loop_notice
     from kiro_crew.dashboard.chat_turn.segment_flush import (
         _TOOL_GROUP_ROLES,
@@ -137,6 +140,8 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         if event.text == "completed":
             _compaction_completed = True
             turn._compaction_completed = _compaction_completed
+            # The session's history changed under its background summary.
+            _drop_background_summary(turn.session_key, "kas_compacted_first")
             _restore_skills_context_after_compaction(turn)
             # The rest of this turn runs on the summary: send the session's
             # pinned memory now, not only on the next prompt. Scheduled, so this
@@ -806,13 +811,17 @@ async def _disarming_first_event_notice(
     A stream that fails or ends before its first event leaves the loop for a
     recovery arm that can wait for a backoff longer than the notice's wait. The
     stream did not stay silent there, so the notice must not land in that wait:
-    this ``finally`` runs before the error or the end reaches the runner.
+    this ``finally`` runs before the error or the end reaches the runner. It closes
+    *events* too, for a runner that leaves this stream early (``_close_event_stream``).
     """
     try:
         async for event in events:
             yield event
     finally:
         _disarm_first_event_notice(turn)
+        close = getattr(events, "aclose", None)
+        if close is not None:
+            await close()
 
 
 def _disarm_first_event_notice(turn: _ChatTurn) -> None:

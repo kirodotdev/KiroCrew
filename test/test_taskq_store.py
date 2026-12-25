@@ -85,6 +85,49 @@ def test_detect_network_filesystem_recognizes_linux_mount_table(
     assert detect_network_filesystem(tmp_path) is None
 
 
+@pytest.mark.parametrize(
+    ("fstype", "verdict", "mode", "warning"),
+    [
+        ("fuse.glusterfs", True, "delete", "is on a network filesystem"),
+        ("fuse.ceph-fuse", True, "delete", "is on a network filesystem"),
+        ("fuse.s3fs", True, "delete", "is on a network filesystem"),
+        ("fuse.a-client-nobody-listed", None, "delete", "could not tell"),
+        ("vboxsf", True, "delete", "is on a network filesystem"),
+        ("gpfs", True, "delete", "is on a network filesystem"),
+        ("beegfs", True, "delete", "is on a network filesystem"),
+        ("a-type-nobody-listed", None, "delete", "could not tell"),
+        ("xfs", False, "wal", None),
+        ("overlay", False, "wal", None),
+        ("fuseblk", False, "wal", None),
+        ("fuse.unionfs", None, "delete", "could not tell"),
+        ("fuse.bindfs", None, "delete", "could not tell"),
+        ("ecryptfs", None, "delete", "could not tell"),
+    ],
+)
+def test_only_a_linux_type_known_to_be_local_gets_wal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fstype: str,
+    verdict: bool | None,
+    mode: str,
+    warning: str | None,
+) -> None:
+    from kiro_crew.taskq import store as store_mod
+
+    monkeypatch.setattr(store_mod.sys, "platform", "linux")
+    monkeypatch.setattr(store_mod, "_linux_mount_type", lambda p: fstype)
+    assert detect_network_filesystem(tmp_path) is verdict
+    s = TaskStore(tmp_path / "t.db").open()
+    try:
+        assert s.journal_mode == mode
+        if warning is None:
+            assert s.warnings == []
+        else:
+            assert len(s.warnings) == 1 and warning in s.warnings[0]
+    finally:
+        s.close()
+
+
 @pytest.mark.parametrize("verdict", [True, False, None])
 def test_detect_network_filesystem_asks_the_windows_volume_type(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, verdict: bool | None

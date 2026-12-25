@@ -1,0 +1,353 @@
+/**
+ * The approval a run's step waits on, as the desktop agent's panel shows it:
+ * its own card face, grown out of the orb, answered here as in any chat.
+ *
+ * - An ordinary approval: the run's Stop in the slot, under it the request in
+ *   full (never cut), then Deny and Allow at the last row's right end. 248 pt
+ *   wide, growing to 340 for a longer request. It spans the face, so a notice
+ *   under it that widens the face keeps Deny and Allow at the face's right
+ *   end.
+ * - An approval that would override a security rule: the 340 pt card. Its
+ *   title is the rule family's line, so the command shows once, in its box.
+ *   Under it the chat's own warning, compact (`DenyOverrideWarning`,
+ *   `role=alert`): `It has not run.`, the command in mono, capped at 96 pt
+ *   with its own scroll and never cut, and the rule's collapsed Details (its
+ *   description and id), then Deny and Choose how to allow (`OverrideScopes`). That control only shows the two
+ *   scopes, in the card's own flow under it, so the panel grows to hold them:
+ *   nothing covers the command, and each scope reads in full. The refused
+ *   command runs only from a scope picked there, one deliberate step away. When
+ *   the server takes one answer only, there is nothing to choose, so that answer
+ *   is the button itself (`OverrideAnswer`).
+ * - A yes that covers more than this call (Trust) says every scope it covers on
+ *   its button, on a line of its own.
+ * - A cloud command that cannot be undone says so over the answers, with the
+ *   reason, and its Allow is outlined, not filled, in every mode, as in the chat.
+ *   A shell call shows its command, and a call titled in the agent's own words
+ *   what the tool says it does.
+ *
+ * The head row (Stop, then Stopping once a Stop is on its way) stays where it
+ * is and holds no words of the request. The request and its answers are the
+ * body under it, one scroll. A card taller than the room keeps Stop in view
+ * and, in a row under the body, Deny; Allow (or Choose how to allow) stays at
+ * the end of what is scrolled, so the person passes the whole request on the
+ * way to it; until the end is in view, words beside Deny say where to go. A
+ * card that fits keeps the two side by side (`useTooTall`).
+ *
+ * Nothing in the card takes the focus when it comes, so a stray Enter allows
+ * nothing. Allow, the two scopes and a rule's one answer take no press for `ARM_MS` after the
+ * control appears, moves or comes into view (`usePressArm`), so the scopes wait out
+ * the time again once they show; Deny and Choose how to allow always take
+ * one, but for Deny the rest of a double-click that began on Allow or a scope. From the person's Stop on, the card is locked
+ * (`DesktopAgentPanel.cardsOpen`): the Stop refuses it at the gateway, and an
+ * Allow sent before that lands would let the run act.
+ */
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { CheckCircle, ChevronDown, Clock, ShieldAlert } from 'lucide-react'
+import { Btn } from '../../components/ui'
+import ErrorNotice from '../../components/ErrorNotice'
+import { CompactCommandBox, DenyOverrideWarning, denyOverrideFamilyLine, denyOverrideSessionLabel, denyOverrideSessionScope, type DenyOverrideAction } from '../../components/DenyOverrideDropdown'
+import { approvalBtnClass, callPayload, type useToolApproval } from '../../components/chat-input/approval'
+import { coversIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { HighRiskLine } from '../../components/HighRiskLine'
+import { cn } from '../../lib/utils'
+import { showInvisible } from '../../utils/invisibleText'
+import { spawnApprovalParts } from '../../utils/spawnApprovalText'
+import { isToolPurposeKey } from '../../utils/toolPurpose'
+import { ArmFade, COMMITS, usePressArm, type PressArm } from '../../components/pressArm'
+import { CARD_BUTTON, CARD_BUTTON_SM, CARD_BUTTON_TONE, CARD_FOCUS, CARD_ROOT } from '../../components/compactCard'
+import { edgeAttrs, edgeMask } from '../../components/chat-input/CuedScrollBox'
+import { useScrollEdgesY } from '../../hooks/useScrollEdges'
+import { i18nT } from '../../i18n/t'
+import type { DesktopAgentPanel } from './useDesktopAgentPanel'
+
+export type Approval = ReturnType<typeof useToolApproval>
+
+/** The card's title: the request, or for a security rule's card what the
+ *  rule protects, since its request is the command, which the card shows
+ *  once, in its box. */
+function approvalTitle(approval: Approval): string {
+  if (approval.approvalDenyRule) return denyOverrideFamilyLine(approval.approvalDenyFamily)
+  // A held sub-agent start: its task, over the line that says what it is.
+  return approval.approvalSpawnReason ? spawnApprovalParts(approval.approvalLabel).task : approval.approvalLabel
+}
+
+/** The call the card names under its title. On a security rule's card the
+ *  request, when no command came with the rule, so no box shows it. On any
+ *  other, what the tool itself says it does, when the title is the agent's own
+ *  words for it and no box shows the command. '' when the title says it. */
+function approvalCall(approval: Approval): string {
+  if (approval.approvalDenyRule) return approval.approvalDenyCommand ? '' : approval.approvalLabel
+  const { approvalLabel: label, approvalLabelRaw: raw, approvalPurpose: purpose } = approval
+  return !approvalBoxes(approval).length && purpose && label === purpose.trim() && raw !== label ? raw : ''
+}
+
+/** A first-use AWS card, whose text is the gateway's own: the account and role
+ *  the call resolved to, which every form of the card shows (`aws_card_mark`). */
+const namesAccount = (approval: Approval): boolean => approval.pendingApproval?.meta?.aws_first_use === '1'
+
+/** *payload* with no word on why the agent makes the call (`isToolPurposeKey`): it
+ *  is no argument of the tool, and the title says it. '' with nothing left. */
+function withoutPurpose(payload: string): string {
+  try {
+    const args: unknown = JSON.parse(payload)
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return payload
+    const own = Object.entries(args).filter(([key]) => !isToolPurposeKey(key))
+    return own.length === Object.keys(args).length ? payload : own.length > 0 ? JSON.stringify(Object.fromEntries(own)) : ''
+  } catch {
+    return payload
+  }
+}
+
+/** What a card shows of its call in boxes, each with its name: a
+ *  first-use AWS card's text, or a shell call's command, unless the title is
+ *  that command with no character a title cannot show, and the call's other
+ *  arguments, a working directory say, as the chat's card does. */
+function approvalBoxes(approval: Approval): { name: string; text: string }[] {
+  const { approvalLabel: label, approvalToolInput: input, approvalFullCommand: command } = approval
+  const args = (shown: string) => ({ name: i18nT('components.chatInput.approval_input_label'), text: withoutPurpose(callPayload(true, shown, input)) })
+  // A rule's command is in the warning's own box.
+  if (approval.approvalDenyRule) return approval.approvalIsShell && approval.approvalDenyCommand ? [args(approval.approvalDenyCommand)].filter(box => box.text) : []
+  if (namesAccount(approval)) return [{ name: label, text: input }]
+  if (!approval.approvalIsShell) return []
+  const titled = label === command && showInvisible(command) === command
+  return [
+    { name: i18nT('components.chatInput.approval_command_key'), text: titled ? '' : command },
+    args(command),
+  ].filter(box => box.text)
+}
+
+/** What the page says as the card comes: its title, then the call it names. */
+export function approvalSaid(approval: Approval): string {
+  const call = approvalCall(approval)
+  return call ? `${approvalTitle(approval)} ${call}` : approvalTitle(approval)
+}
+
+/** A scope's look: a full-width row whose words wrap, so a long scope reads
+ *  in full in the card's width. */
+const SCOPE = 'w-full items-start justify-start gap-1.5 rounded-lg px-2.5 py-1 text-left text-[12px] leading-4 font-medium break-words'
+
+interface OverrideScopesProps {
+  arm: PressArm
+  family?: string
+  locked: boolean
+  /** The scopes show. The card holds it, so showing them renders the card
+   *  and its arm sees the new size. */
+  open: boolean
+  onOpen: (open: boolean) => void
+  /** Sends a scope's decision. */
+  onPick: (action: DenyOverrideAction) => void
+  /** Deny, the row's first control, unless the card shows it under its body. */
+  deny: ReactNode
+}
+
+/** Deny and Choose how to allow, then the two scopes it shows: Allow once
+ *  first, the narrower grant, then Allow for this session, named for the
+ *  rule's family. In flow, not a menu over the card. */
+function OverrideScopes({ arm, family, locked, open, onOpen, onPick, deny }: OverrideScopesProps) {
+  const list = useId()
+  const box = useRef<HTMLDivElement>(null)
+  // A card taller than the room scrolls its body: the scopes come into view.
+  useEffect(() => { if (open) box.current?.scrollIntoView?.({ block: 'nearest' }) }, [open])
+  const waiting = !arm.armed
+  const scope = (action: DenyOverrideAction, Icon: typeof Clock, words: string, testId: string) => (
+    <Btn type="button" {...COMMITS} onClick={arm.press(() => onPick(action))} disabled={locked} aria-disabled={waiting || undefined} className={cn(SCOPE, CARD_BUTTON_TONE)} data-testid={testId}>
+      <Icon size={12} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+      <span className="min-w-0">{words}</span>
+    </Btn>
+  )
+  return (
+    <>
+      <div className="flex flex-wrap justify-end gap-1.5 pt-1 pr-2 pb-2 pl-3">
+        {deny}
+        <Btn
+          type="button"
+          onClick={() => onOpen(!open)}
+          disabled={locked}
+          aria-expanded={open}
+          aria-controls={list}
+          className={cn(approvalBtnClass, CARD_BUTTON_SM, CARD_BUTTON_TONE)}
+          data-testid="deny-override-trigger"
+        >
+          <ShieldAlert size={12} className="shrink-0 text-warn" aria-hidden="true" />
+          {i18nT('components.denyOverride.override')}
+          <ChevronDown size={12} className={`shrink-0 ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </Btn>
+      </div>
+      {open && (
+        <div ref={box} id={list} role="group" aria-label={i18nT('components.denyOverride.override')} className="pr-2.5 pb-2 pl-18" data-testid="deny-override-scopes">
+          <ArmFade arm={arm} className="w-full flex-col gap-1">
+            {scope('deny_override_once', CheckCircle, i18nT('components.denyOverride.allow_once'), 'deny-override-once')}
+            {scope('deny_override_session', Clock, denyOverrideSessionLabel(family), 'deny-override-session')}
+          </ArmFade>
+        </div>
+      )}
+    </>
+  )
+}
+
+/** A yes that says all it covers: as wide as the card, its words wrapped. */
+const LONG_ANSWER = 'h-auto max-w-full justify-start py-1 text-left leading-4 whitespace-normal break-words'
+
+/** The row of a security rule's card whose server takes one answer: Deny, then
+ *  that answer, which names every scope it covers. */
+function OverrideAnswer({ arm, only, words, locked, onPick, deny }: { arm: PressArm; only: 'once' | 'session'; words: string; locked: boolean; onPick: (action: DenyOverrideAction) => void; deny: ReactNode }) {
+  return (
+    <div className="flex flex-wrap justify-end gap-1.5 pt-1 pr-2 pb-2 pl-3">
+      {deny}
+      <ArmFade arm={arm} className={only === 'session' ? 'w-full justify-end' : ''}>
+        <Btn type="button" {...COMMITS} onClick={arm.press(() => onPick(only === 'once' ? 'deny_override_once' : 'deny_override_session'))} disabled={locked} aria-disabled={!arm.armed || undefined} className={cn(approvalBtnClass, CARD_BUTTON_SM, CARD_BUTTON_TONE, LONG_ANSWER)} data-testid={`deny-override-${only}`}>
+          <ShieldAlert size={12} className="mt-0.5 shrink-0 self-start text-warn" aria-hidden="true" />
+          <span className="min-w-0">{words}</span>
+        </Btn>
+      </ArmFade>
+    </div>
+  )
+}
+
+/** Whether the card's body holds more than the card has room for with Deny and
+ *  Allow in one row. Read before a paint, and again as the body or what it
+ *  holds changes size. *foot*, the row Deny takes then, counts as room: the
+ *  two rows are one again only once what the body holds got shorter and fits,
+ *  so the card never goes back and forth between them. */
+function useTooTall() {
+  const [tall, setTall] = useState(false)
+  const body = useRef<HTMLDivElement | null>(null)
+  const content = useRef<HTMLDivElement | null>(null)
+  const foot = useRef<HTMLDivElement | null>(null)
+  /** What the body held as Deny left its row. */
+  const held = useRef<number | null>(null)
+  const look = useCallback(() => {
+    const el = body.current
+    if (!el) return
+    const holds = el.scrollHeight
+    const fits = holds <= el.clientHeight + (foot.current?.offsetHeight ?? 0) + 1
+    if (!foot.current) {
+      held.current = null
+      if (!fits) setTall(true)
+      return
+    }
+    held.current ??= holds
+    if (fits && holds < held.current) setTall(false)
+  }, [])
+  useLayoutEffect(look, [look, tall])
+  useLayoutEffect(() => {
+    if (typeof ResizeObserver !== 'function') return
+    const sizes = new ResizeObserver(look)
+    for (const box of [body.current, content.current]) if (box) sizes.observe(box)
+    return () => sizes.disconnect()
+  }, [look])
+  return { tall, body, content, foot }
+}
+
+export interface ApprovalCardProps {
+  approval: Approval
+  panel: DesktopAgentPanel
+  /** The head row's first control, in the slot: the run's Stop. */
+  lead?: ReactNode
+}
+
+/** The card for `approval.pendingApproval`. Keyed by its request
+ *  (`approval.approvalKey`), so a new request arms again. The body scrolls
+ *  with its scrollbar hidden at rest, so it fades the edge that hides more of
+ *  it (`edgeMask`): a cut never reads as the end of what the person is asked
+ *  to allow. */
+export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
+  const arm = usePressArm()
+  const [scopes, setScopes] = useState(false)
+  const { approvalDenyRule: denyRule, approvalDenyFamily: family, approvalDenyCommand: command, approvalDenyDetail: detail, approvalDenyOnly: only, approvalSessionAllow: sessionAllow } = approval
+  const covers = sessionAllowLabel(sessionAllow)
+  // A cloud command that cannot be undone: the gateway's word for this one call
+  // (`soft_confirm`), or the scopes a yes covers under Trust. Its Allow is never
+  // the filled button, as in the chat.
+  const risky = !denyRule && (!!approval.approvalSoftConfirm || coversIrreversible(sessionAllow))
+  const boxes = approvalBoxes(approval)
+  const locked = approval.approvalSubmitting || panel.stopping
+  const waiting = !arm.armed
+  const decide = (action: string) => { if (panel.cardsOpen()) approval.handleApprovalAction(action) }
+  const answer = denyRule ? CARD_BUTTON_SM : CARD_BUTTON
+  const [attachBody, bodyEdges, , attachBodyContent] = useScrollEdgesY<HTMLDivElement>()
+  const { tall, body, content, foot } = useTooTall()
+  const setBody = useCallback((el: HTMLDivElement | null) => { body.current = el; attachBody(el) }, [body, attachBody])
+  const setContent = useCallback((el: HTMLDivElement | null) => { content.current = el; attachBodyContent(el) }, [content, attachBodyContent])
+  const denyButton = (
+    <Btn type="button" onClick={arm.beside(() => decide('rejected'))} disabled={locked} className={`${answer} ${CARD_BUTTON_TONE}`} {...CARD_FOCUS} data-testid="desktop-agent-deny">
+      {i18nT('desktopAgent.panel.deny')}
+    </Btn>
+  )
+  return (
+    <div
+      ref={arm.ref}
+      {...CARD_ROOT}
+      className={`flex min-h-0 flex-col ${denyRule ? 'w-85 max-w-full' : 'max-w-full min-w-60'}`}
+      data-testid="desktop-agent-approval"
+      data-deny-override={denyRule ? 'true' : 'false'}
+      data-armed={arm.armed ? 'true' : 'false'}
+      data-too-tall={tall ? 'true' : 'false'}
+    >
+      {lead && <div className="flex h-9 shrink-0 items-center pr-2 pl-10" data-testid="desktop-agent-approval-head">{lead}</div>}
+      <div ref={setBody} className={`min-h-0 overflow-y-auto ${edgeMask(bodyEdges)}`} {...edgeAttrs(bodyEdges)} data-testid="desktop-agent-approval-body">
+        <div ref={setContent}>
+          <p className={`${lead ? '' : 'pt-2.25 '}pr-2.5 pl-18 text-[13px] leading-4.5 font-medium break-words whitespace-pre-wrap ${denyRule ? 'text-warn-text' : 'text-text-strong'}`} data-testid="desktop-agent-approval-request">
+            {approvalTitle(approval)}
+            {approvalCall(approval) && (
+              <span className="block font-normal text-text" data-testid="desktop-agent-approval-call">{approvalCall(approval)}</span>
+            )}
+          </p>
+          {denyRule && <DenyOverrideWarning compact rule={denyRule} family={family} detail={detail} command={command} irreversible={approval.approvalDenyIrreversible} className="pt-0.5 pr-2.5 pb-1.5 pl-18 leading-4" />}
+          {boxes.map(({ name, text }) => (
+            <div key={name} className="pt-1 pr-2.5 pl-18">
+              {/* Two boxes say which is which; the box itself carries the name. */}
+              {(boxes.length > 1 || denyRule) && <span aria-hidden="true" className="block pb-0.5 text-[11px] leading-4 text-muted first-letter:uppercase">{name}</span>}
+              <CompactCommandBox command={text} label={name} />
+            </div>
+          ))}
+          {risky && <div role="alert" className="pt-1 pr-2.5 pl-18 text-[12px] leading-4 text-text" data-testid="desktop-agent-approval-risk"><HighRiskLine why={approval.approvalSoftConfirmWhy} session={!!covers} /></div>}
+          {approval.approvalSpawnReason && <p className="m-0 pt-1 pr-2.5 pl-18 text-[12px] leading-4 break-words text-warn-text" data-testid="desktop-agent-approval-spawn">{approval.approvalSpawnReason}</p>}
+          {denyRule && only ? (
+            <OverrideAnswer arm={arm} only={only} words={only === 'once' ? i18nT('components.chatInput.allow_once') : denyOverrideSessionScope(family, approval.approvalDenySession)} locked={locked} onPick={decide} deny={tall ? null : denyButton} />
+          ) : denyRule ? (
+            <OverrideScopes arm={arm} family={family} locked={locked} open={scopes} onOpen={setScopes} onPick={decide} deny={tall ? null : denyButton} />
+          ) : (
+            <div className="flex flex-wrap justify-end gap-1.5 pt-1 pr-2 pb-2 pl-18">
+              {!tall && denyButton}
+              <ArmFade arm={arm} className={covers ? 'w-full justify-end' : 'gap-1.5'}>
+                <Btn primary={!risky} type="button" {...COMMITS} onClick={arm.press(() => decide('approved'))} disabled={locked} aria-disabled={waiting || undefined} className={cn(answer, covers && LONG_ANSWER, risky && CARD_BUTTON_TONE)} data-testid="desktop-agent-allow">
+                  {covers || i18nT(approval.approvalSoftConfirm ? 'components.chatInput.allow_once' : 'desktopAgent.panel.allow')}
+                </Btn>
+              </ArmFade>
+            </div>
+          )}
+        </div>
+      </div>
+      {tall && (
+        <div ref={foot} className="flex shrink-0 items-center justify-end gap-2 pt-1.5 pr-2 pb-2 pl-10" data-testid="desktop-agent-approval-foot">
+          {/* Two lines at most, no taller than Deny. */}
+          {bodyEdges.bottom && <span className="min-w-0 flex-1 text-[11px] leading-3.5 text-muted" data-testid="desktop-agent-allow-at-end">{i18nT('desktopAgent.panel.allow_at_end')}</span>}
+          {denyButton}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Why the last answer did not land, or what it did: under the card while it
+ *  waits, and on the run's face once it is gone. Nothing at all without a
+ *  notice, so the box around it stays empty and holds no width on the face.
+ *  The error is the panel's own sentence, which reads in full on two or three
+ *  lines in every shipped language. */
+export function ApprovalNotices({ approval }: { approval: Approval }) {
+  const { approvalNotice: notice, approvalNoticeKind: noticeKind } = approval
+  // The chat's own words for it name a console this window does not have.
+  const failed = noticeKind === 'error' && notice ? i18nT('desktopAgent.panel.answer_not_sent') : null
+  const settled = noticeKind !== 'error' && notice ? notice : null
+  if (!failed && !settled) return null
+  return (
+    // No hand-off: the request field's unsent words (`panel.text`); the hand-off
+    // would load the chat page over this window. The card stays pending for
+    // another try.
+    <div className="shrink-0 pr-3 pb-2 pl-18">
+      <ErrorNotice variant="inline" message={failed} onDismiss={() => approval.setApprovalNotice(null)} testId="desktop-agent-approval-error" />
+      {settled && <div className="text-[12px] text-muted" role="status" data-testid="desktop-agent-approval-status">{settled}</div>}
+    </div>
+  )
+}

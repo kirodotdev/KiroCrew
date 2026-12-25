@@ -983,6 +983,75 @@ def test_a_carried_attempt_is_bounded_and_dropped_when_the_row_never_starts() ->
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(60)
+@pytest.mark.parametrize("follows", [True, False])
+async def test_a_queued_member_keeps_the_follow_flag_its_route_read(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, follows: bool
+) -> None:
+    """Two members of one call; the stagger queues the second. The pump starts it later
+    on a record of its own, outside the route's context, with what the route read of the
+    issuing turn: whether it follows its chat's mode. The first starts at once with it."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import deny_override
+
+    key = "cron:j1:r1"
+    sessions = _new_sessions()
+    mgr = await _real_manager(monkeypatch)
+    state = _make_state(tmp_path)
+    state.sessions = sessions
+    state.subagents = mgr
+    read = MagicMock(return_value=follows)
+    monkeypatch.setattr(deny_override, "spawned_child_follows_chat_mode", read)
+    try:
+        await sessions.get_or_create(key)
+        _prompt_in_flight(sessions, key)
+        ids = [await _post_member(state, key, "call1", monkeypatch) for _ in range(2)]
+        queued_at_post = mgr.get(ids[1]) is None
+        # The turn ends before the member starts: only the route's read counts.
+        read.return_value = not follows
+        await _start_the_queue(mgr, ids)
+        first, later = (mgr.get(aid) for aid in ids)
+    finally:
+        await _stop_manager(mgr)
+
+    assert queued_at_post, "the stagger did not queue the second member"
+    assert later._deny_follows_chat_mode is follows
+    assert first._deny_follows_chat_mode is follows
+    assert mgr._queued_spawn_follows == {}, "a started member's carried flag was kept"
+
+
+def test_a_carried_follow_flag_is_bounded_and_dropped_when_the_row_never_starts() -> None:
+    """``SubagentManager.carry_spawn_follows`` keeps the bound and the drop of
+    ``carry_spawn_attempt``. A dropped member follows no mode; a member already started
+    gets the flag on its live record."""
+    from overload_fakes import mock_ctx, mock_sessions
+
+    from kiro_crew.dashboard.deny_override import spawn_mode
+    from kiro_crew.subagent import SubagentInfo, SubagentManager
+    from kiro_crew.subagent_parts.run_limits import _QUEUED_SPAWN_ATTEMPT_LIMIT as LIMIT
+
+    mgr = SubagentManager(sessions=mock_sessions(), ctx_builder=mock_ctx(), max_concurrent=3)
+    state = object()
+    for n in range(LIMIT + 1):
+        mgr.carry_spawn_follows(f"m{n}", state)
+    assert mgr.spawn_dashboard_state is state
+    assert len(mgr._queued_spawn_follows) == LIMIT
+    assert mgr._take_spawn_follows("m0", True) is False, "past the bound: follows no mode"
+    mgr._forget_pending_start("m5")
+    assert mgr._take_spawn_follows("m5", True) is False
+    assert mgr._take_spawn_follows("m6", True) is True
+    assert mgr._take_spawn_follows("m6", True) is False, "taken once"
+    assert mgr._take_spawn_follows("m7", False) is False, "its own spawn says it does not"
+    with spawn_mode(state, True):
+        assert mgr._take_spawn_follows("m7", False) is True, "its own spawn says it does"
+    live = SubagentInfo(id="live", task="t")
+    mgr._agents["live"] = live
+    mgr.carry_spawn_follows("live", state)
+    assert live._deny_follows_chat_mode is True and "live" not in mgr._queued_spawn_follows
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
 async def test_a_queued_member_stopped_before_it_starts_is_delivered_not_lost(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

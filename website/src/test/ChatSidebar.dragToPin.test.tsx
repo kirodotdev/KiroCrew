@@ -22,7 +22,7 @@
  * stubbed, as in ChatSidebar.dragFreezeOrder.test.tsx. The geometry that
  * stamps `pinPlace` is pinned in ChatSidebar.collisionPinned.test.ts.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -42,6 +42,8 @@ const dnd = vi.hoisted(() => ({
 
 /** The rows the fake gateway answers a re-read with. */
 const gw = vi.hoisted(() => ({ slots: [] as unknown[] }))
+/** The saved sort. Manual unless a case says otherwise. */
+const SORT = vi.hoisted(() => ({ config: { dashboard: { session_sort: 'manual' } } as Record<string, unknown> }))
 
 vi.mock('@dnd-kit/core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@dnd-kit/core')>()
@@ -77,7 +79,9 @@ vi.mock('../api/client', async (importOriginal) => {
       // A failed write re-reads the rows; the gateway still holds the fixture.
       chatSlots: vi.fn(async () => structuredClone(gw.slots)),
       chatFolders: vi.fn().mockResolvedValue([]),
-      kirocrewConfig: vi.fn().mockResolvedValue({}),
+      // Manual: a joining pin lands where it was dropped only in the person's
+      // own pinned order; every other sort orders the pinned rows itself.
+      kirocrewConfig: vi.fn(async () => SORT.config),
       sessionsSearch: vi.fn().mockResolvedValue({ sessions: [] }),
       setPinnedOrder: vi.fn(),
       setSlotPin: vi.fn(),
@@ -99,7 +103,7 @@ import ChatSidebar, { sidebarCollision } from '../pages/ChatSidebar'
 import { SessionDragGhost } from '../pages/chat-sidebar/dnd/targets'
 import { api, ApiError } from '../api/client'
 import type { ChatSlot } from '../types'
-import type { RootState } from '../store'
+import { store as appStore, type RootState } from '../store'
 
 const slot = (key: string, lastTs: string, pinned: boolean, pinRank: number | null = null, folder?: string): ChatSlot => ({
   key, title: `${key} title`, messages: 1, running: false, mode: '', created: lastTs, last_ts: lastTs,
@@ -130,7 +134,7 @@ function renderSidebar(slots: ChatSlot[]) {
     } as unknown as RootState['chat'],
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  qc.setQueryData(['kirocrewConfig'], {})
+  qc.setQueryData(['kirocrewConfig'], SORT.config)
   const tree = (s: ChatSlot[]) => (
     <QueryClientProvider client={qc}>
       <Provider store={store}>
@@ -198,6 +202,7 @@ const orderWrites = () => vi.mocked(api.setPinnedOrder).mock.calls
 
 beforeEach(() => {
   localStorage.clear()
+  SORT.config = { dashboard: { session_sort: 'manual' } }
   localStorage.setItem('mc-session-stale-collapse-ms', '0')
   let rev = 1
   vi.mocked(api.setPinnedOrder).mockReset().mockImplementation(async (keys: string[]) => ({ ok: true, order: keys, rev: ++rev }))
@@ -208,6 +213,8 @@ beforeEach(() => {
   dnd.over = null
   dnd.collisions = null
 })
+
+afterEach(() => { vi.restoreAllMocks() })
 
 describe('drag to pin', () => {
   it('pins a session dropped on the lower half of the last pinned row, last in the pinned order', async () => {
@@ -272,6 +279,41 @@ describe('drag to pin', () => {
     await act(async () => { answer() })
     await waitFor(() => expect(orderWrites()).toEqual([['a', 'c', 'b']]))
     await orderSettled(store)
+  })
+
+  it('only pins under an automatic sort: no place, no order write', async () => {
+    SORT.config = {}
+    renderSidebar(SLOTS)
+    drop('d', 'a', { place: 'before' })
+    await waitFor(() => expect(vi.mocked(api.setSlotPin).mock.calls).toEqual([['d', true]]))
+    // Drained: a later drop's writes would queue behind any this one made.
+    drop('c', 'a', { place: 'after' })
+    await waitFor(() => expect(vi.mocked(api.setSlotPin).mock.calls).toEqual([['d', true], ['c', true]]))
+    expect(orderWrites()).toEqual([])
+  })
+
+  it('shows a pin failure under an automatic sort and clears it when the drop is retried', async () => {
+    SORT.config = {}
+    vi.mocked(api.setSlotPin).mockRejectedValueOnce(new ApiError(500, 'boom'))
+    const { store, rerenderFromStore } = renderSidebar(SLOTS)
+    // Pin reconciliation reads the app singleton; point it at this test's Provider store.
+    vi.spyOn(appStore, 'getState').mockImplementation(store.getState)
+    drop('c', 'a', { place: 'after' })
+    expect(await screen.findByText("The move wasn't saved, so the last saved order is back. Try the move again.")).toBeTruthy()
+    expect(store.getState().dashboard.slots.find(s => s.key === 'c')?.pinned).toBe(false)
+    rerenderFromStore()
+
+    let answer!: () => void
+    vi.mocked(api.setSlotPin).mockImplementationOnce(() => new Promise(resolve => {
+      answer = () => resolve({ ok: true, pinned: true, changed: true })
+    }))
+    drop('c', 'a', { place: 'after' })
+    expect(screen.queryByTestId('pinned-order-error')).toBeNull()
+    await waitFor(() => expect(vi.mocked(api.setSlotPin).mock.calls).toEqual([['c', true], ['c', true]]))
+    await act(async () => { answer() })
+    expect(store.getState().dashboard.slots.find(s => s.key === 'c')?.pinned).toBe(true)
+    expect(screen.queryByTestId('pinned-order-error')).toBeNull()
+    expect(orderWrites()).toEqual([])
   })
 
   it('sends no order for a refused pin and says the move was not saved', async () => {

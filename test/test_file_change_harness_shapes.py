@@ -18,6 +18,7 @@ import pytest
 from kiro_crew.acp._dispatch_parts.session_update_parser import parse_session_update
 from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_CALL_UPDATE
 from kiro_crew.dashboard.chat_runner import _client_cwd, _snapshot_tool_writes
+from kiro_crew.dashboard.chat_turn.file_changes import _prepare_file_changes
 
 _FRAMES = Path(__file__).parent / "fixtures" / "acp_frames"
 
@@ -112,6 +113,38 @@ def test_deepseek_write_snapshots_the_file(tmp_path: Path) -> None:
     assert [(Path(s["path"]), s["content"]) for _, s in snaps] == [
         (tmp_path / "written.txt", "old\n")
     ]
+
+
+@pytest.mark.parametrize(
+    ("fixture", "call_id"),
+    [
+        ("antigravity/turn-live-tools.jsonl", "call-3"),
+        ("antigravity/turn-live-1.5.2-tools.jsonl", "call-2"),
+    ],
+)
+def test_antigravity_edit_file_snapshots_the_file_and_builds_its_card(
+    tmp_path: Path, fixture: str, call_id: str
+) -> None:
+    decoy = tmp_path / "decoy.txt"
+    decoy.write_text("decoy\n")
+    snaps = _replay(fixture, "<workspace>", tmp_path, str(tmp_path))
+    # "Run edit_file?" carries the edit's arguments; "Running edit_file" sends
+    # ``{file_path}`` alone, which is not a write.
+    assert [c for c, _ in snaps] == [call_id], "the edit_file call recorded no snapshot"
+    (snap,) = [s for _, s in snaps]
+    assert Path(snap["path"]) == decoy and snap["content"] == "decoy\n"
+    # The write lands; the turn-end flush builds the card from the snapshot.
+    decoy.write_text("captured\n")
+    meta, _demoted, _dropped = _prepare_file_changes([snap])
+    assert [(Path(c["path"]), c["before"], c["after"]) for c in meta["file_changes"]] == [
+        (decoy, "decoy\n", "captured\n")
+    ]
+
+
+def test_antigravity_create_file_ask_records_nothing(tmp_path: Path) -> None:
+    # ``Run create_file?`` is swept failed after a step under another id writes
+    # the file, so a snapshot under its id would show as a failed write.
+    assert _replay("antigravity/new-file-live.jsonl", "<workspace>", tmp_path, str(tmp_path)) == []
 
 
 def test_mimocode_notebook_edit_snapshots_the_notebook(tmp_path: Path) -> None:

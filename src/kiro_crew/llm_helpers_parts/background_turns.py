@@ -141,7 +141,7 @@ async def _fresh_member_conversation(client: Any, key: str) -> bool:
     return True
 
 
-def _raise_if_unfinished(event: object, text: str) -> None:
+def _raise_if_unfinished(event: object, text: str, *, limits_fail: bool = False) -> None:
     """Raise when the backend never finished the turn, so its text is cut off.
 
     The session handle ends a turn its backend did not finish within the turn
@@ -150,16 +150,20 @@ def _raise_if_unfinished(event: object, text: str) -> None:
     a one-liner would return the partial text as its answer. Raising runs the
     caller's failure path instead. The error is the prompt-timeout error, carrying
     the partial text, and it is not transient: a retry would wait out the same
-    stalled backend again.
+    stalled backend again. With *limits_fail*, a turn cut at its token or request cap
+    raises too.
     """
     from kiro_crew.agent_sdk.drivers.acp_vocab import (
+        LIMIT_STOP_REASONS,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         AcpTimeoutError,
     )
 
     stop_reason = str(getattr(event, "stop_reason", "") or "")
-    if stop_reason not in (STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER):
+    if stop_reason not in (STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER) and not (
+        limits_fail and stop_reason in LIMIT_STOP_REASONS
+    ):
         return
     error = AcpTimeoutError(
         text,
@@ -233,6 +237,8 @@ async def run_bg_oneliner(
     start_priority: StartPriority = StartPriority.BACKGROUND,
     memory_gate: bool = True,
     confirm_session: Callable[[Any], Awaitable[None]] | None = None,
+    prompt_gate: Callable[[], None] | None = None,
+    limits_fail: bool = False,
 ) -> str:
     """Stream a single prompt through an ephemeral background session and return
     the accumulated text.
@@ -241,6 +247,9 @@ async def run_bg_oneliner(
     set and before anything is sent; raising refuses the turn, and the session
     is destroyed as after any other failure. For a caller that must judge what
     this session itself consumed, which a check before acquisition cannot see.
+    ``prompt_gate`` is handed to the session's prompt, which calls it as close to
+    the write as the session allows (under the write lock on a Kiro handle); a
+    raise there ends the turn with nothing sent.
 
     ``start_priority`` orders the session's start; FOREGROUND only for a caller a
     person is waiting on (rule: ``kiro_crew.start_priority``). A BACKGROUND call
@@ -278,6 +287,10 @@ async def run_bg_oneliner(
     ``retry_rejected_model=False`` disables the extra reactive model call for a
     caller that accounts each attempt against a hard call budget. Neither changes
     the configured-model resolution or the default behavior of other callers.
+
+    ``limits_fail=True`` raises for a turn cut at its token or request cap instead
+    of returning the cut text: for a caller whose JSON parser could take a record
+    nested in the cut object for the answer.
     """
     # Pinned before the acquisition, which is itself a suspension point: a slot
     # reset, switch or compaction meanwhile gives the successor a new ACP session
@@ -348,7 +361,10 @@ async def run_bg_oneliner(
         # quoted history, not an attachment. Inlining it would send image blocks
         # that a text-only background model rejects, so the turn goes out
         # text-only; the scrub only swaps a readable reference for the marker.
-        async for event in session.prompt(strip_image_refs(prompt), allow_image=False):
+        prompt_kwargs: dict[str, Any] = {"allow_image": False}
+        if prompt_gate is not None:
+            prompt_kwargs["prompt_gate"] = prompt_gate
+        async for event in session.prompt(strip_image_refs(prompt), **prompt_kwargs):
             text = refusal.fold(event, text)
             if event.kind == EVENT_TEXT_CHUNK:
                 if max_output_bytes is not None:
@@ -392,7 +408,7 @@ async def run_bg_oneliner(
                     source=sel_source or "bg_oneliner",
                 )
             elif event.kind == EVENT_COMPLETE:
-                _raise_if_unfinished(event, text)
+                _raise_if_unfinished(event, text, limits_fail=limits_fail)
                 break
         # kiro-cli's [STEERING steer-…] ack is protocol, not the answer.
         from kiro_crew.messaging.driver import strip_steering_markers
@@ -883,6 +899,10 @@ async def background_turn(
     (:func:`_refuse_while_memory_critical`).
     """
     from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY  # circular import
+    from kiro_crew.session_background import leave_unanswered_prompt
+
+    # Function-local: a module-level name here would join the facade's served surface.
+    from kiro_crew.tracing.turn_anomalies import nobody_waits
 
     key = session_key or BACKGROUND_KEY
     # Pinned before the first suspension point: the owning slot can be reset or
@@ -1044,7 +1064,11 @@ async def background_turn(
     # saw fail, or one a cancel or timeout cut, reports no interaction event.
     block_completed = False
     try:
-        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
+        if key == BACKGROUND_KEY:
+            await leave_unanswered_prompt(client)
+        # The caller collects this turn's reply for its own work (a memory pass, its
+        # judges, a channel chat's title), so no person waits on what the turn shows.
+        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND), nobody_waits():
             yield client
         block_completed = True
     finally:

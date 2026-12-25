@@ -38,9 +38,6 @@ const WORKER_AUTO = 'auto'
  *  picker offers it first, then a few steps up to the server's ceiling of 32. */
 const NO_WORKER_LIMIT = '0'
 const MAX_WORKERS_OPTIONS = [NO_WORKER_LIMIT, '1', '2', '3', '4', '6', '8', '12', '16', '24', '32']
-/** What that 0 holds the Bot to while Workers can conduct is on: the server's
- *  `BOT_MAX_WORKERS_CONDUCTING` (`config/sections_session.py`). */
-const CONDUCTING_WORKER_LIMIT = 4
 
 /** The record's "inherit the install's harness" spelling for `acp_backend`. */
 const INHERIT_HARNESS = ''
@@ -124,11 +121,15 @@ function withCurrent(options: string[], value: string): string[] {
  * notice shown, until the person goes back: a save can be refused (a stale
  * permission) and a page that popped would have carried that away.
  */
-export default function CrewProfileSettings({ member, slotKey, waiting = false, onStartersDraftChange }: {
+export default function CrewProfileSettings({ member, slotKey, waiting = false, onStartersDraftChange, openSetting, onSettingOpened }: {
   member: MemberRosterRow
   slotKey?: string | null
   /** The starters box's unsaved draft and in-flight save, for the host's leave guards. */
   onStartersDraftChange?: (dirty: boolean, busy: boolean) => void
+  /** Open the Settings page on this setting once, on mount (a refusal card's link). */
+  openSetting?: Setting
+  /** Called once `openSetting`'s picker is open, so the host can drop the ask and a later remount does not open it again. */
+  onSettingOpened?: () => void
   /** The crewmate has a thread the page has not confirmed yet (opening, or
    *  refused). A pick now would save the record but could not reach that
    *  thread, so the pickers wait. */
@@ -448,15 +449,12 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     if (workerHarnesses && !workerHarnesses.includes(h)) return t('pages.membersPage.profile_harness_no_workers', { name })
     return undefined
   }
-  // The limit the server applies: while Workers can conduct is on, 0 is its bound.
   // Each number is a count in the reader's numerals, in the label only: the value
   // saved stays the plain string. A stored value that is not a whole number reads
   // as the record holds it.
   const workerCapLabel = (n: string) => (n !== NO_WORKER_LIMIT
     ? (/^\d+$/.test(n) ? fmtNumber(Number(n)) : n)
-    : conductsOn
-      ? t('pages.membersPage.profile_worker_cap_conducting', { limit: fmtNumber(CONDUCTING_WORKER_LIMIT) })
-      : t('pages.membersPage.profile_worker_cap_none'))
+    : t('pages.membersPage.profile_worker_cap_none'))
   const autocompact = value('autocompact_pct')
   // What Inherited leaves in force. On a harness that compacts on its own (KAS)
   // the global is not used, so the hint names the harness, as the chat
@@ -684,6 +682,17 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     // The global the Inherited pick names may have moved since the card opened.
     if (key === 'autocompact_pct' && slotKey) void refetchThreadCompact()
   }
+  // A link that names a setting lands on its picker, not one push above it.
+  const openedFor = useRef<Setting | null>(null)
+  useEffect(() => {
+    if (!openSetting) { openedFor.current = null; return }
+    if (openedFor.current === openSetting) return
+    openedFor.current = openSetting
+    setOpen(true)
+    setPage(openSetting)
+    setShown(openSetting)
+    onSettingOpened?.()
+  }, [openSetting, onSettingOpened])
   const busy = saving || waiting || leaving
   // The Settings row's reading: the ceiling and what runs. Not the worker pick:
   // "Same as Kiro" beside Kiro's own name read as a riddle on the card.

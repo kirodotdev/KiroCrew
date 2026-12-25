@@ -345,6 +345,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _TIMEOUT_NOT_HANDED_OVER,
         _TIMEOUT_RETAINED,
         _TIMEOUT_UNKNOWN,
+        _TURN_WRITTEN_VIAS,
         BROADCAST_MODES,
         BROADCAST_OUT_OF_TIME_CODE,
         BROADCAST_TIMEOUT_CODE,
@@ -544,6 +545,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard import deferred_steer  # noqa: F401
     from kiro_crew.dashboard import session_managers  # noqa: F401
     from kiro_crew.dashboard.approval_inheritance import inherit_posture  # noqa: F401
+    from kiro_crew.dashboard.background_tasks import creator_vouches  # noqa: F401
     from kiro_crew.dashboard.chat_delivery import sanitize_outbound  # noqa: F401
     from kiro_crew.dashboard.chat_delivery import start_queue_persist  # noqa: F401
     from kiro_crew.dashboard.chat_folders import _folder_declared_project  # noqa: F401
@@ -596,6 +598,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.state import load_window_off_loop  # noqa: F401
     from kiro_crew.dashboard.state import note_new_worker  # noqa: F401
     from kiro_crew.dashboard.state import read_worker_execution  # noqa: F401
+    from kiro_crew.dashboard.state import worker_cap_refusal  # noqa: F401
     from kiro_crew.dashboard.stop_retry import allow_escalation  # noqa: F401
     from kiro_crew.effort import EFFORT_LEVELS  # noqa: F401
     from kiro_crew.effort import is_valid_effort  # noqa: F401
@@ -612,7 +615,6 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.history import transcript_stem  # noqa: F401
     from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.llm_helpers import slot_switch_session_lock  # noqa: F401
-    from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal  # noqa: F401
     from kiro_crew.mate_worker_conducts import holds_conducting_kit  # noqa: F401
     from kiro_crew.mate_worker_conducts import thread_fork_conducts  # noqa: F401
     from kiro_crew.members import select_provider_backend  # noqa: F401

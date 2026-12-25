@@ -732,6 +732,44 @@ def test_a_rotated_fork_uses_the_marked_row_not_its_old_offset(tmp_path, monkeyp
     assert _session_task(state, None, "worker", {MATE}) == ("Child task", received["ts"])
 
 
+@pytest.mark.parametrize("fork", [False, True], ids=["plain", "forked"])
+def test_a_task_in_the_newest_files_archive_beats_an_older_files_task(tmp_path, monkeypatch, fork):
+    from kiro_crew.dashboard.handlers import crew_workers
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _session_task
+    from kiro_crew.history import ConversationLog
+
+    monkeypatch.setattr(crew_workers, "CLOSED_LANE_ROWS", 40)
+    log = ConversationLog(base_dir=tmp_path / "sessions")
+    state = SimpleNamespace(conversation_log=log)
+
+    def steps(hour: int, count: int) -> list[dict[str, Any]]:
+        ts = f"2026-11-05T{hour:02d}:00:"
+        return [{"role": "tool", "content": "s", "ts": f"{ts}{n:02d}Z"} for n in range(count)]
+
+    def save(name: str, hour: int, rows: list[dict[str, Any]], **extra: Any) -> Any:
+        head = {"_type": "metadata", "tab_id": "tab", "created_at": f"2026-11-05T{hour:02d}:00:00Z"}
+        head.update(extra, last_consolidated=len(rows))
+        path = log._path(f"dashboard:{name}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(r) + "\n" for r in [head, *rows]), encoding="utf-8")
+        return path
+
+    save("chat-0", 1, [_sent(MATE, "Old task"), *steps(1, 38)])
+    copy = _sent(MATE, "Parent task", ts="2026-11-05T02:00:00Z")
+    copy["meta"]["mid"] = "last-copy"
+    received = _sent(MATE, "New task", ts="2026-11-05T02:00:01Z")
+    marks = {"forked_from": "parent", "fork_copy_end_mid": "last-copy"} if fork else {}
+    path = save("chat-1", 2, [copy, received, *steps(3, 10)], **marks)
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", path.stat().st_size - 1)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 5)
+    with log._locked("dashboard:chat-1"):
+        log._maybe_rotate(path, "dashboard:chat-1")
+    assert log.chained_keys("dashboard:chat-1") == ["dashboard:chat-0", "dashboard:chat-1"]
+    assert "New task" not in path.read_text(encoding="utf-8")
+
+    assert _session_task(state, None, "chat-1", {MATE}) == ("New task", received["ts"])
+
+
 def test_a_trimmed_live_fork_shows_its_unsaved_task_when_the_marker_is_on_disk(recap, monkeypatch):
     marker = _sent(MATE, "Parent task")
     marker["meta"]["mid"] = "copy-end"

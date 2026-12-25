@@ -149,13 +149,16 @@ def test_every_list_of_text_field_is_masked_item_by_item():
 
     from kiro_crew.dashboard.handlers.core_config_view import _AGENT_UNTRUSTED_TEXT_LIST_FIELDS
 
+    # Left out of the view whole for every caller, so nothing of it is masked:
+    # ``self_apply`` holds only names from a code constant and is the owner's grant.
+    left_out = {"self_apply"}
     hints = typing.get_type_hints(KiroCrewAgentConfig)
     list_fields = {
         f.name
         for f in dataclasses.fields(KiroCrewAgentConfig)
         if typing.get_origin(hints[f.name]) is list and str in typing.get_args(hints[f.name])
     }
-    assert list_fields == set(_AGENT_UNTRUSTED_TEXT_LIST_FIELDS)
+    assert list_fields - left_out == set(_AGENT_UNTRUSTED_TEXT_LIST_FIELDS)
 
 
 class TestMaskAgentFreeText:

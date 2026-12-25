@@ -104,6 +104,22 @@ def _hooks_dir_as_the_live_home_spells_it(_floor_monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_moved_tool_store(_floor_monkeypatch):
+    """Pin the tool-store variables off, so the population is the one a host without them plans.
+
+    A store such a variable moves is masked by its own name below one of the person's
+    own folders, so the population would follow the environment the suite runs in. The
+    config home stays the floor's.
+    """
+    # Imported on use: without that module this setup errors, not the file's collection.
+    from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+    for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:
+        if name != "XDG_CONFIG_HOME":
+            _floor_monkeypatch.delenv(name, raising=False)
+
+
 #: Protected names held by an ENCLOSING stand-in mask today. The scratch
 #: index stays behind the whole scratch-root mask for the namespace lifetime,
 #: including after the gateway atomically republishes the index.
@@ -361,13 +377,26 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "<crew>/workspace/md-notebook/vaults.json",
             # The default home's ``run`` under the suite's relocated ``$HOME``.
             "<isolated>/kiro-home/.kiro/crew/run",
-            # The Bot-move ledger: ``mates/`` keeps the Bots' agent files, owner record
-            # and the ledger's lock beside it, all of which stay writable.
+            # The Bot records that gate an approval: ``mates/`` keeps the Bots' agent
+            # files, owner record and the locks beside them, all of which stay writable.
             "<isolated>/kiro-mates/migrated.json",
+            "<isolated>/kiro-mates/revoked-approvals.json",
+            "<isolated>/kiro-mates/revoked-approvals.next.json",
             # ``~/.config`` and ``~/.kiro`` hold the user's other tools' state.
             "~/.config/gcloud",
             "~/.config/gh",
             "~/.kiro/crew-auth-staging",
+            # The desktop app's data folder also holds the ``logs`` that ``kirocrew
+            # desktop`` reads, so only its ``Network`` cookie jar is held.
+            "~/.config/kirocrew-desktop/Network",
+            "~/.config/kirocrew-desktop-nightly/Network",
+            "~/.config/kirocrew-desktop-lts/Network",
+            "~/Library/Application Support/kirocrew-desktop/Network",
+            "~/Library/Application Support/kirocrew-desktop-nightly/Network",
+            "~/Library/Application Support/kirocrew-desktop-lts/Network",
+            "~/AppData/Roaming/kirocrew-desktop/Network",
+            "~/AppData/Roaming/kirocrew-desktop-nightly/Network",
+            "~/AppData/Roaming/kirocrew-desktop-lts/Network",
             # ``~/.kiro/settings`` holds kiro-cli's other settings, which it writes.
             "~/.kiro/settings/mcp.json",
             # ``~/.kiro`` also holds kiro-cli's agents, settings and state beside hooks.
@@ -538,6 +567,8 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<isolated>/kiro-agents": "standard",
         "<isolated>/kiro-home/.kiro/crew/run": "standard",
         "<isolated>/kiro-mates/migrated.json": "standard",
+        "<isolated>/kiro-mates/revoked-approvals.json": "standard",
+        "<isolated>/kiro-mates/revoked-approvals.next.json": "standard",
         "~/.aws": "cc",
         "~/.azure": "standard",
         "~/.config/gcloud": "standard",

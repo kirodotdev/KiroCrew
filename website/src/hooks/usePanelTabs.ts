@@ -6,12 +6,15 @@ import { safeSetItem } from '../utils/safeStorage'
 import { secureRandomId } from '../utils/secureId'
 import { createTerminalHydrateRuling } from '../utils/terminalHydrateRuling'
 import {
+  isEditionPanelTabKind,
   isPanelTabKind,
   panelTabDescriptor,
+  pinnedEditionPanelTabs,
   type PanelTabDescriptor,
 } from './panelTabRegistry'
 import { pathBasename, stripTrailingSeparators, uploadDisplayName } from '../utils/pathBasename'
 import { normalizeWindowsPath } from '../utils/fileTokens'
+import { FILE_DIFF_PAGED_QUERY_FAMILIES } from '../components/largeDiff/fileDiffQueries'
 
 /** A file tab's identity. A Windows path is folded to one spelling first, so
  *  `C:\p\a.ts`, `C:\p/a.ts` and `C:/p/a.ts` (a chat chip, the Files tree and
@@ -166,6 +169,15 @@ export interface PanelTab {
   placeholder?: boolean
   original?: string
   modified?: string
+  /** A `diff` tab of a chat edit held as stored whole sides (past the inline
+   *  limit): the chat whose snapshot the paged diff compares with. Set, the tab
+   *  carries no `original` / `modified` and draws `PagedFileDiff` with the
+   *  `snapshot` base. Never persisted: `diff` tabs are dropped on save. */
+  snapshotSlot?: string
+  /** With `snapshotSlot`: the recorded edit the tab shows (its change time and
+   *  blob ids). Re-opening the tab for a newer edit of the file replaces it,
+   *  and the paged summary is keyed by it, so the newer edit reads fresh. */
+  snapshotChange?: string
   /** Last selected working-tree diff view for file tabs. Persisted with the
    *  tab so leaving and returning to a chat does not re-enable auto-diff. */
   diffMode?: boolean
@@ -189,6 +201,8 @@ export interface PanelTab {
   /** Tool-call id of the render this app tab hosts. Keyed the same way as
    *  `chat.mcpApps` (see `mcpAppKey`) so the body can select its payload. */
   appToolCallId?: string
+  /** The one render (`spool_id`) this tab may run. Absent: whichever the call id has now. */
+  appSpoolId?: string
   /** When this app tab was last focused (epoch ms). Drives warm-set eviction:
    *  the cap drops the LEAST-RECENTLY-USED frame, not the oldest-opened one, so
    *  a user who keeps returning to an early diagram does not have it evicted
@@ -378,18 +392,34 @@ const inlineDrafts = new Map<string, string>()
  * with, and no string-building that reads like user copy to the i18n gate. */
 const autoOpenedApps = new Map<string, Set<string>>()
 
-/** Claim the one auto-open this (slot, tool-call) render is allowed. Returns
- *  true exactly once per pair — the caller opens the tab only on a true. */
-export function claimAppAutoOpen(slot: string, toolCallId: string): boolean {
+/** Claim the one auto-open this (slot, render) is allowed. Returns true exactly
+ *  once per pair — the caller opens the tab only on a true. *renderId*: the
+ *  tool-call id, or the `spool_id` where a reused call id must open again. */
+export function claimAppAutoOpen(slot: string, renderId: string): boolean {
   let seen = autoOpenedApps.get(slot)
   if (!seen) { seen = new Set<string>(); autoOpenedApps.set(slot, seen) }
-  if (seen.has(toolCallId)) return false
-  seen.add(toolCallId)
+  if (seen.has(renderId)) return false
+  seen.add(renderId)
   return true
 }
 
-/** Test seam: forget every auto-open claim. */
-export function __resetAppAutoOpen(): void { autoOpenedApps.clear() }
+/** The renders (`spool_id`) a Bot's chat placed inline. Module scope for the
+ *  claims' reason: a row that unmounts and returns keeps its app in the chat. */
+const inlineApps = new Set<string>()
+export const placeAppInline = (spoolId: string): void => { inlineApps.add(spoolId) }
+export const isAppPlacedInline = (spoolId: string): boolean => inlineApps.has(spoolId)
+
+/** Test seam: forget every auto-open claim and inline placement. */
+export function __resetAppAutoOpen(): void { autoOpenedApps.clear(); inlineApps.clear() }
+
+/** Close every MCP App tab of *slot*, which ends the apps: a hidden tab's frame runs on. */
+export function closeAppTabs(slot: string): void {
+  mutateSlot(bucketKey(slot), b => {
+    const tabs = b.tabs.filter(t => t.kind !== 'app')
+    if (tabs.length === b.tabs.length) return b
+    return { tabs, activeId: b.tabs.some(t => t.kind === 'app' && t.id === b.activeId) ? null : b.activeId }
+  })
+}
 
 // The store OWNS the draft key format (slot + path). Callers pass slot and path
 // separately and never build the key themselves — a single owner prevents the
@@ -433,7 +463,9 @@ export function useAllAppTabs(): PanelTab[] {
     const out: PanelTab[] = []
     for (const slot of Object.keys(bySlot).sort()) {
       for (const t of bySlot[slot].tabs) {
-        if (t.kind === 'app' || isPanelTabKind(t.kind)) out.push(t)
+        // An edition tab renders from the active chat's own loop instead: a pinned
+        // one sits in every chat, so hosting it here would mount one body per chat.
+        if (t.kind === 'app' || (isPanelTabKind(t.kind) && !isEditionPanelTabKind(t.kind))) out.push(t)
       }
     }
     return out
@@ -457,7 +489,7 @@ export function useAnyLiveAppTab(): boolean {
   const bySlot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   return useMemo(
     () => Object.values(bySlot).some(
-      b => b.tabs.some(t => t.kind === 'app' || isPanelTabKind(t.kind)),
+      b => b.tabs.some(t => t.kind === 'app' || (isPanelTabKind(t.kind) && !isEditionPanelTabKind(t.kind))),
     ),
     [bySlot],
   )
@@ -805,8 +837,9 @@ export function evictDocumentBodies(): number {
 }
 
 /** Everything a change of the owner's credential-redaction switch must drop in
- *  THIS document: the react-query file bodies (`['file-read', path]` and the
- *  `['file-diff', path]` the panel compares them against) and the open tab
+ *  THIS document: the react-query file bodies (`['file-read', path]`, the
+ *  `['file-diff', path]` the panel compares them against, and the paged diff
+ *  view's `FILE_DIFF_PAGED_QUERY_FAMILIES`) and the open tab
  *  bodies (`evictDocumentBodies`). The queries are RESET, not removed and not
  *  invalidated: an invalidate keeps the raw body on screen while revalidating,
  *  and a remove drops the cache entry but leaves a MOUNTED observer (the
@@ -823,6 +856,8 @@ export function evictDocumentBodies(): number {
 export function purgeDocumentBodiesForRedactionChange(qc: { resetQueries: (f: { queryKey: unknown[] }) => unknown }): void {
   void qc.resetQueries({ queryKey: ['file-read'] })
   void qc.resetQueries({ queryKey: ['file-diff'] })
+  // The paged diff view's summary, hunk and line pages hold file text too.
+  for (const family of FILE_DIFF_PAGED_QUERY_FAMILIES) void qc.resetQueries({ queryKey: [family] })
   evictDocumentBodies()
 }
 
@@ -1000,7 +1035,7 @@ export function __resetPanelTabs(): void {
   store = {}
   terminalRuling = newTerminalRuling(new Set())
   inlineDrafts.clear()
-  autoOpenedApps.clear()
+  __resetAppAutoOpen()
   tabChoices.clear()
   stoppedAt.clear()
   heldViews.clear()
@@ -1182,14 +1217,22 @@ export function usePanelTabs(
    *
    *  The removal arm is reachable through the ARGUMENT, not through content: the
    *  one production caller passes PINNED_VIEWS whole, so it does not fire in the
-   *  shipped app. See PINNED_VIEWS above. */
+   *  shipped app. See PINNED_VIEWS above.
+   *
+   *  Pinned edition tabs (`registerPanelTabs` with `pinned`) follow the block,
+   *  always: the argument does not reach them. Each is created like
+   *  `openPanelTab` creates a contributed tab, slot stamp included. */
   const syncPinned = useCallback((available: ViewKind[], leading: readonly ViewKind[] = []) => {
     update(b => {
       const desired = [...leading, ...PINNED_VIEWS.filter(k => available.includes(k))]
-      const dynamic = b.tabs.filter(t => !(PINNED_VIEWS as string[]).includes(t.id) && !(leading as readonly string[]).includes(t.id))
-      const pinned = desired.map(
-        k => b.tabs.find(t => t.id === k) ?? { id: k, kind: k, title: viewTitle(k) },
-      )
+      const edition = pinnedEditionPanelTabs()
+      const pinnedIds = new Set<string>([...PINNED_VIEWS, ...leading, ...edition.map(d => d.kind)])
+      const dynamic = b.tabs.filter(t => !pinnedIds.has(t.id))
+      const pinned: PanelTab[] = [
+        ...desired.map(k => b.tabs.find(t => t.id === k) ?? { id: k, kind: k, title: viewTitle(k) }),
+        ...edition.map(d => b.tabs.find(t => t.id === d.kind)
+          ?? { id: d.kind, kind: d.kind, title: d.title, appName: d.appName, appTabId: d.tabId, slot: slotKey }),
+      ]
       const nextTabs = [...pinned, ...dynamic]
       // Refocus if the active tab was a pinned view that just went away. Any of
       // the host's leading tabs is a valid focus even though none is a stored
@@ -1219,7 +1262,7 @@ export function usePanelTabs(
       if (sameOrder && activeId === b.activeId) return b
       return { tabs: nextTabs, activeId }
     })
-  }, [update, leadingIds, keepFocusIds])
+  }, [update, leadingIds, keepFocusIds, slotKey])
 
   const openFile = useCallback((path: string, content: string, slot: string | null = null, opts?: { replaceId?: string; line?: number; endLine?: number; diffMode?: boolean; binary?: boolean; partial?: PartialCause | false; placeholder?: boolean; hold?: boolean }) => {
     // `revealLine` is always present in the object, `undefined` when absent:
@@ -1321,7 +1364,15 @@ export function usePanelTabs(
   }, [key, defaultLeadingId])
 
   const openDiff = useCallback((path: string, modified: string, original = '') => {
-    upsert({ id: `diff:${path}`, kind: 'diff', title: i18nT('hooks.usePanelTabs.diff', { name: basename(path) }), path, modified, original })
+    upsert({ id: `diff:${path}`, kind: 'diff', title: i18nT('hooks.usePanelTabs.diff', { name: basename(path) }), path, modified, original, snapshotSlot: undefined, snapshotChange: undefined })
+  }, [upsert])
+
+  /** The same `diff:<path>` tab for a chat edit held as stored whole sides:
+   *  no texts, the chat's slot and the edit's identity (`change`), so the body
+   *  reads the gateway's paged diff of that edit against the chat's snapshot.
+   *  Re-opening either kind replaces the other. */
+  const openSnapshotDiff = useCallback((path: string, slot: string, change: string) => {
+    upsert({ id: `diff:${path}`, kind: 'diff', title: i18nT('hooks.usePanelTabs.diff', { name: basename(path) }), path, snapshotSlot: slot, snapshotChange: change, modified: undefined, original: undefined })
   }, [upsert])
 
   /** Open a directory listing as its own tab. Keyed `folder:${path}` so a
@@ -1349,7 +1400,7 @@ export function usePanelTabs(
    *  render, so two same-tick opens would both read a stale pre-insert `tabs` and
    *  each conclude there was room. The currently-focused tab is never a candidate
    *  (belt-and-braces: focus stamping already sorts it last). */
-  const openApp = useCallback((toolCallId: string, title: string, slot: string | null = null, opts?: { automatic?: boolean }) => {
+  const openApp = useCallback((toolCallId: string, title: string, slot: string | null = null, opts?: { automatic?: boolean; spoolId?: string }) => {
     const id = `app:${toolCallId}`
     // A conductor mode chat keeps its focus when a render opens on its own (see `boardFirst`).
     const keepFocus = !!opts?.automatic && boardFirst
@@ -1358,7 +1409,7 @@ export function usePanelTabs(
       const i = b.tabs.findIndex(t => t.id === id)
       if (i !== -1) {
         const next = b.tabs.slice()
-        next[i] = { ...next[i], title, appToolCallId: toolCallId, slot, appActiveAt: now }
+        next[i] = { ...next[i], title, appToolCallId: toolCallId, appSpoolId: opts?.spoolId, slot, appActiveAt: now }
         return { tabs: next, activeId: keepFocus ? b.activeId : id }
       }
       let kept = b.tabs
@@ -1390,7 +1441,7 @@ export function usePanelTabs(
         )
         kept = kept.filter(t => !doomed.has(t.id))
       }
-      const tab: PanelTab = { id, kind: 'app', title, appToolCallId: toolCallId, slot, appActiveAt: now }
+      const tab: PanelTab = { id, kind: 'app', title, appToolCallId: toolCallId, appSpoolId: opts?.spoolId, slot, appActiveAt: now }
       return { tabs: [...kept, tab], activeId: keepFocus ? b.activeId : id }
     }, { choice: !keepFocus })
   }, [update, boardFirst])
@@ -1497,9 +1548,9 @@ export function usePanelTabs(
 
   return useMemo(() => ({
     tabs, activeId: effectiveActiveId, activeTab,
-    openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openArtifact, openFolder, openApp,
+    openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openSnapshotDiff, openArtifact, openFolder, openApp,
     patchTab, closeTab, closeAll, setActive, setOrder, syncPinned,
     hasTabs: tabs.length > 0,
     boardFirst,
-  }), [boardFirst, tabs, effectiveActiveId, activeTab, openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openArtifact, openFolder, openApp, patchTab, closeTab, closeAll, setActive, setOrder, syncPinned])
+  }), [boardFirst, tabs, effectiveActiveId, activeTab, openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openSnapshotDiff, openArtifact, openFolder, openApp, patchTab, closeTab, closeAll, setActive, setOrder, syncPinned])
 }

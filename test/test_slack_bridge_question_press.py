@@ -306,6 +306,7 @@ async def test_the_open_route_hands_an_open_card_to_the_bridge(gateway, monkeypa
     monkeypatch.setattr(route, "_attested_session", AsyncMock(return_value=_SK))
     request = SimpleNamespace(
         app={"state": gateway},
+        headers={},
         json=AsyncMock(return_value={"questions": _ONE, "ask_id": _ASK}),
     )
     response = await route.api_agent_ask_open(request)

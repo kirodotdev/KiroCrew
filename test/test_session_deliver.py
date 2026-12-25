@@ -19,13 +19,19 @@ from steer_requeue_helpers import _running_slot
 from kiro_crew.dashboard import resource_wakes as rw
 from kiro_crew.dashboard import session_control
 from kiro_crew.dashboard import session_deliver as sd
+from kiro_crew.dashboard.chat_delivery import STEER_REQUEUED, STEER_STEERED, STEER_UNAVAILABLE
 from kiro_crew.dashboard.chat_utils import (
     CRON_NOTIFICATION_KIND,
     MCP_APP_MESSAGE_KIND,
     effective_session_key,
 )
-from kiro_crew.dashboard.chat_utils_injected_rows import RESOURCE_WAKE_KIND, resource_inject_row
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    RESOURCE_WAKE_KIND,
+    TEXT_INJECTED_META_KEY,
+    resource_inject_row,
+)
 from kiro_crew.dashboard.state_parts.slot_transcript import _MAX_SLOT_MESSAGES
+from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.mcp_gateway import resource_subscriptions as rs
 from kiro_crew.testing.wait import await_until
 
@@ -512,6 +518,108 @@ class TestRunning:
         assert slot._queue == [] and slot.messages == []
 
     @pytest.mark.asyncio
+    async def test_a_running_slot_steers_a_cron_notification_that_asks(self, state):
+        slot = _running_slot(state)
+        client = MagicMock()
+        client.supports_steer = True
+        client.steer = AsyncMock(return_value=True)
+        slot._acp_client = client
+
+        out = await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly", steer=True))
+
+        assert out == sd.DELIVERED_STEERED
+        assert slot._queue == []
+        client.steer.assert_awaited_once()
+        rows = [m for m in slot.messages if m.get("content") == CRON_TEXT]
+        assert [r["role"] for r in rows] == ["user"]
+        assert rows[0]["meta"]["steer"] is True
+        assert rows[0]["meta"][TEXT_INJECTED_META_KEY] is True
+        assert HUMAN_TURN_META_KEY not in rows[0]["meta"]
+        # A cron is the owner's own crew at work (``note_steer``): with no teammate
+        # it leaves the turn's chat mode alone, as a loop's or a conductor's text does.
+        assert getattr(slot, "_turn_foreign_steered", False) is False
+        # The harness is told the host wrote it, not the user.
+        assert client.steer.await_args.kwargs == {"origin": "automation"}
+
+    @pytest.mark.asyncio
+    async def test_a_peer_steer_still_tells_the_harness_nothing(self, state):
+        slot = _running_slot(state)
+        client = MagicMock()
+        client.supports_steer = True
+        client.steer = AsyncMock(return_value=True)
+        slot._acp_client = client
+        out = await sd.deliver(state, slot, "hi", sd.peer(steer=True), admission={})
+        assert out == sd.DELIVERED_STEERED
+        assert client.steer.await_args.kwargs == {}
+
+    @pytest.mark.asyncio
+    async def test_a_cron_steer_the_turn_cannot_take_is_queued_as_before(self, state):
+        slot = _running_slot(state)
+        steer = AsyncMock(return_value=STEER_UNAVAILABLE)
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
+            out = await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly", steer=True))
+        assert out == sd.DELIVERED_QUEUED
+        assert steer.await_args.kwargs["user_origin"] is False
+        assert steer.await_args.kwargs["automation_origin"] is True
+        # The containment is captured before the steer, so a requeue has a baseline.
+        assert steer.await_args.kwargs["admission"] == session_control.containment_meta(state, slot)
+        assert [q["kind"] for q in slot._queue] == [CRON_NOTIFICATION_KIND]
+
+    @pytest.mark.asyncio
+    async def test_a_cron_steer_whose_audience_changed_meanwhile_goes_nowhere(self, state):
+        slot = _running_slot(state)
+        steer = AsyncMock(return_value=STEER_UNAVAILABLE)
+        with (
+            patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer),
+            patch(
+                "kiro_crew.dashboard.session_control.newly_held_constraints",
+                return_value=["mirror"],
+            ),
+        ):
+            out = await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly", steer=True))
+        assert out == sd.DROPPED_AUDIENCE_CHANGED
+        assert slot._queue == []
+        assert [m for m in slot.messages if m.get("content") == CRON_TEXT] == []
+        # Never silent: the chat shows why the message is not there.
+        notices = [m for m in slot.messages if m.get("role") == "notice"]
+        assert len(notices) == 1 and "Queued message dropped" in notices[0]["content"]
+
+    @pytest.mark.asyncio
+    async def test_a_requeued_cron_steer_is_not_queued_twice(self, state):
+        slot = _running_slot(state)
+        steer = AsyncMock(return_value=STEER_REQUEUED)
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
+            out = await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly", steer=True))
+        assert out == sd.DELIVERED_REQUEUED
+        assert slot._queue == []
+
+    @pytest.mark.asyncio
+    async def test_a_cron_steer_whose_turn_ended_meanwhile_takes_the_idle_path(self, state):
+        slot = _running_slot(state)
+        idle = AsyncMock(return_value=sd.DELIVERED_TURN)
+
+        async def turn_ends(*_args, **_kwargs):
+            slot.task = None
+            return STEER_UNAVAILABLE
+
+        with (
+            patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", turn_ends),
+            patch.object(sd, "_deliver_idle", idle),
+        ):
+            out = await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly", steer=True))
+        assert out == sd.DELIVERED_TURN
+        assert idle.await_args.args[3] == sd.cron("nightly")
+
+    @pytest.mark.asyncio
+    async def test_a_cron_notification_that_does_not_ask_never_steers(self, state):
+        slot = _running_slot(state)
+        steer = AsyncMock(return_value=STEER_STEERED)
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
+            out = await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly"))
+        assert out == sd.DELIVERED_QUEUED
+        steer.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_running_slot_steers_a_wake_as_a_nudge_row(self, state):
         slot = _running_slot(state)
         client = MagicMock()
@@ -563,6 +671,35 @@ class TestPeer:
         rows = [m for m in slot.messages if m.get("content") == "peer text"]
         assert [r["role"] for r in rows] == ["user"]
         assert HUMAN_TURN_META_KEY not in (rows[0].get("meta") or {})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("owner", [False, True])
+    async def test_only_the_owners_verified_words_start_a_turn_of_the_owner(self, state, owner):
+        slot = state.get_or_create_slot("idle")
+        ran: list[dict] = []
+
+        async def _fake_run_chat(_state, _slot, prompt, **kwargs):
+            ran.append(kwargs)
+
+        with patch("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat):
+            out = await sd.deliver(state, slot, "hi", sd.peer(steer=False, owner=owner))
+            await slot.task
+        assert out == sd.DELIVERED_TURN
+        # The owner's: a turn of the chat's mode, as a typed send; a peer's: no mark.
+        assert ran[0].get("_directive_owner_origin", False) is owner
+        assert ran[0].get("_directive_user_origin", False) is owner
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("owner", [False, True])
+    async def test_only_the_owners_verified_steer_keeps_the_owners_turn(self, state, owner):
+        slot = _running_slot(state)
+        steer = AsyncMock(return_value="steered")
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
+            out = await sd.deliver(state, slot, "hi", sd.peer(steer=True, owner=owner))
+        assert out == sd.DELIVERED_STEERED
+        kwargs = steer.await_args.kwargs
+        assert (kwargs["owner_origin"], kwargs["user_origin"]) == (owner, owner)
+        assert kwargs["automation_origin"] is not owner
 
     @pytest.mark.asyncio
     async def test_a_peer_send_the_drain_starts_past_a_restored_card_counts_as_started(self, state):
@@ -721,3 +858,121 @@ class TestCallersRouteThroughDeliver:
         ):
             assert await orch._fire_dashboard_nudge(loop) is not running
         assert start.await_count == (0 if running else 1)
+
+
+class TestRequeuedCronSteer:
+    """A cron's steer the turn accepted but never read goes back as its cron card."""
+
+    def _requeued(self, state):
+        from kiro_crew.dashboard.chat_runner import _requeue_unconsumed_steers
+        from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
+
+        slot = state.get_or_create_slot("cronsteer")
+        slot.queue_append("please also fix the login bug", directive_user_origin=True)
+        slot._pending_steers = [CRON_TEXT]
+        slot._steer_attachment_meta = {CRON_TEXT: {WIRE_AUTOMATION_META_KEY: True}}
+        _requeue_unconsumed_steers(state, slot)
+        return slot
+
+    def test_the_requeued_entry_is_a_cron_notification(self, state):
+        from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
+
+        head = self._requeued(state)._queue[0]
+        assert head["content"] == CRON_TEXT
+        assert head["kind"] == CRON_NOTIFICATION_KIND
+        assert head["meta"][WIRE_AUTOMATION_META_KEY] is True
+
+    def test_a_new_mirror_drops_it_like_a_plain_entry(self, state):
+        from kiro_crew.dashboard.chat_turn.steer_queue import _drop_stale_admissions
+
+        slot = self._requeued(state)
+        head_id = slot._queue[0]["id"]
+        slot._queue[0]["meta"]["containment"] = {"mirror": None}
+        with patch(
+            "kiro_crew.dashboard.session_control.newly_held_constraints",
+            side_effect=lambda now, meta, **_k: (
+                ["mirror"] if meta and meta.get("containment") else []
+            ),
+        ):
+            _drop_stale_admissions(state, slot)
+        assert head_id not in [q["id"] for q in slot._queue]
+
+    def test_a_plain_cron_card_stays_exempt(self, state):
+        from kiro_crew.dashboard.chat_turn.steer_queue import _drop_stale_admissions
+
+        slot = _running_slot(state, "plaincron")
+        slot.queue_append(CRON_TEXT, kind=CRON_NOTIFICATION_KIND, meta={"containment": {}})
+        with patch(
+            "kiro_crew.dashboard.session_control.newly_held_constraints",
+            return_value=["mirror"],
+        ):
+            _drop_stale_admissions(state, slot)
+        assert [q["content"] for q in slot._queue] == [CRON_TEXT]
+
+    def test_it_is_not_a_persons_follow_up(self, state):
+        from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
+
+        slot = self._requeued(state)
+        slot._queue = slot._queue[:1]
+        assert _has_user_queued_followup(slot) is False
+
+    def test_the_drain_never_merges_it_into_the_persons_text(self, state):
+        from kiro_crew.dashboard.chat_utils import _dequeue_next_message
+
+        slot = self._requeued(state)
+        first, first_items = _dequeue_next_message(slot, merge_enabled=True)
+        assert (first, len(first_items)) == (CRON_TEXT, 1)
+
+    @pytest.mark.asyncio
+    async def test_it_drains_as_the_cron_actor_and_keeps_a_pending_synthesis(self, state):
+        from kiro_crew.dashboard import chat_runner
+
+        slot = self._requeued(state)
+        slot._pending_synthesis = True
+        slot._synthesis_completion_turns = 2
+        with (
+            patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
+            patch.object(chat_runner, "_run_chat", return_value=MagicMock()) as run_chat,
+        ):
+            assert await chat_runner._start_next_queued_turn(state, slot, end_batch=True) is True
+        assert run_chat.call_args.kwargs.get("_turn_actor") == "cron"
+        assert slot._pending_synthesis is True
+        assert slot._synthesis_completion_turns == 2
+
+    @pytest.mark.asyncio
+    async def test_its_cron_card_replaces_the_steer_row(self, state):
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.dashboard.chat_runner import _requeue_unconsumed_steers
+
+        slot = _running_slot(state, "cronsteer2")
+        client = MagicMock()
+        client.supports_steer = True
+        client.steer = AsyncMock(return_value=True)
+        slot._acp_client = client
+        assert await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly", steer=True)) == (
+            sd.DELIVERED_STEERED
+        )
+        # The turn ends before reading it.
+        slot.task = None
+        _requeue_unconsumed_steers(state, slot)
+        with (
+            patch.object(chat_runner, "spawn_guarded_turn", return_value=MagicMock()),
+            patch.object(chat_runner, "_run_chat", return_value=MagicMock()),
+        ):
+            assert await chat_runner._start_next_queued_turn(state, slot) is True
+        rows = [m for m in slot.messages if m.get("content") == CRON_TEXT]
+        assert [(r["role"], (r.get("meta") or {}).get("steerState")) for r in rows] == [
+            ("user", "superseded"),
+            ("inject", None),
+        ]
+
+
+def test_a_pending_cron_steer_is_not_a_person_stepping_in():
+    from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
+    from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+
+    slot = SimpleNamespace(
+        _pending_steers=[CRON_TEXT, "stop, do not delete it"],
+        _steer_attachment_meta={CRON_TEXT: {WIRE_AUTOMATION_META_KEY: True}},
+    )
+    assert person_pending_steers(slot) == ["stop, do not delete it"]

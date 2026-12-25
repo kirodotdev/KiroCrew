@@ -173,8 +173,8 @@ wait_for_sign_task() {
   local task_id="$1"
   log "Polling for completion (timeout: 45 min)..."
 
-  # Sized for a GB-scale payload: the mac zip carries the bundled kiro-cli on top
-  # of the two backend trees, and the signing service's turnaround grows with the
+  # Sized for a GB-scale payload: the mac zip carries the bundled KAS engine on
+  # top of the two backend trees, and the signing service's turnaround grows with the
   # payload. The sign job's timeout-minutes in sign-and-notarize.yml leaves room
   # for the upload ahead of one poll. The parts path polls twice in sequence and
   # can pass that timeout on a slow service (docs/build/signing-runbook.md).

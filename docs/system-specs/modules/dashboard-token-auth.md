@@ -37,7 +37,7 @@ the app manifest declares this API prefix. The browser's
 
 ### Multi-tab grace window (chain-head-only)
 
-Rotation-on-use races when a refresh POST is duplicated (network retry / double-fire) or two tabs sharing one cookie jar fire near-simultaneously: tab A refreshes `jti1→jti2`, and the just-consumed `jti1` is presented again. To avoid falsely revoking the whole session on this benign single-refresh race, `RefreshStateManager` retains **exactly one** recently-consumed jti per chain — the single most-recently-rotated one (the **chain head**) — together with its freshly-minted replacement pair. `grace_replacement()` accepts a replay **only when the presented jti equals that chain head**, subject to same-source-IP and the 60s window, and re-serves the head's replacement pair (which carries the current live, not-yet-consumed refresh token) instead of minting another rotation. Each consumption overwrites the entry, so the retained pair is always the live head and a slow response can never roll the shared jar back to an already-consumed jti.
+Rotation-on-use races when a refresh POST is duplicated (network retry / double-fire) or two tabs sharing one cookie jar fire near-simultaneously: tab A refreshes `jti1→jti2`, and the just-consumed `jti1` is presented again. To avoid falsely revoking the whole session on this benign single-refresh race, `RefreshStateManager` retains **exactly one** recently-consumed jti per chain — the single most-recently-rotated one (the **chain head**) — together with its freshly-minted replacement pair. `grace_replacement()` accepts a replay **only when the presented jti equals that chain head**, subject to same-source-IP and the 60s window (measured from when the refresh handler starts on the request, on both the wall clock and a clock that keeps counting through a suspend, `platform_compat.deadline_now()`, so setting the wall clock back cannot extend it, even across a suspend; `test_refresh_grace_clock.py`), and re-serves the head's replacement pair (which carries the current live, not-yet-consumed refresh token) instead of minting another rotation. Each consumption overwrites the entry, so the retained pair is always the live head and a slow response can never roll the shared jar back to an already-consumed jti.
 
 **Reuse-detection posture:** Grace is chain-head-only: only the most recently consumed `jti` can receive the live replacement pair under the source-IP grace conditions; replay of an older rotated `jti` is token reuse and revokes the chain (`test_tr_u_22a_grace_accepts_only_chain_head`). The accepted trade is multi-tab UX: a second stale tab can be logged out after another tab rotates the chain. `_client_ip` is `request.remote`, following `X-Forwarded-For` only where the deployment trusts it. The grace entry is in-memory only, so a gateway restart drops the entry and a lagging tab re-mints via the token URL. Any change to the chain-head-only rule, to `_client_ip`/XFF trust, or to head-serving behavior changes this security contract and must update this section in the same commit.
 
@@ -63,9 +63,9 @@ surfaces, and `X-Session-Key: dashboard:ui` stays correlation metadata.
 | Responsibility | Owner |
 |---|---|
 | Proactive rotation before the access cookie expires, and the cold-start `GET /api/auth/me` → `POST /api/auth/refresh` recovery | `website/src/hooks/useRefreshScheduler.ts`, mounted by `DashboardBootstrap` outside the prerequisite gate |
-| The one in-flight `POST /api/auth/refresh` that every trigger shares | `website/src/api/refreshOnce.ts` |
-| One more try for a read that opts out of the default retry and was refused with a 403 `X-Auth-Required` (the phone-connection methods, the milestones read): once the refresh in flight answers, or at once when none is running; a failed refresh, a second refusal or a proxy's sign-in page leaves the read failed | `website/src/api/readAfterRenewal.ts` |
-| The `X-Session-Key` default, the request helpers and the `j`/`jNullable`/`jInstancesDisabled`/`jCrewBoard`/`jSlotEnvironment`/`jSharedCrewPreview` parsers (the last four read one route each and do not journal its expected denial: `/api/instances`' 403 from a disabled control plane, `/api/crew-board`'s 404 `no_ledger`, and the 403 `owner_only` that the slot-environment read and the Shared Crew preview read answer a caller that is not the dashboard owner, which their readers do not retry); the warm-path silent refresh on a 403 `X-Auth-Required`; the embedded-pane hand-off; the re-auth banner with its in-place `GET /api/auth/me?token=` exchange; the 401 `stale_session_reauth` prompt; and the sign-in instruction shown in place of the gateway's own refusal reason, which for a refused pasted link answered with `code: "invalid_signature"` is its own instruction (`api.client.sign_in_url_not_verified_here`: this address may reach a different Kiro Crew, for example through a forwarded port, or the URL may not have been copied in full, so make sure the address reaches the Kiro Crew meant and run `kirocrew token` there; for that refusal alone the banner also reads the public same-origin `GET /api/health`, and when the reply carries a `gateway_id` of 32 lowercase hex characters, which the gateway sends only to a caller it sees as direct-local, one more sentence, `api.client.sign_in_page_gateway_id`, names the first 8 characters of the id of the Kiro Crew serving the page beside the one `kirocrew token` printed with the URL, built in `website/src/api/signInGatewayId.ts`; the first sentence shows at once and the read, which has no deadline, never holds it or the next pasted URL; no id, a non-JSON reply or a failed read leaves the first sentence alone) and for every other refusal, which fetches nothing more, a non-JSON body included, `api.client.token_not_accepted` | `website/src/api/client.ts` |
+| The one in-flight `POST /api/auth/refresh` that every trigger shares, which runs until it settles (no deadline, so a late rotation still installs its cookies and a late 401 still reaches the scheduler); the count of rotations it made in this page; and `waitForRefresh`, which a read waiting on it gives up on after `RENEWAL_WAIT_MS`, letting go of the refresh then, and calling the reader back once per key if that refresh rotates the session later. A refresh carries one handler for all its waits, however many time out | `website/src/api/refreshOnce.ts` |
+| One more try for a read that opts out of the default retry and was refused with a 403 `X-Auth-Required` (the phone-connection methods, the milestones read, the first-run owner check): only once a refresh rotated the session after the read went out: at once when one already has, even while another refresh runs, else after waiting for one still in flight for at most `RENEWAL_WAIT_MS`. With the banner up no refresh runs, so the read is not sent again; a failed refresh, none at all, a second refusal or a proxy's sign-in page leaves the read failed. When the wait ran out and that refresh rotates the session later, `readQueryAfterRenewal` reads its query once more if it is still failed (the phone-connection methods, the milestones read, the owner check), once until a read of it answers, so a late read the gateway refuses again, whose own refresh also answers late, does not start the next | `website/src/api/readAfterRenewal.ts` |
+| The `X-Session-Key` default, the request helpers and the `j`/`jNullable`/`jInstancesDisabled`/`jCrewBoard`/`jSlotEnvironment`/`jSharedCrewPreview` parsers (the last four read one route each and do not journal its expected denial: `/api/instances`' 403 from a disabled control plane, `/api/crew-board`'s 404 `no_ledger`, and the 403 `owner_only` that the slot-environment read and the Shared Crew preview read answer a caller that is not the dashboard owner, which their readers do not retry); the warm-path silent refresh on a 403 `X-Auth-Required`; the embedded-pane hand-off; the re-auth banner with its in-place `GET /api/auth/me?token=` exchange; the 401 `stale_session_reauth` prompt; and the sign-in instruction shown in place of the gateway's own refusal reason, which for a refused pasted link answered with `code: "invalid_signature"` is its own instruction (`api.client.sign_in_url_not_verified_here`: this address may reach a different Kiro Crew, for example through a forwarded port, or the URL may not have been copied in full, so make sure the address reaches the Kiro Crew meant and run `kirocrew token` there; for that refusal alone the banner also reads the public same-origin `GET /api/health`, and when the reply carries a `gateway_id` of 32 lowercase hex characters, which the gateway sends only to a caller it sees as direct-local, one more sentence, `api.client.sign_in_page_gateway_id`, names the first 8 characters of the id of the Kiro Crew serving the page beside the one `kirocrew token` printed with the URL, built in `website/src/api/signInGatewayId.ts`; the first sentence shows at once and the read, which has no deadline, never holds it or the next pasted URL; no id, a non-JSON reply or a failed read leaves the first sentence alone) and for every other refusal, which fetches nothing more, a non-JSON body included, `api.client.token_not_accepted`; a pasted or scanned URL with no `token` sends no exchange and gets `api.client.not_a_sign_in_url` (the URL has no sign-in token, so paste the sign-in URL `kirocrew token` prints), worded once in the helper the paste field and the QR scan share | `website/src/api/client.ts` |
 | The `api` object's endpoint methods, grouped by domain under `website/src/api/client/`, each module built on the transport above rather than its own; the mobile sign-in mint `POST /api/auth/mobile-link` is `mobileLoginLink` in `website/src/api/client/remoteAccess.ts`, beside `mobileLinkStatus`, the read of whether that link has been opened. Four methods stay defined in `client.ts`: three that other docs or the i18n gate pin there, and `wakatimeExportDownload`, which reads a sibling through `api` at call time | the domain endpoint modules |
 | The words for an interposed proxy's sign-in page, and the generic error text other failures render with | `website/src/api/edgeAuthChallenge.ts` and `website/src/api/apiError.ts` |
 | The sign-in command the banner and the other sign-in sentences name: the catalog's `kirocrew token`, or, on a container gateway, the status payload's `sign_in_command` (`docker exec kirocrew kirocrew token`, set from the baked distribution stamp), put in each sentence in place of the catalog's command. Fed from the boot status read and every `dashboard` WebSocket frame, so a tab that boots with no session keeps `kirocrew token` | `website/src/api/signInCommand.ts` |
@@ -123,7 +123,7 @@ the gates after `spa_fallback` are appended by their lifecycle registrations, an
 
 ```mermaid
 graph LR
-    L[route_latency] --> K[card_turn_arrival] --> R[relay_ingress] --> H[relay_header_strip] --> Z[deny_audit] --> O[app_web_origin] --> V[relay_origin] --> A[host_canonical_redirect] --> B[host_validation] --> X[reject_compressed_body] --> C[no_cache] --> D[csrf] --> E[token_auth] --> Q[redaction_audience] --> F[sel_audit] --> T[card_turn_delegation] --> S[slot_ownership] --> G[spa_fallback] --> W[_workflow_ready] --> P[_crewmate_prune_gate] --> N[team_config] --> Y[_change_card_hook]
+    L[route_latency] --> K[card_turn_arrival] --> J[contract_refusals] --> R[relay_ingress] --> H[relay_header_strip] --> Z[deny_audit] --> O[app_web_origin] --> V[relay_origin] --> A[host_canonical_redirect] --> B[host_validation] --> X[reject_compressed_body] --> C[no_cache] --> D[csrf] --> E[token_auth] --> Q[redaction_audience] --> F[sel_audit] --> T[card_turn_delegation] --> S[slot_ownership] --> G[spa_fallback] --> W[_workflow_ready] --> P[_crewmate_prune_gate] --> N[team_config] --> Y[_change_card_hook]
 ```
 
 1. Route latency is outermost, so it times the full in-gateway handling, and the
@@ -134,7 +134,12 @@ graph LR
    header removed, before any other layer reads one; every other request it hands
    on unchanged. The client-sent strip (`relay_header_strip_middleware`,
    `dashboard/relay_headers.py`) sits just inside it and is the one place a
-   client-sent relay header is dropped
+   client-sent relay header is dropped. Just outer to both, `contract_refusals_middleware`
+   (`dashboard/crew_api_contract_refusals.py`) rewrites the error of any inner layer into the
+   Crew API's shape, on `POST /v1/crew/chats` and
+   `POST /v1/crew/chats/{chat_id}/messages` alone. A `Host` that `parse_app_host` or
+   `parse_relay_host` takes keeps the answer of that web origin's own router, and a request
+   aiohttp itself refuses reaches no layer
 3. The host barriers and CSRF reject a wrong `Host` and a cross-origin mutating
    request before token auth runs
 4. Token auth validates identity
@@ -163,7 +168,12 @@ graph LR
    shared teammate while the tailnet identity config cannot be read. Innermost,
    `_change_card_hook` (`_register_change_card_hook`) runs
    `change_card_middleware` (`dashboard/handlers/change_cards.py`) on the routes
-   in `change_card_catalog.HOOKED_ROUTES` only.
+   in `change_card_catalog.HOOKED_ROUTES` only. The owner's answer to a card over
+   the Crew API (`POST /v1/crew/owner/cards/{card_id}/decision`,
+   `dashboard/crew_api_owner_cards.py`) has passed every layer above as itself; it
+   then runs each step of the card's plan through `change_card_middleware` and the
+   step's route in the same process, on a request made from the owner's verified
+   request (its claims, not new ones), and writes one SEL row per step.
 
 Between `deny_audit` and the host barriers, a request for an app web origin
 (`<app>.apps.localhost`, `apps/app_web_origin.py`) or a relayed Crew's browser
@@ -189,6 +199,9 @@ check (a 403 it audits itself), the per-slot checkpoint (a
 404, plus its own `app_isolation` row for a slot that exists) and the two appended
 gates (`_workflow_ready`, `_crewmate_prune_gate`, each a 503). With the shared Crew
 preview on, `team_config` is one more (a 403 it audits itself).
+`sel_audit` writes no row for a request that a handler marked counted with
+`origin.AUDIT_COUNTED_KEY`. It returns the response at once. The window's summary
+row records a repeated app token refusal, as § *A refusal repeated is counted* says.
 
 `relay_ingress` sits OUTER to `deny_audit`, on both entrypoints, so every layer
 inside it (the boundary's forwarded binding included) sees the request it hands
@@ -505,7 +518,7 @@ The `local_only` parameter is accepted for backward compatibility but does not c
 
 Request flow:
 1. Internal-path handling is separate: a loopback caller with a valid `X-Internal-Secret` is admitted, a mixed internal path can validate a cookie, and a strict internal path denies non-loopback callers. A loopback request to a strict path with no secret falls through to cookie auth, where a dashboard session (empty app claim) must also pass `require_owner_dashboard_request`, so only the owner's or a teammate's browser reaches it; an app token stays under its scope; ordinary loopback requests continue to the token gate (`token_auth_middleware`; `test_loopback_requires_token`). A mixed internal path's cookie branch, on loopback and off it, sets `auth_from_query_token` from the credential `_extract_and_validate_token` validated, as the main path does: true for a `?token=` link, false for the session cookie, including a cookie adopted after a failed link.
-2. Bypass named non-secret routes: prefix routes `/assets/`, `/static/`, `/fonts/`, `/vendor/`, `/artifact-app/`, `/sandbox-doc/`, `/app-frame/`, and `/app-frame-fetch/` (an app frame and its fetch carry their own HMAC path token or capability header, see `apps/app_frame.py`); exact routes `/logo.png`, `/favicon.ico`, `/manifest.json`, `/sw.js`, `/pcm-worklet.js`, `/api/token/local`, `/api/shutdown`, `/api/logout`, `/api/logout/link`, `/api/theme/boot`, `/api/health`, `/api/live`, and `/api/ready`; anchored icon files; and method-scoped routes `GET`/`HEAD /apps/<name>/ui/*`, `POST /api/hooks/agent`, `GET /api/hooks/agent/status` (`AGENT_HOOK_STATUS_PATH`: the same webhook token, re-checked in `api_hooks_agent_status`), `POST /api/messaging/teams`, `POST /api/apps/<name>/token`, `POST /api/auth/refresh`, `POST /api/auth/logout`, and `POST /api/update/revalidate` (`UPDATE_REVALIDATE_PATH`: the CLI's post-update badge revalidate, which self-authenticates over loopback with `X-Local-Secret`, re-checked in `api_update_revalidate`), the four local authorization routes `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize`, `POST /oauth/token` and `POST /oauth/revoke` (`LOCAL_AUTH_*_PATH`: an app with no credential yet asks for a grant; each handler in `routes/local_authorization.py` admits only a direct loopback request and grants nothing until the owner answers on an Owner route), the embed page's `GET /embed`, its sign-in window `GET /embed/sign-in`, its confirm window `GET /embed/confirm`, their four files, `GET /embed/approval` and `POST /embed/session` (`EMBED_OPEN_METHODS`: a frame in an app's page carries no dashboard cookie; each handler in `crew_api_embed` admits only a direct local request, the POST only from the gateway's own origin and the read only with an embed credential; the sign-in and confirm windows are static pages that read nothing themselves; `POST /embed/sign-in`, which the sign-in window's script asks for a code at, stays behind the gate, since only the host owner signs the page in), `POST /v1/crew/approvals/{approval_id}/decision` when it carries an `X-Crew-Embed-Credential` header and neither `Authorization` nor `X-Internal-Secret` (`is_embed_decision_request`; `crew_api_embed_decision` verifies the credential), `GET /api/connections/oauth/callback` (`CREW_OAUTH_CALLBACK_PATH`: a vendor's redirect back to a DCR Connection sign-in, admitted in `crew_oauth_dcr.gateway_callback` only by a pending sign-in's `state`, single use, 600 s), and `POST /api/relay-viewer/token` (`RELAY_VIEWER_TOKEN_PATH`: the desktop app's relay access token mint, admitted in `api_relay_viewer_token` by loopback or the same-user unix socket, `X-Local-Secret` and a verified host process, like `/api/token/local`), and `GET /api/connected-computers/connect` (`CONNECTOR_CONNECT_PATH`, feature preview `connected_computers`: a connected computer's connector socket. Not in `_BYPASS_EXACT_METHODS`: `_exact_method_bypass` grants it only while the preview is on in the live configuration, so with it off, or before a configuration is loaded, the path meets this gate like any path, and an authenticated caller gets the router's 404 (`remote_routes.api_connector_connect`, registered for every method), exactly as on a gateway without the feature. With it on, `ws_route.api_connector_connect` refuses the upgrade while the Session Environments developer flag is off, when an `Origin` or an `Authorization` header is present, or when the named device is not active here; on the socket the gateway proves itself first, then the connector sends only the unsigned credential payload and a nonce-bound proof of possession, never the bearer signature. `connector_token.verify_auth` checks that proof in constant time against a locally reconstructed credential, then `connector_token.verify` checks the credential in full (signature, audience, gateway id, device record and its status, owner, credential generation, then expiry). Revocation is the device record's, never the dashboard's revocation generation or nonce denylist. Every subsequent frame in both directions, including ready and stop, has a session-key MAC and consecutive sequence number bound to both identities and nonces; tampering or replay closes the socket before dispatch. No dashboard cookie or token is read there, and the connector credential is accepted nowhere else: `validate_token` refuses a token whose `aud` is `CONNECTOR_AUDIENCE` (reason `connector credential`), so every cookie, link and app-token path and `POST /api/auth/logout` (`revoke_access_cookie`) refuse it, and a logout cannot revoke it or end sharing) (`_BYPASS_PREFIXES`, `_BYPASS_EXACT`, `_BYPASS_EXACT_METHODS`, and `token_auth_middleware()`). Every bypass on this list serves gateway-owned assets or a self-authenticating control route; none proxies foreign content. The `/browser-view` relay that once did (the retired CLI browser view, with its own path-token auth) was deleted with that view, and `test_browser_view_relay_paths_no_longer_bypass_auth` pins that its paths are gated like any other now ([browser module spec](browser.md)).
+2. Bypass named non-secret routes: prefix routes `/assets/`, `/static/`, `/fonts/`, `/vendor/`, `/artifact-app/`, `/sandbox-doc/`, `/app-frame/`, and `/app-frame-fetch/` (an app frame and its fetch carry their own HMAC path token or capability header, see `apps/app_frame.py`); exact routes `/logo.png`, `/favicon.ico`, `/manifest.json`, `/sw.js`, `/pcm-worklet.js`, `/api/token/local`, `/api/shutdown`, `/api/logout`, `/api/logout/link`, `/api/theme/boot`, `/api/health`, `/api/live`, and `/api/ready`; anchored icon files; and method-scoped routes `GET`/`HEAD /apps/<name>/ui/*`, `POST /api/hooks/agent`, `GET /api/hooks/agent/status` (`AGENT_HOOK_STATUS_PATH`: the same webhook token, re-checked in `api_hooks_agent_status`), `POST /api/messaging/teams`, `POST /api/apps/<name>/token`, `POST /api/auth/refresh`, `POST /api/auth/logout`, and `POST /api/update/revalidate` (`UPDATE_REVALIDATE_PATH`: the CLI's post-update badge revalidate, which self-authenticates over loopback with `X-Local-Secret`, re-checked in `api_update_revalidate`), the four local authorization routes `GET /.well-known/oauth-authorization-server`, `GET /oauth/authorize`, `POST /oauth/token` and `POST /oauth/revoke` (`LOCAL_AUTH_*_PATH`: an app with no credential yet asks for a grant; each handler in `routes/local_authorization.py` admits only a direct loopback request and grants nothing until the owner answers on an Owner route), the embed page's `GET /embed`, its sign-in window `GET /embed/sign-in`, its confirm window `GET /embed/confirm`, their four files, `GET /embed/approval` and `POST /embed/session` (`EMBED_OPEN_METHODS`: a frame in an app's page carries no dashboard cookie; each handler in `crew_api_embed` admits only a direct local request, the POST only from the gateway's own origin and the read only with an embed credential; the sign-in and confirm windows are static pages that read nothing themselves; `POST /embed/sign-in`, which the sign-in window's script asks for a code at, stays behind the gate, since only the host owner signs the page in), `POST /v1/crew/approvals/{approval_id}/decision` when it carries an `X-Crew-Embed-Credential` header and neither `Authorization` nor `X-Internal-Secret` (`is_embed_decision_request`; `crew_api_embed_decision` verifies the credential; on all three embed routes a credential or code that is not valid UTF-8, a raw header byte or a lone surrogate in the JSON, is a wrong value: 401 and a `denied` SEL row), `GET /api/connections/oauth/callback` (`CREW_OAUTH_CALLBACK_PATH`: a vendor's redirect back to a DCR Connection sign-in, admitted in `crew_oauth_dcr.gateway_callback` only by a pending sign-in's `state`, single use, 600 s), and `POST /api/relay-viewer/token` (`RELAY_VIEWER_TOKEN_PATH`: the desktop app's relay access token mint, admitted in `api_relay_viewer_token` by loopback or the same-user unix socket, `X-Local-Secret` and a verified host process, like `/api/token/local`), and `GET /api/connected-computers/connect` (`CONNECTOR_CONNECT_PATH`, feature preview `connected_computers`: a connected computer's connector socket. Not in `_BYPASS_EXACT_METHODS`: `_exact_method_bypass` grants it only while the preview is on in the live configuration, so with it off, or before a configuration is loaded, the path meets this gate like any path, and an authenticated caller gets the router's 404 (`remote_routes.api_connector_connect`, registered for every method), exactly as on a gateway without the feature. With it on, `ws_route.api_connector_connect` refuses the upgrade while the Session Environments developer flag is off, when an `Origin` or an `Authorization` header is present, or when the named device is not active here; on the socket the gateway proves itself first, then the connector sends only the unsigned credential payload and a nonce-bound proof of possession, never the bearer signature. `connector_token.verify_auth` checks that proof in constant time against a locally reconstructed credential, then `connector_token.verify` checks the credential in full (signature, audience, gateway id, device record and its status, owner, credential generation, then expiry). Revocation is the device record's, never the dashboard's revocation generation or nonce denylist. Every subsequent frame in both directions, including ready and stop, has a session-key MAC and consecutive sequence number bound to both identities and nonces; tampering or replay closes the socket before dispatch. No dashboard cookie or token is read there, and the connector credential is accepted nowhere else: `validate_token` refuses a token whose `aud` is `CONNECTOR_AUDIENCE` (reason `connector credential`), so every cookie, link and app-token path and `POST /api/auth/logout` (`revoke_access_cookie`) refuse it, and a logout cannot revoke it or end sharing) (`_BYPASS_PREFIXES`, `_BYPASS_EXACT`, `_BYPASS_EXACT_METHODS`, and `token_auth_middleware()`). Every bypass on this list serves gateway-owned assets or a self-authenticating control route; none proxies foreign content. The `/browser-view` relay that once did (the retired CLI browser view, with its own path-token auth) was deleted with that view, and `test_browser_view_relay_paths_no_longer_bypass_auth` pins that its paths are gated like any other now ([browser module spec](browser.md)).
 
    **App backends mint through the local secret.** A running app backend can
    read `.local_secret` and every `run/gateway-<port>.secret` file, and
@@ -588,7 +601,8 @@ Request flow:
    descriptors, so it is resolved once per accepted connection: the answer is kept
    against that connection's transport with the process start id read beside it,
    and a later request on the same kept-alive connection reuses it while the pid
-   still reports that start id. A new connection, or a changed start id, resolves
+   still reports that start id. The pid must still hold the connection after its start
+   id is read, and the start id is compared once more after the judgement. A new connection, or a changed start id, resolves
    again. The owner-process judgement itself still runs on every request. The
    process that was the connection's unique holder at its first request stays its
    caller for the connection's life: a later share of that socket (a fork without
@@ -772,13 +786,18 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      (`chat.turn.completed` for the chats its chat list shows,
      `crew_api_chat_turn_events`, and `chat.created`, `chat.updated`,
      `chat.closed` and `chat.turn.started` for the same chats,
-     `crew_api_chat_list_events`) or `bots:wake` (`bot.turn.completed` for its
-     own wakes, `crew_api_bot_wake`), `403 insufficient_scope` without either,
-     and `403 owner_only` for a chat's own stream (`?chat=`,
+     `crew_api_chat_list_events`), `bots:wake` (`bot.turn.completed` for its
+     own wakes, `crew_api_bot_wake`) or `conversations:read`
+     (`response.completed`, `response.failed`, `response.incomplete` and
+     `response.cancelled` for its own background turns,
+     `crew_api_response_background`), `403 insufficient_scope` without any of
+     them, and `403 owner_only` for a chat's own stream (`?chat=`,
      `crew_api_chat_events`), which serves the machine owner alone; the
      credential is judged again
-     (`app_credential_refusal_now`) while its stream or its wait is open (a
-     revoke also removes the grant's instance stream, which wakes them), and
+     (`app_credential_refusal_for`) while its stream or its wait is open (a
+     revoke also removes the grant's instance stream, which wakes them; a
+     conversation or instance read ends as well when the credential lost a
+     scope that gave it its events), and
      the six conversation routes (`crew_api_conversations`,
      `crew_api_conversation_lists`), which create, update and delete a
      conversation of its own grant for a credential that holds `responses:write`
@@ -800,6 +819,106 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      judgement of grant state, pause, expiry, App availability, preview, scope and
      entitlement with one bearer verification, then checks installed kind and the
      admitted App identity on that same credential before running the command.
+
+     The owner can take access away while a request is open, so `owner_route`
+     judges an app's credential again by the route's own row
+     (`crew_api_auth.route_refusal_now`; any one of the row's scopes is still
+     enough). An app route it serves is judged once its body is read, before the handler
+     can change anything (`POST /v1/files`, which reads its body part by part,
+     asks for itself). A token that ran out while the body came refuses a change there,
+     and not a route that only reads. Two changes are judged again under the lock they wait
+     for (`POST /v1/crew/schedules`, `DELETE /v1/crew/artifacts/{artifact_id}`), and a
+     change that takes an `Idempotency-Key` just before its work, once it holds the key it
+     was sent with (`crew_api_idempotency.run_once`), there by the Bot the route already asked for too,
+     so a keyed wake, turn or schedule for a Bot taken away meanwhile is not counted, not
+     started and keeps no result; one that
+     reads no body and waits for nothing is judged when it arrives.
+
+     The answer is judged once more before it leaves (`crew_api_owner.judged_answer`),
+     where a token that merely ran out meanwhile refuses nothing
+     (`GET /v1/crew/events` also judges itself, and there it still does). For a route that only
+     reads (`crew_api_auth.only_reads`: `GET`, memory recall and knowledge search) that
+     is every answer, a failure included, since a failure tells what exists. For a
+     change it is a 4xx alone: nothing was changed, so the refusal in its place hides no
+     change. A change that was made is answered as made, never as a refusal, so the app
+     does not repeat it. A change's 5xx is not judged: it is a fixed sentence with
+     nothing read in it, and the change may have been made. Four answers of a change
+     leave content out when the app may no longer read it: a turn's and a turn cancel's
+     output and the text of its error (`crew_api_turn_withdrawal`,
+     `crew_api_response_cancel`), and the output of a `gh` command, which also takes that
+     the App may still make this very call (`crew_api_github_commands`), and the error text
+     of a workflow run cancelled because its app lost access while it started
+     (`crew_api_workflows`). A workflow start whose grant record cannot be read
+     starts nothing: it is `503 instance_unavailable`, or the credential's own
+     `401 invalid_token` when the judgement that follows cannot read it either.
+     Once the run is registered, a grant record that cannot be read or a start that
+     cannot be recorded cancels the run, and the start is answered 202 with it, so its
+     `Idempotency-Key` keeps that run.
+     Two answers are not judged again as they leave: the kept
+     result a retried `Idempotency-Key` gets (`crew_api_idempotency`; a kept turn's scopes
+     are asked again once, after its read) and the run a workflow cancel answers with (`crew_api_workflows`).
+
+     A route that needs more than its row, a Bot, a folder, a switch or an entitlement
+     of the grant, leaves that check on the request (`crew_api_scopes.LAST_CHECK_KEY`),
+     and `judged_answer` asks it last, of every answer it judges. So a Bot's goals and reports (`crew_api_bot_goals`)
+     answer a Bot taken away meanwhile as one never given, a refused `after` and a failed
+     read included; memory recall (`crew_api_memory`) does the same with its switch; and a
+     4xx of a turn, a schedule create, a schedule run or a wake that came after the Bot
+     was admitted is the Bot's refusal when the Bot was taken away since
+     (`crew_api_turn_withdrawal.admitted`, `crew_api_schedules`, `crew_api_bot_wake`). The
+     same holds for the work folder of a turn (`crew_api_turn_withdrawal.judged_as`) and
+     of a conversation create (`crew_api_conversations._folder_refusal`), for the members
+     grant of a Bot create (`crew_api_bot_create._app_refused_now`), for a refused `gh`
+     command (`crew_api_github_commands`), and for
+     `schedules.manage` where `schedules:manage` alone reads a turn
+     (`crew_api_response_reads._refusal_of`). A `gh` call is judged again by the reads
+     that let it in (`GithubCliSDK._admit`): the App's enable, the declared and approved
+     command, the arguments, the listed hosts and the approved branch prefix. A prefix
+     that changed since leaves the ownership unverified, as no pull request is read again.
+     A write held to the App's own pull requests is judged that way, and by its credential
+     (`crew_api_auth.credential_holds`), after the gateway's own read of the pull request
+     too: it is not sent when either went during that read. Each time an update of the App in
+     flight is waited out, so it hides neither a command's output nor why it was refused.
+     An event read asks last for the scopes its stream uses (`crew_api_events._judged`).
+     Each such later refusal, a Bot or a command taken away included, writes one `denied`
+     row; the gh code's own row for a write it did not send stands beside it. A Bot or a
+     folder that reads as gone because the grant was paused or lost a scope is answered as
+     that pause or scope (`crew_api_auth.refused_again`). A grant record that cannot be read
+     at such a later check (the Bot lists, `GET /v1/crew/grant`, a wake's or a goal's Bot
+     check) is `503 instance_unavailable` through the same exit, or the plain 401 when the
+     credential itself cannot be checked then either, with its one `denied` row.
+     A later check asks first what the credential lacks and then whether the grant is paused,
+     in the order of the table above, so an open request and a new one get the same answer.
+     As in `judged_answer`, a token that was valid when the request came in and merely ran
+     out meanwhile does not change the refusal such an exit already gives: the exit is a
+     refusal either way, so it gives nothing more. A change still refuses a token that ran
+     out while its body came, as above, and a token already expired on arrival is the 401 of
+     step 4.
+
+     While an update of an installed App is in flight its approval reads as empty, and
+     `judged_answer` waits it out, up to about 5 seconds (`UNSETTLED_TRIES` times
+     `UNSETTLED_PAUSE_SECS`, `crew_api_response_background`). The three lists of the grant's
+     Bots (`GET /v1/crew/bots`, `GET /v1/models`, `GET /v1/crew/capabilities`;
+     `crew_api_owner._BOT_LISTS`) are read again after the judgement, and judged again
+     when they or the grant changed, until two reads in a row are the same but for whether
+     a Bot is busy, and the grant's record is too: a pause during the second read is
+     refused. The answer, a page's cursor
+     and `has_more` included, is the list as it was when the credential was judged. A route
+     whose row asks for no scope (`GET /v1/crew/capabilities`,
+     `GET /v1/models`, `GET /v1/crew/grant`) does not wait: during the update it can state
+     the App's scopes and Bots as empty.
+
+     A live turn's stream, the `stream=true` read of a turn and the events stream judge before each of their writes.
+     `test_crew_api_open_request_scopes.py` asks what the wrapper judges, the body and the
+     answer, for every row an app can call. A route served without
+     `owner_route` judges itself.
+
+     `GET /v1/crew/bots` makes its page again without a Bot taken away while the page's
+     files were read, so the page, `has_more` included, is that of a list that never held
+     it. An `after` that is not an id of the caller's list is one and the same
+     `400 invalid_request`, whether it names a Bot taken away, one that never existed or
+     one the caller was not given; the message tells the client to read the list again
+     from the first page.
 
      This table is not `route_access.ROUTES`, which labels every gateway route with
      an action name and a stability tier and is read by no request.
@@ -898,7 +1017,10 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    grant's id (`stop_turns_of_grant`), and `POST /oauth/revoke` and a refused
    `POST /oauth/token` (a code or a rotated-out refresh token that came back) stop
    the turns of every grant that no longer works (`stop_turns_of_ended_grants`,
-   `LocalAuthorization.works_now`). While a turn's session compacts, a cooperative
+   `LocalAuthorization.works_now`). A `background: true` turn is also stopped at once
+   when the owner takes its Bot, a scope it needs or the work folder it runs in from a
+   grant that still works, or deletes the Bot, and every 5 minutes its lease asks the
+   same (`crew_api_grant_turn.may_continue`), which stops one whose grant ran out. While a turn's session compacts, a cooperative
    stop is declined, so this stop, and a pause's, is forced then (`_stop_grant_turn`):
    the compaction is cancelled and that one request's session restarts, its agent
    keeping only a recent excerpt of the conversation, as after the owner's forced Stop.
@@ -997,9 +1119,44 @@ Its scope-table row names no scope.
 `OWNER_ONLY_PUBLIC_ROUTES` under `crew_api.chats.stream.read` and passes no `app_route`:
 no app credential reaches it, and its handler asks for the machine owner, so a Shared
 Crew teammate gets `403 owner_only`.
-`GET /v1/crew/grant` is the one Public route not behind `owner_route`: its handler
-calls `crew_api_scopes.require_scope` with its own key, reads the grant named by the
-verified credential, and answers a first-party session `404 not_found`.
+`POST /v1/crew/chats` (`crew_api_chat_create`) shares its path's row in
+`OWNER_ONLY_PUBLIC_ROUTES` with the `GET`, but only `("GET", "/v1/crew/chats")` is in
+`APP_SERVED_ROUTES`: it passes no `app_route`, so no app credential reaches it,
+`chats:list` included, and its handler asks for the machine owner. While
+Shared Crew is on it makes nothing (`422 capability_unavailable`). It then asks
+`crew_api_chat_rows.listed` whether the chat list would give the owner a chat this request
+makes, and answers `403 owner_only` when it would not: the sender is a person the gateway
+does not recognize as the owner. It then calls the dashboard's own `POST /api/chat/slots` handler on a clone of the request that keeps the
+caller's identity and `request.remote`, so a caller the Kiro relay named is still a
+remote one there.
+`PATCH /v1/crew/chats/{chat_id}` (`crew_api_chat_edit`) is in `OWNER_ONLY_PUBLIC_ROUTES`
+under `crew_api.chats.update`, with the same two checks and no scope in its row.
+
+`POST /v1/crew/chats/{chat_id}/messages` (`crew_api_chat_send`) has the same two checks
+under `crew_api.chats.messages.create`. It then calls the dashboard's own `POST /api/chat`
+handler on a clone of the request that keeps the caller's identity and `request.remote`,
+so a caller the Kiro relay named is still a remote one there.
+Three app routes are not behind `owner_route`: `POST /v1/crew/bots`,
+`POST /v1/crew/github/commands/{command_id}` and `GET /v1/crew/grant`. Their handlers judge
+their callers themselves, and each is registered through `crew_api_owner.app_route`, which
+serves an app's request to it as `owner_route` does: the credential is judged again once the
+body is read, and again before the answer leaves (`judged_answer`: every answer of the read,
+a 4xx of a change). A request writes at most one `denied` row, and only the shell lets it
+out: a `denied` row the handler or the SDK it calls writes (`crew_api_owner.denied_row`, the
+`on_denied` hook of `GithubCliSDK` and `AppMembersSDK`) is held, and written as the request
+ends on every exit, an unexpected error's too; a refusal of a judgement, the last check's
+included, drops the held rows and carries its own one row. An unexpected `HTTPException`
+is answered as a contract error. A row of what really happened (a command that ran, a Bot
+made) is never held. An answer `judged_answer` already judged, or a refusal a judgement
+gave, is not judged again. `crew_api_auth.refused_again` judges the credential first, by
+the judgement the shell left on the request or else by the row of the route it matched. Every app-served `/v1` route in
+`crew_api_scopes.ROUTES` is served through one of the two shells
+(`test_crew_api_app_route_shell.py`). The grant read's handler
+calls `crew_api_scopes.require_scope` with its own key, answers a first-party session
+`404 not_found`, finds the grant's work folders, judges an app's credential again, and
+then reads the grant named by that credential. Status, scopes, entitlements, Bots, limit
+and which folders are given come from this last read; an installed App's work folder, which
+goes only with its grant, comes from the earlier one.
 
 #### SSM listener: a Crew invite instead of a token
 
@@ -1390,8 +1547,12 @@ avoid it on a shared host is in the security model's
 [posture guide](../../../src/kiro_crew/docs/security-model.md#choosing-a-posture-for-your-host).
 
 Making the link single-use was considered and not adopted (a maintainer
-decision). Besides the breakage above (iframe re-navigation, self-nudge polling),
-it would not stop a reader who redeems the link first: the owner's own browser
+decision). For the gateway's startup link the cost is the printed link: a
+gateway started in a terminal prints the same link that auto-open hands to the
+browser (`service_boot.py` builds one `dashboard_url` for both), so consuming
+it on the first exchange would refuse the printed link when it is opened in
+another browser or profile inside the window. Single use would also not stop
+a reader who redeems the link first: the owner's own browser
 would be the one refused. No hand-off that keeps the link off the launcher's
 command line was found that works with a snap-confined browser and adds no step
 for the user. `try_consume` is the primitive a single-use link would use.
@@ -1600,7 +1761,7 @@ published, even when the file cannot be read
 
 **Who can mint one.** `validate_app_secret` first requires the owner-enable marker `<crew-home>/host-exec-grants/<name>` (`apps/host_exec_grants.py`), which only an owner-authenticated action writes (`enable_app`, a first owner `POST /api/apps/register`, and the next owner registration of a self-managed record carried over from a release that kept the secret in the app's folder) and every disabling write and uninstall revoke. The directory is a top-level crew-home leaf, sealed read-only in the sandbox, pre-created and no-follow, so no record written under the agent-writable `apps/<name>/` can mint a token for an app the owner did not enable. Only then is the secret compared with the gateway's own record, `member-records/app-secrets/<name>` (`read_app_secret`), which every sandbox masks; the agent-readable `apps/<name>/` holds no secret. An `apps/<name>/.app_secret` an older version left is never read, and a read never replaces it. Only the places where the app gets what the secret grants do: the backend spawn (`replace_legacy_app_secret`, delivered as `KIROCREW_PROXY_SECRET`), the load of an app's in-process hooks (`hooks_integration._prepare_hook_load`), and an owner registration (returned in its response). Code that runs in the gateway process holds no secret: its `AppContext.app_token()` mints the same app token behind the same owner-enable marker (`issue_in_process_app_token`), audited as `app_token_exchange` with source `app_context`. Both mints, and the exchange's re-check after its body read (`app_crew_api_token.still_this_install`), also require the rule every request with an app token applies (`app_token_cutoff`: the install record says the app is installed and on, and no owner disable stands), through one helper, `app_token_mintable`; so an app whose folder is gone or whose record cannot be read gets no token, the refused exchange answers the same 403 a turned-off app gets, and the refusal reads only, so nothing is revoked or written and the next mint after a repair succeeds (`test/test_app_token_mint_matches_use.py`). Both mints refuse an app named `local-app` or `local-startup` whatever its marker: an app token's subject is the app's name, and those are the local owner's own subjects, which the owner check admits when no owner id is configured. Both names are reserved app names (`apps/manifest_names.py`), so only an app installed before the reservation can carry one. The app-scope check re-reads the marker on every request (off the event loop), so a disable ends an existing token's API grants at once. An app enabled before the marker existed cannot mint until the owner enables it again. A self-managed app registered by a release that kept its secret in the app's folder gets the marker from its next owner registration instead, when its record has no stored secret, the upgrade's one-time import sealed its grant set, no owner disable stands, and governance permits the app. A record planted after the upgrade under a name with no sealed set does not qualify, and neither does one this route registered, which has a stored secret.
 
-**The Crew API audience.** The same exchange, with the body `{"audience": "crew-api"}`, answers instead, while the `installed_app_crew_api` feature preview is on, a 5-minute Crew API access token of the App's installed grant (off, the exchange reads no body and answers the App Kit token exactly as before; `dashboard/app_crew_api_token.py`; app-kit-platform, "An installed App calls the Crew API with a grant the gateway made"). The secret is checked first, as above. Before reading the body, the exchange captures the install identity from that validated secret. Before signing, `access_token` requires the grant's recorded install to match both that identity and the current install. A mismatch answers 403 `crew_api_grant_missing`, so a reinstall during the body read gives no token for the replacement install. An App Kit token asked for with the preview on is checked the same way after the body read: the App must still be on and still the install whose secret was presented, or the answer is 403 `invalid secret`. The identity is never logged or returned. A body that is neither empty nor a JSON object, or that names another audience, is 400 with no token of either kind; an App with no live installed grant is 403 `crew_api_grant_missing`, one whose grant is paused 403 `grant_paused`. No refresh token is issued. `AppContext.crew_api_token()` mints the same token in process behind the same owner-enable marker (`issue_in_process_crew_api_token`). Both are audited as `app_token_exchange` with `audience=crew-api` in the row's resources, never with the token.
+**The Crew API audience.** The same exchange, with the body `{"audience": "crew-api"}`, answers instead, while the `installed_app_crew_api` feature preview is on, a 5-minute Crew API access token of the App's installed grant (off, the exchange reads no body and answers the App Kit token exactly as before; `dashboard/app_crew_api_token.py`; app-kit-platform, "An installed App calls the Crew API with a grant the gateway made"). The secret is checked first, as above. Before reading the body, the exchange captures the install identity from that validated secret. Before signing, `access_token` requires the grant's recorded install to match both that identity and the current install. A mismatch answers 403 `crew_api_grant_missing`, so a reinstall during the body read gives no token for the replacement install. A request with no body, what every App Kit client sends, asks for the App Kit token and its body is not read. An App Kit token asked for while the preview is on is checked the same way after the body read: the App must still be on and still the install whose secret was presented, or the answer is 403 `invalid secret`. The identity is never logged or returned. The preview is on by default. Only a body that is a JSON object of at most 1 KiB whose `audience` is exactly `"crew-api"` changes the answer: every other body (empty, too long, not JSON, not an object, no `audience`, another value) gets the App Kit token exactly as before, which that App could get with an empty body anyway. An App with no live installed grant is 403 `crew_api_grant_missing`, one whose grant is paused 403 `grant_paused`. No refresh token is issued. `AppContext.crew_api_token()` mints the same token in process behind the same owner-enable marker (`issue_in_process_crew_api_token`). Both are audited as `app_token_exchange` with `audience=crew-api` in the row's resources, never with the token.
 
 Installed token issuance, verification, Bot visibility and turn admission share
 `local_authorization._effective_scopes`: stored scopes intersected with the live
@@ -1617,12 +1778,31 @@ The stored grant
 is unchanged, so access recovers when approval is readable again. This rule does not
 change local (non-installed) grants.
 
+**A refusal repeated is counted, not written again** (`dashboard/app_token_denials.py`). A refused exchange at `POST /api/apps/<name>/token` starts a streak. The request has no `X-App-Secret`, or `validate_app_secret` rejects its secret. The streak key is the app name, the reason and `forwarded`. The first refusal of a streak writes its `app_token_exchange` `denied` row. Each later refusal in the streak is counted and writes no row. Each 300 s window that counted a refusal writes one summary row. That row has the same operation, outcome, source and error, `resources` `repeated <n> times`, and `metadata.repeated`, `first_at` and `last_at`. A window with no refusal ends the streak.
+
+Every refusal at the secret check gets the same 403. The body has `code` `missing_secret` or `invalid_secret`, its `error` and `hint`, and `retryAfter` 60, and the header is `Retry-After: 60`. The route needs no dashboard token, thus the answer must not change with what other callers sent. A 429 for a repeat can show a caller that someone else was refused, or that the real app signed in since. The streaks decide only which refusals are written. `refuse` marks a counted request with `origin.mark_audit_counted`, key `origin.AUDIT_COUNTED_KEY`, and both chains' `sel_audit` then write no request row for it. The first refusal and a grant keep their request rows, and `sel_audit` still records an exception.
+
+Only a warm SEL singleton counts, as `sel_is_warm` tells. On a cold SEL each refusal writes its own row on a worker thread and counts nothing. A cold `sel()` runs its blocking file setup on the calling thread. Thus that write runs the setup off the event loop before `sel_audit` writes its request row. A setup that fails leaves SEL cold, and the next `sel()` runs the setup again. Thus on a cold SEL both chains' `sel_audit` also write the request row on a worker thread, as `_audit_denied` does, for every request that they record. SEL does not go cold again after it is warm. Thus a summary write from a refusal, a grant, the timer or the exit only puts its row in the queue.
+
+A minted token ends the streaks of its name and writes their pending summaries before the row of the App Kit or Crew API token. A valid secret that is still refused, for a paused Crew API grant, ends no streak. The check after the body read refuses when the App was turned off or reinstalled during the read. That check is not counted. It writes its own row and answers 403 with no `Retry-After`, as before. The secret check comes before the streak, thus a corrected secret gets a token at once, and wrong secrets from another caller cannot lock the app out.
+
+`app_token_denials.install` connects `app_token_denials.close` to every planned end of the process. `close` writes the pending summaries and stops the counts. A normal shutdown runs it from `on_cleanup`. The in-place restart and an exit whose shutdown ran out of time skip that hook, run it from the pre-exec seam `pre_exec_stops`, and then drain the SEL queue. The owner's `/kirocrew restart` runs it before its own drain. `install` adds no `on_startup` hook, thus the refusal audit adds no work before the socket accepts requests.
+
+The routes serve until the process ends. Thus a refusal after that write gets its own row like a first refusal, and the exit drops no count. The in-place restart drains SEL after its half-second pause, thus the row of a refusal during the pause gets to the log. A row in the queue after the last drain of an exit ends with the process, on this route or on another route. An exit drain that ends at its deadline loses the summaries in the queue, as it loses every other row in the queue. Only a crash or the second-signal force exit loses counts, at most one window of them.
+
+The name comes from the URL, thus a caller can send a new name with every request. Each name gets its own key while the streak table holds fewer than 1,024 keys. The longest name that an installed app can have is 128 characters, `APP_NAME_MAX_LENGTH`. A longer name is counted under the fixed name `OVERLENGTH_KEY`, `(name over 128 characters)`, so no cut of it shares the streak or the summary row of a real app. No grant ends the streak of that fixed name, and it takes a key under the bound like any new name. A name sent one time keeps its key for at least one window, and only a grant of that app removes the key sooner. Thus in a 300 s window at most 1,024 names write a first row under their own key, plus one for each key that a grant removed. No bound removes or changes a live streak.
+
+At the bound, a new name first ends the streaks whose last refusal is one window old, and each of them writes its pending summary. If no streak ends, the new name is counted under the fixed name `TABLE_FULL_KEY`, `(refusal table full)`. That summary records that the table was full, and it does not carry the names that it counted. The bound admits the fixed name, thus the table holds at most 6 more keys, which is 2 reasons times 3 `forwarded` values. Each fixed name is a member of `_Bucket`, and a name from the URL is always a string. Thus a caller that sends a label as the name gets the key of that name. Only the summary of a fixed name has `metadata.bucket`, which is `table_full` or `overlength`.
+
+The in-tree client, `kirocrew_client.client._exchange_app_token`, holds its next exchange after a refusal. The hold is the `Retry-After` in seconds, at least 1 s that doubles to 30 s, and never more than 300 s. The client reads only delta-seconds, thus an HTTP date or another value adds no wait. A refusal that arrives late never makes a hold shorter. An exchange that the client sent and the Gateway refused raises `AUTH_EXPIRED` for every status, as before. Only an exchange that the hold stops before the client sends it raises `RATE_LIMITED`. A grant does not change a hold, thus a late grant cannot clear the hold of a later refusal. Each exchange and each refusal first removes the idle holds, thus the key of a replaced secret goes when its hold is idle. Clients on several event-loop threads share the holds, and one lock, `_exchange_holds_lock`, guards each read and update.
+
 An **app token** (payload carries a non-empty `app` claim, minted by the `X-App-Secret` exchange at `POST /api/apps/<name>/token`) must not have the same reach as a dashboard-user token. `_enforce_app_scope(request, app_name, path)` applies least privilege, **deny-by-default**:
 
 - An app token may access **only** (1) its **own namespace** — `/apps/<name>/...` and `/api/apps/<name>/...`, matched on a path boundary so app `foo` cannot reach app `foo-bar`, less any exact entry the app's host-grants row holds for its owner (`builtin_host_grants.held_api_entries`, the live row's `owner_held_api_entries` or a pin row's), which `app_token_path_allowed` refuses ahead of that admit until the allowlist read below shows the owner's approval, and refuses when that read fails; while the pin rows cannot be read, an app a pin row could name keeps only the paths of its namespace that allowlist names ([app-kit-platform](app-kit-platform.md) § 34) — and (2) the API path prefixes the app declared in its manifest `permissions.api` allowlist (`_app_api_allowlist`, cached ~30s; any load failure returns an empty tuple → confined to its own namespace only; entries an update added stay out until the owner approves them, see `approved-grants.json` in app-kit-platform §13). Everything else is a 403 with an `app_scope_check` SEL audit event.
 - On an `/api/` path the 403 body says why and what clears it (`app_scope_refusal.py`): `code` is `app_disabled` when the owner-enable marker is gone (the prime and the allowlist read both record it, and it outranks every other cause), `app_permission_not_approved` when a declared entry the owner has not approved covers the path, `app_permission_not_declared` when no declared entry covers it, and `app_permission_unavailable` when the grant could not be read or an update is swapping the app's files. `error` holds the cause and the steps in text the app can log; for the first three codes that includes the app's page (`/apps/detail/<name>`) where the owner clicks "Enable" or "Approve new permissions", and `pending_approval` lists the held-back entries that cover the path. The wording reads only what the allowlist read stored beside its entry under the same timestamp (`_app_grant_facts`, filled by `_read_grant_facts` through `apps.manager.held_back_app_grants`), so the refusal path reads no disk, and a failure there never changes the allowlist. Any other path keeps `_deny`'s sign-in page with its fixed reason, because that page quotes the reason unescaped.
 - It is enforced in **every** middleware branch that admits a token (the normal cookie/query-param flow and the cross-app `/apps/<other>/api` reverse-proxy re-check) — otherwise an app token could reach a mixed internal path (e.g. `/api/chat`, `/api/spawn`) with no app identity set and be mistaken for the dashboard user (privilege escalation).
 - It is a **no-op for dashboard-user tokens** (empty `app` claim), which bypass the gate entirely.
+- The internal-secret branch publishes the app it derives from the calling session (`derive_caller_app`) for the ownership checks and does not apply this scope. PUT and DELETE `/api/mcp/servers/{name}` apply it in the handler (`handlers/mcp.py` `api_mcp_server_detail`): an attested internal caller whose session belongs to an installed app gets the same 403 and `app_scope_check` row as that app's token. A local grant's claim (`local-grant:<id>`) has no `permissions.api` and is not held to one.
 
 ### 2. `urls.py` / `origin.py` — Dashboard URL & Bind Address Resolution
 
@@ -1715,6 +1895,7 @@ barriers from the shared factories, and installs the chain
 app.middlewares[:] = [
     make_route_latency_middleware(),
     card_turn_arrival_middleware,
+    contract_refusals_middleware,
     relay_ingress_middleware(strict_internal_paths=_STRICT_INTERNAL_API_PATHS),
     relay_header_strip_middleware,
     deny_audit_middleware,
@@ -1887,7 +2068,11 @@ either auth flavor can grant (see `_verify_unix_peer`):
    only after the signature verifies, so it is the publisher's attested statement
    that the pid moved on rather than ambiguity about who is calling, an agent
    cannot plant a signed one, and the orphan sweep leaves one for every live
-   recycled pid — so it goes to step 7.
+   recycled pid — so it goes to step 7. The demand also holds when an ANCESTOR
+   answers past such a mapping: the walk keeps the `unverifiable` flag, and a
+   declared key that the ancestor's 1:1 mapping admits still needs a token
+   naming it, because the closer pid may be a runtime of its own whose record is
+   mid-republication.
 7. Nothing resolved on disk, so the **live session manager** is asked which
    sessions the peer's ancestry hosts. Exactly one, equal to the declared key →
    proceed with `request["peer_verified"] = True` and no token: the manager
@@ -1988,15 +2173,119 @@ An internal-secret call that names no session (no `X-Session-Key`, or the UI's
 `dashboard:ui`) is attributed to the person: `derive_caller_app` answers `""`.
 That fits the callers that run on the host (the gateway's own calls, the CLI,
 the desktop app). Most Kiro Crew in-sandbox components name the session they act
-for; the ones that do not yet (the KAS Connection bridge's non-capability branch,
-some CLI commands from an agent shell) are what log mode surfaces. So
-`token_auth_sessionless.sessionless_internal_call_refused` checks the rest
-right after the internal grant and before the handler: a call that names no
-session, did not arrive on an agent-socket capability, and comes from a process
-`member_memory_auth.local_owner_bootstrap_provenance` cannot place on the host
-(the owner-token mint's evidence: the connection's peer pid over the unix socket
-or loopback TCP, then the Linux namespaces or the macOS sandbox state). Windows
-has no OS sandbox and is not checked. The blocking peer read runs on
+for, the KAS Connection bridge on both its branches; the ones that do not yet
+(some CLI commands from an agent shell) are what log mode surfaces. `token_auth_sessionless.sessionless_internal_call_verdict`
+checks every call that names no session and did not arrive on an agent-socket
+capability, right after the internal grant and before any other check, with
+`token_auth_sessionless._caller_placement` (the owner-token mint's kind of
+evidence: the connection's peer pid over the unix socket or loopback TCP, matched
+against the app backends this gateway spawned, then the Linux namespaces or the
+macOS sandbox state). An app backend reaches only its own app's paths
+(`token_auth_app_scope._app_owns_path`: `/api/apps/<app>/`), in every mode. Any other
+path, for a read as for a write, answers 403 `app_token_required`
+(`app_backend_refusal`), whose message names the next step: an app token from
+`POST /api/apps/<app>/token`, the credential every handler already holds to that app's
+permissions. The message does not offer the secret for the app's own paths, because only
+the exact paths in `server_internal_paths` read it; an installed app's own paths need the
+app token as well. Each refusal writes an `internal_auth.sessionless_caller` row with outcome
+`denied`. On its own paths the call is that app's: `app` is the app's name,
+`is_dashboard_user` is `False`, `_enforce_app_scope` still applies, and `internal_auth`
+stays, because the app's routes ask for it (`apps.local_caller_sdk`). That writes a row
+with outcome `attributed_to_app`, at most one per app and path every `LOG_WINDOW_SECS`.
+Routes that do not read `X-Internal-Secret` are not changed: `/api/token/local` checks
+`X-Local-Secret` itself (section 2, "App backends mint through the local secret").
+
+The peer read names every process on the caller's end of the connection
+(`member_memory_auth._request_peer_pids`). Over loopback TCP it is a fresh scan for each
+such request: the owner that the owner-token mint remembers for a connection is not used,
+because a connection can be shared after its first request. The start id of each owner is
+read between two such reads and compared after the last lookup, so the answer, an app's
+name included, is about the process that called and not a later owner of its pid; an owner
+missing from the second read exited or closed the connection, as a forked child does when
+it runs another program, and the call is refused. A connection shared after a fork is an app's when
+one owner is that app's, and on the host only when all owners are. A process is an
+app's when it descends from the backend this gateway spawned or, on POSIX, when it or any
+process in its chain of parents is still in that backend's OS session, which a worker
+keeps when its parent, or the backend's root process itself, exits. A session counts only
+while it is that backend's: its live leader has the start id recorded at the spawn, or the
+leader has exited and its process group still has members, which keeps the pid from being
+reused.
+
+Descent is read over the whole chain of parents, with no depth limit
+(`platform_compat_ancestry.process_ancestry`), and only while an app backend, or a
+worker that outlived one, runs. The chain is read until two readings in a row agree, and
+must be the same again after the sessions in it are read. A
+parent that cannot be read, a loop, or a chain that keeps changing makes the caller
+unidentified, and so does a backend that exits during the lookup. The processes above a
+host command belong to other users too (`sshd`, `login`, a service manager), so each
+platform is read through an interface that answers for those: `/proc/<pid>/status` on
+Linux, `PROC_PIDT_SHORTBSDINFO` on macOS, one `NtQuerySystemInformation` snapshot on
+Windows. A Windows process whose parent exited ends its chain, and so does one whose
+recorded parent was created after it, because the pid was reused.
+
+Two callers of an app backend are not matched, and are then attributed as they were
+before this check existed:
+
+- A worker detached from its backend: neither its whole chain of parents nor the session
+  of any process in that chain leads to a backend. On POSIX the backend's session stops
+  counting once the root exited and left its process group empty. On Windows the worker
+  broke away from the Job below, or its backend was given none, and then lost a parent.
+- On a Linux host whose `/proc` is mounted with `hidepid=`, a worker below a process that
+  runs as another user, or below a hidden one whose session leader does. The chain ends at
+  such a process, because refusing there would refuse every command under `sshd`.
+
+`hidepid=` hides a process in two cases, and each needs positive evidence to end the chain.
+Another user's process is one for which `kill(pid, 0)` answers `EPERM`. `sshd`'s own
+process for a login runs as the user and is hidden too: `kill(pid, 0)` succeeds, and the
+leader of its session (`getsid`) answers `EPERM`. A hidden process whose session leader is
+this user's, has exited or cannot be read leaves the caller unidentified. There is no
+further exception for other ways to log in: a host command below another hidden process is
+refused while an app backend runs. The user service manager is one from systemd 254 on,
+because `pam_systemd` gives it `CAP_WAKE_ALARM`. Mounting `/proc` with
+`hidepid=2,gid=<group>`, for a group the gateway's user is in, makes the chain readable
+again (`src/kiro_crew/docs/security-model.md`).
+
+On Windows the Job object that the backend's cleanup tree keeps takes the session's place
+(`platform_compat.windows_tree_job_member_pids`): a process in it is the app's, also after
+its parent or the root exits, until the tree retires and ends its members. The record holds
+the root's `Popen`, so the root's pid cannot be reused while the record exists. A worker
+that broke away from the Job, or whose backend was given no Job (cleanup capacity refused,
+or the assignment failed), is matched by descent alone.
+A backend this gateway adopted rather than spawned has no record here, so its calls are not
+attributed to its app.
+A connection the gateway itself holds is its own call. A caller no process
+can be named for (no readable owner, owners in two apps, any owner that exited before it
+was matched, or no match while a backend's Job or the caller's chain of parents could not
+be read) is refused with 403
+`session_required` and a `denied` row in every mode and on every platform, because
+nothing shows that it is not an app backend. A unix socket names the pid that connected,
+also after that process has exited, so a caller is named only while it is still that
+process (`member_memory_auth._unix_peer_unchanged`), for this check, the external-terminal
+grant and the owner-token mint alike. The external-terminal grant is redeemed only with the
+internal secret, over loopback TCP or the dashboard's own socket; the agent socket, which
+admits a call on a capability, is refused there. On Linux 6.5 and later the kernel binds
+`SO_PEERPIDFD` to the process that connected, and that pidfd must show it running. On an
+older kernel and on macOS the gateway notes the peer's pid and start id once, when it
+accepts the connection (`slowloris.SlowlorisRequestHandler.unix_peer`, kept with the
+connection), and both must be unchanged. One limit remains there, and is on `main` too: a
+process that connects, exits before the gateway accepts the connection, and whose pid
+another process has by then, is read as that process. `enforce` also refuses, over the
+socket, an app backend that the owner-token mint's check does not admit, such as a sandboxed
+one that is still starting or being stopped. Apart from the exited owner and the unread
+Job or chain, the callers this refuses are ones the owner-token mint refuses too: a process of another user, and a CLI that reaches a
+containerized gateway through a mounted socket. Over TCP it also refuses a process of the
+gateway's own user that holds a capability the gateway lacks, because Linux then hides its
+descriptors. `pam_systemd` 254 and later gives `CAP_WAKE_ALARM` to a login on the
+computer's own screen, so a program started there outside the user service manager has it,
+while a gateway started over `ssh` or as a service does not. Kiro Crew's own callers that
+name no session therefore use the gateway's unix socket when there is one
+(`loopback_http.gateway_socket_kwargs`, `website/electron/gateway-socket.js`), where the
+kernel names the caller. They use TCP when that path holds no socket
+(`loopback_http.is_socket_file`) or nothing listens on it; the check is the same on both
+transports, so the change of transport admits no app backend. A call
+the check does not place on the host and that is not an app backend is decided by
+the mode below. Windows has no OS sandbox: an identified process there is an app
+backend or on the host. The blocking peer read runs on
 `internal_caller_pool.internal_caller_executor` (`mc-callercheck`), as does the same check in
 `sandboxed_internal_caller`, never on the owner-token mint's
 `local_auth_executor`: over loopback TCP the read walks every process's
@@ -2006,29 +2295,23 @@ per-session token check) run on the same module's `peer_identity_executor`
 (`mc-peerid`), never on `subprocess_executor`, whose spawns and teardowns can hold
 every worker for minutes on a busy host.
 
-`dashboard.sessionless_internal_calls` decides the outcome. `"log"`, the default,
-admits the call and runs the host check on every such call, including repeated
-caller and path pairs, while fewer than `_MAX_LOG_LOOKUPS_IN_FLIGHT` checks are
-running. A log-mode call that arrives with that many in flight is admitted with
-no check: its verdict cannot change the response, so it does not wait. It is
-counted in `_SESSIONLESS_UNCHECKED` by caller and path, and writes an
-`internal_auth.sessionless_caller` row with outcome `unchecked` at most once per
-pair every `LOG_WINDOW_SECS`. The row with outcome `would_deny` is rate-limited
-the same way, in its own window: a pair not placed on the host writes at most one
-row every `LOG_WINDOW_SECS` (600 s). The caller in the row and its counter/timestamp
+`dashboard.sessionless_internal_calls` decides the outcome. The check runs on
+every such call in both modes, including repeated caller and path pairs and a
+burst: a call waits for its own verdict, because admitting it unchecked would take
+an app backend for the person. `"log"`, the default, admits a call not placed on
+the host; a pair not placed on the host writes at most one `would_deny` row every
+`LOG_WINDOW_SECS` (600 s). The caller in the row and its counter/timestamp
 bucket is `X-Internal-Caller` only when it belongs to `KNOWN_INTERNAL_CALLERS`;
 every other value, including a missing header, becomes `other`. `"enforce"` looks
 at every such call, refuses one not placed on the host with 403
 `session_required`, and writes a `denied` row each time. A host caller the kernel
-check cannot place (a gateway service with a private mount namespace, a CLI that
-reaches a containerized gateway through a mounted socket, an unreadable peer) is
+identifies but cannot place (a gateway service with a private mount namespace) is
 counted as sandboxed, the same limit the owner-token mint has. The setting is read from the live config on each
 call, and the Settings Advanced page shows it read-only. This is step 2 of the
 staged plan in #42971, inside
 [rfc-sandbox-ipc-capability.md](../../request-for-change/rfc-sandbox-ipc-capability.md)
 goal 1; the default moves to `"enforce"` in a later change once the log shows no
-Kiro Crew caller of this shape. A caller and path with an `unchecked` row is not
-yet shown clear, since at least one of its calls was admitted without the check.
+Kiro Crew caller of this shape.
 
 Whatever that mode says, the chat routes that act as the person already hold such
 a caller to an agent's reach (`dashboard/sandboxed_internal_caller.py`). The rule
@@ -2044,8 +2327,10 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   with an attested session the turn runs with `_directive_user_origin=False` and
   the `crew` actor; with none it is refused 403 `session_required` in the route's
   OpenAI error shape, before any slot is created. The aws-control container front
-  posts here with `X-Internal-Secret` and no app token from the host, so it keeps
-  user origin.
+  posts here with `X-Internal-Secret` and no app token from the host. It clears its
+  dumpable flag, so the gateway cannot place it on the host: this route refuses it, and
+  over loopback TCP the session-less check above refuses it first, with the same status
+  and code (#57214).
 - On both routes the stored request row names the `crew` actor (`turnActor`) and
   never carries `personRequest`, and `chat_regenerate` withholds user origin from a
   row whose actor is not the person unless the person's own mark is on it (an edit
@@ -2393,7 +2678,20 @@ the page gets back only `{ tokenAccepted, ownerOk }`, never the token. The banne
 shows only if that answer is not `tokenAccepted`. The try is spent until a request
 proves auth works again (the `removeAuthBanner` 2xx path) or the person dismisses
 the banner, so an exchange that is accepted without restoring requests, or a
-refused one, reaches the banner on the next 403 instead of asking again. A 401 or 403 without the header whose
+refused one, reaches the banner on the next 403 instead of asking again. A
+terminal refresh answering `no_refresh_cookie` means this browser holds no
+session at all (a first visit, cookies gone, or a page reloaded after a revoked
+chain, whose refresh cookie the gateway cleared), so nothing expired:
+`website/src/api/refreshOnce.ts` records that in `website/src/api/signInState.ts`,
+and the two surfaces raised after that answer, the banner lead and the gateway
+status capsule, say "not signed in" (the capsule with no claim about the
+gateway). Any other terminal answer keeps the expiry wording, and the first 2xx
+clears the flag. The sign-in sentence an auth-refused request's `ApiError`
+carries and the prerequisite gate's sign-in screen are built before the refresh
+answers, so they use one sentence that gives only the sign-in step, which fits
+both cases, and no request waits on the refresh. Every one of them names only
+the `kirocrew token` command: a gateway started off a terminal prints its
+Dashboard link without a token. A 401 or 403 without the header whose
 body is an HTML document came from a proxy in front of the gateway; the client
 words it through `website/src/api/edgeAuthChallenge.ts` and never offers the
 token flow, which could not clear it. In a top-level document that refusal also
@@ -2415,14 +2713,15 @@ already names where to sign in.
 | `?token=` refused, session cookie beside it authenticated instead | `dashboard.token_auth` | `query_token_rejected` | the link's refusal reason (`token expired`, `invalid signature`, `token superseded`, ...); the token itself is never logged. The request proceeds on the cookie, which grants nothing a cookie-only request would not: no exchange, no new cookie, and no `on_token_consumed` call, so a Slack challenge link refused this way opens no window. Written by the main flow and by both internal-path cookie branches (`_log_query_token_refused`); `_extract_and_validate_token` only returns the refusal reason, so each caller names the caller through `_audit_uid`, the verified peer login when a tailnet peer resolved, like the request's other rows. The request's own row follows it: `ok`, or `denied` when the cookie's peer pin does not match. The matching `gateway.log` line writes the decoded request path with `%r`, so a `%0D%0A` or `%E2%80%A8` in the link cannot start a second line. |
 | Internal-route request granted (loopback `X-Internal-Secret`, or an agent-socket capability) | `internal_auth`, `source=token_auth` | `granted` | request path; caller is the peer address (empty on a unix socket, the dashboard's or the agent socket), or the verified tailnet login; `error` is `agent socket capability` for an agent-socket grant. The grant branch writes no `dashboard.token_auth` row with caller `internal` beside it, because that row would carry no fact this one lacks. An agent-socket request also carries the agent-socket gate's own `dashboard.token_auth` `granted` row (caller `agent-ipc`), which the same middleware writes earlier. The internal arm's secret refusals (no secret configured, a wrong or empty secret, a delegated caller whose record is gone) each write both an `internal_auth` and a `dashboard.token_auth` `denied` row. |
 | Internal call that names no session, from a caller not placed on the host | `internal_auth.sessionless_caller`, `source=token_auth` | `would_deny` (log mode, at most one per caller and path per 600 s) / `denied` (enforce mode, every refusal) | request path; caller is `X-Internal-Caller` when in `KNOWN_INTERNAL_CALLERS`, otherwise `other` (including when absent). Enforce mode also writes a `dashboard.token_auth` `denied` row. |
-| Internal call that names no session, admitted in log mode with the host check skipped because every lookup slot was busy (any caller, on the host or not) | `internal_auth.sessionless_caller`, `source=token_auth` | `unchecked` (at most one per caller and path per 600 s) | request path; caller is `X-Internal-Caller` when in `KNOWN_INTERNAL_CALLERS`, otherwise `other` (including when absent). |
+| Internal call that names no session, from a process that cannot be identified | `internal_auth.sessionless_caller`, `source=token_auth` | `denied` (every refusal, both modes, every platform) | request path; `error` is `names no session; caller process not identified`; caller as above. Also writes a `dashboard.token_auth` `denied` row. |
+| Internal call that names no session, from an app backend this gateway spawned | `internal_auth.sessionless_caller`, `source=token_auth` | `attributed_to_app` (both modes, at most one per app and path per 600 s) | request path; `error` is `names no session; app=<app>`; caller as above. A path that is not the app's own is refused in both modes: outcome `denied` on every refusal, `error` `names no session; app=<app>; not one of its own paths`. In enforce mode a backend on a unix socket that the host check does not admit is refused instead: outcome `denied`, `error` `names no session; app backend not verified`. Each refusal also writes a `dashboard.token_auth` `denied` row. |
 | SPA shell served on cold-start nav | `dashboard.token_auth` | `shell_unauth` (no token) / `shell_unauth_invalid_token` (expired/forged token) | request path. **These replace `denied`/403 for non-API `GET`/`HEAD` navigations** — any volume-based scanning/brute-force alert keyed on `denied` or 403 counts for nav paths MUST also watch these two outcomes, or credential-less probing of a remote-exposed dashboard goes invisible. A forged token on a nav serves the secret-free shell but keeps the distinct `shell_unauth_invalid_token` signal (not `ok`). |
 
 ## Security Properties
 
 1. Persistent HMAC secret (`token_signing.key`, owner-restricted) — signed access and refresh cookies survive a process restart; `token_secret` supplies an ephemeral fallback only when the key cannot be persisted. A persisted key that exists but is shorter than 32 bytes is never accepted and is not repaired in place: the gateway boot preflight (`slack.gateway.signing_key_preflight`, backed by `token_secret.signing_key_health` and, for the bytes actually loaded, `token_secret.load_boot_secret`) refuses to start, logs CRITICAL and prints manual repair steps (stop the gateway and any restore, check the length, delete the file by hand, restart), and `kirocrew doctor` reports the same state, so a truncated key is a loud operator action instead of an ephemeral secret that logs every session out at each restart.
 2. Dual expiry: link click expiry plus configured cookie-session expiry, enforced by `validate_token()`
-3. Peer-keyed session pinning on first use — prevents token theft across networks. The pin binds to the client address (`ip:<addr>`), or — when the operator opted into `dashboard.tailscale.trust_identity`, the kernel proved the loopback client socket belongs to `tailscaled` (`tailnet_proxy_proof.loopback_client_is_daemon`: on Linux the `/proc/net/tcp{,6}` owner uid of the client end is root's and a `tailscaled` runs as root; every other platform proves nothing), and the local daemon verified the forwarded peer — to the tailnet identity (`ts:node:<login>|<node>` or `ts:login:<login>` per `pin_scope`, ACL-tagged nodes always node-scoped). A verified login outside `allowed_logins` is denied outright. Without the Shared Crew preview an unresolved peer falls through to the token+IP path (fail-closed on identity, fail-open on availability, `rfc-tailnet-dashboard-access`). Under the preview (`KIROCREW_SHARED_CREW_PREVIEW=1`) the allowlist fails closed when no peer resolves (`tailnet.forwarded_peer_refusal`): a forwarded tailnet request (loopback peer, a tailnet address in `X-Forwarded-For`) is admitted only when the daemon's `whois` of its single forwarded address names an allowlisted login and no `Tailscale-User-Login` header disagrees; a chain, an address the daemon cannot name, a disagreeing header or a login off the list is refused (`tailnet identity unverified` or `tailnet login not allowed`). A loopback client the kernel does not prove is the daemon (every platform but Linux, a same-user daemon, a proof that raised) is such a case: its forwarded address can only refuse the request or admit it as Unknown with the address pin, never name a person, so a local token holder cannot name a tailnet person (`test_shared_crew_identity_spoof.py`, `test_shared_crew_allowlist_fail_closed.py`). A request with no forwarding header is never refused here. A `require_peer` QR link instead fails closed, enrolls one verified allowed peer on its main exchange path, and carries that HMAC-signed original `peer_key` through access cookies, refresh rotation/grace replay, and child mints. A session pinned to a tailnet identity is denied (`tailnet identity unverified`) while the daemon cannot answer and denied on signed-key mismatch after restart — never satisfiable by an unverified proxied request or whichever allowed node presents a stolen cookie first. Transient daemon failures are cached briefly. Behind a non-Tailscale tunnel the pin binds to the tunnel's loopback address and is therefore shared (reported by Security Posture).
+3. Peer-keyed session pinning on first use — prevents token theft across networks. The pin binds to the client address (`ip:<addr>`), or — when the operator opted into `dashboard.tailscale.trust_identity` and the local daemon verified the forwarded peer — to the tailnet identity (`ts:node:<login>|<node>` or `ts:login:<login>` per `pin_scope`, ACL-tagged nodes always node-scoped). Under the Shared Crew preview, the kernel must also prove the loopback client socket belongs to `tailscaled` (`tailnet_proxy_proof.loopback_client_is_daemon`: on Linux the `/proc/net/tcp{,6}` owner uid of the client end is root's and a `tailscaled` runs as root; on macOS `netstat -anv` and `platform_compat.darwin_uid_for_pid` give the same owner uid and the daemon is a root `tailscaled` or Tailscale network-extension process; every other platform proves nothing). Without the preview, the allowlisted `whois` identity binds a `require_peer` session across restarts; the gateway does not verify the loopback socket owner. A verified login outside `allowed_logins` is denied outright. Without the Shared Crew preview an unresolved peer falls through to the token+IP path (fail-closed on identity, fail-open on availability, `rfc-tailnet-dashboard-access`). Under the preview (`KIROCREW_SHARED_CREW_PREVIEW=1`) the allowlist fails closed when no peer resolves (`tailnet.forwarded_peer_refusal`): a forwarded tailnet request (loopback peer, a tailnet address in `X-Forwarded-For`) is admitted only when the daemon's `whois` of its single forwarded address names an allowlisted login and no `Tailscale-User-Login` header disagrees; a chain, an address the daemon cannot name, a disagreeing header or a login off the list is refused (`tailnet identity unverified` or `tailnet login not allowed`). A loopback client the kernel does not prove is the daemon (every platform but Linux and macOS, a same-user daemon, a proof that raised) is such a case: its forwarded address can only refuse the request or admit it as Unknown with the address pin, never name a person, so a local token holder cannot name a tailnet person (`test_shared_crew_identity_spoof.py`, `test_shared_crew_allowlist_fail_closed.py`). A request with no forwarding header is never refused here. A `require_peer` QR link instead fails closed, enrolls one verified allowed peer on its main exchange path, and carries that HMAC-signed original `peer_key` through access cookies, refresh rotation/grace replay, and child mints. A session pinned to a tailnet identity is denied (`tailnet identity unverified`) while the daemon cannot answer and denied on signed-key mismatch after restart — never satisfiable by an unverified proxied request or whichever allowed node presents a stolen cookie first. Transient daemon failures are cached briefly. Behind a non-Tailscale tunnel the pin binds to the tunnel's loopback address and is therefore shared (reported by Security Posture).
 4. Link re-exchange is allowed during the signed link window; each query-param use mints a distinct session cookie (`test_link_token_still_reusable_via_query_param_after_exchange`; `test_url_token_exchanged_for_distinct_session_cookie`)
 5. Dashboard link sent via DM only — never posted in channels
 6. Ordinary loopback routes require token authentication (`token_auth.token_auth_middleware()`; `test_loopback_requires_token`); internal routes have separate secret and mixed-cookie branches

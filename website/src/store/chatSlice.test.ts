@@ -202,6 +202,7 @@ describe('sseToolResult — tool output also lands on the tool MESSAGE meta', ()
   it('does not copy ordinary (non-launch) tool output onto messages', () => {
     const store = makeStore()
     store.dispatch(setActiveSlot('active'))
+    store.dispatch(sseToolActivity({ slot: 'active', tool: 'ls', kind: 'tool', purpose: '', input_preview: '', tool_call_id: 'call-ls' }))
     store.dispatch(sseChatMessage({ slot: 'active', role: 'tool', content: '🔧 ls', meta: { tool_call_id: 'call-ls' } }))
 
     // `toolLog` is capped at 100 entries; `state.messages` is not, and a single
@@ -235,6 +236,7 @@ describe('sseToolResult — tool output also lands on the tool MESSAGE meta', ()
     const store = makeStore()
     store.dispatch(setActiveSlot('active'))
     const meta = { tool_call_id: 'call-ask', tool_name: 'ask_question', mcp_server: ASK_QUESTION_SERVER }
+    store.dispatch(sseToolActivity({ slot: 'active', tool: 'ask_question', kind: 'tool', purpose: '', input_preview: '', tool_call_id: 'call-ask' }))
     store.dispatch(sseChatMessage({ slot: 'active', role: 'tool', content: '🔧 ask_question', meta }))
 
     store.dispatch(sseToolResult({ slot: 'active', output: 'The user dismissed the question card without answering.', tool_call_id: 'call-ask' }))

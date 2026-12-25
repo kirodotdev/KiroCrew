@@ -342,7 +342,13 @@ async def api_artifact_unpublish(request: web.Request) -> web.Response:
         return _err("restricted session cannot unpublish artifacts", status=403)
     slug = request.match_info.get("slug", "")
     try:
-        await publish_sync.unpublish(slug)
+        # The publication the user confirmed: a mismatch is a 409 and nothing
+        # is removed. Absent for older clients, which keep the slug-only behaviour.
+        await publish_sync.unpublish(
+            slug,
+            expect_publication_id=request.query.get("publication_id"),
+            expect_published_at=request.query.get("published_at"),
+        )
         answer = await _run_off_loop(lambda: _serialized_after_change(slug))
     except Exception as exc:
         return _sync_error_response("artifact_unpublish", request, slug, exc)

@@ -1321,6 +1321,7 @@ def _turn(assertion: Any, ok: bool) -> Any:
     """A turn that ran without an error and holds *assertion* at *ok*."""
     return SimpleNamespace(
         assertion_results=[(assertion, ok)],
+        assertion_notes=[],
         user_message="hi",
         agent_response="hello",
         error="",

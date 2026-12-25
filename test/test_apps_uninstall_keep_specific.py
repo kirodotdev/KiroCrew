@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from dashboard_owner_helpers import owner_claims
 
+from kiro_crew.apps.bridges import RegistrationResult
 from kiro_crew.apps.dependency_ledger import canonical_dep_key
 
 
@@ -53,7 +54,7 @@ class TestUninstallKeepSpecificParsing:
             patch("kiro_crew.apps.routes.uninstall_app", return_value=MagicMock(
                 ok=True, to_dict=lambda: {"ok": True})),
             patch("kiro_crew.apps.routes.stop_app_backend", return_value=None),
-            patch("kiro_crew.apps.routes.deregister_app", return_value=None),
+            patch("kiro_crew.apps.routes.deregister_app", return_value=RegistrationResult()),
             patch("kiro_crew.apps.teardown.on_app_disable", new_callable=AsyncMock,
                   return_value=None),
             patch("kiro_crew.apps.routes.sel", return_value=MagicMock()),

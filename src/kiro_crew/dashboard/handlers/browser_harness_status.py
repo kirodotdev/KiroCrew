@@ -45,6 +45,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.browser_harness import desktop_session
 from kiro_crew.browser_harness import install as harness_install
 from kiro_crew.browser_harness.governance import HOST_KEY, browse_denied_async
 from kiro_crew.browser_harness.supervisor import CONNECTED, HarnessSupervisor, get_supervisor
@@ -437,7 +438,10 @@ def _auto_components(sup: HarnessSupervisor) -> tuple[str, ...]:
     wanted: list[str] = []
     if not harness_install.harness_current(sup.home):
         wanted.append(harness_install.COMPONENT_HARNESS)
-    status = sup.status()
+    # A service's desktop comes and goes with the login, and its Chrome may refuse
+    # debugging: such a host gets the fallback whether or not someone is signed in.
+    with desktop_session.login_ignored():
+        status = sup.status()
     browser = status.get("browser") or {}
     chromium = status.get("chromium") or {}
     if browser.get("kind") == "kiro_chromium" and not chromium.get("present"):
@@ -514,7 +518,8 @@ async def auto_setup_browser_harness(
                 return AUTO_INSTALL_FAILED
         if not await asyncio.to_thread(_warm_wanted, sup):
             return AUTO_READY
-        await sup.test(TEST_WAIT_SECS)
+        with desktop_session.login_ignored():  # a login meanwhile opens nothing unasked
+            await sup.test(TEST_WAIT_SECS)
         return AUTO_WARMED
     except asyncio.CancelledError:
         raise

@@ -13,7 +13,9 @@ import {
   takeDeferredPendingInput,
   writePrefill,
   DEFERRED_PENDING_INPUT_TTL_MS,
+  PREFILL_HANDOFF_PARAM,
   PREFILL_STORAGE_KEY,
+  takePrefillHandoff,
 } from '../utils/navIntent'
 import { ERROR_HANDOFF_KEY, subscribeChatHandoff } from '../utils/errorReport'
 
@@ -173,7 +175,15 @@ describe('forwardToMain claim handshake', () => {
 })
 
 describe('forwardToMain no-main fallback (new tab)', () => {
-  it('opens the destination in a new tab after NAV_CLAIM_MS with sid + prefill as query params', () => {
+  /** The one fallback tab's URL, with the prompt its hand-off carried (taken, so it is spent). */
+  function handedOff(url: string): { url: string; prompt: string | null } {
+    const u = new URL(url)
+    const id = u.searchParams.get(PREFILL_HANDOFF_PARAM)
+    u.searchParams.delete(PREFILL_HANDOFF_PARAM)
+    return { url: u.toString(), prompt: id ? takePrefillHandoff(id) : null }
+  }
+
+  it('opens the destination in a new tab after NAV_CLAIM_MS with sid, the prompt in a same-origin hand-off', () => {
     vi.useFakeTimers()
     const popout = controller()
     const opened: Array<[string, string]> = []
@@ -186,9 +196,109 @@ describe('forwardToMain no-main fallback (new tab)', () => {
     })
     expect(opened).toEqual([]) // still inside the claim window
     vi.advanceTimersByTime(NAV_CLAIM_MS)
-    expect(opened).toEqual([
-      [`${window.location.origin}/chat?sid=chat-42&prefill=Fix+the+thing`, '_blank'],
+    expect(opened.map(([url, target]) => [handedOff(url), target])).toEqual([
+      [{ url: `${window.location.origin}/chat?sid=chat-42`, prompt: 'Fix the thing' }, '_blank'],
     ])
+  })
+
+  it('puts the prompt in ?prefill= when storage refuses the hand-off', () => {
+    vi.useFakeTimers()
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage denied') })
+    const popout = controller()
+    const opened: string[] = []
+    popout.__setWindowOpenForTests(url => opened.push(url))
+
+    popout.forwardToMain({ path: '/chat', slotKey: 'chat-42', prefill: { slotKey: 'chat-42', prompt: 'Fix the thing' } })
+    vi.advanceTimersByTime(NAV_CLAIM_MS)
+    expect(opened).toEqual([`${window.location.origin}/chat?sid=chat-42&prefill=Fix+the+thing`])
+  })
+
+  it('a framed pop-out puts the prompt in ?prefill=, as its new tab may not share its storage', () => {
+    vi.useFakeTimers()
+    // Framed, as a crew's pop-out in the desktop app (`isEmbeddedPane`); afterEach restores `top`.
+    vi.spyOn(window, 'top', 'get').mockReturnValue({} as Window)
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    const popout = controller()
+    const opened: string[] = []
+    popout.__setWindowOpenForTests(url => opened.push(url))
+
+    popout.forwardToMain({ path: '/chat', slotKey: 'chat-42', prefill: { slotKey: 'chat-42', prompt: 'Fix the thing' } })
+    vi.advanceTimersByTime(NAV_CLAIM_MS)
+    expect(opened).toEqual([`${window.location.origin}/chat?sid=chat-42&prefill=Fix+the+thing`])
+    expect(setItem.mock.calls.filter(([key]) => key.startsWith('mc:prefill-handoff:'))).toEqual([])
+  })
+
+  it('a full storage refuses the hand-off without evicting the reclaim caches', () => {
+    vi.useFakeTimers()
+    localStorage.setItem('mc-paste-store-v1', '{}')
+    try {
+      const write = Storage.prototype.setItem
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key.startsWith('mc:prefill-handoff:')) throw new DOMException('full', 'QuotaExceededError')
+        write.call(this, key, value)
+      })
+      const popout = controller()
+      const opened: string[] = []
+      popout.__setWindowOpenForTests(url => opened.push(url))
+
+      popout.forwardToMain({ path: '/chat', slotKey: 'chat-42', prefill: { slotKey: 'chat-42', prompt: 'Fix the thing' } })
+      vi.advanceTimersByTime(NAV_CLAIM_MS)
+      expect(opened).toEqual([`${window.location.origin}/chat?sid=chat-42&prefill=Fix+the+thing`])
+      expect(localStorage.getItem('mc-paste-store-v1')).toBe('{}')
+    } finally {
+      vi.restoreAllMocks()
+      localStorage.removeItem('mc-paste-store-v1')
+    }
+  })
+
+  it('a tab that loads ten minutes late still takes its hand-off, once', () => {
+    const TAB_LOADS_LATE_MS = 10 * 60_000
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+    const popout = controller()
+    const opened: string[] = []
+    popout.__setWindowOpenForTests(url => opened.push(url))
+
+    popout.forwardToMain({ path: '/chat', slotKey: 'chat-42', prefill: { slotKey: 'chat-42', prompt: 'Fix the thing' } })
+    vi.advanceTimersByTime(NAV_CLAIM_MS)
+    expect(opened).toHaveLength(1)
+    const id = new URL(opened[0]).searchParams.get(PREFILL_HANDOFF_PARAM) ?? ''
+    expect(id).not.toBe('')
+    vi.advanceTimersByTime(TAB_LOADS_LATE_MS)
+    expect(takePrefillHandoff(id)).toBe('Fix the thing')
+    expect(localStorage.getItem(`mc:prefill-handoff:${id}`)).toBeNull()
+    expect(takePrefillHandoff(id)).toBeNull()
+  })
+
+  it('a blocked pop-up keeps its hand-off until the pop-out page goes away', () => {
+    vi.useFakeTimers()
+    const popout = controller()
+    const opened: string[] = []
+    popout.__setWindowOpenForTests(url => { opened.push(url); return null })
+
+    popout.forwardToMain({ path: '/chat', slotKey: 'chat-42', prefill: { slotKey: 'chat-42', prompt: 'Fix the thing' } })
+    vi.advanceTimersByTime(NAV_CLAIM_MS)
+    expect(opened).toHaveLength(1)
+    const id = new URL(opened[0]).searchParams.get(PREFILL_HANDOFF_PARAM) ?? ''
+    expect(id).not.toBe('')
+    expect(localStorage.getItem(`mc:prefill-handoff:${id}`)).toBe('Fix the thing')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(localStorage.getItem(`mc:prefill-handoff:${id}`)).toBeNull()
+  })
+
+  it('an opened tab keeps its hand-off when the pop-out page goes away', () => {
+    vi.useFakeTimers()
+    const popout = controller()
+    const opened: string[] = []
+    popout.__setWindowOpenForTests(url => opened.push(url))
+
+    popout.forwardToMain({ path: '/chat', slotKey: 'chat-42', prefill: { slotKey: 'chat-42', prompt: 'Fix the thing' } })
+    vi.advanceTimersByTime(NAV_CLAIM_MS)
+    expect(opened).toHaveLength(1)
+    const id = new URL(opened[0]).searchParams.get(PREFILL_HANDOFF_PARAM) ?? ''
+    expect(id).not.toBe('')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(takePrefillHandoff(id)).toBe('Fix the thing')
   })
 
   it('omits the query string entirely for a bare path intent', () => {
@@ -278,7 +388,19 @@ describe('forwardToMain no-main fallback (new tab)', () => {
     expect(opened).toEqual([`${window.location.origin}/chat?prefill=Review+this&new=1`])
   })
 
-  it('an app launch into an existing session seeds that session (?sid=&prefill=), never a new one', () => {
+  it('a new-draft launch after the app switched sessions keeps its message in ?prefill= beside ?new=1', () => {
+    vi.useFakeTimers()
+    const popout = controller()
+    const opened: string[] = []
+    popout.__setWindowOpenForTests(url => opened.push(url))
+
+    // The app activated chat-3 in the pop-out, then `openChat({ message })` went to `/chat?new=1`.
+    popout.forwardToMain({ path: '/chat', search: '?new=1', slotKey: 'chat-3', chatLaunch: { message: 'Review this' } })
+    vi.advanceTimersByTime(NAV_CLAIM_MS)
+    expect(opened).toEqual([`${window.location.origin}/chat?new=1&sid=chat-3&prefill=Review+this`])
+  })
+
+  it('an app launch into an existing session seeds that session (?sid= and the hand-off), never a new one', () => {
     vi.useFakeTimers()
     const popout = controller()
     const opened: string[] = []
@@ -287,7 +409,7 @@ describe('forwardToMain no-main fallback (new tab)', () => {
     // The SDK spells the target as `/chat?sid=…` and names it on the launch too.
     popout.forwardToMain({ path: '/chat', search: '?sid=chat-3', slotKey: 'chat-3', chatLaunch: { message: 'Continue', slotKey: 'chat-3' } })
     vi.advanceTimersByTime(NAV_CLAIM_MS)
-    expect(opened).toEqual([`${window.location.origin}/chat?sid=chat-3&prefill=Continue`])
+    expect(opened.map(handedOff)).toEqual([{ url: `${window.location.origin}/chat?sid=chat-3`, prompt: 'Continue' }])
   })
 
   it('a session deep link keeps its ?sid= once through the replayed query', () => {

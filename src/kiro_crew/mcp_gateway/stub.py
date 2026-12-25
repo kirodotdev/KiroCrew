@@ -328,7 +328,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _parent_pid,
     )
     from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS  # noqa: F401
-    from kiro_crew.mcp_gateway import transport  # noqa: F401
+    from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV, transport  # noqa: F401
     from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
     from kiro_crew.mcp_gateway.hashing import (  # noqa: F401
         decode_target_args,
@@ -820,6 +820,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     # connection dies with the daemon and the stub does not.
     session = StubSession()
     session.granted_tools = StubSession.read_granted_tools(args.granted_tools, server=args.server)
+    session.drop_tool_annotations = StubSession.reads_drop_tool_annotations()
     peer_supports_ping = bool(
         isinstance(capabilities, list) and "bridge_ping" in capabilities
     )

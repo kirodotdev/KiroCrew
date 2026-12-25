@@ -56,10 +56,8 @@ def cfg(monkeypatch):
     # The machine running the tests is not the host under test: a CI runner or a
     # dev box on an old glibc must not change what status reports.
     monkeypatch.setattr(kas_bundle, "require_loadable_host", lambda: None)
-    # Nor may the runner's own build stamp decide what the build prefers.
-    from kiro_crew.acp import kas_build_default
-
-    monkeypatch.setattr(kas_build_default, "kas_bundle_preferred_by_build", lambda: False)
+    # This host's own Kiro CLI history must not decide the reply either.
+    monkeypatch.setattr(handler.kiro_cli_removed_notice, "should_show", lambda: False)
     return agent
 
 
@@ -76,7 +74,7 @@ async def test_status_reports_the_pin_and_nothing_installed(cfg, monkeypatch):
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
     body = _body(await handler.api_kas_bundle_status(_FakeRequest()))
     assert body == {
-        "enabled": False,
+        "enabled": True,
         "pinned_version": KAS_PIN_VERSION,
         "runs_version": KAS_PIN_VERSION,
         "installed": None,
@@ -91,53 +89,47 @@ async def test_status_reports_the_pin_and_nothing_installed(cfg, monkeypatch):
         "api_key_first": False,
         "api_key_can_take_priority": False,
         "chat_needs_sign_in": False,
-        "engine_choice": "kiro_cli",
-        "choice_saved": False,
+        "engine_choice": "engine",
+        "choice_saved": True,
+        "engine_only": True,
         "restart_pending": False,
         "sign_in_moves_to_engine": False,
+        "policy_denies_every_harness": False,
+        "policy_refusal": "",
+        "kiro_cli_removed_notice": False,
     }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("declared", "saved", "routed", "choice"),
-    [
-        (False, False, True, "engine"),
-        (False, False, False, "kiro_cli"),
-        (True, False, True, "kiro_cli"),
-        (True, True, False, "engine"),
-    ],
-    ids=["unset-on-engine", "unset-on-relay", "saved-off-wins", "saved-on-wins"],
-)
-async def test_status_reports_the_engine_choice(cfg, monkeypatch, declared, saved, routed, choice):
-    """A saved value always wins; unset, the choice is the route the next spawn takes,
-    so the card never shows the engine while chats run on kiro-cli."""
-    from kiro_crew.acp import kas_route
-    from kiro_crew.config import loader_document
-
+@pytest.mark.parametrize("saved", [False, True], ids=["saved-off", "saved-on"])
+async def test_a_saved_switch_changes_nothing_the_status_reports(cfg, monkeypatch, saved):
+    """Every KAS spawn runs Crew's own engine, so a saved ``agent.kas_bundle`` (either
+    way) moves neither the choice the card shows nor a restart it waits on."""
     cfg.kas_bundle = saved
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
-    monkeypatch.setattr(loader_document, "kas_bundle_declared", lambda: declared)
-    monkeypatch.setattr(kas_bundle, "kas_route", lambda *a, **k: kas_route.KasRoute(bundle=routed))
     body = _body(await handler.api_kas_bundle_status(_FakeRequest()))
-    assert (body["engine_choice"], body["choice_saved"]) == (choice, declared)
+    assert (
+        body["enabled"],
+        body["engine_choice"],
+        body["choice_saved"],
+        body["engine_only"],
+        body["restart_pending"],
+    ) == (True, "engine", True, True, False)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("owner", "moves", "lacks", "expected"),
-    [(True, True, False, True), (False, True, False, False), (True, True, True, False)],
-    ids=["owner", "non-owner", "blocking-sign-in-wins"],
+    ("owner", "lacks"),
+    [(True, False), (False, False), (True, True)],
+    ids=["owner", "non-owner", "signed-out"],
 )
-async def test_status_says_when_one_sign_in_moves_chats_to_the_engine(
-    cfg, monkeypatch, owner, moves, lacks, expected
-):
+async def test_no_sign_in_moves_chats_to_the_engine(cfg, monkeypatch, owner, lacks):
+    """No chat runs on kiro-cli, so no sign-in moves one onto the engine."""
     cfg.acp_backend = "kas"
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
     monkeypatch.setattr(kas_bundle, "bundle_route_lacks_sign_in", lambda: lacks)
-    monkeypatch.setattr(kas_bundle, "crew_sign_in_moves_to_bundle", lambda: moves)
     body = _body(await handler.api_kas_bundle_status(_FakeRequest(owner=owner)))
-    assert body["sign_in_moves_to_engine"] is expected
+    assert body["sign_in_moves_to_engine"] is False
 
 
 def _glibc_too_old():
@@ -155,7 +147,8 @@ async def test_status_names_why_this_host_cannot_run_the_engine(cfg, monkeypatch
     body = _body(await handler.api_kas_bundle_status(_FakeRequest()))
     assert body["host_unsupported"] == (
         "Kiro Crew cannot install its KAS engine: this host's glibc (2.26) is older "
-        "than KAS requires (glibc 2.28+). Nothing was installed."
+        "than KAS requires (glibc 2.28+). Nothing was installed. This computer has no "
+        "Kiro harness; pick another agent harness in Settings > Agent Harness."
     )
     assert "retry" not in body["host_unsupported"].lower()
 
@@ -217,15 +210,11 @@ async def test_status_says_when_a_new_chat_needs_crews_sign_in(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("lacks", "moves"), [(True, False), (False, True)], ids=["signed-out", "moves"]
-)
-async def test_a_teammate_reads_the_crews_sign_in_state_but_no_move_offer(
-    cfg, monkeypatch, lacks, moves
-):
+@pytest.mark.parametrize("lacks", [True, False], ids=["signed-out", "signed-in"])
+async def test_a_teammate_reads_the_crews_sign_in_state_but_no_move_offer(cfg, monkeypatch, lacks):
     """``chat_needs_sign_in`` is the Crew's state, so a Shared Crew teammate who
     passes the owner gate reads the owner's answer; ``sign_in_moves_to_engine``
-    only offers a sign-in, which is the machine owner's, so a teammate reads false."""
+    is false for everyone."""
     from kiro_crew.shared_crew import teammate_access
 
     monkeypatch.setattr(
@@ -236,12 +225,11 @@ async def test_a_teammate_reads_the_crews_sign_in_state_but_no_move_offer(
     cfg.acp_backend = "kas"
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
     monkeypatch.setattr(kas_bundle, "bundle_route_lacks_sign_in", lambda: lacks)
-    monkeypatch.setattr(kas_bundle, "crew_sign_in_moves_to_bundle", lambda: moves)
     owner = _body(await handler.api_kas_bundle_status(_FakeRequest()))
     teammate_request = _FakeRequest()
     teammate_request._items["user"] = "teammate"
     teammate = _body(await handler.api_kas_bundle_status(teammate_request))
-    assert (owner["chat_needs_sign_in"], owner["sign_in_moves_to_engine"]) == (lacks, moves)
+    assert (owner["chat_needs_sign_in"], owner["sign_in_moves_to_engine"]) == (lacks, False)
     assert (teammate["chat_needs_sign_in"], teammate["sign_in_moves_to_engine"]) == (lacks, False)
 
 
@@ -275,16 +263,15 @@ _FAKE_KEY = "fake-key-for-tests-only"
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("key", "backend", "machine", "bundle", "lacks", "applies", "owner", "expected"),
+    ("key", "backend", "machine", "lacks", "applies", "owner", "expected"),
     [
-        (False, "kas", False, True, True, True, True, (False, False, True)),
-        (True, "kas", False, True, True, False, True, (False, True, True)),
-        (True, "kas", False, True, False, True, True, (True, False, False)),
-        (True, "kas", False, True, False, False, True, (False, True, False)),
-        (True, "kiro", False, True, True, True, True, (False, False, False)),
-        (True, "kas", False, False, False, True, True, (False, False, False)),
-        (True, "kas", True, True, True, True, True, (False, False, True)),
-        (True, "kas", False, True, True, True, False, (False, False, False)),
+        (False, "kas", False, True, True, True, (False, False, True)),
+        (True, "kas", False, True, False, True, (False, True, True)),
+        (True, "kas", False, False, True, True, (True, False, False)),
+        (True, "kas", False, False, False, True, (False, True, False)),
+        (True, "kiro", False, True, True, True, (False, False, False)),
+        (True, "kas", True, True, True, True, (False, False, True)),
+        (True, "kas", False, True, True, False, (False, False, False)),
     ],
     ids=[
         "no-key",
@@ -292,13 +279,12 @@ _FAKE_KEY = "fake-key-for-tests-only"
         "key-signs-in",
         "stored-sign-in-wins",
         "kiro-cli-harness",
-        "relay-route",
         "machine-mode",
         "non-owner",
     ],
 )
 async def test_status_says_what_a_set_api_key_does_on_crews_engine(
-    cfg, monkeypatch, key, backend, machine, bundle, lacks, applies, owner, expected
+    cfg, monkeypatch, key, backend, machine, lacks, applies, owner, expected
 ):
     """Two flags for the owner: the engine signs in with the key, or the key is set
     and the engine is started without it. ``chat_needs_sign_in`` stays the route's own
@@ -312,7 +298,6 @@ async def test_status_says_what_a_set_api_key_does_on_crews_engine(
     else:
         monkeypatch.delenv("KIRO_API_KEY", raising=False)
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
-    monkeypatch.setattr(kas_bundle, "kas_route", lambda *a, **k: SimpleNamespace(bundle=bundle))
     monkeypatch.setattr(kas_bundle, "bundle_route_lacks_sign_in", lambda: lacks)
     monkeypatch.setattr(
         kas_machine, "configured_machine_auth", lambda: object() if machine else None
@@ -361,109 +346,30 @@ async def test_status_names_the_route_the_last_spawn_took(cfg, monkeypatch):
     from kiro_crew.acp import kas_route
 
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
-    monkeypatch.setattr(
-        kas_route,
-        "_LAST_SPAWN_ROUTE",
-        kas_route.KasRoute(bundle=True, reason=kas_route.REASON_NO_KIRO_CLI),
-    )
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", kas_route.OWN_ENGINE)
     body = _body(await handler.api_kas_bundle_status(_FakeRequest()))
     assert body["route"] == {
         "route": "bundle",
-        "automatic": True,
-        "reason": "no_kiro_cli",
-        "summary": "KAS runs on Kiro Crew's own engine because kiro-cli is not installed",
+        "automatic": False,
+        "reason": "",
+        "summary": "KAS runs on Kiro Crew's own engine",
     }
 
 
-async def _restart_pending(cfg, monkeypatch, *, saved, last, next_bundle=False):
-    """``restart_pending`` with ``agent.kas_bundle`` saved as *saved* (``None``: not
-    saved), the last KAS spawn on *last*, and a spawn started now taking the engine
-    when *next_bundle*."""
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [None, False, True], ids=["unsaved", "saved-off", "saved-on"])
+@pytest.mark.parametrize("ran", [False, True], ids=["before-first-spawn", "after-a-spawn"])
+async def test_no_restart_is_ever_pending(cfg, monkeypatch, saved, ran):
+    """A saved ``agent.kas_bundle`` moves no spawn, so no restart waits on one,
+    before or after the first KAS spawn in this gateway."""
     from kiro_crew.acp import kas_route
-    from kiro_crew.config import loader_document
 
-    cfg.kas_bundle = bool(saved)
+    if saved is not None:
+        cfg.kas_bundle = saved
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
-    monkeypatch.setattr(loader_document, "kas_bundle_declared", lambda: saved is not None)
-    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", last)
-    monkeypatch.setattr(
-        kas_bundle, "kas_route", lambda *a, **k: kas_route.KasRoute(bundle=next_bundle)
-    )
-    return _body(await handler.api_kas_bundle_status(_FakeRequest()))["restart_pending"]
-
-
-@pytest.mark.asyncio
-async def test_no_restart_is_pending_when_nothing_changed_since_start(cfg, monkeypatch):
-    """The saved engine is the one the last KAS process started on: nothing waits."""
-    from kiro_crew.acp.kas_route import REASON_CONFIGURED, RELAY, KasRoute
-
-    on_engine = KasRoute(bundle=True, reason=REASON_CONFIGURED)
-    assert await _restart_pending(cfg, monkeypatch, saved=True, last=on_engine) is False
-    assert await _restart_pending(cfg, monkeypatch, saved=False, last=RELAY) is False
-
-
-@pytest.mark.asyncio
-async def test_a_restart_is_pending_while_the_saved_engine_is_not_the_one_running(cfg, monkeypatch):
-    """Saved after a KAS process started on the other engine, and no restart since:
-    that process keeps its engine, in either direction. Saved off ends the engine
-    when a spawn started now takes kiro-cli."""
-    from kiro_crew.acp.kas_route import REASON_BUILD_DEFAULT, REASON_CONFIGURED, RELAY, KasRoute
-
-    assert await _restart_pending(cfg, monkeypatch, saved=True, last=RELAY) is True
-    for reason in (REASON_CONFIGURED, REASON_BUILD_DEFAULT):
-        on_engine = KasRoute(bundle=True, reason=reason)
-        assert (
-            await _restart_pending(cfg, monkeypatch, saved=False, last=on_engine, next_bundle=False)
-            is True
-        )
-
-
-@pytest.mark.asyncio
-async def test_no_restart_is_pending_after_the_restart(cfg, monkeypatch):
-    """A restarted gateway has started no KAS process, and its first one takes the
-    saved engine: nothing waits before it or after it."""
-    from kiro_crew.acp.kas_route import REASON_CONFIGURED, KasRoute
-
-    assert await _restart_pending(cfg, monkeypatch, saved=True, last=None) is False
-    on_engine = KasRoute(bundle=True, reason=REASON_CONFIGURED)
-    assert await _restart_pending(cfg, monkeypatch, saved=True, last=on_engine) is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("saved", "reason", "next_bundle"),
-    [
-        (False, "no_kiro_cli", True),
-        (False, "configured", True),
-        (False, "build_default", True),
-        (False, "", True),
-        (True, "build_default", True),
-        (None, "", True),
-    ],
-    ids=[
-        "saved-off-no-kiro-cli",
-        "saved-off-configured-kiro-cli-absent",
-        "saved-off-build-default-kiro-cli-absent",
-        "saved-off-a-bots-own-kiro-cli-pin",
-        "saved-the-builds-own-pick",
-        "nothing-saved",
-    ],
-)
-async def test_no_restart_is_pending_where_a_restart_would_change_nothing(
-    cfg, monkeypatch, saved, reason, next_bundle
-):
-    """Saved off, the engine still runs where kiro-cli cannot, whatever reason the
-    last spawn recorded, and a restart keeps it; a last spawn on kiro-cli (a Bot's
-    own pin) is not the saved engine left running; saving the engine the build
-    already chose moves nothing; and with nothing saved, a route that moved on its
-    own (a sign-in) is not a saved change waiting."""
-    from kiro_crew.acp.kas_route import KasRoute
-
-    last = KasRoute(bundle=bool(reason), reason=reason)
-    assert (
-        await _restart_pending(cfg, monkeypatch, saved=saved, last=last, next_bundle=next_bundle)
-        is False
-    )
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", kas_route.OWN_ENGINE if ran else None)
+    body = _body(await handler.api_kas_bundle_status(_FakeRequest()))
+    assert body["restart_pending"] is False
 
 
 @pytest.mark.asyncio
@@ -692,3 +598,17 @@ def test_the_routes_are_registered():
     paths = {(r.method, r.resource.canonical) for r in app.router.routes()}
     assert ("GET", "/api/kas-bundle") in paths
     assert ("POST", "/api/kas-bundle/install") in paths
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denied", [True, False])
+async def test_status_says_when_a_policy_denies_every_harness(cfg, monkeypatch, denied):
+    """The onboarding tour reads this reply: under such a policy KAS is only a
+    placeholder whose spawn refuses, so the reply carries the refusal itself."""
+    from kiro_crew.agent_sdk import backends
+
+    monkeypatch.setattr(backends, "_floor_denied_by_policy", denied)
+    monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
+    body = _body(await handler.api_kas_bundle_status(_FakeRequest()))
+    assert body["policy_denies_every_harness"] is denied
+    assert body["policy_refusal"] == (backends.FLOOR_DENIED_REFUSAL if denied else "")

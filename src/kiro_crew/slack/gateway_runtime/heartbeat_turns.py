@@ -2,8 +2,9 @@
 
 Includes the per-turn usage row a background dispatch surface records.
 
-Orchestrator fields read: ``_cfg``, ``consolidator``, ``ctx_builder``, ``sessions``.
-Orchestrator fields written: ``heartbeat_svc``.
+Orchestrator fields read: ``_cfg``, ``consolidator``, ``ctx_builder``,
+``dashboard_state``, ``sessions``.
+Orchestrator fields written: ``heartbeat_svc``, and ``dashboard_state.heartbeat_svc``.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -132,6 +133,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
     # Imported here: this module's functions run on the gateway's globals (see the
     # module docstring), so a module-level import would not be in scope.
     import kiro_crew.hooks as hooks_mod
+    from kiro_crew.agent import _user_prompt_path
     from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.tracing import surfaces as trace_surfaces
 
@@ -203,6 +205,11 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
             # flag: consuming it makes this prompt send the dropped context
             # again and restart the skill-body record.
             _needs_reinjection = consume_reinjection(self.sessions, session_key)
+            # The charter of the agent this session runs. Not ``agent``: a named agent
+            # with no skill mapping gets no triggered skill and no index. An operator's
+            # own ``prompt.md`` is their contract for every session, this one included.
+            own_contract = await asyncio.to_thread(_user_prompt_path().is_file)
+            charter_agent = None if own_contract else "kirocrew-heartbeat"
             # Off-loop: build_message embeds the episodic query. Every task
             # of a cycle runs on this one session, so the record of skill
             # bodies it already holds is kept under the heartbeat key: a
@@ -214,12 +221,17 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 is_new,
                 # Unattended: no user reads a heartbeat turn live.
                 interactive=False,
+                prompt_agent=charter_agent,
                 memory_store=_memory_store,
                 needs_reinjection=_needs_reinjection,
                 skill_bodies_session=session_key,
                 # Triggers read the task as the operator wrote it, never the
                 # HEARTBEAT_KEEP reminder prepended above.
                 skill_trigger_text=task_text,
+                # The live session, as every other unattended turn passes it: its
+                # harness picks the [TOOL NAMES] block (on KAS, the loader's names),
+                # and its delivery and cwd are read as on a cron turn.
+                context_provider=client,
             )
 
             # Ask the session's spec PreToolUse hooks only where ``_hb``'s governance lets a
@@ -478,6 +490,11 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         on_cycle_end=_on_cycle_end,
     )
     await self.heartbeat_svc.start()
+    # The Automations tab reads whether it runs (``heartbeat_svc.running``), as
+    # ``restart_admission.wire`` hands the dashboard its other seams.
+    dashboard: Any = getattr(self, "dashboard_state", None)
+    if dashboard is not None:
+        dashboard.heartbeat_svc = self.heartbeat_svc
 
 
 # Prepended to every heartbeat task_text before ``ctx_builder.build_message``.

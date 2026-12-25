@@ -652,8 +652,8 @@ async def api_project_git_status(request: web.Request) -> web.Response:
         for line in lines[1:]:
             if len(line) < 4:
                 continue
-            x = line[0]  # index status
-            y = line[1]  # worktree status
+            index_status = line[0]
+            worktree_status = line[1]
             filepath = line[3:]
 
             # Rename entries quote each side separately ("old" -> "new"), so
@@ -665,22 +665,20 @@ async def api_project_git_status(request: web.Request) -> web.Response:
             # letters -- a plain modified file legitimately named
             # "foo -> bar" must NOT be split, or its row would point at an
             # unrelated file and clicking it edits the wrong one.
-            if (x in ("R", "C") or y in ("R", "C")) and " -> " in filepath:
+            if (index_status in ("R", "C") or worktree_status in ("R", "C")) and " -> " in filepath:
                 filepath = filepath.split(" -> ", 1)[1]
             filepath = _porcelain_unquote(filepath)
 
             # Determine status code and staged flag
-            if x == "?" and y == "?":
+            if index_status == "?" and worktree_status == "?":
                 files.append({"path": filepath, "status": "?", "staged": False})
-            elif x == "!" and y == "!":
+            elif index_status == "!" and worktree_status == "!":
                 continue  # ignored
             else:
-                # If X is non-space/non-?, there's a staged change
-                if x not in (" ", "?", "!"):
-                    files.append({"path": filepath, "status": x, "staged": True})
-                # If Y is non-space, there's an unstaged change
-                if y not in (" ", "?", "!"):
-                    files.append({"path": filepath, "status": y, "staged": False})
+                if index_status not in (" ", "?", "!"):
+                    files.append({"path": filepath, "status": index_status, "staged": True})
+                if worktree_status not in (" ", "?", "!"):
+                    files.append({"path": filepath, "status": worktree_status, "staged": False})
 
         # Merge numstat for line counts (staged + unstaged vs HEAD)
         try:

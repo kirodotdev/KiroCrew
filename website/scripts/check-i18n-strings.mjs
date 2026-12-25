@@ -60,6 +60,7 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ALL_CAPS_MARKER } from '../eslint-rules/i18n-strict.js'
+import { isMain } from './lib/isMain.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -651,6 +652,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url)) {
   await main()
 }

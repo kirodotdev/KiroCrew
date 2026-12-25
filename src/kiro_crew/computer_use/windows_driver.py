@@ -127,6 +127,7 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_SKY_CLICK,
     DEFAULT_TEXT_LIMIT,
     DRAG_SHAPE_NOTE,
+    ERR_LAUNCH_RUNNING_PARKED,
     ERR_POINT_REQUIRED,
     ERR_UNKNOWN_CLICK_METHOD,
     MAX_TREE_DEPTH_LIMIT,
@@ -138,6 +139,7 @@ from kiro_crew.computer_use.types import (
     PLATFORM_WINDOWS,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
     REFUSAL_UNSUPPORTED,
+    TOOL_LIST_APPS,
     WINDOWS_ACTION_COLLAPSE,
     WINDOWS_ACTION_EXPAND,
     WINDOWS_ACTION_PRESS,
@@ -252,6 +254,17 @@ _ERR_POINT_NOT_OWNED = (
     "computer_get_state instead (no pointer is moved), or bring the window to the "
     "front first; the same coordinates will keep being refused while another window "
     "owns them"
+)
+#: The point is inside a popup (a menu, a drop-down) the app's own window owns. Still
+#: refused, as ``hwnd_owns_point`` refuses it, but "another window is on top" would be
+#: false and send the model looking for a window that is not there. The index is offered
+#: only for a LEFT click on a listed item: UI Automation lists a native menu under the
+#: desktop, not the app's window, and another button or a drag has no element form.
+_ERR_POINT_IN_OWNED_POPUP = (
+    "the point ({x}, {y}) is inside a popup or menu that {app}'s window owns, so a "
+    "click or drag there is not accepted. To left-click an item in it, use its "
+    "element_index if computer_get_state lists that item. If it does not, or for another "
+    "button or a drag, close the popup or use points outside it before trying again"
 )
 #: A point inside the window refused as not the window's while Windows takes no input
 #: for this session: locked, disconnected or behind a secure prompt, such a point can
@@ -378,8 +391,8 @@ def _point_refusal(app: AppRef, x: float, y: float) -> str:
     window's frame or off the screen keeps the ownership text: points off both were
     refused as not owned in each session state measured, so the session text would have
     promised a recovery that never came. A point inside the frame but off the screen was
-    not measured. Otherwise the point belongs to another window, or to none on screen.
-    Never raises.
+    not measured. Otherwise the point is in a popup the window owns, which gets its own
+    text, or belongs to another window, or to none on screen. Never raises.
 
     A point inside the frame but under another window still gets the session text while
     locked, and the ownership text once the session takes input again: one extra turn.
@@ -392,6 +405,8 @@ def _point_refusal(app: AppRef, x: float, y: float) -> str:
         return _REFUSE_POINT_NO_INPUT.format(
             x=int(x), y=int(y), app=label, reason=windows_desktop.INPUT_DESKTOP_REASON
         )
+    if apps_windows.point_in_owned_popup(app, x, y):
+        return _ERR_POINT_IN_OWNED_POPUP.format(app=label, x=int(x), y=int(y))
     return _ERR_POINT_NOT_OWNED.format(app=label, x=int(x), y=int(y))
 
 
@@ -621,7 +636,16 @@ class WindowsBackend(ComputerUseBackend):
         is handed: :mod:`launch_windows` resolves the catalog and verifies the target
         (see that module for the measurements), and ``find_window_for`` answers from the
         same on-screen window list every other verb resolves through.
+
+        That list leaves out a minimized window and one on another virtual desktop, so
+        ``running_unread`` asks :func:`apps_windows.find_parked_window_for` about those
+        before the spawn: the app is running, and a launch would start a second copy.
         """
+
+        def running_parked(who: LaunchIdentity) -> "str | None":
+            if apps_windows.find_parked_window_for(who.display) is None:
+                return None
+            return ERR_LAUNCH_RUNNING_PARKED.format(app=who.display, tool=TOOL_LIST_APPS)
 
         def run() -> DriverResult:
             return run_launch(
@@ -632,6 +656,7 @@ class WindowsBackend(ComputerUseBackend):
                 permit=permit,
                 identity=launch_windows.target_identity,
                 refuse_launched=refuse_launched,
+                running_unread=running_parked,
             )
 
         return _guarded("launch_app", run)

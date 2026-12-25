@@ -44,6 +44,7 @@ agent loads only the one it needs.
 |---|---|
 | [security.md](security.md) | Sensitive paths, denied commands, credential redaction, the sandbox, and the keystone. |
 | [route-access.md](route-access.md) | The action name and stability tier a gateway route can declare: the route table (few entries so far) and the shrink-only baseline of unlabelled routes. |
+| [file-diff.md](file-diff.md) | The file viewer's any-size, any-format diff: the `/api/file-diff/*` routes, bases, the owner/OFF no-redaction rule, formats, reasons and the cache. |
 | [dashboard-token-auth.md](dashboard-token-auth.md) | Signed, IP-pinned dashboard tokens, session TTLs, and the refresh chain. Owns the mechanism; `security.md` owns the threat model. |
 | [governance.md](governance.md) | The two-level governance model, the scope catalog, and the PreToolUse gate. |
 | [platform-context.md](platform-context.md) | The Composed Platform Providers seam, edition resolution, and signed-plugin admission. |
@@ -123,7 +124,6 @@ agent loads only the one it needs.
 | [aws-control.md](aws-control.md) | The AWS account portal and S3-backed cloud drive app: accounts, Drive/Library/Backup, consent and confirmation guards, and sharing. |
 | [command-bar.md](command-bar.md) | The dashboard's quick-search launcher and its on/off setting: the request-free root, ranking, scopes, and the fold of the former Command Bar app. |
 | [mochi.md](mochi.md) | The Mochi app. |
-| [auto-improvement.md](auto-improvement.md) | Measurement-first self-improvement loop: ruler calibration, keep-or-revert cycles, draft PRs, and the integration coverage over its endpoint surface. |
 
 ## Operations
 

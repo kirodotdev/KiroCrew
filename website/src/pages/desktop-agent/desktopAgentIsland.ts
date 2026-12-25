@@ -1,24 +1,28 @@
 /**
  * What the desktop agent's island shows, apart from how it is drawn: the
- * ghost's mood and the words on the run's one row. Pure, so the page and its
- * tests read the same rulings.
+ * ghost's mood and the run's state word. Pure, so the page and its tests read
+ * the same rulings.
  */
-import { stepLabel, type DesktopAgentStep } from './desktopAgentSteps'
 import type { IslandEnding } from './useIslandView'
 
 /** The panel's state as the ghost shows it. */
-export type GhostMood = 'idle' | 'listening' | 'working' | 'paused' | 'stopped' | 'done'
+export type GhostMood = 'idle' | 'listening' | 'speaking' | 'working' | 'paused' | 'stopped' | 'done' | 'waiting'
 
-/** The `GHOST_POSE_URLS` index each mood shows: upright at rest, attentive
- *  while listening, leaning in at work, still while paused, arms out once
- *  stopped, arms wide when done. */
+/** The `GHOST_POSE_URLS` index (0-based: index 0 is pose-1) each mood shows:
+ *  upright at rest (pose-2), attentive while listening (pose-6), holding a
+ *  small ring while it reads a reply aloud (pose-1), leaning in at work
+ *  (pose-5), still while paused (pose-4), arms out once stopped (pose-7), arms
+ *  wide when done (pose-3), and one arm curled, waving, while a card waits on
+ *  the person (pose-8). */
 export const GHOST_POSE: Readonly<Record<GhostMood, number>> = {
   idle: 1,
   listening: 5,
+  speaking: 0,
   working: 4,
   paused: 3,
   stopped: 6,
   done: 2,
+  waiting: 7,
 }
 
 /** The ghost's mood for the status line's catalog key (`panelStatusKey`). A
@@ -26,6 +30,7 @@ export const GHOST_POSE: Readonly<Record<GhostMood, number>> = {
 export function ghostMood(statusKey: string | null, live: boolean): GhostMood {
   switch (statusKey) {
     case 'desktopAgent.panel.status_listening': return 'listening'
+    case 'desktopAgent.panel.status_speaking': return 'speaking'
     case 'desktopAgent.panel.status_paused': return 'paused'
     case 'desktopAgent.panel.status_stopping':
     case 'desktopAgent.panel.status_stopped': return 'stopped'
@@ -34,16 +39,6 @@ export function ghostMood(statusKey: string | null, live: boolean): GhostMood {
     case 'desktopAgent.panel.status_done': return 'done'
     default: return live ? 'working' : 'idle'
   }
-}
-
-/** What the run's row says: the step running now, or the status words while
- *  no step runs (before the first, between two, while a card waits), the run
- *  is paused, or a Stop is on its way. `step`: the words are a step's, which a
- *  screen reader hears as each one lands. */
-export function runRowText(status: string, mood: GhostMood, steps: readonly DesktopAgentStep[]): { text: string; step: boolean } {
-  const last = steps.at(-1)
-  if (!last || last.done || mood === 'paused' || mood === 'stopped') return { text: status, step: false }
-  return { text: stepLabel(last), step: true }
 }
 
 /** The ghost's mood once a run has ended: the done pose for a run that was

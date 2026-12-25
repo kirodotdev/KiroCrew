@@ -1,0 +1,464 @@
+"""Approval cards whose turn went on without the answer.
+
+A chat's turn waits :func:`foreground_secs` for its approval card. With no answer by
+then, the call is declined for now, the agent is told the card is still open and goes on
+with other work, and the card stays answerable: its future, its row and every surface
+that can answer it are the ones it was drawn with. This module holds what outlives the
+turn's wait, on the slot and in memory only:
+
+* the open cards (``_ChatSlot._deferred_approvals``), by request id;
+* the answers that came later (``_ChatSlot._late_answers``), by the call they are for.
+
+An answer is for one call. It is keyed by what that call would run
+(:func:`call_key`), it is used once, by the same call made again in the same chat, and
+that call passes every gate again before the answer counts. Nothing here approves a
+call no person or mode answered for, and a gateway restart drops both, so the call then
+draws a new card.
+
+``chat_turn/approval_defer.py`` owns the flow; spec:
+``docs/system-specs/modules/learn-cron-dashboard.md`` (Approval prompts).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from kiro_crew import browser_host_trust, platform_compat
+from kiro_crew.agent_sdk import harness_id_tool_name
+from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name
+from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.agent_sdk.tool_input import is_tool_purpose_key
+from kiro_crew.config import KiroCrewConfig
+from kiro_crew.constants import TOOL_APPROVAL_TIMEOUT
+from kiro_crew.dashboard.deny_override import _crew_is_owners_alone, call_is_agents_own
+from kiro_crew.dashboard.grant_answers import takes_answers
+from kiro_crew.dashboard.state import _mark_permission_resolved
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.platform.governance import CU_MCP_SERVER
+from kiro_crew.trust_patterns import extract_bash_command
+
+logger = logging.getLogger(__name__)
+
+#: How long a turn waits for a card before it goes on without the answer, while
+#: ``agent.tool_approval_timeout_secs`` holds its default. A window the owner chose is
+#: waited in full.
+APPROVAL_FOREGROUND_SECS = 30.0
+
+#: How long the note that carries a card outside the dashboard can answer it, when the
+#: card outlives its turn's wait.
+CARD_NOTE_TTL_SECS = 86400.0
+
+#: How long a late answer waits for its call to be made again.
+LATE_ANSWER_TTL_SECS = 3600.0
+
+#: How many late answers one chat keeps. Past it the oldest goes, and its call asks again.
+LATE_ANSWERS_MAX = 64
+
+#: Shell arguments that only describe the command. The model words them anew each time
+#: it makes the call, and they change nothing about what runs.
+_DESCRIPTIVE_SHELL_ARGS = frozenset({"description", "explanation", "purpose", "reason", "summary"})
+
+
+@dataclass(eq=False)
+class DeferredApproval:
+    """One open card whose turn went on."""
+
+    request_id: str
+    future: "asyncio.Future[str]"
+    key: str
+    row: dict[str, Any]
+    #: What closing it needs (``chat_turn/approval_close._OpenApproval``).
+    card: Any
+    #: The late answers this card's own may join. They are the slot's unless the work ended
+    #: after the card was answered (:func:`drop_late_answers`).
+    answers: dict[str, LateAnswer]
+    #: Writes how the card ended to the security event log, which has its call as declined
+    #: for now (``approval_defer._decision_log``).
+    log: Callable[..., None]
+    #: The calls the agent made together with this one (``_ChatTurn._tool_group``).
+    group: object
+    #: Nothing can answer this card any more (:func:`retire`).
+    retired: bool = False
+    #: The yeses, by key, this same call already had: a backend can ask more than once for
+    #: one call (the command, then its folder). The call did not run, so they are not used.
+    earlier: list[tuple[str, LateAnswer]] = field(default_factory=list)
+
+
+@dataclass(eq=False)
+class LateAnswer:
+    """What a card was answered with after its turn went on, for one call."""
+
+    outcome: str
+    #: Whether the call may run. A rejection answers no later request: the person may ask
+    #: for the call again, so it then draws a card.
+    allowed: bool
+    #: The ``resolved`` value the card's row took: the call made again is audited the same.
+    resolved: str
+    #: Turning a mode on was the answer, or a yes for the session on another card, which
+    #: counts only under Trust. While that holds it approves the call made again by itself,
+    #: so once it is over nothing of it is left here either.
+    by_mode: bool
+    session_yes: bool
+    reason: str
+    expires_at: float
+    #: What the person said yes to, for the prompt about a later question on the same call.
+    title: str = ""
+    #: Too old, or one too many, to answer its call (:func:`keep_late_answer`). The agent
+    #: still hears that the person said yes; the call it then makes draws a card.
+    dropped: bool = False
+
+
+#: The event fields a harness states a tool's name in. None is read off the model's text.
+_TOOL_NAME_FIELDS = ("mcp_server_name", "tool_name", "harness_tool_id", "deepseek_tool_name")
+
+
+def foreground_secs(window: float) -> float:
+    """How much of *window* a turn waits for a card that may outlive the wait."""
+    try:
+        configured = float(KiroCrewConfig.load().agent.tool_approval_timeout_secs)
+    except Exception:
+        logger.debug("approval-window config unavailable; using default", exc_info=True)
+        configured = TOOL_APPROVAL_TIMEOUT
+    if configured > 0 and configured != TOOL_APPROVAL_TIMEOUT:
+        return window
+    return min(window, APPROVAL_FOREGROUND_SECS)
+
+
+def call_key(event: Any) -> str:
+    """What names the call *event* asks for, or ``""`` when its tool or arguments are not known.
+
+    Two calls share a key only when they would do the same: the tool, its server, its
+    folder and every argument that is not a mere description. Kept in memory, never shown.
+    The arguments count only when the harness stated them whole (``raw_params_trusted``):
+    the text a card shows, and arguments the request alone carries, can be cut short.
+    A call that may act on what a screen shows has none either (:func:`_may_act_on_a_screen`).
+    """
+    raw = getattr(event, "raw_tool_params", None)
+    shown = getattr(event, "tool_input", "") or ""
+    if not isinstance(raw, Mapping) or getattr(event, "raw_params_trusted", False) is not True:
+        return ""
+    if _may_act_on_a_screen(event, raw):
+        return ""
+    raw = {name: value for name, value in raw.items() if not is_tool_purpose_key(name)}
+    names = [str(getattr(event, field, "") or "") for field in _TOOL_NAME_FIELDS]
+    is_shell = bool(getattr(event, "is_shell", False))
+    if not is_shell and not any(names[1:]):
+        # Some harnesses name no tool on a request: two of them would look the same here.
+        return ""
+    if is_shell:
+        raw = {name: value for name, value in raw.items() if name not in _DESCRIPTIVE_SHELL_ARGS}
+        shown = extract_bash_command(shown) or shown
+    else:
+        shown = _without_purpose(shown)
+    try:
+        named = json.dumps(
+            [
+                names,
+                getattr(event, "tool_kind", "") or "",
+                is_shell,
+                str(getattr(event, "session_cwd", "") or ""),
+                raw,
+                shown,
+            ],
+            sort_keys=True,
+        )
+    except (TypeError, ValueError):
+        return ""
+    return hashlib.sha256(named.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _mcp_calls(event: Any, raw: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The ``(server, tool)`` of *event*, once for each place that names an MCP tool.
+
+    A harness names it in its own fields, apart or as one word (``mcp__server__tool``,
+    ``server__tool``, ``@server/tool``), and a call envelope in its arguments. A half that
+    is missing is ``""``. Empty for a tool of the harness itself.
+    """
+    server = str(getattr(event, "mcp_server_name", "") or "")
+    calls = [(server, str(getattr(event, "tool_name", "") or ""))] if server else []
+    for field_name in _TOOL_NAME_FIELDS[1:]:
+        name = str(getattr(event, field_name, "") or "")
+        for word in (harness_id_tool_name(name) or name).split("|"):
+            if word.startswith("@"):
+                named, _, tool = word[1:].partition("/")
+            elif "__" in word:
+                named, _, tool = word.removeprefix("mcp__").partition("__")
+            elif word.startswith("mcp_") and not server:
+                named = tool = ""  # KAS's one word for both: where the server ends is not told
+            else:
+                continue
+            calls.append((named, tool))
+    if "server" in raw and "tool" in raw:
+        calls.append((str(raw["server"] or "").removeprefix("@"), str(raw["tool"] or "")))
+    inner = str(raw.get("tool_id") or "")
+    if "::" in inner or ("tool_id" in raw and "arguments" in raw):
+        named, _, tool = inner.removeprefix("tool::").rpartition("::")
+        calls.append((named, tool))
+    return calls
+
+
+def _may_act_on_a_screen(event: Any, raw: Mapping[str, Any]) -> bool:
+    """Whether *event* may act on what a page or the desktop shows at that moment.
+
+    The agent goes on while a card is open and can open another page. The same click on
+    ``e5`` then presses something the person never saw, and the page's address would not
+    tell a page that changed in place. So every desktop control call counts, and every
+    ``browser`` call but one that opens the page it names. What the tool of a server that
+    is not Kiro Crew's own acts on is not known here, and some drive a browser too, so
+    each of those counts. A wrong match only keeps the window.
+    """
+    calls = _mcp_calls(event, raw)
+    if any(server not in KIROCREW_BIN_MCP_SERVERS or not tool for server, tool in calls):
+        return True
+    if any(server == CU_MCP_SERVER for server, _ in calls):
+        return True
+    if (browser_host_trust.BROWSER_SERVER, browser_host_trust.BROWSER_TOOL) not in calls:
+        return False
+    call = browser_host_trust.browser_call(raw)
+    return call is None or not browser_host_trust.opens_page(*call)
+
+
+def _without_purpose(shown: str) -> str:
+    """A call's shown arguments less the purpose line; text that is no JSON object as it is."""
+    try:
+        parsed = json.loads(shown)
+    except ValueError:
+        return shown
+    if not isinstance(parsed, dict):
+        return shown
+    kept = {name: value for name, value in parsed.items() if not is_tool_purpose_key(name)}
+    return json.dumps(kept, sort_keys=True)
+
+
+def outlives_wait(slot: Any, turn: Any, event: Any) -> bool:
+    """Whether *turn* may leave *event*'s card open, or use a yes kept for the call, now.
+
+    Asked again after every wait: a message a linked channel sends into the running turn
+    takes this from it.
+
+    Only the chat agent's own call, as the engine marks it (an engine that does not mark a
+    sub-agent's call gets no key: the answer would go to the wrong agent), on a turn that follows the chat's mode
+    (``grant_answers.takes_answers``): the turn that makes the call again is one of the
+    chat's own, so an answer given for a channel's, an app's or a card's text would
+    otherwise reach a turn with more authority than the one it was given in. Not under
+    the Shared Crew preview, where a teammate may stand behind a background turn, and not
+    in the chat of one API request, which is gone once its turn returned.
+    """
+    return (
+        call_is_agents_own(event)
+        and takes_answers(slot, turn)
+        and _crew_is_owners_alone()
+        and getattr(slot, "_dashboard_card_exempt", False) is not True
+    )
+
+
+def deferral_key(slot: Any, turn: Any, event: Any, rule: str = "") -> str:
+    """The key *event*'s card may outlive its turn's wait under, or ``""`` when it may not.
+
+    A call :func:`outlives_wait` refuses has none, nor has one :func:`call_key` cannot name.
+
+    *rule* is the deny rule the card asks to pass, when it asks for that: a command can
+    break two, and a yes to one is no answer to the other's card. A harness can also ask
+    twice about one call under the same tool and arguments (two paths it names): nothing
+    tells the second question from the first, so its card has no key.
+    """
+    if not outlives_wait(slot, turn, event):
+        return ""
+    if getattr(event, "is_shell", False) and is_claude_backend_name(
+        capabilities_of(getattr(turn, "client", None)).backend
+    ):
+        # Its shell stays in the folder the last command moved to, which no request names:
+        # the same command made again can run in another folder than the card's.
+        return ""
+    key = call_key(event)
+    if key and rule:
+        key = f"{key}:{rule}"
+    yeses = getattr(turn, "_call_yeses", None)
+    had = yeses.get(getattr(event, "tool_call_id", "") or "", ()) if yeses else ()
+    return "" if any(key == kept for kept, _ in had) else key
+
+
+def is_waiting(slot: Any, key: str) -> bool:
+    """Whether the call *key* names already has a card its turn went on from.
+
+    A card just approved counts until its yes is kept for the call: closing it can wait on
+    Slack, and the call made again meanwhile would find neither.
+    """
+    return bool(key) and any(
+        (entry.key == key or any(key == had for had, _ in entry.earlier))
+        and (not entry.future.done() or _yes_on_its_way(slot, entry))
+        for entry in getattr(slot, "_deferred_approvals", {}).values()
+    )
+
+
+def _yes_on_its_way(slot: Any, entry: DeferredApproval) -> bool:
+    """Whether *entry*, already answered, still has a yes to keep for its call."""
+    return (
+        entry.answers is slot._late_answers
+        and not entry.future.cancelled()
+        and entry.future.result() not in ("rejected", "rejected_once")
+    )
+
+
+def is_deferred(slot: Any, request_id: str, future: Any) -> bool:
+    """Whether *future* is an open card's whose turn went on, so no turn waits on it."""
+    entries = getattr(slot, "_deferred_approvals", None)
+    entry = entries.get(request_id) if isinstance(entries, dict) else None
+    return entry is not None and entry.future is future
+
+
+def retire(slot: Any, request_id: str) -> None:
+    """Settle the open card *request_id* names, unanswered, and close it on every surface.
+
+    For a card nothing can answer any more: a new request is about to take its id (a
+    backend numbers requests per connection, so a chat whose session came back can ask
+    under an id an open card still holds), or :func:`retire_cards_outside`.
+    """
+    # Imported here: the gateway's boot path loads this module, and the crew log is optional.
+    from kiro_crew.crew_log import emit as crew_log_emit
+
+    entry = slot._deferred_approvals.pop(request_id, None)
+    if entry is None or entry.future.done():
+        return
+    entry.retired = True
+    # Logged now, not when the waiter wakes: the request that takes the id is logged first
+    # by then, and this decision would be read as its answer.
+    crew_log_emit.on_approval_decided(
+        entry.card.crew_log_session,
+        entry.card.crew_log_turn,
+        approval_id=request_id,
+        decision="rejected",
+        by="host",
+    )
+    entry.card.log_closed = True
+    entry.log(outcome="rejected", metadata={"reason": "card_retired", "by": "host"})
+    _mark_permission_resolved([entry.row], request_id, "stale", only_if_pending=True)
+    entry.future.set_result("rejected")
+
+
+def retire_cards_outside(slot: Any, kept: Iterable[dict[str, Any]]) -> None:
+    """Retire each open card whose row is not one of the *kept* rows."""
+    kept_ids = {id(row) for row in kept}
+    for request_id, entry in list(slot._deferred_approvals.items()):
+        if id(entry.row) not in kept_ids:
+            retire(slot, request_id)
+
+
+def retire_cut_cards(slot: Any, kept: Iterable[dict[str, Any]]) -> None:
+    """The chat goes back to *kept* rows: retire each open card outside them.
+
+    The work those cards were for is gone from the conversation, and so is every late
+    answer. The same call made again in the new turn draws a card of its own.
+    """
+    retire_cards_outside(slot, kept)
+    drop_late_answers(slot)
+
+
+def open_card_rows(slot: Any) -> list[dict[str, Any]]:
+    """The open cards' rows, which outlive the transcript window they were written to."""
+    entries = getattr(slot, "_deferred_approvals", None)
+    return [entry.row for entry in entries.values()] if isinstance(entries, dict) else []
+
+
+def first_open_row(slot: Any, end: int) -> int:
+    """The index of the first of *slot*'s oldest *end* rows that is an open card's, else *end*."""
+    open_ids = {id(row) for row in open_card_rows(slot)}
+    return next((at for at, row in enumerate(slot.messages[:end]) if id(row) in open_ids), end)
+
+
+def turn_waits_on_approval(slot: Any) -> bool:
+    """Whether *slot*'s running turn is parked on an approval card.
+
+    An open card is not proof of that: a turn that went on leaves its card open.
+    """
+    return any(
+        not future.done() and not is_deferred(slot, request_id, future)
+        for request_id, future in slot._approval_futures.items()
+    )
+
+
+def late_answer_deadline() -> float:
+    """When an answer given now stops counting: its hour goes on while the host sleeps."""
+    return platform_compat.deadline_now() + LATE_ANSWER_TTL_SECS
+
+
+def keep_late_answer(slot: Any, key: str, answer: LateAnswer) -> None:
+    """Keep *answer* for the next call named *key*, and drop those whose hour is over."""
+    now = platform_compat.deadline_now()
+    # What the person said yes to is told from the card, never from here.
+    answer.title = ""
+    answers = slot._late_answers
+    answers.pop(key, None)
+    for kept in [kept for kept, had in answers.items() if had.expires_at <= now]:
+        answers.pop(kept).dropped = True
+    answers[key] = answer
+    while len(answers) > LATE_ANSWERS_MAX:
+        answers.pop(next(iter(answers))).dropped = True
+        logger.warning(
+            "[%s] More than %d late approvals: the oldest is dropped", slot.key, LATE_ANSWERS_MAX
+        )
+
+
+def late_answer_waits(slot: Any, key: str, answer: LateAnswer) -> bool:
+    """Whether *answer* is still unused, and no Stop dropped it."""
+    return slot._late_answers.get(key) is answer
+
+
+def take_late_answer(slot: Any, key: str) -> LateAnswer | None:
+    """The approval kept for the call *key* names, removed; ``None`` when no person's is in time."""
+    answer = slot._late_answers.get(key) if key else None
+    if answer is None or not answer.allowed:
+        return None
+    del slot._late_answers[key]
+    in_time = platform_compat.deadline_now() < answer.expires_at
+    return answer if in_time and not answer.by_mode else None
+
+
+def note_call_approved(slot: Any, event: Any) -> None:
+    """Drop what is left of *event*'s earlier ask: the call is approved now, by any route.
+
+    A mode turned on, a pattern saved or a yes for the session approves the call made
+    again before it reaches the card's path. A leftover answer, or an open card answered
+    after that, would have the agent told to make the call a second time. A sub-agent's
+    call is not the chat's own: it uses up nothing here.
+    """
+    if not call_is_agents_own(event):
+        return
+    answers = getattr(slot, "_late_answers", None)
+    entries = getattr(slot, "_deferred_approvals", None)
+    if not answers and not entries:
+        return
+    key = call_key(event)
+    if not key:
+        return
+    if isinstance(answers, dict):
+        for kept in [kept for kept in answers if kept.partition(":")[0] == key]:
+            del answers[kept]
+    if isinstance(entries, dict):
+        for request_id in [
+            rid for rid, entry in entries.items() if entry.key.partition(":")[0] == key
+        ]:
+            # One just answered is past closing: its answer joins nothing.
+            entries[request_id].answers = {}
+            retire(slot, request_id)
+
+
+def drop_late_answers(slot: Any) -> None:
+    """Forget every late answer: the work they were given for has ended.
+
+    The dict is replaced, not emptied. A card already answered keeps the old one, so its
+    answer, still on its way here, is dropped too (``approval_defer._finish_deferred``); a
+    card that is still open moves to the new one.
+    """
+    if not isinstance(getattr(slot, "_late_answers", None), dict):
+        return
+    slot._late_answers = {}
+    for entry in getattr(slot, "_deferred_approvals", {}).values():
+        if not entry.future.done():
+            entry.answers = slot._late_answers

@@ -239,7 +239,7 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
                 job.record_failure()
                 await self._alert_cron_failure(job, job.last_error)
             return None  # no output = no delivery
-        job.set_run_result(redact(output))
+        job.set_run_result(redact(output, escaped_quotes=True))
         job.last_error = ""
         if result.get("status") == "ok":
             job.last_status = "ok"
@@ -257,8 +257,15 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
                 # A shell refusal from a probe failure this job already counted
                 # is not counted again: each job counts each failure once, so a
                 # job firing faster than the retry interval reaches the
-                # re-probe unpaused.
-                job.record_failure()
+                # re-probe unpaused. A launch, or a shell probe, that failed on
+                # this gateway's own removed interpreter counts but never
+                # auto-pauses, as on the script path.
+                job.record_failure(auth_expiry=result.get("install_removed") is True)
+            if result.get("install_removed") is True and job.schedule.kind == "at":
+                # The command never started, counted or not: a one-shot is kept for
+                # the restart, not paused or parked. A recurring job is not marked:
+                # its run is still a failure of the job (trace, bound record).
+                job.run_never_started = True
         try:
             sel().log_tool_invocation(
                 session_key=f"cron:{job.id}",
@@ -473,7 +480,7 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
     except Exception as exc:
         logger.exception("Command cron '%s' failed: %s", job.name, exc)
         job.clear_carried_result()
-        err_str = redact(str(exc))
+        err_str = redact(str(exc), escaped_quotes=True)
         job.last_error = err_str[:200]
         job.last_status = "error"
         job.record_failure()
@@ -767,27 +774,31 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         run_pin = job.secret_env_pin
         run_dest = (job.channel_type, job.target_id)
         run_channel = (job.channel or "", job.thread_ts or "")
-        result = await run_in_cron_pool(
-            _vet_at_claim_then,
-            handoff,
-            job,
-            run_script_sandboxed,
-            job.script,
-            job.id,
-            job.message,
-            script_timeout,
-            job.secret_env,
-            run_pin,
-            delivery_fingerprint(
-                job.session_key,
-                job.silent,
-                *run_channel,
-                *run_dest,
-            ),
-            self._live_internal_secret,
-            job.env,
-            timeout=_claim_backstop(job, script_timeout),
-        )
+        from kiro_crew.cron_turn_agents import cron_turn_agent
+
+        # What the script starts (a sub-agent, a message) is the job's own.
+        with cron_turn_agent(f"cron:{job.id}", ""):
+            result = await run_in_cron_pool(
+                _vet_at_claim_then,
+                handoff,
+                job,
+                run_script_sandboxed,
+                job.script,
+                job.id,
+                job.message,
+                script_timeout,
+                job.secret_env,
+                run_pin,
+                delivery_fingerprint(
+                    job.session_key,
+                    job.silent,
+                    *run_channel,
+                    *run_dest,
+                ),
+                self._live_internal_secret,
+                job.env,
+                timeout=_claim_backstop(job, script_timeout),
+            )
         status = result.get("status", "error")
         if status == "cancelled":
             # User-initiated cancel: CronService.cancel() owns the
@@ -862,7 +873,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             # Any JSON type may arrive: redact() takes text, and an empty value sends nothing.
             if msg and not isinstance(msg, str):
                 msg = str(msg)
-            script_msg = redact(msg) if msg else ""
+            script_msg = redact(msg, escaped_quotes=True) if msg else ""
             job.set_run_result(script_msg)
             job.last_error = ""
             job.last_status = "ok"
@@ -891,7 +902,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             # Any JSON type may arrive: redact() takes text, and an empty value sends nothing.
             if msg and not isinstance(msg, str):
                 msg = str(msg)
-            script_msg = redact(msg) if msg else ""
+            script_msg = redact(msg, escaped_quotes=True) if msg else ""
             job.set_run_result(script_msg)
             job.last_error = ""
             job.last_status = "ok"
@@ -1065,10 +1076,17 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
     except Exception as exc:
         logger.exception("Script cron '%s' failed: %s", job.name, exc)
         job.clear_carried_result()
-        err_str = redact(str(exc))
+        err_str = redact(str(exc), escaped_quotes=True)
         job.last_error = err_str
         job.last_status = "error"
-        job.record_failure()
+        # The cron worker classified the launch error (``run_script_sandboxed``): one
+        # on this gateway's own interpreter, which an update removed, counts but never
+        # auto-pauses, as a restart clears it. No payload started, so a one-shot is
+        # kept for that restart, not paused or parked.
+        install_removed = getattr(exc, "install_removed", False) is True
+        job.record_failure(auth_expiry=install_removed)
+        if install_removed and job.schedule.kind == "at":
+            job.run_never_started = True
         if job.auto_paused:
             logger.warning(
                 "Script cron '%s' auto-paused after %d consecutive errors",

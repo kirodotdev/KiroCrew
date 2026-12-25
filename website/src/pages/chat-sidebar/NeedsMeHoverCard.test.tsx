@@ -140,7 +140,7 @@ describe('NeedsMeHoverCard', () => {
     expect(screen.getByTestId('needs-me-recap').textContent).toBe('Ready to push.')
     expect(screen.queryByRole('button', { name: /^open/i })).toBeNull()
     expect(screen.getByTestId('needs-me-purpose').textContent).toBe('Run the auth tests, then show the last commits')
-    expect(screen.getByText('Replies go to the chat. Use Approve or Deny above.')).toBeTruthy()
+    expect(screen.getByText('Replies go to the chat. To decide, use the buttons above.')).toBeTruthy()
     expect(screen.getByTestId('needs-me-decision-hint').textContent).toBe('Approve lets the agent do this once. Deny skips it.')
   })
 
@@ -330,6 +330,23 @@ describe('NeedsMeHoverCard', () => {
     expect(api.resolveApproval).not.toHaveBeenCalled()
     expect(api.approveChatSlot).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
+  })
+
+  it('names what a yes covers for the rest of the session', async () => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'gate', running: true, total: 1, has_more: false, next_before: 0, messages: [permission({ session_allow: 'aws ec2' })],
+    })
+    mount()
+    hover('gate')
+    const allow = await screen.findByRole('button', { name: 'Allow for this session: all aws ec2 commands' })
+    // Not the filled button, and never without the line that it cannot be undone.
+    expect(allow).not.toHaveClass('bg-ok')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    // No line beside it says the yes is for once.
+    expect(screen.queryByTestId('needs-me-decision-hint')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ scope: 'session' }), 'approve', expect.any(String)))
   })
 
   it('a press refused as no longer pending shows the refusal as status, not the muted expired label (#18203)', async () => {

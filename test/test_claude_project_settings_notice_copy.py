@@ -51,7 +51,7 @@ def _no_turn_on(row: str) -> None:
     assert "Turn on loads" not in row and "Turn off" not in row
 
 
-def test_the_turn_on_row_says_this_folder_only_and_turn_off_undoes_it(tmp_path, monkeypatch):
+def test_the_turn_on_row_names_its_worktree_scope_and_turn_off_undoes_it(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     _settings(repo, json.dumps(_PLANTED))
 
@@ -59,7 +59,11 @@ def test_the_turn_on_row_says_this_folder_only_and_turn_off_undoes_it(tmp_path, 
 
     assert kwargs["meta"]["project_hooks"] == "off"
     assert "Open Show commands to read them first." in args[3]
-    assert "for this folder only. After you turn them on, Turn off undoes it." in args[3]
+    assert "for this folder only" not in args[3]
+    assert (
+        "next session, in this folder and in other worktrees of this repository with the "
+        "same files. After you turn them on, Turn off undoes it."
+    ) in args[3]
 
 
 def test_a_too_many_rows_row_names_no_show_commands_or_turn_on(tmp_path, monkeypatch):
@@ -257,3 +261,25 @@ def test_a_key_name_cannot_add_a_line_or_a_command_to_the_row(tmp_path, monkeypa
         f"kirocrew project-settings status {quoted}",
         f"kirocrew project-settings allow {quoted}",
     ]
+
+
+def test_the_row_lists_its_commands_for_a_windows_folder_with_a_parenthesis(monkeypatch):
+    # The row's text and the commands its meta lists quote the folder the same way, so
+    # the card still draws both lines as code once such a folder is double-quoted.
+    from kiro_crew import platform_compat
+    from kiro_crew.agent_sdk.claude_project_settings_gate import UNREADABLE
+    from kiro_crew.dashboard.claude_project_settings_notice import (
+        cannot_show_text,
+        crew_command_lines,
+        too_many_rows_text,
+    )
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    folder = "C:\\a(1)\\repo"
+    status = 'kirocrew project-settings status "C:\\a(1)\\repo"'
+    allow = 'kirocrew project-settings allow "C:\\a(1)\\repo"'
+
+    many = "lead." + too_many_rows_text(folder, 40, 30)
+    assert crew_command_lines(folder, many) == [status, allow]
+    unread = "lead." + cannot_show_text(folder, [(f"{folder}\\.claude\\settings.json", UNREADABLE)])
+    assert crew_command_lines(folder, unread) == [allow]

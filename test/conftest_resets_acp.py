@@ -146,6 +146,23 @@ def _reset_kas_secret_storage_unknown_kind_warnings():
 
 
 @per_test_guard
+def _forget_shared_mcp_clients():
+    """No client registration of an earlier test is shared:
+    ``kas_secret_storage._SHARED_CLIENTS`` is served to every later engine of the
+    process, so one left behind answers a read that should find none."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.kas_secret_storage")
+        getattr(module, "_SHARED_CLIENTS", {}).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_kas_skill_facts():
     """No skill file's facts kept yet: ``kas_skill_scope._skill_facts`` keeps them
     across session starts by path, so a test's files must not answer a later test's."""
@@ -165,8 +182,10 @@ def _reset_kas_skill_facts():
 _ACP = "kiro_crew.acp."
 
 #: Module -> the dicts production code only fills in place (other modules import them by name,
-#: so they are emptied, never rebound). Each is keyed by a path, a backend or a view name.
+#: so they are emptied, never rebound). Each is keyed by a path, a backend, a view name or a
+#: session id.
 _CLEARED_IN_PLACE: dict[str, tuple[str, ...]] = {
+    _ACP + "client_transport": ("_SAID_OMITTED",),
     _ACP + "harness.pi": ("_pi_gate_launcher_cache",),
     _ACP + "launch": ("_self_served_bin_caches",),
     _ACP + "skill_projection_parts.side_files": ("_LAST_PER_SPAWN_PRUNE",),
@@ -187,10 +206,11 @@ _CLEARED_TO_NONE: dict[str, tuple[str, ...]] = {
 def _forget_acp_plain_caches():
     """Start and end each test with these ACP memos empty.
 
-    Each is a resolved path, a once-per-release warning slot, a recorded broken extract, a
-    proof of a published view or a name map, keyed by a backend, a directory or a view name
-    that tests reuse under a fresh home, so a value one test filled would be answered to the
-    next test on the same xdist worker. Left out on purpose: the frame writer thread and its
+    Each is a resolved path, a once-per-release or once-per-session warning slot, a recorded
+    broken extract, a proof of a published view or a name map, keyed by a backend, a
+    directory, a view name or a session id that tests reuse under a fresh home, so a value
+    one test filled would be answered to the next test on the same xdist worker. Left out
+    on purpose: the frame writer thread and its
     stand-down latch (:func:`_stop_frame_recorder_a_test_left` runs the module's own
     ``_reset_for_tests``, which stops and clears them together), the resolution generation
     that fences resolutions still in flight, and the futures a running close awaits
@@ -413,15 +433,17 @@ def _reset_user_rate_limit_pause():
 
 @per_test_guard
 def _reset_usage_limit_pause():
-    """No usage-limit hold and no window noticed yet: ``usage_limit_pause`` keeps both,
-    and a test that met a limit with the preview on would hold the background passes
-    and mute the cron bell of the tests after it on the worker."""
+    """No usage-limit hold, notice, windows or refresh request: ``usage_limit_pause``
+    keeps them for the process, and a test that met a Kiro limit would hold the
+    background passes, mute the cron bell, or lend its windows' reset to the tests
+    after it on the worker. ``reset_state`` clears ``_hold_until``, ``_noticed_reset``,
+    ``_windows``, ``_refresh_requested``, ``_limit_met_at``,
+    ``_account``, ``_hold_account``, ``_spent_until`` and ``_refresher``."""
 
     def clear():
         module = sys.modules.get("kiro_crew.usage_limit_pause")
         if module is not None:
-            module._hold_until = None
-            module._noticed_reset = None
+            module.reset_state()
 
     clear()
     try:

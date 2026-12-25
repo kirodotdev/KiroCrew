@@ -110,6 +110,14 @@ class TestPiResolutionLadder:
         resolved, _searched = _resolve_pi_bin()
         assert resolved == (acp_client._normalize_exe_casing(str(binary)) or str(binary))
 
+    def test_a_relative_override_resolves_to_an_absolute_path(self, monkeypatch, tmp_path):
+        (tmp_path / "my-pi").write_text("#!/bin/sh\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(acp_client.platform_compat, "is_executable_file", lambda _p: True)
+        monkeypatch.setenv(_ENV_PI_COMMAND, "my-pi")
+        resolved, _searched = _resolve_pi_bin()
+        assert Path(resolved).is_absolute() and Path(resolved).samefile(tmp_path / "my-pi")
+
     def test_a_bare_override_name_is_looked_up_on_path(self, monkeypatch, tmp_path):
         """The adapter accepts a bare command name there, so this resolver does too."""
         monkeypatch.setattr(acp_client.platform_compat, "is_executable_file", lambda _p: False)

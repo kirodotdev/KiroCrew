@@ -47,6 +47,7 @@ from named_cases_helpers import named_cases
 from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import backend as backend_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
+from kiro_crew.mcp_gateway.daemon import identity as _daemon_identity
 from kiro_crew.mcp_gateway.hashing import hash_effective_env
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey, _safe_shutdown
 from kiro_crew.mcp_gateway.rewriter import (
@@ -523,6 +524,35 @@ class TestApplyAbort:
 
         assert out == {"type": "aborted", "cancelled": 2, "stubs": 1}
         backend.cancel_in_flight_for_stub.assert_awaited_once_with("stub-a")
+
+    @pytest.mark.asyncio
+    async def test_a_session_token_spares_another_session_on_the_runtime(self, monkeypatch):
+        """Two chats share one runtime: a hard Stop of chat A names A's token, so
+        chat B's stub, claimed for this runtime, is not cancelled. A tokenless stub,
+        and a stub whose token belongs to another runtime, keep the PID-wide abort."""
+        monkeypatch.setattr(gw, "_audit_abort_applied", lambda *a, **k: None)
+        for stub, token in (
+            ("stub-a", "tok-a"),
+            ("stub-b", "tok-b"),
+            ("stub-n", ""),
+            ("stub-x", "tok-x"),
+        ):
+            gw._conn_index_add(gw._StubConn(stub, [919], "demo", None, stub_session_token=token))
+        # B is a co-tenant claimed for this runtime; X is a nested run's stub, whose
+        # token a claim bound to another runtime's pid.
+        monkeypatch.setitem(_daemon_identity._TOKEN_BINDINGS, "tok-b", (MagicMock(), 919, None))
+        monkeypatch.setitem(_daemon_identity._TOKEN_BINDINGS, "tok-x", (MagicMock(), 5151, None))
+        backend = MagicMock()
+        backend.cancel_in_flight_for_stub = AsyncMock(return_value=["1"])
+
+        out = await gw._apply_abort(
+            {"pids": [919], "reason": "hard-stop", "stub_session_tokens": ["tok-a"]},
+            cast(Any, _AbortPool([backend])),
+        )
+
+        cancelled = {c.args[0] for c in backend.cancel_in_flight_for_stub.await_args_list}
+        assert cancelled == {"stub-a", "stub-n", "stub-x"}
+        assert out == {"type": "aborted", "cancelled": 3, "stubs": 3}
 
     @pytest.mark.asyncio
     async def test_unknown_pid_cancels_nothing_but_still_succeeds(self, monkeypatch):

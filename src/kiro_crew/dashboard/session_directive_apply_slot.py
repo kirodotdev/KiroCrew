@@ -270,8 +270,9 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
     refusals surface as the directive's result string: ``tag_policy_denied:<id>``
     (not agent-writable for the requested op), ``tag_grants_unavailable:<id>``
     (the grants store is unreadable, gone, or was quarantined this boot and the
-    tag has no row -- a store condition, not a human's reservation) and
-    ``unknown_tag:<id>``. A no-op
+    tag has no row -- a store condition, not a human's reservation),
+    ``unknown_tag:<id>`` and ``ambiguous_tag_name:<name>`` (two or more tags
+    share the name; the result lists their ids). A no-op
     (the session already carries exactly the requested state/labels) is audited
     as ``no_op`` but answers with the current tag list ("No change. ...").
     On success the result includes the session's RESULTING tag names. Both land
@@ -360,14 +361,22 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
         # collision — ids are
         # the authoritative handle.
         vocab_by_lower: dict[str, dict[str, Any]] = {}
+        # Every tag id behind a name: a rename can give two tags one name.
+        ids_by_name: dict[str, list[str]] = {}
         for t in state._tags:
             tname = t.get("name")
             if isinstance(tname, str) and tname.strip():
                 vocab_by_lower.setdefault(tname.lower(), t)
+                named_id = t.get("id")
+                named_ids = ids_by_name.setdefault(tname.lower(), [])
+                if isinstance(named_id, str) and named_id not in named_ids:
+                    named_ids.append(named_id)
         for t in state._tags:
             tid = t.get("id")
             if isinstance(tid, str):
                 vocab_by_lower[tid.lower()] = t
+                # The id wins, so a name spelled like it is not ambiguous.
+                ids_by_name.pop(tid.lower(), None)
 
         def _resolve(requested: str) -> dict[str, Any] | None:
             return vocab_by_lower.get(requested.lower())
@@ -385,6 +394,16 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
                     f"Error: unknown_tag:{requested}. No tag named '{requested}' "
                     f"found (case-insensitive, by id or name). "
                     f"Available: {_available()}"
+                )
+            # A name two tags carry is refused, never guessed, as the board tools
+            # do (``_resolve_chat_tag_ids``). It comes before every grant check:
+            # those judge one tag, and the name does not say which.
+            sharing = ids_by_name.get(requested.lower(), [])
+            if len(sharing) > 1:
+                _sel_self_tag("denied", requested)
+                return (
+                    f"Error: ambiguous_tag_name:{requested}. {len(sharing)} tags share "
+                    f"this name ({', '.join(sharing)}). Pass the tag id instead."
                 )
 
         # Workflow-state tags are mutually exclusive, and `set_state` is the only

@@ -118,6 +118,12 @@ def enabled_apps(tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
     monkeypatch.setattr("kiro_crew.apps.manager.app_token_cutoff", lambda _n: 0.0)
     monkeypatch.setattr(token_auth_tokens, "read_app_secret", lambda _n: SECRET)
+    # The install the secret names, which the exchange checks again before it mints.
+    from kiro_crew.apps import crew_api_grant
+
+    monkeypatch.setattr(
+        crew_api_grant, "install_of", lambda _n: crew_api_grant.install_digest(SECRET)
+    )
     monkeypatch.setattr(token_auth, "_sel_fn", lambda: MagicMock())
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: MagicMock())
 

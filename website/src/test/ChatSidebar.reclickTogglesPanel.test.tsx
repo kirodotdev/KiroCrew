@@ -260,6 +260,46 @@ describe('ChatSidebar – re-clicking the open chat toggles the side panel', () 
     expect(store.getState().chat.activityOpen).toBe(false)
   })
 
+  describe('with Click Active Session to Open and Close Side Panel off', () => {
+    beforeEach(() => { localStorage.setItem('mc-chat-config', JSON.stringify({ sidePanelReclick: false })) })
+    afterEach(() => { localStorage.removeItem('mc-chat-config') })
+
+    it('a click on the open chat leaves the panel alone and offers no tooltip', () => {
+      const store = renderSidebar()
+      expect(row('Session 1').title).toBe('')
+      fireEvent.click(row('Session 1'), { detail: 1 })
+      settle()
+      expect(store.getState().chat.activityOpen).toBe(false)
+      // Nor does it fetch the open transcript again.
+      expect(switchSlotMock).not.toHaveBeenCalled()
+    })
+
+    it('a modifier-click on the open chat still goes past the held click', () => {
+      renderSidebar()
+      fireEvent.click(row('Session 1'), { detail: 1, shiftKey: true })
+      settle()
+      expect(switchSlotMock).toHaveBeenCalledWith({ key: 's1', announceOnMissing: true, gesture: true })
+    })
+
+    it('the panel shortcut still toggles it', () => {
+      const store = renderSidebar()
+      act(() => { window.dispatchEvent(new Event('toggle-activity-panel')) })
+      expect(store.getState().chat.activityOpen).toBe(true)
+    })
+
+    it('turning it back on in another tab restores the toggle', () => {
+      const store = renderSidebar()
+      act(() => {
+        localStorage.setItem('mc-chat-config', JSON.stringify({ sidePanelReclick: true }))
+        window.dispatchEvent(new Event('storage'))
+      })
+      fireEvent.click(row('Session 1'), { detail: 1 })
+      settle()
+      expect(store.getState().chat.activityOpen).toBe(true)
+      expect(switchSlotMock).not.toHaveBeenCalled()
+    })
+  })
+
   it('a failed open of another chat does not stop the open chat toggling', () => {
     const store = renderSidebar(undefined, false, 's2')
     fireEvent.click(row('Session 1'), { detail: 1 })

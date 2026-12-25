@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import string
 import time
 from collections.abc import Iterable
@@ -236,8 +237,11 @@ async def create_crew_access_token(
     """A fresh access token for the Crew *endpoint_id*.
 
     *token_type* is ``EXTERNAL_IDP`` for an external IdP sign-in, else empty.
-    *profile_arn* is sent as ``profileArn`` when set, which CPS needs to open a
-    personal Crew. Empty sends the endpoint alone, as for a team Crew.
+    *profile_arn* is sent as ``profileArn`` when set, which CPS needs to tell which
+    account is asking, for a team Crew as much as a personal one: a mint that names
+    no profile is refused with ``ValidationException`` "profileArn is required for
+    this operation when signed in as a person". Empty sends the endpoint alone, which
+    is all a sign-in with no profile of its own (Builder ID) can do.
     """
     if not isinstance(endpoint_id, str) or not ENDPOINT_ID_RE.match(endpoint_id):
         raise CpsRefused(INVALID_REQUEST, "not a Crew endpoint ID")
@@ -366,7 +370,7 @@ def _refusal_code(answer: _Answer) -> tuple[str, Optional[float]]:
         wait = float(answer.retry_after or "")
     except ValueError:
         return code, None
-    if wait != wait:  # NaN
+    if math.isnan(wait):
         return code, None
     return code, min(max(wait, RETRY_AFTER_MIN_SECONDS), RETRY_AFTER_MAX_SECONDS)
 

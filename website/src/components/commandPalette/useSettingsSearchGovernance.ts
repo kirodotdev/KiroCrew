@@ -8,7 +8,9 @@ import { isInstancesDisabledError } from '../../utils/instancesDisabled'
 import { ACP_BACKEND_KAS, type AcpBackendConfig } from '../../api/acpBackend'
 import { fetchConfigSchema } from '../settingRef/useConfigSchema'
 import type { SchemaEntry } from '../settingRef/resolveSettingRef'
-import type { SettingsSearchGovernance } from './settingsSearchCore'
+import { readModelRouteDerive } from '../../pages/settings/decisionsPreview'
+import { drawnPointSwitches, type SettingsSearchGovernance } from './settingsSearchCore'
+import { useCanSetApprovalModes } from '../approvalModeGate'
 
 /**
  * The governance answers every settings search reads (the command palette,
@@ -72,6 +74,21 @@ export function useSettingsSearchGovernance(
     && (cfgQ.data as { dashboard?: { channels_enabled?: unknown } } | undefined)?.dashboard?.channels_enabled === true
   // The same read says whether Feature Previews draws Kiro Managed Environments.
   const managedEnvAvailable = (cfgQ.data as { managed_env_available?: unknown } | undefined)?.managed_env_available === true
+  // And whether the Decisions card draws its sub-agent task switch, through the card's
+  // own reader so the two cannot disagree about what counts as on.
+  const modelRouteDeriveOn = cfgQ.isSuccess && readModelRouteDerive(cfgQ.data)
+  // The `['decisionsConsent']` read the card draws its per-point switches by, through the
+  // card's own reader. Each read is audited, so it is made once and kept: the `decisions`
+  // frame, a policy change and a reconnect re-read it.
+  const consentQ = useQuery({
+    queryKey: ['decisionsConsent'],
+    queryFn: () => api.getDecisionsConsent(),
+    retry: false,
+    ...(fetch ? { staleTime: Infinity } : CACHED_ONLY),
+  })
+  const decisionsSwitchesDrawn = useMemo(
+    () => (consentQ.data === undefined ? undefined : drawnPointSwitches(consentQ.data)), [consentQ.data],
+  )
   // The `['slack-config']` read Settings > Slack itself renders from, from cache
   // only: it carries the server's own answer to whether Connections offers the
   // Slack card (`slack_mcp_card`), which with the saved switch is the page's whole
@@ -105,8 +122,10 @@ export function useSettingsSearchGovernance(
   const cursorMotionShown = computerUse
     ? computerUse.supported && computerUse.cursor_motion_supported
     : undefined
+  // The gate Default Approval Mode's row is drawn by, from cache only in the Command Bar.
+  const approvalModesShown = useCanSetApprovalModes(false, { fetch })
   return useMemo(
-    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown }),
-    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown],
+    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, decisionsSwitchesDrawn }),
+    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, decisionsSwitchesDrawn],
   )
 }

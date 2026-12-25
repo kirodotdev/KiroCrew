@@ -344,7 +344,7 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     await screen.findByRole('heading', { name: 'How do you want to start?' }, CHAIN)
     fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro', {}, CHAIN))
     await waitFor(() => expect(rereadModelsAfterSwitch).toHaveBeenCalled(), CHAIN)
-    expect(api.patchConfig).toHaveBeenCalledWith('agent.kas_bundle', true)
+    expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kas')
   })
 
   it('with the built-in engine on, someone who may not do setup gets no harness step', async () => {

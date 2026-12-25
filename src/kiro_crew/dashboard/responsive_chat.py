@@ -29,6 +29,7 @@ from kiro_crew.dashboard.chat_delivery import (
 from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+from kiro_crew.dashboard.deferred_approvals import turn_waits_on_approval
 from kiro_crew.dashboard.handlers.source_providers import (
     is_host_owner_dashboard_request,
     is_owner_dashboard_request,
@@ -48,7 +49,9 @@ logger = logging.getLogger(__name__)
 CANCEL_ACK_SECONDS = 1.0
 CANCEL_CALL_SECONDS = 1.5
 # A steer the running turn has not consumed by then earns the exact-owner cancel.
-# Most tool calls finish well inside it, so their result is not thrown away.
+# Most tool calls finish well inside it, so their result is not thrown away. A
+# client whose steer reaches the model at its next step (``steer_reaches_next_step``)
+# is never cancelled for it.
 STEER_GRACE_SECONDS = 3.0
 # The grace timer's clock; tests replace it with a gate they release.
 _grace_sleep = asyncio.sleep
@@ -63,8 +66,10 @@ _SEND_ORDER = itertools.count()
 # human authority still come only from the live entry.
 QUEUED_ROW_META_KEY = "queuedEntryId"
 
+# Sent once per conversation, not on every turn (``once_prefix_context`` of
+# ``build_message``), so it speaks of every turn the person sends.
 RESPONSE_GUIDANCE = (
-    "For this turn, the person is waiting in your Bot conversation. "
+    "On each turn the person sends, they are waiting in your Bot conversation. "
     "They see nothing until you write, so write your first sentence to them within your "
     "first few lines of thought. If a tool will check or find the answer this turn, the "
     "first sentence says only what you will check, not the answer; give the answer once, "
@@ -460,7 +465,7 @@ def eligible(request: web.Request, slot: Any, cfg: Any, binding: dict | None) ->
 
 def pending_interaction(slot: Any, *, idle: bool = False) -> bool:
     return bool(
-        any(not future.done() for future in slot._approval_futures.values())
+        turn_waits_on_approval(slot)
         or any(record.get("blocking") or not idle for record in slot._question_pending.values())
         or getattr(slot._acp_client, "awaiting_permission", False)
     )
@@ -950,6 +955,11 @@ async def _grace(
     turn.grace = None
     turn.grace_steers.clear()
     if not waiting or turn.protected or turn.attempted:
+        return
+    if getattr(slot._acp_client, "steer_reaches_next_step", False) is True:
+        # The model reads the steer at its next step without the running tool
+        # being cut (a claude steer queued as a prompt), so a cancel would only
+        # throw the turn's work away.
         return
     # The unconsumed steer stays registered: the cancelled turn's teardown
     # requeues it once, as protected priority, onto its existing row.

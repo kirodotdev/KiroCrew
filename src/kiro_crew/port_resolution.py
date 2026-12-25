@@ -515,16 +515,20 @@ def _args_look_like_kirocrew(args: str) -> bool:
     *structurally* and key on the real module/binary name plus a known server
     subcommand (:data:`_KIROCREW_SERVER_SUBCOMMANDS`). This is deterministic and
     robust to interpreter path, Python version suffix, and whitespace. Two spawn
-    shapes are recognised:
+    shapes are recognised, and only as the program being run: argv[0], or what a
+    Python argv[0] runs after its own options. The same words later in another
+    program's arguments (``ssh -L ... host kirocrew gateway``) never match:
 
     * **Module invocation** — ``<python> -m kiro_crew <subcmd>`` (the form used by
       a service install and the launchd/systemd service), plus the legacy dotted
-      form ``<python> -m kiro_crew.<subcmd>``. A Python interpreter must precede
-      ``-m`` so we don't misread some other tool's ``-m`` flag (e.g. ``grep -m``).
+      form ``<python> -m kiro_crew.<subcmd>``. The interpreter must be argv[0]
+      with only its own options before ``-m``, so we don't misread some other
+      tool's ``-m`` flag (e.g. ``grep -m``) or a ``-c`` program's arguments.
       A composed edition's own module counts too — see
       :func:`_gateway_module_roots`.
     * **Console script** — ``/path/to/kirocrew <subcmd>`` (used when the
-      ``kirocrew`` wrapper resolves on ``PATH``).
+      ``kirocrew`` wrapper resolves on ``PATH``), run directly or as the script
+      a Python interpreter runs (a shebang, or a Windows venv's ``kirocrew.exe``).
 
     Examples::
 
@@ -538,76 +542,205 @@ def _args_look_like_kirocrew(args: str) -> bool:
         False
         >>> _args_look_like_kirocrew("vim /tmp/kirocrew-notes.txt")
         False
+        >>> _args_look_like_kirocrew("ssh -L 5476:127.0.0.1:5476 host kirocrew gateway")
+        False
     """
-    # ``ps -o args=`` (POSIX) / Win32_Process.CommandLine (Windows WMI) return a
-    # shell-style string; tokenize it the way the host shell would. On Windows
-    # use posix=False so backslash path separators survive (default posix=True
-    # eats them: ``C:\Py\python.exe`` -> ``C:Pypython.exe``, breaking the
-    # interpreter/basename checks below). Fall back to a naive split on a
-    # malformed string (e.g. an odd quote) so this best-effort check never raises.
+    # ``ps -o args=`` (POSIX) returns a shell-style string; tokenize it the way
+    # the shell would, falling back to a naive split on a malformed string (an
+    # odd quote) so this best-effort check never raises. Win32_Process.CommandLine
+    # (Windows WMI) is split by the C runtime's own rules instead.
+    if platform_compat.IS_WINDOWS:
+        # The C runtime separates on space and tab only; a read that ends in a
+        # newline (``ps``-style output) must not glue it to the last argument.
+        return _argv_look_like_kirocrew(_windows_argv(args.strip()))
     try:
-        tokens = shlex.split(args, posix=not platform_compat.IS_WINDOWS)
+        tokens = shlex.split(args)
     except ValueError:
         tokens = args.split()
+    return _argv_look_like_kirocrew(tokens)
 
-    for index, token in enumerate(tokens):
-        # --- Module form: "<python> -m kiro_crew <subcmd>" / "-m kiro_crew.<subcmd>"
-        if token == "-m" and index + 1 < len(tokens):
-            # Only treat "-m" as Python's module flag when a Python interpreter
-            # precedes it; otherwise an unrelated tool's "-m" option could be
-            # misread (e.g. "grep -m kiro_crew gateway file"). The match is
-            # case-insensitive: the macOS framework build's interpreter basename
-            # is "Python" (capital P), which a case-sensitive startswith would
-            # miss, leaving stop/restart unable to find the gateway.
-            interpreter_seen = any(
-                _basename_stem(t).lower().startswith("python") for t in tokens[:index]
-            )
-            if interpreter_seen:
-                # "kiro_crew.gateway" -> ("kiro_crew", "gateway"); a bare
-                # "kiro_crew" -> ("kiro_crew", "").
-                package, _, dotted_subcmd = tokens[index + 1].partition(".")
-                if package in _gateway_module_roots():
-                    # Dotted submodule form: ``-m kiro_crew.gateway``.
-                    if dotted_subcmd in _KIROCREW_SERVER_SUBCOMMANDS:
-                        return True
-                    # Subcommand-as-argument form: ``-m kiro_crew gateway``. The
-                    # subcommand is argparse's first positional after the module,
-                    # i.e. always at index+2. Check only that slot so a later
-                    # positional/flag value cannot match — e.g.
-                    # ``-m kiro_crew run gateway`` ("gateway" is a file argument
-                    # to the task runner) must NOT be treated as a server.
-                    if (
-                        index + 2 < len(tokens)
-                        and tokens[index + 2] in _KIROCREW_SERVER_SUBCOMMANDS
-                    ):
-                        return True
 
-        # --- Console-script form: ".../kirocrew <subcmd>" (or kirocrew.exe on Win)
-        if (
-            _basename_stem(token) == "kirocrew"
-            and index + 1 < len(tokens)
-            and tokens[index + 1] in _KIROCREW_SERVER_SUBCOMMANDS
-        ):
-            return True
+def _windows_argv(command_line: str) -> list[str]:
+    """*command_line* split the way the Microsoft C runtime builds ``argv``.
 
-    return False
+    Spaces and tabs outside quotes separate arguments, and ``"`` toggles quoting
+    (an apostrophe is an ordinary character). A run of backslashes is literal
+    unless a ``"`` follows it: 2n backslashes then give n and the quote toggles,
+    2n+1 give n and a literal ``"``. Inside quotes ``""`` is a literal ``"``.
+    So ``"C:\\Program Files\\Python\\python.exe" "-Wignore:x y" -m kiro_crew``
+    gives the interpreter path, the one ``-W`` option and the module unquoted.
+    """
+    args: list[str] = []
+    current: list[str] = []
+    in_arg = in_quotes = False
+    index, length = 0, len(command_line)
+    while index < length:
+        char = command_line[index]
+        if char in " \t" and not in_quotes:
+            if in_arg:
+                args.append("".join(current))
+                current, in_arg = [], False
+            index += 1
+            continue
+        in_arg = True
+        if char == "\\":
+            run = index
+            while index < length and command_line[index] == "\\":
+                index += 1
+            count = index - run
+            if index < length and command_line[index] == '"':
+                current.append("\\" * (count // 2))
+                if count % 2:
+                    current.append('"')
+                    index += 1
+            else:
+                current.append("\\" * count)
+            continue
+        if char == '"':
+            if in_quotes and index + 1 < length and command_line[index + 1] == '"':
+                current.append('"')
+                index += 2
+                continue
+            in_quotes = not in_quotes
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    if in_arg:
+        args.append("".join(current))
+    return args
+
+
+def _argv_look_like_kirocrew(tokens: list[str]) -> bool:
+    """:func:`_args_look_like_kirocrew` on a process's argument list.
+
+    Only the program being run names the process: argv[0], or the module or
+    script a Python argv[0] runs. A later argument never does, so
+    ``ssh -L 5476:... host kirocrew gateway`` is not a gateway. Each element is
+    one argument, so a path with a space must arrive whole: a command-line
+    string that lost the boundaries reads as not a gateway, a missed match and
+    never a signal to another process.
+    """
+    if not tokens:
+        return False
+    # A relocatable runtime's shim may exec the interpreter through the dynamic
+    # loader (``/lib/ld-linux-aarch64.so.1 --library-path <dirs> <python> ...``):
+    # the loader is transparent, and the program it runs is argv[0] here.
+    if _basename_stem(tokens[0]).startswith("ld"):
+        tokens = _without_dynamic_loader(tokens)
+        if not tokens:
+            return False
+    stem = _basename_stem(tokens[0])
+    index = 1
+    # --- Console-script form: ".../kirocrew <subcmd>" (or kirocrew.exe on Win)
+    if stem == "kirocrew":
+        return index < len(tokens) and tokens[index] in _KIROCREW_SERVER_SUBCOMMANDS
+    # The match is case-insensitive: the macOS framework build's interpreter
+    # basename is "Python" (capital P).
+    if not stem.lower().startswith("python"):
+        return False
+
+    # Walk the interpreter's own options up to what it runs: ``-m <module>``,
+    # ``-c <code>``, ``-`` (stdin) or a script path. Short options cluster
+    # (``-sm kiro_crew``), and ``-c`` / ``-m`` / ``-W`` / ``-X`` take the rest
+    # of the cluster or the next token as their value.
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            index += 1
+            break
+        if token == "-" or not token.startswith("-"):
+            break
+        if token.startswith("--"):
+            index += 2 if token in platform_compat._PYTHON_OPTIONS_WITH_VALUES else 1
+            continue
+        for offset, flag in enumerate(token[1:], start=2):
+            if flag == "c":
+                return False
+            if flag == "m":
+                inline = token[offset:]
+                if inline:
+                    return _module_is_gateway(inline, tokens, index + 1)
+                return index + 1 < len(tokens) and _module_is_gateway(
+                    tokens[index + 1], tokens, index + 2
+                )
+            if f"-{flag}" in platform_compat._PYTHON_OPTIONS_WITH_VALUES:
+                # The value is the rest of the cluster, else the next token.
+                index += 1 if token[offset:] else 2
+                break
+        else:
+            index += 1
+
+    if index >= len(tokens) or tokens[index] == "-":
+        return False
+    # --- Script form: "<python> [flags] .../kirocrew <subcmd>" -- a POSIX
+    # shebang script, or a Windows venv's ``python.exe ...\kirocrew.exe``.
+    return (
+        _basename_stem(tokens[index]) == "kirocrew"
+        and index + 1 < len(tokens)
+        and tokens[index + 1] in _KIROCREW_SERVER_SUBCOMMANDS
+    )
+
+
+def _without_dynamic_loader(tokens: list[str]) -> list[str]:
+    """*tokens* from the program a dynamic loader at argv[0] runs.
+
+    :func:`kiro_crew.session_pid_harness._without_dynamic_loader` on text: ``[]``
+    for a loader option it does not know, *tokens* unchanged when argv[0] is not a
+    loader. Imported in the call: this module's leanness contract (the module
+    docstring) keeps it out of this module's import.
+    """
+    from kiro_crew.session_pid_harness import _without_dynamic_loader as on_bytes
+
+    # UTF-8 with surrogateescape round-trips any text, whatever the filesystem
+    # codec: ``process_argv`` decodes ``/proc`` the same way.
+    encoded = [token.encode("utf-8", "surrogateescape") for token in tokens]
+    rest = on_bytes(encoded)
+    if rest is encoded:
+        return tokens
+    return [token.decode("utf-8", "surrogateescape") for token in rest]
+
+
+def _module_is_gateway(module: str, tokens: list[str], next_index: int) -> bool:
+    """Whether ``-m <module>`` (followed by ``tokens[next_index:]``) boots a gateway.
+
+    The dotted form ``-m kiro_crew.gateway`` names the subcommand itself. The
+    plain form ``-m kiro_crew gateway`` has it as argparse's first positional,
+    always at *next_index*: only that slot is read, so ``-m kiro_crew run
+    gateway`` ("gateway" is a file argument to the task runner) is not a server.
+    A composed edition's own module counts too (:func:`_gateway_module_roots`).
+    """
+    package, _, dotted_subcmd = module.partition(".")
+    if package not in _gateway_module_roots():
+        return False
+    if dotted_subcmd in _KIROCREW_SERVER_SUBCOMMANDS:
+        return True
+    return next_index < len(tokens) and tokens[next_index] in _KIROCREW_SERVER_SUBCOMMANDS
 
 
 def _is_kirocrew_process(pid: int) -> bool:
     """Return ``True`` if *pid* looks like a Kiro Crew gateway process.
 
-    Resolves the process command line cross-platform via
-    :func:`platform_compat.process_command_line` (Linux ``/proc``, macOS ``ps``,
-    Windows ``Win32_Process`` WMI — the venv ``kirocrew.exe`` re-execs
-    ``python.exe`` so the image name alone is ambiguous there) and defers
-    classification to :func:`_args_look_like_kirocrew`.
+    On Linux and macOS it reads the process's arguments with their boundaries
+    via :func:`platform_compat.process_argv` (``/proc/<pid>/cmdline`` split on
+    its NULs, ``KERN_PROCARGS2``) and defers to :func:`_argv_look_like_kirocrew`:
+    a path with a space stays one argument, so it is never split into a program
+    and a fragment that reads as ``kirocrew``. Windows has only the
+    ``Win32_Process`` command line (the venv ``kirocrew.exe`` re-execs
+    ``python.exe``, so the image name alone is ambiguous there), which
+    :func:`_args_look_like_kirocrew` classifies.
 
-    ``process_command_line`` returns ``""`` on any failure (dead PID, missing
-    ``ps``, WMI error), which classifies as "not a match" — ``cli_server._stop``'s
-    separate ``listening_pid_tool_available()`` check already surfaces the
-    tool-absent case, so this never needs to raise.
+    A failed read (dead PID, another user's process on macOS, WMI error)
+    classifies as "not a match" —
+    ``cli_server._stop``'s separate ``listening_pid_tool_available()`` check
+    already surfaces the tool-absent case, so this never needs to raise.
     """
-    out = platform_compat.process_command_line(pid)
-    if not out:
+    if platform_compat.IS_WINDOWS:
+        # Windows keeps one command-line string. ``process_argv`` splits it with
+        # ``shlex`` rules, which keep quotes and give up on an apostrophe; the
+        # string classifier splits it by the C runtime's rules (:func:`_windows_argv`).
+        return _args_look_like_kirocrew(platform_compat.process_command_line(pid))
+    argv = platform_compat.process_argv(pid)
+    if not argv:
         return False
-    return _args_look_like_kirocrew(out)
+    return _argv_look_like_kirocrew(argv)

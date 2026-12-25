@@ -83,7 +83,7 @@ const SHELL: RowShell = {
 
 /** The row-status store's values (./rowStatus), for the answers rows read from it. */
 function status(over: Partial<RowStatus> = {}): RowStatus {
-  return { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, unread: new Set(), ...over }
+  return { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, reclickOff: false, unread: new Set(), forking: new Set(), ...over }
 }
 
 function scene(over: Partial<Omit<RowScene, 'local'>> & { local?: Partial<RowScene['local']> } = {}): RowScene {
@@ -135,8 +135,9 @@ describe('a peer row never carries local state', () => {
       isRunning: true,
     })
     expect(full.windowOf(thePeer).keepMounted).toBe(false)
-    expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']), crewParent: 'k' }), thePeer)).toEqual({
-      isActive: false, isSidebarActiveSlot: false, reclickPanel: false, isCrewParent: false, isUnread: false, nextIsActive: false,
+    expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']), crewParent: 'k', forking: new Set(['k']) }), thePeer)).toEqual({
+      isActive: false, isSidebarActiveSlot: false, reclickPanel: false, reclickHeld: false, isCrewParent: false, isUnread: false, nextIsActive: false,
+      isForking: false,
     })
   })
 
@@ -150,8 +151,9 @@ describe('a peer row never carries local state', () => {
       renameValue: 'draft', revealFlash: 'flash', pinnedOrderIndex: 0, pinnedReorderEnabled: true,
     })
     expect(views.windowOf(theLocal).keepMounted).toBe(true)
-    expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']) }), theLocal)).toEqual({
-      isActive: true, isSidebarActiveSlot: true, reclickPanel: true, isCrewParent: false, isUnread: true, nextIsActive: false,
+    expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']), forking: new Set(['k']) }), theLocal)).toEqual({
+      isActive: true, isSidebarActiveSlot: true, reclickPanel: true, reclickHeld: false, isCrewParent: false, isUnread: true, nextIsActive: false,
+      isForking: true,
     })
   })
 
@@ -455,12 +457,31 @@ describe('the lane order', () => {
   const c = local('c', { last_turn_ts: iso(3 * MINUTE) })
   const p = peer('c', { last_turn_ts: iso(30 * MINUTE) })
 
-  it('puts the local pinned section first in its manual order, then the sort', () => {
+  it('puts the local pinned section first, sorted by the chosen sort, then the rest', () => {
     const rows = buildSidebarRows(inputs([a, b, c, p], {
       local: { pinned: new Set(['b', 'c']), pinnedRank: new Map([['c', 0], ['b', 1]]) },
     }))
-    // The peer row's key collides with pinned `c`, but it sorts with the unpinned rows.
-    expect(keys(rows.filteredSlots)).toEqual(['c', 'b', 'a', 'inst-a:c'])
+    // Newest first inside the pinned section too: the stored pinned order says
+    // c, b, but b is the fresher pin. The peer row's key collides with pinned
+    // `c`, but it sorts with the unpinned rows.
+    expect(keys(rows.filteredSlots)).toEqual(['b', 'c', 'a', 'inst-a:c'])
+  })
+
+  it('draws the pinned section in its stored order only under Manual', () => {
+    const rows = buildSidebarRows(inputs([a, b, c], {
+      sortKey: 'manual',
+      local: { pinned: new Set(['b', 'c']), pinnedRank: new Map([['c', 0], ['b', 1]]) },
+    }))
+    expect(keys(rows.filteredSlots).slice(0, 2)).toEqual(['c', 'b'])
+  })
+
+  it('lifts a running pin to the top of the pinned section under "In progress, then newest"', () => {
+    const rows = buildSidebarRows(inputs([a, b, c], {
+      sortKey: 'active-then-date',
+      local: { pinned: new Set(['a', 'c']), pinnedRank: new Map([['a', 0], ['c', 1]]), running: new Set(['c']) },
+    }))
+    // `c` is neither the fresher pin nor first in the stored order: it is running.
+    expect(keys(rows.filteredSlots)).toEqual(['c', 'a', 'b'])
   })
 
   it('orders by search relevance while ranked, a peer row and an unranked one last', () => {
@@ -1127,6 +1148,8 @@ describe('each output keeps its identity while its own inputs hold still', () =>
   /** `ACTIVE` with the search box empty: the search pauses the tag filter and the
    *  status chips, so a change only they read is observable only here. */
   const UNSEARCHED: SidebarRowInputs = { ...ACTIVE, filters: { ...ACTIVE.filters, search: { text: '', folderMatches: null } } }
+  /** `ACTIVE` under Manual, the one sort that reads the pinned order. */
+  const MANUAL: SidebarRowInputs = { ...ACTIVE, sortKey: 'manual' }
   /** The same leaf values in fresh outer objects, the way the facade builds them per render. */
   const rebuilt = (from: SidebarRowInputs = ACTIVE): SidebarRowInputs => ({
     ...from,
@@ -1192,7 +1215,7 @@ describe('each output keeps its identity while its own inputs hold still', () =>
     ['rows', i => ({ ...i, rows: [...i.rows, peer('z', { tags: ['t1'], title: 'zeta alpha', running: true })] })],
     ['local.folderOf', withLocal('folderOf', { a: 'F2', b: 'F2', d: 'F1', f: 'F1' })],
     ['local.pinned', withLocal('pinned', new Set(['a', 'b']))],
-    ['local.pinnedRank', withLocal('pinnedRank', new Map([['d', 0], ['a', 1]]))],
+    ['local.pinnedRank', withLocal('pinnedRank', new Map([['d', 0], ['a', 1]])), MANUAL],
     ['local.unread', withLocal('unread', new Set(['d', 'f', 'c']))],
     ['local.running', withLocal('running', new Set(['b', 'c']))],
     ['local.recent', withLocal('recent', new Set(['a']))],

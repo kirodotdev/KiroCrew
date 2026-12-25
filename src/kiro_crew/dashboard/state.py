@@ -184,6 +184,7 @@ from kiro_crew.dashboard.state_parts.dashboard_state import (  # noqa: E402,F401
 )
 from kiro_crew.dashboard.state_parts.injected_turns import (  # noqa: E402,F401 -- re-exported; see state_parts
     _REDIRECT_TARGET_RE,
+    APPROVAL_ANSWERED_RECOVERY_PREFIX,
     BUSY_RECOVERY_PREFIX,
     COMPACTION_RECOVERY_PREFIX,
     CONN_RECOVERY_PREFIX,
@@ -286,6 +287,10 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     max_slots_per_creator,
     native_subagent_output_tail,
     request_slot_origin,
+)
+from kiro_crew.dashboard.state_parts.slot_ladder import (  # noqa: E402,F401 -- re-exported; see state_parts
+    init_ladder_fields,
+    retry_wait,
 )
 from kiro_crew.dashboard.state_parts.slot_list_hold import (  # noqa: E402,F401 -- re-exported; see state_parts
     _SLOT_LIST_PARTIAL_DEADLINE_S,

@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import served_dist
 from kiro_crew.platform.update_capability import runs_in_container
 from kiro_crew.release_channel import channel as _release_channel_of_build
 from kiro_crew.safety_override import cached_disabled_approval_modes
@@ -40,7 +41,7 @@ _CONTAINER_SIGN_IN_COMMAND = "docker exec kirocrew kirocrew token"
 
 
 #: The entry point the gateway serves (``server.py``'s ``_DIST_DIR``).
-_SERVED_INDEX = Path(__file__).resolve().parent.parent.parent / "static" / "dist" / "index.html"
+_SERVED_INDEX = served_dist.dist_dir() / "index.html"
 
 
 def served_bundle_id(index: Path | None = None) -> str:

@@ -302,7 +302,11 @@ async def test_no_owner_route_answers_an_app_credential(tmp_path):
     assert len(routes) >= 9
     state = _owner_state(tmp_path)
     sel = MagicMock()
-    with patch("kiro_crew.sel.sel", return_value=sel):
+    # A started log: with a cold one the Bot routes answer 503 before their gate.
+    with (
+        patch("kiro_crew.sel.sel", return_value=sel),
+        patch("kiro_crew.sel.sel_is_warm", return_value=True),
+    ):
         for (method, pattern), handler in sorted(routes.items()):
             resp = await handler(_app_credential_request(state, method, pattern))
             body = json.loads(resp.body)

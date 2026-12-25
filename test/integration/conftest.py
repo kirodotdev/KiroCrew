@@ -368,6 +368,7 @@ from kiro_crew.config import loader as config_loader
 from kiro_crew.config.loader import CREDENTIAL_KEYS
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import (
+    app_token_denials,
     loop_watchdog,
     revocation_gen,
     status_counts,
@@ -387,6 +388,7 @@ from kiro_crew.platform import governance
 from kiro_crew.relay_client import provider as relay_provider
 from kiro_crew.security import paths as security_paths
 from kiro_crew.testing import fake_acp_backend
+from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 try:  # POSIX only; the layer is Linux-only in CI, but keep the import honest.
@@ -869,6 +871,9 @@ def _reset_home_bound_globals() -> None:
     token_auth._app_perms_cache.clear()
     token_auth._app_perms_denied.clear()
     revocation_gen._gen = None
+    # The first boot's shutdown closed the refusal table, and a new process starts
+    # with it open and empty, so the next boot's first refusal is a row again.
+    app_token_denials._reset()
     crash_guard._CRASH_LOG = None
     # The machine token fence's config.json read, keyed on the home's file.
     kas_machine._fence_config = None
@@ -1596,6 +1601,10 @@ def integration_home(
     # exempts -- so its "read-only use" caveat (writes would reach the operator's
     # live agents) does not apply here.
     monkeypatch.setenv("KIROCREW_KIRO_BIN", str(fake_acp_backend.__file__))
+    # Every KAS spawn runs Kiro Crew's own engine, never ``KIROCREW_KIRO_BIN``:
+    # point it at the fake engine root so no chat downloads or runs the real one.
+    for name, value in fake_kas_engine_env(tmp_path / "kas-engine").items():
+        monkeypatch.setenv(name, value)
     monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
     # Unsandboxed consent, for THIS disposable home only, written as the operator
     # would write it. The agent binary is the fake above -- a stdlib echo stub --

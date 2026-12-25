@@ -25,6 +25,8 @@ vi.mock('../api/client', () => ({
 }))
 
 const LABEL = 'Auto-pause after N failures in a row'
+const NEXT_FAILURE = 'This job already has at least this many failures in a row. If no run succeeds first, its next counted failure pauses it, unless that failure happens because the agent needs you to sign in again.'
+const NEXT_FAILURE_NO_AGENT = 'This job already has at least this many failures in a row. If no run succeeds first, its next counted failure pauses it.'
 
 function makeJob(overrides: Partial<CronJob> = {}): CronJob {
   return {
@@ -96,6 +98,55 @@ describe('auto-pause limit in the job edit form', () => {
     expect(input.getAttribute('aria-describedby')).toContain('jobform-auto-pause-hint')
     expect(api.updateCron).not.toHaveBeenCalled()
     expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  it('says that, unless a run succeeds first, the next counted failure pauses a job whose streak already reached the typed limit', async () => {
+    renderEdit(makeJob({ auto_pause_after_failures: 0, consecutive_failures: 6 }))
+    const input = screen.getByLabelText(LABEL)
+    for (const limit of ['2', '6']) {
+      await userEvent.clear(input)
+      await userEvent.type(input, limit)
+      expect(screen.getByText(NEXT_FAILURE)).toBeVisible()
+      expect(input.getAttribute('aria-describedby')).toContain('jobform-auto-pause-next')
+    }
+    for (const limit of ['0', '7']) {
+      await userEvent.clear(input)
+      await userEvent.type(input, limit)
+      expect(screen.queryByText(NEXT_FAILURE)).not.toBeInTheDocument()
+    }
+  })
+
+  it('leaves the sign-in exception out for a command job, which never fails on a sign-in', async () => {
+    renderEdit(makeJob({ message: '', command: 'false', auto_pause_after_failures: 0, consecutive_failures: 6 }))
+    const input = screen.getByLabelText(LABEL)
+    await userEvent.clear(input)
+    await userEvent.type(input, '2')
+    expect(screen.getByText(NEXT_FAILURE_NO_AGENT)).toBeVisible()
+    expect(screen.queryByText(NEXT_FAILURE)).not.toBeInTheDocument()
+  })
+
+  it('says nothing about the next failure for a limit above the field maximum, which Save refuses', async () => {
+    renderEdit(makeJob({ auto_pause_after_failures: 0, consecutive_failures: 10001 }))
+    const input = screen.getByLabelText(LABEL)
+    await userEvent.clear(input)
+    await userEvent.type(input, '10001')
+    expect(screen.queryByText(NEXT_FAILURE)).not.toBeInTheDocument()
+    await userEvent.clear(input)
+    await userEvent.type(input, '10000')
+    expect(screen.getByText(NEXT_FAILURE)).toBeVisible()
+  })
+
+  it('says nothing about the next failure while the stored limit is untouched', () => {
+    // A failing sign-in counts toward the streak but never pauses, so a job can sit
+    // past its stored limit; the note is for a limit the reader is about to save.
+    const job = makeJob({ auto_pause_after_failures: 5, consecutive_failures: 7 })
+    const { rerender } = renderWithProviders(<JobForm layout="vertical" agents={[]} onSaved={vi.fn()} job={job} />)
+    expect(screen.getByLabelText(LABEL)).toHaveValue(5)
+    expect(screen.queryByText(NEXT_FAILURE)).not.toBeInTheDocument()
+    // Another writer stores 9; the field keeps 5 and Save would not send it, so no note.
+    rerender(<JobForm layout="vertical" agents={[]} onSaved={vi.fn()} job={{ ...job, auto_pause_after_failures: 9 }} />)
+    expect(screen.getByLabelText(LABEL)).toHaveValue(5)
+    expect(screen.queryByText(NEXT_FAILURE)).not.toBeInTheDocument()
   })
 
   it('is hidden when the gateway does not report the limit', () => {

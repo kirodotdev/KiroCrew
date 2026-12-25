@@ -888,10 +888,10 @@ describe('AgentBackendTab standing caveats', () => {
     expect(screen.queryByText(/\.claude\/settings\.json/)).toBeNull()
   })
 
-  it("renders the server's sign-in remedy verbatim when the harness signs in separately", async () => {
-    // Untranslated on purpose: a per-harness sentence through i18n is a per-harness
-    // edit to thirteen locale files, so the harness that needs it most -- one this
-    // frontend has never heard of -- is the one that would get no sentence at all.
+  it("renders a sign-in remedy the catalog does not hold as sent when the harness signs in separately", async () => {
+    // As sent on purpose: a per-harness sentence through i18n is a per-harness edit
+    // to thirteen locale files, so the harness that needs it most -- one this
+    // frontend has never heard of -- would otherwise get no sentence at all.
     acpBackendsMock.mockResolvedValue({
       backends: [
         probeRow('kiro', card()),
@@ -906,6 +906,22 @@ describe('AgentBackendTab standing caveats', () => {
     await waitFor(() => expect(row('OpenAI Codex')).toBeInTheDocument())
     highlight('OpenAI Codex')
     await waitFor(() => expect(screen.getByText('Run: codex login')).toBeInTheDocument())
+  })
+
+  it.each(['missing', 'installed'])('says which account Codex uses above its state, when %s', async installed => {
+    // Outside the closed About fold, so it is read before Codex is installed or picked.
+    acpBackendsMock.mockResolvedValue({
+      backends: [probeRow('kiro', card()), probeRow('codex', { installed, ...card() })],
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'codex']))
+    wrap()
+    await waitFor(() => expect(row('OpenAI Codex')).toBeInTheDocument())
+    highlight('OpenAI Codex')
+    const line = await screen.findByTestId('agent-harness-description')
+    expect(line).toHaveTextContent(
+      'Codex uses your OpenAI sign-in or its own model provider, not your Kiro account.',
+    )
+    expect(line.closest('details')).toBeNull()
   })
 
   it('says nothing when the harness does not sign in separately', async () => {

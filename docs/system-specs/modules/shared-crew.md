@@ -269,8 +269,8 @@ Supported topologies:
 |---|---|---|
 | Direct tailnet listener (off by default), Linux | yes, by stable user id | `whois`, no token |
 | Direct tailnet listener, macOS and Windows | yes (code path, unverified on those systems) | same |
-| `tailscale serve` to loopback, Linux with `tailscaled` as root | yes, by login | token plus derived set |
-| `tailscale serve` to loopback, macOS, Windows, Linux with a non-root `tailscaled` | no, Unattributed | token plus derived set |
+| `tailscale serve` to loopback, Linux with `tailscaled` as root, macOS with the standalone Tailscale app's root network extension | yes, by login | token plus derived set |
+| `tailscale serve` to loopback, Windows, Linux with a non-root `tailscaled`, a macOS daemon running as the gateway's user, the macOS App Store build | no, Unattributed | token plus derived set |
 | Widened bind reached on a tailnet address | yes, by login, attribution only | token |
 
 The serve and widened-bind rows require the existing identity-trust opt-in
@@ -286,24 +286,36 @@ Loopback alone is not proof of a trusted proxy: a loopback request carrying any
 forwarding header (`origin.is_proxied_request`) is never the local operator, and
 its forwarded address is attributed only through the daemon. Under the preview it is read
 only after the kernel proves the client end of the loopback socket belongs to `tailscaled`
-(`tailnet_proxy_proof.loopback_client_is_daemon`, Linux only; elsewhere the serve row
+(`tailnet_proxy_proof.loopback_client_is_daemon`, Linux and macOS; elsewhere the serve row
 never resolves and such a caller is Unknown). Without the preview the proof does not run,
 so the daemon still names the peer and an off-list login is denied on every platform,
-as before. Only a `tailscaled` running as root is
+as before. Only a Tailscale daemon running as root is
 that proof (any user can name a process `tailscaled`), so a local token holder adding `X-Forwarded-For` is Unknown,
-not the person it names. Under the preview, without the proof the allowlist still
+not the person it names. On Linux the socket owner comes from `/proc/net/tcp{,6}` and the
+daemon is a process named `tailscaled`. On macOS (`tailnet_proxy_proof_darwin`) `netstat -anv`
+names the pid that last used the client socket, the executable name from `proc_pidpath` must be `tailscaled` or the Tailscale network extension
+(`io.tailscale.ipn.macsys.network-extension`, the standalone build's root extension and the only one verified on a real Mac; the App Store build's extension is not accepted) for that
+pid (the app, the CLI and a different root process holding the socket are not the daemon), and
+`platform_compat.darwin_uid_for_pid` (`proc_pidinfo`) gives its effective uid, which must be root's or a running
+Tailscale daemon's and not the gateway's. All of it runs as an unprivileged user. The holder
+is read from the fixed columns around the `process:pid` field because the process picks its
+own name, and a netstat table without that column (`proof_support` reports
+`platform_unprovable`) proves nothing. A name cut at a line break leaves its kernel columns on the first line, which keeps
+its endpoints but has no holder, and its continuation line clears the holder of the row
+it continues; a continuation before any row makes the table unreadable. The lookup requires exactly one matching `ESTABLISHED` row with an intact
+holder; a duplicate still counts even if its holder is unreadable. Under the preview, without the proof the allowlist still
 decides admission (`tailnet.forwarded_peer_refusal`): a forwarded tailnet request is admitted, as
 Unknown, only when the daemon's `whois` of its single forwarded address names an
 allowlisted login, and refused otherwise, so access never widens where names cannot
 be proven. Without the preview the serve path is as before: an unresolved peer falls
 through to token auth (fail-open on availability, `rfc-tailnet-dashboard-access`).
 
-Supported matrix for the serve row: Linux with `tailscaled` running as root names
-people; Linux with a non-root `tailscaled`, macOS and
-Windows admit allowlisted people as Unknown. macOS gives an unprivileged process no
-owner for another user's loopback socket, Windows has no such check in this build,
-and `tailscale serve` does not register its loopback connections for a `whois` by
-port. The direct tailnet listener names people on every platform. When it is active,
+Supported matrix for the serve row: Linux with `tailscaled` running as root and macOS
+with a root Tailscale daemon (the standalone app's network extension) name people; Linux with a
+non-root `tailscaled`, a macOS daemon running as the gateway's own user, the macOS App Store build, and
+Windows admit allowlisted people as Unknown. Windows has no owner lookup for a
+loopback socket in this build, and `tailscale serve` does not register its loopback
+connections for a `whois` by port. The direct tailnet listener names people on every platform. When it is active,
 `attribution` is `available` and the capabilities carry `attribution_via:
 tailscale_direct` and `tailnet_direct` (`state`, `reason`, `method`, `urls`,
 `owner_login`, `addresses`). Otherwise, when identity trust is on and
@@ -869,8 +881,10 @@ confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`
 which is the machine owner's; a teammate keeps the per-browser copy. The same check
 writes a dashboard turn's owner mark (`_directive_owner_origin`, read back as the
 slot's `_turn_owner_sent`): a teammate's message into the owner's chat opens a turn
-that is not the owner's, so it gets no deny-rule override card, no YOLO or Trust
-answer given only on the owner's turn, no "Always allow" on a confirm card, no
+that is not the owner's and does not follow the chat's mode
+(`deny_override.turn_follows_chat_mode`), so it gets no deny-rule override card, no
+YOLO or Trust answer to a denied command or a confirm-only ask, not the chat's own
+YOLO, no "Always allow" on a confirm card, no
 Approve-for-me, no crew-scoped session read and no `crew=` dispatch. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only
@@ -989,7 +1003,7 @@ no direct link right now and does not ask for the setting. A gateway that report
 
 The phone dialog keeps its token-carrying QR and sign-in link under an Advanced fold
 for devices without Tailscale. People adds the device-owner caveat under the list,
-and the macOS empty state (`platform_unprovable`) points at the direct link.
+and the empty state for an unprovable serve connection (`platform_unprovable`, `daemon_same_user`) points at the direct link.
 
 ### AWS SSM invites
 
@@ -1026,7 +1040,7 @@ says. `token_auth_middleware(ssm_gate=...)` hands every such request to
 | Check | Refusal (403, `code: ssm_refused`) |
 |---|---|
 | `X-Internal-Secret` header, or a strict internal path | `internal_path` |
-| No valid invite cookie, or a revoked or wrong invite | `not_invited` |
+| No valid invite cookie (a malformed one included, whatever bytes it holds), or a revoked or wrong invite | `not_invited` |
 | A valid invite | none |
 
 A dashboard token, cookie or app token on this port means nothing. An admitted
@@ -1077,7 +1091,10 @@ built as an argument list from validated parts), `local_url` and `invites`
 first-share acknowledgement (409 `first_share_ack_required`; one acknowledgement covers
 both transports, and an SSM invite counts as access for it), and is limited to 64
 (409 `ssm_invite_limit`). `DELETE .../ssm/invites/{id}` revokes. Create and revoke
-write one SEL `shared_crew.ssm_invite.<op>` record.
+write one SEL `shared_crew.ssm_invite.<op>` record. `local_url` and the invite `url`
+name `http://127.0.0.1:<port>/` (`ssm.local_url`), the one loopback address the
+Session Manager plugin's forward listens on; the listener still serves both SSM
+origins, so a `localhost` link already sent keeps working.
 
 **UI.** SSM is a tab of the one Invite dialog, beside Tailscale, and the tabs appear
 only when both transports are on (`InviteDialog`). The tab is a status line (the
@@ -1366,9 +1383,11 @@ Newest wins. The lesson stores decide what conflicts. The vector store (V1) repl
 an older lesson on topic overlap (shared keywords at least half the larger set) or
 cosine similarity above 0.85, whoever wrote either, since every route write is
 `user_explicit`. The JSONL store replaces a stored `preference` that overlaps a new
-explicit `preference` the same way. A member's private V2 store deletes only on an
-exact key. Two contradicting rules are never both kept, and the route reports what
-it replaced in `superseded`.
+explicit `preference` the same way. A write with no NOT-clause that would replace a
+lesson with one on keyword overlap is declined instead (`stored_clause_kept`; the rows
+and tiers it covers are in `memory-skills-hooks.md`). A member's private V2 store
+deletes only on an exact key. Two contradicting rules are never both kept, and the
+route reports what it replaced in `superseded`.
 
 Everyone is told. When `superseded` is not empty, `announce_replacement`:
 
@@ -1674,7 +1693,19 @@ the budget and root of the work running in its parent session
 (`budget_for_session`), so a collaborator steering or spawning inside someone else's
 turn charges that turn's initiator. Cron
 and loopback automation with no recorded initiator charge `Principal.system("automation")`,
-which has the same limits as anyone. Work an agent starts from inside a turn reaches
+which has the same limits as anyone. A cron run a person starts by hand (the dashboard's
+Run now, which calls `POST /api/crons/{job_id}/run`, or the Crew API's
+`POST /v1/crew/schedules/{schedule_id}/run`) is charged to that person's
+budget (`admission_entry.run_initiator`), which the run's claim keeps
+(`_RunClaim.initiator`, read by `admission_entry.cron_run_budget`); a run an agent
+starts with `cron_trigger` is internal work, charged as below, and a run started with an
+app's own credential has no initiator, so it is charged as the app's `CronSDK` run is.
+A cron message run that fair admission holds asks the fire-time governance gate again
+once it has its slot, in admission's pre-start revalidation (`admit_and_run`'s
+`revalidate`, given `admitted_cron_dispatch`'s `still_allowed`), so a policy turned off
+while it waited refuses it as a fire-time denial, as the Crew API schedule run's check
+after its wait does, and ends its work `cancelled` (`policy_changed`).
+Work an agent starts from inside a turn reaches
 the gateway on the internal transport naming its calling session (`X-Session-Key`,
 set by the in-process MCP broker). The header alone is the caller's word, so the
 session counts only once proven (`admission_gate.attest_internal_session`): the
@@ -1829,9 +1860,11 @@ CPU, memory and pids ceilings for cooperative or buggy work, but every runtime r
 the gateway's uid, which can reach the user bus and the delegated subtree, so
 adversarial escape is not closed (`adversarial_escape_closed: false`). IO is not
 delegated on the supported profile and is `unavailable`. Disk is `app_accounting`:
-`shared_crew.accounting` charges accepted request bytes per principal to the durable
-`principal_storage` ledger and refuses past `principal_storage_bytes` with
-`storage_limit`; it is not a filesystem quota.
+`shared_crew.accounting` sums the request bytes on a principal's kept `accepted_work`
+rows and refuses past `principal_storage_bytes` with `storage_limit`; it is not a
+filesystem quota. A row's bytes stop counting when the row is purged (a send over the
+limit purges expired rows before it is refused) or when its session is deleted from
+history (`slot_teardown._remove_slot_for_history_key`).
 
 `hard_limits` turns any missing prerequisite (`not_linux`, `systemd_run_untrusted`,
 `systemctl_untrusted`, `no_user_session`, `user_bus_unreachable`, `not_cgroup_v2`,
@@ -2494,6 +2527,8 @@ calls opens a window of its own. In a browser the dashboard opens a new tab and
 the gateway (`POST /api/relay-viewer/browser-open`, owner-only, direct local
 request only) mints the token, keeps it, and relays the Crew on an origin of its
 own per open, `http://kcr-<sid>.localhost:<port>` (`relay_viewer/browser_origin.py`).
+Once the open is redeemed, a request whose cookie is missing or wrong, one that is not
+valid UTF-8 included, gets the closed page (401) and a `denied` SEL row.
 The gateway dials the relay through the proxy the environment names (`HTTPS_PROXY`,
 `NO_PROXY`; `relay_client/proxy_env.py`'s `env_proxy_for`), as the Crew list and lease calls do.
 Each relayed page gets one gateway-served same-origin script (`/.kcr/watch.js`)
@@ -2522,6 +2557,15 @@ access ... is turned off for this account" with Check again for
 that lands on a 401 or 403 after its renewal stopped with no notice up mints
 again, as choosing its row does; a refused mint for a page still on the relay's
 error page shows the unavailable notice (`electron/relay-crew-open.js`).
+While the unavailable notice is up, the window runs Check again by itself every
+30 s (`AUTO_CHECK_S`), or after a throttled check's longer `retryAfter`, so a
+host that was only restarting reconnects with no click. That reconnect reloads
+the window where it is and never focuses it, unless the person chose the Crew,
+Reload or Check again while it was in flight. The new renewal starts with the window's last reported
+visibility, so a hidden one still parks. The other notices wait for the person.
+A refused automatic check leaves the notice on screen as it is, keyboard focus
+included. One that finds the account changed (`SIGN_IN_CHANGED`) closes the
+relay Crews opened under the old sign-in, never one opened under the new one.
 
 ### A relay Crew tab's top bar (desktop app)
 
@@ -2806,8 +2850,9 @@ chat, or any queued or admitted item by the cancel route with its `expected_revi
 work (section 4): nothing that may have run is replayed, and a chat turn queued across
 a restart ends `cancelled` with its user row in the transcript to resend.
 
-Cleanup. The admission service purges terminal work records from the task store
-24 hours after they ended (`IDEMPOTENCY_TTL_SECONDS`), while admission is on.
+Cleanup. The admission service purges terminal work records that ended more than
+24 hours ago (`IDEMPOTENCY_TTL_SECONDS`) from the task store at a process's first
+admission and when a send is over the storage limit, while admission is on.
 Presence, observed people and shared decisions are in memory and reset on restart.
 Principal slices are runtime-only systemd units and disappear with the user session.
 

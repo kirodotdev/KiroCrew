@@ -381,7 +381,7 @@ async def _update_from_registry(
                 "retryable": True,
             }
         # A host without git keeps the app running and reads the missing tool.
-        git_refusal = git_unavailable_refusal(name)
+        git_refusal = await asyncio.to_thread(git_unavailable_refusal, name)
         if git_refusal is not None:
             return 400, {
                 "ok": False,
@@ -487,7 +487,7 @@ async def _update_from_registry(
             # rewrote app-crons.json, and only this call carries a changed
             # cron field into the RUNNING scheduler before the next start.
             if refused := await _resync_app_crons_after_update(cron_service, name, caller):
-                reg_install["warnings"] = refused
+                reg_install.setdefault("warnings", []).extend(refused)
             backend = await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), start_app_backend, name
             )
@@ -595,8 +595,8 @@ async def _update_from_path(
         resp["registration"] = up_reg.to_dict()
     if backend_refused:
         resp["backend_refused"] = backend_refused
-    if cron_refused:
-        resp["warnings"] = cron_refused
+    if warned := [_redact_warning(line) for line in up_result.warnings] + cron_refused:
+        resp["warnings"] = warned
     resp.update(on_enable)
     if up_reg:
         for line in up_reg.left_out:

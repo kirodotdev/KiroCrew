@@ -836,24 +836,189 @@ def test_work_state_keys_are_proposed(store) -> None:
         ("project.kirocrew.pr_review.override_rule", False),
         ("project.kirocrew.issue_triage_convention", False),
         ("project.kirocrew.branch_naming_pattern", False),
+        # A durable word anywhere in the key, not only last, even with a number.
+        ("project.kirocrew.mood_music_app_pr_10_design_decision_final", False),
+        ("project.kirocrew.ci.coverage_gate_fix", False),
+        ("project.kirocrew.review_round3_decision", False),
         # Real status: still proposed.
         ("project.kirocrew.ci.flaky_windows_test", True),
         ("project.kirocrew.ci.preexisting_failures_20260823", True),
         ("project.kirocrew.pr40085.status", True),
-        ("project.kirocrew.apply_patch_gate_issue_number", True),
-        ("project.kirocrew.security_a_owner_gate_branch", True),
-        ("project.kirocrew.pr5387_auto_update_gate.split_recommendation", True),
-        # A status word or a number outranks a durable last word.
+        # A status word outranks a durable word.
         ("project.kirocrew.ci_gate_status", True),
         ("project.kirocrew.pr_approval_pending", True),
-        ("project.kirocrew.review_round3_decision", True),
         ("project.kirocrew.release.next_step_decision", True),
+        ("project.kirocrew.f150_fixer_awaiting_decision", True),
+        ("project.kirocrew.work_item_fcabe109_waiting_for_user", True),
         # No topic word: never work state, durable last word or not.
         ("project.kirocrew.frontend_build_rule", False),
     ],
 )
 def test_work_state_key_spares_durable_decisions(key, want) -> None:
-    assert md.is_work_state_key(key) is want
+    assert md.is_work_state(key, None) is want
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "want"),
+    [
+        # Owner spot-check: a PR key whose value is a lasting conclusion.
+        (
+            "project.kirocrew.bot_trust_after_restart_pr_changes",
+            "No code change made trust reset; the reminder UI surfaced pre-existing "
+            "in-memory-only behavior; governance policy can override trust",
+            False,
+        ),
+        (
+            "project.kirocrew.conductor_mode_turoff_pr_39568_docs_updated_patrol",
+            "Decision doc and session.md spec both updated: turn-off retires patrol loop.",
+            False,
+        ),
+        (
+            "project.kirocrew.mood_music_app_pr_10_design_decision_final",
+            "Backend opens hidden chat session via ctx.chat_slots(hidden=True) from core "
+            "PR interface; session stays hidden from sidebar",
+            False,
+        ),
+        ("project.kirocrew.issue_19952_root_cause", "Burst uses a fake clock; race", False),
+        (
+            "project.kirocrew.manual_session_order_branch_rule_stale_review",
+            "any_push_invalidates_approval",
+            False,
+        ),
+        (
+            "project.kirocrew.vp_crew_pr_19932_animation_decision",
+            "Keep animation, but in simpler form.",
+            False,
+        ),
+        # A durable key whose value says it is still open: work state.
+        (
+            "project.kirocrew.review_round3_decision",
+            "pending owner sign-off",
+            True,
+        ),
+        (
+            "project.kirocrew.ci_retry_budget_decision",
+            "still open question: keep shadow or make off default",
+            True,
+        ),
+        # A durable word that only names the feature, value recording one PR's progress.
+        (
+            "project.kirocrew.memory_origin_gate_pr_34049_rebase",
+            "PR #34049 rebased onto main; new head 5d0b39a862; CI re-running",
+            True,
+        ),
+        (
+            "project.kirocrew.apply_patch_gate_worktree",
+            "/local/home/u/workspace/kirocrew-wt-applypatch",
+            True,
+        ),
+        (
+            "project.kirocrew.security_fix_e2_hooks_gate_pr_url",
+            "https://github.com/o/r/pull/22708",
+            True,
+        ),
+        ("project.kirocrew.explore_rfc_pr_26637_final_design_complete", True, True),
+        # A standing rule whose text names an approval or a merge is not one item's state.
+        (
+            "project.kirocrew.ci.fork_pr_workflow_approval",
+            "Approval is required for every fork PR",
+            False,
+        ),
+        (
+            "project.kirocrew.ci.fork_pr_workflow_approval",
+            "By design, fork PRs may be merged only after maintainer approval.",
+            False,
+        ),
+        (
+            "project.kirocrew.ci.fork_pr_workflow_approval",
+            "Every fork PR needs a maintainer approval before merge.",
+            False,
+        ),
+        ("project.kirocrew.ci.error_code_contract_gate", "Contract: exit 0 means success", False),
+        (
+            "project.kirocrew.ci.merge_queue_policy",
+            "Policy: every PR must pass 2 checks before merge",
+            False,
+        ),
+        (
+            "project.kirocrew.ci.fork_pr",
+            "By design, fork PRs may be merged only after maintainer approval.",
+            False,
+        ),
+        (
+            "project.kirocrew.ci.merge_queue_policy",
+            "Policy: never merge a PR with pending checks.",
+            False,
+        ),
+        (
+            "project.kirocrew.ci.merge_queue_policy",
+            "Policy: every PR must pass 2 checks before merge (adopted in PR #34049)",
+            False,
+        ),
+        ("project.kirocrew.ci.minimum_checks_policy", 2, False),
+        ("project.kirocrew.ci.cache_limit_policy", 536870912, False),
+        ("project.kirocrew.ci.fork_pr_workflow_approval", True, False),
+        (
+            "project.kirocrew.ci.merge_queue_policy",
+            "Never merge while a review thread is open",
+            False,
+        ),
+        ("project.kirocrew.review_round3_decision", "Pending owner decision on PR #34049", True),
+        ("project.kirocrew.review_round3_decision", "Decision pending owner sign-off", True),
+        (
+            "project.kirocrew.ci.fork_pr_workflow_approval",
+            "Every fork PR must be merged only after maintainer approval.",
+            False,
+        ),
+        # One item named outright: an issue number, a path on any OS, a branch.
+        ("project.kirocrew.apply_patch_gate_worktree_path", r"D:\data\shared work\wt", True),
+        ("project.kirocrew.security_a_owner_gate_branch", "fix/security-a-owner-gate", True),
+        ("project.kirocrew.apply_patch_gate_worktree", r"D:\data\shared work\worktree", True),
+        ("project.kirocrew.apply_patch_gate_issue_number", "48321", True),
+        ("project.kirocrew.apply_patch_gate_worktree", r"D:\data\applypatch", True),
+        ("project.kirocrew.apply_patch_gate_worktree", "/mnt/work/applypatch", True),
+        (
+            "project.kirocrew.memory_source_gate_pr_planned_dispatched",
+            "Worker dispatched to measure the agent-origin share",
+            True,
+        ),
+        # A PR key whose value states a decision but also a pending step.
+        (
+            "project.kirocrew.conductor_mode_turoff_pr_39568_maintainer_action_unchanged",
+            "Joe still needs to post the decision comment with head SHA 2d21cf1ba8b0",
+            True,
+        ),
+        (
+            "project.kirocrew.memory_injection_r1_pr_35222_monitor_armed_cycle_6",
+            "watch armed; stops when green or a person decision is needed",
+            True,
+        ),
+    ],
+)
+def test_work_state_reads_the_value(key, value, want) -> None:
+    assert md.is_work_state(key, value) is want
+
+
+def test_a_durable_pr_fact_is_not_proposed_and_an_open_decision_is(store) -> None:
+    _put(
+        store,
+        "project.kirocrew.mood_music_app_pr_10_design_decision_final",
+        "Backend opens a hidden chat session; it stays hidden from the sidebar",
+    )
+    _put(store, "project.kirocrew.ci.coverage_gate_fix", None)
+    _put(
+        store,
+        "project.kirocrew.bot_trust_after_restart_pr_changes",
+        "No code change made trust reset; governance policy can override trust",
+    )
+    _put(store, "project.kirocrew.f150_fixer_awaiting_decision", "awaiting human yes/no")
+    _put(store, "project.kirocrew.mesh_4198_fix_pr_41071_opened", "PR #41071 opened")
+    _run(store)
+    keys = sorted(k for ks in _kinds(store).get(md.KIND_STATE, []) for k in ks)
+    assert keys == [
+        "project.kirocrew.f150_fixer_awaiting_decision",
+        "project.kirocrew.mesh_4198_fix_pr_41071_opened",
+    ]
 
 
 def test_numbered_key_families_are_grouped_for_review(store) -> None:

@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import importlib
 import json
+import shutil
 import sys
 import urllib.parse
 from collections.abc import Callable
@@ -936,6 +937,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             try:
                 reg = register_app(args.name)
                 _print_file_only_app_result(args.name, enabled=True)
+                for warning in result.warnings:
+                    print(f"⚠️  {safe_terminal_line(warning)}", file=sys.stderr)
                 if reg.agents:
                     print(f"   Agents registered: {len(reg.agents)}")
                 if reg.skills:
@@ -1236,6 +1239,11 @@ def _handle_app(args: argparse.Namespace) -> None:
 
         # Quoted, so a folder with a space in its path still pastes as one argument.
         if include_ui:
+            if shutil.which("npm") is None:
+                print(
+                    "   ⚠️  npm is not on PATH. The UI build needs Node.js and npm: "
+                    "install Node.js (npm comes with it) from https://nodejs.org"
+                )
             # One command per line: Windows PowerShell 5.1 rejects `&&`.
             print(f"   cd {shell_quoted(f'{app_dir}/ui')}")
             print("   npm install")

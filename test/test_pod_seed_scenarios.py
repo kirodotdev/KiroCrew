@@ -15,6 +15,7 @@ import yaml  # type: ignore[import-untyped]
 
 from conftest import requires_symlinks
 from kiro_crew import seed as seed_mod
+from kiro_crew.identity_stores import store_mappings
 from kiro_crew.platform_compat import IS_POSIX
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import runtime as rt
@@ -569,11 +570,10 @@ class TestBootAppliesTheScenario:
     def booted(self, tmp_path: Path, monkeypatch):
         """Run ``boot`` for a pod with SEED=<value>; return (rc, home, argv).
 
-        ``boot`` stages the operator's real sign-in store and spawns the real kiro-cli
-        it finds, so every input that could reach them is pinned:
-        ``Path.home()`` (read by ``identity_stores.store_mappings`` and
+        ``boot``'s child probe spawns the real kiro-cli it finds, so every input
+        that could reach one is pinned: ``Path.home()`` (read by
         ``resolve_kiro_cli``), ``HOME`` (copied by ``build_pod_env``),
-        ``XDG_DATA_HOME`` (a source-side override in ``_source_root``),
+        ``XDG_DATA_HOME`` (a source-side override in ``identity_stores``),
         ``KIROCREW_KIRO_BIN`` (honoured before any directory search) and ``PATH``
         (kept verbatim by ``known_kiro_cli_dirs``), set to an empty directory.
         """
@@ -623,17 +623,15 @@ class TestBootAppliesTheScenario:
             rt.write_env_file(cfg, "wt", {"CHECKOUT": str(checkout), "SEED": seed_value})
             rc = rt.boot(cfg, "wt")
             home = cfg.home_dir("wt")
-            # The fake host home has no sign-in store, so the staged
-            # ``.local/share`` tree must hold no files. ``.aws/sso/cache`` is
-            # excluded: ``_seed_pod_os_home`` always creates it empty for the
-            # pod's own grants.
+            # Nothing host-derived is staged, so the pod's ``.local/share`` tree
+            # holds no files. ``.aws/sso/cache`` is excluded:
+            # ``_seed_pod_os_home`` always creates it empty for the pod's own grants.
             os_home = home / "os-home"
             staged_store_root = os_home / ".local" / "share"
             if staged_store_root.is_dir():
-                assert not any(p.is_file() for p in staged_store_root.rglob("*")), (
-                    f"pod os-home staged host-derived files under {staged_store_root}; "
-                    "the fake host home should have had nothing to copy"
-                )
+                assert not any(
+                    p.is_file() for p in staged_store_root.rglob("*")
+                ), f"pod os-home staged host-derived files under {staged_store_root}"
             return rc, home, captured
 
         return _run
@@ -668,6 +666,39 @@ class TestBootAppliesTheScenario:
         rc, _, captured = booted("minimal")
         assert rc == 0
         assert "argv" in captured
+
+    def test_a_signed_in_host_boots_a_pod_with_no_identity_store(self, booted) -> None:
+        """The host holds a kiro-cli sign-in; the booted pod's home holds none of it."""
+        from kiro_crew._sqlite_compat import sqlite3
+
+        host_store = store_mappings(sys.platform, Path.home(), {})[0].source
+        host_store.mkdir(parents=True)
+        sqlite3.connect(host_store / "data.sqlite3").close()
+        (host_store / "token.json").write_text('{"accessToken": "host"}')
+
+        rc, home, _ = booted("minimal")
+
+        assert rc == 0
+        os_home = home / "os-home"
+        for staged in rt._staged_sign_in_dirs(os_home):
+            assert not os.path.lexists(staged), staged
+        assert list(os_home.rglob("data.sqlite3*")) == []
+        assert (host_store / "data.sqlite3").is_file(), "the host's own store is untouched"
+
+    def test_a_restart_removes_a_copy_an_earlier_release_staged(self, booted, capsys) -> None:
+        """An upgraded host: the pod home still holds the old copy until the next boot."""
+        _, home, _ = booted("minimal")
+        stale = rt._staged_sign_in_dirs(home / "os-home")[0]
+        stale.mkdir(parents=True)
+        (stale / "data.sqlite3").write_bytes(b"SQLite format 3\x00")
+        (stale / "data.sqlite3-wal").write_bytes(b"wal")
+        capsys.readouterr()
+
+        rc, _, _ = booted("minimal")  # `pod restart`, or the service manager's re-exec
+
+        assert rc == 0
+        assert not stale.exists()
+        assert "removed the old kiro-cli sign-in copy" in capsys.readouterr().out
 
     def test_the_seeded_config_is_sanitized(self, booted) -> None:
         _, home, _ = booted("minimal")

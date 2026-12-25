@@ -32,7 +32,7 @@ from chat_runner_coverage_helpers import (
 )
 
 from kiro_crew import hooks, name_grant, person_ask
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import chat_runner, deferred_approvals
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.trust_patterns import (
     GrantDeadline,
@@ -620,6 +620,8 @@ class TestRunChatAutoApproveRungs:
                 chat_runner, "_name_grant_refusal_off_loop", new=AsyncMock(return_value=refusal)
             ) as pattern_check,
             patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
+            # A card the turn goes on from is born open, budget or none.
+            patch.object(deferred_approvals, "deferral_key", return_value=""),
         ):
             await _drive(state, slot)
 
@@ -1147,8 +1149,9 @@ class TestRunChatAutoApproveRungs:
         assert slot._trusted_pattern_deadlines == {}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("removed", [False, True], ids=["deadline_passed", "entry_removed"])
     async def test_timed_grant_expiring_during_the_program_check_prompts(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, removed
     ):
         """A grant that ends during the awaited check is not answered: the call prompts."""
         from kiro_crew import permission_floor
@@ -1171,7 +1174,11 @@ class TestRunChatAutoApproveRungs:
         async def _expire_while_checking(_command, **_):
             # The executor hop lasts past the deadline (a slow pool, a host
             # suspended mid-call): the grant is live when matched, gone after.
-            slot._trusted_pattern_deadlines["ls*"] = GrantDeadline(wall=0.0, mono=0.0)
+            # A worker lease's expiry deletes its entry, leaving the map empty.
+            if removed:
+                del slot._trusted_pattern_deadlines["ls*"]
+            else:
+                slot._trusted_pattern_deadlines["ls*"] = GrantDeadline(wall=0.0, mono=0.0)
             return None
 
         def _allow_once_when_registered():
@@ -1191,8 +1198,10 @@ class TestRunChatAutoApproveRungs:
             await _drive(state, slot)
 
         assert order == ["prompted", "sent"]
+        # With no entry left, nothing covers the command: a deadline already past.
+        ended = float("-inf") if removed else 0.0
         assert client.approve_tool.await_args_list[0] == call(
-            "req-cov-1", deadline=GrantDeadline(wall=0.0, mono=0.0)
+            "req-cov-1", deadline=GrantDeadline(wall=ended, mono=ended)
         )
 
     @staticmethod

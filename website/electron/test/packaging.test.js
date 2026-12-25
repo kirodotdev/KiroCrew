@@ -465,6 +465,15 @@ describe("first-download installer design contract", () => {
     assert.equal(pkg.build.nsis.runAfterFinish, true);
   });
 
+  it("repaints every faded page so the version text stands above the bottom divider line", () => {
+    assert.match(installer, /!define KIRO_RDW_REPAINT 0x185\b/);
+    const fadeIn = installer.match(/Function KiroFadeInPage[\s\S]*?FunctionEnd/)[0];
+    assert.match(
+      fadeIn,
+      /AnimateWindow[\s\S]*?RedrawWindow\(p \$HWNDPARENT, p 0, p 0, i \$\{KIRO_RDW_REPAINT\}\)[\s\S]*?StrCpy \$KiroWindowVisible 1/
+    );
+  });
+
   it("cross-fades native pages without stalling extraction and enforces an install-time ceiling", () => {
     const assistedInstallerTemplate = fs.readFileSync(ASSISTED_INSTALLER_TEMPLATE, "utf8");
     assert.doesNotMatch(installer, /Page custom/);
@@ -572,7 +581,7 @@ describe("first-download installer design contract", () => {
     );
     assert.ok(boot, "the gateway boot block was not found");
     const { gatewayBytecodeEnvironment } = require("../gateway-env");
-    const shipped = gatewayBytecodeEnvironment("win32", "C:\\unused\\cache", true);
+    const shipped = gatewayBytecodeEnvironment("win32", true);
     for (const [name, value] of Object.entries(shipped)) {
       // PowerShell cannot hold an empty environment variable: removing it is how
       // the script hands CPython the "adjacent caches" meaning of an empty prefix.
@@ -615,65 +624,29 @@ describe("first-download installer design contract", () => {
     );
   });
 
-  it("discloses the external Kiro CLI prerequisite before first launch", () => {
-    // A fresh install launches the app from the native finish page. The default
-    // backend needs Kiro CLI, but the desktop bundle deliberately does not
-    // install or sign in to it. Keep that handoff on the installer surface so a
-    // user does not discover the extra setup only after leaving the wizard.
-    assert.match(installer, /!define MUI_FINISHPAGE_TEXT "\$\(KiroCliPrerequisiteText\)"/);
-    assert.match(installer, /!define MUI_FINISHPAGE_LINK "\$\(KiroCliPrerequisiteLink\)"/);
-    assert.match(
-      installer,
-      /!define MUI_FINISHPAGE_LINK_LOCATION "https:\/\/kiro\.dev\/cli\/"/,
-    );
-    assert.match(
-      installer,
-      /LangString KiroCliPrerequisiteText 1033 ".*default Kiro agent requires Kiro CLI.*kiro-cli login.*"/,
-    );
-    assert.match(
-      installer,
-      /LangString KiroCliPrerequisiteLink 1033 "Open the Kiro CLI setup guide"/,
-    );
-
-    // The fresh-install default is KAS, which still launches through Kiro CLI's
-    // own ACP relay and accepts its `kiro-cli login`. The copy above stays true
-    // only while that default is a Kiro CLI–hosted agent, so pin it here.
-    const backends = fs.readFileSync(
-      path.join(REPO_ROOT, "src", "kiro_crew", "agent_sdk", "backends.py"),
-      "utf8",
-    );
-    assert.match(
-      backends,
-      /^DEFAULT_ACP_BACKEND = ACP_BACKEND_(KAS|KIRO)$/m,
-      "installer copy must change if a fresh configuration stops defaulting to a Kiro CLI-hosted agent",
-    );
-    const configSections = fs.readFileSync(
-      path.join(REPO_ROOT, "src", "kiro_crew", "config", "sections_agent.py"),
-      "utf8",
-    );
-    assert.match(
-      configSections,
-      /acp_backend: str = field\(\s*default=DEFAULT_ACP_BACKEND/,
-      "the field default must read DEFAULT_ACP_BACKEND, the value pinned above",
-    );
+  it("names no Kiro CLI prerequisite on the finish page", () => {
+    // Every chat runs Kiro Crew's own KAS engine, which the app carries, so the
+    // installer must not send a new user to install Kiro CLI first.
+    assert.doesNotMatch(installer, /KiroCliPrerequisite|kiro-cli login|https:\/\/kiro\.dev\/cli\//);
+    assert.doesNotMatch(installer, /!define MUI_FINISHPAGE_TEXT/);
+    assert.doesNotMatch(installer, /!define MUI_FINISHPAGE_LINK/);
+    assert.match(installer, /!define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"/);
 
     const updateLocales = [
       ...installer.matchAll(/^LangString KiroUpdateProgress (\d+) /gm),
     ]
       .map((match) => match[1])
       .sort();
-    for (const key of ["KiroCliPrerequisiteText", "KiroCliPrerequisiteLink", "KiroUnmovableFile"]) {
-      const prerequisiteLocales = [
-        ...installer.matchAll(new RegExp(`^LangString ${key} (\\d+) `, "gm")),
-      ]
-        .map((match) => match[1])
-        .sort();
-      assert.deepEqual(
-        prerequisiteLocales,
-        updateLocales,
-        `${key} must cover every language shipped by the NSIS installer`,
-      );
-    }
+    const unmovableLocales = [
+      ...installer.matchAll(/^LangString KiroUnmovableFile (\d+) /gm),
+    ]
+      .map((match) => match[1])
+      .sort();
+    assert.deepEqual(
+      unmovableLocales,
+      updateLocales,
+      "KiroUnmovableFile must cover every language shipped by the NSIS installer",
+    );
   });
 
   it("publishes the staged Windows payload without a second small-file copy pass", () => {
@@ -690,40 +663,23 @@ describe("first-download installer design contract", () => {
     );
   });
 
-  it("ships no kiro-cli unless BUNDLE_KIRO_CLI=1 opts the build in", () => {
-    // The shipped app detects the user's own kiro-cli; the first-run gate
-    // tells them to install one. A bundled copy ranks above every system
-    // install, which hides that step and freezes the runtime at the pin, so
-    // the default is off and the install smokes refuse an unasked-for payload.
+  it("ships no kiro-cli and has no opt-in to stage one", () => {
+    // Every chat runs Kiro Crew's own KAS engine, so the build stages no
+    // kiro-cli and the install smokes refuse a tree that carries one.
     const buildScript = fs.readFileSync(
       path.join(REPO_ROOT, "packaging", "build-desktop.sh"),
       "utf8"
     );
-    assert.match(buildScript, /if \[ "\$\{BUNDLE_KIRO_CLI:-0\}" = "1" \]; then\n\s*fetch_kiro_cli/);
+    assert.doesNotMatch(buildScript, /BUNDLE_KIRO_CLI|fetch_kiro_cli|KIRO_CLI_VERSION|kiro-cli-sha256/);
+    assert.doesNotMatch(buildScript, /desktop-release\.q\.us-east-1\.amazonaws\.com|prod\.download\.cli\.kiro\.dev/);
     for (const smoke of ["smoke-macos-install.sh", "smoke-windows-install.ps1"]) {
       const text = fs.readFileSync(path.join(REPO_ROOT, "scripts", smoke), "utf8");
-      assert.doesNotMatch(text, /BUNDLE_KIRO_CLI:-1|BUNDLE_KIRO_CLI -ne "0"|BUNDLE_KIRO_CLI -eq "0"/, smoke);
+      assert.doesNotMatch(text, /BUNDLE_KIRO_CLI|KIROCREW_BUNDLED_KIRO_DIR/, smoke);
     }
     for (const workflow of ["build-desktop.yml", "build-windows.yml"]) {
-      // Non-comment lines only: a comment may NAME the opt-in while explaining
-      // the default; what must not appear is a step that sets or logs it.
-      const text = fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", workflow), "utf8")
-        .split("\n").filter(line => !/^\s*#/.test(line)).join("\n");
+      const text = fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", workflow), "utf8");
       assert.doesNotMatch(text, /Bundling kiro-cli|BUNDLE_KIRO_CLI/, workflow);
     }
-  });
-
-  it("stages the pinned Windows kiro-cli without installing the MSI when opted in", () => {
-    const buildScript = fs.readFileSync(
-      path.join(REPO_ROOT, "packaging", "build-desktop.sh"),
-      "utf8"
-    );
-    assert.match(buildScript, /kiro-cli-x86_64-pc-windows-msvc\.msi/);
-    assert.match(buildScript, /msiexec\.exe \/a/);
-    assert.match(buildScript, /cp -a "\$extracted" "\$dest\/\$entry"/);
-    assert.match(buildScript, /threading\.Thread\(target=read_stdout/);
-    assert.doesNotMatch(buildScript, /select\.select/);
-    assert.doesNotMatch(buildScript, /\[ "\$OS" != "windows" \]/);
   });
 
   it("ships the Windows startup caches generated after the platform prune", () => {
@@ -834,10 +790,16 @@ describe("first-download installer design contract", () => {
       ],
       "the update progress contract must cover every default electron-builder installer language"
     );
-    assert.match(
-      installer,
-      /LangString KiroUpdateProgress 1033 "This can take several minutes\. \$\{PRODUCT_NAME\} will reopen automatically\."/
-    );
+    assert.match(installer, /^LangString KiroUpdateProgress 1033 "This can take several minutes\."$/m);
+    // The same text shows after a plain quit, which leaves the app closed, so no
+    // language may promise a reopen: no product name, no word for "again".
+    for (const [, language, text] of installer.matchAll(/^LangString KiroUpdateProgress (\d+) "(.*)"$/gm)) {
+      assert.doesNotMatch(
+        text,
+        /PRODUCT_NAME|Kiro|reopen|wieder|rouvr|volver|重新|再び|다시|riapr|opnieuw|igen|igjen|uudelleen|снова|reabert|ponownie|знову|znov|újra|سيُعاد|yeniden|อีกครั้ง|mở lại/i,
+        `the update progress text for language ${language} must not promise a reopen`
+      );
+    }
     assert.match(
       installer,
       /Function KiroWelcomePre[\s\S]*?\$KiroVisibleUpdate == 1[\s\S]*?Abort[\s\S]*?FunctionEnd/

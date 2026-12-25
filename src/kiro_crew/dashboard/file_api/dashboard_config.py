@@ -9,7 +9,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
-        DEFAULT_APPROVAL_MODES,
+        ALL_CHATS_CHOICES,
         LINK_PATTERN_PATTERN_MAX_LEN,
         LINK_PATTERN_URL_MAX_LEN,
         LINK_PATTERNS_MAX,
@@ -20,9 +20,13 @@ if TYPE_CHECKING:
         VALID_MEMORY_MODES,
         _body_err_code,
         _sel,
+        all_chats_choice,
+        all_chats_stored,
         body_int,
         bytes_to_mb_figure,
+        dashboard_replacing_non_object,
         default_session_folder_choosable,
+        fsync_dir,
         knowledge_ceiling_bytes,
         link_pattern_url_ok,
         logger,
@@ -280,19 +284,19 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=403,
                 )
             val = body["default_approval_mode"]
-            if not isinstance(val, str) or val not in DEFAULT_APPROVAL_MODES:
+            if not isinstance(val, str) or val not in ALL_CHATS_CHOICES:
                 _sel().log_tool_invocation(
                     session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
                 )
                 return web.json_response(
                     {
-                        "error": "default_approval_mode must be 'normal', 'trust_reads', "
-                        "'approve_for_me' or 'trust'",
+                        "error": "default_approval_mode must be 'off', 'normal', "
+                        "'trust_reads', 'approve_for_me' or 'trust'",
                         "code": "invalid_default_approval_mode",
                     },
                     status=400,
                 )
-            updates["default_approval_mode"] = val
+            updates["default_approval_mode"] = all_chats_stored(val)
         if "new_chat_crew_mode" in body:
             val = body["new_chat_crew_mode"]
             if not isinstance(val, bool):
@@ -725,6 +729,22 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        if "default_approval_mode" in updates:
+            # Newer than an old-YOLO move still waiting for the chats: dropped under
+            # the All chats lock the move runs under, so the move either finished
+            # before this save or never runs. A drop the disk refused writes nothing.
+            from kiro_crew.dashboard import mode_scope, yolo_migration
+
+            async with mode_scope._all_chats_lock(request.app["state"]):
+                move_dropped = await asyncio.to_thread(yolo_migration.cancel)
+            if not move_dropped:
+                _sel().log_tool_invocation(
+                    session_key="dashboard",
+                    tool_name="dashboard_config_write",
+                    outcome="failure",
+                    error="mode_not_saved",
+                )
+                return mode_scope.not_saved_response()
         # Serialize the read-modify-write under BOTH config locks so no concurrent
         # writer -- in-process OR another process -- can clobber it:
         #  * update_config_locked holds the cross-process advisory file lock
@@ -740,6 +760,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         from kiro_crew.config.loader import (  # noqa: F811
             ConfigReadError,
             PendingEditBlocksSave,
+            _lock_target,
+            config_path,
             update_config_locked,
         )
         from kiro_crew.dashboard.handlers.agents import (  # lazy: import cycle
@@ -752,10 +774,13 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             # with a fresh dict rather than raising TypeError mid-write. The prior
             # non-dict value carried no valid dashboard settings, so this recovers
             # the section instead of losing data, and leaves other config keys
-            # untouched.
+            # untouched. It did read as every default-on preview off, and still does.
             section = data.get("dashboard")
             if not isinstance(section, dict):
-                section = data["dashboard"] = {}
+                fresh: dict = {}
+                if "dashboard" in data:
+                    fresh = dashboard_replacing_non_object(fresh)
+                section = data["dashboard"] = fresh
             if hidden_model_add is not None or hidden_model_remove is not None:
                 current = section.get("model_picker_hidden_models")
                 current_models = current if isinstance(current, list) else []
@@ -779,11 +804,28 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 section[_field] = _value
             return data
 
+        # False once a refused directory sync leaves the replaced file's survival
+        # across a power loss unconfirmed.
+        synced = True
         try:
             async with _get_config_lock():
+                durable = "default_approval_mode" in updates
                 await asyncio.to_thread(
-                    lambda: update_config_locked(mutate=_apply_dashboard_updates)
+                    update_config_locked, mutate=_apply_dashboard_updates, fsync=durable
                 )
+                if durable:
+                    try:
+                        await asyncio.to_thread(
+                            lambda: fsync_dir(_lock_target(config_path()).parent)
+                        )
+                    except OSError:
+                        # The file is already replaced and the config cache
+                        # invalidated, so the new default is in effect: answered
+                        # as saved but unconfirmed, as the All chats press answers.
+                        logger.warning(
+                            "Could not sync the new-chat default's directory", exc_info=True
+                        )
+                        synced = False
         except asyncio.CancelledError:
             # Cancellation (client disconnect / gateway shutdown) during the
             # off-thread write does NOT hit the `except Exception` below
@@ -841,9 +883,22 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=500,
             )
-        _sel().log_tool_invocation(
-            session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
-        )
+        if synced:
+            _sel().log_tool_invocation(
+                session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
+            )
+        else:
+            from kiro_crew.dashboard import mode_scope
+
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="success",
+                error="dir_sync_refused",
+            )
+            state = request.app.get("state")
+            if state is not None:
+                mode_scope.notify_may_not_be_saved(state)
         chips_written = updates.get("session_card_source_links")
         if isinstance(chips_written, bool):
             # Publish the new value NOW instead of leaving it to the next
@@ -876,7 +931,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 # round picks the value up within one TTL. Failing the request
                 # here would report a saved setting as unsaved.
                 logger.debug("chip-switch snapshot publish failed", exc_info=True)
-        return web.json_response({"ok": True})
+        return web.json_response({"ok": True} if synced else {"ok": True, "saved": False})
     _sel().log_tool_invocation(
         session_key="dashboard", tool_name="dashboard_config_read", outcome="success"
     )
@@ -919,7 +974,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "restore_window_minutes": cfg.dashboard.restore_window_minutes,
             "merge_queued_messages": cfg.dashboard.merge_queued_messages,
             "default_memory_mode": cfg.dashboard.default_memory_mode,
-            "default_approval_mode": cfg.dashboard.default_approval_mode,
+            "default_approval_mode": all_chats_choice(cfg.dashboard.default_approval_mode),
             "new_chat_crew_mode": cfg.dashboard.new_chat_crew_mode,
             "new_chat_previous_project": cfg.dashboard.new_chat_previous_project,
             "widget_density": cfg.dashboard.widget_density,

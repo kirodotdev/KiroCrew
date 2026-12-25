@@ -20,22 +20,55 @@ and configuration import cycles.
 
 from __future__ import annotations
 
+import copy
 import errno
+import importlib
 import logging
 import os
 import re
 import threading
 import uuid
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import crew_teams
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 
+if TYPE_CHECKING:
+    from kiro_crew.member_config_guards import (  # noqa: F401 -- typed re-exports
+        MemberApprovalConflict,
+        MemberFieldConflict,
+        MemberStartersMasked,
+        _refuse_moved_approval_mode,
+        check_member_approval_mode,
+        check_member_starters,
+    )
+
 logger = logging.getLogger(__name__)
+
+#: The update refusals live in :mod:`kiro_crew.member_config_guards`; this module
+#: stays their import path. Loaded on first use (PEP 562), so a process that never
+#: updates a Bot, such as an MCP helper, does not load that module.
+_GUARD_OWNER = "kiro_crew.member_config_guards"
+_GUARD_NAMES = {
+    "MemberApprovalConflict": _GUARD_OWNER,
+    "MemberFieldConflict": _GUARD_OWNER,
+    "MemberStartersMasked": _GUARD_OWNER,
+    "_refuse_moved_approval_mode": _GUARD_OWNER,
+    "check_member_approval_mode": _GUARD_OWNER,
+    "check_member_starters": _GUARD_OWNER,
+}
+
+
+def __getattr__(name: str) -> Any:
+    owner = _GUARD_NAMES.get(name)
+    if owner is not None:
+        return getattr(importlib.import_module(owner), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 #: Directory under the data home holding one subdirectory per NAMED store. The
 #: default store is deliberately NOT under here — it keeps the pre-existing
@@ -1750,57 +1783,6 @@ def retire_unpublished_allocation(
     return removed
 
 
-class MemberApprovalConflict(Exception):
-    """The stored ``approval_mode`` is not the one the writer read."""
-
-    def __init__(self, current: str) -> None:
-        super().__init__("the permission changed since it was read")
-        self.current = current
-
-
-def _refuse_moved_approval_mode(current: object, expected_approval_mode: str) -> None:
-    """Raise :class:`MemberApprovalConflict` when the stored record's mode is not the expected one."""
-    from kiro_crew.config.sections import coerce_member_approval_mode
-
-    stored_mode = coerce_member_approval_mode(
-        current.get("approval_mode") if isinstance(current, dict) else None
-    )
-    if stored_mode != expected_approval_mode:
-        raise MemberApprovalConflict(stored_mode)
-
-
-def check_member_approval_mode(member: str, expected_approval_mode: str | None) -> None:
-    """Run :func:`persist_member_config`'s permission compare-and-set without writing.
-
-    Reads the record on disk under the cross-process config lock and raises
-    :class:`MemberApprovalConflict` exactly when that write would, so a caller
-    with side effects before the write (a chat reload) can refuse first. The
-    write itself still checks again and stays authoritative. A missing record
-    is left to the write, which refuses it with its own error. Blocks on the
-    file lock: call it from a worker thread.
-    """
-    if expected_approval_mode is None:
-        return
-    from kiro_crew.config.loader import update_config_locked
-
-    def check(data: dict) -> None:
-        agents = data.get("agents")
-        current = agents.get(member) if isinstance(agents, dict) else None
-        if isinstance(current, dict):
-            _refuse_moved_approval_mode(current, expected_approval_mode)
-        return None
-
-    update_config_locked(mutate=check)
-
-
-class MemberFieldConflict(Exception):
-    """A stored field is not the value the writer expected to find (compare-and-set)."""
-
-    def __init__(self, field: str) -> None:
-        super().__init__(f"the Bot's {field} changed since it was read")
-        self.field = field
-
-
 @memory_store_namespace_lock()
 def persist_member_config(
     config,
@@ -1812,6 +1794,8 @@ def persist_member_config(
     expected_approval_mode: str | None = None,
     new_workspace: str = "",
     expected_values: Mapping[str, object] | None = None,
+    replaced: dict[str, object] | None = None,
+    refuse_stored_starters: Callable[[object], bool] | None = None,
 ) -> None:
     """Atomically publish a member and its ownership while retaining other writes.
 
@@ -1847,10 +1831,21 @@ def persist_member_config(
     A write that landed after the caller took its snapshot therefore wins, the
     way ``expected_approval_mode`` already works for the permission. An absent
     stored field compares as the dataclass default.
+
+    *replaced*, on an update, is filled under the same lock with a copy of the
+    raw on-disk value of every field this write sets (an absent field as the
+    dataclass default): exactly what the write replaced, for an audit "before".
+
+    *refuse_stored_starters*, on an update, is called under the same lock with the
+    raw on-disk ``starters`` value; when it returns true the write is refused with
+    :class:`MemberStartersMasked`, so a starter another process saved since the
+    caller's read is judged too.
     """
     from dataclasses import asdict
 
     from kiro_crew.config.loader import _invalidate_config_cache, update_config_locked
+
+    guards = importlib.import_module(_GUARD_OWNER)
 
     unchanged_binding = not create and config.agents[member].memory_store == expected_store
     store = (
@@ -1887,6 +1882,8 @@ def persist_member_config(
     workspace_entry = config.workspaces[new_workspace] if new_workspace else None
 
     def mutate(data: dict) -> dict:
+        if replaced is not None:
+            replaced.clear()  # update_config_locked may run the mutation again
         agents = data.setdefault("agents", {})
         stores = data.setdefault("memory_stores", {})
         if not isinstance(agents, dict) or not isinstance(stores, dict):
@@ -1910,7 +1907,7 @@ def persist_member_config(
             # Compare-and-set against the record on disk, inside the
             # cross-process lock: a CLI or other-process write that landed
             # after the caller loaded its snapshot wins, and this one is refused.
-            _refuse_moved_approval_mode(current, expected_approval_mode)
+            guards._refuse_moved_approval_mode(current, expected_approval_mode)
         if expected_values and not create and isinstance(current, dict):
             # The same compare-and-set for any field the caller read: the
             # value on disk, under this lock, must still be the one it saw.
@@ -1918,7 +1915,14 @@ def persist_member_config(
             for field_name, expected in expected_values.items():
                 stored = current.get(field_name, defaults.get(field_name))
                 if stored != expected:
-                    raise MemberFieldConflict(field_name)
+                    raise guards.MemberFieldConflict(field_name)
+        if (
+            refuse_stored_starters is not None
+            and not create
+            and isinstance(current, dict)
+            and refuse_stored_starters(current.get("starters"))
+        ):
+            raise guards.MemberStartersMasked()
         if (
             isinstance(current, dict)
             and current.get("member_id")
@@ -1974,6 +1978,11 @@ def persist_member_config(
             publish_member_workspace(data, new_workspace, workspace_entry)
         if create:
             crew_teams.release_for_create(member)
+        if replaced is not None and not create:
+            on_disk = current if isinstance(current, dict) else {}
+            defaults = asdict(type(config.agents[member])())
+            for key in agent_record:
+                replaced[key] = copy.deepcopy(on_disk.get(key, defaults.get(key)))
         agents[member] = {**(current or {}), **agent_record}
         return data
 

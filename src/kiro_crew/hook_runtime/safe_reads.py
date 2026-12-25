@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         jsonl_util,
         logger,
         platform_compat,
+        security,
         sensitive_path_refusal,
         unc_probe_allowed,
     )
@@ -138,7 +139,7 @@ def screen_file_path(
         # `realpath` returns for a `..` that crosses a symlinked component, so
         # it is scoped to this branch: on POSIX the pre-change
         # resolve-through-every-symlink semantics stay byte-identical.
-        target = os.path.abspath(expanded)
+        target = written = os.path.abspath(expanded)
         # The ANCHORED form -- the exact string resolved and walked below --
         # is re-screened lexically: expansion (`~` on a roaming profile) or
         # anchoring (a CWD on a UNC share) can surface a UNC shape the raw
@@ -166,10 +167,18 @@ def screen_file_path(
             # The refusal stands. Its wording says which kind it is: only a
             # confirmed match is lasting. A stall, or no refusal at all on this
             # second reading, means the first check did not complete.
-            reason = (canonical_path_refusal if canonical_gate else sensitive_path_refusal)(path)
+            if canonical_gate:
+                reason = canonical_path_refusal(path)
+            else:
+                reason = sensitive_path_refusal(path) or security.as_written_refusal(path)
             if reason is not None and not is_unverifiable_path_refusal(reason):
                 return PathDecline.REFUSED
             return PathDecline.UNCHECKED
+        if os.name == "nt":
+            held = security.as_written_refusal(path, pre_resolved=canonical_gate, handed=written)
+            if held is not None:
+                unchecked = classify_sensitive and is_unverifiable_path_refusal(held)
+                return PathDecline.UNCHECKED if unchecked else PathDecline.REFUSED
     return path
 
 
@@ -249,19 +258,28 @@ def safe_read_file(path: str, *, canonical_gate: bool = False) -> str:
     rather than crash.
     """
     resolved, own = _own_realpath(os.path.expanduser(path))
+    judged = resolved
     with own:
-        refusal = (
-            canonical_path_refusal(resolved) if canonical_gate else sensitive_path_refusal(resolved)
-        )
+        if canonical_gate:
+            refusal = canonical_path_refusal(resolved)
+        else:
+            refusal = sensitive_path_refusal(resolved) or security.as_written_refusal(resolved)
+        if not refusal and os.name == "nt":
+            written = os.path.abspath(os.path.expanduser(path))
+            held = security.as_written_refusal(
+                resolved, pre_resolved=canonical_gate, handed=written
+            )
+            if held:
+                judged, refusal = written, held
     if refusal:
-        # {resolved!r}, not {resolved}: the resolved target is caller/attacker
+        # {judged!r}, not {judged}: the judged spelling is caller/attacker
         # influenced (a symlink target is chosen by whoever wrote the link) and
         # this text reaches log records via ``exc_info`` — a raw newline in it
         # would forge a second record. The unverifiable wording is recognised by
         # its fixed prefix, which no path spelling can produce, and already
         # quotes the path; anything else is re-spelled here with the repr.
         if not is_unverifiable_path_refusal(refusal):
-            refusal = f"Blocked: access to sensitive path: {resolved!r}"
+            refusal = f"Blocked: access to sensitive path: {judged!r}"
         raise PermissionError(refusal)
 
     def authorize(fd: int) -> None:
@@ -512,6 +530,7 @@ def safe_read_file_bytes_nolink(
     within_root_is_canonical: bool = False,
     admit_hardlinked: Callable[[str, bytes], bool] | None = None,
     canonical_gate: bool = False,
+    opened_path_allowed: Callable[[str], bool] | None = None,
 ) -> bytes | None:
     """Like :func:`safe_read_file_bytes` but also rejects hardlinked inodes.
 
@@ -548,6 +567,12 @@ def safe_read_file_bytes_nolink(
     as :func:`safe_read_file` does: inline off the event loop, bounded on it, the
     same gate list either way. Its caller is ``agent_capabilities._read_spec``, the
     spec read behind the member start and the Capabilities pane.
+
+    *opened_path_allowed* is a caller's own policy question asked of the OPENED
+    descriptor's real path, after containment and the sensitive-path check and
+    before any byte is read; a ``False`` answer, or a path that cannot be named,
+    refuses the read. Asked of the descriptor rather than of a resolved name, so a
+    link swapped between the caller's own check and this open cannot pass it.
 
     That final-component refusal comes from
     :func:`kiro_crew.platform_compat.open_file_no_reparse`, not from an
@@ -626,6 +651,11 @@ def safe_read_file_bytes_nolink(
                 return None  # opened inode escapes the approved tree
             if sensitive(fd_real):
                 _note_validated_read_refusal("sensitive", st.st_nlink)
+                return None
+        if opened_path_allowed is not None:
+            opened_real = fd_real if within_root is not None else _fd_real_path(fd)
+            if opened_real is None or not opened_path_allowed(opened_real):
+                _note_validated_read_refusal("not_allowed", st.st_nlink)
                 return None
         with os.fdopen(fd, "rb") as fh:
             data = bounded_read(fh, read_limit + 1)

@@ -1,12 +1,11 @@
 """GATE: Kiro Crew core does not depend on the Auto-Improvement app's code.
 
-Auto-Improvement is to leave this repository whole. That is only possible while
-nothing outside ``src/kiro_crew/apps/builtins/`` imports it. The app already reaches
-the core only through the core's public surfaces (the app imports core, never the
-other way round), so no seam is needed for it today: what this gate keeps is that
-direction. The scans are the shared ones in ``test/core_app_independence.py``.
+Auto-Improvement ships from its own repository and runs at the commit its row in
+``apps/adoption-pins.json`` names. The app reaches the core only through the core's
+surfaces (the app imports core, never the other way round), so core has no seam for it.
+The scans are the shared ones in ``test/core_app_independence.py``.
 
-Two properties are pinned:
+Pinned here:
 
 1. **No core module or script imports the app.** Every module under
    ``src/kiro_crew`` outside ``apps/builtins/``, and every script under
@@ -14,15 +13,10 @@ Two properties are pinned:
    resolved), ``from kiro_crew.apps.builtins import auto_improvement``,
    ``importlib.import_module`` and ``__import__`` with a literal name are all in
    scope, and the probes below fail if any of those forms stops being caught.
-2. **The strings that still name the app are a pinned, shrinking list.** A path
-   built from ``"auto_improvement"``, or a lookup keyed on the app id
-   ``"auto-improvement"``, reaches the app as surely as an import does. Docstrings
-   are prose and are not read. The rows left are core's own classification of the
-   app's files and docs, which an app may not write for itself, and each is deleted
-   in the PR that removes the app. A new one fails here, and so does a listed one
-   that is gone.
-
-The dashboard half is ``website/src/apps/auto-improvement/autoImprovementBoundary.test.ts``.
+2. **No core string names the app.** A path built from ``"auto_improvement"``, or a
+   lookup keyed on the app id ``"auto-improvement"``, reaches the app as surely as an
+   import does. Docstrings are prose and are not read.
+3. **The wheel ships no copy of it.**
 
 If this goes red because core reached for the app, add a generic, app-keyed seam in
 :mod:`kiro_crew.apps.seams` the app fills instead. Do not add an exemption.
@@ -36,49 +30,13 @@ from pathlib import Path
 import core_app_independence as independence
 import pytest
 
+import kiro_crew
+
 pytestmark = pytest.mark.xdist_group(name="tree_scan_test_core_auto_improvement_decoupling")
 
 APP_PACKAGE = "kiro_crew.apps.builtins.auto_improvement"
 #: The package directory name and the app id: every spelling that addresses the app.
 APP_NAMES = ("auto_improvement", "auto-improvement")
-
-#: The security-posture redaction-audit rows that classify the app's modules as
-#: source-side scrubbers or detectors rather than unredacted egress
-#: (``security_posture.py``), and the gateway sink inventory that names the app's
-#: registered output boundaries (``security_posture_sinks_gateway.py``). Security
-#: classification of the app's code is core's audit, not the app's to carry.
-_SECURITY_POSTURE_ROWS: frozenset[tuple[str, str]] = frozenset(
-    ("security_posture.py", f"apps/builtins/auto_improvement/{module}")
-    for module in (
-        "spine/push_policy.py",
-        "backend/deps.py",
-        "backend/clone_setup.py",
-        "profiles/github_repo/profile.py",
-        "spine/driver_publish.py",
-        "spine/gate.py",
-    )
-) | frozenset(
-    ("security_posture_sinks_gateway.py", f"apps/builtins/auto_improvement/{module}")
-    for module in (
-        "spine/agent_runner.py",
-        "spine/driver_commit.py",
-        "backend/commit.py",
-        "backend/mcp_server.py",
-        "backend/pr_watchers.py",
-        "backend/runner.py",
-        "profiles/pr_recipe_base.py",
-        "backend/routes.py",
-    )
-)
-
-#: (path relative to ``src/kiro_crew``, or to the repository root for a script; the
-#: literal): every core string still naming the app, each deleted with what it names.
-KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = _SECURITY_POSTURE_ROWS | {
-    # The docs linter's table of docs that describe a run against ANOTHER repository,
-    # so a ``path::symbol`` coordinate in them is not a claim about this tree. The
-    # row names the app's spec, which still lives in core's docs/ in this wave.
-    ("scripts/docs_lint_fact_checks.py", "docs/system-specs/modules/auto-improvement.md"),
-}
 
 
 @pytest.fixture(scope="module")
@@ -95,13 +53,18 @@ def test_no_core_module_or_script_imports_the_app(core_trees):
     )
 
 
-def test_the_strings_naming_the_app_are_the_pinned_list(core_trees):
-    unexpected, found = independence.core_name_strings(core_trees, APP_NAMES, KNOWN_NAME_REFERENCES)
+def test_no_core_string_names_the_app(core_trees):
+    unexpected, _ = independence.core_name_strings(core_trees, APP_NAMES, frozenset())
     assert not unexpected, "a core string names the Auto-Improvement app:\n" + "\n".join(unexpected)
-    assert found == KNOWN_NAME_REFERENCES, (
-        "a pinned reference is gone; delete its row from KNOWN_NAME_REFERENCES: "
-        f"{sorted(KNOWN_NAME_REFERENCES - found)}"
-    )
+
+
+def test_the_wheel_ships_no_copy_of_the_app():
+    """The app runs from its own repository; no copy may come back into the package."""
+    from kiro_crew.apps.builtins import BUILTIN_NAMES
+
+    assert "auto_improvement" not in BUILTIN_NAMES
+    package = Path(kiro_crew.__file__).resolve().parent
+    assert not (package / "apps" / "builtins" / "auto_improvement").exists()
 
 
 @pytest.mark.parametrize(

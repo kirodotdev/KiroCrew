@@ -51,7 +51,10 @@ _PROMISE_NOW_RE = re.compile(
 )
 # A trailing sentence that is ONLY a promise (no colon-introduced content, no
 # code fence, no list) — it confirms the promise is terminal, not a preamble.
-_PROMISE_HAS_FOLLOWING_CONTENT_RE = re.compile(r":\s*\S|```|\n\s*[-*\d]")
+# The list arm reads only the blanks on the marker's own line: a list marker
+# after a run of blank lines also follows the last newline of that run, so the
+# answer is the one ``\n\s*`` gave, without rescanning the run from each newline.
+_PROMISE_HAS_FOLLOWING_CONTENT_RE = re.compile(r":\s*\S|```|\n[^\S\n]*[-*\d]")
 # Permission-seeking / no-action closers that a naive immediacy match misfires
 # on. These are the OPPOSITE of a promise-to-act: the
 # turn is correctly yielding to the user or explicitly declining to act. If any
@@ -391,6 +394,8 @@ def is_promise_only_terminal(final_segment_text: str) -> bool:
          sentence), so ``I'll explain now: <the explanation>`` does NOT match;
       3. no colon-introduced content, code fence, or list follows — those mean
          the "promise" was actually a lead-in to delivered content.
+    A final sentence longer than 2,000 characters is never a promise, which
+    keeps the cost linear in the length of the text.
     Returns False on empty/whitespace so a genuinely empty turn stays on the
     dedicated empty-response path."""
     text = (final_segment_text or "").strip()
@@ -399,6 +404,14 @@ def is_promise_only_terminal(final_segment_text: str) -> bool:
     # The three reject gates are scoped to the terminal sentence (where a matched
     # promise must live), NOT the whole segment — see `_SENTENCE_BOUNDARY_RE`.
     terminal = _terminal_sentence(text)
+    # A promise to act is one sentence, so a final sentence longer than 2,000
+    # characters is never read as one. The gates below rescan a sentence from
+    # each of its openers: without a bound their cost grows with the square of
+    # its length, on the event loop, at every turn end. At 2,000 characters that
+    # is about 20 ms. A false reject lands the turn normally, the side
+    # ``_NEGATED_PROMISE_RE`` already calls safe.
+    if len(terminal) > 2000:
+        return False
     # Gate 0: a permission-seeking or explicit-no-action closer is the OPPOSITE of
     # a promise-to-act, even when it contains an immediacy word ("let me know what
     # you'd like to do next", "I'll leave that as-is for now"). Reject up front so
@@ -423,7 +436,47 @@ def is_promise_only_terminal(final_segment_text: str) -> bool:
     if _PROMISE_HAS_FOLLOWING_CONTENT_RE.search(text):
         return False
     # Gates 1 + 2: an immediate-action commitment that is the terminal sentence.
-    return bool(_PROMISE_NOW_RE.search(text))
+    # This is the answer ``_PROMISE_NOW_RE.search(text)`` gives, without that
+    # search: over a whole text it rescans a line from each opener on it, and the
+    # rest of the line from each immediacy word after each opener. A match runs
+    # to the end of the text; it holds no mark but a last one, and a newline only
+    # in the blanks between two words of its opener or of "right now" / "right
+    # away". So the pattern is asked about the terminal sentence and the few
+    # words above it that such a match can use.
+    # The terminal sentence ends where the text does, but for blanks and one
+    # last mark. A newline in those blanks, or a second mark, leaves no match.
+    last = len(text) - bool(_SENTENCE_BOUNDARY_RE.match(text, len(text) - 1))
+    end = len(text[:last].rstrip())
+    if not end or _SENTENCE_BOUNDARY_RE.search(text, end - 1, last):
+        return False
+    start = end - len(terminal)
+    head = text[:start].rstrip()
+    # Each ``(body, line)`` is a text that ends in its last sentence, and where
+    # that sentence's line starts in it.
+    spans = [(text[:end], start)]
+    # "right" closes the line above and "now" or "away" opens the terminal
+    # sentence: the promise then ends where "right" stands, so that line is read
+    # with "immediately" in its place (one word, so it pairs with no "right" one
+    # more line up). The pattern itself is asked, so its words stay in one place.
+    if _PROMISE_NOW_RE.fullmatch(f"ill {head[-6:]}\n{terminal[:5]}"):
+        split = head[:-5] + "immediately"
+        # That line starts after the last mark or newline above "right". The
+        # greedy ``.*`` jumps to the end and steps back to it, so this reads the
+        # line only, not the text above it.
+        above = re.match(rf"(?s).*[{_MARKS}\n]", head)
+        spans.append((split, above.end() if above else 0))
+    for body, line in spans:
+        # An opener may start above the sentence: its first word ("I", "let",
+        # "I'm") closes the line above, or "going" does and "I'm" stands before
+        # that. Nothing else above is read, so a whole promise above the sentence
+        # ("I'll ... right", then "now" below) is not taken for one that ends here.
+        lead = body[:line].rstrip()
+        reach = max(len(lead) - 5, 0)
+        if lead[-2:].lower() == "ng":
+            reach = max(len(lead[:reach].rstrip()) - 3, 0)
+        if _PROMISE_NOW_RE.search(body, reach):
+            return True
+    return False
 
 
 # Fenced code blocks (``` or ~~~, any length ≥3) and inline code spans (a

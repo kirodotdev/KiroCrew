@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import logging
 import math
+import sqlite3
+import sys
 from typing import TYPE_CHECKING, Any, Final
 
 from kiro_crew import memory_v2
 from kiro_crew.memory_index.store_index import index_for
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 
 if TYPE_CHECKING:
     from kiro_crew.vector_memory import VectorMemoryStore
@@ -143,14 +146,60 @@ def _in_old_order(guard: str) -> str:
     return " ORDER BY kind, rowid" if guard else " ORDER BY rowid"
 
 
-def fact_rows(store: VectorMemoryStore, found: Candidates) -> list[Any]:
-    """The live non-lesson fact rows V2 fact recall scores: every one without an
-    answering index, else the ones the index named plus every preference."""
-    if not found.answers:
-        return store._fetch_all_locked(
+def _all_fact_rows(store: VectorMemoryStore) -> tuple[Any, ...]:
+    return tuple(
+        store._fetch_all_locked(
             f"SELECT * FROM {store._sem_rel} WHERE key NOT LIKE 'lesson.%' AND is_deleted = 0{store._sem_guard}",
             scan="semantic",
         )
+    )
+
+
+def _fits_budget(rows: tuple[Any, ...]) -> bool:
+    """Whether *rows* fit ``_semantic_scoring_max_bytes()``, a budget of their own.
+
+    Charge the outer tuple and every allocation its rows hold resident: each row
+    object, a ``sqlite3.Row``'s backing tuple, and every value at its own size, so
+    text Python stores at two or four bytes a character counts as such.
+    """
+    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+
+    limit = vm._semantic_scoring_max_bytes()
+    used = sys.getsizeof(rows)
+    if used > limit:
+        return False
+    for row in rows:
+        used += sys.getsizeof(row)
+        if isinstance(row, sqlite3.Row):
+            used += sys.getsizeof(tuple(row))
+        used += sum(sys.getsizeof(value) for value in row)
+        if used > limit:
+            return False
+    return True
+
+
+def fact_rows(store: VectorMemoryStore, found: Candidates) -> list[Any]:
+    """The live non-lesson fact rows V2 fact recall scores: every one without an
+    answering index, else the ones the index named plus every preference.
+
+    The whole-population read is kept on the store until a write moves its change
+    token (:mod:`count_cache`, which leaves a lesson tier change out), so recalls
+    on an unchanged store share one scan instead of each reading every fact and its
+    vector again; recalls that miss together share one read (``single_flight``). A
+    population larger than the semantic scoring budget is not kept, so the next miss
+    reads it again. Rows are shared between callers, so a caller copies one before
+    changing it.
+    """
+    if not found.answers:
+        shared: tuple[Any, ...] = _count_cache.cached_count(
+            store,
+            "fact_rows",
+            lambda: _all_fact_rows(store),
+            keep=_fits_budget,
+            facts=True,
+            single_flight=True,
+        )
+        return list(shared)
     keys = sorted(found.ids or ())
     guard = _keyed(store._sem_guard)
     order = _in_old_order(store._sem_guard)

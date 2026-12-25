@@ -180,8 +180,9 @@ class GatewayLifecycleProvider(Protocol):
     def overnight_busy(self) -> str:
         """A reason the gateway is not idle that its own census cannot see, or "".
 
-        For work outside the gateway (a terminal chat, say); while it is non-empty
-        the overnight update keeps its short grace going, then restarts anyway.
+        For work outside the gateway (a terminal chat, say). The overnight update
+        asks it only when nothing the gateway tracks itself is busy; it restarts
+        anyway, and names a non-empty answer in its "work still running" log line.
         An error reads as "". It is called on the event loop, so it must not block.
         """
         ...
@@ -762,6 +763,20 @@ class McpToolingProvider(Protocol):
         loader asks again before each catalog walk, so the answer may change while
         it runs (a new version folder): a changed answer replaces the old roots. The
         public Default returns ``[]`` (no extra paths — discovery is unchanged).
+        """
+        ...
+
+    def agent_owned_skill_roots(self) -> List[Path]:
+        """The ``extra_skills()`` roots whose skills came with an installed agent.
+
+        WIRED: a session that maps no skills (the whole catalog) leaves out the
+        skills under these roots, in its skill directory, ``skill_search``,
+        ``$skill`` reads, triggered and always-loaded skills
+        (``skills_discovery._agent_owned_keys``). The agent that maps them by ``skill://``
+        still gets them, and the Skills page still lists them. Return only roots
+        that hold an agent's own skills, never a skill install the person made for
+        every agent. A root not among the ``extra_skills()`` answer is ignored.
+        The public Default returns ``[]``.
         """
         ...
 
