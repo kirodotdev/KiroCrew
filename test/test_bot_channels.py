@@ -810,8 +810,15 @@ class TestRoute:
 
     @pytest.mark.asyncio
     async def test_a_bot_on_a_harness_without_the_tools_cannot_connect(self):
+        """Offer OpenCode on a host that allows it when Goose cannot carry the grant."""
+        from kiro_crew.agent_sdk import backends, tool_gate
+
         with (
             _Patched(),
+            patch.object(
+                backends, "selectable_backends", return_value=frozenset({"opencode", "goose"})
+            ),
+            patch.object(tool_gate, "sandbox_floor_refusal", return_value=None),
             patch.object(bot_grant, "chat_harness_without_tools", return_value="goose"),
         ):
             async with TestClient(TestServer(_app())) as client:
