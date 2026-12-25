@@ -124,7 +124,8 @@ def _resolved_dirs(entries: Collection[WorkspaceConfig]) -> list[Path]:
 
 
 def _holds_anything(path: Path) -> bool:
-    """Whether *path* is on disk as anything but an empty directory, or cannot be listed."""
+    """Whether *path* is on disk as anything but an empty directory this account owns,
+    or cannot be listed."""
     if not os.path.lexists(path):
         return False
     # A junction too, which publishing refuses as it refuses a link.
@@ -132,7 +133,12 @@ def _holds_anything(path: Path) -> bool:
         return True
     try:
         with os.scandir(path) as entries:
-            return next(entries, None) is not None
+            if next(entries, None) is not None:
+                return True
+        # An empty folder another account owns cannot be made owner-only at publish,
+        # so it is walked past too, never taken as free.
+        uid = platform_compat.effective_uid()
+        return uid is not None and uid != 0 and os.lstat(path).st_uid != uid
     except OSError:
         return True
 

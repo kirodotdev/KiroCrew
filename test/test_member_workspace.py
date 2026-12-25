@@ -119,6 +119,20 @@ class TestProvision:
         cfg = _config(atlas=KiroCrewAgentConfig(workspace=AUTO_WORKSPACE))
         assert provision_member_workspace(cfg, "atlas") == "member-atlas"
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership")
+    def test_an_empty_folder_another_account_owns_is_walked_past(self, monkeypatch):
+        # Publishing could not make it owner-only, so taking it would refuse the create.
+        left = config_dir() / "workspace-member-atlas"
+        left.mkdir()
+        (left / "HEARTBEAT.md").write_text("old Bot's heartbeat", encoding="utf-8")
+        (config_dir() / "workspace-member-atlas-2").mkdir()
+        from kiro_crew import platform_compat
+
+        owner = os.stat(left).st_uid
+        monkeypatch.setattr(platform_compat, "effective_uid", lambda: owner + 1)
+        cfg = _config(atlas=KiroCrewAgentConfig(workspace=AUTO_WORKSPACE))
+        assert provision_member_workspace(cfg, "atlas") == "member-atlas-3"
+
     def test_leftover_folders_on_every_free_name_never_refuse_a_create(self, monkeypatch):
         # Control, as on main: past the suffix cap the pick is main's, never a refusal.
         monkeypatch.setattr("kiro_crew.member_workspace._SUFFIX_LIMIT", 3)
