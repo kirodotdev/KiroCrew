@@ -25,6 +25,7 @@ from kiro_crew.dashboard.handlers.terminal_session import run_editor_open
 from kiro_crew.dashboard.handlers.terminal_shell import _is_bash_shell
 from kiro_crew.dashboard.handlers.terminal_zsh_prompt import (
     _ZSH_MARK,
+    _zsh_copies,
     _zsh_output,
     _zsh_start_env,
     is_zsh,
@@ -174,9 +175,10 @@ _BASH_MARK = re.compile(rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})\x07")
 
 def _take_end_marks(
     sess: _TerminalSession, data: bytes
-) -> tuple[bytes, list[tuple[int, int | None, int]]]:
+) -> tuple[bytes, list[tuple[int, int | None, int, int | None]]]:
     """*data* without this tab's marks, and each one's (offset in it, exit status if known,
-    lines it ends). A start mark, which only zsh writes, ends none.
+    lines it ends, length of zsh's end-of-line mark). A start mark, which only zsh writes,
+    ends none.
 
     The shell says its id once, just before it is ready (zsh: before anything else), and
     that is taken out too. What is
@@ -209,7 +211,8 @@ def _take_end_marks(
         at = mark.end()
         if mark[2].decode("ascii") == sess.end_mark_id:
             lines = int(mark[3] or 0) if zsh else 1
-            marks.append((len(out), int(mark[1]) if mark[1] else None, lines))
+            eol = int(mark[4]) if zsh and mark[4] else None
+            marks.append((len(out), int(mark[1]) if mark[1] else None, lines, eol))
     heads = (b"\x1b]133;D;", said_head) + ((b"\x1b]133;C;",) if zsh else ())
     return bytes(out + _hold_back(sess, data[at:], *heads)), marks
 
@@ -241,7 +244,12 @@ _STOPPED = {
 
 
 def _note_end_mark(
-    sess: _TerminalSession, at: int, status: int | None, said: bytes, lines: int = 1
+    sess: _TerminalSession,
+    at: int,
+    status: int | None,
+    said: bytes,
+    lines: int = 1,
+    eol: int | None = None,
 ) -> None:
     """Keep the end mark at output offset *at* for the tab's run, with the output held by
     then: the scrollback, and *said*, which is not in it yet. A prompt hook that prints a
@@ -250,7 +258,8 @@ def _note_end_mark(
     Bash writes one mark for each complete command, a blank or comment line included,
     so a run of N lines never writes more than N; a later one is another command's. zsh
     writes one for a command of several *lines*, too. `!!` can bring back more lines than
-    were typed, so no more are counted than its editor has taken, when it says so.
+    were typed, so no more are counted than its editor has taken. When the editor does not
+    say so (no paste marks), each mark counts as one line, as in Bash.
     """
     sess.run_took_line = False
     if status in _STOPPED and (sess.run_end is None or sess.run_marks < sess.run_lines):
@@ -266,10 +275,11 @@ def _note_end_mark(
         sess.run_end, sess.run_lines = None, 0
         return
     zsh = is_zsh(sess.shell)
-    sess.run_marks += lines
     if zsh and sess.run_output_accepted:
-        sess.run_marks = min(sess.run_marks, sess.run_lines_taken)
-    kept = _zsh_output(sess, at, said) if zsh else bytes(sess.scrollback + said)
+        sess.run_marks = min(sess.run_marks + lines, sess.run_lines_taken)
+    else:
+        sess.run_marks += 1
+    kept = _zsh_output(sess, at, said, eol) if zsh else bytes(sess.scrollback + said)
     sess.run_end = (at, status, kept)
 
 
@@ -277,9 +287,6 @@ def _note_end_mark(
 #: process substitution (``> >(tee log)``, ``<(x)``). Searched for in the whole
 #: text, quotes included.
 _LEAVES_WORK = re.compile(rb"[<>]\(|(?<![&<>|])&(?![&>])")
-#: ``>&1`` (not ``2>&1``): beside another redirect zsh copies the output with a helper it
-#: does not wait for, so the last of it can come after the prompt.
-_ZSH_COPIES = re.compile(rb"(?<![\d&>])1?>&1(?!\d)")
 
 
 def lines_to_mark(data: bytes, *, zsh: bool = False) -> int:
@@ -289,7 +296,7 @@ def lines_to_mark(data: bytes, *, zsh: bool = False) -> int:
     its output, so our marks count for nothing and what the terminal shows decides.
     A shell takes a line at CR and at LF, so CRLF is two, the second blank.
     """
-    if _LEAVES_WORK.search(data) or (zsh and _ZSH_COPIES.search(data)):
+    if _LEAVES_WORK.search(data) or (zsh and _zsh_copies(data)):
         return 0
     return data.count(b"\r") + data.count(b"\n")
 

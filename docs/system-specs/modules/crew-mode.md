@@ -7012,30 +7012,34 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   (`zsh/system`), so no program is called. Two hooks write the marks. `preexec` writes a
   start mark (`C`, no text: only how many lines the command has is kept, for the end mark).
   `precmd` writes the end mark (`D`) with the exit code, which zsh gives every hook, and
-  that count, so a loop over N lines counts as N and needs no paste marks. `!!` can bring
-  back more lines than were typed, so no more are counted than the editor has taken, when
-  it says so. The output is what came between start and end, one command after the
-  other, without the prompts, the lines as typed or a later hook's output (`_zsh_output`,
-  at most 50 KB, and `run_cut` says when some was let go). A Bash tab reads neither
-  zsh's marks nor its rules.
+  that count, so a loop over N lines counts as N. `!!` can bring back more lines than were
+  typed, so no more are counted than the editor has taken; with its paste marks off nobody
+  knows that, and each mark counts as one line. The output is what came between start and
+  end, one command after the other, without the prompts, the lines as typed, what a prompt
+  hook printed or zsh's own end-of-line mark, whose length the end mark tells
+  (`_zsh_output`, at most 50 KB, and `run_cut` says when some was let go). A Bash tab reads
+  neither zsh's marks nor its rules.
 
   | Command in zsh | Our end marks | Ended | Exit code |
   |---|---|---|---|
   | One line: plain, loop, `$(...)`, comment, `read` or `sudo` answered | 1 | at the mark | known |
   | One line zsh refuses (a syntax error, `!x`) | 1 | at the mark | 1 |
-  | N lines: commands, loops, functions, here-documents, blank lines | their counts add up to N | at the mark that reaches N | the last one's |
+  | N lines: commands, loops, functions, here-documents, blank lines; paste marks off: each line a command | their counts add up to N | at the mark that reaches N | the last one's |
   | A block with a syntax error inside | fewer | the editor has taken all N lines and reads again; paste marks off: no | the last one's |
   | One line that asks or is unfinished; a block where `read` takes a later line | none, or fewer | no | - |
-  | A lone `&`, `>(` or `<(` in its text, or `>&1` that is not `2>&1` (beside another redirect zsh copies the output with a helper it does not wait for) | not counted | by what the terminal shows | not known |
+  | A lone `&`, `>(` or `<(` in its text, or one output sent to two places (`>log >/dev/tty`: zsh copies it with a helper it does not wait for) | not counted | by what the terminal shows | not known |
   | Any that changed `$!`, or in a shell whose own output or errors go elsewhere | none | by what the terminal shows | not known |
   | Ctrl-Z, or a stop's code | any | no | - |
   | It exits its shell | none | with the shell | the shell's |
-  | Any, a hook lost (`precmd_functions=(...)`, `preexec_functions=()`, `exec zsh`, `disable printf`), the start file not read (`/etc/zshenv` sets `ZDOTDIR`, or the file is missing), or no `zsh/system` | none | by what the terminal shows | not known |
+  | Any, a hook lost (`precmd_functions=(...)`, `preexec_functions=()`, `exec zsh`, `disable printf`), the start file not used (`/etc/zshenv` names `ZDOTDIR`, or the file is missing), or no `zsh/system` | none | by what the terminal shows | not known |
 
   Known limits: once a function has started a job, the tab writes no more marks (a job a
-  prompt hook starts does not count). What the user's plain `precmd` function prints, which
-  zsh runs before every hook in the list, counts as the command's output. Their `DEBUG`
-  trap fires for our hooks. `set` shows the id.
+  prompt hook starts does not count). An output sent to two places where the text does not
+  show it (in a function, by a file pattern) can lose its last part. With `prompt_sp` off,
+  what the user's plain `precmd` function prints, which zsh runs before every hook in the
+  list, counts as the command's output. With paste marks off, a block with a line that is
+  blank or refused has its output cleaned as any other shell's. Their `DEBUG` trap fires for
+  our hooks. `set` shows the id.
 - **One turn starts for it** (decided in `docs/decisions/2026-12-24-the-agent-continues-by-itself-when-a-terminal-command-the-user-ran-ends.md`;
   `dashboard/terminal_run_wake.py`, the same
   `enqueue_or_run_prompt` path as a workflow's follow-up: an `inject` row,

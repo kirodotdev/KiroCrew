@@ -187,9 +187,10 @@ class _TerminalSession:
     #: output held up to it (a scrollback's worth and one read). None again once the run
     #: is read.
     run_end: tuple[int, int | None, bytes] | None = None
-    #: zsh only: where the running command's output starts, and whether some of the run's
-    #: was let go (``_zsh_output``).
+    #: zsh only: where the running command's output starts, whether its marks tell the run's
+    #: output from everything else, and whether some of it was let go (``_zsh_output``).
     run_said_from: int | None = None
+    run_exact: bool = True
     run_cut: bool = False
     #: Whether the line editor has taken a line since the last end mark, and how many
     #: since the command was sent (a program's own paste marks, vim's, count too).

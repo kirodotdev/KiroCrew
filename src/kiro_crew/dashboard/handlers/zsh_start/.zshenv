@@ -31,7 +31,8 @@ _kirocrew_start() {
 # precmd: also after a blank line and one zsh refused, which count as one line each.
 _kirocrew_end() {
   {
-    builtin local s=$?
+    builtin local s=$? e=
+    [[ ! -o prompt_sp || ! -o prompt_cr ]] || e=${PROMPT_EOL_MARK-%B%S%#%s%b}x
     builtin emulate -L zsh
     (( $#funcstack == 1 )) || builtin return 0
     # The command changed $!, so it may have left work behind: no mark from here on. What a
@@ -41,8 +42,16 @@ _kirocrew_end() {
     # prompt, or while the shell's own output or errors go elsewhere.
     if (( _kirocrew_ran && ${preexec_functions[(Ie)_kirocrew_start]} )) &&
       [[ -t 1 && -t 3 && -n $_kirocrew_id ]]; then
-      builtin printf '\e]133;D;%s;aid=%s;n=%s\a' $s $_kirocrew_id $_kirocrew_lines >/dev/tty
+      # How many bytes zsh put behind the output to show that no newline ends it. None
+      # when it does not do that.
+      builtin setopt no_multibyte
+      [[ -z $e ]] || e=${#${(%%)e%x}}
+      (( e < 1000 )) || e=
+      builtin printf '\e]133;D;%s;aid=%s;n=%s;e=%s\a' $s $_kirocrew_id $_kirocrew_lines "$e" >/dev/tty
     fi
+    # Last again, so that what the user's own preexec hooks print is not the command's.
+    (( ! ${preexec_functions[(Ie)_kirocrew_start]} )) ||
+      preexec_functions=(${preexec_functions:#_kirocrew_start} _kirocrew_start)
     _kirocrew_job= _kirocrew_ran=1 _kirocrew_lines=1
     builtin return 0
   } 3>&2 2>/dev/null
@@ -69,6 +78,6 @@ _kirocrew_end() {
 } 2>/dev/null
 builtin unset _kirocrew_token
 
-if [[ -r ${ZDOTDIR-$HOME}/.zshenv ]]; then
+if [[ -r ${ZDOTDIR-$HOME}/.zshenv || -r ${ZDOTDIR-$HOME}/.zshenv.zwc ]]; then
   builtin source -- ${ZDOTDIR-$HOME}/.zshenv
 fi

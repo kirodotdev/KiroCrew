@@ -23,7 +23,8 @@ P = "me@host ~ % "
 NEXT = P + "{on}"
 LOOP3 = "for i in 1 2\ndo echo $i\ndone"
 #: What zsh prints at every prompt, before any hook, so the prompt starts on a new line.
-SP = b"\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m" + b" " * 79 + b"\r \r"
+EOL = b"\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m"
+SP = EOL + b" " * 79 + b"\r \r"
 NO = (False, None, None)
 
 
@@ -36,8 +37,13 @@ def _start(id_: str = ID) -> bytes:
     return b"\x1b]133;C;aid=%s\x07" % id_.encode()
 
 
-def _end(status: int, lines: int = 1, id_: str = ID) -> bytes:
-    return b"\x1b]133;D;%d;aid=%s;n=%d\x07" % (status, id_.encode(), lines)
+def _end(status: int, lines: int = 1, id_: str = ID, eol: int | str = len(EOL)) -> bytes:
+    return b"\x1b]133;D;%d;aid=%s;n=%d;e=%s\x07" % (
+        status,
+        id_.encode(),
+        lines,
+        str(eol).encode(),
+    )
 
 
 def _zsh(script: str) -> bytes:
@@ -54,8 +60,9 @@ def _zsh(script: str) -> bytes:
             out += _start()
         else:
             status, _, lines = piece.lstrip("e").partition("x")
-            out += SP if piece[0] != "e" else b" " * 80 + b"\r\r"
-            out += _end(int(status), int(lines or 1))
+            empty = piece[0] == "e"
+            out += b" " * 80 + b"\r\r" if empty else SP
+            out += _end(int(status), int(lines or 1), eol=0 if empty else len(EOL))
     return out
 
 
@@ -106,7 +113,7 @@ TABLE = [
         "loop over lines, paste marks off",
         LOOP3,
         "for\ndo\ndone\n{C}1\n2\n{0x3}" + P,
-        (True, 0, "1\n2"),
+        NO,
     ),
     ("block, mid way", "a\nb $(c)", f"a{{off}}\n{{C}}1\n{{0}}{NEXT}b{{off}}\n{{C}}2\n", NO),
     ("block, next line not taken yet", "a\nb $(c)", "a{off}\n{C}1\n{0}" + NEXT, NO),
@@ -116,6 +123,12 @@ TABLE = [
         LOOP3 + "\n!!\nsleep 9 $(x)",
         "f{off}\nfor> {on}d{off}\nfor> {on}d{off}\n{C}1\n{0x3}"
         + f"{NEXT}!!{{off}}\n{{C}}1\n{{0x3}}{NEXT}s{{off}}\n{{C}}",
+        NO,
+    ),
+    (
+        "history brings back more lines, paste marks off",
+        "!!\nsleep 9 $(x)",
+        f"!!\n{{C}}1\n{{0x3}}{P}s\n{{C}}",
         NO,
     ),
     # A count zsh does not know in full: the editor took every line and reads again.
@@ -136,6 +149,13 @@ TABLE = [
     ("cmd &!", "sleep 9 &!", "s{off}\n{C}{0}" + NEXT, NO),
     ("> >()", "make > >(tee l)", "m{off}\n{C}a\n{2}" + NEXT, NO),
     (">&1 >file", "make >&1 >l; :", "m{off}\n{C}a\n{2}" + NEXT, (True, None, "a")),
+    (">file >/dev/tty", "seq 9 >l >/dev/tty; :", "m{off}\n{C}a\n{0}" + NEXT, (True, None, "a")),
+    (
+        "one copy each",
+        "for i in 1; do a >x; b >y 2>&1; done",
+        "m{off}\n{C}{2}" + NEXT,
+        (True, 2, ""),
+    ),
     ("2>&1 is no copy", "make 2>&1 | cat", "m{off}\n{C}a\n{2}" + NEXT, (True, 2, "a")),
     # No mark: today's rule, by the prompt.
     ("hook lost, plain", "ls", "ls{off}\na\n" + NEXT, (True, None, "a")),
@@ -159,6 +179,38 @@ async def test_when_a_run_has_ended(instant, monkeypatch, command, shown, want):
     if text is not None:
         assert (out.text, out.cut) == (text, False)
     assert ID.encode() not in sess.scrollback and b"133;" not in sess.scrollback
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "shown,text",
+    [
+        (b"abc\xe2\x86\xb5" + b" " * 79 + b"\r \r" + _end(0, eol=3), "abc"),
+        # The user turned the fill off: what looks like one is the command's own.
+        (b"half   \r \rall" + _end(0, eol=""), "allf"),
+        # Paste marks in the output are the command's, not the line editor's.
+        (b"\x1b[?2004hONE\x1b[?2004lTWO\r\n" + SP + _end(0), "ONETWO"),
+        # What a `precmd` function prints comes behind the fill.
+        (b"a\r\n" + SP + b"HOOK\r\n" + _end(0), "a"),
+    ],
+    ids=["own end-of-line mark", "no fill", "paste marks", "precmd function"],
+)
+async def test_the_output_is_exact(instant, monkeypatch, shown, text):
+    sess = await _tab("x $(y)\n", ZSH, P)
+    shown = _zsh("x{off}\n{C}") + shown + _zsh(NEXT)
+    await terminal._record_and_forward_terminal_output(sess, shown)
+    out = await _run(sess, "x $(y)", monkeypatch)
+    assert (out.done, out.text) == (True, text)
+
+
+@pytest.mark.asyncio
+async def test_without_paste_marks_a_refused_line_shows_no_prompt_or_echo(instant, monkeypatch):
+    """Nothing says where its error starts, so the output is cleaned as any other shell's."""
+    sess = await _tab("echo )\n", ZSH, P)
+    shown = _zsh("echo )\nzsh: parse error\n{1}" + P)
+    await terminal._record_and_forward_terminal_output(sess, shown)
+    out = await _run(sess, "echo )", monkeypatch)
+    assert (out.done, out.exit_code, out.text) == (True, 1, "zsh: parse error")
 
 
 @pytest.mark.asyncio
@@ -280,6 +332,15 @@ def test_the_users_zdotdir_is_handed_over(inherited, want):
         "ZDOTDIR": str(terminal._ZSH_START_DIR),
         "_KIROCREW_ZSH": want,
     }
+
+
+@pytest.mark.parametrize("text", ["export ZDOTDIR=${ZDOTDIR:-~/.config/zsh}\n", "# none\n"])
+def test_a_system_start_file_that_deals_with_zdotdir_is_left_alone(monkeypatch, tmp_path, text):
+    """It may choose the user's folder only when ``ZDOTDIR`` is not set."""
+    (tmp_path / "zshenv").write_text(text, encoding="utf-8")
+    files = (tmp_path / "none", tmp_path / "zshenv")
+    monkeypatch.setattr(terminal, "_SYSTEM_ZSHENV", files)
+    assert bool(terminal._zsh_start_env("t0k", {})) == ("ZDOTDIR" not in text)
 
 
 @pytest.mark.parametrize("gone", ["folder", "file", "unreadable"])

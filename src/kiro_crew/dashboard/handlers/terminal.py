@@ -887,8 +887,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 resources=f"session={session_id},pid={proc.pid},shell={shell}",
             )
             if ready_marker is None:
-                # Only Bash says that it is ready. Every other shell, zsh too, falls
-                # back to transport-ready.
+                # Only Bash says when it is ready. Any other shell, zsh too, is at once.
                 sess.shell_ready = True
                 try:
                     async with sess.send_lock:
@@ -1492,7 +1491,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROMPT_LINE,
         _PROMPT_SETUP,
         _STOPPED,
-        _ZSH_COPIES,
         _bash_ready_env,
         _hold_back,
         _note_end_mark,
@@ -1580,8 +1578,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.terminal_zsh_prompt import (  # noqa: F401
         _KEPT_MAX,
         _PROMPT_SP,
+        _SYSTEM_ZSHENV,
         _ZSH_MARK,
         _ZSH_START_DIR,
+        _zsh_copies,
         _zsh_output,
         _zsh_start_env,
         is_zsh,

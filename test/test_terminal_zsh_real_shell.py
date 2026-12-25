@@ -11,6 +11,7 @@ import os
 import shutil
 import signal
 import stat
+import subprocess
 import threading
 
 import pytest
@@ -64,8 +65,9 @@ async def test_the_end_is_marked_with_its_status_and_output(real_tab, command, c
         assert tab.sess.end_mark_id.encode() not in tab.seen
 
 
-async def test_a_block_has_no_extra_blank_line_without_the_end_of_line_mark(real_tab):
-    async with real_tab("PROMPT_EOL_MARK=") as tab:
+@pytest.mark.parametrize("mark", ["", "\u21b5", "%F{red}<%f%%", "%B%S%#%s%b"])
+async def test_the_end_of_line_mark_is_no_output(real_tab, mark):
+    async with real_tab(f"PROMPT_EOL_MARK='{mark}'") as tab:
         out = await tab.run("echo a\nprintf b\necho c")
         assert (out.done, out.text) == (True, "a\nb\nc")
 
@@ -114,6 +116,25 @@ async def test_the_users_setup_keeps_working_and_so_do_the_marks(real_tab, rc):
         for want in ("S=5", pipe, "LAST=word", "E=1"):
             assert want in out.text.splitlines(), (want, out.text)
         assert "_kirocrew_" not in out.text
+
+
+@pytest.mark.parametrize("paste", ["", "unset zle_bracketed_paste"], ids=["on", "off"])
+async def test_what_the_users_hooks_print_is_no_output(real_tab, paste):
+    rc = (
+        "a() { echo HOOK }; precmd() { a }; preexec() { a }; precmd_functions=(a $precmd_functions)"
+    )
+    async with real_tab(f"{paste}\n{rc}; preexec_functions+=(a)") as tab:
+        out = await tab.run("echo one\nfor i in 2; do echo $i; done; (exit 3)")
+        assert (out.done, out.exit_code, out.text) == (True, 3, "one\n2")
+
+
+async def test_a_compiled_zshenv_alone_is_read(real_tab, tmp_path):
+    (tmp_path / ".zshenv").write_text("COMPILED=yes\n", encoding="utf-8")
+    subprocess.run([shutil.which("zsh"), "-fc", f"zcompile '{tmp_path}/.zshenv'"], check=True)
+    (tmp_path / ".zshenv").unlink()
+    async with real_tab() as tab:
+        out = await tab.run("echo $COMPILED; (exit 2)")
+        assert (out.exit_code, out.text) == (2, "yes")
 
 
 @pytest.mark.parametrize(
@@ -183,7 +204,7 @@ async def test_the_commands_text_never_goes_into_a_mark(real_tab, monkeypatch):
         ours = [m for m in ours if m.startswith((b"133", b"697"))]
         id_ = tab.sess.end_mark_id.encode()
         start = b"133;C;aid=" + id_
-        ends = [b"133;D;0;aid=" + id_ + b";n=1", b"133;D;0;aid=" + id_ + b";n=2"]
+        ends = [b"133;D;0;aid=" + id_ + b";n=%d;e=22" % n for n in (1, 2)]
         said = b"697;KiroCrewEnd;" + tab.sess.end_mark_token.encode() + b";" + id_
         assert ours == [said, start, ends[0], start, ends[1]]
 

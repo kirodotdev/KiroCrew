@@ -285,6 +285,7 @@ def clean_output(
     command: str = "",
     wrapped: bool = False,
     accepted: bool = False,
+    exact: bool = False,
 ) -> tuple[str, bool]:
     """(text, cut): *raw* PTY output as plain text, cut to the caps.
 
@@ -295,7 +296,8 @@ def clean_output(
     with bracketed paste, else *prompt* is the prompt before the run. When the run
     is *done*, the shell's next prompt is dropped from the end: whole trailing
     frames of that prompt (digits ignored). *wrapped*: the tab's scrollback had
-    already let the start of the output go, which counts as cut.
+    already let the start of the output go, which counts as cut. *exact*: *raw* is what the
+    command printed and nothing else, so paste marks in it are the command's own.
     """
     # *accepted*: *raw* already starts after the line editor took the command,
     # whose own mark the scrollback let go.
@@ -308,7 +310,7 @@ def clean_output(
         # The cut at the last "on" mark already left a prompt drawn after it out;
         # dropping a frame again would take real output that looks like it.
         frame_left = done and not _prompt_after_cut(accepted_raw, prompt or [])
-        raw = _between_reads(accepted_raw, done=done)
+        raw = raw if exact else _between_reads(accepted_raw, done=done)
         lines = _plain_lines(raw.decode("utf-8", errors="replace"))
     else:
         lines = _drop_echo(_plain_lines(raw.decode("utf-8", errors="replace")), command)
@@ -742,7 +744,7 @@ def _read(
     typed = sess.run_output_next
     raw = _taken(sess, start) if typed is None else sess.run_output_typed_at
     upto = sess.output_bytes if typed is None else typed
-    exact = exact and end is not None and end <= upto
+    exact = exact and end is not None and end <= upto and sess.run_exact
     if end is not None and end < upto:
         raw, upto = kept[-(end - start) :] if end > start else b"", end
     wrapped = upto - start > len(raw)
@@ -759,6 +761,7 @@ def _read(
         command=command,
         wrapped=wrapped,
         accepted=taken,
+        exact=exact,
     )
     # After more was typed, another tool's mark may be another command's, so no code is
     # claimed from it. This tab's own marks are counted.

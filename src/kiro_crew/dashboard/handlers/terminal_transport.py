@@ -517,11 +517,11 @@ async def _record_and_forward_terminal_output(
             became_ready = True
         if sess.run_output_from is not None:
             at = 0
-            for upto, status, lines in marks:
+            for upto, status, lines, eol in marks:
                 _note_line_editor(sess, data[at:upto])
                 here = sess.output_bytes + upto
                 if lines:
-                    _note_end_mark(sess, here, status, data[:upto], lines)
+                    _note_end_mark(sess, here, status, data[:upto], lines, eol)
                 else:
                     sess.run_said_from = here
                 at = upto
