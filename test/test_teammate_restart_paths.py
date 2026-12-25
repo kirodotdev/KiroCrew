@@ -658,3 +658,21 @@ def test_no_route_reads_the_internal_callers_senders_alone() -> None:
         and "asking_turn_senders(" in path.read_text(encoding="utf-8")
     )
     assert readers == []
+
+
+@pytest.mark.asyncio
+async def test_a_dismissed_conversation_forgotten_for_room_reads_its_chat_again(records) -> None:
+    """Once the senders kept for a dismissed run are pushed out by newer ones, its
+    conversation is no longer known here: a continuation reads its chat's list again."""
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, TEAMMATE)
+    state = _state(chat)
+    manager = state.subagents
+    manager.__dict__["_conversations_born"] = {"subagent:r0": True}
+    records("r0", parent_session=KEY, conversation_key="")
+    for n in range(turn_sender.ROW_SENDERS_KEPT + 1):
+        run = SimpleNamespace(id=f"r{n}", conversation_key="", _spawn_senders=("ssm:x",))
+        kept = manager.__dict__.setdefault("_conversation_senders", {})
+        turn_sender.keep_conversation(kept, run, manager.__dict__["_conversations_born"])
+    assert "subagent:r0" not in manager.__dict__["_conversation_senders"]
+    assert await deny_override.continuation_senders_known(state, "r0") is False

@@ -249,7 +249,11 @@ async def settle_before_delete(
     from kiro_crew.shared_crew.turn_sender import keep_conversation
 
     # A continuation of its conversation still runs the words it ran.
-    keep_conversation(self.__dict__.setdefault("_conversation_senders", {}), info)
+    keep_conversation(
+        self.__dict__.setdefault("_conversation_senders", {}),
+        info,
+        self.__dict__.get("_conversations_born"),
+    )
     self._agents.pop(agent_id, None)
     self._tasks.pop(agent_id, None)
     return "delivered"

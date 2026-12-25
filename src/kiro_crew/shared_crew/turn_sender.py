@@ -426,16 +426,21 @@ def _conversation_of(run: Any) -> str:
     return getattr(run, "conversation_key", "") or f"subagent:{getattr(run, 'id', '')}"
 
 
-def keep_conversation(kept: dict[str, Senders], run: Any) -> None:
+def keep_conversation(kept: dict[str, Senders], run: Any, born: Any = None) -> None:
     """Keep who the sub-agent *run* rested on, by its conversation, once its record goes
-    (a dismissal): :func:`of_conversation` still finds them. Bounded like a slot's rows."""
+    (a dismissal): :func:`of_conversation` still finds them. Bounded like a slot's rows; a
+    conversation pushed out is no longer known here either (*born*, the manager's
+    ``_conversations_born``), so its next continuation reads its chat's list again."""
     senders = merge(getattr(run, "_spawn_senders", ()))
     if not senders:
         return
     key = _conversation_of(run)
     kept[key] = merge(kept.pop(key, ()), senders)
     while len(kept) > ROW_SENDERS_KEPT:
-        del kept[next(iter(kept))]
+        gone = next(iter(kept))
+        del kept[gone]
+        if isinstance(born, dict):
+            born.pop(gone, None)
 
 
 def note_teammate(slot: Any, request: Any) -> None:
