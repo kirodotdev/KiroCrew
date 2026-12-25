@@ -16461,6 +16461,7 @@
       "cancel_waiting_run": "Diese Ausführung vor dem Start abbrechen",
       "waiting_to_start": "Wartet",
       "starts_by": "Startet bis {{time}}",
+      "one_shot_missed_while_paused": "Zeitpunkt während der Pause verpasst",
       "last_ran_at": "Zuletzt gelaufen {{time}}",
       "started_at": "Gestartet {{time}}",
       "last_run_failed": "Fehlgeschlagen",

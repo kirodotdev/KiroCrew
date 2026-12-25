@@ -16461,6 +16461,7 @@
       "cancel_waiting_run": "शुरू होने से पहले इस रन को रद्द करो",
       "waiting_to_start": "प्रतीक्षा में",
       "starts_by": "{{time}} तक शुरू होगा",
+      "one_shot_missed_while_paused": "रुके रहने के दौरान इसका समय निकल गया",
       "last_ran_at": "पिछला रन {{time}}",
       "started_at": "{{time}} शुरू हुआ",
       "last_run_failed": "विफल",

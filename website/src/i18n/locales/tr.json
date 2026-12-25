@@ -18063,6 +18063,7 @@
       "select_deselect_all_jobs_matching_the_current_fi": "Görünen tüm işleri seç / seçimini kaldır (daraltılmış klasörler hariç)",
       "start_from_a_pre_made_schedule": "Hazır bir zamanlamayla başla",
       "starts_by": "En geç başlangıç: {{time}}",
+      "one_shot_missed_while_paused": "Duraklatılmışken zamanını kaçırdı",
       "last_ran_at": "Son çalışma {{time}}",
       "started_at": "{{time}} başladı",
       "strict_badge": "Kesin saat",
