@@ -1416,6 +1416,7 @@ def drain_once() -> int:
             _hold(root / "data", root)  # the fleet policy did not read: the files wait, capped
             continue
         if not admitted:
+            drained.add(inbox_key(root / "data"))  # its stray marks stay while it is capped
             if off is None:
                 # Read once per pass: while it is on, no stopped app reads it again; while it
                 # is off, each stopped app reads it once more just before its wipe.

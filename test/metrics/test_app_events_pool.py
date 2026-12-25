@@ -441,3 +441,19 @@ def test_a_failed_personal_id_read_does_not_hold_a_public_app(
     ae.drain_app(APP, tmp_path, spec)
     _publish(tmp_path, _line("el.run_started"))
     assert ae.drain_app(APP, tmp_path, spec) == 1
+
+
+@pytest.mark.usefixtures("public")
+def test_a_stopped_app_keeps_its_stray_marks(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK})
+    ae.drain_once()
+    ae.drain_once()
+    stray = data / ae.TELEMETRY_DIR / ae.INBOX / "junk.tmp"
+    stray.write_text("x")
+    monkeypatch.setattr("kiro_crew.apps.admission.app_admission_denied", lambda *a, **k: "banned")
+    monkeypatch.setattr(ae, "_recording_off", lambda: False)
+    ae.drain_once()  # sees the stray once
+    ae.drain_once()  # a second sighting removes it
+    assert not stray.exists()

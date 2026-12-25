@@ -165,15 +165,12 @@ def _registry_namespaces() -> dict[str, _NamedRegistry]:
         raise LookupError("edition default_registries() unavailable")
     if not rows or isinstance(rows, (str, bytes, dict)) or not hasattr(rows, "__iter__"):
         return {}
+    # The rows just read are the ones judged: a second read could fail into "none".
+    materialised = reg_mod._pinned_registries(rows)
     served = {
-        reg_mod._registry_identity_key(r.name or r.repo) for r in reg_mod._effective_registries()
+        reg_mod._registry_identity_key(r.name or r.repo)
+        for r in reg_mod._effective_registries(materialised)
     }
-    materialised = reg_mod._pinned_registries()
-    if not materialised and any(
-        isinstance(r, dict) and r.get(APP_NAMESPACE_KEY) and r.get("repo") for r in rows
-    ):
-        # Its own reread answers [] on a failure, which is not "none": the rows just read.
-        raise LookupError("edition default_registries() reread unavailable")
     pinned = {
         key: reg
         for reg in materialised
