@@ -5578,6 +5578,21 @@ detect.
 Dashboard-only: the Slack renderer tears its stream down for the
 duration of a `wait`, so there is no surface there to host either affordance.
 
+**Every running call's row without that countdown counts its own time** (`ToolCallLine.tsx`,
+`QuietToolNotice.tsx`). After 10 s (`SHELL_ACTIVITY_MIN_SECS`) it shows
+"Running · <elapsed>", measured from the approval or else the call's start (`created_at`,
+which a refinement does not move), until the call returns. A merged edit row times its
+unfinished calls only; on a reused call id only the newest row counts. After 2 min with
+nothing new (`QUIET_TOOL_MS`) it adds "No new output for a while. Keep waiting, or stop it
+if it seems stuck." The quiet time runs from the start, then from each new output
+(`output_at` on the tool-log entry; output printed while the slot was not watched counts
+from the page read). A call restored by a reload has no log entry, so its live output and
+its result land on its transcript row, where a page read before them does not take them back
+(`preserveSettledUpsertRows`), and output there counts from when the drawn row sees it.
+The notice is off for Kiro Crew's `ask_question` and `wait` and for sub-agent calls
+(`isSilentCall`), while the slot has `pending_approval` or `needs_input`, and while the
+person controls the browser. Display only: the `watchdog.*` timers alone cancel a call.
+
 ### Crew member panels (`agent_panel.py`, `handlers/agent_panel.py`)
 
 A crew publishes its panel through POST `/api/agent-panel/publish`, and the drawer
