@@ -200,7 +200,11 @@ async def test_no_home_post_starts_a_turn_while_a_granted_server_takes_the_name(
         event["data"]["message_id"] = mid
         assert await deliver("bot-messaging", "momo", OWN, event) is True
     assert sent == []
-    taken = [r for r in caplog.records if "named 'bot-messaging'" in r.getMessage()]
+    taken = [
+        r
+        for r in caplog.records
+        if r.name == bot_messaging_boot.__name__ and "named 'bot-messaging'" in r.getMessage()
+    ]
     assert len(taken) == 1
 
 
