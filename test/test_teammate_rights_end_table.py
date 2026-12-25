@@ -23,6 +23,7 @@ from kiro_crew.shared_crew import ssm_invites, turn_sender
 
 _INVITE = TEAMMATE_SUBJECT.partition(":")[2]
 _LOGIN = "sam@example.com"
+WHO_ROW = ("ssm:a11ce0000001",)
 
 #: One per way Crew learns a teammate lost access: who they are, and the revoke.
 _SENDERS: dict[str, tuple[str, Callable[[], None]]] = {
@@ -213,6 +214,11 @@ def test_a_restart_keeps_no_teammates_rights_in_memory() -> None:
     # Regenerate of it takes no chat mode.
     row = {"role": "user", "meta": {turn_sender.TEAMMATE_WORDS_META_KEY: True, "mid": "m1"}}
     assert turn_sender.of_rows(SimpleNamespace(_row_senders={}), [row]) is None
+    # Words that row or a queued text ran rest on a sender never admitted.
+    assert turn_sender.rights_hold(turn_sender.UNNAMED) is False
+    # A run's record names who it rests on; one an older build wrote says nothing.
+    assert turn_sender.recorded({turn_sender.RECORD_SENDERS_KEY: list(WHO_ROW)}) == WHO_ROW
+    assert turn_sender.recorded({}) is None
     # A Kiro Workflows run with no record of its start counts as a channel's, as on main.
     router = SimpleNamespace(_run_origins={}, _run_holds={})
     assert router_gate._run_origin(router, "w0") is RunOrigin.CHANNEL
