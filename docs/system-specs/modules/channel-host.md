@@ -306,6 +306,9 @@ longer its parent.
   conversation list (`allowed_channel_ids`) included. Only its
   Feature Preview turns it on or off (an LTS build reads every preview off), and
   each Bot's posting still asks the Bot session's `capabilities.messaging` grant.
+  On by default, it starts on a fresh boot, so the host's state directories are
+  made owner-only (`owner_only_files.ensure_directory`) and the server process
+  runs under a `077` umask, keeping its database and logs owner-only too.
   That grant is its only check, so both places ask it `fail_closed`: an error
   evaluating it refuses the post (an outside server's facade keeps the default).
   When the `channels` policy (enterprise or local) or the host profile would have

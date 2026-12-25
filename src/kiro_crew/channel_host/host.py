@@ -36,6 +36,7 @@ from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -434,7 +435,7 @@ class ServerProcess:
 
     def _open_log(self) -> BinaryIO:
         folder = server_dir(self.state_root, self.spec.name)
-        folder.mkdir(parents=True, exist_ok=True)
+        ensure_directory(folder)
         # Not followed through a link: the server runs outside the agents' sandbox,
         # and an agent can plant one at this path in the data home.
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
@@ -511,9 +512,7 @@ class ServerProcess:
         try:
             for b in self.spec.bots:
                 await asyncio.to_thread(
-                    runtime_file(self.state_root, self.spec.name, b.name).parent.mkdir,
-                    parents=True,
-                    exist_ok=True,
+                    ensure_directory, runtime_file(self.state_root, self.spec.name, b.name).parent
                 )
                 await asyncio.to_thread(
                     atomic_write,
@@ -971,9 +970,9 @@ class ChannelHost:
             return await client.call_tool(tool, args, timeout=30)
 
     async def run(self) -> None:
-        await asyncio.to_thread(self.state_root.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(ensure_directory, self.state_root)
         if self.routed:
-            await asyncio.to_thread((self.state_root / "queues").mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(ensure_directory, self.state_root / "queues")
         try:
             async with asyncio.TaskGroup() as tg:
                 self._tg = tg

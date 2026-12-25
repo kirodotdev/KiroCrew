@@ -64,6 +64,9 @@ def main() -> None:
     if port <= 0:
         raise SystemExit("CHANNEL_PORT is not set")
     close_to_same_user()
+    # Its database, keys and logs live in the owner's data home: this process is
+    # its own, so a private umask makes everything it creates owner-only.
+    os.umask(0o077)
     host_pid = os.environ.get("CHANNEL_HOST_PID", "")
     exit_with_parent(int(host_pid) if host_pid.isascii() and host_pid.isdigit() else None)
     server = create_server(dict(os.environ))

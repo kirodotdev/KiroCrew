@@ -43,6 +43,7 @@ from kiro_crew.channel_host.deliver import _unheadered
 from kiro_crew.channel_host.deliver import event_text as _event_text
 from kiro_crew.channel_host.routing import PENDING_PREFIX, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec, valid_bot_id
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -819,7 +820,7 @@ class BotMessaging:
         }
 
         def write() -> None:
-            channels_file(self.state_root).parent.mkdir(parents=True, exist_ok=True)
+            ensure_directory(channels_file(self.state_root).parent)
             # Who is in each channel, for the brief a channel session starts with.
             atomic_write(
                 channels_file(self.state_root), json.dumps(rosters), restrict_to_owner=True

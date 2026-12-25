@@ -181,7 +181,9 @@ async def _run_bot_messaging(orch: Any, chat: Any) -> None:
     from kiro_crew.config.loader import KiroCrewConfig
 
     state_root = chat.state_root
-    await asyncio.to_thread(state_root.mkdir, parents=True, exist_ok=True)
+    from kiro_crew.owner_only_files import ensure_directory
+
+    await asyncio.to_thread(ensure_directory, state_root)
     python = bot_messaging.server_python(chat.install)
     if python is None:
         return
