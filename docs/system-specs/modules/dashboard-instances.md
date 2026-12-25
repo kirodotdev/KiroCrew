@@ -238,7 +238,21 @@ Schedule, with no alert. A file whose denial could not be written is not repaire
 that sync, so the change stays for the next finder; a second report of a job whose
 alert is still on its way sends nothing; the alert's hash is kept only while the job
 still holds that denial; and the Heartbeat and the launcher report from the read that
-decided, never a second one. A Schedule turn-on of a changed script is refused to the owner in its own
+decided, never a second one. Three known limits change only when or how often the owner
+is told, never whether a changed script runs: the launcher reads the file once, checks
+its sha256 against the approved digest and today's policy on those exact bytes, and
+sends only them to the child (`cron_script_verified`; pinned by
+`test_cron_script_verified.py::test_a_file_that_no_longer_matches_runs_nothing`,
+`::test_a_pinned_body_todays_policy_refuses_never_reaches_the_child` and
+`::test_a_pinned_file_gone_before_launch_is_a_refusal_not_a_failure`). First, the sync,
+the launcher and the fire-time vet each read the file, so a file changed between two
+reads is refused by the later one and may be told late. Second, a scheduled tick's alert
+does not go through the pending set, so it can repeat one a Heartbeat or sync still has
+on its way. Third, an apply that renames a type after the old job's denial could not be
+written still removes the old job and its denial; the new job is added OFF until the
+owner turns it on
+(`test_dashboard_page_refresh.py::test_a_new_or_changed_script_waits_for_the_owner_and_an_unchanged_one_keeps_its_yes`).
+A Schedule turn-on of a changed script is refused to the owner in its own
 answer. A new version the Bot applies is a new file under a new name, never a change. An apply that turns a swapped job off says so in its
 reply (`turned_off`, counted only for a job that stays: one a renamed type replaces is
 the `added` job), as it says a new script waits for the owner. A resolver error on a refresh

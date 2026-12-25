@@ -262,12 +262,15 @@ def run_script_sandboxed(
             script_body = _read_script_body(file_path_str)
         except ValueError as exc:
             if expected_sha256:
+                from kiro_crew.hooks import FileTooLargeError as _TooLarge
+
                 # A page-pinned body it cannot read: the integrity refusal, not a failure.
                 return {
                     "status": "error",
                     "error": CHANGED_ERROR,
                     "integrity_refused": True,
-                    "missing": True,
+                    # Over the read cap is a change; any other read failure is gone.
+                    "missing": not isinstance(exc.__cause__, _TooLarge),
                 }
             return {"status": "error", "error": f"Script unreadable: {exc}"}
         if expected_sha256 and verified_body(file_path_str, expected_sha256, script_body)[1]:

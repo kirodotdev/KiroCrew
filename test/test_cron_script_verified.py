@@ -213,6 +213,30 @@ def test_a_pinned_body_todays_policy_refuses_never_reaches_the_child(
     assert spawned == []
 
 
+@pytest.mark.parametrize("granted", [False, True], ids=["plain", "granted"])
+def test_a_pinned_file_over_the_read_cap_is_changed_not_missing(spawned, granted) -> None:
+    """Over the launcher's read cap no approved script reaches: a change the owner is
+    told of, never a gone file, and nothing starts."""
+    from kiro_crew.cron_script_grants import _MAX_GRANTED_SCRIPT_BYTES
+
+    path = _script(_GOOD + "#" * _MAX_GRANTED_SCRIPT_BYTES)
+    grant = {"secret_env": {"API_TOKEN": "vault:api"}} if granted else {}
+    result = run_script_sandboxed(
+        f"{path}:run",
+        "job11",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        expected_sha256=_digest(_GOOD),
+        **grant,
+    )
+    assert result == {
+        "status": "error",
+        "error": cron_script.CHANGED_ERROR,
+        "integrity_refused": True,
+        "missing": False,
+    }
+    assert spawned == []
+
+
 def test_an_unpinned_missing_file_still_raises(spawned) -> None:
     path = _script(_GOOD)
     path.unlink()

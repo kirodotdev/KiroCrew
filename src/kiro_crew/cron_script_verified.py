@@ -38,6 +38,10 @@ def verified_body(
         try:
             body = _read_script_body(file_path)
         except ValueError as exc:
+            from kiro_crew.hooks import FileTooLargeError
+
+            if isinstance(exc.__cause__, FileTooLargeError):
+                return None, CHANGED_ERROR  # over the cap no approved script reaches
             return None, f"Script unreadable: {exc}"
     if not hmac.compare_digest(hashlib.sha256(body).hexdigest(), expected_sha256):
         return None, CHANGED_ERROR

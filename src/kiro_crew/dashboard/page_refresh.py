@@ -252,6 +252,13 @@ def _file_state(spec: str) -> tuple[str, bytes | None]:
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 
     try:
+        # A link put at the name is a change whatever it points at: the approved
+        # file is a regular file. A leaf that cannot be inspected is missing.
+        if _spec_file(spec).is_symlink():
+            return "changed", None
+    except OSError:
+        return "missing", None
+    try:
         # The guarded reader: no link at the name, a regular file, bounded, and the
         # opened file must be inside crons/ (a stored spec can name anything).
         body = safe_read_file_bytes_nolink(
@@ -264,8 +271,7 @@ def _file_state(spec: str) -> tuple[str, bytes | None]:
     except Exception:
         body = None
     if body is None:
-        # A link put at the name is a change; anything else unreadable is not one.
-        return ("changed" if _spec_file(spec).is_symlink() else "missing"), None
+        return "missing", None
     want = _spec_file(spec).stem.rpartition("_")[2]
     return ("intact" if hashlib.sha256(body).hexdigest() == want else "changed"), body
 

@@ -836,10 +836,16 @@ def _deny_changed_script_locked(
     with self._file_lock():
         self._sync_for_write()
         hit = [j for j in self._jobs if j.id in job_ids and j.enabled]
+        before = [(j.last_status, j.last_error, j.fire_time_denied) for j in hit]
         for job in hit:
             job.last_status, job.last_error, job.fire_time_denied = "error", reason, True
         if hit:
-            self._save()
+            try:
+                self._save()
+            except BaseException:
+                for job, old in zip(hit, before):
+                    job.last_status, job.last_error, job.fire_time_denied = old
+                raise
         return copy.copy(hit[0]) if hit else None
 
 
@@ -852,8 +858,13 @@ def _keep_failure_dedup_locked(self: CronService, told: CronJob) -> None:
                 "error",
                 told.last_error,
             ):
+                before = job.last_failure_hash, job.last_failure_at
                 job.last_failure_hash, job.last_failure_at = (
                     told.last_failure_hash,
                     told.last_failure_at,
                 )
-                self._save()
+                try:
+                    self._save()
+                except BaseException:
+                    job.last_failure_hash, job.last_failure_at = before
+                    raise
