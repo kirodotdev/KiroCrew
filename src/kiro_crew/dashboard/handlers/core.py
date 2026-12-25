@@ -26,7 +26,7 @@ from aiohttp import web
 import kiro_crew
 import kiro_crew._facade_mirror as _facade_mirror
 import kiro_crew.config.resolution as _resolution
-from kiro_crew import aws_consent, beacon, edition, platform_compat, stt
+from kiro_crew import aws_consent, beacon, edition, platform_compat, served_dist, stt
 from kiro_crew.acp_backends import selectable_backend_values, selectable_stored_backend_values
 from kiro_crew.apps.manifest import KEBAB_RE
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX as _CU_MAX_SCREENSHOT_MAX_PX
@@ -151,7 +151,7 @@ from kiro_crew.validation import QUALIFIED_MODEL_PATTERN
 logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static"
-_DIST_DIR = _STATIC_DIR / "dist"
+_DIST_DIR = served_dist.dist_dir()
 _DIST_INDEX = _DIST_DIR / "index.html"
 # mtime-keyed cache of the SPA shell HTML.  Each request stat()s _DIST_INDEX
 # (cheap) and re-reads the file only when its mtime_ns differs from the cached
