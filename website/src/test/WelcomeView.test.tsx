@@ -40,6 +40,33 @@ describe('WelcomeView', () => {
     expect(last(12)).toBe('Good afternoon. Where should we start?')
     expect(last(17)).toBe('Good afternoon. Where should we start?')
     expect(last(18)).toBe('Good evening. Where should we start?')
+    expect(last(5)).toBe('Good morning. Where should we start?')
+  })
+
+  it('leaves the time-of-day greeting out before 05:00', () => {
+    const timed = [
+      'components.welcomeView.greeting_good_morning',
+      'components.welcomeView.greeting_good_afternoon',
+      'components.welcomeView.greeting_good_evening',
+    ]
+    const neutral = welcomeGreetingKeys(12).filter(k => !timed.includes(k))
+    for (const hour of [0, 2, 4]) {
+      expect(welcomeGreetingKeys(hour)).toEqual(neutral)
+    }
+  })
+
+  it('never shows good morning at 02:00, whatever Math.random picks', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 19, 2, 3))
+      vi.spyOn(Math, 'random').mockReturnValue(0.99)
+      renderWithProviders(<WelcomeView {...defaultProps} />)
+      const heading = screen.getByRole('heading', { level: 2 }).textContent
+      expect(heading).toBe(i18nT('components.welcomeView.greeting_good_to_see_you'))
+      expect(heading).not.toBe('Good morning. Where should we start?')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("draws the chat's agent greeting under the heading", () => {
