@@ -759,6 +759,27 @@ dashboard, but a rollback to one of those versions shows the template page); the
 does not make the Bot not whole. At most `instance.MAX_RETAINED_VERSIONS` + 1 pins are
 read per Bot, whatever the archive installed.
 
+A page can declare refresh scripts (its package's `refresh` list, see
+[Refresh scripts follow the version in force](#refresh-scripts-follow-the-version-in-force)).
+The import's page gate
+(`portability_bot_stores._page_of`) validates them with the rest of the package, under
+today's policy (`validate_package`), and the digest it compares covers them, so a page
+is written with the scripts its record pinned or not at all. The import runs no script
+and adds no cron job for one. Where the stores step writes a Bot's current page from a
+record or a package the archive carried (`_install_dashboard`, and
+`_kept_pinned_record` after it published the carried package), it counts the page's
+`refresh` entries (`_note_page_scripts`) and the import names them: the Bot's
+`page_scripts_off` notice, `page_scripts` on its row, one `items` line with the count
+and the summary's `bot_page_scripts_off` (see [config](config.md)). A page rebuilt for
+a kept record from a package already here is not counted, and neither is a retained
+version's page. The jobs are the page sync's to add (`dashboard.page_refresh.sync`):
+a script this install's cron store has no job for, or a changed one, gets a job that is
+off until the owner turns it on in Schedule, and a job that already runs the same
+script keeps its on or off state, with the interval the page gives. A cron job the
+archive carried for such a script goes through the import's cron check with every
+other carried job (`portability_vetting._sanitize_cron_text`, which pauses a job that
+runs a command or script).
+
 ## There is no structure lock
 
 A Bot's page changes only through its own `dashboard_apply`, `dashboard_rollback` and

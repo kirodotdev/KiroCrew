@@ -77,6 +77,8 @@ class Units:
         self.archive_stems: set[str] = set()
         # Notices a unit hands back through its ``notices`` out-parameter, by unit.
         self.notices: dict[str, dict[str, list[str]]] = {}
+        # Refresh-script counts the stores step hands back through ``page_scripts``.
+        self.page_scripts: dict[str, int] = {}
         self.modules: dict[str, types.ModuleType] = {}
         for unit, funcs in {
             "portability_bot_bindings": (
@@ -175,6 +177,7 @@ class Units:
         allow_unpinned,
         owned_slugs,
         notices=None,
+        page_scripts=None,
         not_carried=False,
         carried_slugs=None,
         withheld_for=(),
@@ -186,12 +189,14 @@ class Units:
             bots=bots,
             owned_slugs=owned_slugs,
             notices=notices,
+            page_scripts=page_scripts,
             carried_slugs=carried_slugs,
             withheld_for=withheld_for,
             not_carried_for=not_carried_for,
         )
         for name, listed in self.notices.get("install_bot_stores", {}).items():
             notices.setdefault(name, []).extend(listed)
+        page_scripts.update(self.page_scripts)
         return [PartOutcome(b.name, "dashboard", "restored") for b in bots] + [
             o for b in bots for o in self.extra.get(f"dashboard:{b.name}", [])
         ]
@@ -396,6 +401,37 @@ class TestOrder:
             "bot Atlas (notice: runs_on_user_agent)",
             "bot Atlas (notice: older_pages_not_restored)",
         ]
+        assert "refused_merges" not in summary
+        assert "bot_page_scripts_off" not in summary
+
+    def test_the_stores_steps_page_script_count_is_named_once_with_its_count(
+        self, tmp_path, dest, monkeypatch, fake_replace
+    ):
+        # The stores step hands back, by Bot name, how many refresh scripts the page it
+        # wrote declares. Such a Bot gets the notice, the count on its row, one line
+        # with the count, and its name in ``bot_page_scripts_off``. A Bot with none
+        # has no key on its row and no line. The notice does not make a Bot not whole.
+        units = Units(monkeypatch, [_bot("Atlas"), _bot("Bea")])
+        units.notices = {"install_bot_stores": {"Atlas": ["older_pages_not_restored"]}}
+        units.page_scripts = {"Atlas": 2}
+        summary = _replace(
+            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas", "Bea")}
+        )
+        assert units.args["install_bot_stores"]["page_scripts"] == {"Atlas": 2}
+        rows = {row["bot"]: row for row in summary["bots"]}
+        assert rows["Atlas"]["notices"] == ["older_pages_not_restored", "page_scripts_off"]
+        assert rows["Atlas"]["page_scripts"] == 2
+        assert rows["Bea"]["notices"] == []
+        assert "page_scripts" not in rows["Bea"]
+        scripts_line = (
+            "bot Atlas (page scripts: 2, from the archive; a new or changed one is off "
+            "until you turn it on in Schedule)"
+        )
+        assert [line for line in summary["items"] if line.startswith("bot ")] == [
+            "bot Atlas (notice: older_pages_not_restored)",
+            scripts_line,
+        ]
+        assert summary["bot_page_scripts_off"] == ["Atlas (2)"]
         assert "refused_merges" not in summary
 
     def test_no_notice_for_what_is_still_here(self, tmp_path, dest, monkeypatch, fake_replace):

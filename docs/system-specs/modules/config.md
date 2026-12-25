@@ -2627,9 +2627,16 @@ agent file of its name (`restore_crewmate_files(notices=...)`, see
 is in place (or it runs its template) and some retained version of the Bot's dashboard
 pins a page the import could not rebuild, so a rollback to it shows
 the template page (`install_bot_stores(notices=...)`, see
+[dashboard instances](dashboard-instances.md)); `page_scripts_off` when the stores
+step wrote, from a record or a package the archive carried, a dashboard page that
+declares refresh scripts (`install_bot_stores(page_scripts=...)`, see
 [dashboard instances](dashboard-instances.md))) adds one `items` line, does not make
 the Bot not whole and does not touch `refused_merges`; the steps' notices reach the
-row through `_notices_for`, crewmate-file notices first. A
+row through `_notices_for`, crewmate-file notices first, and `_write_summary` appends
+`page_scripts_off` from the stores step's count. That notice's line gives the count
+in place of the bare word, its row carries `page_scripts` (the count; no other row
+has the key), and the summary's `bot_page_scripts_off` lists each such Bot as
+`<Bot> (<count>)`, which the Portability tab shows beside the link to Schedule. A
 whole Bot with no notice adds no line. An archive whose manifest lacks `bot_stores`
 and whose config names at least one Bot other than `default` sets
 `bot_dashboards_not_carried` and adds one line saying Bot dashboards were not

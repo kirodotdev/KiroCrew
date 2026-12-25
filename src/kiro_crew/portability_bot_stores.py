@@ -539,6 +539,26 @@ def _write_page(slug: str, content: str) -> str:
     return ""
 
 
+def _note_page_scripts(bot: ImportedBot, content: str, counts: dict[str, int] | None) -> None:
+    """Count the refresh scripts of the page just written for *bot* into *counts*.
+
+    *content* is the canonical page :func:`_page_of` passed and :func:`_write_page`
+    wrote, so its ``refresh`` key, when present, is the validated list
+    (``dashboard_refresh.validate_refresh``). Called only where the page's record or
+    its package came from the archive; a page rebuilt for a kept record from a package
+    this install already had is not counted. A page that declares none adds no entry.
+    Nothing here runs a script or adds a cron job for one: the gateway's page sync
+    (``dashboard.page_refresh``) adds a job, switched off, for a script that is new or
+    changed here, and keeps the on or off state of a job that runs the same script.
+    """
+    if counts is None:
+        return
+    raw = _decoded(content)
+    refresh = raw.get("refresh") if isinstance(raw, dict) else None
+    if isinstance(refresh, list) and refresh:
+        counts[bot.name] = len(refresh)
+
+
 def _page_missing(slug: str, digest: str) -> bool:
     """Whether *slug* has no page snapshot for *digest*; ``False`` when that cannot be told."""
     from kiro_crew.dashboard_templates import instance
@@ -1228,6 +1248,7 @@ def _restore_kept_records_artifact(
     stage: Path,
     index: BoundIndex,
     notices: dict[str, list[str]] | None = None,
+    page_scripts: dict[str, int] | None = None,
 ) -> PartOutcome:
     """This Bot's dashboard record is kept; bring back the artifact it pins if absent.
 
@@ -1255,6 +1276,10 @@ def _restore_kept_records_artifact(
     carried package published add-only. A ``kept`` row becomes ``restored`` when either
     brought something back. A retained page that could not be is only the
     ``older_pages_not_restored`` notice.
+
+    A current page written from the package the archive carried has its refresh
+    scripts counted into *page_scripts* (:func:`_note_page_scripts`); a page rebuilt
+    from an ``artifacts/<P>/`` already here, and a retained version's page, are not.
     """
     from kiro_crew.artifacts import slug_is_well_formed
     from kiro_crew.dashboard_templates import instance
@@ -1278,7 +1303,7 @@ def _restore_kept_records_artifact(
     if not digest or not slug_is_well_formed(package):
         return kept
     pin = (package, version, digest)
-    found = _kept_pinned_record(snap, mc, bot, stage, index, pin)
+    found = _kept_pinned_record(snap, mc, bot, stage, index, pin, page_scripts)
     page_in_place = found.status == "restored" or (
         found.status == "kept" and not _page_missing(bot.slug, digest)
     )
@@ -1296,8 +1321,13 @@ def _kept_pinned_record(
     stage: Path,
     index: BoundIndex,
     pin: tuple[str, int, str],
+    page_scripts: dict[str, int] | None = None,
 ) -> PartOutcome:
-    """The kept record pinning *pin*: bring back its package, or its page, when missing."""
+    """The kept record pinning *pin*: bring back its package, or its page, when missing.
+
+    Only the page written from the package the archive carried is counted into
+    *page_scripts* (:func:`_note_page_scripts`).
+    """
     package, version, digest = pin
     kept = PartOutcome(bot.name, "dashboard", "kept")
 
@@ -1331,7 +1361,11 @@ def _kept_pinned_record(
         if reason == "exists":
             # An artifacts/<P> appeared since there was none: judged as one here.
             return from_here()
-    return outcome(reason or _write_page(bot.slug, content))
+    reason = reason or _write_page(bot.slug, content)
+    if not reason:
+        # The page in force now holds the archive's bytes, so its scripts are named.
+        _note_page_scripts(bot, content, page_scripts)
+    return outcome(reason)
 
 
 class _Staged:
@@ -1477,6 +1511,7 @@ def _install_dashboard(
     *,
     owned: bool,
     notices: dict[str, list[str]] | None = None,
+    page_scripts: dict[str, int] | None = None,
 ) -> PartOutcome:
     """Install the record, and the package it pins when that one may be published.
 
@@ -1500,6 +1535,11 @@ def _install_dashboard(
     (:func:`_retained_pages`); for a record that runs its template that package is
     published add-only first. Neither changes the row; a page that could not be
     brought back is the Bot's ``older_pages_not_restored`` notice.
+
+    Once the installed record's page is written, its refresh scripts are counted into
+    *page_scripts* (:func:`_note_page_scripts`): the record came from the archive,
+    whichever package the page was written from. A kept record is counted as
+    :func:`_restore_kept_records_artifact` says.
     """
     slug = bot.slug
     dest_member = (MEMBERS_DIR_NAME, slug)
@@ -1511,7 +1551,7 @@ def _install_dashboard(
     if os.path.lexists(mc.joinpath(*dest_dash)):
         if not owned:
             return _present(bot, "dashboard", owned)
-        return _restore_kept_records_artifact(snap, mc, bot, stage, index, notices)
+        return _restore_kept_records_artifact(snap, mc, bot, stage, index, notices, page_scripts)
     try:
         staged = _stage_dashboard(snap, mc, bot, stage, index, owned=owned)
     except _FAILURES:
@@ -1565,9 +1605,11 @@ def _install_dashboard(
         served = _template_served(slug)
         _retained_pages(snap, mc, bot, stage, index, staged.pin, owned=owned, notices=notices)
         return row("restored") if served else row("page_not_rebuilt", "artifact_missing")
-    page = staged.page or _write_page(slug, staged.checked or staged.here)
+    content = staged.checked or staged.here
+    page = staged.page or _write_page(slug, content)
     if page:
         return row("page_not_rebuilt", page)
+    _note_page_scripts(bot, content, page_scripts)
     _retained_pages(snap, mc, bot, stage, index, staged.pin, owned=owned, notices=notices)
     return row("restored")
 
@@ -1677,6 +1719,7 @@ def _install_one(
     for_this_bot: bool = True,
     not_carried: bool = False,
     notices: dict[str, list[str]] | None = None,
+    page_scripts: dict[str, int] | None = None,
 ) -> list[PartOutcome]:
     def absent(part: str) -> PartOutcome:
         return _absent(mc, bot, part, owned=owned, not_carried=not_carried)
@@ -1697,7 +1740,9 @@ def _install_one(
         logger.warning("import: no stage for %r's stores", bot.slug, exc_info=True)
         return _failed_rows(bot, has_dash, briefs, absent)
     dashboard = (
-        _install_dashboard(snap, mc, bot, stage, index, owned=owned, notices=notices)
+        _install_dashboard(
+            snap, mc, bot, stage, index, owned=owned, notices=notices, page_scripts=page_scripts
+        )
         if has_dash
         else absent("dashboard")
     )
@@ -1717,6 +1762,7 @@ def install_bot_stores(
     allow_unpinned: bool,
     owned_slugs: frozenset[str] | None = None,
     notices: dict[str, list[str]] | None = None,
+    page_scripts: dict[str, int] | None = None,
     not_carried: bool = False,
     carried_slugs: frozenset[str] | None = None,
     withheld_for: Collection[str] = (),
@@ -1759,6 +1805,12 @@ def install_bot_stores(
     *notices*, when given, is filled by Bot name with the notices this step raises
     (:data:`OLDER_PAGES_NOTICE` when a retained dashboard version's page could not be
     brought back); the caller merges them into each row.
+
+    *page_scripts*, when given, is filled by Bot name with the number of refresh
+    scripts the dashboard page this step wrote declares, for a page whose record or
+    package came from the archive (:func:`_note_page_scripts`); a Bot whose page
+    declares none has no entry. The caller reports it as the ``page_scripts_off``
+    notice.
     """
     from kiro_crew.snapshot import _staging_is_pinned
 
@@ -1785,6 +1837,7 @@ def install_bot_stores(
                     for_this_bot=carried and bot.name not in withheld_for,
                     not_carried=not_carried or bot.name in not_carried_for,
                     notices=notices,
+                    page_scripts=page_scripts,
                 )
             )
         except Exception:

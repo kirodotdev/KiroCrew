@@ -1235,7 +1235,8 @@ async def test_s2d_a_withheld_thread_the_install_still_holds_is_already_here(
         doc["memory_stores"].pop(atlas.store)
         return doc
 
-    update_config_locked(mc / "config.json", mutate=_drop)
+    # An ordinary save refuses to drop the only named store; this one drops it on purpose.
+    update_config_locked(mc / "config.json", mutate=_drop, allow_bot_loss=True)
     _invalidate_config_cache()
 
     summary = apply_import_zip(archive, mode="merge")

@@ -95,12 +95,18 @@ REASONS: tuple[str, ...] = (
 #: some retained dashboard versions have no page after the import, so a rollback to one
 #: shows the template page. ``runs_on_user_agent``: a Bot new here runs on the agent of
 #: its name in the person's Kiro agents folder, not on a file from the archive.
+#: ``page_scripts_off``: the dashboard page this import put in force for the Bot, from a
+#: record or a package the archive carried, declares refresh scripts. The import runs
+#: none and adds no job for one; the gateway's page sync adds a job, switched off, for a
+#: script that is new or changed here and keeps the on or off state of a job that
+#: already runs the same script (``dashboard.page_refresh``).
 NOTICES: tuple[str, ...] = (
     "starting_abilities_only",
     "rules_not_carried",
     "goals_not_carried",
     "older_pages_not_restored",
     "runs_on_user_agent",
+    "page_scripts_off",
 )
 
 #: The archive tree an instance export carries a Bot's pinned package under

@@ -105,6 +105,11 @@ _RECORD_NOTICES: tuple[tuple[str, str], ...] = (
     ("member-goals", "goals_not_carried"),
 )
 
+#: The notice of a Bot whose dashboard page, put in force by this import from a record
+#: or a package the archive carried, declares refresh scripts. Its ``items`` line and
+#: the row's ``page_scripts`` carry the count.
+PAGE_SCRIPTS_NOTICE = "page_scripts_off"
+
 
 def _clip(text: object) -> str:
     from kiro_crew import portability
@@ -1194,13 +1199,16 @@ def _row(
     roster: str,
     *,
     in_roster: bool,
+    page_scripts: int = 0,
 ) -> dict[str, Any]:
     """One ``summary["bots"]`` row.
 
     Every part's status, ``part_reasons`` (part -> the reason of that status, ``""``
     when none), the merged ``reasons`` list (kept for older readers), the notices and
     ``in_roster`` (the installed config holds the Bot after the import; ``False`` also
-    when that config could not be read, so it is known only when ``True``).
+    when that config could not be read, so it is known only when ``True``). A Bot with
+    the ``page_scripts_off`` notice also has ``page_scripts``, the number of refresh
+    scripts its imported dashboard page declares; any other row has no such key.
     """
     row: dict[str, Any] = {"bot": _clip(name), "slug": _clip(slug)}
     # Every part, so a Bot that is not whole shows which: ``none`` where no unit reported
@@ -1215,6 +1223,8 @@ def _row(
     row["reasons"] = reasons
     row["notices"] = notices
     row["in_roster"] = in_roster
+    if page_scripts:
+        row["page_scripts"] = page_scripts
     return row
 
 
@@ -1295,6 +1305,9 @@ def restore_bots(
     least one Bot, and ``bot_binding_claims_unread`` only when the archive holds more
     binding files than the import examines
     (``portability_bot_bindings.MAX_CLAIM_FILES``).
+    ``bot_page_scripts_off`` is written only when the stores step wrote, for a listed
+    Bot, a dashboard page that declares refresh scripts: one ``<Bot> (<count>)``
+    string per such Bot, beside that Bot's ``page_scripts_off`` notice.
     ``PreparedBots.unproven_files`` is set right after the crewmate
     step, so it holds also when a later step fails. Never raises: a failure of the
     whole step sets ``bots_failed`` to the exception's class name, with an items line.
@@ -1360,6 +1373,8 @@ def _restore_bots(
     # Each unit's call runs inside the capture, so one that raises costs that part
     # of every Bot, reported, and never the steps after it.
     store_notices: dict[str, list[str]] = {}
+    # Bot name -> how many refresh scripts the dashboard page the stores step wrote declares.
+    page_scripts: dict[str, int] = {}
     outcomes += _per_bot(
         imported,
         {"dashboard": "not_restored", "briefing": "not_restored"},
@@ -1370,6 +1385,7 @@ def _restore_bots(
             allow_unpinned=allow_unpinned,
             owned_slugs=owned,
             notices=store_notices,
+            page_scripts=page_scripts,
             # The export left every Bot's member stores out (a linked ``members``
             # root, or a linked ``config.json``): a Bot with no carried store is then
             # not one that had none.
@@ -1448,6 +1464,7 @@ def _restore_bots(
         records,
         manifest,
         archive_bots=bots.archive_bots,
+        page_scripts=page_scripts,
     )
 
 
@@ -1588,6 +1605,7 @@ def _write_summary(
     manifest: Mapping[str, Any],
     *,
     archive_bots: bool,
+    page_scripts: Mapping[str, int] | None = None,
 ) -> None:
     by_bot: dict[str, list[PartOutcome]] = {}
     for outcome in outcomes:
@@ -1597,6 +1615,8 @@ def _write_summary(
     imported = {bot.name for bot in bots.bots}
     rows: list[dict[str, Any]] = []
     lines: list[str] = []
+    # ``<Bot> (<count>)`` for each listed Bot whose imported page declares refresh scripts.
+    scripts_off: list[str] = []
     any_refused = False
     more = 0
     for name in sorted(by_bot, key=lambda n: (n.casefold(), n)):
@@ -1612,8 +1632,21 @@ def _write_summary(
         slug = bots.slugs.get(name, "")
         # A notice says what an imported Bot arrived without; a skipped Bot has its row.
         notices = _notices_for(name, slug, abilities, records) if name in imported else []
+        # The stores step counted the refresh scripts of the page it wrote for this Bot.
+        scripts = (page_scripts or {}).get(name, 0) if name in imported else 0
+        if scripts:
+            notices.append(PAGE_SCRIPTS_NOTICE)
+            scripts_off.append(f"{_clip(name)} ({scripts})")
         rows.append(
-            _row(name, slug, parts, notices, bots.roster_status, in_roster=name in bots.in_roster)
+            _row(
+                name,
+                slug,
+                parts,
+                notices,
+                bots.roster_status,
+                in_roster=name in bots.in_roster,
+                page_scripts=scripts,
+            )
         )
         if not whole:
             missing = _missing_text(parts)
@@ -1629,8 +1662,19 @@ def _write_summary(
                 f"{bots.moved_stores[name]})"
             )
         for notice in notices:
+            if notice == PAGE_SCRIPTS_NOTICE:
+                # One line with the count and where the scripts wait, not the bare word.
+                lines.append(
+                    f"bot {_clip(name)} (page scripts: {scripts}, from the archive; a new "
+                    "or changed one is off until you turn it on in Schedule)"
+                )
+                continue
             lines.append(f"bot {_clip(name)} (notice: {notice})")
     summary["bots"] = rows
+    if scripts_off:
+        # A name list in the form of the import's switched-off lists (``paused_crons``):
+        # the Portability tab names these Bots beside the link to Schedule.
+        summary["bot_page_scripts_off"] = scripts_off
     if more > 0:
         summary["bots_more"] = more
         lines.append(f"bots ({more} more not listed)")

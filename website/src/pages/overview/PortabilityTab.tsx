@@ -252,8 +252,8 @@ function joinWithMore(names: string[], more: number): string {
 
 /**
  * One of the summary's name lists (`disabled_hooks`, `paused_crons`, `unrunnable_crons`,
- * `disabled_mcp_servers`, `mcp_servers_left_on`) as "a, b, and N more"; empty when
- * the server sent no such list or it names nothing.
+ * `disabled_mcp_servers`, `mcp_servers_left_on`, `bot_page_scripts_off`) as "a, b, and
+ * N more"; empty when the server sent no such list or it names nothing.
  */
 function switchedOffNames(raw: unknown): string {
   const { names } = refusedItems(raw)
@@ -652,6 +652,9 @@ export default function PortabilityTab() {
         if (disabledServers) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_mcp_servers_disabled'), 'mcp', disabledServers))
         const serversLeftOn = switchedOffNames(summary.mcp_servers_left_on)
         if (serversLeftOn) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_mcp_servers_left_on'), 'mcp', serversLeftOn))
+        // Bots whose imported Dashboard page declares refresh scripts, each as "name (count)".
+        const pageScripts = switchedOffNames(summary.bot_page_scripts_off)
+        if (pageScripts) warnings.push(switchedOffLine(i18nT('pages.overview.portabilityTab.import_bot_page_scripts_off'), 'schedule', pageScripts))
         const installedFiles = keptSettingsFiles(summary.settings_installed)
         if (installedFiles.length) {
           // Picked in Replace: the archive's files replaced this install's. Otherwise they

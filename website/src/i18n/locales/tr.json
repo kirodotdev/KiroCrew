@@ -17144,6 +17144,7 @@
         "import_memory_only_hint": "Yalnızca belleği içe aktarır. Değiştir seçeneğiyle kullanılamaz.",
         "import_memory_title": "Belleği içe aktar",
         "import_reloading_display_settings": "İçe aktarma tamamlandı — görüntü ayarlarınızı uygulamak için yeniden yükleniyor…",
+        "import_bot_page_scripts_off": "Arşivden gelen pano sayfası betikleri, Bot’a göre: {{names}}. Yeni veya değiştirilmiş bir betik, siz onu “{{link}}” sayfasında açana kadar kapalı kalır.",
         "import_settings_kept": "Bu kurulum şunları kendi haliyle korudu: {{files}}. Bunların yerine arşivdekileri kullanmak için modu “Değiştir” yapın, “Ayarlarımı ve kancalarımı da arşivdekilerle değiştir” kutusunu işaretleyin ve yeniden içe aktarın. “Değiştir” önce bu kurulumu yedekler.",
         "import_settings_kept_in_replace": "Bu kurulum şunları kendi haliyle korudu: {{files}}. Bunların yerine arşivdekileri kullanmak için “Ayarlarımı ve kancalarımı da arşivdekilerle değiştir” kutusunu işaretleyin ve yeniden içe aktarın.",
         "import_settings_kept_replace": "Bu kurulum şunları kendi haliyle korudu: {{files}}. Bunların yerine arşivdekileri kullanmak için “Dosya seç” yanındaki “Birleştir” seçeneğini “Değiştir” yapın ve yeniden içe aktarın. “Değiştir” önce bu kurulumu yedekler, ardından ayarlarının üzerine arşivdekileri yazar.",
