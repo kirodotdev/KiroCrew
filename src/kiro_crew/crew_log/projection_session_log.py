@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import EllipsisType
 
+from kiro_crew.crew_log.errors import CODE_BAD_HEADER, CODE_NO_LEDGER, CrewLogError
 from kiro_crew.crew_log.schema import KIND_SESSION
 from kiro_crew.crew_log.store import (
     CrewLog,
@@ -30,7 +31,20 @@ def open_session_log(session_id: str) -> CrewLog | None:
         if listing_held(session_id):
             raise _unread_listed(session_id, "log")
         return None
-    return CrewLog.open(KIND_SESSION, session_id)
+    held = listing_held(session_id)
+    listed = segment_paths(KIND_SESSION, session_id) if held else None
+    try:
+        return CrewLog.open(KIND_SESSION, session_id)
+    except CrewLogError as exc:
+        # Its segments went between the check above and the open: retention emptying it,
+        # or unlinking the segment the open took its header from. A log that reads as
+        # missing or badly headed while every segment stays is its own damage and keeps
+        # its error.
+        if held and exc.code in (CODE_NO_LEDGER, CODE_BAD_HEADER):
+            now = segment_paths(KIND_SESSION, session_id)
+            if now != listed or (exc.code == CODE_NO_LEDGER and not now):
+                raise _unread_listed(session_id, "log") from None
+        raise
 
 
 def _log_identity(handle: CrewLog) -> tuple[str | None, int | None, int | None]:

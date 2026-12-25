@@ -144,10 +144,22 @@ export interface DesktopAgentState {
   speak_replies: boolean
   /** The gateway's answer for the Ask Kiro Crew feature preview. */
   preview: boolean
+  /** The duplex voice provider the owner picked, by name. Absent with none. */
+  duplex_voice?: string
+  /** False while transcription is switched off, or who may listen could not be read. An older gateway does not say. */
+  voice_input?: boolean
   /** The current desktop chat, empty when there is none yet. */
   slot: string
   session_key: string
   run: DesktopAgentRun
+}
+
+/** The duplex voice providers this edition has (none in core), and the one the owner picked. */
+export interface DuplexVoiceChoice {
+  chosen: string
+  /** The label of a recorded provider this edition lacks. Nothing hears the microphone for it. */
+  missing?: string
+  providers: unknown
 }
 
 /** The answer to `POST /api/computer-use/desktop-agent/addressed`. */
@@ -181,8 +193,6 @@ export interface ComputerUseLiveRefusal {
 export type ComputerUseSetupState =
   | 'disabled'
   | 'not_configured'
-  | 'installing'
-  | 'install_failed'
   | 'validating'
   | 'ready'
   | 'temporarily_unavailable'
@@ -193,11 +203,8 @@ export type ComputerUseSetupState =
  *  on: that stays the keystone enable behind `PUT /api/computer-use/config`. The
  *  private desktop's Start and Stop write only its own keystone key. */
 export type ComputerUseSetupAction =
-  | 'install'
   | 'verify'
-  | 'restart_driver'
   | 'reset'
-  | 'use_builtin_driver'
   | 'start_private_desktop'
   | 'stop_private_desktop'
 
@@ -224,7 +231,7 @@ export interface ComputerUsePrivateDesktop {
 }
 
 export interface ComputerUseSetupStep {
-  id: 'install' | 'session' | 'verify' | 'ready'
+  id: 'verify' | 'ready'
   status: 'done' | 'current' | 'pending' | 'failed' | 'not_applicable'
 }
 
@@ -238,7 +245,7 @@ export type ComputerUseSessionCause = 'nobody_signed_in' | 'other_user_at_consol
 export interface ComputerUseSetupDoc {
   state: ComputerUseSetupState
   platform: 'macos' | 'windows' | 'linux' | 'unknown'
-  driver: { kind: 'upstream' | 'native' | 'none'; version: string; installed: boolean; healthy: boolean }
+  driver: { kind: 'native' | 'none'; installed: boolean }
   /** `cause` says why a session was refused, from a closed set ("" otherwise). */
   session: { kind: 'x11' | 'wayland' | 'windows_interactive' | 'session0' | 'aqua' | 'none'; detail: string; cause: ComputerUseSessionCause | '' }
   capabilities: {
@@ -253,12 +260,9 @@ export interface ComputerUseSetupDoc {
   steps: ComputerUseSetupStep[]
   /** One plain sentence saying what the user should do next, or empty. */
   user_action: string
-  progress: { last_step: string }
   /** What is wrong now (failure states only); null otherwise. Failure reasons
    *  never travel in `limitations`, which holds standing platform limits. */
   problem?: { code: string; message: string; recoverable: boolean } | null
-  /** How the system stopped the upstream driver at launch ("" when it did not). */
-  blocked?: string
   /** Present only on a Linux gateway where the private desktop applies. */
   private_desktop?: ComputerUsePrivateDesktop
 }
@@ -317,6 +321,9 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     /** The panel's answer to a `desktop_agent_open` frame: whether the app showed it. */
     desktopAgentOpened: (id: string, opened: boolean) =>
       post('/api/computer-use/desktop-agent/opened', { id, opened }).then(j) as Promise<{ ok: true }>,
+    getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
+    setDuplexVoiceChoice: (provider: string) =>
+      put('/api/computer-use/desktop-agent/voice-provider', { provider }).then(j) as Promise<{ chosen: string }>,
     /** Whether an utterance the voice session heard was meant for the agent. Every
      *  failure reads as `none`, a check past `ADDRESSED_DEADLINE_MS` included: an
      *  utterance nobody judged is not taken. */

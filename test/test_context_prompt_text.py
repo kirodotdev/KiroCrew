@@ -136,6 +136,54 @@ class TestCurrentDateTimezone:
         assert lines["Asia/Shanghai"].endswith("10:26 CST (Asia/Shanghai)")
         assert lines["America/Chicago"].endswith("20:26 CST (America/Chicago)")
 
+    @pytest.mark.parametrize(
+        "turn",
+        [
+            {},
+            {"minimal_context": True},
+            {"needs_reinjection": True},
+            {"needs_reinjection": True, "minimal_context": True},
+            {"needs_reinjection": True, "is_new_session": True, "resumed": True},
+        ],
+        ids=["follow-up", "minimal", "after a compaction", "minimal, compacted", "resume"],
+    )
+    def test_every_later_message_names_the_date_once(self, tmp_path, turn):
+        """The agent prompt points at the line as its clock and zone."""
+        builder = self._make_builder(tmp_path)
+        turn = {"is_new_session": False, "session_key": "dashboard:t"} | turn
+        with patch("kiro_crew.cron.published_config_timezone", return_value="Asia/Tokyo"):
+            text, _ = builder.build_message("what day is it?", **turn)
+        dates = [ln for ln in text.splitlines() if ln.startswith("[CURRENT DATE]")]
+        assert len(dates) == 1 and "JST" in dates[0]
+
+    def test_a_later_message_carries_the_time_it_was_sent(self, tmp_path, monkeypatch):
+        """A chat in use keeps its conversation past midnight, and the date with it."""
+        from datetime import datetime, timedelta, timezone
+
+        import kiro_crew.context as context_mod
+
+        sent = datetime(2026, 12, 24, 23, 50, tzinfo=timezone.utc)
+
+        class _Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[override]
+                return sent.astimezone(tz)
+
+        monkeypatch.setattr(context_mod, "datetime", _Clock)
+        builder = self._make_builder(tmp_path)
+        lines = []
+        with patch("kiro_crew.cron.published_config_timezone", return_value="UTC"):
+            for minutes, first in ((0, True), (30, False)):
+                sent += timedelta(minutes=minutes)
+                text, _ = builder.build_message(
+                    "what day is it?", is_new_session=first, session_key="dashboard:t"
+                )
+                lines += [ln for ln in text.splitlines() if ln.startswith("[CURRENT DATE]")]
+        assert lines == [
+            "[CURRENT DATE] Thursday, 2026-12-24 23:50 UTC",
+            "[CURRENT DATE] Friday, 2026-12-25 00:20 UTC",
+        ]
+
 
 class TestLoadSteeringResources:
     """Tests for _load_steering_resources."""

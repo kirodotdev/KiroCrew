@@ -321,6 +321,7 @@ async def notify_if_crossed(
                     title=title,
                     body=text,
                     group_key=GROUP_KEY,
+                    waits_on_person=True,
                 )
             )
     except Exception:  # noqa: BLE001 - an alert miss must not break the usage refresh

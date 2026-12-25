@@ -314,6 +314,20 @@ class TestSurfaceChannelSession:
         assert slot.title == "Ship the thing"
         assert [m["content"] for m in slot.messages] == ["hi", "hello"]
 
+    @pytest.mark.parametrize(
+        "meta,agent", [({}, "shop-helper"), ({"agent": "sales-agent"}, "sales-agent")]
+    )
+    def test_a_line_without_an_agent_leaves_it_to_the_session_key(
+        self, dashboard_state: Any, meta: dict[str, str], agent: str
+    ) -> None:
+        """Else the tab starts the chat's session on the default agent."""
+        key = "whatsapp:shop-helper:direct:447700900000@s.whatsapp.net"
+        slot = channel_slots.surface_channel_session(
+            dashboard_state, _session(_safe_key(key)), meta, [], session_key=key
+        )
+        assert slot is not None
+        assert slot.agent == agent
+
     def test_binds_the_slot_to_the_real_channel_session_key(self, dashboard_state: Any) -> None:
         """The tab IS the conversation, not a picture of it: a reply typed in it
         runs on the channel's own session and lands in the channel transcript,
@@ -341,8 +355,9 @@ class TestSurfaceChannelSession:
             "wecom:crew_agent:direct:user_1",
         ],
     )
+    @pytest.mark.parametrize("meta", [{}, {"agent": "sales-agent"}])
     def test_an_unbound_survivor_is_healed_from_the_trusted_map(
-        self, dashboard_state: Any, live: str
+        self, dashboard_state: Any, live: str, meta: dict[str, str]
     ) -> None:
         """A slot surfaced unbound is rebound once the map can answer for its stem.
 
@@ -350,26 +365,30 @@ class TestSurfaceChannelSession:
         without a resolvable key stayed silent until someone re-linked it by hand.
         Parametrised across the reply-token-bound transports as well, because those go
         quiet on the same path and a Slack-only proof leaves them unestablished.
+
+        The key then names the agent too, for a line that names none: else the tab's next
+        message starts the chat's session on the default agent.
         """
         from kiro_crew.history import transcript_stem
+        from kiro_crew.messaging.link import session_key_agent
 
         assert channel_slots.is_channel_session_key(live), f"precondition: {live} is a channel key"
         stem = transcript_stem(live)
 
+        # The pass that cannot resolve the key leaves the slot unbound.
         created = channel_slots.surface_channel_session(
-            dashboard_state, _session(stem), {}, [], session_key=live
+            dashboard_state, _session(stem), meta, [], session_key=""
         )
-        assert created is not None and created.linked_session_key == live
-
-        # Exactly what an unresolvable-key surface leaves behind: the slot survives, unbound.
-        created.linked_session_key = ""
+        assert created is not None and created.linked_session_key == ""
+        assert created.agent == meta.get("agent", "")
         created._dirty = False
 
         channel_slots.surface_channel_session(
-            dashboard_state, _session(stem), {}, [], session_key=live
+            dashboard_state, _session(stem), meta, [], session_key=live
         )
         assert created.linked_session_key == live, "the trusted map answer did not heal the slot"
         assert created._dirty, "an unflagged heal is lost on restart, so the silence would repeat"
+        assert created.agent == meta.get("agent", session_key_agent(live))
 
     def test_a_slot_without_channel_provenance_is_never_rebound(self, dashboard_state: Any) -> None:
         """A NAME is not provenance, and the rebind reaches an existing slot whoever made it.

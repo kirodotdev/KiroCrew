@@ -18,6 +18,8 @@ The verbs speak the vocabulary the cloud sign-in already reads from kiro-cli:
   over a live session, so switching accounts is ``logout`` then ``login``. A
   company sign-in that lists several Kiro profiles never prompts: it keeps the
   profile already signed in with when listed, else the first, and names it.
+  ``login --api-key-stdin`` (and the cloud launcher's ``--api-key-receive`` /
+  ``--api-key-sealed``) signs in with a Kiro API key instead: ``cli_kas_api_key.py``.
 - ``whoami`` exits 0 and prints the identity when signed in, exits 1 when not;
   the text names the vault's profile ARN when it holds one; ``--format json`` prints
   the ``kiro-cli whoami --format json`` keys
@@ -166,6 +168,9 @@ def add_kas_login_parsers(sub: Any) -> None:
         default="",
         help="IAM Identity Center region (default: the Builder ID region)",
     )
+    from kiro_crew.cli_kas_api_key import add_api_key_flags
+
+    add_api_key_flags(login)
     whoami = sub.add_parser("whoami", help="Show which Kiro identity the vault is signed in as")
     whoami.add_argument("--format", default="text", choices=("text", "json"), help="Output format")
     sub.add_parser("logout", help="Remove every Kiro identity from Kiro Crew's vault")
@@ -296,6 +301,12 @@ def _logout(_args: argparse.Namespace) -> int:
 
 
 def _login(args: argparse.Namespace) -> int:
+    from kiro_crew.cli_kas_api_key import api_key_login
+
+    # A Kiro API key (``cli_kas_api_key``) needs no device code and no vault.
+    with_key = api_key_login(args)
+    if with_key is not None:
+        return with_key
     from kiro_crew.auth.bridge import default_token_store, describe_vault_identity
     from kiro_crew.auth.whoami import resolve_signed_in
 

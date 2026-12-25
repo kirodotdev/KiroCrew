@@ -308,6 +308,26 @@ def mark_context_overflowed(provider: object) -> None:
         pass
 
 
+async def leave_unanswered_prompt(provider: LLMProvider) -> None:
+    """Start an empty conversation when *provider*'s last prompt has no answer.
+
+    The agent may still answer it, and nothing tells that text from the next answer.
+    Claude Code also hands it to the model in one message with the next prompt. A turn
+    on the shared ``_bg`` conversation calls this once it holds the permit. A backend
+    without a reset on its live process, or one that fails it, is restarted.
+    """
+    if getattr(provider, "prompt_unanswered", False) is not True:
+        return
+    session = cast(Any, provider)
+    try:
+        await session.new_conversation()
+    except Exception as exc:
+        logging.getLogger("kiro_crew.session").warning(
+            "No new background conversation after an unanswered prompt; restarting it: %s", exc
+        )
+        await session.restart()
+
+
 class _ProviderBgSession:
     """``AcpSessionHandle``-compatible handle over the shared background entry.
 
@@ -382,6 +402,7 @@ class _ProviderBgSession:
             stream_kwargs: dict[str, Any] = {"allow_image": allow_image}
             if prompt_gate is not None:
                 stream_kwargs["prompt_gate"] = prompt_gate
+            await leave_unanswered_prompt(self._sess.provider)
             async for event in self._sess.provider.stream(message, **stream_kwargs):
                 yield event
         finally:

@@ -13,7 +13,7 @@ scans. It is kept, exactly as before, unless Crew can show nothing is lost:
 
 * an ``inclusion: auto`` file is one KAS may never deliver (it skips one with no
   ``description``), while the entry delivers it. So every file that might be
-  ``auto``, read as text, not front matter, is named by its own path in the
+  ``auto``, by its front matter's ``inclusion`` value, is named by its own path in the
   entry's place, and KAS reads just those on every turn. A dot-named one is left
   out: the entry's glob never matched it. The entry stays when KAS might read a
   path otherwise, or with less of its resource budget than the entry gave it: a
@@ -34,6 +34,7 @@ import os
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from kiro_crew.acp.kas_skill_scope import _kas_reading
 from kiro_crew.bounded_read import bounded_read
 
 _FILE_SCHEME = "file://"
@@ -90,11 +91,22 @@ def _may_be_auto(path: Path) -> bool:
             data = bounded_read(handle, _MAX_FILE_BYTES + 1)
     except OSError:
         return True
-    text = data.decode("utf-8", errors="replace").casefold()
+    text = data.decode("utf-8", errors="replace")
     # KAS reads YAML and JSON escapes, so `inclusion: "\x61uto"` is `auto` with no
     # literal word. Any backslash before KAS's first closing `\n---` counts as maybe.
-    front = text.split("\n---", 1)[0]
-    return len(data) > _MAX_FILE_BYTES or "\\" in front or ("inclusion" in text and "auto" in text)
+    front = text.split("\n---", 1)[0].casefold()
+    if len(data) > _MAX_FILE_BYTES or "\\" in front:
+        return True
+    if "inclusion" not in front or "auto" not in front:
+        return False
+    # Both words are there: only the parsed value tells a key from a comment or
+    # another key's text. Front matter Crew cannot read as KAS does counts as maybe,
+    # and so does a value that is not text.
+    reading = _kas_reading(text)
+    if reading.mapping is None:
+        return reading.unproven
+    value = reading.mapping.get("inclusion", "")
+    return not isinstance(value, str) or "auto" in value.casefold()
 
 
 def _maybe_auto_files(tree: Path) -> list[Path] | None:

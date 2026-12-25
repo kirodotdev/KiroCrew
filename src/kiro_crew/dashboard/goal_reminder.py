@@ -838,6 +838,7 @@ def member_has_session_tools(member: str) -> bool:
 #: The run-log line of a check-in whose idle thread holds queued messages that
 #: will send on their own (a drain held for child work, memory preparation).
 QUEUE_WAITS_SKIP = "skipped: the Bot's queued messages wait to run"
+BUSY_SKIP = "skipped: the Bot is busy"
 
 
 def _idle_thread(state: Any, slot_key: str, member: str) -> tuple[Any, str]:
@@ -859,7 +860,7 @@ def _idle_thread(state: Any, slot_key: str, member: str) -> tuple[Any, str]:
     ):
         return None, "skipped: the Bot's thread is not open"
     if slot.running:
-        return None, "skipped: the Bot is busy"
+        return None, BUSY_SKIP
     if holds_sendable_entry(getattr(slot, "_queue", None)):
         return None, QUEUE_WAITS_SKIP
     return slot, ""
@@ -914,14 +915,10 @@ async def _load_thread(state: Any, slot_key: str) -> str:
     return ""
 
 
-async def fire(state: Any, job: Any) -> str:
-    """Run one check-in for *job*'s crewmate; returns a one-line outcome for the run log."""
-    from kiro_crew.dashboard.mate_welcome import (
-        dispatch_hidden_turn,
-        hidden_turn_language,
-        with_language,
-    )
-
+async def _check_in_target(state: Any, job: Any) -> Any:
+    """``(cadence, slug, member, binding, goals)`` for a check-in that should run now,
+    else its one-line skip outcome: not a check-in, no Bot thread, its switch off or
+    no goal, or the Bot paused."""
     cadence = cadence_of(job)
     if cadence is None:
         return "skipped: not a goal check-in"
@@ -945,16 +942,111 @@ async def fire(state: Any, job: Any) -> str:
         return "skipped: goal record unreadable"
     if not rec["schedules"].get(cadence) or not member_goals.has_goal(rec):
         return "skipped: switch off or no goal"
-    slot_key = binding.get("slot_key", "")
     from kiro_crew import bot_pause, crew_pause
 
     await crew_pause.ensure_loaded()
-    if crew_pause.root_paused(slot_key):
+    slot_key = binding.get("slot_key", "")
+    if crew_pause.root_paused(slot_key) and not crew_pause.resume_running(slot_key):
         # Recorded as the run's result; nothing is owed, so Resume runs nothing.
         return bot_pause.PAUSED_SKIP
+    return cadence, slug, member, binding, rec
+
+
+#: How long after it fired a check-in waits for a Resume of its Bot and the turn that Resume
+#: continued, within the 30 minutes a schedule's run may take, and how often it looks.
+RESUME_WAIT_SECS = 1500.0
+RESUME_POLL_SECS = 1.0
+_monotonic = time.monotonic
+
+
+async def _after_resume(state: Any, job: Any, target: Any, deadline: float, *, waits: bool) -> Any:
+    """*target* once no Resume of its Bot runs and the turn that Resume continued is over.
+
+    Resume continues the stopped turn only when no other turn started first. Each look reads
+    the target again, so a check-in switched off, a Bot deleted or paused again and a
+    gateway that stops end the wait with that skip. Past *deadline* the Bot is busy.
+    *waits* is True when a Resume ran as the check-in fired, though it may be over by now.
+    """
+    from kiro_crew import crew_pause
+
+    while not isinstance(target, str):
+        _cadence, _slug, member, binding, _rec = target
+        slot_key = binding.get("slot_key", "")
+        running = crew_pause.resume_running(slot_key)
+        waits = waits or running
+        if not waits:
+            break
+        if gateway_stopping():
+            return STOPPING_SKIP
+        if not running and _idle_thread(state, slot_key, member)[1] not in (
+            BUSY_SKIP,
+            QUEUE_WAITS_SKIP,
+        ):
+            break
+        if _monotonic() >= deadline:
+            return BUSY_SKIP
+        await asyncio.sleep(RESUME_POLL_SECS)
+        target = await _check_in_target(state, job)
+    return target
+
+
+async def refresh_without_wake(state: Any, job: Any) -> None:
+    """A Heartbeat's no-model step alone: the page's refresh scripts, when the model
+    wake itself cannot run (the host waits for a sign-in). TOTAL."""
+    try:
+        target = await _check_in_target(state, job)
+        if isinstance(target, str) or target[0] != member_goals.CADENCE_HEARTBEAT:
+            return
+        from kiro_crew.dashboard import page_refresh
+
+        await page_refresh.run_page_refresh(getattr(state, "crons", None), target[1], target[2])
+    except Exception:
+        logger.warning("heartbeat refresh for %s failed", getattr(job, "id", "?"), exc_info=True)
+
+
+async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: Any = None) -> str:
+    """Run one check-in for *job*'s crewmate; returns a one-line outcome for the run log.
+
+    *deadline* is set only when a Resume that began during the reads makes it start over.
+    *stops* is the caller's async governance gate. After a wait for a Resume it is asked about
+    *job* again, before the last read of the switch, the Bot and the pause: when it answers
+    True the check-in starts nothing and the outcome is empty.
+    """
+    from kiro_crew.dashboard.mate_welcome import (
+        dispatch_hidden_turn,
+        hidden_turn_language,
+        with_language,
+    )
+
+    began = _monotonic()
+    target = await _check_in_target(state, job)
+    if isinstance(target, str):
+        return target
+    cadence, slug, member, binding, rec = target
+    from kiro_crew import bot_pause, crew_pause
+
+    waits = deadline is not None or crew_pause.resume_running(binding.get("slot_key", ""))
+    if cadence == member_goals.CADENCE_HEARTBEAT and deadline is None:
+        # The page's refresh scripts run first and need no model turn, so the page is
+        # current even when the Bot is busy or the wake below ends quietly.
+        from kiro_crew.dashboard import page_refresh
+
+        await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
+    deadline = began + RESUME_WAIT_SECS if deadline is None else deadline
+    fired = target
+    target = await _after_resume(state, job, target, deadline, waits=waits)
+    if isinstance(target, str):
+        return target
+    # Each look of a wait reads a new target. A start over counts as a wait too.
+    waited = waits or target is not fired
+    cadence, slug, member, binding, rec = target
+    slot_key = binding.get("slot_key", "")
     skip = await _load_thread(state, slot_key)
     if skip:
         return skip
+    # A Resume that began during the load: the turn it stopped may still run.
+    if crew_pause.resume_running(slot_key):
+        return await fire(state, job, deadline=deadline, stops=stops)
     slot, skip = _idle_thread(state, slot_key, member)
     if skip:
         return skip
@@ -983,21 +1075,8 @@ async def fire(state: Any, job: Any) -> str:
 
             open_items = await asyncio.to_thread(open_item_count, slot_key)
             learn = await asyncio.to_thread(member_has_learn_tool, member)
-        # The binding read ran off the loop: a turn may have started meanwhile.
-        again, skip = _idle_thread(state, slot_key, member)
-        if skip:
-            return skip
-        if again is not slot:
-            return "skipped: the Bot's thread is not open"
     if cadence in member_goals.REPORT_KINDS:
         finished = await asyncio.to_thread(finished_tasks, slot_key, cadence)
-        # A turn (a cron notification, a user message) can start while the
-        # ledger read runs; the check-in then waits for its next time.
-        again, skip = _idle_thread(state, slot_key, member)
-        if skip:
-            return skip
-        if again is not slot:
-            return "skipped: the Bot's thread is not open"
     if cadence == member_goals.CADENCE_HEARTBEAT:
         from kiro_crew.dashboard.mate_thread_wakes import dispatch_mounted
 
@@ -1015,17 +1094,6 @@ async def fire(state: Any, job: Any) -> str:
         stale = await asyncio.to_thread(stale_line_for, slug, member)
         needs_you = await asyncio.to_thread(needs_you_for, slot_key) if ledger else ""
         waiting = await milestones_card_waiting(state, slot_key)
-        # The cron timer stops firing once the gateway stops; this one check
-        # covers a stop that began during the reads above, as does the thread's.
-        if gateway_stopping():
-            return STOPPING_SKIP
-        again, skip = _idle_thread(state, slot_key, member)
-        if skip:
-            return skip
-        if again is not slot:
-            return "skipped: the Bot's thread is not open"
-        if _monitor_loop_drives(slot_key):
-            return LOOP_SKIP
         prompt = heartbeat_prompt(
             rec,
             has_session_tools=has_tools,
@@ -1050,15 +1118,31 @@ async def fire(state: Any, job: Any) -> str:
     language = await asyncio.to_thread(
         hidden_turn_language, "", getattr(slot, "reply_language", "")
     )
+    # The gate may queue, so it goes before the last read.
+    if stops is not None and waited and await stops(job):
+        return ""
+    # The switch, the Bot and the pause may have changed during all of the above.
+    target = await _check_in_target(state, job)
+    if isinstance(target, str):
+        return target
+    # The one check for what began during the reads above, a turn or a stop of the gateway
+    # included: no await from here to the dispatch. A Resume is asked about before the
+    # skips: the turn it stopped may still run, and its Pause may still be on record.
+    _cadence, _slug, member, binding, _rec = target
+    slot_key = binding.get("slot_key", "")
     if gateway_stopping():
         return STOPPING_SKIP
+    if crew_pause.resume_running(slot_key):
+        return await fire(state, job, deadline=deadline, stops=stops)
     again, skip = _idle_thread(state, slot_key, member)
     if skip:
         return skip
     if again is not slot:
         return "skipped: the Bot's thread is not open"
     if crew_pause.holds_slot(slot):
-        return bot_pause.PAUSED_SKIP  # a Pause that landed during the reads above
+        return bot_pause.PAUSED_SKIP
+    if cadence == member_goals.CADENCE_HEARTBEAT and _monitor_loop_drives(slot_key):
+        return LOOP_SKIP
     dispatch_hidden_turn(
         state,
         slot,

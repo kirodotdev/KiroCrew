@@ -675,6 +675,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
         return web.json_response({"error": "Provider 'capability' is not available"}, status=503)
 
     # circular import: agents/mcp import sibling handler modules at call time.
+    from kiro_crew.apps.dependencies import install_for_person
     from kiro_crew.dashboard.handlers._shared import _capability_manager
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
     from kiro_crew.dashboard.handlers.mcp import (
@@ -693,7 +694,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
     if not_owned is not None:
         return not_owned
 
-    res = await _capability_manager().install_mcp(server_id)
+    res = await install_for_person(_capability_manager(), "mcp", server_id)
     if not res.ok:
         sel().log_api_access(
             caller="dashboard",

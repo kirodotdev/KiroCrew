@@ -31,7 +31,6 @@ import pytest
 from kiro_crew.computer_use import backend, linux_driver, macos_driver
 from kiro_crew.computer_use import types as cu_types
 from kiro_crew.computer_use import windows_driver
-from kiro_crew.computer_use.driver_runtime import backend as upstream_backend
 from kiro_crew.testing import fake_computer_use
 
 _PACKAGE = Path(inspect.getfile(cu_types)).parent
@@ -299,7 +298,6 @@ def test_no_shipped_driver_widens_a_seam_method() -> None:
         macos_driver.MacOSBackend.__qualname__,
         windows_driver.WindowsBackend.__qualname__,
         linux_driver.LinuxBackend.__qualname__,
-        upstream_backend.CuaBackend.__qualname__,
         fake_computer_use.FakeComputerUseBackend.__qualname__,
     } <= set(shipped)
     seam = {
