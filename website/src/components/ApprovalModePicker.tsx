@@ -496,11 +496,6 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               className="px-2 py-1.5"
               message={i18nT('components.approvalModePicker.access_check_failed')}
             />
-            <ErrorNoticeMenuItem
-              Item={DropdownMenuItem}
-              message={i18nT('components.approvalModePicker.access_check_failed')}
-              describedBy={gateCheckFailedId}
-            />
             {/* The same retry Settings offers; the menu stays open for its answer. */}
             <DropdownMenuItem
               aria-describedby={gateCheckFailedId}

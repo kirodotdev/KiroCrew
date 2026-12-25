@@ -420,6 +420,8 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.status).toBe('error'))
     open('Normal')
     await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.fetchStatus).toBe('idle'))
+    // Retry is the way on: the agent cannot check access for them.
+    expect(screen.queryByRole('menuitem', { name: /ask the agent/i })).toBeNull()
     const reads = vi.mocked(api.viewerOwnerGateOk).mock.calls.length
     vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
     fireEvent.click(screen.getByRole('menuitem', { name: 'Retry' }))
