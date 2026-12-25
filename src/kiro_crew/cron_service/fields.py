@@ -47,6 +47,28 @@ from kiro_crew.cron_service.zone_default_migration import release_legacy_zone
 from kiro_crew.validation import CHANNEL_MAX_LEN, MAX_CRON_MESSAGE, MAX_SHORT_STRING
 
 _MIN_INTERVAL_SECS = 60
+#: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
+#: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
+_MAX_INTERVAL_SECS = 86400 * 30
+
+
+def refuse_every_past_ceiling(every_secs: float | None) -> None:
+    """Refuse a new ``every`` interval above :data:`_MAX_INTERVAL_SECS`.
+
+    The doors a person uses call it: ``kirocrew cron add`` and ``cron update``
+    (``--every``), ``POST /api/crons`` and the dashboard's update route. The MCP
+    tools have the same bound in their schemas. The store itself (``add_job``,
+    :func:`apply_job_update`) does not, so an app, the Crew API and an import
+    keep the intervals they were given.
+    """
+    # A value that is not a finite number is left to build_job's own refusal.
+    if (
+        every_secs is not None
+        and _is_representable_number(every_secs)
+        and every_secs > _MAX_INTERVAL_SECS
+    ):
+        raise ValueError(f"every: must be <= {_MAX_INTERVAL_SECS}")
+
 
 _PROJECT_PATH_AGENT_ONLY = (
     "project_path applies only to agent (message) jobs: a --script or "

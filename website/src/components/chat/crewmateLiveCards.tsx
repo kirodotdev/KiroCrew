@@ -16,7 +16,7 @@ import type { MessageRenderer } from '../../app-sdk/messageRenderers'
 import type { ChatMessage } from '../../types'
 import { desktopLiveAnchor, rowOfRun, runAnchor } from '../../pages/chat/turnLiveCards'
 import type { DrivingRun } from '../../types/drivingRun'
-import { filterCrewmateChat, isCrewmateChatRow } from './crewmateBubbles'
+import { filterCrewmateChat, isCrewmateChatRow, withoutFailedWakeRetries } from './crewmateBubbles'
 
 /** The role a turn's first `browser` call is drawn under in a crewmate's chat. */
 export const CREWMATE_BROWSER_ROLE = 'crewmate_browser_live'
@@ -48,7 +48,7 @@ export function filterCrewmateChatWithLiveCards(messages: ChatMessage[]): ChatMe
     if (cards[kind] >= 0) mark(cards[kind], true)
     cards[kind] = -1
   }
-  for (const m of messages) {
+  for (const m of withoutFailedWakeRetries(messages)) {
     if (opensRunTurn(m)) {
       cards.forEach((_, kind) => endTurn(kind))
       resumable = -1

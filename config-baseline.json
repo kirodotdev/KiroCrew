@@ -349,7 +349,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Fallback model",
-      "help": "Model tried when the active model's transient-retry budget is exhausted (throttle/capacity). Default 'auto' defers to the backend's availability-aware routing; a concrete model id (as advertised by the provider, e.g. 'claude-opus-4.8') is tried first with 'auto' as the final fallthrough; empty ('') disables fallback entirely (fail loudly, pre-feature behavior). A fallback swap is announced in chat, sticks until the primary recovers, and the serving model is recorded in every turn's stats — never silent.",
+      "help": "Model tried when the active model's transient-retry budget is exhausted (throttle/capacity). Default 'auto' defers to the backend's availability-aware routing; a concrete model id (as advertised by the provider, e.g. 'claude-opus-4.8') is tried first with 'auto' as the final fallthrough, except that a chat whose own model is that model stays on it and never moves to 'auto'; empty ('') disables fallback entirely (fail loudly, pre-feature behavior). A fallback swap is announced in chat, sticks until the primary recovers, and the serving model is recorded in every turn's stats — never silent.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": "auto"
@@ -3419,6 +3419,7 @@
         "writes_enabled": true,
         "lesson_extraction_enabled": true,
         "repeated_failures_notice": false,
+        "show_lesson_sweep_notice": false,
         "kind_routing": "enforce",
         "pref_kind_routing": "off",
         "extraction_instructions": "",
@@ -4084,6 +4085,20 @@
       "tags": [],
       "label": "Weekly Repeated-Failures Note",
       "help": "On: at most once a week, when an agent tool failure kept coming back during the last seven days, the bell gets one note that links to the Repeated failures card on the Memory page. Off by default; nothing is written to memory either way.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "memory.show_lesson_sweep_notice",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Show Removed-Lesson Notice in Chat",
+      "help": "On: when a new lesson makes the agent remove an older one that contradicts it, the chat that saved the new lesson shows a line naming both. Off by default; the agent is still told either way.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

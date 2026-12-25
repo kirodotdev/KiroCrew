@@ -858,7 +858,10 @@ def open_file_for_shared_read(path: str | os.PathLike) -> int:
     document that way, and a log writer that rotates by rename does too.
     ``CreateFileW`` here grants all three, so the open succeeds whenever the
     holder shares reading, and this handle never blocks that holder's own
-    rename, replace or delete. A holder that does not share reading still
+    rename or delete. It does block a replace onto the name: while it is
+    open, ``os.replace`` of another file over this one fails with
+    ``PermissionError`` (``winerror`` 5), so a writer that replaces the file
+    still needs its own retry. A holder that does not share reading still
     refuses the open; the raised ``OSError`` carries its ``winerror`` (32 or
     33, :data:`_SHARING_VIOLATION_WINERRORS`) for the caller to report.
 

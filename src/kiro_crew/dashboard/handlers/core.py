@@ -26,7 +26,7 @@ from aiohttp import web
 import kiro_crew
 import kiro_crew._facade_mirror as _facade_mirror
 import kiro_crew.config.resolution as _resolution
-from kiro_crew import aws_consent, beacon, edition, platform_compat, stt
+from kiro_crew import aws_consent, beacon, edition, platform_compat, served_dist, stt
 from kiro_crew.acp_backends import selectable_backend_values, selectable_stored_backend_values
 from kiro_crew.apps.manifest import KEBAB_RE
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX as _CU_MAX_SCREENSHOT_MAX_PX
@@ -151,7 +151,7 @@ from kiro_crew.validation import QUALIFIED_MODEL_PATTERN
 logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static"
-_DIST_DIR = _STATIC_DIR / "dist"
+_DIST_DIR = served_dist.dist_dir()
 _DIST_INDEX = _DIST_DIR / "index.html"
 # mtime-keyed cache of the SPA shell HTML.  Each request stat()s _DIST_INDEX
 # (cheap) and re-reads the file only when its mtime_ns differs from the cached
@@ -1317,7 +1317,9 @@ async def api_app_token(request: web.Request) -> web.Response:
     at install time) via the ``X-App-Secret`` header.  On success, returns
     an HMAC token with ``app=<name>`` in the payload so downstream
     middleware can extract the verified app identity, and ``expires_in``,
-    the seconds a caller can present it before it must exchange again.
+    the seconds a caller can present it before it must exchange again. A
+    refusal at the secret check repeated within a window is counted instead of written,
+    and every refusal at the secret check is a 403 with ``Retry-After`` (``app_token_denials``).
 
     With the ``installed_app_crew_api`` preview on (the default), a body
     ``{"audience": "crew-api"}`` asks instead for a Crew API access token of the App's
@@ -1327,7 +1329,7 @@ async def api_app_token(request: web.Request) -> web.Response:
     from kiro_crew import edition_locks
     from kiro_crew.apps.crew_api_grant import PREVIEW_NAME, install_digest
     from kiro_crew.apps.manager import app_token_iat_floor
-    from kiro_crew.dashboard import app_crew_api_token
+    from kiro_crew.dashboard import app_crew_api_token, app_token_denials
     from kiro_crew.dashboard.token_auth import generate_token, validate_app_secret  # noqa: F811
     from kiro_crew.dashboard.token_auth_tokens import LINK_WINDOW_SECS
     from kiro_crew.sel import sel
@@ -1335,35 +1337,26 @@ async def api_app_token(request: web.Request) -> web.Response:
     app_name = request.match_info["name"]
     provided_secret = request.headers.get("X-App-Secret", "")
     if not provided_secret:
-        sel().log_api_access(
-            caller=app_name,
-            operation="app_token_exchange",
-            outcome="denied",
-            source="app_auth",
-            error="missing X-App-Secret header",
+        return await app_token_denials.refuse(
+            request,
+            app_name,
+            "missing X-App-Secret header",
+            "missing_secret",
         )
-        return web.json_response({"error": "missing X-App-Secret header"}, status=403)
 
     # Off the loop: the check reads sealed records from disk.
     if not await asyncio.to_thread(validate_app_secret, app_name, provided_secret):
-        sel().log_api_access(
-            caller=app_name,
-            operation="app_token_exchange",
-            outcome="denied",
-            source="app_auth",
-            error="invalid secret",
-        )
-        return web.json_response(
-            {
-                "error": "invalid secret",
-                # One message for every refusal reason, so it tells a caller nothing
-                # about which check failed. The second sentence is the upgrade path.
-                "hint": (
-                    "The app must be enabled by the owner. An app installed before "
-                    "this version must be turned off and on once in the App Store."
-                ),
-            },
-            status=403,
+        return await app_token_denials.refuse(
+            request,
+            app_name,
+            "invalid secret",
+            "invalid_secret",
+            # One message for every refusal reason, so it tells a caller nothing
+            # about which check failed. The second sentence is the upgrade path.
+            hint=(
+                "The app must be enabled by the owner. An app installed before "
+                "this version must be turned off and on once in the App Store."
+            ),
         )
 
     if edition_locks.preview_on(PREVIEW_NAME):
@@ -1400,6 +1393,9 @@ async def api_app_token(request: web.Request) -> web.Response:
     # reads the install record.
     iat_floor = await asyncio.to_thread(app_token_iat_floor, app_name)
     token = generate_token(app_name, app=app_name, iat_floor=iat_floor)
+    # A token is minted, so the name's refusal streaks end here, and their counts are
+    # written before the grant's row. A refusal after the secret check ends none.
+    app_token_denials.release(app_name)
     sel().log_api_access(
         caller=app_name,
         operation="app_token_exchange",

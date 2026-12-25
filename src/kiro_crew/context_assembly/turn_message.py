@@ -33,6 +33,7 @@ from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import session_start as _session_start
 from kiro_crew.context_assembly import store_admission as _store_admission
 from kiro_crew.context_assembly import tool_names as _tool_names
 from kiro_crew.context_assembly import turn as _turn
@@ -95,6 +96,7 @@ def build_message(
     *,
     runtime_source: str | None = None,
     request_prefix_context: str | None = None,
+    once_prefix_context: str = "",
     exclude_last_n: int = 0,
     thread_replies_text: str | None = None,
     code_channel_text: str | None = None,
@@ -147,7 +149,10 @@ def build_message(
 
     Pass *request_prefix_context* for generated procedure/persona context
     that must appear before the current-request boundary while the actual
-    user slice remains the final prompt bytes.
+    user slice remains the final prompt bytes. Pass *once_prefix_context*
+    for the standing guidance *request_prefix_context* starts with: like the
+    ``[RUNTIME]`` line, it is sent once per conversation and again after
+    anything drops it, on a provider that reports its compactions.
 
     Set *shared_crew* on a turn of a Crew several people use: the message then
     says, before the request (after the ``[CURRENT USER]`` line when
@@ -296,6 +301,7 @@ def build_message(
     from kiro_crew.essential_delivery import (
         APPROVAL_SLOT,
         FOLLOWUP_SLOT,
+        PREFIX_GUIDANCE_SLOT,
         PROJECT_SLOT,
         RULES_SLOT,
         RUNTIME_SLOT,
@@ -1010,6 +1016,12 @@ def build_message(
         )
         parts.append(_switched)
 
+    # The agent prompt points at this line as its clock, and a Bot's as the zone of each
+    # time it reports, so every message carries the time it was sent. A session start or
+    # an agent switch has sent it above.
+    if not is_new_session and not _switched:
+        parts.append(_session_start.current_date_block())
+
     # The stable session key describes conversation identity, not
     # necessarily the interface carrying this turn: refresh the runtime on
     # every follow-up from trusted dispatcher metadata. A channel's line and its
@@ -1109,10 +1121,25 @@ def build_message(
     # mapping excludes and an unmapped custom agent cannot receive a block
     # its session-start context never contained.
     if (not is_new_session or reinject_on_resume) and needs_reinjection:
+        from kiro_crew.config import load_memo
+
+        _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
+        # A resume has sent this one above too.
+        if not is_new_session:
+            parts.append(_session_start.language_part(_cfg, session_key, runtime_source))
         if not minimal_context:
             # The notice naming what the caller withheld went with the session start
             # too. The caller's own groups: the notice is about its choice alone.
             parts.append(ctx._build_context_scope_section(context_groups))
+            for _, part in _session_start.orientation_parts(
+                _cfg,
+                agent=agent,
+                workspace=workspace,
+                context_groups=context_groups,
+                store_groups=store_groups,
+            ):
+                # Scrubbed as the session start scrubs them: the profile holds typed text.
+                parts.append(_markers._neutralize_context_payload(part))
         parts.extend(
             _turn.post_compaction_parts(
                 self,
@@ -1164,6 +1191,18 @@ def build_message(
             _ledger_part = _turn.ledger_reinjection_part(session_key, text)
             if _ledger_part:
                 parts.append(_ledger_part)
+        # How a member's DM chat hands work to a worker is session-start text too.
+        # Ahead of the member section, as at session start; a minimal start has none.
+        if not minimal_context:
+            _mode_block = _member.operating_mode_part(
+                _cfg,
+                mode=mode,
+                session_key=session_key,
+                dispatch_mounted=member_dispatch_mounted,
+                agent_label=agent or "kirocrew",
+            )
+            if _mode_block:
+                parts.append(ctx._neutralize_structural_markers(_mode_block))
         # Member identity is session-start context too, so a compaction
         # dropped it along with the skills index: without this, the next
         # turn of a member DM thread runs with no identity, no working
@@ -1701,6 +1740,17 @@ def build_message(
                 PROJECT_SLOT,
                 _turn.project_line(
                     project=project, context_groups=context_groups, session_key=session_key
+                ),
+            ),
+            # Bound only as the head of the prefix the message carries, so a
+            # caller's other prefix text (a skill body, a recovery) still goes out.
+            (
+                PREFIX_GUIDANCE_SLOT,
+                (
+                    _markers._neutralize_context_payload(once_prefix_context)
+                    if once_prefix_context
+                    and (request_prefix_context or "").startswith(once_prefix_context)
+                    else ""
                 ),
             ),
             (THREAD_SLOT, _turn.thread_ids_block(channel_id, thread_ts)),

@@ -1178,7 +1178,7 @@ class TestContextBuilder:
         msg, hook = builder.build_message("hello", is_new_session=False)
         # No memory context on subsequent messages
         assert "lobsters" not in msg
-        assert msg.startswith("hello")
+        assert msg.endswith("[CURRENT USER REQUEST -- respond to this]\nhello")
 
     def test_hook_inject_context(self, tmp_path):
         hooks_cfg = HooksConfig(
@@ -1204,7 +1204,7 @@ class TestContextBuilder:
         )
         _no_reply_style()
         msg, hook = builder.build_message("deploy app", is_new_session=False)
-        assert msg.startswith("[DEPLOY]")
+        assert "[CURRENT USER REQUEST -- respond to this]\n[DEPLOY]" in msg
 
     def test_dashboard_cross_session_removed(self, tmp_path):
         """Cross-tab context injection is removed -- sibling sessions never leak."""

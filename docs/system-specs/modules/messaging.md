@@ -535,6 +535,8 @@ is the point — a channel-local store would have had to reimplement every one o
 
 **Deny-on-silence can be SPOKEN.** `open_approval(..., on_timeout=…)` takes an optional coroutine that `PendingApproval.wait` awaits when the window closes, before it returns `DENY`, so the channel can resolve the prompt still sitting on the user's screen: `approval.TIMEOUT_NOTICE` is the text. Without it the refusal is invisible: the turn moves on and a live-looking prompt remains, which a later `1` can no longer answer (it finds no open entry and gets `RECEIPT_EXPIRED`). It is a callback rather than a transport because this module never learns what a channel is, and only the renderer that posted the prompt knows which message to edit. It must not raise: the verdict is already `DENY`, and `_announce_timeout` logs and swallows anything but cancellation, because a notice that could not be posted must never become an approval. WhatsApp is the first channel wired onto it.
 
+**The typed-reply window is real time.** The entry's `deadline` is set when it opens, on `platform_compat.deadline_now()`, which counts a host suspend (the event loop's timers stop in one). `PendingApproval.wait` reads it again at least every 5 seconds, so a prompt that lapsed while the host slept is denied and announced soon after resume, and `deliver_verdict` checks it too, so a reply that lands before that gets `RECEIPT_EXPIRED` and grants nothing. `pending_for` returns a lapsed entry only when no live one is open, and a renderer drops its entry when its prompt fails or is cancelled before the decider waits on it. The widget awaiter and the other channels' deciders still time their windows on the event loop.
+
 **The dashboard composer answers the same prompts for a web chat slot.** `useToolApproval` (`website/src/components/chat-input/approval.ts`) owns the decision its approval bar submits: a trust verb goes to the slot-scoped `api.approveChatSlot` only when the composer has a slot; from an unattended source (`UNATTENDED_APPROVAL_SOURCES`: cron, heartbeat, taskrunner), whose Trust controls are withheld, it is deliberately downgraded to a one-shot `approve` on `api.decideApproval`; every other decision goes to `api.decideApproval` (bound to the card's owner-bound target, see `website/src/types/approvalTarget.ts`) through the shared fail-closed `toApiDecision` mapping (`website/src/utils/approvalDecision.ts`), which sends any verb that endpoint cannot honor as `reject`. `website/src/components/chat-input/ToolApprovalCard.tsx` renders the bar inside the composer (`ChatInput.tsx`), and `SpawnApprovalCard.tsx` beside the hook renders the slot's pending sub-agent spawns. The bar states the request as a status pill and a heading (with simplified tool names on, the agent's `tool_purpose` when the row carries one; otherwise, or without one, the tool label, with a differing `tool_purpose` as a second line under it; a heading cut at two lines offers a Show more button that opens it whole), names its kind, and shows the whole command once, in a bounded box that fades at whichever edge hides text; the Trust menu's exact-command row prints it whole again in its own such box, so the string a grant matches is readable where it is chosen, and the menu needs no placement of its own. The card's request region scrolls under a cap that keeps the card below the title overlay and the pane's top (`requestRegionCap.ts`). The bar takes input only when its request can be read: it is `inert` during its fade-in and fade-out (none under reduced motion); when the pane leaves too little room to show the request uncut it holds Allow once, Trust and Override, says why, and keeps Reject; and its Trust, Reject and Override menus are modal on touch too, so a tap beside an open menu only closes it. An allow, trust or reject made in the tab leaves one line under the verdict's pill saying what was granted and when it ends (an always-allow grant and a rule-override decision leave none); the card's pill moves into that line, sharing a layout id keyed on the slot and the request it answers. A bar that offers no standing grant (an unattended source, a coordinator or sub-agent request, no slot, or no server grant proof) keeps a disabled Trust control in the middle (`TrustUnavailable` in `TrustDropdown.tsx`), with the reason as its tooltip and accessible description, so every bar that offers Allow once keeps Reject, Trust and Allow once in one order and Reject never moves into the Trust menu's place beside Allow once. Allow once is the row's one filled control and the focus-approval chord's landing spot (`data-approval-primary`); the all-tools grant takes a second click. `ChatInput.approval.test.tsx` and `ChatInput.trustOneShot.test.tsx` pin the routing.
 
 ### Channel-neutral spawn-approval delivery (`spawn_approval_delivery.py`)
@@ -5612,6 +5614,15 @@ the mention, so `commands.strip_bot_mention` removes a LEADING mention of the
 bot's own name (matched on a word boundary, so `Kiro` does not eat the `Kiro` in
 `KiroCrew`). A mention later in the sentence is content and is left alone.
 
+That delivery rule is Webex's; the code does NOT enforce it. `WebexTransport.receive`
+only records a message that breaks it: a space message with no card input that
+passed the room gate and the sender allow-list, and whose `mentionedPeople` lacks
+the bot's own person id, writes one `webex_transport.receive` audit row with the
+outcome `delivered_without_bot_mention` (room type and room id; no text, no sender)
+and is dispatched like any other message. No row is written while the bot's person
+id is unknown or while the audit log is not warm (`sel_is_warm()`: building it there
+would read files on the event loop), and a failed write never stops the dispatch.
+
 **Files.** `files_inbound` and `files_outbound` are both live. Inbound: a message
 arrives on the `share` verb (not `post`), so the accepted-verb set is what makes
 file messages visible at all; `webex/attachments.py` HEADs each opaque
@@ -6321,10 +6332,17 @@ single parse. `render_options_as_text` returns only the body, so every
 widget-capable renderer calls `split_options_trailer` rather than carrying a copy. A parse duplicated per channel
 drifts per channel and does it silently, because each copy reads correctly alone.
 
-Every reader splits the labels with `option_marker_scan.option_labels`: on `|`
-when the label text holds one, else on `,`. That is the web parser's `optionsOf`
-rule, so `[OPTIONS: A, B]` offers two choices on every surface, and a pipe keeps
-a comma inside a label whole. Slack's `extract_options`, the dashboard's
+Every reader splits the labels with `option_marker_scan.option_labels`, the web
+parser's `optionsOf` rule. `|` separates choices when the label text holds one.
+Otherwise the text splits at its commas only when every part starts with a
+capital letter and has at most 8 words (`COMMA_CHOICE_MAX_WORDS`, the
+option-label guidance's cap): `[OPTIONS: Merge, Rebase, Hold]` offers three
+choices, and `[OPTIONS: Updated it, check the install]` offers one. A choice is
+often a short sentence, and the plain comma split that #38929 brought to the
+channels showed such a choice as two pills, the second starting lower-case. A
+caseless script (Chinese, Japanese) has no capital, so its comma-only marker is
+one choice. `test/fixtures/option_label_corpus.json` pins the Python and web
+parsers to the same answers. Slack's `extract_options`, the dashboard's
 `_parse_options` and the same-line sibling check use the same function.
 
 `hide_partial` is the one thing the channels genuinely disagree about, so it is a

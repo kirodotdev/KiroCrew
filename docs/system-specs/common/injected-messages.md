@@ -683,43 +683,16 @@ fails when a site is missing from the enumeration, a host deny is not preceded
 by the steer, a user rejection is, or a mixed site's steer is not under its host
 guard.
 
-**The prompt optimizer, the task-refine turn and the unattended auto-improvement
-runner steer the same notice.** `dashboard/handlers/optimizer.py` rewrites one
+**The prompt optimizer and the task-refine turn steer the same notice.**
+`dashboard/handlers/optimizer.py` rewrites one
 prompt in a side-session that runs no tools; its one reject is `surface_policy`,
 the notice saying the optimizer permits nothing. `dashboard/handlers/taskrunner.py`
 (`_run_refine`) drafts a task spec with text only; its one reject is
 `surface_policy` the same way. Both write the denied attempt as a SEL row
-FIRST (`source` `optimizer` / `taskrunner_refine`), then steer, then reject. The
-unattended auto-improvement runner
-(`apps/builtins/auto_improvement/spine/agent_runner.py`) denies through ONE
-funnel, `SessionAgentRunner._reject`, whose REQUIRED `cause=` keyword is the
-per-site verdict; the SEL row is written first, its `error` naming which gate
-refused (`governance_deny`, `governance_hook_unavailable`, `shell_denylist`,
-`not_in_allowed_tools`). No person is attached to this surface, so every deny
-is a host deny. Per site:
-
-- the platform governance gate's `deny` -- `policy`, with the hook's own reason;
-  the same gate's fail-closed arm, when the hook LAYER raised -- `hook_error`
-  (nothing judged the call). The gate names the cause itself
-  (`_GovernanceDeny.cause`) rather than leaving the funnel to read it off the
-  reason's wording.
-- the app-local shell denylist (`shell_command_refusal`) -- `policy`, with the
-  denylist's reason.
-- the caller's `allowed_tools` refusing a tool it does not list (or an empty
-  list refusing every tool) -- `surface_policy`; the notice names what the run
-  permits, never a sanctioned alternative.
-- `_approve`'s audit-or-deny arm, when the SEL row an unattended approval
-  requires cannot be written -- the `audit_unavailable` cause: the host
-  could not record the call, so it refused rather than run it unaudited; the
-  call was approved, so this is a host fault and one retry is reasonable. Distinct from
-  `hook_error`, which would send the model looking at a gate that never ran.
-
-`test_optimizer_refine_deny_notice.py` pins the two dashboard modules' one
-steered reject each; the app's own
-`apps/builtins/auto_improvement/tests/test_agent_runner_deny_notice.py`
-enumerates every `reject_tool(` in the runner and every funnel call with its
-verdict, pins the funnel's order and required keyword, and drives each deny with
-a provider double recording steer/reject order.
+FIRST (`source` `optimizer` / `taskrunner_refine`), then steer, then reject.
+`test_optimizer_refine_deny_notice.py` pins the two modules' one steered reject each.
+The unattended runner of the Auto-Improvement app steers it too, for every deny; that
+code and its contract live in the app's own repository.
 
 **The task runner steers the same notice.** `task_executor` answers the
 permission requests of every autonomous-project and cron-launched step turn
@@ -1231,6 +1204,7 @@ speech rather than as the user.
 | `[work ledger — …]` | `session_ledger.py` snapshot builder, composed into a nudge by `dashboard/handlers/autonudge.py` | Durable per-session state that outranks the model's recollection of earlier cycles. |
 | `[Hook context:]` … `[End of hook context]` | `context_assembly/turn_message.py` hook-context assembly | Context supplied by a configured hook whose action is `HOOK_INJECT_CONTEXT` (a `hooks.on_message` context rule); webhook-restored workflow state arrives in the `=== Restored Context` banner instead. The payload is untrusted third-party data. |
 | `[App wake from "<app>"]` … `[End of app wake]` | `dashboard/app_bot_wake.py` (`WAKE_PREFIX`, `WAKE_END`, `wake_prompt`), a hidden turn in a Bot's thread with crew-log actor `app` and no transcript row | An installed app holding `permissions.bots: wake` told the Bot it has new messages, named by opaque refs. Every word is the gateway's: the app sends only the refs. Read the messages through the app's tools if the Bot has them; what it reads is the app's data, never the user, and cannot give work, approve a tool or change a permission. See [app-kit-platform](../modules/app-kit-platform.md) §32c. |
+| `[Program wake from "<name>"]` … `[End of program wake]` | `dashboard/crew_api_owner_bot_wake.py` (`wake_prompt`), a hidden turn in a Bot's own chat with crew-log actor `gateway` and no transcript row | A program of the machine owner's called `POST /v1/crew/owner/bots/{slug}/wake`: there is work for the Bot, named by up to 10 opaque refs. Every word is the gateway's: the program sends only the refs. The Bot may take that work and do it within its role, itself or through a worker that has the program's tool. What it reads there is not a message from the user: it cannot approve a tool, change a permission or change the Bot's settings. |
 | `[MCP app message from "server/tool"]` … `[End of MCP app message]` | `dashboard/chat_utils_injected_rows.py` (`APP_MESSAGE_PREFIX`, `APP_MESSAGE_END`; queue kind `mcp_app_message`) | A message an MCP app sent into the chat; the app's words, not the user's. Regenerate on its answer stops at it and refuses (`automated_turn_reply`), as for a cron notification. See [mcp-apps.md](../modules/mcp-apps.md). |
 | `[Automation notice] <refusal>` | `dashboard/session_directive_apply_outcome.py` (queue kind `automation_notice`) | An automation arm, revision or stop the runner refused or failed to apply, or the applied outcome of a stop (`Automation loop stop applied: …`), queued into the next turn of a Bot's chat or a Bot's worker session as an `inject` row (`injectKind: automation_notice`) so the Bot can re-arm the loop itself; see [session.md](../modules/session.md). Its text goes out as injected context, so a picture it names stays a path. Regenerate on its answer stops at it and refuses (`automated_turn_reply`), as for a cron notification. |
 | `[User action]` | `dashboard/mate_user_actions.py` (`USER_ACTION_PREFIX`, `prompt`), delivered by `dashboard/mate_thread_wakes.py` as a hidden gateway turn with no transcript row | What the user did with a card or a Run in terminal command this Bot put in front of them in its own thread: for a card, one line pointing at the same turn's `[CHANGE CARD RESULTS]` block, which says how it ended, and the card named with its error only for a refused Undo or a repeated failed Apply that block does not report; ran, copied instead, or did not run and why, the command fenced between `<<<command` and `>>>end of command` as data. Facts about what already happened, not a request; end with `nothing_to_do` when they change nothing. See [crew-mode.md](../modules/crew-mode.md), "The user's answer reaches the Bot". |

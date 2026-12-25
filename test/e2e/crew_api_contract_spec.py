@@ -76,6 +76,7 @@ class Case:
     check: Callable[[Any], None] | None = None
     before: Callable[[Any], None] | None = None
     multipart: Mapping[str, str | tuple[str, bytes, str]] | None = None
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 def multipart_body(parts: Mapping[str, str | tuple[str, bytes, str]]) -> tuple[str, bytes]:

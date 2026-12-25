@@ -12,7 +12,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_buffer``, ``_claude_confirmed_mode``, ``_claude_mode_restore_due``,
 ``_claude_mode_settling``, ``_claude_mode_watched``, ``_crew_bridge_snapshots``,
-``_last_activity``, ``_mcp_notifications``, ``_resumed``, ``_session_id``.
+``_last_activity``, ``_mcp_notifications``, ``_resumed``, ``_session_id``,
+``prompt_unanswered``.
 
 Instance fields read: ``_session_key``, ``_session_mcp_snapshot``, ``last_prompt_stats``.
 
@@ -100,6 +101,7 @@ async def new_conversation(self: ClaudeAcpClient) -> None:
             old_bridges = []
         self._buffer.clear()
         self._mcp_notifications.clear()
+        self.prompt_unanswered = False
         # The replaced session's mode and its reports speak for nothing from here.
         self._claude_confirmed_mode = None
         self._claude_mode_watched = False

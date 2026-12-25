@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         _background_agent_model,
         _background_cc_model,
         _claim_propagated_model,
+        _config_settings_unknown,
         _decline_shared_agent_home,
         _first_main_spec_warning,
         _install_sibling_specs,
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
         _main_spec_episode_revision,
         _main_spec_unreadable,
         _make_held_sibling_pass_due,
+        _model_kept_while_torn,
         _note_main_spec_readable,
         _read_existing_spec,
         _read_spec_capped,
@@ -690,12 +692,15 @@ def rebuild_agent_config(
 
     # The bytes the base copy was parsed from, compared again under the spec lock.
     base_raw_out: list[bytes | None] = []
+    # Set when the base was copied aside as ``.damaged`` (it did not parse, or its
+    # refresh raised): a later edit to the file must then hold the write.
+    set_aside_out: list[bool] = []
     if not clean and path.exists():
         # Existing config — preserve user customizations, only refresh
         # security-critical and dynamic fields.
         try:
             config, fresh_install = _load_existing_config(
-                path, gated_off=gated_off, _raw_out=base_raw_out
+                path, gated_off=gated_off, _raw_out=base_raw_out, _set_aside_out=set_aside_out
             )
         except (_AgentSpecUnreadable, CrewConfigUnreadable) as exc:
             # A config.json that cannot be read keeps the spec too: rebuilt without
@@ -901,8 +906,13 @@ def rebuild_agent_config(
             if _held_out is not None:
                 _held_out.append(False)
             return declined if declined is not None else path
-        _carry_concurrent_spec_edits(path, config, base_raw_out[0] if base_raw_out else None)
         try:
+            _carry_concurrent_spec_edits(
+                path,
+                config,
+                base_raw_out[0] if base_raw_out else None,
+                set_aside=bool(set_aside_out),
+            )
             default_spec_commit.write_default_spec(
                 path,
                 config,
@@ -966,7 +976,9 @@ def rebuild_agent_config(
     return path
 
 
-def _carry_concurrent_spec_edits(path: Path, config: dict, base_raw: bytes | None) -> None:
+def _carry_concurrent_spec_edits(
+    path: Path, config: dict, base_raw: bytes | None, *, set_aside: bool = False
+) -> None:
     """Carry into *config* what another writer committed to *path* since the base read.
 
     The rebuild reads its base copy long before it takes ``agents_spec_lock``, so
@@ -978,7 +990,11 @@ def _carry_concurrent_spec_edits(path: Path, config: dict, base_raw: bytes | Non
     the rebuild derived itself, or one every rebuild derives afresh, stays as
     derived. A carried ``allowedTools`` goes through the ceiling pass again and a
     carried ``toolsSettings`` loses the retired ``deniedCommands`` /
-    ``autoAllowReadonly`` again, so carrying can never widen a grant.
+    ``autoAllowReadonly`` again, so carrying can never widen a grant. A base that did
+    not parse as an object or that this rebuild set aside (*set_aside*), with the file
+    changed since, raises
+    :class:`_AgentSpecUnreadable`: the rebuild holds instead of writing defaults over
+    a save that finished after the base was set aside.
     """
     if base_raw is None:
         return
@@ -990,10 +1006,19 @@ def _carry_concurrent_spec_edits(path: Path, config: dict, base_raw: bytes | Non
         return
     try:
         base = loads_user_json(base_raw.decode("utf-8"))
+    except ValueError:
+        base = None
+    if not isinstance(base, dict) or set_aside:
+        # The base was damaged or could not be refreshed, and was set aside, and the
+        # file changed since: a save or a fix that finished after the copy. Writing
+        # the repair now would replace it, so the rebuild holds and the next one
+        # starts from what is there.
+        raise _AgentSpecUnreadable(f"{path} changed while the rebuild set it aside")
+    try:
         fresh = loads_user_json(fresh_raw.decode("utf-8"))
     except ValueError:
         return
-    if not isinstance(base, dict) or not isinstance(fresh, dict):
+    if not isinstance(fresh, dict):
         return
     # Every rebuild derives these afresh (the PreToolUse hooks, the prompt URI, the
     # managed server commands, the mcp.json merge it pins off), so another writer's
@@ -1251,11 +1276,15 @@ def rebuild_agent_config_reporting(*, _held_out: list[bool] | None = None) -> tu
 install_agent = rebuild_agent_config
 
 
-def _set_aside_damaged_main_spec(agent_file: Path) -> Path | None:
+def _set_aside_damaged_main_spec(
+    agent_file: Path, *, even_if_it_parses: bool = False
+) -> Path | None:
     """Copy a main spec that was read but does not parse to ``<file>.damaged``.
 
     Returns the copy's path, or ``None`` when the spec parses or cannot be read
-    at all. Every session start reads this one file, so a damaged copy failed
+    at all. *even_if_it_parses* copies a spec that parses too: the rebuild passes
+    it for a spec it cannot refresh (a wrongly typed field) before writing
+    anything over it. Every session start reads this one file, so a damaged copy failed
     each of them until something else ran the rebuild, which already starts
     such a file from defaults (:func:`_load_existing_config`). The copy keeps
     what the user had; its name ends in ``.damaged``, which no agent scan reads.
@@ -1276,7 +1305,7 @@ def _set_aside_damaged_main_spec(agent_file: Path) -> Path | None:
     if raw is None:
         return None
     try:
-        if isinstance(loads_user_json(raw.decode("utf-8")), dict):
+        if not even_if_it_parses and isinstance(loads_user_json(raw.decode("utf-8")), dict):
             return None
     except ValueError:
         pass
@@ -1417,7 +1446,7 @@ def _install_heartbeat_agent() -> None:
     agents_dir = kiro_agents_dir_path()
     agents_dir.mkdir(parents=True, exist_ok=True)
     path = agents_dir / _HEARTBEAT_AGENT_FILENAME
-    model = _background_agent_model()
+    model = _model_kept_while_torn(path, _background_agent_model())
     # The read of the main spec and the write of the copy are one critical section under
     # both writer locks, in the order ``_install_worker_agent`` establishes: the agents
     # lock outermost, ``kirocrew.json``'s own writer lock innermost. Without it a copy
@@ -1427,8 +1456,10 @@ def _install_heartbeat_agent() -> None:
 
     with agents_spec_lock(agents_dir), _mcp_lock():
         _write_heartbeat_spec(path, agents_dir / AGENT_FILENAME, model)
-    # CC model for the heartbeat agent lives in the sidecar, not the kiro spec.
-    agent_state.set_cc_model("kirocrew-heartbeat", _background_cc_model())
+    # CC model for the heartbeat agent lives in the sidecar, not the kiro spec; it is
+    # left as it is while the settings are unknown, like the spec's model.
+    if not _config_settings_unknown():
+        agent_state.set_cc_model("kirocrew-heartbeat", _background_cc_model())
     logger.info("Installed heartbeat agent config: %s", path)
 
 

@@ -436,6 +436,23 @@ describe('ChatInput approval flow', () => {
     })
   })
 
+  it('keeps the card open and says why when chats are still loading', async () => {
+    vi.mocked(api.approveChatSlot).mockRejectedValueOnce(
+      new ApiError(409, 'refused', JSON.stringify({ code: 'chats_loading' })),
+    )
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    openTrust()
+    clickTrustRow('Read-only commands')
+    await waitFor(() => {
+      expect(api.approveChatSlot).toHaveBeenCalled()
+    })
+    await waitFor(() => {
+      expect(screen.getByText(i18nT('components.approvalModePicker.chats_loading'))).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
+  })
+
   it('keeps the approval row at three controls for a read-only command', () => {
     // The row that would have grown to four: Reject, Trust reads, Trust,
     // Allow once. Every standing grant lives in the dropdown instead.

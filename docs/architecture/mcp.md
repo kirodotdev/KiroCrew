@@ -1684,7 +1684,10 @@ spellings the removal would pop. kiro-cli never reads the stamp
 (`session_mcp._NATIVE_INERT_KEYS`), so it does not withhold an app server's
 per-session identity element. `_app_owned_mcp_servers` reads the agent spec through the hardened
 `_read_agent_spec` reader (operation `mcp_app_owned_servers`), so a spec it refuses
-owns nothing. `_app_owned_server_refusal` answers
+(absent, oversize, a sensitive symlink) owns nothing. A spec another process holds
+past the read retry (Windows) is not read that way: the reader records it in the
+`held` list the refusal passes, and every removal answers `503 mcp_config_busy`
+before any write, whichever server it names, until the hold ends. `_app_owned_server_refusal` answers
 `409 mcp_server_app_owned`, naming the app in `app`, for an `/api/mcp/apply` change
 with `uninstall`, `POST /api/mcp/remove`, `DELETE /api/mcp/servers/{name}` and
 `POST /api/capability/mcp/uninstall`, before any write. Switching the server off is
@@ -2328,7 +2331,16 @@ measured memory figures (`GET /api/mcp-gateway/footprint`, owner only, PSS read
 from `/proc`; both hidden when any process cannot be read). "Using now" shows
 whenever it was read, on its own; "with sharing" shows only when it was read
 too, so with sharing off, when no stub runs to price it, the row shows "Using
-now" alone. Turning that switch on
+now" alone. A figure under 1 GB shows in MB. The shared backends are asked of the
+daemon whether this gateway spawned it or adopted it, as on the Services page
+(`live_manager.broker_serving`); an adopted one is pinged first, and one ping reply
+says both that it is up and which targets it serves
+(`live_manager.adopted_target_stems`). A daemon that is down, whose start failed, or
+whose first start since the boot is pending leaves them unread, never zero. With an adopted daemon, a server counts as shared
+now only when this gateway routes it and the daemon's ping reply lists its target.
+The card sums
+PSS and counts the stubs; Pool RAM on the Services page sums the backends' RSS, so
+the two are close, not equal. Turning that switch on
 asks first and names every server it shares: the ones enabled by hand, and the
 shareable ones nobody chose for, each pinned to the launch read for it. It
 never enables a server turned off by hand (a `false` entry in
@@ -2362,7 +2374,9 @@ changed launch. A row refused as
 `added_outside_dashboard` reads **Paused · not approved yet** and behaves the
 same with **Share across chats**. A marked row that cannot share (a refusal with no
 approvable identity, or an env a shared copy would withhold) has no switch,
-only a **Remove** button that takes the mark off. A row's **Details** shows
+only a **Remove** button that takes the mark off. For a credential vendor
+(`UNPOOLABLE_SERVERS`), whose launch the rewriter never resolves, **Details**
+gives only the reason and reads no launch. Any other row's **Details** shows
 the launch in the gateway's display-safe form (argv, env key names), each
 distinct command line once, with the approved launch beside the new one for a
 changed command. The changed arguments are marked in each column and repeated
@@ -2492,7 +2506,8 @@ is still stubbed, restarted so every stub is re-emitted with or without
 `--poolable`, and sessions are relinked. A write that bypasses that endpoint takes
 effect at the next gateway start. That restart serves the servers the broker was
 already serving, so a server marked since the last start is served only from the
-next one. The answer then carries `restart_required: true`, and the page shows its
+next one. The answer then carries `restart_required: true`, as it does when the
+start adopted a daemon that lacks a marked server's target, and the page shows its
 restart notice (**Saved. Restart Kiro Crew to use it.**) instead of the
 not-running error it shows when `ping_ok` is false for any other reason.
 
@@ -7701,7 +7716,7 @@ that round-trip if it needs a result.
 its stdio readers shared too, so a line that is not valid UTF-8, not JSON, not a
 JSON object, or nested past the decoder's ceiling is dropped and the next line is
 read. The line-oriented JSON-RPC readers on either side of a stdio MCP server
-(the stdio loop, the auto-improvement app's server, the gateway's stdout pump and
+(the stdio loop, the Auto-Improvement app's server, the gateway's stdout pump and
 pre-init reader, the stub's and gatewayd's frame readers, the app-call
 round trip, a script cron's `McpToolClient`) parse through
 `kiro_crew.json_line.parse_json_object_line`, which catches `ValueError` (that
@@ -7721,7 +7736,7 @@ as closed (the daemon is not speaking the protocol), and the handshake falls
 back on either.
 
 A dropped line may still be a request someone waits on. Every reader that serves
-requests (the stdio loop, the auto-improvement app's server, gatewayd's
+requests (the stdio loop, the Auto-Improvement app's server, gatewayd's
 connection reader) answers a dropped REQUEST, one whose head shows a top-level
 `method`, that carries a recoverable top-level id with a `-32700` parse error
 under that id, instead of leaving its caller to its own timeout while pings keep

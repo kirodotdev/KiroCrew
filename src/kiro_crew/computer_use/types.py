@@ -204,6 +204,14 @@ ERR_LAUNCH_AMBIGUOUS = (
 ERR_LAUNCH_ALREADY_RUNNING = (
     "'{app}' already has a window on screen ('{title}'), so it was NOT launched again."
 )
+#: The same refusal for an app whose only window the operator cannot see: minimized, or
+#: on another virtual desktop. The window is not named or read, since nothing may read a
+#: window that is not on screen, so the reply says how it can become one.
+ERR_LAUNCH_RUNNING_PARKED = (
+    "'{app}' is already running, but its window is minimized or on another virtual "
+    "desktop, so it was NOT launched again. Ask the user to bring that window to the "
+    "front, then call {tool}"
+)
 ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
 # A denied launch TARGET deliberately has no string of its own: it reuses
 # ``REFUSAL_DENIED_APP`` via ``policy.check_app``, which is the same function and the
@@ -1038,6 +1046,19 @@ class AppRef:
 
 
 @dataclass(frozen=True)
+class LaunchScript:
+    """The script a Linux launch runs, as ``/proc`` reports only its interpreter's name."""
+
+    #: The absolute paths its command line may name it by; empty when none identifies it.
+    words: frozenset[str]
+    #: The names ``/proc/<pid>/exe`` may give the interpreter.
+    interpreters: frozenset[str]
+    #: The entry itself starts the interpreter (``Exec=python3 app.py``), so
+    #: ``LaunchIdentity.key`` is the interpreter's name and identifies no app.
+    interpreter_led: bool = False
+
+
+@dataclass(frozen=True)
 class LaunchIdentity:
     """What a launch target is called, BEFORE any process exists.
 
@@ -1054,11 +1075,13 @@ class LaunchIdentity:
     it matched), so it is carried here rather than rediscovered.
 
     ``key`` is that OS identity, empty when the platform has no second spelling.
-    :meth:`as_app_ref` is how it reaches the policy.
+    :meth:`as_app_ref` is how it reaches the policy. ``script`` only finds the
+    launched app's window; the policy never reads it.
     """
 
     display: str
     key: str = ""
+    script: "LaunchScript | None" = None
 
     def as_app_ref(self) -> "AppRef":
         """The :class:`AppRef` ``policy.check_app`` should be asked about.

@@ -154,6 +154,26 @@ async def start(self: AcpProvider) -> None:
         await self._apply_initial_effort()
 
 
+async def restart(self: AcpProvider) -> None:
+    """Replace the process of a session on its own ``AcpClient``, and so its conversation.
+
+    For a caller whose ``new_conversation`` raised. Nobody continues the old conversation,
+    so its record is deleted, as ``shutdown`` deletes one.
+    """
+    replaced = self.session_id
+    if replaced and (self.is_pi_backend or self.is_goose_backend):
+        await _delete_harness_session(self._client, replaced)
+    # ``ensure_ready`` ends a process marked stalled before it starts another. The new one
+    # would load a session id kept for a reload (``acp/disposed_session.py``).
+    self._client._stdin_stalled = True
+    self._client._resume_session_id = ""
+    try:
+        await self.start()
+    finally:
+        if self.session_id != replaced:
+            await self.cleanup_session(replaced)
+
+
 async def shutdown(self: AcpProvider) -> None:
     session_id = self.session_id
     inner = getattr(self, "_client", None)

@@ -500,7 +500,7 @@ def hook_gate_kwargs(event: object, **overrides: Any) -> dict[str, Any]:
     here), and scans the package so no site hand-copies a field.
 
     ``overrides`` let a surface with a genuinely different event shape replace an
-    extracted value by its gate keyword (the auto-improvement runner recovers the
+    extracted value by its gate keyword (the Auto-Improvement app's runner recovers the
     command provider-agnostically and falls back from ``tool_kind`` to
     ``tool_purpose``). An override key the helper does not emit is refused: a
     misspelt override would otherwise add a stray kwarg the gate rejects -- or

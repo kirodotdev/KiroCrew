@@ -46,9 +46,9 @@ WS_WAKE_TURN = "background_wake_turn"
 WS_WAKE_TURN_END = "background_wake_turn_end"
 
 #: Most turns KAS may start on one chat in :data:`WAKE_WINDOW_SECS`.
-WAKE_CAP = 10
+WAKE_CAP = 60
 #: Most turns KAS may start across every chat of this gateway in :data:`WAKE_WINDOW_SECS`.
-GATEWAY_WAKE_CAP = 30
+GATEWAY_WAKE_CAP = 240
 WAKE_WINDOW_SECS = 3600.0
 
 #: ``meta.kind`` of the notice rows this module writes.

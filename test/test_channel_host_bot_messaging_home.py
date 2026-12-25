@@ -113,6 +113,11 @@ async def _deliver(
 async def test_a_post_waits_for_a_chat_started_without_the_home_tools(
     monkeypatch: pytest.MonkeyPatch, chat: Any
 ) -> None:
+    # The delivery path first imports resource_wakes, which copies effective_session_key
+    # into itself and session_owners. If that first import ran under the patch below,
+    # the stub would outlive it in those modules, and a later test on this worker would
+    # read every slot's session as this test's key. Import them first.
+    import kiro_crew.dashboard.resource_wakes  # noqa: F401
     from kiro_crew.dashboard import chat_utils, crewmate_worker_reload
 
     slot = SimpleNamespace(key="member-momo")

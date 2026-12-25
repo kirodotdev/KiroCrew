@@ -82,15 +82,13 @@ Current status:
 - **Auto-updates stay visible without becoming interactive** — after the app
   stops its local gateway and closes, the update path skips Welcome, install
   scope, and Finish, but leaves the native NSIS extraction page on screen with
-  real progress. At 100% it reopens Kiro Crew and closes automatically. A
-  persistent message on that progress page warns that the handoff can take
-  several minutes; a Windows notification tells the user to reopen Kiro Crew
-  from the Start menu if the relaunch does not happen (after Restart now it says
-  Kiro Crew will reopen after installing, since the app comes back on its own). New clients call
-  `quitAndInstall(false, true)` so NSIS is visible;
-  the installer also converts a legacy `/S --updated` launch back to this same
-  visible path, which covers the first upgrade from clients that predate the
-  change.
+  real progress. At 100% it closes automatically. After a plain quit the app
+  stays closed; after a restart (Restart now, or a scheduled overnight update)
+  the installer reopens it. A persistent message on that progress page warns
+  that the handoff can take several minutes. New clients call `quitAndInstall`
+  with `isSilent=false` so NSIS is visible; the installer also converts a legacy
+  `/S --updated` launch back to this same visible path, which covers the first
+  upgrade from clients that predate the change.
 - **Guided Kiro Crew artwork** — the welcome and finish pages use the existing
   Kiro Crew logo and ghost family in the native NSIS sidebar, and intermediate
   pages retain a compact branded header. Buttons, progress, install-mode copy,
@@ -258,7 +256,7 @@ on `PATH` can still confuse other tooling. Prefer a real CPython install.
 From a clone, in PowerShell:
 
 ```powershell
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 .\make.ps1 build
 ```

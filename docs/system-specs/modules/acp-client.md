@@ -46,6 +46,8 @@ error chains and tracebacks still name the path callers import it from.
 | `acp/runtime_start.py` | cold-start admission, `SessionStartGate` / `StartPermit`, `StartCollector` and the session-start timeouts |
 | `acp/launch.py` | the launch tail both drivers hand their plan to (`launch`): pod bundle swap, scratch window, sandbox wrap with the host's credential mask, cgroup scope, the child's environment and the suspended spawn; plus what several per-process hosts share before it -- the Node-adapter and self-served binary ladders, the resolution-cache generation fence, the enforced-host preflight and the read-back child plumbing |
 | `acp/launch_child_stop.py` | a shared scratch directory refused around a spawn: dropping it before the spawn (`_drop_a_refused_shared_scratch`), stopping a child that mounted it during the spawn (`_stop_child`, `_stop_a_child_that_mounted_a_refused_tree`) and moving a respawn's work directory out of it (`_leave_a_refused_scratch_cwd`); the mount admission the check before the spawn takes (`agent_scratch_trees.admit_mount`) and ends once the check after it passes, or on Windows right before the resume (`admitted_until_resume`), so a refusal written in between stops the child; `launch.py` is a mirror facade over it (`_facade_mirror`), so a patch of these names on `kiro_crew.acp.launch` reaches this module |
+| `acp/npm_windows_shim.py` | the file an npm Windows bin shim launches (`_npm_windows_shim_target`); `acp/launch.py` binds it by import, and callers import it from there |
+| `acp/spawn_env_record.py` | the one DEBUG `agent spawn env:` line `launch` writes before the process is created: `launcher_input_names`, the number of names the spawned command starts with (under a sandbox that is the launcher, whose own `scrub_env` adds and drops names before the host starts, so the host's count can differ; every other field is measured at the same point), how many names the gateway's scrub removed, how many `agent.env` and the driver's `extra_env` supplied, `launcher_input_path_entries`, the `PATH` entry count before the screen a descriptor-pinned spawn applies, and `set`/`absent` for a fixed watch list (`SystemRoot`, `WINDIR`, `ComSpec`, `PATHEXT`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `AWS_PROFILE`; without case on Windows, and a proxy name in either case everywhere). Never a value, never another name |
 | `acp/harness/{antigravity,claude,opencode,mimocode,goose,pi,deepseek,copilot,strands}.py` | one `ProcessAdapter` per host the client starts one process per session for (`process_adapter_for`): its binary resolution and caches, argv and labels, credential mask, gate sealing and routing read-back, and its additions to the child's environment. The client keeps the instance for the life of the process (`_process_adapter`, dropped by `_reset_state`), reads what its read-back found through `_harness_read_back` (a `HarnessReadBack`, empty when no adapter is kept), and asks it for the host's own `session/new` / `session/load` entries through `session_mcp_servers` (`_adapter_session_mcp_servers`) |
 | `acp/harness/kas_spec_projection.py` | the spec a KAS session is handed (`resolve_projected_spec`, `mate_worker_projection`), the skill scope that spec gives it (`_skill_scope`) and the broker stubs it withdraws (`withdrawn_worker_stubs`, `muted_stubs`); `acp/harness/kas.py` binds each by import, and callers import them from there |
 
@@ -1979,7 +1981,7 @@ own row when `approve_tool` returns `False` still labels a batch-guard refusal
 (`cli_chat.py`), the eval runner (`eval/runner.py`), the dashboard hooks handler
 (`dashboard/handlers/hooks.py`), the channel and messaging transports
 (`channel.py`, `messaging/driver.py`), the task planner (`task_planner.py`) and the
-auto-improvement loop (`apps/builtins/auto_improvement/spine/agent_runner.py`).
+Auto-Improvement app's runner, in its own repository.
 The guard's own `source=batch_guard` row for the same `request_id` is the
 one that names the cause there.
 
@@ -5021,6 +5023,29 @@ with background jobs on read such a turn. Design record:
   also needs an engine that lists `_kiro/job/cancel`,
   `_kiro/job/output` and `_kiro/job/moveToBackground` (`engine_has_jobs`) and, on the
   relay route, a kiro-cli at or past `KAS_JOBS_MIN_KIRO_CLI`.
+- **The contract.** A session whose start stated the setting on, with
+  `autoMoveToBackground` on, is told how its jobs behave. The start records the value
+  per session key (`kas_jobs_on`, `background_tasks.record_session_jobs`):
+  `MOVED_JOBS` when the person's Auto background switch is off, since KAS's shell tool
+  then takes no `start_in_background`, and the start's request reads the same record
+  (`moves_long_calls`). The contract renderer replaces the process-lifetime rule and
+  the `wait` advice of `config/prompt.md`
+  (`context_assembly/sections.background_jobs_section`): in a run's words for a cron
+  run or sub-agent that reads its own jobs, in a chat's for every other session
+  (`background_tasks.contract_jobs_mode`). Both say to start a command likely to run
+  over a minute with `start_in_background: true`, although the shell tool's own text
+  keeps that flag for servers, and never with `&` or `nohup`, whose end nothing
+  reports; to start independent ones at once and go on with work that does not need
+  their results; and that each result arrives by itself, between two tool calls or as
+  a new turn. An outside system a command can check is watched by one such job that
+  loops the check, prints a line each round (KAS starts a check-in turn for a job
+  silent for minutes) and is bounded; `wait` is kept for a state no command can
+  check. On native Windows the loop is put in words (`sections.windows_cron_section`).
+  A run's text adds that the run waits for every job, that a turn started while a job
+  still runs ends without text, and that the full report is written once, when no job
+  runs. A sub-agent's own line on waiting says the same. The `wait` tool's
+  description shows no `cmd &` recipe in any session. Every other session, a chat
+  whose Auto background switch is off included, keeps the contract word for word.
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
   (`acp/session_handle_agent_turns.frame_queue_for`): the KAS `SessionFrameQueue`
   that also tells its handle about each frame. Every other KAS session keeps a plain
@@ -6828,7 +6853,10 @@ count or the bare fact.
   re-queues every frame it read on the way, and this drain then discards them. The id
   clears only once the answer arrives or the grace ends, so a turn cancelled while it
   waits, or one that fails to send the cancel, leaves the id set and the next turn
-  closes the abandoned turn again. A background helper turn cut by its caller's
+  closes the abandoned turn again. A per-process `AcpClient` has no such fence. Its
+  `prompt_unanswered` is true from the write of a prompt until its answer is read (an
+  error is no answer), and the shared background session leaves that conversation
+  before its next prompt (see [session](session.md)). A background helper turn cut by its caller's
   timeout is closed earlier: `llm_helpers.background_turn` and `run_bg_oneliner`
   call the public `close_abandoned_turn` before they account for the turn and hand
   the session on, which is the same close with the same cancel and grace. It also
