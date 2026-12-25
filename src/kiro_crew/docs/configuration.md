@@ -43,6 +43,18 @@ and `timezone` to a zone Settings accepts. A value Settings would refuse is
 not written: the command prints the same message Settings gives and exits 1,
 with `--local` too.
 
+Save `config.json` and `config.local.json` as UTF-8. A file in another encoding
+is ignored, not decoded, and the load log, the start report and a refused save
+name the line and column of the first bad byte; a file saved as UTF-16 or
+UTF-32 (Windows PowerShell 5.1's `>`, Notepad's "Unicode") is named as such, with
+the fix: choose UTF-8 as the encoding in a text editor. A file that names a key
+twice (a section pasted in twice) still loads, but only the last copy of each
+repeated key is read: the load log warns, naming each repeated key by its dotted
+path (up to ten), never its value. On Windows, a `kirocrew config` command whose
+file another program holds open says the file could not be read or written
+because another program may have it open, or you may not have permission, rather
+than calling the file corrupt.
+
 The dashboard port is **not** a config key: set `KIROCREW_PORT` instead.
 
 ## When a Shipped Default Changes
@@ -1387,7 +1399,7 @@ The decision model and the provider it calls; see [Decisions](decisions.md).
 
 ### Resource limits
 
-OS resource limits applied to processes the gateway spawns. Each is unset by default. Unset, `max_open_files` applies a built-in 1024; the other three leave the inherited limit.
+OS resource limits applied to processes the gateway spawns. Each is unset by default. The four `RLIMIT_*` keys set POSIX rlimits on each spawned process: unset, `max_open_files` applies a built-in 1024 and the other three leave the inherited limit. The cgroup keys (every other key but `xdist_auto_cap`) size the systemd scope each agent runtime runs in and the agents slice they share (Linux; `max_processes` and `max_memory_mb` also fill the Windows Job object): unset, they use the module defaults each row names.
 
 | Key | Description | Default |
 |-----|-------------|---------|
@@ -1395,6 +1407,15 @@ OS resource limits applied to processes the gateway spawns. Each is unset by def
 | `resource_limits.max_user_processes` | RLIMIT_NPROC on the tool and build processes the gateway spawns, opt-in; the ACP session host and what it starts keep the inherited limit. The kernel counts every process and thread of the gateway's user, not one spawn's tree, so a cap below what that user already runs stops those spawns from forking. 0 or unset leaves the inherited limit unchanged (the default). Set it only when the gateway runs as its own dedicated user. Not used by the cgroup path. | unset |
 | `resource_limits.max_address_space_mb` | RLIMIT_AS: VIRTUAL address space per spawned process, opt-in. 0 or unset leaves the inherited limit unchanged (the default). Node/V8 (kiro-cli, npx MCP servers) and GraalVM native binaries reserve far more address space than they touch and can fail to start below about 64 GiB, so use max_memory_mb to cap resident memory. Not used by the cgroup path. | unset |
 | `resource_limits.max_cpu_seconds` | RLIMIT_CPU: CPU-seconds per spawned process. 0 leaves the inherited limit unchanged (the default). Not used by the cgroup path, which throttles with CPUWeight/CPUQuota instead of killing. | unset |
+| `resource_limits.max_processes` | Per-scope TASK budget: the cgroup TasksMax on Linux, which counts TASKS (threads), and the Job object ActiveProcessLimit on Windows. 0 is rejected by systemd, so 0 or unset means the module default. It sets no POSIX rlimit; the per-user process cap is the separate `max_user_processes`. Accepted up to 4294967295 (the Windows field's width); a larger value uses the module default. | unset |
+| `resource_limits.max_memory_mb` | Per-scope memory ceiling. On Linux it is the cgroup MemoryMax, which counts resident memory. On Windows it is the Job object JobMemoryLimit, which counts COMMITTED memory, so an allocation is refused once commitments pass the limit even when little of it is in RAM. 0 is rejected by systemd, so 0 or unset means the host-proportional module default. It sets no POSIX rlimit; the virtual address-space cap is the separate `max_address_space_mb`. Accepted up to 17592186044415 (2^44 - 1, the Windows field's width in MB); a larger value uses the module default. | unset |
+| `resource_limits.max_total_memory_mb` | cgroup MemoryMax for the whole agents SLICE: how much every agent tree may claim together, independent of the per-scope ceiling. 0 or unset uses the host-proportional module default; the aggregate ceiling is never left unset where a systemd user manager is available (Linux); not enforced on Windows/macOS. | unset |
+| `resource_limits.max_total_processes` | cgroup TasksMax for the whole agents SLICE, counting tasks (threads) across every agent tree. 0 or unset sizes it from the host: 512 tasks for every 512 MB of the slice's memory ceiling plus one scope ceiling, so legitimate load reaches `max_total_memory_mb` first. Capped at half the tightest of `kernel.pid_max`, `kernel.threads-max` and the user slice's TasksMax, but never below 32768 unless that tightest limit is itself lower; `kirocrew doctor` shows the value and its inputs. Not enforced on Windows/macOS. | unset |
+| `resource_limits.cpu_weight` | cgroup CPUWeight for the agent scope: relative CPU share under contention, not a cap. Accepted range 1-10000; unset or out of range uses the module default. Emitted only when the cpu controller is delegated to the user manager. | unset |
+| `resource_limits.max_cpu_percent` | cgroup CPUQuota: a HARD CPU cap, opt-in. Unset or 0 emits no CPUQuota property at all, because a hard cap slows legitimate builds. May exceed 100 on a multi-core host (150 = 1.5 cores). | unset |
+| `resource_limits.scope_memory_high_pct` | cgroup MemoryHigh for EACH agent runtime scope, as a percent of that scope's own MemoryMax. A runtime that grows past it reclaims its own page cache and is throttled alone, before the shared slice ceiling slows every runtime. Unset or out of range (1-100) uses the default (90); 0 emits no MemoryHigh at all. Linux only. | unset (90) |
+| `resource_limits.slice_reclaim_trigger_pct` | The gateway writes the agents SLICE's `memory.reclaim` once `memory.current` reaches this percent of the slice `memory.high` and clean page cache is at least half of it, so cached files alone do not hold the slice at its ceiling and throttle every agent. Unset uses 95, 0 turns it off for this gateway only (the slice is shared by every gateway of the user), 50-99 is accepted and anything else uses 95. Never runs inside a pod. Linux with cgroup v2 only. | unset (95) |
+| `resource_limits.xdist_auto_cap` | Ceiling for the `PYTEST_XDIST_AUTO_NUM_WORKERS` value seeded into an agent's environment, which sets what pytest-xdist's `-n auto` resolves to. -1 (what unset reads as) computes it from available memory, 0 disables the injection entirely and defers to xdist, and N > 0 pins a fixed cap. A value already in the environment is never overridden. | unset (-1) |
 
 ### Trace export headers
 
