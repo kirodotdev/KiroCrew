@@ -153,7 +153,7 @@ def _bash_ready_env(token: str) -> dict[str, str]:
 
 
 def _mark_ends(shell: str, env: dict[str, str]) -> tuple[str, bytes | None]:
-    """Set up *env* so that the dock's own *shell* marks each command's end.
+    """Set up *env* so that the dock's own *shell* marks each command's end. It may read files.
 
     Returns the tab's token ("" for a shell that marks nothing) and the readiness marker to
     wait for, which only Bash writes.
@@ -162,15 +162,13 @@ def _mark_ends(shell: str, env: dict[str, str]) -> tuple[str, bytes | None]:
     if _is_bash_shell(shell):
         env.update(_bash_ready_env(token))
         return token, f"\x1b]697;KiroCrewReady;{token}\x07".encode("ascii")
-    start = _zsh_start_env(token, env) if is_zsh(shell) else {}
+    start = _zsh_start_env(shell, token, env) if is_zsh(shell) else {}
     env.update(start)
     return (token if start else ""), None
 
 
 #: Longer than anything taken out, so a held tail that is none of it is let go.
 _END_MARK_MAX = 100
-#: Bash's end mark: (status, id).
-_BASH_MARK = re.compile(rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})\x07")
 
 
 def _take_end_marks(
@@ -205,7 +203,8 @@ def _take_end_marks(
     out, marks = bytearray(), []
     at = 0
     # One whose id is not trusted is taken out too, and counts for nothing.
-    for mark in (_ZSH_MARK if zsh else _BASH_MARK).finditer(data):
+    ours = _ZSH_MARK if zsh else rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})\x07"
+    for mark in re.finditer(ours, data):
         out += data[at : mark.start()]
         at = mark.end()
         if mark[2].decode("ascii") == sess.end_mark_id:

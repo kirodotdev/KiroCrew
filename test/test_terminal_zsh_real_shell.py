@@ -30,7 +30,8 @@ pytestmark = [
     ),
     # zsh reads the system's own start file whatever a test sets.
     pytest.mark.skipif(
-        not terminal._zsh_start_env("t", {}), reason="this host's zshenv may deal with ZDOTDIR"
+        not terminal._zsh_start_env(shutil.which("zsh") or "", "t", {}),
+        reason="this host's zshenv may deal with ZDOTDIR",
     ),
 ]
 LOOP3 = "for i in 1 2\ndo echo $i\ndone"
@@ -313,6 +314,15 @@ async def test_a_tab_without_the_start_file_is_as_before(real_tab, monkeypatch, 
         out = await tab.run("echo hi")
         assert (out.done, out.exit_code, tab.sess.end_mark_token) == (True, None, "")
         assert (tmp_path / "said").read_text() == "unset 0\n"
+
+
+async def test_the_start_files_are_not_read_on_the_event_loop(real_tab, monkeypatch):
+    look, seen = terminal._moves_zdotdir, []
+    monkeypatch.setattr(
+        terminal, "_moves_zdotdir", lambda sh: seen.append(threading.get_ident()) or look(sh)
+    )
+    async with real_tab():
+        assert seen and threading.get_ident() not in seen
 
 
 async def test_no_program_of_the_users_path_runs(real_tab, tmp_path, monkeypatch):

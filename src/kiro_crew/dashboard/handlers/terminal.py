@@ -793,7 +793,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                         argv, cwd = remote_argv, os.path.expanduser("~")
                         env = _remote_pty_env({"TERM": "xterm-256color", "KIROCREW_TERMINAL": "1"})
                     else:
-                        token, ready_marker = _mark_ends(shell, env)
+                        token, ready_marker = await asyncio.get_running_loop().run_in_executor(
+                            discovery_executor(), _mark_ends, shell, env
+                        )
 
                     # RLIMIT_PROFILE_NONE: the user's own interactive shell carries no
                     # rlimits and no OOM bias, and never did. The controlling terminal is
@@ -1482,7 +1484,6 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.terminal_bash_prompt import (  # noqa: F401
-        _BASH_MARK,
         _CHAINED,
         _END_MARK_MAX,
         _HAND_ON,
@@ -1576,12 +1577,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _write_all,
     )
     from kiro_crew.dashboard.handlers.terminal_zsh_prompt import (  # noqa: F401
-        _KEPT_MAX,
         _PROMPT_SP,
-        _SYSTEM_ZSHENV,
         _ZSH_MARK,
         _ZSH_START_DIR,
         _ZSH_TERMINAL,
+        _moves_zdotdir,
         _zsh_output,
         _zsh_start_env,
         is_zsh,
