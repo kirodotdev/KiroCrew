@@ -166,6 +166,14 @@ describe('ChatPane composer chips in Split View', () => {
     }
   })
 
+  it('draws a jj workspace with its change label and no git branch in the tooltip', async () => {
+    projectGit.mockResolvedValueOnce({ path: '/work/demo', repo: true, detached: true, head: 'a1b2c3d', jjLabel: 'kmxnxoxp main' })
+    renderPane('p1', [row('p1', { title: 'Pane', project: '/work/demo' })])
+    const chip = await screen.findByTestId('composer-project-chip')
+    await screen.findByText('kmxnxoxp main')
+    expect(chip.getAttribute('title')).toBe('Project: /work/demo\nkmxnxoxp main')
+  })
+
   it("offers the Conductor Mode chip on a new session, and it switches the pane's own session on and off", async () => {
     setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor'])
     const store = renderPane('p1', [row('p1', { title: 'New', agent: '', messages: 0 })])

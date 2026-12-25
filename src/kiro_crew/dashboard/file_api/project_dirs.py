@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         DashboardState,
         _git_repo_touches,
         _sel,
+        _with_jj_label_by_deadline,
         app_owns_slot_session,
         config_dir,
         is_sensitive_canonical_path,
@@ -355,6 +356,10 @@ async def api_project_git(request: web.Request) -> web.Response:
         )
         return web.json_response({"error": "Access denied"}, status=403)
     _sel().log_api_access(caller=caller, operation="project_git", outcome="allowed", resources=base)
+    info = await _with_jj_label_by_deadline(base, info)
     # The SEL audit above records the real path; the response body is an egress
     # surface the dashboard renders, so the echoed path is redacted like the rest.
+    # A jj bookmark name is repository content like a git branch name.
+    if "jjLabel" in info:
+        info = {**info, "jjLabel": redact(info["jjLabel"])}
     return web.json_response({"path": _redact_project_path(base), **info})
