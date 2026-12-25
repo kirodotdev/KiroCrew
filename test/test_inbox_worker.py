@@ -342,25 +342,54 @@ async def test_a_gateway_that_would_refuse_the_turn_keeps_the_message(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "kind, store, runs", [("member", "default", True), ("template", "other", False)]
+    "kind, member_id, store, runs",
+    [
+        ("member", "m-1", "default", True),
+        ("member", None, "default", False),
+        ("template", None, "other", False),
+    ],
 )
 async def test_a_failed_store_is_judged_as_the_turn_resolves_it(
-    crew: Crew, kind: str, store: str, runs: bool
+    crew: Crew, kind: str, member_id: str | None, store: str, runs: bool
 ) -> None:
-    """A Bot runs without its learned memory, in any tab; another chat needs the store its
-    agent resolves to, which the slot need not name yet."""
+    """A Bot runs without its learned memory, in any tab, unless it is an old one with no
+    id; another chat needs the store its agent resolves to."""
     crew.open()
     crew.send("one")
     startup = memory_startup.MemoryStartup()
     crew.patch.setattr(memory_startup, "_active", startup)
     startup.fail_store(store, OSError("damaged"))
     assert startup.complete()
-    bindings = SimpleNamespace(selection_kind=kind, memory_store_name=store, execution_context=None)
+    bindings = SimpleNamespace(
+        selection_kind=kind, memory_store_name=store, execution_context=None, resolved_alias="momo"
+    )
+    crew.patch.setattr(
+        "kiro_crew.execution_context.resolve_member_execution",
+        lambda *args, **kwargs: SimpleNamespace(member_id=member_id),
+    )
     crew.patch.setattr(
         "kiro_crew.session_agent_selection.resolve_session_agent_bindings",
         lambda *args, **kwargs: bindings,
     )
     assert await crew.step() is runs and len(crew.turns) == int(runs)
+
+
+@pytest.mark.asyncio
+async def test_a_store_is_judged_only_once_memory_is_prepared(crew: Crew) -> None:
+    """Startup records a failed store and then completes: an answer from before is no answer."""
+    crew.open()
+    crew.send("one")
+    startup = memory_startup.MemoryStartup()
+    crew.patch.setattr(memory_startup, "_active", startup)
+    log, real = crew.state.conversation_log, crew.state.conversation_log.read_newest_first
+
+    def search(*args: Any, **kwargs: Any) -> Any:
+        startup.fail_store("default", OSError("damaged"))
+        startup.complete()
+        return real(*args, **kwargs)
+
+    crew.patch.setattr(log, "read_newest_first", search)
+    assert await crew.step() is False and crew.turns == []
 
 
 @pytest.mark.asyncio
