@@ -2404,6 +2404,7 @@
       "tool_command_debian_ubuntu": "Debian or Ubuntu",
       "tool_command_fedora_rhel": "Fedora or RHEL",
       "tool_needs_administrator": "Both commands need sudo. If you cannot use sudo on this machine, ask its administrator to install {{tool}}, then check again.",
+      "sandbox_fix_appimage": "Keep the app open and run this in a terminal. It needs sudo. Then restart the app.",
       "sandbox_fix_needs_administrator": "This command needs sudo, and it must run from the gateway's own account, so the service is installed for that account. If you cannot use sudo here, ask an administrator of this machine to give this account sudo rights for it. Run from their own account, it installs the service for them, not for you.",
       "install_kiro_cli_then_run_on_host": "Then run this on the {{platform}} gateway host to install Kiro CLI.",
       "setup_intro": "Get a coding agent running on the <0>{{platform}} gateway host</0>, then the dashboard will open automatically.",
@@ -6218,6 +6219,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "The answers couldn't load. Check the connection to the gateway, then try again.",
+        "did_not_run_waiting_for_approval": "Did not run: it was waiting for approval",
         "diff_truncated": "diff truncated",
         "edit_count_one": "{{count}} edit",
         "edit_count_other": "{{count}} edits",
@@ -8721,6 +8723,7 @@
         "import_crons_unrunnable_merge": "Of these, jobs that run a shell command cannot run on Windows. Recreate each new one as a script or message cron instead of resuming it.",
         "import_hooks_disabled": "Hooks imported disabled because they run a shell command: {{names}}. Check each one, then enable it on the {{link}} page.",
         "import_mcp_servers_disabled": "MCP servers imported disabled because they can run a command or connect to a URL: {{names}}. Review each server on the {{link}} page.",
+        "import_mcp_servers_left_on": "MCP servers still on, with the same settings as before: {{names}}. The archive may have replaced a file that one of them runs. Review each server on the {{link}} page.",
         "import_settings_kept": "This install kept its own {{files}}. To use the archive's instead, set the mode to Replace, tick \"Also replace my settings and hooks with the archive's\", then import again. Replace backs up this install first.",
         "import_settings_kept_in_replace": "This install kept its own {{files}}. To use the archive's instead, tick \"Also replace my settings and hooks with the archive's\" and import again.",
         "import_settings_kept_replace": "This install kept its own {{files}}. To use the archive's instead, change Merge to Replace next to Choose file, then import again. Replace backs up this install first, then overwrites its settings with the archive's.",
@@ -11933,6 +11936,7 @@
         "mimocode": "MiMo Code",
         "opencode": "OpenCode",
         "pi": "Pi",
+        "saved_path_unread": "Could not check for a new install. Quit the terminal or desktop app that started {{productName}}, then start {{productName}} again.",
         "strands": "Strands"
       }
     },

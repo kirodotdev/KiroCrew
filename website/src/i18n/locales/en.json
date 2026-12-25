@@ -4698,6 +4698,8 @@
       "recoveryCard": {
         "action_not_taken": "Action not taken",
         "announced_no_action_continuing": "announced but not done · continuation sent automatically",
+        "approval_answered_no": "Rejected",
+        "approval_answered_yes": "Approved",
         "backend_error_continuing": "backend error · continuation sent automatically",
         "cancelled_continuing": "stalled tool call cancelled · continuation sent automatically",
         "command_finished": "Command finished",

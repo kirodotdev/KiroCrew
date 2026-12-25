@@ -2046,7 +2046,10 @@ restart does not free it -- in `crew_pause.holds_slot`, the session-create refus
 and the paused-root Continue refusal. Hidden wakes wait: `mate_thread_wakes._flush`
 takes nothing while the thread is held (`wake_held`), a goal-setup nudge waits on
 the same hold (`goal_setup`), `mate_welcome.dispatch_hidden_turn` starts nothing, an
-app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. Its
+app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. What
+asks `wake_held` waits while that Resume runs too (`crew_pause.resume_running`), so the stopped turn is
+continued before them, and the flush is scheduled when the route ends, also when it was
+cancelled or failed. Its
 Heartbeat and goal check-ins record `skipped: the Bot is paused`
 (`goal_reminder.fire`), and a schedule that runs as this Bot alone skips too,
 leaving its last outcome and failure count as they were (`learn-cron-dashboard`);
@@ -5123,7 +5126,9 @@ an error row), and the live `streaming` row. No `tool` row is drawn, a
 `spawn_run` launch included: a Bot's chat runs on its conductor, which
 hands work to worker sessions and starts no sub-agents ("Conductor and
 worker" below), so delegated work shows as those sessions in the sidebar
-(the 2026-10-17 crewmate-chat decision entry).
+(the 2026-10-17 crewmate-chat decision entry). What a call offers the person
+is drawn without its row: the live browser and Computer Use cards, and an MCP
+App (`components/chat/crewmateLiveCards.tsx`, "Bot chat" in `mcp-apps.md`).
 Runtime `notice` rows and
 compaction status cards are hidden rather than removed from history. When the
 filter leaves NOTHING to draw although the transcript is not empty (a patroller
@@ -7013,7 +7018,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   record: a turn that starts first (the user's message, a queued one) takes it, and
   then none starts, so an output never has two. It waits a second, so runs that end
   together share a turn, and until the chat is idle: no turn, queued message, open
-  approval or question, sub-agent holding messages, or Pause. A person's Stop holds
+  approval or question (a card its turn went on without is not one), sub-agent holding
+  messages, or Pause. A person's Stop holds
   the runs sent before it, in every tab of the session and with or without a turn
   running (`terminal_run_wake.hold`, a mark on the `Run` each terminal tab keeps from
   its opening); the person's next message in the dashboard

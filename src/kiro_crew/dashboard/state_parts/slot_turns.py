@@ -368,6 +368,10 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # to the exact future it answered, so a reused id cannot inherit it. Written
     # where the rejection is accepted and taken where the runner reads it.
     self._rejection_reasons = {}
+    # Open cards whose turn went on, by request id, and the answers that came after
+    # it, by the call they are for. In memory only (``dashboard/deferred_approvals``).
+    self._deferred_approvals = {}
+    self._late_answers = {}
     self._trust = False  # auto-approve tools for this slot
     # True when ``_trust`` came from a Crew Mode conductor's approval card
     # ("Trust this crew member"). It covers what any Trust does, the sessions this slot
@@ -801,6 +805,10 @@ def flush_deferred_notes(
 def register_approval(
     self: _ChatSlot, request_id: str, future: asyncio.Future[str], permission_row: dict
 ) -> None:
+    from kiro_crew.dashboard import deferred_approvals  # circular: reads through state
+
+    if request_id in self._approval_futures:
+        deferred_approvals.retire(self, request_id)
     self._approval_futures[request_id] = future
     self._approval_instances.pop(request_id, None)
     mid = row_mid(permission_row)

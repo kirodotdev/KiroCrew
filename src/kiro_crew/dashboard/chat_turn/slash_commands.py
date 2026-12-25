@@ -600,8 +600,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # this stops the second and later members from repeating it; re-armed each
     # time ``slot._batch_rejected`` is set, so a second batch denied later in
     # the same turn gets its own notice.
-    _batch_cascade_steered = False
-    turn._batch_cascade_steered = _batch_cascade_steered
+    turn._batch_cascade_steered = False
     # Track how deep an unbroken hook-continuation run is, so the Stop hook can
     # see it: each consecutive hook continuation is one deeper; any other turn
     # (a real user message, a refusal recovery) breaks the run and resets it.

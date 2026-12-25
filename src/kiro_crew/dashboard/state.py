@@ -186,6 +186,7 @@ from kiro_crew.dashboard.state_parts.dashboard_state import (  # noqa: E402,F401
 )
 from kiro_crew.dashboard.state_parts.injected_turns import (  # noqa: E402,F401 -- re-exported; see state_parts
     _REDIRECT_TARGET_RE,
+    APPROVAL_ANSWERED_RECOVERY_PREFIX,
     BUSY_RECOVERY_PREFIX,
     COMPACTION_RECOVERY_PREFIX,
     CONN_RECOVERY_PREFIX,

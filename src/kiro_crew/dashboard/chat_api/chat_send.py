@@ -139,6 +139,9 @@ def _sweep_stale_permissions(slot: "_ChatSlot") -> None:
             continue
         if "resolved" in cls:
             continue
+        if slot.approval_instance(str(cls.get("request_id") or ""), msg):
+            # Still open: its turn went on without the answer (``deferred_approvals``).
+            continue
         cls["resolved"] = "stale"
         msg["cls"] = json.dumps(cls)
         slot._dirty = True

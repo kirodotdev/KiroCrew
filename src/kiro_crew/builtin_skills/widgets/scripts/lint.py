@@ -438,11 +438,19 @@ def tailwind_runtime() -> str:
     package = package_dir()
     if package is None:
         return ""
-    path = package / "static" / "dist" / "vendor" / "tailwindcss-browser.js"
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError:
-        return ""
+    rel = Path("vendor") / "tailwindcss-browser.js"
+    # The universal macOS app ships its bundle once, beside both backends
+    # (kiro_crew.served_dist): `backend-dist/dashboard-dist`, not `static/dist`.
+    bundles = [package / "static" / "dist"]
+    if "backend-dist" in package.parts:
+        root = package.parts[: len(package.parts) - package.parts[::-1].index("backend-dist")]
+        bundles.append(Path(*root) / "dashboard-dist")
+    for bundle in bundles:
+        try:
+            return (bundle / rel).read_text(encoding="utf-8")
+        except OSError:
+            continue
+    return ""
 
 
 def page(

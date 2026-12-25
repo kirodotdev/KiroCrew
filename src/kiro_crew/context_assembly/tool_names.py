@@ -215,9 +215,15 @@ def tool_names_block(
     *session_key* ends with its turn, so such a run is told to wait for the helpers it
     starts. A run told to start none unless its task asks for them (*spawns_forbidden*)
     mounts no ``Agent`` and is told which tool starts them instead.
+
+    ``""`` for an agent that mounts no tool (``agent_files.TOOL_LESS_AGENT_NAMES``).
     """
+    from kiro_crew.agent_files import TOOL_LESS_AGENT_NAMES
     from kiro_crew.agent_sdk import backends as b
     from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
+
+    if agent in TOOL_LESS_AGENT_NAMES:
+        return ""
 
     builders = {
         b.ACP_BACKEND_KIRO: _kiro_cli_block,

@@ -643,6 +643,9 @@ _SESSION_ANSWERS: dict[str, Any] = {
     # A real turn already claimed the healthy session: no prewarm is waiting.
     "fresh_start_unclaimed": False,
     "get_pid": None,
+    # A session between turns: nothing owed to its transcript, nothing running on it.
+    "has_open_replay_gap": False,
+    "is_busy": False,
     "is_mirror_paused": False,
     "is_slack_paused": False,
     "mapped_sid": "",

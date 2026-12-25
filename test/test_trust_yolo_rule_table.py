@@ -160,6 +160,8 @@ OWNER_CHAT = Kind("owner_chat", _TYPED)
 TERMINAL_RUN = Kind(
     "terminal_run", {"_turn_actor": "gateway", "_synthetic_payload": True, "_text_injected": True}
 )
+#: A late answer to an approval card (``chat_turn/approval_defer._pass_on_answer``).
+APPROVAL_ANSWERED = Kind("approval_answered", {"_synthetic_payload": True, "_text_injected": True})
 KINDS = (
     OWNER_CHAT,
     Kind("owner_chat_mirrored_to_slack", _TYPED, slack_mirrored=True),
@@ -178,6 +180,7 @@ KINDS = (
     Kind("cron_delivery", {"_turn_actor": "cron"}),
     TERMINAL_RUN,
     Kind("owner_program_wake", _PROGRAM_WAKE, key="member-alice"),
+    APPROVAL_ANSWERED,
 )
 
 #: The mode of a chat on neither.

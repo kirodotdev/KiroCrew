@@ -36,6 +36,7 @@ from kiro_crew.dashboard.chat_utils import (
     variant_from_row,
 )
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
 from kiro_crew.dashboard.deny_override import is_teammate_session
 from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.dashboard.kiro_readiness import (
@@ -174,10 +175,12 @@ PERSON_REQUEST_META_KEY = "personRequest"
 #: does not keep the delivery context the turn first ran with. A health notice is
 #: one of them: it states a fact true when it was sent (the gateway checks that at
 #: dispatch), and a rerun would dispatch the stored text with no such check. A
-#: terminal run's row is another: what the command printed is not in it.
+#: terminal run's row is another: what the command printed is not in it. So is the
+#: answer to an approval card: the approval was for one call, which may have run.
 _RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"}) - {
     "subagent_health",
     "terminal_run",
+    "approval_answered",
 }
 
 
@@ -495,6 +498,8 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # replaces, above the new one, and stay when the swap retires that reply:
         # ``replacing`` was captured above, before these rows existed.
         request_row = msgs[u_idx]
+        # The new turn asks for its own approvals, before the swap retires those rows.
+        retire_cut_cards(slot, slot.messages[: u_idx + 1])
         flush_restored_hold(slot, logger=logger)
         task = asyncio.create_task(
             _run_chat(
@@ -826,8 +831,8 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
             _rotated_chat_refusal,
             _rotated_since,
             _rotation_probe,
-            _save_refused_by_rotation,
             _slot_rebound_refusal,
+            refused_save_answer,
         )
 
         # The generation is read first: a rotation between the two reads then
@@ -1453,6 +1458,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     if slot._question_pending.pop(question_id, None) is not None
                 ]
                 slot.messages = prospective_slot.messages + arrived_rows
+                retire_cut_cards(slot, slot.messages)
                 withdraw_put_backs(state, slot, gone)
                 delivered_pending_ids = pre_await_pending_ids - {id(row) for row in slot._pending}
                 slot._pending[:] = [
@@ -1655,15 +1661,17 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     "history_save_refused", native_cleared=await _restore_native_pointer()
                 )
                 state.push_slots_update()
-                if await asyncio.to_thread(
-                    _save_refused_by_rotation,
+                answer = await refused_save_answer(
                     state.conversation_log,
-                    slot_history_key(slot),
+                    slot,
+                    expected_history_key,
+                    "edit_resend_slot_rebound",
                     rotation_basis,
                     live_tail,
-                ):
-                    # A rotation won the race with this edit.
-                    return _rotated_chat_refusal()
+                )
+                if answer is not None:
+                    # The tab was rebound, or a rotation won the race with this edit.
+                    return answer
                 return web.json_response(
                     {
                         "error": "could not save edited conversation; retry the edit",

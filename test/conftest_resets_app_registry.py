@@ -48,10 +48,21 @@ def _no_host_ssh_agent_in_registry_git_env(_floor_monkeypatch):
     judging sets ``agent_socket_refusal``. A module without a name is left alone:
     ``prove.py`` reverts the production hunks, and this setup must not then error
     every test.
+
+    The host git's own TLS backend is kept out too: on Windows an index-originated
+    transfer asks for it with one more git spawn, which a test's fake spawn would
+    record there and nowhere else. A test of that question sets ``_system_tls_backend``.
     """
     from kiro_crew.apps.registry_pipeline import subprocess_env
 
-    pins = {"resolve_ssh_auth_sock": lambda env: None, "agent_socket_refusal": lambda path: None}
+    async def no_tls_backend(git_bin: str) -> str:
+        return ""
+
+    pins = {
+        "resolve_ssh_auth_sock": lambda env: None,
+        "agent_socket_refusal": lambda path: None,
+        "_system_tls_backend": no_tls_backend,
+    }
     for name, pin in pins.items():
         if hasattr(subprocess_env, name):
             _floor_monkeypatch.setattr(subprocess_env, name, pin)

@@ -22,7 +22,7 @@ from urllib.parse import quote  # noqa: F401
 
 from aiohttp import web
 
-from kiro_crew import platform_compat, port_resolution, shutdown_event  # noqa: F401
+from kiro_crew import platform_compat, port_resolution, served_dist, shutdown_event  # noqa: F401
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.agent_sdk import kas_bundle as _kas_bundle
 from kiro_crew.apps.backend import (  # noqa: F401
@@ -551,7 +551,7 @@ from kiro_crew.dashboard.dist_file_response import _AIOHTTP_CONTENT_TYPES
 logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
-_DIST_DIR = _STATIC_DIR / "dist"
+_DIST_DIR = served_dist.dist_dir()
 
 # How often the prevent-sleep poll re-evaluates whether the host should be kept
 # awake. It only needs to beat OS idle-sleep timers (minutes), so a coarse

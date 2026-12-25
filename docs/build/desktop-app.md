@@ -68,6 +68,19 @@ The electron-builder configuration lives in
   derives the `.desktop` file's name and `StartupWMClass` from the same value,
   so the three agree by construction instead of by coincidence. Overriding
   `StartupWMClass` by hand breaks that agreement.
+- The AppImage writes its own user launcher at startup
+  (`website/electron/linux-desktop-integration.js`). A desktop entry has no
+  environment key, so when the app runs with `FUSERMOUNT_PROG` set, the
+  launcher's `Exec` line starts with `/usr/bin/env "FUSERMOUNT_PROG=<path>"`; a host
+  whose `fusermount3` is not on the `PATH` needs it to mount the AppImage. The
+  value is carried only when it is the absolute path of a regular file the user
+  can execute and has no control characters. The private manifest remembers the
+  last usable value, so a later start without a usable one keeps it while that
+  file stays executable.
+  An AppImage whose own path contains `=` is started through `/usr/bin/sh -c`,
+  because `env` would read that path as an assignment. The full paths of `env`
+  and `sh` come from the fixed system folders, never from the `PATH`; when one
+  that the line needs is not there, the launcher is written without the variable.
 - `deb.depends` declares alternatives (`libgtk-3-0 | libgtk-3-0t64`) because
   Ubuntu 24.04's 64-bit `time_t` transition renamed several libraries.
   ALSA lists the t64 package first, `libasound2t64 | libasound2 (>= 1.0.17)`:
@@ -390,13 +403,27 @@ KiroCrew.app/Contents/
 ├── MacOS/ + Frameworks/…                 ← fat binaries (arm64 + x86_64)
 └── Resources/backend-dist/
     ├── kirocrew-backend-arm64/           ← full PBS bundle, arm64
-    └── kirocrew-backend-x64/             ← full PBS bundle, x86_64
+    ├── kirocrew-backend-x64/             ← full PBS bundle, x86_64
+    └── dashboard-dist/                   ← the dashboard bundle, once for both
 ```
 
 The build runs the normal backend steps twice: natively for
 `kirocrew-backend-arm64/`, then again with an x86_64 PBS interpreter
 (`uv python install cpython-3.12-macos-x86_64-none`, executed under Rosetta)
-for `kirocrew-backend-x64/`. The frontend is built once (arch-independent).
+for `kirocrew-backend-x64/`. The frontend is built once (arch-independent) and
+staged once: `stage_dashboard_dist` copies `website/dist` to
+`backend-dist/dashboard-dist/` as plain files (a symlink or hardlink fails the
+build, because the signing service refuses one, #21842/#22016), and neither
+backend carries its own `kiro_crew/static/dist`. A second copy cost about
+42 MB of the update zip. A package inside `kirocrew-backend-arm64/` or
+`kirocrew-backend-x64/` serves `backend-dist/dashboard-dist/`
+(`kiro_crew.served_dist`). The choice is made from the path alone, with no disk
+read on the gateway's import path, so a start from the desktop shell and one from
+a terminal agree. Each universal backend also drops the `static/dist` that pip may
+install from a checkout that ran `make build`. The sandbox seals the shared copy
+read-only with the package directory (`sandbox_tiers.install_root_targets_for`).
+Single-arch macOS (`kirocrew-backend/`), Linux and Windows builds keep the
+bundle inside their one backend.
 Each backend passes the same self-containment gate as a per-arch build — the
 x64 gate doubles as proof the bundle runs under Rosetta. In
 `website/electron/package.json`, `build.mac.x64ArchFiles` lists the Mach-O

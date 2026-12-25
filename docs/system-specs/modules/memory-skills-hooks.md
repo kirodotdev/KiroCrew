@@ -5073,7 +5073,8 @@ emits a notification; which paths do is recorded per backend in
 They have a separate 65,000-character envelope, including wrappers and identity.
 The envelope is split into a core -- identity, the template persona prompt,
 `SOUL.md`, the template context settings, a guide-not-loaded note,
-`preferences.md`, `projects.md` and the on-demand memory note -- and guides:
+`preferences.md`, `projects.md` and, for an agent that mounts tools, the on-demand memory
+note -- and guides:
 `AGENTS.md`, global and project always-steering, the conditional-guide index and
 declared `file://` resources. The context-settings document is descriptive, not
 authorization: it carries the template's `name`, `description`, `model` and
@@ -8324,7 +8325,7 @@ spawned before a switch keeps what it was sent until it restarts.
 | Member essentials | Crew (Bot configuration) |
 | Preferences, facts, activity index, `[Memory activity]` | provider `context`, rendered by `render.session_parts` into the same budgets. Global V1's `preferences.md` and `projects.md` stay in Crew for a provider without `documents: readwrite` and are still read (`chokepoints._crew_documents_parts`); Crew's facts and lessons never stand in |
 | `[Learned corrections]` / `[Learned experience]` | `rule` / `finding` items, the rule and findings allowances |
-| `[Memory tools]` | Crew, naming the provider |
+| `[Memory tools]` | Crew, naming the provider; none for an agent that mounts no tool |
 | Per-message lessons | provider `search(kinds={rule})`, max 3, 2,000 characters |
 | Post-compaction lessons | the session's cached rules block, no new call; one context call when this process has none cached (a chat resumed after a restart, `render.rebuilt_rules_block`) |
 | Early reads (`prefetch_session_memory`, `embed_startup_query`) | skipped; the build asks the provider itself |
@@ -9236,9 +9237,49 @@ its files untouched keeps its fingerprint and so its old index position until
 the file changes or the catalog is invalidated. A `skill://` mapping
 restricts availability, not eager body delivery. Directory, search, paginated
 list, exact reads and `$full/key` expansion resolve the same project-aware mapping.
-Unqualified `$leaf` fallback is permitted only when unique. External mapped files
+Unqualified `$leaf` fallback is permitted only when unique, and so is the frontmatter
+`name` where no key ends in it: a registry install's key ends in a digest
+(`skillsh/grill-me-<digest>`), so `$grill-me` finds it by name. External mapped files
 use stable `mapped/<path digest>/<leaf>` keys; a mapping cannot re-admit disabled
 apps or bypass the existing project consent boundary.
+
+**User-only skills.** `disable-model-invocation: true` (`frontmatter.user_only`; the row
+carries `user_only`) reserves a skill for the user. The startup directory, trigger
+matching, `skills.select` and a worker's trigger list leave it out. The directory then
+names up to 20 of them in one sentence that says only the user starts them
+(`delivery._user_only_hint`): without the names the model loads a listed skill with a
+similar name in place of the one the user asked for. `skill_search`
+returns it only when the query is its name or key and nothing else, and `list` shows it
+with a note that it needs the user's request, never with a project skill's body. `$name` and an exact read load it. A `$name` that a longer word goes on from
+(`$planReview`, an accented letter) names nothing (`search.whole_tokens`, shared with the
+cron reference reader). KAS does
+not read the field, so `kas_skill_scope.skill_scope_rules` denies each such skill by
+name (`kas_user_only_skills.user_only_names`) in every scope, except a name under
+which KAS also loads a skill the model may start (`SkillReach.kas_loads`). It denies none
+for an agent without `skill_search` (`_has_skill_search`, which also reads the switch-offs
+in the MCP config scopes): only a dashboard chat puts a
+`$name` body in the turn, so in a terminal chat, a channel, a job or a worker that tool is
+the one way in. It denies none for an agent KAS runs as a sub-agent of its own
+(`session_reach(kas_subagent=True)`): such an agent has no Crew server, or its
+`skill_search` is answered in its parent's scope. KAS judges
+a sub-agent's call by its parent's rules too, and a deny on either refuses it, so a
+session that registers sub-agents (listed ones, or the default agent's mount) denies
+none to its own agent either (`as_subagent_parent`, recorded as
+`kas_skill_scope_replaced` after the projection's `kas_skill_scope_denied`): there the model can still start
+such a skill. The engine's built-in agents, which an agent with
+`tools: ["*"]` can start, are not registered by Crew: they do inherit the deny, and
+read the skill's file instead. It denies one only
+where Crew's own catalog serves the file in the same scope (`SkillReach.crew_loads`,
+`skill_runtime.served.readable_user_only_files`, which widens the scope as the turn does
+and reads each one, and which also asks the scope the turn finds by the agent's name,
+since a project agent of that name wins there while KAS runs the user's; every KAS scan of a skill glob is `skill_glob.matches`, which ends at a
+link back to a folder above it): that catalog refuses a link that leaves the folders
+it admits, and holds `~/.kiro/skills` for a whole-catalog agent only below an extra skill
+path, and a deny on a skill nothing else can load would take it from the user. A custom agent that
+maps no skill has none in its KAS turn's scope, so KAS keeps offering it such a skill,
+and it keeps a file over the size `$name` loads whole, one with a line longer than a KAS
+read page (`kas_read_capacity`), or one no `$` token starts
+(`search.dollar_startable`: a key and name with a space, or a name two skills share). `always: true` wins over the field.
 
 **Listing gates (whole-catalog index only):** a render with no mapping
 (`only=None`: the unmapped `kirocrew` agent, `kirocrew-worker`, a Bot's conductor
@@ -9392,7 +9433,8 @@ one rule to
 the agent's `permissions`: `{"capability": "skill", "exclude": [<names>],
 "effect": "deny"}`. Measured with that rule: 3 for the 3-skill spec, 35 for a
 35-skill spec, and an excluded skill still loads while a global one is refused.
-No rule is added for an unmapped `kirocrew` / `kirocrew-worker` (whole catalog)
+Apart from user-only skills (denied by name in every scope), no rule is added for an
+unmapped `kirocrew` / `kirocrew-worker` (whole catalog)
 or for a scope that is exactly the default trees KAS already loads, unless the
 session `cwd` holds a workspace tree project trust has not admitted
 (`_unadmitted_workspace_skills`: the census below names a skill there, or cannot
@@ -10877,10 +10919,12 @@ The auto-skill (`auto/*`) write paths rebuild frontmatter from the generator's
 template rather than editing it, so each lifecycle key they must not lose is
 carried forward explicitly from the LIVE skill: `version` (dropping it makes the
 next approval overwrite an existing `.versions/` snapshot), `pinned` (dropping it
-removes the archival exemption), and `inject_on_trigger` (dropping it restores
-full-body injection on a skill the user made pointer-only). This applies to both
+removes the archival exemption), `inject_on_trigger` (dropping it restores
+full-body injection on a skill the user made pointer-only), and
+`disable-model-invocation` (dropping it offers the model a skill only the user may
+start). This applies to both
 `update_auto_skill` (auto-refine) and `approve_pending_update_checked` — a candidate never
-declares any of the three, so live is authoritative. A new per-skill frontmatter
+declares any of the four, so live is authoritative. A new per-skill frontmatter
 setting that the runtime reads must be added to that carry list, or an unrelated
 approval will silently undo it.
 
@@ -12807,10 +12851,10 @@ importable from `kiro_crew.context`:
 | `store_admission.py` | which store answers each memory and lesson section, the first message's early embed (`embed_startup_query`), the early memory reads (`prefetch_session_memory`), the per-message lessons block, the shown-lesson record |
 | `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard`. It also owns the `[APPROVAL MODE]` note (`approval_mode_part`): on a turn a person sent in the dashboard chat (not a reply from a linked channel thread) on an interactive, full-context, non-sub-agent session whose own grant answers its tool approvals (`auto_approves`, which the dashboard reads through `decisions_hooks._session_auto_approves`, the helpers the tool gate decides by), it tells the model not to ask for confirmation in prose. `build_message` mints it after the prefix scrub, and `markers` scrubs a forged copy. Its first line (`APPROVAL_MODE_LINE`) goes out on every such turn, the rest (`APPROVAL_MODE_RULES`) once per conversation |
 | `output_contract.py` | the output contract a session starts with: the critical-rules block per runtime (`_critical_rules_for`) and the `[UI LANGUAGE]` steer (`ui_language_tag` stays on the facade) |
-| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks, none needed on any other direct-listing harness, nothing for an unknown label), with kiro-cli's and Claude Code's own refusal of a bare name quoted as deferred; on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call examples drawn from the agent's `JOB_TOOLS` row (`_examples_for`: the three `kirocrew-work` examples for a row that holds that server, else one tool of the row), so none names a server the agent lacks; the loader pair `load_resource` or `tool_load`, one catalogue ID spelled out (`browser`) and the engine's `This tool is deferred` / `has not been loaded yet` answers (`_KAS_LOADER_LINE`); the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
+| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks, none needed on any other direct-listing harness, nothing for an unknown label or an agent that mounts no tool), with kiro-cli's and Claude Code's own refusal of a bare name quoted as deferred; on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call examples drawn from the agent's `JOB_TOOLS` row (`_examples_for`: the three `kirocrew-work` examples for a row that holds that server, else one tool of the row), so none names a server the agent lacks; the loader pair `load_resource` or `tool_load`, one catalogue ID spelled out (`browser`) and the engine's `This tool is deferred` / `has not been loaded yet` answers (`_KAS_LOADER_LINE`); the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
 | `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
-| `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (the first steps for AWS there), the whole note an agent without the `aws_access` tool gets, the shorter lines a Bot's own chat and a dispatch-only conductor get in its place, the one line a sub-agent's or a workflow step's fresh session gets on its first message, and the bounded per-session record that counts a session as told only when its turn landed |
+| `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (the first steps for AWS there), the whole note an agent without the `aws_access` tool gets, the shorter lines a Bot's own chat and a dispatch-only conductor get in its place, the one line a sub-agent's or a workflow step's fresh session gets on its first message (an agent that mounts no tool gets none of them), and the bounded per-session record that counts a session as told only when its turn landed |
 | `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
 | `turn_message.py` | `ContextBuilder.build_message`: what one turn sends and in which order, the request boundary |
 | `turn_message_skills.py` | The turn's trigger-matched skill bodies and pointer lines, their dedup and delivery audit (`append_triggered_skills`, called from `build_message`) |
