@@ -24,6 +24,7 @@ import pytest
 
 from kiro_crew.channel_host import boot, host, settings
 from kiro_crew.config.loader_config import KiroCrewConfig
+from kiro_crew.testing import wait
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 OWNER = "W0OWNER11"
@@ -602,7 +603,7 @@ class TestApplyConfig:
     async def test_issue_56763_a_server_that_comes_up_during_a_reload_that_fails_is_paid_too(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        asked: list[str] = []
+        asked = _payer(monkeypatch)  # replaced below; an apply's own reloads land here
         began, may_end = asyncio.Event(), asyncio.Event()
 
         async def pay(orch: Any, session_key: str, also: Any) -> str:
@@ -623,9 +624,14 @@ class TestApplyConfig:
             h.up("slack-momo")
             await await_until(began, timeout=FALLBACK_TIMEOUT_SECS, what="a chat reload to begin")
             # Scout's server comes up while Momo's chat reloads, and that reload
-            # fails: the payer goes on and pays Scout in the same pass.
+            # fails: the payer goes on and pays Scout in the same pass. An apply
+            # that races the pass waits for it and reloads neither chat again.
             h.up("slack-scout")
+            racing = asyncio.ensure_future(boot.apply_config())
+            cells = [c.cell_contents for c in boot._apply.__closure__ or ()]
+            await wait.until_parked(next(c for c in cells if isinstance(c, asyncio.Lock)))
             may_end.set()
+            await racing
             await _paid_up()
             assert asked == ["dashboard:chat-Momo", "dashboard:chat-Scout"]
 

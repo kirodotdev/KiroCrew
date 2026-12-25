@@ -156,13 +156,16 @@ async def reload_unless_held(state: Any, slot: Any, *, notice: str) -> str:
     job, or its wake still to come) is :data:`BUSY` too, read again in the reload's
     two locks and in the lock hold of the session pop itself, as is one whose reload
     or switch is under way. Nothing is marked owed here, so no turn end runs this
-    reload over a job. Never raises.
+    reload over a job. A reload the chat owes another caller is claimed once the
+    chat is free, as a turn-end try claims it: the one reload then runs with that
+    reload's notice and callback, and stays owed when it is refused. Never raises.
     """
     from kiro_crew.dashboard.background_tasks import jobs_held
     from kiro_crew.dashboard.chat_handlers import reload_slot_session
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
     key = getattr(slot, "key", "")
+    claimed, on_reloaded, outcome = None, None, GONE
 
     def held(session_key: str) -> bool:
         return jobs_held(state.sessions.get_provider(session_key))
@@ -173,22 +176,32 @@ async def reload_unless_held(state: Any, slot: Any, *, notice: str) -> str:
         session_key = effective_session_key(slot)
         if slot._lock.locked() or held(session_key) or _is_busy(state, slot, session_key):
             return BUSY
+        claimed = _owed(state).pop(key, None)
+        notice, on_reloaded = claimed or (notice, None)
         if state.sessions.get_provider(session_key) is None:
-            return NOT_RUNNING
-        response = await reload_slot_session(
-            state,
-            slot,
-            key,
-            still_ours=lambda _after: state._slots.get(key) is slot,
-            denied=lambda _session_key: None,
-            busy=lambda sk: held(sk) or _is_busy(state, slot, sk),
-            refuse_if=held,
-            notice=notice,
-        )
+            outcome = NOT_RUNNING
+        else:
+            response = await reload_slot_session(
+                state,
+                slot,
+                key,
+                still_ours=lambda _after: state._slots.get(key) is slot,
+                denied=lambda _session_key: None,
+                busy=lambda sk: held(sk) or _is_busy(state, slot, sk),
+                refuse_if=held,
+                notice=notice,
+            )
+            status = response.status
+            outcome = BUSY if status == 409 else GONE if status >= 400 else RELOADED
     except Exception:  # noqa: BLE001 - a missed reload leaves the next spawn to read it
         logger.warning("Bot reload of %s failed", key, exc_info=True)
-        return GONE
-    return BUSY if response.status == 409 else GONE if response.status >= 400 else RELOADED
+    if outcome in (RELOADED, NOT_RUNNING):
+        _run_on_reloaded(on_reloaded, key)
+    elif claimed is not None and outcome == BUSY:
+        _owed(state)[key] = claimed  # owed again, as after a turn-end try that finds it busy
+    elif claimed is not None:
+        _owed(state).setdefault(key, claimed)  # failed: still owed, as after such a try
+    return outcome
 
 
 def also_on_reloaded(state: Any, slot: Any, on_reloaded: OnReloaded) -> None:

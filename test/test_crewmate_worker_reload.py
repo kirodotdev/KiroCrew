@@ -46,12 +46,11 @@ class _Sessions:
 class _Slot:
     """Like ``_ChatSlot``: ``__slots__``, so no attribute can be added to it."""
 
-    __slots__ = ("key", "_queue", "_lock")
+    __slots__ = ("key", "_queue")
 
     def __init__(self, key: str) -> None:
         self.key = key
         self._queue: list = []
-        self._lock = asyncio.Lock()
 
 
 def _state(*keys: str):
@@ -609,49 +608,3 @@ def test_issue_56763_a_reload_that_was_asked_for_does_not_wait_for_a_background_
 
     asyncio.run(ask())
     assert reloads == [("w1", slot)] and not reload_mod.is_owed(state, slot)
-
-
-def test_issue_56763_the_host_s_payer_leaves_a_chat_whose_reload_is_under_way(reloads):
-    state = _state("w1")
-    slot = state._slots["w1"]
-
-    async def ask():
-        async with slot._lock:  # another reload, or a switch, holds the chat
-            return await reload_mod.reload_unless_held(state, slot, notice="n")
-
-    assert asyncio.run(ask()) == reload_mod.BUSY and reloads == []
-
-
-def test_issue_56763_the_host_s_payer_rides_a_reload_the_chat_owes_another_caller(reloads):
-    from kiro_crew.channel_host import boot
-
-    state = _state("w1")
-    slot = state._slots["w1"]
-    state.get_slot = lambda key: slot
-    provider = state.sessions.providers["dashboard_w1"]
-    provider.busy = True
-    ran: list[str] = []
-
-    def also() -> None:
-        ran.append("host")
-
-    async def turn_ends():
-        reload_mod.note_turn_end(state, slot)
-        await asyncio.wait_for(asyncio.gather(*state._crewmate_reload_tasks), FALLBACK_TIMEOUT_SECS)
-
-    async def run():
-        orch = SimpleNamespace(dashboard_state=state)
-        await reload_mod.reload_if_idle(
-            state, slot, notice="first", on_reloaded=lambda: ran.append("first")
-        )
-        assert await boot._reload_unheld(orch, "dashboard:w1", also) == boot.BUSY
-        # That reload's turn-end tries run out while the chat is busy. Idle after,
-        # it stays owed to the slot's next turn end, and the payer's rides it still.
-        await turn_ends()
-        provider.busy = False
-        assert await boot._reload_unheld(orch, "dashboard:w1", also) == boot.BUSY
-        assert reloads == [] and reload_mod._owed(state)["w1"][0] == "first"
-        await turn_ends()
-
-    asyncio.run(run())
-    assert ran == ["first", "host"] and reloads == [("w1", slot)]

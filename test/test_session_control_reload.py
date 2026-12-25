@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -676,57 +677,134 @@ def test_tool_takes_no_agent_model_or_workspace():
     assert set(tool["inputSchema"]["properties"]) == {"target"}
 
 
-@pytest.mark.parametrize(
-    "recorded", ["first look", "reload:pre_reset", "reset:pre_pop", "registry", "retry"]
-)
-def test_issue_56763_the_host_s_payer_resets_no_chat_whose_job_was_recorded_on_the_way(
-    tmp_path, eager, cfg, monkeypatch, recorded
-):
-    """The channel host's payer on the real reload, reset and registry. ``registry``:
-    the job is recorded while the reset queues on the registry's lock, held here.
-    ``retry``: by a turn that held the first pop off and then ended."""
+def _payer_world(tmp_path, cfg, monkeypatch):
+    """The channel host's payer on the real reload, reset and registry, for ``chat-1``:
+    ``ask`` is one ask of the payer, ``owe`` leaves another caller's reload owed."""
     from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.channel_host import boot
     from kiro_crew.dashboard import crewmate_worker_reload as reloads
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.session import SessionManager
 
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("chat-1")
-    key = effective_session_key(slot)
     mgr = state.sessions = SessionManager(cfg, provider_factory=_mock_provider_factory())
     monkeypatch.setattr(bt, "provider_session", lambda provider: ("sid-a", bt.BACKEND_KAS))
+    monkeypatch.setattr(reloads, "RETRY_SECS", 0)
+    w = SimpleNamespace(state=state, slot=slot, mgr=mgr, bt=bt, reloads=reloads, ran=[], turn=False)
+    w.key = effective_session_key(slot)
+    w.record = lambda: bt.STORE.upsert("sid-a", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    w.host = lambda: w.ran.append("host")
+    w.ask = lambda: boot._reload_unheld(SimpleNamespace(dashboard_state=state), w.key, w.host)
+
+    async def start(owed: bool) -> None:
+        w.provider, _, _ = await mgr.get_or_create(w.key)
+        w.provider.agent_turn_pending = lambda: False
+        w.provider.has_active_turn = lambda: w.turn
+        if owed:  # asked for mid-turn by another caller, with its own notice and callback
+            w.turn = True
+            await reloads.reload_if_idle(
+                state, slot, notice="first", on_reloaded=lambda: w.ran.append("first")
+            )
+            w.turn = False
+
+    async def turn_ends() -> None:
+        reloads.note_turn_end(state, slot)
+        await asyncio.gather(*getattr(state, "_crewmate_reload_tasks", ()))
+
+    w.start, w.turn_ends = start, turn_ends
+    return w
+
+
+_JOB_AT = ("first look", "reload:pre_reset", "reset:pre_pop", "registry", "retry")
+_HOLDS = [("turn", "first look"), ("turn", "reload:pre_reset"), ("sub-agent", "first look")]
+
+
+@pytest.mark.parametrize("owed", [False, True])
+@pytest.mark.parametrize(
+    ("what", "where"), [*(("job", at) for at in _JOB_AT), *_HOLDS, ("reload", "first look")]
+)
+def test_issue_56763_the_host_s_payer_resets_no_chat_that_a_turn_a_sub_agent_or_a_job_holds(
+    tmp_path, eager, cfg, monkeypatch, what, where, owed
+):
+    """*what* comes to hold the chat at *where* on the way to the session pop.
+    ``registry``: while the reset queues on the registry's own lock, held here.
+    ``retry``: by a turn that held the first pop off and then ended. ``reload``: the
+    slot's lock is held. *owed*: another caller's reload is owed, and stays as it was."""
+    w = _payer_world(tmp_path, cfg, monkeypatch)
+    mgr, reloads = w.mgr, w.reloads
     reached: list[tuple] = []  # each reset that got as far as its pop
     monkeypatch.setattr(chat_handlers, "_unblock_pending_waits", lambda *a: reached.append(a))
 
-    def record() -> None:
-        bt.STORE.upsert("sid-a", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    async def attached(*a, **k):
+        return chat_handlers.web.json_response({"code": "slot_subagents_running"}, status=409)
+
+    def hold() -> None:
+        if what == "job":
+            w.record()
+        elif what == "sub-agent":
+            monkeypatch.setattr(chat_handlers, "_subagents_attached_response", attached)
+        w.turn = what == "turn"
 
     async def at(point: str) -> None:
-        if point == recorded or (point, recorded) == ("reset:post_pop", "retry"):
-            record()
-            mgr.release(key)  # ``retry``: the turn ends, its job running
+        if point == where or (point, where) == ("reset:post_pop", "retry"):
+            hold()
+            mgr.release(w.key)  # ``retry``: the turn ends, its job running
 
     async def run():
-        provider, _, _ = await mgr.get_or_create(key)
-        provider.agent_turn_pending = lambda: False
-        if recorded != "retry":
-            mgr.release(key)
+        await w.start(owed)
+        reloads.also_on_reloaded(w.state, w.slot, w.host)  # as an earlier ask left it
+        if where != "retry":
+            mgr.release(w.key)
         monkeypatch.setattr(chat_handlers, "_test_interleave", at)
-        if recorded == "first look":
-            record()
+        entry = reloads._owed(w.state).get(w.slot.key)
+        if where == "first look":
+            hold()
+        if what == "reload":
+            await w.slot._lock.acquire()
         await mgr._lock.acquire()
-        reload = asyncio.ensure_future(reloads.reload_unless_held(state, slot, notice="n"))
-        if recorded == "registry":
+        asked = asyncio.ensure_future(w.ask())
+        if where == "registry":
             await _queued_on(mgr._lock)
-            record()
+            hold()
         mgr._lock.release()
-        return await reload, provider
+        return await asked, entry
 
-    outcome, provider = asyncio.run(run())
-    assert outcome == reloads.BUSY and mgr.has_session(key)
-    provider.shutdown.assert_not_awaited()
-    assert bt.STORE.running("sid-a") and not reloads.is_owed(state, slot)
-    assert bool(reached) == (recorded not in ("first look", "reload:pre_reset"))
+    outcome, entry = asyncio.run(run())
+    assert outcome == reloads.BUSY and mgr.has_session(w.key)
+    w.provider.shutdown.assert_not_awaited()
+    assert reloads._owed(w.state).get(w.slot.key) == entry and (entry is None) != owed
+    assert w.ran == [] and (what != "job" or w.bt.STORE.running("sid-a"))
+    if what == "job":
+        assert bool(reached) == (where not in ("first look", "reload:pre_reset"))
+
+
+@pytest.mark.parametrize("racer", ["no turn end", "a turn end"])
+def test_issue_56763_the_host_s_payer_runs_a_reload_another_caller_left_owed_once(
+    tmp_path, eager, cfg, monkeypatch, racer
+):
+    """Another caller's reload is owed and its turn-end tries ran out while the chat
+    was busy. Once the chat is free the payer claims that reload and runs it: one
+    reset, the first notice, each callback once. ``a turn end``: its retry races."""
+    w = _payer_world(tmp_path, cfg, monkeypatch)
+
+    async def run():
+        await w.start(True)
+        w.mgr.release(w.key)
+        w.turn = True
+        assert await w.ask() == w.reloads.BUSY  # busy: left to the turn end
+        await w.turn_ends()  # every try finds the chat busy
+        assert w.reloads.is_owed(w.state, w.slot) and w.ran == []
+        w.turn = False
+        if racer == "a turn end":
+            await asyncio.gather(w.turn_ends(), w.ask())
+        else:
+            assert await w.ask() != w.reloads.BUSY
+
+    asyncio.run(run())
+    w.provider.shutdown.assert_awaited_once()
+    assert w.ran == ["first", "host"] and not w.reloads.is_owed(w.state, w.slot)
+    assert [m["content"] for m in w.slot.messages if m["content"] == "first"] == ["first"]
 
 
 def test_issue_56763_only_the_host_s_payer_asks_the_reload_for_a_refusal():

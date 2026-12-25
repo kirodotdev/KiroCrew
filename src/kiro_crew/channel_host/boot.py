@@ -197,8 +197,8 @@ async def _reload_unheld(orch: Any, session_key: str, also: Callable[[], None]) 
     background job holds, and never leaves the reload to the chat's turn end.
     :data:`PAID` once the chat runs on its spec, or has no agent process to reload.
     :data:`BUSY`, ask again: a turn, a queued message, a background job or a reload
-    under way keeps the chat, or it owes another caller's reload, which mounts this
-    spec too and runs *also* once it has.
+    under way keeps the chat. A reload it owes another caller mounts this spec too:
+    *also* is added to it, and it runs here once the chat is free, or at its turn end.
     """
     from kiro_crew.dashboard import crewmate_worker_reload as reloads
     from kiro_crew.dashboard.resource_wakes import slot_key_for
@@ -207,9 +207,7 @@ async def _reload_unheld(orch: Any, session_key: str, also: Callable[[], None]) 
     slot = state.get_slot(slot_key_for(session_key)) if state is not None else None
     if slot is None:
         return PAID
-    if reloads.is_owed(state, slot):
-        reloads.also_on_reloaded(state, slot, also)
-        return BUSY
+    reloads.also_on_reloaded(state, slot, also)
     reload = asyncio.ensure_future(
         reloads.reload_unless_held(
             state,
