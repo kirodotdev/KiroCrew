@@ -966,8 +966,21 @@ async def close_forward(
     return True
 
 
+def _removing(state: Any) -> set[str]:
+    """Host ids whose forwards a removal closed: an open of one still running publishes none."""
+    hosts = getattr(state, "app_host_pod_removing", None)
+    if hosts is None:
+        hosts = state.app_host_pod_removing = set()
+    return hosts
+
+
 async def close_job_forwards(state: Any, job_id: str) -> None:
-    """Close every forward to host *job_id*, whoever opened it (a removal calls it)."""
+    """Close every forward to host *job_id*, whoever opened it (a removal calls it).
+
+    The host is marked first, with no ``await`` before it: an open still running then
+    sees the mark where it would publish its forward (:func:`_open`) and closes it.
+    """
+    _removing(state).add(job_id)
     for app, jid, name in [key for key in _forwards(state) if key[1] == job_id]:
         await close_forward(state, app, jid, name)
 
@@ -1066,6 +1079,12 @@ async def _open(state: Any, key: tuple[str, str, str], lane: Any, row: hs._Row) 
     except BaseException:
         await _on_lane(_kill, forward)
         raise
+    if jid in _removing(state):
+        # The host's removal closed its forwards while this one opened. The check and the
+        # publication below share one step of the loop, so either the removal finds this
+        # forward in the table or this open sees the mark.
+        await _on_lane(_kill, forward)
+        raise hs._refuse(row, HOST_NOT_READY, "the host is being removed")
     entry = _Forward(forward, local_port, time.time() + FORWARD_SECS)
     _forwards(state)[key] = entry
     atexit.register(entry.at_exit)

@@ -846,6 +846,32 @@ def test_down_and_host_removal_close_the_forward(
     assert state.app_host_pod_forwards == {}
 
 
+def test_a_removal_while_an_open_runs_leaves_no_forward_open(
+    granted, rows, host, forwards, state, monkeypatch
+) -> None:
+    """The removal closes the host's forwards while an open still takes its token."""
+    job = _host_job(state, pods=(POD,))
+    monkeypatch.setattr(pods_sdk, "host_owner_refusal", _owner)
+    monkeypatch.setattr(hc.ec2, "describe", lambda *a: {"instance_id": INSTANCE})
+    monkeypatch.setattr(hc.ec2, "destroy", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr(hc.ec2, "wait_for_delete", lambda *a, **k: True)
+    monkeypatch.setattr(hc.connect_mod, "unregister_instance", lambda *a: True)
+    monkeypatch.setattr(hc.source_mod, "delete_source", lambda *a: None)
+    sdk = _sdk(state)
+    take = hp._take_token
+
+    async def removed_meanwhile(lane: Any, name: str, row: Any) -> str:
+        token = await take(lane, name, row)
+        await sdk.remove(job.id)
+        return token
+
+    monkeypatch.setattr(hp, "_take_token", removed_meanwhile)
+    code = _refused(sdk.pod_open(job.id, POD, request={"owner": True}))
+    assert code == hp.HOST_NOT_READY
+    assert len(forwards["open"]) == 1 and len(forwards["close"]) == 1
+    assert hp._forwards(state) == {}
+
+
 @pytest.mark.parametrize("same_pod", [False, True])
 def test_overlapping_opens_reserve_the_slot_and_pod_before_io(
     granted, rows, host, forwards, state, monkeypatch, same_pod
