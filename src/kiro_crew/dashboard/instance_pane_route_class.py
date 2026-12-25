@@ -140,6 +140,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # secret, and the exchange answers an access token.
         ("POST", "/v1/crew/owner/grants"),
         ("POST", "/v1/crew/token"),
+        # Inbound webhooks (crew_api_inbound_webhooks), as /api/webhooks/tokens below.
+        ("POST", "/v1/crew/inbound-webhooks"),
+        ("POST", "/v1/crew/inbound-webhooks/{webhook_id}/rotate"),
+        ("DELETE", "/v1/crew/inbound-webhooks/{webhook_id}"),
         # The embed page (crew_api_embed): sign-in answers a one-time code and the
         # session exchange answers the embed credential.
         ("POST", "/embed/sign-in"),
@@ -262,6 +266,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/webhooks/tokens"),
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
         ("DELETE", "/api/webhooks/tokens/{token_id}"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
         # Shared-crew SSM / Tailscale invites and credentials.
         ("POST", "/api/shared-crew/ssm/invites"),
         ("DELETE", "/api/shared-crew/ssm/invites/{invite_id}"),

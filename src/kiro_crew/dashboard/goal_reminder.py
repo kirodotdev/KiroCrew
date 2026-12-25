@@ -868,6 +868,7 @@ def _idle_thread(state: Any, slot_key: str, member: str) -> tuple[Any, str]:
 
 #: The run-log line of a check-in whose thread is not open and cannot be built.
 UNLOADABLE_SKIP = "skipped: the Bot's thread could not be loaded"
+LOAD_FAILED_SKIP = "skipped: loading the Bot's thread failed"
 
 
 async def _load_thread(state: Any, slot_key: str) -> str:
@@ -884,7 +885,8 @@ async def _load_thread(state: Any, slot_key: str) -> str:
     That reopening is for the crewmate's own DM key alone; any other key keeps
     the restore's close-stays-closed rule. Only a thread that cannot be built
     (no transcript, or a binding that resolves to no crewmate) answers
-    :data:`UNLOADABLE_SKIP`.
+    :data:`UNLOADABLE_SKIP`; a load that raised, which a later one may not,
+    answers :data:`LOAD_FAILED_SKIP`.
     """
     if not slot_key or state.get_slot(slot_key) is not None:
         return ""
@@ -900,7 +902,7 @@ async def _load_thread(state: Any, slot_key: str) -> str:
         slot = await rehydrate_slot_from_history_async(state, slot_key, adopt_closed=is_member_dm)
     except Exception:
         logger.warning("goal check-in: loading the thread %s failed", slot_key, exc_info=True)
-        return UNLOADABLE_SKIP
+        return LOAD_FAILED_SKIP
     if slot is None:
         logger.warning("goal check-in: the thread %s could not be loaded", slot_key)
         return UNLOADABLE_SKIP

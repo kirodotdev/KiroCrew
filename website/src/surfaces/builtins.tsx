@@ -122,28 +122,9 @@ registerBuiltinSurface({
   icon: <CalendarDays size={16} />,
 })
 
-// Inbound webhooks: token store, registered contexts, and run history for
-// POST /api/hooks/agent. Carries BOTH gates because they answer different
-// questions:
-//
-//   previewFlag    — WHETHER to advertise it at all. The page works but is not
-//                    polished enough to release, so nothing surfaces it until
-//                    the operator enables it in Settings > Developer > Feature Previews.
-//   hiddenFromNav  — WHERE it lives once advertised. It is operator
-//                    configuration touched once at setup, not a daily
-//                    destination, and a top-level rail slot overstated it next
-//                    to Sessions and Schedule, so it is reached from
-//                    Settings → Webhooks instead.
-//
-// Because `hiddenFromNav` already drops the surface from `getBuiltinSurfaces()`,
-// the rail and palette never see it and cannot apply the preview gate
-// themselves. The two places that DO surface it — the Settings tab
-// (`SettingsPage`) and the palette entry (`pagesProvider` EXTRA_PAGES) — read
-// PREVIEW_WEBHOOKS directly, so the Settings > Developer > Feature Previews toggle still controls
-// visibility end to end. Dropping `previewFlag` to release means dropping it in
-// those two readers and the PREVIEW_SURFACES row too.
-//
-// The route stays registered either way, so a bookmark still resolves.
+// The Advanced webhooks page: the tokens that start isolated runs, the registered
+// contexts and the full run history. It is setup, touched once, so it has no rail row: Settings > Webhooks opens
+// it, and Search Everywhere lists it through `pagesProvider`'s EXTRA_PAGES.
 registerBuiltinSurface({
   ...BUILTIN_SURFACE_NAV.webhooks,
   icon: <Webhook size={16} />,

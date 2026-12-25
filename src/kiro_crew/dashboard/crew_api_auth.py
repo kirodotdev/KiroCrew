@@ -31,7 +31,7 @@ serves once a request's body is read, and again before an answer that
 the two conversation routes, the event stream, the two read-only approval routes,
 ``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes, the chat
 list, one chat's items, the change of one chat, the knowledge search, the memory recall, the notification
-send, the two file routes and the schedules) served through
+send, the two file routes, the schedules and the inbound webhooks) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
 The frozen ``/v1/chat/completions`` is outside this module: it keeps the credentials
@@ -151,6 +151,11 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/artifacts/{artifact_id}/versions": "crew_api.artifacts.versions.list",
     # The path's GET lists, under its own name (crew_api_artifact_comments.LIST_OPERATION).
     "/v1/crew/artifacts/{artifact_id}/comments": "crew_api.artifacts.comments.create",
+    # The path's POST creates, under its own name (crew_api_inbound_webhooks): owner only,
+    # never an app, as its two other paths.
+    "/v1/crew/inbound-webhooks": "crew_api.inbound_webhooks.list",
+    "/v1/crew/inbound-webhooks/{webhook_id}": "crew_api.inbound_webhooks.delete",
+    "/v1/crew/inbound-webhooks/{webhook_id}/rotate": "crew_api.inbound_webhooks.rotate",
     "/v1/crew/knowledge/search": "crew_api.knowledge.search",
     "/v1/crew/memory/recall": "crew_api.memory.recall",
     "/v1/crew/notifications": "crew_api.notifications.send",

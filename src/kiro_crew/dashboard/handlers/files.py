@@ -200,6 +200,7 @@ from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
     _grep_rg_teardown,
     _grep_sensitive_globs,
     _grep_xlsx_segments,
+    _text_as_ripgrep_reads,
     api_file_grep,
 )
 from kiro_crew.dashboard.file_api.office_preview import (  # noqa: F401
@@ -245,6 +246,7 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _CheckedFile,
     _classify_request_paths,
     _file_write_blocking,
+    _holds_text,
     _is_live_memory_store_file,
     _open_checked,
     _open_checked_file,

@@ -134,6 +134,8 @@ interface AppPermissions {
   pullRequests?: boolean
   /** `permissions.hosts`: its own remote hosts, launched and removed inside the owner's limits. */
   hosts?: boolean
+  /** `permissions.webhookConnections`: webhook tokens for its own Bots and chats. */
+  webhookConnections?: boolean
   /** `permissions.awsCli`: the AWS CLI operations it runs with the person's profiles. */
   awsCli?: string[]
   /** `permissions.hostData`: the gateway's own records it reads or edits (profiles, artifacts). */

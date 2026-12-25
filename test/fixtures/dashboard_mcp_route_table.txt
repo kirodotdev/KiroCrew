@@ -39,6 +39,11 @@ GET /api/resource-subscriptions api_resource_subscriptions_list
 POST /api/resource-subscriptions api_resource_subscribe
 POST /api/resource-subscriptions/remove api_resource_unsubscribe
 POST /api/resource-subscriptions/operator api_resource_subscriptions_operator
+HEAD /api/webhook-connections api_webhook_connections_list
+GET /api/webhook-connections api_webhook_connections_list
+POST /api/webhook-connections api_webhook_connection_create
+POST /api/webhook-connections/rotate api_webhook_connection_rotate
+POST /api/webhook-connections/remove api_webhook_connection_remove
 HEAD /api/session-ledger api_session_ledger_get
 GET /api/session-ledger api_session_ledger_get
 POST /api/session-ledger/record api_session_ledger_record
@@ -107,6 +112,9 @@ HEAD /api/members/{slug}/dashboard api_member_dashboard
 GET /api/members/{slug}/dashboard api_member_dashboard
 POST /api/members/{slug}/dashboard/refetch api_member_dashboard_refetch
 POST /api/members/{slug}/dashboard/preview/apply api_member_dashboard_preview_apply
+HEAD /api/members/{slug}/dashboard/refresh api_member_dashboard_refresh_read
+GET /api/members/{slug}/dashboard/refresh api_member_dashboard_refresh_read
+POST /api/members/{slug}/dashboard/refresh api_member_dashboard_refresh
 POST /api/members/{slug}/dashboard/preview/discard api_member_dashboard_preview_discard
 GET /api/guide/agent/actions api_guide_agent_actions
 POST /api/guide/agent/start api_guide_agent_start

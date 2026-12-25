@@ -26,7 +26,6 @@ SHIPPED_APP_DIRS: dict[str, frozenset[str]] = {
             "app-store",
             "aws-control",
             "channels",
-            "feature-previews",
             "projects",
             "workflows",
         }

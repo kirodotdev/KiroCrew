@@ -2076,16 +2076,31 @@ single-descriptor alternative:
 |---------|-------------------|
 | Linux, `os.pidfd_open` probe succeeds (kernel ≥ 5.3) | `PidfdChildWatcher` |
 | Linux, probe raises `OSError`/`AttributeError` | `SafeChildWatcher` (SIGCHLD) |
-| macOS / other non-Linux Unix | `SafeChildWatcher` (SIGCHLD) |
+| macOS / BSD (`select.kqueue` exists) | `KqueueChildWatcher` (`kqueue_child_watcher.py`) |
+| macOS / BSD when that install fails or SIGCHLD is ignored at start (logs one warning), other Unix | `SafeChildWatcher` (SIGCHLD) |
 | **Python ≥ 3.14** (child-watcher API removed) | **none — no-op** |
 | `SafeChildWatcher` unavailable (e.g. Windows) | none — default retained |
 
+`SafeChildWatcher` calls `os.waitpid` for every tracked child on every SIGCHLD, on
+the loop thread, and each call can wait for the GIL. `KqueueChildWatcher` registers
+each child for one exit event on one kqueue the loop reads, and calls `os.waitpid`
+only for the children it names, on its own worker thread, which the first child
+starts off the loop (the spawn pool asks until it runs). A child the kqueue cannot
+register (it is already exiting), or one `waitpid` does not report yet, is asked for
+again on a loop timer, 10 ms doubling to 1 s, and is never dropped. A child something
+else reaped reports returncode 255, as with `SafeChildWatcher`. When a pid is used
+again, the child tracked under it before gets its saved code, or 255; the loop does
+not wait for an answer the worker is still fetching, which is delivered when it comes.
+A provider root this watcher tracks when its teardown starts is reaped by the watcher
+alone: `_sync_kill_provider` asks `tracks(pid)` before its first signal and then does
+not wait on that root.
+
 **Python 3.14+ is a deliberate no-op.** CPython 3.14 removed
 `set_child_watcher`, `PidfdChildWatcher`, `SafeChildWatcher`, and
-`ThreadedChildWatcher`; the Unix event loop reaps children itself with a single
-non-thread reaper, so the loop-starvation wedge this installer exists to prevent
-cannot occur. The function short-circuits on `hasattr(asyncio,
-"set_child_watcher")` — probed by capability, not `sys.version_info`, so a
+`ThreadedChildWatcher`; the Unix event loop reaps children itself, through pidfds
+where `os.pidfd_open` works and with one thread per child elsewhere (macOS
+included), which this installer cannot replace. The function short-circuits on
+`hasattr(asyncio, "set_child_watcher")` — probed by capability, not `sys.version_info`, so a
 runtime that still ships the API keeps the mitigation. Without that guard the
 Linux pidfd branch raised `AttributeError` and `kirocrew gateway` died before
 binding its port, while every other subcommand kept working.

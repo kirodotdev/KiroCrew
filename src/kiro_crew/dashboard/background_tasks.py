@@ -1417,9 +1417,11 @@ def wake_turn_started(state: Any, slot_key: str, session_id: str) -> None:
     dashboard could not stop or mark the turn while it thinks or runs a tool.
     """
     _registry(state).setdefault("announced", {})[slot_key] = True
-    _broadcast(
-        state, WS_WAKE_TURN, {"slot": slot_key, "task_id": bt.STORE.wake_task_id(session_id)}
-    )
+    payload: dict[str, Any] = {"slot": slot_key, "task_id": bt.STORE.wake_task_id(session_id)}
+    if bt.STORE.wake_check_in(session_id):
+        # A check-in names no job; without this the dashboard reads it as a job's end.
+        payload["reason"] = "check_in"
+    _broadcast(state, WS_WAKE_TURN, payload)
 
 
 def wake_turn_ended(state: Any, slot_key: str) -> None:

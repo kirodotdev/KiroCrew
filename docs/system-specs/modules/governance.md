@@ -3041,7 +3041,8 @@ read-your-writes should add it deliberately, with its own tests.
   decision row per hook and reads an answer that cannot be had as a refusal in
   every edition; inbound
   webhook sources in `webhook_sources.source_refusal` (the `webhooks` scope,
-  members `agent` for `POST /api/hooks/agent` and, through
+  members `agent` for `POST /api/hooks/agent`, `POST /api/hooks/send` and
+  the making of a webhook connection by an agent or an app, and, through
   `webhook_sources.app_source_refusal`, the name of each app whose manifest
   declares `permissions.webhookSource` for that app's own route
   (`app-kit-platform.md` section 42); policy layer only, asked before the token or

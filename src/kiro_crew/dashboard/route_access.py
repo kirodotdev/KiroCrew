@@ -65,6 +65,24 @@ class RouteAccess:
 #   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
+    # Any program holding a webhook connection's token, checked by the handler itself
+    # (handlers/webhook_connections.py). Outside callers build on it.
+    ("POST", "/api/hooks/send"): RouteAccess("hooks.send", PREVIEW),
+    # Owner dashboard only (same module). The answer carries the new secret once.
+    ("POST", "/api/webhooks/tokens/{token_id}/rotate"): RouteAccess(
+        "webhooks.tokens.rotate", UNSTABLE
+    ),
+    # Strict internal paths: the ``webhook_connection`` tool's gateway legs, called with
+    # the internal secret for an attested session (same module). A session reaches only
+    # connections it made, each bound to its own chat.
+    ("GET", "/api/webhook-connections"): RouteAccess("webhook_connections.list", UNSTABLE),
+    ("POST", "/api/webhook-connections"): RouteAccess("webhook_connections.create", UNSTABLE),
+    ("POST", "/api/webhook-connections/rotate"): RouteAccess(
+        "webhook_connections.rotate", UNSTABLE
+    ),
+    ("POST", "/api/webhook-connections/remove"): RouteAccess(
+        "webhook_connections.remove", UNSTABLE
+    ),
     # Owner dashboard only (handlers/strands_provider_check.py): one tool-call
     # request to a saved Strands provider entry's base URL, with the owner's key.
     ("POST", "/api/strands-providers/test"): RouteAccess("strands_providers.test", UNSTABLE),
@@ -184,6 +202,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Internal secret plus an attested bot turn in its own thread
     # (handlers/member_memory_self.py); reads the bot's own memory, writes nothing.
     ("POST", "/api/member/self/memory/list"): RouteAccess("member.memory.list", UNSTABLE),
+    # The Dashboard tab's Refresh bar (handlers/member_dashboard_refresh.py): the read
+    # admits the owner or a relay teammate who reads the page; the press is the owner's.
+    ("GET", "/api/members/{slug}/dashboard/refresh"): RouteAccess(
+        "members.dashboard_refresh.read", UNSTABLE
+    ),
+    ("POST", "/api/members/{slug}/dashboard/refresh"): RouteAccess(
+        "members.dashboard_refresh", UNSTABLE
+    ),
     # Owner only (require_owner_dashboard_request in handlers/members_soul.py): a Bot's
     # own Soul, read and written from the Bot editor's Soul section.
     ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
@@ -716,6 +742,17 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # notifications:send (crew_api_scopes judges it). Contract test:
     # test_crew_api_notifications.py.
     ("POST", "/v1/crew/notifications"): RouteAccess("crew_api.notifications.send", PREVIEW),
+    # Webhook connections (crew_api_inbound_webhooks): the owner gate and then the machine
+    # owner alone; no app. Create and rotate answer the token once.
+    # Contract test: test_crew_api_inbound_webhooks.py.
+    ("GET", "/v1/crew/inbound-webhooks"): RouteAccess("crew_api.inbound_webhooks.list", PREVIEW),
+    ("POST", "/v1/crew/inbound-webhooks"): RouteAccess("crew_api.inbound_webhooks.create", PREVIEW),
+    ("DELETE", "/v1/crew/inbound-webhooks/{webhook_id}"): RouteAccess(
+        "crew_api.inbound_webhooks.delete", PREVIEW
+    ),
+    ("POST", "/v1/crew/inbound-webhooks/{webhook_id}/rotate"): RouteAccess(
+        "crew_api.inbound_webhooks.rotate", PREVIEW
+    ),
     # The machine owner, and an app credential that holds responses:write
     # (crew_api_scopes judges it); each caller deletes only its own files. Contract
     # test: test_crew_api_files.py.

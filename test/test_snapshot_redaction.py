@@ -13,7 +13,7 @@ import json
 import random
 import tarfile
 from array import array
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
@@ -1175,14 +1175,18 @@ class TestAWideEncodedCredentialCannotRideOutUnscanned:
                 conn.execute("INSERT INTO t VALUES (?)", (raw,))
                 conn.commit()
 
+        (stage / "MANIFEST.json").write_text("{}", encoding="utf-8")
         base = build_default_context(KiroCrewConfig())
-        refused = snapshot_redact.OpaqueFilesPresent, snapshot_redact.PayloadDatabaseUnprovable
+        unprovable = pytest.raises(snapshot_redact.PayloadDatabaseUnprovable)
         with (
             scoped_context(dataclasses.replace(base, credentials=Policy())),
             snapshot_redact.for_app_policy(),
-            pytest.raises(refused),
+            unprovable if held == "bytes" else nullcontext(),
         ):
-            snapshot_redact.redact_bundle_for_egress(stage)
+            report = snapshot_redact.redact_bundle_for_egress(stage)
+        if held == "file":
+            assert report.left_out.names == ["workspace/notes.md"]
+            assert not (stage / "workspace" / "notes.md").exists()
 
     def test_a_file_is_read_as_it_is(self, tmp_path):
         """One letter here has the byte 0D, which a text read turns into another letter."""

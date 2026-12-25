@@ -227,9 +227,14 @@ _EXPORTS: dict[str, str] = {
     "_resolve_prompt_path": "pipeline.prompt",
     "_within": "pipeline.prompt",
     "SpecResult": "pipeline.spec",
+    "_ACCOUNT_NAME_MIN_LEN": "pipeline.spec",
     "_BUILTIN_TOOL_GROUPS": "pipeline.spec",
     "_DROPPED_SPEC_KEYS": "pipeline.spec",
+    "_HOST_PATH_RE": "pipeline.spec",
+    "_KNOWN_SPEC_FIELDS": "pipeline.spec",
+    "_STOCK_ACCOUNT_NAMES": "pipeline.spec",
     "_clean_mcp_server": "pipeline.spec",
+    "_host_path_notes": "pipeline.spec",
     "build_spec": "pipeline.spec",
     "_copy_skill": "pipeline.layout",
     "_write_guarded": "pipeline.layout",
@@ -427,10 +432,15 @@ if _typing.TYPE_CHECKING:  # pragma: no cover - read by the type checker, never 
         refused_by_name,
     )
     from .pipeline.spec import (  # noqa: F401
+        _ACCOUNT_NAME_MIN_LEN,
         _BUILTIN_TOOL_GROUPS,
         _DROPPED_SPEC_KEYS,
+        _HOST_PATH_RE,
+        _KNOWN_SPEC_FIELDS,
+        _STOCK_ACCOUNT_NAMES,
         SpecResult,
         _clean_mcp_server,
+        _host_path_notes,
         build_spec,
     )
     from .pipeline.staging import (  # noqa: F401

@@ -299,8 +299,8 @@ def test_an_lts_build_reads_a_default_on_preview_as_off(tmp_config):
         ([], OFF),
         ("explore", OFF),
         ({"installed_app_crew_api": 0}, {**DEFAULTS, "installed_app_crew_api": False}),
-        ({"explore": True, "webhooks": False}, {"explore": True, "webhooks": False, **DEFAULTS}),
-        ({"explore": "yes", "webhooks": 1, "layout_harness": None}, DEFAULTS),
+        ({"explore": True, "widgets": False}, {"explore": True, "widgets": False, **DEFAULTS}),
+        ({"explore": "yes", "widgets": 1, "layout_harness": None}, DEFAULTS),
         ({"layout-harness": True}, DEFAULTS),
         ({"explore": True, "not_a_preview": True}, {"explore": True, **DEFAULTS}),
         ({"installed_app_crew_api": False}, {**DEFAULTS, "installed_app_crew_api": False}),
@@ -326,49 +326,49 @@ def test_a_stored_switch_loads(tmp_config):
 def test_a_stored_switch_for_conductor_mode_is_ignored(tmp_config):
     """Conductor mode left Feature previews, so an old ``crew_mode`` switch reads as nothing."""
     tmp_config.write_text(
-        json.dumps({"dashboard": {"feature_previews": {"crew_mode": False, "webhooks": True}}}),
+        json.dumps({"dashboard": {"feature_previews": {"crew_mode": False, "widgets": True}}}),
         encoding="utf-8",
     )
-    assert KiroCrewConfig.load().dashboard.feature_previews == {"webhooks": True, **DEFAULTS}
+    assert KiroCrewConfig.load().dashboard.feature_previews == {"widgets": True, **DEFAULTS}
 
 
 @pytest.mark.parametrize("name", ["worker_grill", "conductor_worker_guidance"])
 def test_a_stored_switch_for_a_graduated_conductor_preview_is_ignored(tmp_config, name):
     """Both left Feature previews and are always on, so an old switch reads as nothing."""
     tmp_config.write_text(
-        json.dumps({"dashboard": {"feature_previews": {name: False, "webhooks": True}}}),
+        json.dumps({"dashboard": {"feature_previews": {name: False, "widgets": True}}}),
         encoding="utf-8",
     )
-    assert KiroCrewConfig.load().dashboard.feature_previews == {"webhooks": True, **DEFAULTS}
+    assert KiroCrewConfig.load().dashboard.feature_previews == {"widgets": True, **DEFAULTS}
 
 
-#: Retired Dashboard out-of-date switches: ``dashboard_stale_wake`` went into
-#: ``dashboard_stale_fields``, which left Feature previews (always on outside LTS).
-_RETIRED_STALE = ["dashboard_stale_wake", "dashboard_stale_fields"]
+#: Retired switches. ``dashboard_stale_wake`` went into ``dashboard_stale_fields``, which
+#: left Feature previews (always on outside LTS); ``webhooks`` left it for its own Settings tab.
+_RETIRED_SWITCHES = ["dashboard_stale_wake", "dashboard_stale_fields", "webhooks"]
 
 
-@pytest.mark.parametrize("name", _RETIRED_STALE)
-def test_a_retired_stale_switch_loads_as_nothing_and_save_drops_it(tmp_config, name):
+@pytest.mark.parametrize("name", _RETIRED_SWITCHES)
+def test_a_retired_switch_loads_as_nothing_and_save_drops_it(tmp_config, name):
     """A stored switch loads with no degraded section, turns nothing on or off, and the
     next save drops it."""
     tmp_config.write_text(
-        json.dumps({"dashboard": {"feature_previews": {name: True, "webhooks": True}}}),
+        json.dumps({"dashboard": {"feature_previews": {name: True, "widgets": True}}}),
         encoding="utf-8",
     )
     cfg = KiroCrewConfig.load()
     assert cfg.degraded_sections == frozenset()
-    assert cfg.dashboard.feature_previews == {"webhooks": True, **DEFAULTS}
+    assert cfg.dashboard.feature_previews == {"widgets": True, **DEFAULTS}
     cfg.save()
     stored = json.loads(tmp_config.read_text(encoding="utf-8"))
-    assert stored["dashboard"]["feature_previews"] == {"webhooks": True, **DEFAULTS}
+    assert stored["dashboard"]["feature_previews"] == {"widgets": True, **DEFAULTS}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", _RETIRED_STALE)
-async def test_a_settings_patch_drops_a_retired_stale_switch(tmp_config, name):
+@pytest.mark.parametrize("name", _RETIRED_SWITCHES)
+async def test_a_settings_patch_drops_a_retired_switch(tmp_config, name):
     """The Settings PATCH edits the raw document, not through save()."""
     tmp_config.write_text(
-        json.dumps({"dashboard": {"feature_previews": {name: False, "webhooks": True}}}),
+        json.dumps({"dashboard": {"feature_previews": {name: False, "widgets": True}}}),
         encoding="utf-8",
     )
     async with TestClient(TestServer(_make_app())) as c:
@@ -378,7 +378,7 @@ async def test_a_settings_patch_drops_a_retired_stale_switch(tmp_config, name):
         )
         assert resp.status == 200, await resp.text()
     stored = json.loads(tmp_config.read_text(encoding="utf-8"))
-    assert stored["dashboard"]["feature_previews"] == {"webhooks": True, "explore": True}
+    assert stored["dashboard"]["feature_previews"] == {"widgets": True, "explore": True}
 
 
 @pytest.mark.asyncio

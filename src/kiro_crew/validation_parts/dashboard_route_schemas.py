@@ -217,6 +217,9 @@ FILE_WRITE_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("path", str, required=True, max_len=4096, pattern=_FS_PATH_PATTERN),
         FieldSpec("content", str, required=True, max_len=512000),
+        # The text the editor read or last saved; a save is refused when the
+        # file does not hold it. Optional: a request without it overwrites.
+        FieldSpec("expected", str, required=False, max_len=512000),
     ],
     raw_validator=_refuse_verbatim_only_path,
 )
