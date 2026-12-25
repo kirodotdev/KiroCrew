@@ -2513,9 +2513,9 @@ no longer destroy older turns.
   empties nothing): drawn, it takes the versions; hidden, every version is a
   note the page hides, and the previous reply stays. A re-run blocked again
   stamps its hidden note, not the drawn reply, so that reply's version has no
-  stats and the page lifts the note's under it; the next Regenerate fills the
-  newest version's stats and sub-agent record from that note when it lacks
-  them (`chat_regenerate`). Each keeps the `mid` of the
+  stats and the page lifts the note's under it; the next Regenerate gives the
+  newest version that note's stats, and its sub-agent record with them, when
+  the version has no stats of its own (`chat_regenerate`). Each keeps the `mid` of the
   row it was written as (`variant_from_row`), so that id names the same version
   after the swap moves it into the new reply's list; the discussion card keys
   its sends on it (`grillKey`). A stash of a row that already has versions

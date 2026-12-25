@@ -411,16 +411,21 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             variants.append(current_entry)
         # Stats the page drew from a later row (the hidden note a re-run blocked
         # again stamps) belong to the newest run, and the swap retires that row.
-        # So the newest version takes them, with that row's sub-agent record,
-        # for each it lacks, whichever version is shown. A copy: the stored row
-        # is untouched until the pinned rewrite.
+        # So a newest version with no stats of its own takes them, and that
+        # row's sub-agent record with them, whichever version is shown. A
+        # version that has its own stats is another run's: it takes neither,
+        # so its stats and record never come from two runs. A copy: the stored
+        # row is untouched until the pinned rewrite.
         if variants and stats_idx is not None and stats_idx != ai_idx:
             newest = variants[-1]
-            if isinstance(newest, dict):
+            stats = current_entry.get("turn_stats")
+            if (
+                isinstance(newest, dict)
+                and not isinstance(newest.get("turn_stats"), dict)
+                and isinstance(stats, dict)
+            ):
                 filled = dict(newest)
-                stats = current_entry.get("turn_stats")
-                if not isinstance(newest.get("turn_stats"), dict) and isinstance(stats, dict):
-                    filled["turn_stats"] = stats
+                filled["turn_stats"] = stats
                 record = shown_meta.get(RECORD_META_KEY) if isinstance(shown_meta, dict) else None
                 if not isinstance(newest.get(RECORD_META_KEY), dict) and isinstance(record, dict):
                     filled[RECORD_META_KEY] = record

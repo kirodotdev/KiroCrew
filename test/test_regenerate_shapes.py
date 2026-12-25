@@ -6,7 +6,8 @@ Which row that is depends on the rows of both turns: a tool-blocked inject hides
 ``[STEERING …]`` note, a steer the model read or one taken back stops that walk, and
 a blank reply is never drawn. This test builds every old turn of one or two rows
 (three rows took about 20 s) against every new turn of one or two rows from those
-kinds, presses Regenerate,
+kinds and two more for the new turn (a reply of only U+200B, and a host approval
+decline), presses Regenerate,
 runs the real ``settle_regenerate`` with the transcript write stubbed, and checks
 what the page would draw afterwards.
 
@@ -28,7 +29,7 @@ from chat_regenerate_cov80_helpers import state_fixture  # noqa: F401
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat_delivery import STEER_RETRACTABLE_META, STEER_STATE_CONSUMED
 from kiro_crew.dashboard.chat_turn.regenerate_swap import RegenerateTarget
-from kiro_crew.dashboard.chat_utils import variant_from_row
+from kiro_crew.dashboard.chat_utils import HOST_DECLINE_CAUSE_META_KEY, variant_from_row
 from kiro_crew.dashboard.hidden_reply import is_hidden_reply_at
 from kiro_crew.dashboard.state_parts.injected_turns import REFUSAL_INBAND_RECOVERY_PREFIX
 from kiro_crew.dashboard.steer_retract import RETRACT_ACTION_META, RETRACT_UNSEND
@@ -37,7 +38,10 @@ from kiro_crew.history_schema import STEER_STATE_RETRACTED, is_retracted_steer_r
 
 _BLOCK = f"{REFUSAL_INBAND_RECOVERY_PREFIX} The command was denied by policy."
 _OLD_KINDS = ("text", "note", "block", "blank", "taken_back")
-_NEW_KINDS = ("text", "note", "block", "blank", "steer")
+# "invisible" is a reply of only U+200B, which the turn records as a reply (it is
+# not blank) and the page hides; "decline" is a row carrying a host approval
+# decline's cause, the other way a turn counts as blocked.
+_NEW_KINDS = ("text", "note", "block", "blank", "steer", "invisible", "decline")
 
 
 def _append(slot, kind: str, n: int, *, new: bool) -> None:
@@ -45,6 +49,13 @@ def _append(slot, kind: str, n: int, *, new: bool) -> None:
     matched to the row it was written as by its text alone."""
     if kind == "block":
         slot.append("inject", _BLOCK, "msg msg-inject")
+    elif kind == "decline":
+        slot.append(
+            "inject",
+            f"approval {n} could not be delivered",
+            "msg msg-inject",
+            meta={HOST_DECLINE_CAUSE_META_KEY: "approval_undeliverable"},
+        )
     elif kind == "taken_back":
         slot.append(
             "user",
@@ -65,9 +76,12 @@ def _append(slot, kind: str, n: int, *, new: bool) -> None:
             meta={"steer": True, "steerState": STEER_STATE_CONSUMED},
         )
     else:
-        text = {"text": f"reply {n}", "note": f"[STEERING steer-{n:08x}: note {n}]", "blank": ""}[
-            kind
-        ]
+        text = {
+            "text": f"reply {n}",
+            "note": f"[STEERING steer-{n:08x}: note {n}]",
+            "blank": "",
+            "invisible": "\u200b",
+        }[kind]
         row = slot.append("assistant", text, "msg msg-a")
         if new:
             # A blank row answers nothing, so it is not recorded as a reply.
@@ -189,6 +203,6 @@ async def test_every_small_shape_keeps_the_pressed_reply_reachable(state) -> Non
             pressed += 1
             if broken is not None:
                 failures.append(f"old={list(old)} new={list(new)}: {broken}")
-    # Old turns of one or two rows from five kinds, each against 30 new turns.
-    assert pressed > 300
+    # 17 old turns of one or two rows offer a press, each against 56 new turns.
+    assert pressed == 17 * 56
     assert not failures, f"{len(failures)} shapes broke, first ones:\n" + "\n".join(failures[:20])

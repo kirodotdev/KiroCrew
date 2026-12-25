@@ -711,6 +711,61 @@ async def test_the_next_regenerate_fills_the_newest_version(state):
     assert variants[0]["turn_stats"] == _NOTE_STATS
     assert variants[1]["turn_stats"] == _S2
     assert variants[1][RECORD_META_KEY] == _RECORD2
+    # The fill wrote a copy: the stored row's newest version is as the swap left it.
+    stored = slot.messages[1]["variants"][1]
+    assert "turn_stats" not in stored and RECORD_META_KEY not in stored
+
+
+@pytest.mark.asyncio
+async def test_the_fill_takes_the_record_of_the_row_it_takes_the_stats_from(state):
+    # V carries its own record here, and shown at the press its row holds it; the
+    # newest version still takes N2's record, the row its stats come from.
+    slot = state.get_or_create_slot("s1")
+    _s1_stamped(slot)
+    record1 = {"runs": [{"id": "sub-1"}]}
+    slot.messages[-1]["meta"][RECORD_META_KEY] = record1
+    slot.drain()
+
+    async def _show_v(client):
+        await _switch(client, slot, 0)
+        assert slot.messages[1]["content"] == _REPLY
+
+    await _press_and_rerun(state, slot, _blocked_again, then=_show_v)
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert [v["content"] for v in variants] == [_REPLY, _NEW]
+    assert variants[0][RECORD_META_KEY] == record1
+    assert variants[1]["turn_stats"] == _S2
+    assert variants[1][RECORD_META_KEY] == _RECORD2
+
+
+@pytest.mark.asyncio
+async def test_a_newest_version_with_its_own_stats_takes_no_record(state):
+    # A note left by a re-run that kept the previous reply sits after a reply
+    # whose newest version has its own stats: that version takes neither the
+    # note's stats nor its record, which belong to another run.
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", _REPLY)
+    row["variants"] = [
+        {"content": _REPLY, "ts": ""},
+        {"content": _NEW, "ts": "", "turn_stats": dict(_OWN_STATS)},
+    ]
+    row["variant_idx"] = 0
+    slot.append("inject", _BLOCK, "msg msg-inject")
+    slot.append(
+        "assistant", _NOTE2, meta={"turn_stats": dict(_S2), RECORD_META_KEY: dict(_RECORD2)}
+    )
+    slot.drain()
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert [v["content"] for v in variants] == [_REPLY, _NEW]
+    assert variants[1]["turn_stats"] == _OWN_STATS
+    assert RECORD_META_KEY not in variants[1]
 
 
 @pytest.mark.asyncio
