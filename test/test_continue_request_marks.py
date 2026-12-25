@@ -275,6 +275,19 @@ async def test_an_armed_continue_is_judged_again_when_it_fires(tmp_path):
 
 @pytest.mark.asyncio
 @_PATHS
+async def test_the_ordered_read_replaces_the_live_one(tmp_path, monkeypatch, refused):
+    """The opener's archive is gone: an earlier transcript's app request does not answer."""
+    tools = [dict(_TOOL) for _ in range(600)]
+    rows = [_user(), *tools, _user(_STEER)]
+    state, slot = _two_transcripts(tmp_path, monkeypatch, rows, earlier=_APP, kept=602)
+    log = state.conversation_log
+    (segment,) = rotated_segment_paths(log._dir, log._path(slot_history_key(slot)).stem)
+    _damage("gone", segment)
+    assert await refused(state, slot) is False
+
+
+@pytest.mark.asyncio
+@_PATHS
 @pytest.mark.parametrize("how", ["gone", "empty", "cut", "damaged"])
 async def test_an_apps_row_that_was_read_decides(tmp_path, monkeypatch, refused, how):
     """The turn's opener cannot be read; an app's row that could be read still counts."""

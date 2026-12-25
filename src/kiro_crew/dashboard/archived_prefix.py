@@ -206,16 +206,23 @@ def older_request_marks(
     from kiro_crew.dashboard import restored_rows
     from kiro_crew.history_archive_tail import live_or_archived, lost_archive
 
+    live_seen = threading.Event()  # dropped when the ordered read replaces the live one
+
     def live() -> RequestMarks:
-        marks = _live_marks_before(conv_log, key, before, owner_id, slot, app_seen)
+        marks = _live_marks_before(conv_log, key, before, owner_id, slot, live_seen)
         if lost_archive(conv_log, key, chained=True):
             return archived()  # none is left on disk, and the live rows are not the whole chat
         return marks
 
     def archived() -> RequestMarks:
+        live_seen.clear()
         return _marks_before(conv_log, key, before, owner_id, slot, app_seen)
 
-    marks = live_or_archived(conv_log, key, live, archived, chained=True)
+    try:
+        marks = live_or_archived(conv_log, key, live, archived, chained=True)
+    finally:
+        if app_seen is not None and live_seen.is_set():
+            app_seen.set()
     # Asked last, for a file that goes meanwhile.
     if restored_rows.file_gone(conv_log, key, files):
         raise OSError(f"a file of the tab of {key} is gone")
