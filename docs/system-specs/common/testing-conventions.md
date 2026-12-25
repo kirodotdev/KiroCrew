@@ -445,7 +445,9 @@ one rename attempt while the backfill holds the file, and fails with `[WinError 
 12-19: a `store.load` predicate in `async_wait_until` without `off_loop=True` raced
 the record writer's rename (`test_crew_api_schedules.py`). So a test that awaits
 nothing is a plain `def`; with no running loop the backfill runs inline and every
-sharing-window retry applies. A coroutine hands the save to a worker,
+sharing-window retry applies. A coroutine restores with
+`await rehydrate_slot_from_history_async(state, name)`, which commits the backfill
+before it returns, and hands the save to a worker,
 `await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)`, as the
 gateway's `save_slot_off_loop` does. K20 counts a direct `_save_slot_to_history`
 call in a coroutine too.

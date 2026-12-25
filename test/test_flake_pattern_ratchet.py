@@ -572,7 +572,8 @@ def _k20_on_loop_session_write(module: _Module) -> Iterable[ast.AST]:
     sharing violation on the transcript fails the test;
     ``await asyncio.to_thread(log.update_metadata, ...)`` (or ``(seed, ...)``) gets the
     retry. A call in a nested ``def`` or ``lambda`` runs wherever that is sent, so it is
-    not counted. Known miss: a helper imported from another file."""
+    not counted. Known miss: a helper imported from another file. Matched by name, so a
+    test's own stub of that name is counted too; such a site carries ``# flake-ok``."""
     frames = (*FUNC_TYPES, ast.Lambda)
 
     def frame_of(node: ast.AST) -> ast.AST | None:

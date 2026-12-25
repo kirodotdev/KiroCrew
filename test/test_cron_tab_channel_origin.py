@@ -30,7 +30,10 @@ from chat_test_helpers import _make_app, _make_app_with_agent_routes, _make_stat
 
 from kiro_crew.dashboard import crew_api_chat_rows
 from kiro_crew.dashboard.chat_merge_back import _parent_not_dashboard_refusal
-from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+from kiro_crew.dashboard.chat_persistence import (
+    _rehydrate_slot_from_history,
+    rehydrate_slot_from_history_async,
+)
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
 from kiro_crew.dashboard.session_control_parts.target_authorization import _live_target_refusal
 from kiro_crew.dashboard.state import _ChatSlot
@@ -98,7 +101,12 @@ async def _reopened(state: Any, tmp_path: Any, **meta: Any) -> _ChatSlot:
 
 async def _job_tab(how: str, state: Any, tmp_path: Any, **meta: Any) -> _ChatSlot:
     if how == "restart":
-        return _restored(state, tmp_path, **meta)
+        # The async restore, as a gateway start drives it: it commits the tab_id
+        # backfill before it returns, so no worker still holds the transcript.
+        _write_line(tmp_path, KEY, linked_session_key=KEY, origin="cron", **meta)
+        slot = await rehydrate_slot_from_history_async(state, TAB)
+        assert slot is not None and slot.linked_session_key == KEY
+        return slot
     return await _reopened(state, tmp_path, **meta)
 
 
