@@ -10498,7 +10498,9 @@ exclude). To keep it off the per-message filesystem/config hot path:
   triggered and always-loaded skills (the `only=None` branch of
   `catalog._scoped_entries`, the unmapped branch in
   `context_assembly/turn_message_skills.py`, the unrestricted branch of
-  `delivery._legacy_context`). An agent that maps such a skill by `skill://`
+  `delivery._legacy_context`), and an exact `$skill` read while the first catalog
+  build runs refuses a file under such a root (`skills_discovery._agent_owned_path`
+  in `search._exact_read_while_building`). An agent that maps such a skill by `skill://`
   still gets it, the Skills page still lists it, and a key whose winning copy
   sits in another root (`~/.kiro/skills`, the data home) stays. Only a root the
   loader took from `extra_skills()` counts; a failed lookup leaves nothing out. The

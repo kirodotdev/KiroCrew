@@ -55,6 +55,7 @@ _MEMBERS: dict[str, tuple[str, object, str]] = {
     "__init__": ("function", False, "skills"),
     "_adopt_extra_paths": ("function", False, "skills_discovery"),
     "_agent_owned_keys": ("function", False, "skills_discovery"),
+    "_agent_owned_path": ("function", False, "skills_discovery"),
     "_adopt_snapshot": ("function", False, "skills"),
     "_append_project_skill_bodies": ("function", False, "skills"),
     "_archive_root": ("function", False, "skills"),

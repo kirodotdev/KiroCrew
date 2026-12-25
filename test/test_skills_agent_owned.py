@@ -124,3 +124,16 @@ def test_a_skill_the_person_also_has_elsewhere_stays(tmp_path, monkeypatch):
 
     assert "agent-only" in _names(loader.scoped_skills(only=None))
     assert loader._agent_owned_keys(None) == {"agent-pinned"}
+
+
+def test_an_exact_read_while_building_refuses_an_owned_copy(tmp_path, monkeypatch):
+    loader, agent_file = _loader(tmp_path, monkeypatch)
+    monkeypatch.setattr(SkillsLoader, "catalog_status", lambda self, project=None: "building")
+
+    assert loader._exact_read_while_building("agent-only", None, None, 10_000) is None
+    assert "FOR-EVERYONE BODY" in (
+        loader._exact_read_while_building("for-everyone", None, None, 10_000) or ""
+    )
+    assert "AGENT-ONLY BODY" in (
+        loader._exact_read_while_building("agent-only", [str(agent_file)], None, 10_000) or ""
+    )

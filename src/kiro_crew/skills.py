@@ -613,6 +613,7 @@ class SkillsLoader:
     _adopt_extra_paths = _discovery._adopt_extra_paths
     _refresh_edition_paths = _discovery._refresh_edition_paths
     _agent_owned_keys = _discovery._agent_owned_keys
+    _agent_owned_path = _discovery._agent_owned_path
     # ── Skill body reads: ``kiro_crew.skills_body_reads`` ──
     _trusted_project_key = _body_reads._trusted_project_key
     _audit_project_skill_enforcement = _body_reads._audit_project_skill_enforcement

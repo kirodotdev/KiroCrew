@@ -1059,6 +1059,18 @@ def _read_agent_owned_roots(edition_roots: list[Path]) -> list[Path]:
     )
 
 
+def _known_owned_roots(known: list[Path] | None, edition_roots: list[Path]) -> list[Path]:
+    """*known*, or a first read of the agent-owned roots when there is none yet."""
+    return known if known is not None else _read_agent_owned_roots(edition_roots)
+
+
+def _agent_owned_path(self, path: str | Path) -> bool:
+    """Whether the skill file at *path* sits in a root an installed agent owns."""
+    roots = _known_owned_roots(self._agent_owned_roots, self._edition_extra_paths)
+    self._agent_owned_roots = roots
+    return any(Path(path).is_relative_to(root) for root in roots)
+
+
 def _agent_owned_keys(self, project_dir: str | Path | None = None) -> set[str]:
     """The catalog keys a session that maps no skills leaves out.
 
@@ -1070,9 +1082,8 @@ def _agent_owned_keys(self, project_dir: str | Path | None = None) -> set[str]:
     """
     from kiro_crew.skill_runtime import catalog as _catalog
 
-    roots = self._agent_owned_roots
-    if roots is None:
-        roots = self._agent_owned_roots = _read_agent_owned_roots(self._edition_extra_paths)
+    roots = _known_owned_roots(self._agent_owned_roots, self._edition_extra_paths)
+    self._agent_owned_roots = roots
     if not roots:
         return set()
     rows = _catalog._iter_rows(self, project_dir)
