@@ -1237,8 +1237,8 @@ A message counts as delivered once its turn starts and its row is saved. A turn 
 session then refuses or that fails (no sign-in, a damaged memory store, a model error)
 shows that in the chat, as for any message, and the inbox does not send it again. A
 message also waits while the gateway stops, or while memory is not prepared at all: for
-that the worker asks the functions the chat's own queue asks
-(`queue_drain._parked_queue_drain_admitted`, `turn_marker._gateway_shutdown_requested`).
+that the worker asks what the chat's own queue asks
+(`memory_startup.memory_prepared`, `chat_runner._gateway_shutdown_requested`).
 
 **A repeat.** The user row of the turn carries the delivery id
 (`session_deliver.DELIVERY_ID_META_KEY`, reserved, so no client can write it). A

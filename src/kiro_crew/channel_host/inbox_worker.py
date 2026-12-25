@@ -77,12 +77,12 @@ def _message_text(name: str, message: Message) -> str:
 
 
 def _turns_admitted(state: Any) -> bool:
-    """Whether the queue's own drain would start a turn now, asked of its functions. What
-    else can refuse a turn is the session's to decide and to show in the chat."""
-    from kiro_crew.dashboard.chat_turn.queue_drain import _parked_queue_drain_admitted
-    from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
+    """Whether the gateway starts turns now: the two questions the chat's own queue asks.
+    What else can refuse a turn is the session's to decide and to show in the chat."""
+    from kiro_crew.dashboard.chat_runner import _gateway_shutdown_requested
+    from kiro_crew.memory_startup import memory_prepared
 
-    return _parked_queue_drain_admitted() and not _gateway_shutdown_requested(state)
+    return memory_prepared() and not _gateway_shutdown_requested(state)
 
 
 def _grant_holds(orch: Any, slot: Any) -> bool:

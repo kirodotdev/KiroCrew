@@ -25,7 +25,6 @@ from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.config.sections_channels import build_channel_servers_config
 from kiro_crew.dashboard import chat_runner, session_deliver
 from kiro_crew.dashboard.chat_handlers import RESERVED_ROW_META_KEYS
-from kiro_crew.dashboard.chat_turn import turn_marker
 from kiro_crew.portable_events import worker
 from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import dispatch_one
@@ -318,7 +317,7 @@ async def test_a_gateway_that_would_refuse_the_turn_keeps_the_message(
     crew.send("one")
     with crew.patch.context() as patch:
         if when == "gateway stopping":
-            patch.setattr(turn_marker, "_gateway_shutdown_requested", lambda state: True)
+            patch.setattr(chat_runner, "_gateway_shutdown_requested", lambda state: True)
         else:
             startup = memory_startup.MemoryStartup()
             patch.setattr(memory_startup, "_active", startup)
