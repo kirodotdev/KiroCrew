@@ -22,6 +22,7 @@ from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import config_dir
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.notifications.bus import normalize_note
+from kiro_crew.notifications.inbox import enabled_off_loop, expiry_priority, kept_in_ring
 from kiro_crew.owner_only_files import owner_only_opener
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -110,7 +111,8 @@ def _note_ts_epoch(note: dict[str, Any]) -> float | None:
 def sweep_expired_notifications(log: list[dict[str, Any]], *, now: float | None = None) -> int:
     """Remove expired PASSIVE notes in place (RFC Phase 5 TTL sweeper).
 
-    A note expires when it is passive, carries a positive integer ``ttl``
+    A note expires when it is passive (for a note Smart notification held, by the
+    priority it had before: ``inbox.expiry_priority``), carries a positive integer ``ttl``
     (seconds), and ``ts + ttl`` is in the past. Only passive notes sweep —
     critical/default history has recall value and stays until the user acts.
     Notes with unparseable timestamps are kept (never destroy on ambiguity).
@@ -125,8 +127,10 @@ def sweep_expired_notifications(log: list[dict[str, Any]], *, now: float | None 
             # The timestamp is parsed last, and only for a note that can expire:
             # most held notes are not passive or carry no ttl, and parsing theirs
             # decides nothing.
+            # A note Smart notification held expires by the priority it had
+            # (``inbox.expiry_priority``), not by the passive one holding gave it.
             if (
-                note.get("priority") == "passive"
+                expiry_priority(note) == "passive"
                 and isinstance(ttl, int)
                 and not isinstance(ttl, bool)  # bool is an int subclass
                 and ttl > 0
@@ -171,6 +175,19 @@ def _read_notification_lines(path: Path) -> list[str]:
         return handle.read().splitlines(keepends=True)
 
 
+class _ServedStamp(str):
+    """The text a stored ``ts`` of another type is served as. ``stored`` is the value a
+    rewrite puts back: a snapshot merge tells a number from its text, so a file that held
+    the text would take the same row in again, unread."""
+
+    stored: Any
+
+
+def _stored_row(note: dict[str, Any]) -> dict[str, Any]:
+    ts = note.get("ts")
+    return {**note, "ts": ts.stored} if isinstance(ts, _ServedStamp) else note
+
+
 def _servable_note(line: str) -> dict[str, Any] | None:
     """The note a persisted JSONL line yields, or ``None`` when none can be served.
 
@@ -192,7 +209,8 @@ def _servable_note(line: str) -> dict[str, Any] | None:
 
     The note is normalized and redacted in place. A caller that writes the file back
     writes the ORIGINAL bytes, never this dict, so nothing here migrates what is on
-    disk.
+    disk. Its ``ts``, which names the note to every reader and in every request, is served
+    as text: a restored snapshot can carry a number there, and a damaged row anything.
 
     Leading and trailing whitespace is stripped HERE rather than by a caller, because
     ``str.strip()`` removes whitespace ``json`` does not accept -- a no-break space, for
@@ -206,6 +224,10 @@ def _servable_note(line: str) -> dict[str, Any] | None:
         for key, value in note.items():
             if key != "ts":
                 note[key] = _redact_note_value(value)
+        stored = note.get("ts")
+        if stored is not None and not isinstance(stored, str):
+            note["ts"] = _ServedStamp(stored)
+            note["ts"].stored = stored
         return note
     except Exception:  # noqa: BLE001 -- skip the bad row, not the whole file
         # normalize_note/_redact_note_value can raise on valid-JSON rows with
@@ -213,6 +235,42 @@ def _servable_note(line: str) -> dict[str, Any] | None:
         # semantics instead of losing all history to a caller's outer except.
         logger.debug("Skipping malformed notification row", exc_info=True)
         return None
+
+
+def _ring_indexes(notes: list[dict[str, Any]], *, on: bool | None = None) -> list[int]:
+    """The indexes of *notes* (oldest first) the recency cap keeps.
+
+    One rule for the load, the rewrite and the file trim, the one the in-memory log
+    keeps (``NotificationCoordinator._trim_held_notes``): with Smart notification
+    on, a note that does not wait leaves before one that does. Its callers run on
+    the notification writer, off the event loop, so it may read the config file;
+    the boot load uses :func:`_within_ring_at_load` instead. *on* names the setting's
+    value where it is not the current one (:func:`hold_file_to_ring`).
+    """
+    if len(notes) <= _MAX_PERSISTED_NOTIFICATIONS:
+        return list(range(len(notes)))
+    on = enabled_off_loop() if on is None else on
+    return kept_in_ring(notes, _MAX_PERSISTED_NOTIFICATIONS, on=on)
+
+
+def _within_ring(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*notes* held to the recency cap by :func:`_ring_indexes`."""
+    if len(notes) <= _MAX_PERSISTED_NOTIFICATIONS:
+        return notes
+    return [notes[index] for index in _ring_indexes(notes)]
+
+
+def _within_ring_at_load(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*notes* as the gateway's boot load keeps them, reading no file.
+
+    The load runs on the event loop before the config watcher has a snapshot, so
+    the setting is unknown there: the rows either ring rule would keep are kept
+    (at most twice the cap, the file's own bound), and the in-memory trim at the
+    next delivery, which reads the live snapshot, applies the one rule.
+    """
+    from kiro_crew.notifications.inbox import kept_now
+
+    return [notes[index] for index in kept_now(notes, _MAX_PERSISTED_NOTIFICATIONS)]
 
 
 def _load_notifications() -> list[dict[str, Any]]:
@@ -234,9 +292,8 @@ def _load_notifications() -> list[dict[str, Any]]:
         # live rows permanently. Disk rewrites lazily on
         # the next mutation; the in-memory view is authoritative for serving.
         sweep_expired_notifications(entries)
-        # Keep only the most recent N live rows
-        entries = entries[-_MAX_PERSISTED_NOTIFICATIONS:]
-        return entries
+        # The recency cap, by the store's one ring rule, reading no file on the loop.
+        return _within_ring_at_load(entries)
     except Exception:
         logger.debug("Failed to load notifications", exc_info=True)
         return []
@@ -340,7 +397,7 @@ def _rewrite_notifications(notifications: list[dict[str, str]]) -> bool:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         kept_unservable = _unservable_lines(path)
-        lines = [json.dumps(n) + "\n" for n in notifications[-_MAX_PERSISTED_NOTIFICATIONS:]]
+        lines = [json.dumps(_stored_row(n)) + "\n" for n in _within_ring(notifications)]
         atomic_write(path, "".join(kept_unservable + lines), mode=0o600, newline="")
         return True
     except Exception:
@@ -394,8 +451,25 @@ def _written_size(row: str) -> int:
     return len(row.replace("\n", os.linesep).encode("utf-8"))
 
 
-def _maybe_trim_notifications(path: Path) -> _SeenFile | None:
-    """Trim the notifications file if it exceeds 2x the max.
+def hold_file_to_ring(*, on: bool) -> None:
+    """Queue a trim of the file to the recency cap, by the ring rule for *on*.
+
+    Called when the Smart notification setting changes, with the value it had until then.
+    The file keeps rows the in-memory log has evicted, up to twice the cap, and the two
+    rules evict different notes. Left there, a restart would choose again by the new
+    rule: drop a note still listed and bring an evicted one back.
+    """
+    _notification_io_executor().submit(
+        _maybe_trim_notifications, _notifications_path(), past=_MAX_PERSISTED_NOTIFICATIONS, on=on
+    )
+
+
+def _maybe_trim_notifications(
+    path: Path, *, past: int | None = None, on: bool | None = None
+) -> _SeenFile | None:
+    """Trim the notifications file if it exceeds *past* lines, 2x the max unless given.
+
+    *on* is the ring rule to trim by, the current setting's unless given.
 
     Returns the signature and line count of the file it read when it trims nothing.
     After a trim it returns ``None``, as when the read fails: the next append reads
@@ -433,11 +507,12 @@ def _maybe_trim_notifications(path: Path) -> _SeenFile | None:
     try:
         before = _stat_signature(os.stat(path))
         lines = _read_notification_lines(path)
-        if len(lines) <= _MAX_PERSISTED_NOTIFICATIONS * 2:
+        if len(lines) <= (_MAX_PERSISTED_NOTIFICATIONS * 2 if past is None else past):
             # Paired with the signature taken BEFORE the read: a change made during
             # or after it leaves the file at a signature that does not match it.
             return _SeenFile(path, before, len(lines))
         live: list[int] = []
+        live_rows: list[dict[str, Any]] = []
         unservable: list[int] = []
         for index, line in enumerate(lines):
             row = _servable_note(line)
@@ -447,9 +522,9 @@ def _maybe_trim_notifications(path: Path) -> _SeenFile | None:
             if sweep_expired_notifications([row]) == 1:
                 continue  # expired passive row -- drop before the cap
             live.append(index)
-        kept = sorted(
-            set(live[-_MAX_PERSISTED_NOTIFICATIONS:]) | set(unservable[-_unservable_cap() :])
-        )
+            live_rows.append(row)
+        kept_live = [live[at] for at in _ring_indexes(live_rows, on=on)]
+        kept = sorted(set(kept_live) | set(unservable[-_unservable_cap() :]))
         # atomic_write, not path.write_text: a plain write truncates the file first,
         # so a failure part-way (full disk, crash) would leave a truncated or empty
         # notifications.jsonl and lose the whole history. _rewrite_notifications

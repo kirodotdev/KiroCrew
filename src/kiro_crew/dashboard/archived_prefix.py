@@ -63,6 +63,20 @@ def count(conv_log: ConversationLog | None, key: str) -> int | None:
     return None if any(later != 0 for later in counts) else first
 
 
+def warm(conv_log: ConversationLog, key: str) -> None:
+    """Make ready for "load earlier" on *key*, a chat with archived rows. BLOCKING.
+
+    Never raises: the read that needs the rows reports what is wrong with them.
+    """
+    from kiro_crew.history_archive_rows import warm_newest_offsets
+
+    try:
+        first = (conv_log.chained_keys(key) or [key])[0]
+        warm_newest_offsets(conv_log._dir, conv_log._path(first).stem)
+    except Exception:
+        logger.debug("archive warm failed for %s", key, exc_info=True)
+
+
 def is_opener_row(row: dict[str, Any]) -> bool:
     """Whether *row* is a prompt that opened a turn: not a steer, which joined a running one."""
     if row.get("role") != "user" or not prompt_above.is_prompt_row(row):
@@ -367,6 +381,8 @@ async def live_offset(
         if archived is not None and await asyncio.to_thread(
             _window_current, conv_log, key, generation, window_may_predate_rotation
         ):
+            if conv_log is not None:
+                await asyncio.to_thread(warm, conv_log, key)
             return archived
         return await _corpus_offset(conv_log, slot, key, live_total, page)
     except Exception:

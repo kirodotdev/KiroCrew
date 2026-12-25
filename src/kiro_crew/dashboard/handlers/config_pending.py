@@ -402,6 +402,7 @@ async def _publish(state: Any, pending: list[dict]) -> None:
                 url=SETTINGS_URL,
                 group_key=f"config-pending:{leaf}",
                 meta={"config_pending_leaf": leaf},
+                waits_on_person=True,
             )
         )
         note[NOTE_KEY] = {"leaf": leaf, "signature": signature}

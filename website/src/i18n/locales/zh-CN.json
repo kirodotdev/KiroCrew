@@ -4921,6 +4921,35 @@
       },
       "notificationCard": {
         "from_app": "来自 {{name}}"
+      },
+      "notificationInbox": {
+        "approve_leads_to": "批准本次：这一次调用现在运行。下一次需要审批的调用仍会再问你。",
+        "approve_request_leads_to": "批准：上面的请求现在运行。之后需要审批的请求仍会再问你。",
+        "approve_session_leads_to": "{{button}}：上面的请求现在运行。之后同类的请求在本会话结束前都会直接运行，不再问你。",
+        "bell_count_other": "{{count}} 件事等你回应",
+        "brief_background": "背景",
+        "brief_consequences": "后果",
+        "brief_last_reply": "最后回复",
+        "brief_truncated": "此处已截短，完整内容请打开聊天查看。",
+        "brief_reason_given": "给出的理由",
+        "brief_why_you": "为什么需要你",
+        "brief_you_asked": "你的请求",
+        "done": "完成",
+        "mark_read_leads_to": "标为已读：只把这条通知移出列表。不会取消任何事，事情仍在等你处理。",
+        "continue_in_task_runner": "在 Task Runner 中继续",
+        "done_failed": "无法把“{{title}}”移出列表，请重试。",
+        "decision_not_taken": "你对“{{title}}”的决定没有生效：这个请求已在别处决定或已先结束。",
+        "brief_load_failed": "无法加载这一项的背景，你仍然可以回答。",
+        "done_unknown": "无法确认你能否把它移出列表。确认后会显示按钮。",
+        "chat_only": "只能在它所在的聊天中回应。",
+        "chat_only_options": "部分选项只能在聊天中回复。",
+        "empty": "没有等你回应的事",
+        "open_chat": "打开聊天",
+        "reject_leads_to": "拒绝本次：这次调用不会运行，代理会收到你的拒绝。它可以再问一次，或换一种做法。",
+        "reject_request_leads_to": "拒绝：这个请求不会运行，发起它的一方会收到你的拒绝。",
+        "row_meta": "{{chat}} · {{time}}",
+        "title": "等你回应",
+        "waiting_title": "等你回复"
       }
     },
     "onboardingChapterShell": {
@@ -5270,7 +5299,8 @@
       "question_x_of_y": "问题 {{current}} / {{total}}",
       "submit": "提交",
       "select_one_rule": "选择一个选项。再次选择可清除。",
-      "select_many_rule": "选择一个或多个选项。"
+      "select_many_rule": "选择一个或多个选项。",
+      "recommended": "推荐"
     },
     "queueStack": {
       "cancel_and_move_back_to_input": "取消并退回到输入框",
@@ -7415,6 +7445,7 @@
       "select_pick_named": "你问的是“{{name}}”。",
       "predicate_goal_loop_running": "这个会话里没有正在运行的目标循环，所以没有可暂停的。",
       "predicate_monitor_running": "这个会话没有正在运行的监控，所以没有可停止的。",
+      "predicate_smart_notification_on": "智能通知已关闭，所以铃铛列出所有通知。要只列出等你处理的事项，请在 设置 → 通知 中开启它。",
       "select_the_only_one_tick": "勾选“{{name}}”的复选框，这个列表里只有它一个。勾选后指引会继续。",
       "select_the_only_one_app": "打开“{{name}}”卡片上的 ⋯ 菜单，这个列表里只有它一个应用。菜单打开后指引会继续。"
     },
@@ -10721,6 +10752,7 @@
         "harness_api_retry_server_error": "服务器错误",
         "harness_api_retry_cloud_credential_error": "云凭证错误",
         "harness_api_retry_status": "HTTP {{status}}",
+        "harness_write_limit": "在 Windows 上，{{harness}} 已设置为写入此聊天的项目文件夹。即使你批准，也无法写入受保护的文件夹，例如你的用户文件夹。要把文件放到其他位置，请自己移动，或选择其他项目文件夹。",
         "first_event_wait": "消息发出后 {{seconds}} 秒内，模型没有返回任何内容。",
         "crew_name_undispatchable": "无法使用此话题的团队名称。请重命名或重新创建该 Bot。",
         "code_channel_worktree_not_ready": "此代码频道的 worktree 尚未就绪。稍后重新发送消息。",
@@ -17658,6 +17690,10 @@
         "owner_only": "只有 Crew 所有者可以管理远程团队。"
       },
       "notificationsPanel": {
+        "smart_notification": "智能通知",
+        "smart_notification_hint": "铃铛只列出所有聊天中等你回应的事，例如审批、提问和选择。大多数都可以直接在那里回应。定时任务自己发到聊天应用的消息仍会送达。",
+        "smart_notification_hides": "不需要你处理的通知都会隐藏，也不再提醒，包括定时任务失败和任务失败。失败仍可在“日程”和 Task Runner 页面看到；关闭此开关后，隐藏的通知会重新显示。",
+        "smart_notification_save_failed": "无法更改智能通知，请重试。",
         "deliver_floor_all": "所有优先级",
         "deliver_floor_critical": "仅紧急",
         "deliver_floor_default": "默认和紧急",

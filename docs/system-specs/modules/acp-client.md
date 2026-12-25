@@ -5068,6 +5068,19 @@ with background jobs on read such a turn. Design record:
   before it queues the frame, for a `KasJobsFrameQueue` only. The frame still goes to
   the queue; the pre-turn drain may then discard it, and the record does not depend
   on it.
+- **A notice held for the running turn.** A job that ends while its session is
+  mid-turn gets a notice row with `_meta.kiro.notification.bufferOnly`, and the turn
+  reads it at its next model call, which KAS reports with a `steering_injected`
+  `session_info_update` naming the notice's `notifyId`. `observe_frame` keeps such a
+  notice in `agent_sdk/held_job_notices.py` from its row until that read, or until the
+  turn's `turn_end` or the next `turn_start` (KAS can exit before a `turn_end`). A `wait` holds the turn between two model calls, so the keepalive
+  route ends a sleep while such a notice is unread, one sleep per notice
+  (`end_wait_reason: job_end`, [learn-cron-dashboard](learn-cron-dashboard.md), the
+  `wait` keepalive contract). The record keeps as many sessions, and as many notices for
+  one session, as the job store keeps sessions and jobs (`MAX_SESSIONS`,
+  `MAX_TASKS_PER_SESSION`), and only ids `plain_id` keeps. A notice past a bound, or
+  with an id `plain_id` refuses, is dropped and counted, the log says so the first time and each time a cause's total
+  doubles, and the sleep it would have ended runs to its own end.
 - **Job calls.** `AcpSessionHandle.kas_job_call` sends one of the three job client
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none

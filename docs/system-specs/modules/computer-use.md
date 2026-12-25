@@ -6394,9 +6394,11 @@ uses is Pillow, for the JPEG).
   a refused cookie and a timeout are `no_desktop_session`. The `Xwayland` scan
   reads each process's kernel name first and its command line only when that
   name is `Xwayland` or unreadable, since a command-line read waits on the
-  process's memory lock. It stops at the connect deadline or after
-  `MAX_PROC_SCAN` entries, and a scan that stopped proves nothing, so the display
-  is `unsupported_session` (`R_PROC_SCAN`). The two codes equal
+  process's memory lock. It looks at each entry's owner first
+  and counts only this user's processes, so other users' processes never use up the
+  cap. It stops at the connect deadline, which covers every entry, or past
+  `MAX_PROC_SCAN` processes of this user, and a scan that stopped proves nothing, so
+  the display is `unsupported_session` (`R_PROC_SCAN`). The two codes equal
   `setup.PROBLEM_UNSUPPORTED_SESSION` and `setup.PROBLEM_NO_DESKTOP_SESSION`, and a
   pin test holds them equal.
 - **Routes** (the route classifier, `SessionVerdict.route`). Two signals decide the
@@ -6679,8 +6681,10 @@ uses is Pillow, for the JPEG).
   overlay names only the file. A found display is classified like any other: a
   network display gets `R_TCP`, and an Xwayland one route `wx`, observed with no
   raw input. The /proc scan is `linux_session.server_argvs`, the Xwayland check's
-  scan too, bounded by `MAX_PROC_SCAN` and the classify deadline
-  (`CLASSIFY_DEADLINE_SECS`), and a scan that stopped finds nothing. When it found
+  scan too, bounded by `MAX_PROC_SCAN` of this user's processes and the classify
+  deadline (`CLASSIFY_DEADLINE_SECS`), and a scan that stopped finds nothing. Beside a
+  compositor it did use the scan gets half of the time left, so the compositor can
+  still be tried. When it found
   no display and its scan stopped, the environment comes back as a
   `desktop_session.DiscoveredEnv` with `search_cut`, and the refusal is
   `R_DISPLAY_SEARCH_CUT`, which says the search did not finish, instead of
@@ -6719,9 +6723,10 @@ uses is Pillow, for the JPEG).
   exec-time environment of this user's own processes, for a gateway started over
   ssh or as a unit with none of those, such as one whose desktop's user bus listens
   at a private path. Last comes the X root window's `AT_SPI_BUS` property, which
-  names the a11y bus itself. The /proc scan reads at most `MAX_PROC_SCAN` entries
-  and stops at the deadline. It reads a process only while its entry belongs to
-  this uid, checked again once the read is done, so a pid another user took over in
+  names the a11y bus itself. The /proc scan ranks at most `MAX_PROC_SCAN`
+  processes of this uid, not counting other users', and stops at half of the time
+  left (`linux_session.candidate_deadline`), so those it ranked are still tried. It
+  reads a process only while its entry belongs to this uid, checked again once the read is done, so a pid another user took over in
   between is dropped. It asks
   `at-spi-bus-launcher` first (`launch_linux.exe_name`), then the session leaders,
   then the rest, each oldest first (`platform_compat.read_proc_stat`), so the

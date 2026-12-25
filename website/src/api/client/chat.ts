@@ -140,8 +140,11 @@ export interface ChatHistoryPromptsResponse {
   prompts: PromptHistoryItem[]
 }
 
-/** Shared Crew first-submit-wins fields of one send (see `api/sendRace.ts`). */
+/** First-submit-wins fields of one send: Shared Crew's (see `api/sendRace.ts`), and
+ *  `answers`, the wait a card outside the chat answers (a reply's `options_ts` or a
+ *  question card's `card_id`). The gateway refuses it with `wait_over` once that wait ended. */
 export interface SendRaceFields {
+  answers?: string
   baseRevision?: number
   sendNow?: boolean
   idempotencyKey?: string
@@ -689,7 +692,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       // gateway never steers it), and the per-send Idempotency-Key a retry
       // reuses so the host answers it once.
       const raceHeaders: Record<string, string> = race?.idempotencyKey ? { 'Idempotency-Key': race.idempotencyKey } : {}
-      return fetch('/api/chat?ws=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Guide-Tab': TAB_ID, 'X-UI-Lang': activeLocale(), ..._sk, ...raceHeaders }, body: JSON.stringify({ message, slot, ...(colorTheme ? { color_theme: colorTheme } : {}), ...(themeConsent ? { theme_consent_sha: themeConsent } : {}), ...(meta ? { meta } : {}), ...(steer && !race?.sendNow ? { steer: steer === 'auto' ? 'auto' : true } : {}), ...(responsive ? { responsive: true } : {}), ...(race?.baseRevision !== undefined ? { base_revision: race.baseRevision } : {}), ...(race?.sendNow ? { send_now: true } : {}), ...(origin ? { origin } : {}), ...(launchOrigin ? { launch_origin: launchOrigin } : {}) }), signal }).then(sendResponseAuthRecovery)
+      return fetch('/api/chat?ws=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Guide-Tab': TAB_ID, 'X-UI-Lang': activeLocale(), ..._sk, ...raceHeaders }, body: JSON.stringify({ message, slot, ...(colorTheme ? { color_theme: colorTheme } : {}), ...(themeConsent ? { theme_consent_sha: themeConsent } : {}), ...(meta ? { meta } : {}), ...(steer && !race?.sendNow ? { steer: steer === 'auto' ? 'auto' : true } : {}), ...(responsive ? { responsive: true } : {}), ...(race?.baseRevision !== undefined ? { base_revision: race.baseRevision } : {}), ...(race?.sendNow ? { send_now: true } : {}), ...(race?.answers ? { answers: race.answers } : {}), ...(origin ? { origin } : {}), ...(launchOrigin ? { launch_origin: launchOrigin } : {}) }), signal }).then(sendResponseAuthRecovery)
     },
   }
 

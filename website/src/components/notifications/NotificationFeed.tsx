@@ -22,9 +22,12 @@ import {
   MAC_ACTION_BTN_CLASS, decisionFailedCopy, decidedClearFailedCopy, noteActionLabel,
 } from './notifMeta'
 import NotificationPermissionHint from './NotificationPermissionHint'
+import { useShownNotes } from './useShownNotes'
+import { useSmartNotificationKept } from '../../utils/smartNotification'
 import NotificationCard, { CARD_RADIUS, type NotificationCardAction } from './NotificationCard'
 import { CrewmateNoteFace, CrewmateNoteLabel, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
 import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationClearButton'
+import { MutedToggle } from './MutedToggle'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
 import { sessionAllowLabel } from '../chat-input/sessionAllow'
@@ -94,7 +97,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
 }) {
   const dispatch = useAppDispatch()
   const reduceMotion = useReducedMotion()
-  const items = useAppSelector(s => s.notifications.items)
+  const items = useShownNotes()
   const [filter, setFilter] = useState('')
   // Silenced (muted-channel) rows are ghosts behind an explicit disclosure --
   // mute keeps history but should not clutter the default view. This is NOT a
@@ -140,6 +143,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   }, [markChannelSeen])
 
   const silencedCount = useMemo(() => items.filter(n => n.silenced).length, [items])
+  const smart = useSmartNotificationKept()
 
   const languageGeneration = useLanguageGeneration()
   const filtered = useMemo(() => {
@@ -157,6 +161,9 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     }
     return list
   }, [items, filter, showMuted, languageGeneration])
+  // What Clear all and Mark all read act on: with Smart notification on, the rows shown.
+  const bulk = smart ? filtered : items
+  const listed = useMemo(() => filtered.map(n => n.ts), [filtered])
 
   // Only a feed showing a crewmate's note reads the roster, so only that feed
   // can report the roster read failing. While a crewmate note is selected its
@@ -252,6 +259,14 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     return out
   }, [groups, expandedStacks])
 
+  // Mark all read flips the rows at once and a refused one flips them back: said, or
+  // the unread rows would seem to return on their own.
+  const [readAllFailed, setReadAllFailed] = useState(false)
+  const markAllRead = useCallback(() => {
+    setReadAllFailed(false)
+    void dispatch(ackAllNotifications({ listed })).then(result => { if (ackAllNotifications.rejected.match(result)) setReadAllFailed(true) })
+  }, [dispatch, listed])
+
   const [clearFailed, setClearFailed] = useState(false)
   // Counts failures. A clear that succeeds removes the notice only when no
   // other clear failed while it was in flight, so two clears running at once
@@ -305,12 +320,12 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   const clearAll = useCallback(async () => {
     const seqAtStart = failSeq.current
     try {
-      await dispatch(clearNotifications()).unwrap()
+      await dispatch(clearNotifications({ listed })).unwrap()
       settleClear(false, seqAtStart)
     } catch {
       settleClear(true, seqAtStart)
     }
-  }, [dispatch, settleClear])
+  }, [dispatch, settleClear, listed])
 
   // Deep-link reveal. The feed owns this (rather than the host querying the
   // document) because only the feed knows about group_key stacking, and a
@@ -486,7 +501,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     row?.querySelector<HTMLElement>('[data-testid="notif-approval-notice"]')?.scrollIntoView?.({ block: 'nearest' })
   }, [decideFailed])
 
-  const unread = items.filter(n => !n.acked).length
+  const unread = bulk.filter(n => !n.acked).length
   const mac = variant === 'mac'
 
   // Extracted so the two variants can order them differently: panel puts the
@@ -497,29 +512,16 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   // disappears entirely on a normal feed.
   const mutedRow = silencedCount > 0 ? (
     <div className={`flex gap-1 ${mac ? 'mb-1.5' : 'mb-2'} flex-wrap shrink-0`}>
-      <button
-        type="button"
-        aria-pressed={showMuted}
-        className={`px-2 py-1 rounded-md text-[12px] font-medium cursor-pointer border border-dashed transition-all font-body ${showMuted ? 'bg-bg-hover text-text border-border-strong' : 'bg-transparent text-muted border-border hover:text-text hover:border-border-strong'}`}
-        onClick={() => setShowMuted(v => !v)}
-      >
-        {/* The label names the ACTION the press performs, not the state the rows
-            are in: "Muted (3)" left it ambiguous whether pressing reveals muted
-            rows or mutes something. Both halves keep the count in parentheses so
-            neither needs a plural form. */}
-        <BellOff className="lucide-inline" /> {showMuted
-          ? i18nT('components.notifications.notificationFeed.hide_muted_count', { count: silencedCount })
-          : i18nT('components.notifications.notificationFeed.show_muted_count', { count: silencedCount })}
-      </button>
+      <MutedToggle count={silencedCount} shown={showMuted} onToggle={() => setShowMuted(v => !v)} />
     </div>
   ) : null
   const searchRow = (
     <div className="flex gap-2 mb-2 items-center shrink-0">
       <div className="flex-1"><SearchInput className="[&>input]:!bg-bg-elevated/40 [&>input]:!border-border/60" placeholder={i18nT('components.notifications.notificationFeed.search')} value={filter} onChange={e => setFilter(e.target.value)} /></div>
-      {!mac && unread > 0 && <button {...uiLocation('notifications.page-mark-all-read')} className="px-2 py-1 rounded-md border border-ok/40 bg-ok/10 text-ok-text text-[12px] font-semibold cursor-pointer hover:bg-ok/20 transition-all font-body whitespace-nowrap" onClick={() => dispatch(ackAllNotifications())}><Check className="lucide-inline" /> {i18nT('components.notifications.notificationFeed.all')}</button>}
+      {!mac && unread > 0 && <button {...uiLocation('notifications.page-mark-all-read')} className="px-2 py-1 rounded-md border border-ok/40 bg-ok/10 text-ok-text text-[12px] font-semibold cursor-pointer hover:bg-ok/20 transition-all font-body whitespace-nowrap" onClick={markAllRead}><Check className="lucide-inline" /> {i18nT('components.notifications.notificationFeed.all')}</button>}
       {/* The bell's trash can and "Clear all", not "✕ Clear": beside the
           search field an ⓧ "Clear" reads as "clear the search". */}
-      {!mac && items.length > 0 && <NotificationClearButton {...uiLocation('notifications.page-clear-all')} icon="trash" confirmText={i18nT('components.notifications.notificationFeed.clear_all')} onClick={clearAll}>{i18nT('components.notifications.notificationFeed.clear_all')}</NotificationClearButton>}
+      {!mac && bulk.length > 0 && <NotificationClearButton {...uiLocation('notifications.page-clear-all')} icon="trash" confirmText={i18nT('components.notifications.notificationFeed.clear_all')} onClick={clearAll}>{i18nT('components.notifications.notificationFeed.clear_all')}</NotificationClearButton>}
     </div>
   )
 
@@ -569,10 +571,10 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 aria-label={i18nT('components.notifications.notificationFeed.mark_all_as_read')}
                 {...uiLocation('notifications.mark-all-read')}
                 className="w-6 h-6 rounded-md flex items-center justify-center text-ok hover:text-ok-text bg-transparent border-none cursor-pointer hover:bg-ok/10 transition-colors shrink-0"
-                onClick={() => dispatch(ackAllNotifications())}
+                onClick={markAllRead}
               ><CheckCheck className="lucide-inline" /></button>
             )}
-            {items.length > 0 && (
+            {bulk.length > 0 && (
               <NotificationClearButton
                 aria-label={i18nT('components.notifications.notificationFeed.clear_all_notifications')}
                 {...uiLocation('notifications.clear-all')}
@@ -604,6 +606,12 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
         </>
       )}
 
+      <ErrorNotice
+        message={readAllFailed ? i18nT('app.app_rail_mark_read_failed') : null}
+        askAgent
+        actionPlacement="below"
+        className="mb-2 shrink-0"
+      />
       <ErrorNotice
         message={clearFailed ? i18nT('components.notifications.notificationFeed.clear_failed') : null}
         askAgent

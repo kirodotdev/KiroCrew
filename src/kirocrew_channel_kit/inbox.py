@@ -33,8 +33,8 @@ from typing import Any
 
 import anyio
 
-from kirocrew_channel_slack.files import file_rows, files_line
-from kirocrew_channel_slack.owner import read_state
+from kirocrew_channel_kit.files import file_rows, files_line
+from kirocrew_channel_kit.owner import read_state
 
 #: The longest a poll may wait, whatever the caller asks.
 MAX_TIMEOUT_MS = 60_000

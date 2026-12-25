@@ -25,7 +25,7 @@ from kiro_crew.dashboard.notification_coordinator import native_notification_tag
 from kiro_crew.dashboard.state import DashboardState, _load_notifications
 from kiro_crew.notifications.bus import NotificationPayload, NotificationValidationError
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import await_until, until_parked
 
 
 def _make_state(monkeypatch, tmp_path) -> DashboardState:
@@ -502,7 +502,6 @@ class TestReplacement:
         monkeypatch.setattr(state, "broadcast_ws", capture_broadcast)
         real_rewrite = state_module._rewrite_notifications
         rewrite_started = asyncio.Event()
-        delete_queued = asyncio.Event()
         release_rewrite = threading.Event()
         loop = asyncio.get_running_loop()
 
@@ -512,25 +511,18 @@ class TestReplacement:
             return real_rewrite(notes)
 
         monkeypatch.setattr("kiro_crew.dashboard.state._rewrite_notifications", hold_rewrite)
-        original_rewrite = state._rewrite_notifications_async
-
-        async def observe_queued_delete() -> bool:
-            delete_queued.set()
-            return await original_rewrite()
-
-        monkeypatch.setattr(state, "_rewrite_notifications_async", observe_queued_delete)
         dismissing = asyncio.create_task(state.dismiss_notification(source="system", key="k"))
         await _signalled(rewrite_started)
         deleting = asyncio.create_task(state.delete_notification(keyed["ts"]))
-        await _signalled(delete_queued)
-        assert _titles(state) == ["unkeyed"]
+        await until_parked(state._notification_coordinator._rewrite_lock())
+        assert _titles(state) == ["keyed", "unkeyed"], "memory changes only once the file does"
         release_rewrite.set()
 
         assert await await_until(dismissing, what="the keyed dismissal") == (True, True)
         assert await await_until(deleting, what="the concurrent deletion") is True
-        # The dismissal still withdraws the note it was writing out, and the deletion
-        # withdraws it too: both name the same note, and a view drops it once.
-        assert frames == [("notification_dismiss", {"ts": keyed["ts"]})] * 2
+        # The dismissal withdraws the note it was writing out; the deletion behind it
+        # finds it gone and withdraws nothing.
+        assert frames == [("notification_dismiss", {"ts": keyed["ts"]})]
         assert _titles(state) == _stored_titles() == ["unkeyed"]
 
     @pytest.mark.asyncio
@@ -561,7 +553,6 @@ class TestReplacement:
         monkeypatch.setattr(state, "broadcast_ws", lambda kind, data: frames.append((kind, data)))
         real_rewrite = state_module._rewrite_notifications
         dismiss_started = asyncio.Event()
-        ack_queued = asyncio.Event()
         release_dismiss = threading.Event()
         loop = asyncio.get_running_loop()
         calls = 0
@@ -578,18 +569,11 @@ class TestReplacement:
         monkeypatch.setattr(
             "kiro_crew.dashboard.state._rewrite_notifications", dismiss_fails_then_ack_succeeds
         )
-        original_rewrite = state._rewrite_notifications_async
-
-        async def observe_queued_ack() -> bool:
-            ack_queued.set()
-            return await original_rewrite()
-
-        monkeypatch.setattr(state, "_rewrite_notifications_async", observe_queued_ack)
         dismissing = asyncio.create_task(state.dismiss_notification(source="system", key="k"))
         await _signalled(dismiss_started)
         assert _titles(state) == ["held"]
         acknowledging = asyncio.create_task(state.ack_notification(note["ts"]))
-        await _signalled(ack_queued)
+        await until_parked(state._notification_coordinator._rewrite_lock())
         release_dismiss.set()
 
         assert await dismissing == (True, False)

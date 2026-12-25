@@ -4921,6 +4921,35 @@
       },
       "notificationCard": {
         "from_app": "{{name}} から"
+      },
+      "notificationInbox": {
+        "approve_leads_to": "今回のみ承認：この呼び出しが今すぐ実行されます。次に承認が必要な呼び出しでは、また確認されます。",
+        "approve_request_leads_to": "承認：上のリクエストを今すぐ実行します。後で承認が必要なリクエストは、もう一度確認します。",
+        "approve_session_leads_to": "{{button}}：上のリクエストを今すぐ実行します。同じ種類のリクエストは、以後このセッションが終わるまで確認せずに実行します。",
+        "bell_count_other": "対応待ち {{count}} 件",
+        "brief_background": "経緯",
+        "brief_consequences": "結果",
+        "brief_last_reply": "最後の返信",
+        "brief_truncated": "ここでは省略しています。続きはチャットを開いて確認してください。",
+        "brief_reason_given": "提示された理由",
+        "brief_why_you": "あなたが必要な理由",
+        "brief_you_asked": "あなたの依頼",
+        "done": "完了",
+        "mark_read_leads_to": "既読にする：この通知をリストから外すだけです。何もキャンセルされず、作業は引き続きあなたの対応を待ちます。",
+        "continue_in_task_runner": "Task Runner で続ける",
+        "done_failed": "「{{title}}」をリストから外せませんでした。もう一度お試しください。",
+        "decision_not_taken": "「{{title}}」への判断は反映されませんでした。リクエストは別の場所で判断されたか、先に終了しました。",
+        "brief_load_failed": "この項目の経緯を読み込めませんでした。回答はそのままできます。",
+        "done_unknown": "これをリストから外せるか確認できませんでした。確認できるとボタンが表示されます。",
+        "chat_only": "これには該当のチャットでのみ回答できます。",
+        "chat_only_options": "一部の選択肢はチャット内でのみ回答できます。",
+        "empty": "対応待ちのものはありません",
+        "open_chat": "チャットを開く",
+        "reject_leads_to": "今回のみ拒否：この呼び出しは実行されず、エージェントに伝えられます。エージェントは再度確認するか、別の方法を試せます。",
+        "reject_request_leads_to": "却下：このリクエストは実行されず、依頼元には却下されたことが伝えられます。",
+        "row_meta": "{{chat}} · {{time}}",
+        "title": "あなたの対応待ち",
+        "waiting_title": "返信待ち"
       }
     },
     "onboardingChapterShell": {
@@ -5270,7 +5299,8 @@
       "question_x_of_y": "質問 {{current}} / {{total}}",
       "submit": "送信",
       "select_one_rule": "オプションを1つ選択してください。もう一度選択すると解除されます。",
-      "select_many_rule": "オプションを1つ以上選択してください。"
+      "select_many_rule": "オプションを1つ以上選択してください。",
+      "recommended": "おすすめ"
     },
     "queueStack": {
       "cancel_and_move_back_to_input": "キャンセルして入力に戻る",
@@ -7415,6 +7445,7 @@
       "select_pick_named": "お尋ねのものは「{{name}}」です。",
       "predicate_goal_loop_running": "このチャットでは目標ループが動いていないので、一時停止するものはありません。",
       "predicate_monitor_running": "このチャットを見守っているモニターはないので、停止するものはありません。",
+      "predicate_smart_notification_on": "スマート通知がオフなので、ベルにはすべての通知が表示されます。あなたを待っているものだけを表示するには、設定 → 通知でオンにしてください。",
       "select_the_only_one_tick": "この一覧で唯一の「{{name}}」のチェックボックスをオンにしてください。オンにするとガイドが続きます。",
       "select_the_only_one_app": "この一覧で唯一のアプリ「{{name}}」の ⋯ メニューを開いてください。メニューを開くとガイドが続きます。"
     },
@@ -10721,6 +10752,7 @@
         "harness_api_retry_server_error": "サーバーエラー",
         "harness_api_retry_cloud_credential_error": "クラウド認証情報エラー",
         "harness_api_retry_status": "HTTP {{status}}",
+        "harness_write_limit": "Windows では、{{harness}} はこのチャットのプロジェクトフォルダーに書き込むように設定されています。承認しても、ユーザーフォルダーなどの保護されたフォルダーには書き込めません。ファイルを別の場所に置くには、ご自身で移動するか、別のプロジェクトフォルダーを選んでください。",
         "first_event_wait": "メッセージの送信後 {{seconds}} 秒間、モデルから何も返ってきませんでした。",
         "crew_name_undispatchable": "このスレッドのクルー名は使用できません。Bot の名前を変更するか、作り直してください。",
         "code_channel_worktree_not_ready": "このコードチャンネルの worktree はまだ準備できていません。少し待ってからメッセージをもう一度送信してください。",
@@ -17658,6 +17690,10 @@
         "owner_only": "リモートのクルーを管理できるのは Crew のオーナーだけです。"
       },
       "notificationsPanel": {
+        "smart_notification": "スマート通知",
+        "smart_notification_hint": "ベルには、すべてのチャットのうち承認・質問・選択など、あなたの対応を待っているものだけが表示されます。ほとんどはその場で対応できます。ジョブ自身がチャットアプリに送るメッセージは引き続き届きます。",
+        "smart_notification_hides": "あなたの対応が要らない通知は、失敗したスケジュール済みジョブやタスクも含めて、表示されず音も鳴りません。失敗は「スケジュール」と「Task Runner」のページで引き続き確認でき、オフにすると非表示の通知も再び表示されます。",
+        "smart_notification_save_failed": "スマート通知を保存できませんでした。もう一度お試しください。",
         "deliver_floor_all": "すべての優先度",
         "deliver_floor_critical": "緊急のみ",
         "deliver_floor_default": "デフォルトと緊急",

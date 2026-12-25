@@ -9,6 +9,19 @@ as its own process, never inside the gateway or the core MCP server, and imports
 nothing from `kiro_crew`. The host below is generic and names no chat app. What a server must do is the contract on this page: the
 `CHANNEL_*` environment the host sets, the per-key tool list, and `events_poll`.
 
+## The channel kit (`kirocrew_channel_kit`)
+
+What a channel server shares, whatever its chat app, moved unchanged out of the
+Slack server: `inbox.py` (the durable queue, its cursor, per-bot ack, the sender
+check and the Stop side query), `guard.py` (`Keys`, `Guard`, `Posting`),
+`owner.py` (no-follow state opens, the state-directory lock, the host secret,
+exit with the host), `posture.py` (`PostureGate`) and `files.py` (`gated_read`,
+the rows and line a message lists its files with, the `received/` folder writes,
+`work_dirs`, `file_gate`). The Slack server's own upload and download stay in
+`kirocrew_channel_slack/files.py`. A top-level package beside the servers; like
+them it imports nothing from `kiro_crew` at import time. Bot messaging keeps its
+own `guard.py` and `posture.py` for now.
+
 ## The Slack server (`kirocrew_channel_slack`)
 
 Kiro Crew ships one channel server in its package: `src/kirocrew_channel_slack/`,
@@ -808,7 +821,7 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   only for an answer the server it started vouched for:
   - **Secret.** Linux only. Each start, the host makes a socket pair and passes
     one end to the server (`CHANNEL_PROOF_FD`, `pass_fds`). The Python Slack
-    server's first act (`owner.host_secret`) is to make itself non-dumpable and
+    server's first act (`kirocrew_channel_kit.owner.host_secret`) is to make itself non-dumpable and
     read that back from the kernel; only then does it make a 32-byte secret,
     write it once to that end and close it. The host reads exactly 32 bytes and
     then the end of the stream (`ServerProcess._take_secret`), within the start
@@ -1218,7 +1231,7 @@ decision through, rather than on a second relay.
   replaced file is written through `atomic_write` (a random `O_EXCL` temp renamed
   over it), and every other open of a state file (the journal's append, read and
   torn-tail cut, the inbox and marks reads, `server.lock`, `server.log`) passes
-  `O_NOFOLLOW` (`owner.open_state`).
+  `O_NOFOLLOW` (`kirocrew_channel_kit.owner.open_state`).
 - Inside Kiro Crew's own sandbox the whole `channel-host` folder is read-only
   (`sandbox._CREW_READONLY_LEAVES`): a sandboxed chat cannot write a key file, a
   cursor or a server's state, and the facade only reads its own key file there.

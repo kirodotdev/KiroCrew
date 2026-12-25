@@ -233,6 +233,11 @@ GATEWAY_NOTICE_HARNESS_TASK_STOPPED = "harness_task_stopped"
 # ``status``, the HTTP status (int), absent for a request that got no response.
 GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
 
+# A harness behind the Windows harness mask asks to run something that can write, once
+# per chat (``harness_notice_rows.note_write_limit``). ``notice_args["harness"]`` is
+# the harness's name.
+GATEWAY_NOTICE_HARNESS_WRITE_LIMIT = "harness_write_limit"
+
 # A turn whose stream sent no event for the first minute after the prompt went
 # out (``chat_turn/first_event_wait``). ``notice_args`` holds ``seconds`` (int).
 GATEWAY_NOTICE_FIRST_EVENT_WAIT = "first_event_wait"
