@@ -124,6 +124,17 @@ describe("the worker's own header", () => {
     mount(<CrewWorkerBreadcrumb root="root-1" worker={worker('w')} />, [worker('w')])
     expect(screen.getByTestId('crew-status').textContent).toBe('Working')
   })
+
+  it("names a crewmate's worker's wait too, whose row carries no crew root", () => {
+    const ofMate = { crew_root: undefined, mate_root: 'root-1' }
+    const queued = worker('w', 'memory', ofMate)
+    const { unmount } = mount(<CrewWorkerBreadcrumb root="root-1" worker={queued} mate />, [queued])
+    expect(screen.getByTestId('crew-status')).toHaveTextContent('Waiting for free RAM')
+    unmount()
+    const started = worker('w', undefined, ofMate)
+    mount(<CrewWorkerBreadcrumb root="root-1" worker={started} mate />, [started])
+    expect(screen.getByTestId('crew-status').textContent).toBe('Working')
+  })
 })
 
 describe("the conductor's row", () => {

@@ -64,9 +64,12 @@ export function CrewWorkerBreadcrumb({ root, worker, mate = false }: { root: str
   const lastGroup = useRef<{ root: string; key: string; group: CrewWorkerGroup } | null>(null)
   if (lastGroup.current?.root !== root || lastGroup.current?.key !== worker.key) lastGroup.current = null
   if (listed) lastGroup.current = { root, key: worker.key, group: crewWorkerGroup(listed) }
-  const group = lastGroup.current?.group ?? crewWorkerGroupOfRow(worker)
-  // A turn that has not started says what it waits for, as the chat below does.
-  const waitText = group === 'waiting' ? startWaitText(ownStartWait(worker)) : null
+  // A turn that has not started says what it waits for, as the chat below does. The
+  // server groups it as working, and a crewmate's worker has no live row in that list.
+  const ownGroup = crewWorkerGroupOfRow(worker)
+  const ownWait = ownGroup === 'waiting' ? ownStartWait(worker) : ''
+  const group = ownWait ? ownGroup : lastGroup.current?.group ?? ownGroup
+  const waitText = ownWait ? startWaitText(ownWait) : null
   // The direct dispatcher when it is a sub-conductor, from the same list.
   const via = listed ? crewSubDispatcher(listed, root) : ''
   const viaRow = via ? workers?.find(w => w.key === via) : undefined
