@@ -43,6 +43,7 @@ from kiro_crew.mcp_gateway.backend_wire import (
     ForwardWithdrawn,
     _apply_edition_call_meta,
     _carry_tool_call_id,
+    _edition_call_meta,
     _inject_caller_meta,
     _inject_tenant_meta,
     _PendingRequest,
@@ -380,6 +381,17 @@ async def forward_from_stub(
         if await _scope_hooks.answer_discover(self, stub_uuid, msg):
             return
 
+    # The edition's call meta is looked up HERE, before the call is registered as
+    # pending, so no await sits between that registration and the write; a backend
+    # that went away meanwhile refuses the call the same way as above.
+    call_meta: Any = None
+    if method == "tools/call":
+        call_meta = await _edition_call_meta(
+            self.pool_key.server_name, caller.session_key if caller is not None else ""
+        )
+        if self._gone_broadcast:
+            raise _scope_hooks.gone_before_send(self._dead_reason or "backend is not alive")
+
     if method == "initialize":
         await self._handle_initialize(stub_uuid, msg)
         return
@@ -533,9 +545,7 @@ async def forward_from_stub(
         msg = _strip_caller_meta(msg)
         # After the strip: the keys the edition names are the gateway's alone, set
         # for this caller (``McpToolingProvider.mcp_call_meta``), whatever the stub sent.
-        msg = await _apply_edition_call_meta(
-            msg, self.pool_key.server_name, caller.session_key if caller is not None else ""
-        )
+        msg = _apply_edition_call_meta(msg, call_meta)
         if self.supports_caller_identity and caller is not None:
             # Carry the harness ACP toolCallId (kiro-cli sends it as the
             # ``tools/call`` progressToken) through the gateway-authored caller

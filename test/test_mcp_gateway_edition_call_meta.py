@@ -22,25 +22,12 @@ from kiro_crew.platform.defaults import DefaultMcpToolingProvider
 KEY = "example/receiver"
 
 
-@pytest.fixture(autouse=True)
-def _fresh_provider(monkeypatch):
-    """Each test composes the provider afresh (it is kept per process)."""
-    from kiro_crew.mcp_gateway import backend_wire
-
-    for name, value in (
-        ("_CALL_META_PROVIDER", None),
-        ("_CALL_META_LOCK", None),
-        ("_CALL_META_FAILED_SAID", False),
-    ):
-        if hasattr(backend_wire, name):  # absent on a tree without the hook (red-first run)
-            monkeypatch.setattr(backend_wire, name, value)
-
-
 async def _apply_edition_call_meta(msg, server, session_key):
     # Imported per call so the forward tests run (red) against a tree without it.
-    from kiro_crew.mcp_gateway.backend_wire import _apply_edition_call_meta as apply
+    from kiro_crew.mcp_gateway import backend_wire
 
-    return await apply(msg, server, session_key)
+    owned = await backend_wire._edition_call_meta(server, session_key)
+    return backend_wire._apply_edition_call_meta(msg, owned)
 
 
 def _install(monkeypatch, fn) -> list:
@@ -109,7 +96,8 @@ async def test_other_servers_and_methods_pass_unchanged(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "answer", [None, ["x"], {1: "v"}, {"": "v"}, {KEY: 3}, RuntimeError("boom")]
+    "answer",
+    [None, ["x"], {1: "v"}, {"": "v"}, {"plain": "v"}, {"a/": "v"}, {KEY: 3}, RuntimeError("boom")],
 )
 async def test_a_failed_lookup_fails_closed_dropping_namespaced_keys(
     monkeypatch, caplog, answer
@@ -124,12 +112,17 @@ async def test_a_failed_lookup_fails_closed_dropping_namespaced_keys(
         return answer
 
     _install(monkeypatch, fn)
-    caplog.set_level(logging.WARNING)
+    caplog.set_level(logging.WARNING, logger="kiro_crew.mcp_gateway.backend")
     msg = _call({KEY: "forged", "progressToken": 7})
     out = await _apply_edition_call_meta(msg, "example-mcp", "dashboard:a")
     assert out["params"]["_meta"] == {"progressToken": 7}
     await _apply_edition_call_meta(msg, "example-mcp", "dashboard:a")
-    said = [r for r in caplog.records if "mcp_call_meta lookup failed" in r.getMessage()]
+    said = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.mcp_gateway.backend"
+        and "mcp_call_meta lookup failed" in r.getMessage()
+    ]
     assert len(said) == 1
 
 
@@ -178,6 +171,24 @@ async def test_a_provider_that_cannot_be_composed_fails_closed(monkeypatch) -> N
     a = CallerContext(session_key="dashboard:a", session_type="dashboard")
     await backend.forward_from_stub("s1", _call({KEY: "forged", "other": 1}), caller=a)
     assert _frames(backend)[0]["params"]["_meta"] == {"other": 1}  # the call still goes out
+
+
+@pytest.mark.asyncio
+async def test_the_lookup_runs_before_the_call_is_pending(monkeypatch) -> None:
+    """GPT review round 2 F2: an await between registering the call and writing it
+    let a backend-gone broadcast miss the call's replay. The lookup now runs first."""
+    backend = _make_backend()
+    pending_during_lookup = []
+
+    def hook(self, server, session_key):
+        pending_during_lookup.append(dict(backend._pending_requests))
+        return {KEY: "rcv-a"}
+
+    monkeypatch.setattr(DefaultMcpToolingProvider, "mcp_call_meta", hook, raising=False)
+    a = CallerContext(session_key="dashboard:a", session_type="dashboard")
+    await backend.forward_from_stub("s1", _call(), caller=a)
+    assert pending_during_lookup == [{}]
+    assert _frames(backend)[0]["params"]["_meta"][KEY] == "rcv-a"
 
 
 def test_the_default_provider_adds_nothing() -> None:

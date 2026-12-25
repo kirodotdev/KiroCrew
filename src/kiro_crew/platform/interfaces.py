@@ -829,7 +829,10 @@ class McpToolingProvider(Protocol):
         ``backend_wire._apply_edition_call_meta`` right after the caller-identity
         strip. Each key returned here belongs to the gateway alone: it is first
         removed from what the stub sent, then set when its value is a non-empty
-        string, so a stub can never name its own value. Return the key with
+        string, so a stub can never name its own value. Every key must have the
+        form ``prefix/name``; an answer with any other key is malformed and, like a
+        hook that raises, makes the gateway drop every ``prefix/name`` key the stub
+        sent and set none (fail closed). Return the key with
         ``None`` to only remove it (for example while the caller's chat has no
         value yet). *session_key* is the caller's session, ``""`` when the gateway
         cannot name it. Called once per forwarded call on gatewayd's loop: keep it

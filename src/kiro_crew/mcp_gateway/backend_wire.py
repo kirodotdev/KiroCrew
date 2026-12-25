@@ -283,8 +283,7 @@ async def _edition_call_meta(server: str, session_key: str) -> Any:
             return {}
         answer = await asyncio.to_thread(hook, server, session_key)
         if not isinstance(answer, dict) or not all(
-            isinstance(k, str) and k and (v is None or isinstance(v, str))
-            for k, v in answer.items()
+            _is_namespaced(k) and (v is None or isinstance(v, str)) for k, v in answer.items()
         ):
             raise TypeError("mcp_call_meta answered a malformed value")
         return answer
@@ -299,28 +298,35 @@ async def _edition_call_meta(server: str, session_key: str) -> Any:
         return _NO_LOOKUP
 
 
+def _is_namespaced(key: Any) -> bool:
+    """``prefix/name``: the only shape an edition key may have (a hook answering any
+    other key is malformed), so the fail-closed drop below covers every edition key."""
+    if not isinstance(key, str):
+        return False
+    prefix, sep, name = key.partition("/")
+    return bool(prefix and sep and name)
+
+
 def _without_namespaced_meta(meta: dict[str, Any]) -> dict[str, Any]:
     """*meta* without its ``prefix/name`` keys: the shape every edition key has."""
     return {k: v for k, v in meta.items() if not (isinstance(k, str) and "/" in k)}
 
 
-async def _apply_edition_call_meta(
-    msg: dict[str, Any], server: str, session_key: str
-) -> dict[str, Any]:
-    """*msg* with the edition's call meta: each key it names is the gateway's alone.
+def _apply_edition_call_meta(msg: dict[str, Any], owned: Any) -> dict[str, Any]:
+    """*msg* with the call meta *owned* (:func:`_edition_call_meta`'s answer) applied.
 
-    Every key the hook returns is first removed from the stub's ``params._meta``,
-    so a value a stub forged never reaches the server; a key whose value is a
-    non-empty string is then set to it. When the lookup cannot be made the gateway
-    cannot tell which keys are its own, so it fails closed: every namespaced
-    (``prefix/name``) key the stub sent is dropped and none is set. ``tools/call`` only.
+    Every key it names is the gateway's alone: first removed from the stub's
+    ``params._meta``, so a value a stub forged never reaches the server, then set
+    when its value is a non-empty string. When the lookup could not be made
+    (``_NO_LOOKUP``) the gateway cannot tell which keys are its own, so it fails
+    closed: every namespaced (``prefix/name``, the only shape an edition key may
+    have) key the stub sent is dropped and none is set. ``tools/call`` only.
     """
-    if msg.get("method") != "tools/call":
+    if msg.get("method") != "tools/call" or owned is None:
         return msg
     params = msg.get("params")
     if not isinstance(params, dict):
         return msg
-    owned = await _edition_call_meta(server, session_key)
     meta_raw = params.get("_meta")
     meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
     if owned is _NO_LOOKUP:
