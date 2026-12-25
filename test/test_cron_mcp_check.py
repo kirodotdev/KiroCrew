@@ -1587,6 +1587,12 @@ class TestTheNote:
         assert body == chr(10).join([line, line, _all_counted(1)])
         assert _redact_note_value(body) == body
 
+    async def test_the_note_reads_text_as_the_bell_stores_it(self) -> None:
+        # What is listed rests on reading text exactly as the stored note's own pass does.
+        texts = [row[1] for row in secret_cases()]
+        assert [note_mod._as_stored(text) for text in texts] == _redact_note_value(texts)
+        assert _redact_note_value(texts) != texts
+
 
 @pytest.mark.asyncio
 class TestTheCheckAtStart:
