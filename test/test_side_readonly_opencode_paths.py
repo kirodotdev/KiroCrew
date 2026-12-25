@@ -2,10 +2,10 @@
 
 grep and glob walk the tree below the root they name, so a root that holds a
 sensitive location (a home folder with ``~/.aws`` or ``~/.ssh``) is not proven,
-and a glob pattern that starts a new root or climbs out of the one given
-(``~/...``, absolute, a ``..`` segment) is not proven either. Both calls then
-carry the opencode side refusal and the READ_ONLY gate rejects them. A safe
-absolute root stays approved.
+and a glob pattern that climbs out of the one given or roots in a protected
+folder (``../x``, ``~/.aws/*``, a Windows drive or leading separator) is not
+proven either. The READ_ONLY gate's ``read_only_builtin_paths_proven`` judges
+these calls and rejects them. A safe absolute root stays approved.
 """
 
 from __future__ import annotations
@@ -129,9 +129,10 @@ def _sensitive_under(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     monkeypatch.setattr(security, "path_contains_sensitive", fake)
 
 
-async def _assert_refused(event: LLMEvent) -> None:
-    assert event.harness_builtin_tool == ""
-    assert event.side_read_only_refusal == _dispatch.OPENCODE_SIDE_READ_ONLY_REFUSAL
+async def _assert_refused(event: LLMEvent, name: str) -> None:
+    """The call reaches the gate as the named built-in, and READ_ONLY rejects it."""
+    assert event.harness_builtin_tool == name
+    assert event.side_read_only_refusal == ""
     provider = await _gate(event, ToolApprovalPolicy.READ_ONLY)
     assert provider.approved == [] and provider.rejected == ["perm-1"]
 
@@ -141,17 +142,49 @@ async def _assert_refused(event: LLMEvent) -> None:
 async def test_a_root_holding_a_sensitive_location_is_refused(tmp_path, monkeypatch, name):
     _sensitive_under(monkeypatch, tmp_path)
     raw = {"pattern": "x" if name == "grep" else "*", "path": str(tmp_path)}
-    await _assert_refused(_event(name=name, raw=raw))
+    await _assert_refused(_event(name=name, raw=raw), name)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "pattern",
-    ["~/.aws/*", "/etc/*", "../outside/*", "sub/../../outside/*", "..\\outside\\*", 5, None],
+    ["~/.aws/*", "../outside/*", "sub/../../outside/*", "..\\outside\\*", 5, None],
 )
 async def test_a_glob_pattern_that_leaves_its_root_is_refused(tmp_path, pattern):
     raw: dict[str, Any] = {"pattern": pattern, "path": str(tmp_path)}
-    await _assert_refused(_event(name="glob", raw=raw))
+    await _assert_refused(_event(name="glob", raw=raw), "glob")
+
+
+@pytest.mark.asyncio
+async def test_a_glob_with_no_pattern_is_refused(tmp_path):
+    await _assert_refused(_event(name="glob", raw={"path": str(tmp_path)}), "glob")
+
+
+@pytest.mark.asyncio
+async def test_a_glob_pattern_rooted_in_a_sensitive_location_is_refused(tmp_path, monkeypatch):
+    protected = tmp_path / "protected"
+    protected.mkdir()
+    _sensitive_under(monkeypatch, protected)
+    raw = {"pattern": f"{protected}/*", "path": str(tmp_path)}
+    await _assert_refused(_event(name="glob", raw=raw), "glob")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pattern", ["\\etc\\*", "C:\\Users\\*.txt", "C:secret/*"])
+async def test_a_windows_rooted_glob_pattern_is_refused(tmp_path, monkeypatch, pattern):
+    """The gate's glob-root rule reads Windows roots the Windows way on any host."""
+    import ntpath
+
+    from kiro_crew import hooks
+
+    original = hooks._glob_pattern_leaves_root
+    monkeypatch.setattr(
+        hooks,
+        "_glob_pattern_leaves_root",
+        lambda p, pathmod=ntpath: original(p, pathmod),
+    )
+    raw = {"pattern": pattern, "path": str(tmp_path)}
+    await _assert_refused(_event(name="glob", raw=raw), "glob")
 
 
 @pytest.mark.asyncio

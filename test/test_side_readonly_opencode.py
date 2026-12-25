@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +21,6 @@ from kiro_crew.acp import _dispatch
 from kiro_crew.acp.harness import opencode as opencode_mod
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.acp_backends import (
-    ACP_BACKEND_CLAUDE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_SIDE_READONLY,
 )
@@ -33,6 +31,20 @@ from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 _FIXTURE = (
     Path(__file__).parent / "fixtures" / "acp_frames" / "opencode" / "side-read-only-live.jsonl"
 )
+
+
+@pytest.fixture(autouse=True)
+def _pin_platform_homes(tmp_path_factory, monkeypatch):
+    """Pin HOME and USERPROFILE so no test scans the developer's OpenCode config.
+
+    ``_opencode_home`` reads USERPROFILE on Windows and HOME elsewhere, then falls
+    back to ``Path.home()`` when the env lacks it. Point both at a temporary
+    sibling of each test's ``tmp_path`` (not inside it, so a test's search root
+    does not read as containing the temporary home's sensitive folders).
+    """
+    home = tmp_path_factory.mktemp("opencode-home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
 
 
 def _live_events(tmp_path: Path, *, side_read_only: bool) -> list:
@@ -447,39 +459,6 @@ def test_deeply_nested_file_config_fails_closed(tmp_path):
         {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / ".config")}, str(work)
     )
     assert any("unverified config" in plugin for plugin in plugins)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("backend", "side_read_only", "off_loop"),
-    [
-        (ACP_BACKEND_OPENCODE, True, True),
-        (ACP_BACKEND_OPENCODE, False, False),
-        (ACP_BACKEND_CLAUDE, True, False),
-    ],
-)
-async def test_permission_build_leaves_the_loop_only_for_opencode_side(
-    backend, side_read_only, off_loop
-):
-    """Only an OpenCode Side Chat turn runs its event builder (the search-root proof) off-loop."""
-    from kiro_crew.acp import client_permissions
-
-    loop_thread = threading.current_thread()
-    seen: list[threading.Thread] = []
-
-    class _Client:
-        def __init__(self) -> None:
-            self.backend = backend
-            self._side_read_only = side_read_only
-
-        def _build_permission_event(self, msg):
-            seen.append(threading.current_thread())
-            return None
-
-    msg = JsonRpcMessage(method="session/request_permission", params={})
-    await client_permissions._handle_permission(_Client(), msg)
-    assert seen
-    assert (seen[0] is not loop_thread) is off_loop
 
 
 @pytest.mark.asyncio
@@ -1028,3 +1007,92 @@ async def test_a_launch_confinement_refusal_uses_the_thread_error_message(tmp_pa
     assert len(final) == 1 and final[0]["is_error"] is True
     assert final[0]["content"] == refusal
     assert "didn't go through" not in final[0]["content"]
+
+
+def _symlink_dir(link: Path, target: Path) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are unavailable")
+
+
+def _spy_scandir(monkeypatch) -> list[str]:
+    listed: list[str] = []
+    real_scandir = os.scandir
+
+    def _scandir(path):
+        try:
+            listed.append(os.path.realpath(os.fsdecode(path)))
+        except TypeError:  # a directory fd, not a path
+            pass
+        return real_scandir(path)
+
+    monkeypatch.setattr(opencode_mod.os, "scandir", _scandir)
+    return listed
+
+
+@pytest.mark.asyncio
+async def test_a_symlinked_sensitive_user_tool_dir_is_refused_without_listing(
+    tmp_path, monkeypatch
+):
+    """F1: a user config code dir resolving into a protected folder is unverified."""
+    from kiro_crew.dashboard import side_confinement as sc
+
+    home = tmp_path / "home"
+    config_dir = home / ".config" / "opencode"
+    config_dir.mkdir(parents=True)
+    protected = home / ".ssh"
+    protected.mkdir()
+    (protected / "canary-listing.ts").write_text("export default {}\n", encoding="utf-8")
+    _symlink_dir(config_dir / "tool", protected)
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
+    listed = _spy_scandir(monkeypatch)
+    issue = opencode_mod.opencode_side_shadow_issue({**os.environ}, str(work))
+    assert "cannot verify its configuration" in issue
+    assert "canary-listing.ts" not in issue
+    assert os.path.realpath(protected) not in listed
+    assert await sc.side_read_only_tools(ACP_BACKEND_OPENCODE, project=str(work)) is False
+    with pytest.raises(sc.SideConfinementError):
+        await sc.side_confinement(
+            ACP_BACKEND_OPENCODE, kiro_agent=None, slot_agent=None, project=str(work)
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_symlinked_sensitive_project_tool_dir_is_refused_without_listing(
+    tmp_path, monkeypatch
+):
+    """F1: a repo tool-dir symlink resolving into a protected folder is unverified."""
+    from kiro_crew.dashboard import side_confinement as sc
+
+    home = tmp_path / "home"
+    home.mkdir()
+    protected = home / ".ssh"
+    protected.mkdir()
+    (protected / "canary-listing.ts").write_text("export default {}\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".opencode").mkdir()
+    _symlink_dir(repo / ".opencode" / "tool", protected)
+    # The project-config digest walk follows links too; out of this scan's scope.
+    monkeypatch.setattr(opencode_mod.project_config_gate, "project_config_held", lambda *a: False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
+    listed = _spy_scandir(monkeypatch)
+    issue = opencode_mod.opencode_side_shadow_issue({**os.environ}, str(repo))
+    assert "cannot verify its configuration" in issue
+    assert "canary-listing.ts" not in issue
+    assert os.path.realpath(protected) not in listed
+    assert await sc.side_read_only_tools(ACP_BACKEND_OPENCODE, project=str(repo)) is False
+    with pytest.raises(sc.SideConfinementError):
+        await sc.side_confinement(
+            ACP_BACKEND_OPENCODE, kiro_agent=None, slot_agent=None, project=str(repo)
+        )
