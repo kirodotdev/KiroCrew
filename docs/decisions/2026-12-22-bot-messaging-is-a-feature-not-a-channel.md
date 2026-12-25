@@ -18,8 +18,8 @@ or off, each Bot's posting still asks `capabilities.messaging`, and a
   (https://github.com/kirodotdev/KiroCrew/pull/57077#issuecomment-8051814346):
   bot messaging is a core Kiro Crew product feature that supports Bots, not a
   channel, so the channels policy (allow and deny) does not govern it. That
-  comment was posted from @CrysisDeu's account by their agent, on their
-  instruction in Slack on 2026-12-25, after they were shown its exact text.
+  comment was posted from @CrysisDeu's account by an agent, on Zezhen's
+  instruction in Slack on 2026-12-25, after Zezhen was shown its exact text.
 - It replaces the earlier ruling on #57021 that an explicit deny of
   `bot-messaging` in a channels policy still holds it
   (https://github.com/kirodotdev/KiroCrew/pull/57021#issuecomment-7944546019).
@@ -33,7 +33,7 @@ or off, each Bot's posting still asks `capabilities.messaging`, and a
 ## Evidence
 
 - https://github.com/kirodotdev/KiroCrew/pull/57077#issuecomment-8051814346
-  -- the owner's decision on the pull request, posted by their agent on their
+  -- Zezhen's decision on the pull request, posted by an agent on Zezhen's
   instruction.
 - https://github.com/kirodotdev/KiroCrew/issues/57106 -- closed as not planned:
   a named channels deny no longer applies to bot messaging.
