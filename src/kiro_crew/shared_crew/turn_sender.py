@@ -63,7 +63,6 @@ __all__ = [
     "reached",
     "rights_hold",
     "row_noted_at_end",
-    "run_steer_added",
     "run_steer_refused",
     "run_steered",
     "sender_of",
@@ -376,14 +375,14 @@ def run_steered(info: Any, senders: object, *, stops_following: bool = False) ->
     """A text *senders* asked for is being steered into the sub-agent run *info*: the run
     rests on them too from now, as soon as the text may reach it, and it stops following
     the chat's mode when the asker does not keep it (*stops_following*). Returns the
-    steer's token for :func:`run_steer_refused` and :func:`run_steer_added`."""
+    steer's token for :func:`run_steer_refused`."""
     senders = merge(senders)
     holds = _holds(info, "_steer_holds")
     current = merge(getattr(info, "_spawn_senders", ()))
     if not holds:
         info._pre_steer = (current, getattr(info, "_deny_follows_chat_mode", None))
     token = object()
-    holds[token] = (senders, stops_following, tuple(k for k in senders if k not in current))
+    holds[token] = (senders, stops_following)
     _run_steers_apply(info, holds)
     return token
 
@@ -400,12 +399,6 @@ def _run_steers_apply(info: Any, holds: dict[object, tuple[Any, ...]]) -> None:
         info._deny_follows_chat_mode = False
     elif getattr(info, "_deny_follows_chat_mode", None) is False and follows is True:
         info._deny_follows_chat_mode = True
-
-
-def run_steer_added(info: Any, token: object) -> bool:
-    """Whether the steer *token* names, not refused, added someone the run rests on."""
-    entry = _holds(info, "_steer_holds").get(token)
-    return entry is not None and bool(entry[2])
 
 
 def run_steer_refused(info: Any, token: object) -> None:
@@ -468,9 +461,12 @@ def recorded_conversation(conversation_key: str) -> Senders | None:
 
     found: list[Senders] = []
     base = _subagents_dir()
+    root = conversation_key.partition(":")[2]
     for folder in base.iterdir() if base.is_dir() else ():
         record = read_state(folder.name) if folder.is_dir() else None
         if not isinstance(record, dict):
+            if folder.name == root:
+                return None  # the conversation's own run, unreadable: not known
             continue
         key = str(record.get("conversation_key") or "") or f"subagent:{folder.name}"
         if key != conversation_key:

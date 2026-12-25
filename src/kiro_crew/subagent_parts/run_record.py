@@ -850,7 +850,7 @@ class SubagentInfo:
     _spawn_senders: tuple[str, ...] = ()
     # The steers into this run not refused so far, and its flag above before the first
     # (``turn_sender.run_steered``): a refused one takes back only what it changed.
-    _steer_holds: dict[object, tuple[tuple[str, ...], bool, tuple[str, ...]]] | None = None
+    _steer_holds: dict[object, tuple[tuple[str, ...], bool]] | None = None
     _pre_steer: tuple[tuple[str, ...], bool | None] | None = None
     # Whether a non-owner's channel turn started, continued or steered this run or one
     # above it (``messaging.owner_grants``): the owner's YOLO, the room's Trust and the

@@ -180,7 +180,8 @@ def test_a_check_that_raises_makes_the_run_anothers(state) -> None:
 
     router._run_holds["w0"] = HeldOrigin(RunOrigin.CHAT, WHO, _raises)
     assert router_gate._run_origin(router, "w0") is RunOrigin.OUTSIDE
-    assert "w0" not in router._run_holds
+    # Who it rested on stays: a turn that reads its end runs their words.
+    assert router_gate._run_senders(router, "w0") == WHO
 
 
 @pytest.mark.parametrize(("who", "senders"), [("teammate", WHO), ("owner", ())])
@@ -381,5 +382,5 @@ def test_a_queued_sub_agent_keeps_the_teammates_it_was_spawned_for(tmp_path) -> 
     with deny_override.spawn_mode(None, True, WHO):
         admission_surface.carry_spawn_follows(manager, "q1", None)
     assert admission_surface._take_spawn_follows(manager, "q1", True) is True
-    assert admission_surface._take_spawn_senders(manager, "q1", True) == WHO
-    assert admission_surface._take_spawn_senders(manager, "q1", True) == ()
+    assert admission_surface._take_spawn_senders(manager, "q1", True, "", []) == WHO
+    assert admission_surface._take_spawn_senders(manager, "q1", True, "", []) == ()

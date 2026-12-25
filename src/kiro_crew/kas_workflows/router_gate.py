@@ -457,8 +457,13 @@ def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, origin: RunOrigi
 
 def _note_outside(self: KasWorkflowRouter, workflow_id: str) -> None:
     """Someone other than the machine's owner directs *workflow_id* from here on: no mode of
-    its chat answers its steps any more, nor does an "Always" given in one before."""
+    its chat answers its steps any more, nor does an "Always" given in one before. Who
+    it rested on stays kept (:func:`_run_senders`): a turn that reads its end runs their
+    words."""
+    kept = self._run_holds.get(workflow_id)
     _note_run_origin(self, workflow_id, RunOrigin.OUTSIDE)
+    if kept is not None and workflow_id in self._run_origins:
+        self._run_holds[workflow_id] = kept
     for session_id in list(self._step_grants):
         step = self.mirror.run_for_step_session(session_id)
         if step is not None and step[0] == workflow_id:

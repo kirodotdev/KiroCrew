@@ -178,6 +178,8 @@ class _World:
         run_id = f"r{self.runs}"
         if not conversation:
             self.conversation = f"subagent:{run_id}"
+            # The gate notes a conversation that starts in this process.
+            self.manager.__dict__.setdefault("_conversations_born", {})[self.conversation] = True
         self.run = SimpleNamespace(
             id=run_id,
             conversation_key=conversation,
@@ -215,6 +217,7 @@ class _World:
         self.queue = [{"restored": True} for _ in self.queue]
         self.agents.clear()
         self.manager.__dict__.pop("_conversation_senders", None)
+        self.manager.__dict__.pop("_conversations_born", None)
         self.run, self.follow_ups = None, []
 
 
@@ -319,10 +322,14 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         known = await deny_override.continuation_senders_known(
             world.state, world.conversation.partition(":")[2], "dashboard:chat-1"
         )
-        assert known, "every record here names its senders"
-        world.continue_conversation(follows, turn_sender.of_turn(slot))
+        # ``spawn_continue``: a conversation resting on unnamed words follows no mode.
+        world.continue_conversation(
+            follows and known,
+            turn_sender.merge(turn_sender.of_turn(slot), () if known else turn_sender.UNNAMED),
+        )
         model.conversation |= model.turn
-        model.run, model.run_off = set(model.conversation), not model.turn_holds()
+        model.run = set(model.conversation)
+        model.run_off = not model.turn_holds() or UNKNOWN in model.conversation
         model.follow_ups = []
     elif op == "run-steer":
         # ``run_control``: the run rests on the steerer once the text may reach it.
@@ -330,8 +337,8 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         if not accepted:
             turn_sender.run_steer_refused(world.run, token)
         else:
-            if turn_sender.run_steer_added(world.run, token):
-                world.save(world.run)
+            if _sender(person):
+                world.save(world.run)  # ``run_control``: saved before the text goes
             model.run |= me
             model.conversation |= me
     elif op == "follow-up":
@@ -629,4 +636,28 @@ def test_a_queued_child_that_does_not_follow_keeps_its_senders() -> None:
     with deny_override.spawn_mode(None, False, _sender("A")):
         admission_surface.carry_spawn_follows(manager, "q1", None, follows=False)
     assert admission_surface._take_spawn_follows(manager, "q1", True) is False
-    assert admission_surface._take_spawn_senders(manager, "q1", True) == _sender("A")
+    assert admission_surface._take_spawn_senders(manager, "q1", True, "", []) == _sender("A")
+
+
+@pytest.mark.parametrize("row", [list(_sender("A")), None], ids=["new-row", "older-row"])
+def test_a_queue_row_drained_after_a_restart_names_who_it_rests_on(row) -> None:
+    """The durable row carries them (``gate`` queue params); an older build's row names
+    nobody, so where a teammate may have written it rests on the unnamed sender."""
+    manager = SimpleNamespace(_agents={})
+    senders = admission_surface._take_spawn_senders(
+        manager, "q1", True, "", row, "dashboard:chat-1"
+    )
+    assert senders == (_sender("A") if row is not None else turn_sender.UNNAMED)
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_conversation_stays_unknown_after_one_continuation(records) -> None:
+    """Its first continuation after a restart reads an older record; the next one does
+    not take a held run for proof (``continuation_senders_known``)."""
+    records("r0", conversation_key="")
+    state = SimpleNamespace(
+        subagents=SimpleNamespace(_agents={}), owner_id="", get_slot=lambda _k: None
+    )
+    assert await deny_override.continuation_senders_known(state, "r0", "dashboard:chat-1") is False
+    state.subagents._agents["r1"] = SimpleNamespace(id="r1", conversation_key="subagent:r0")
+    assert await deny_override.continuation_senders_known(state, "r0", "dashboard:chat-1") is False

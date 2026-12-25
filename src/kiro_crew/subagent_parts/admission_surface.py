@@ -343,6 +343,7 @@ def spawn(
     _first_run_key: str | None = None,
     _guard_consent: "tuple | None" = None,
     _owner_grants_withheld: bool = False,
+    _spawn_senders: "list[str] | tuple[str, ...] | None" = None,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -402,6 +403,7 @@ def spawn(
         _first_run_key=_first_run_key,
         _guard_consent=_guard_consent,
         _owner_grants_withheld=_owner_grants_withheld,
+        _spawn_senders=_spawn_senders,
     )
     assert not isinstance(result, PreparedSpawn)
     if isinstance(result, SubagentInfo):
@@ -997,7 +999,12 @@ def _take_spawn_follows(self: SubagentManager, agent_id: str, queued: bool) -> b
 
 
 def _take_spawn_senders(
-    self: SubagentManager, agent_id: str, queued: bool, conversation_key: str = ""
+    self: SubagentManager,
+    agent_id: str,
+    queued: bool,
+    conversation_key: str = "",
+    row: "list[str] | tuple[str, ...] | None" = None,
+    parent_session_key: str = "",
 ) -> tuple[str, ...]:
     """``SubagentInfo._spawn_senders`` for a member starting now, as
     :func:`_take_spawn_follows` reads its flag (``deny_override.SPAWN_SENDERS``), and for
@@ -1011,7 +1018,22 @@ def _take_spawn_senders(
         taken = SPAWN_SENDERS.get()
     else:
         carried = self.__dict__.get("_queued_spawn_senders") or {}
-        taken = carried.pop(agent_id, ())
+        taken = merge(carried.pop(agent_id, ()), tuple(row or ()))
+        if row is None:
+            # A queue row an older build wrote names nobody: where a teammate may have
+            # written, the run rests on words no one can name.
+            from kiro_crew.dashboard.deny_override import _teammate_wrote_in
+            from kiro_crew.shared_crew.turn_sender import UNNAMED
+
+            state = getattr(self, "spawn_dashboard_state", None)
+            if _teammate_wrote_in(state, parent_session_key):
+                taken = merge(taken, UNNAMED)
+    if not conversation_key:
+        # A conversation that starts in this process: it holds all of it.
+        born = self.__dict__.setdefault("_conversations_born", {})
+        born[f"subagent:{agent_id}"] = True
+        while len(born) > _QUEUED_SPAWN_ATTEMPT_LIMIT * 8:
+            del born[next(iter(born))]
     kept = self.__dict__.get("_conversation_senders")
     return merge(taken, of_conversation(self._agents, conversation_key, kept))
 

@@ -478,9 +478,10 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             # it: it follows the chat's mode only while each teammate is admitted, and
             # not at all for an asker who does not keep it.
             token = turn_sender.run_steered(steered, asking, stops_following=not keeps_following)
-            if turn_sender.run_steer_added(steered, token) and not await _senders_saved(
-                state, steered
-            ):
+            # Imported here: this route runs on the messaging facade's globals.
+            from kiro_crew.dashboard.messaging_api.run_control import _senders_saved
+
+            if asking and not await _senders_saved(state, steered):
                 # Saved before the text may reach the run, so a restart's record never
                 # names fewer people than its words came from.
                 turn_sender.run_steer_refused(steered, token)

@@ -516,14 +516,19 @@ async def continue_slot_turn(
             _is_card = _now.card or marks.is_card()
             _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
             from kiro_crew.dashboard.deny_override import is_teammate_session
+            from kiro_crew.dashboard.deny_override import (
+                teammate_wrote_in_slot as deny_override_slot_teammates,
+            )
             from kiro_crew.shared_crew import turn_sender as _senders
 
             _teammate = bool(directive_teammate_origin) and is_teammate_session(slot)
             # Everyone whose words the continued turn ran, which it runs again; None
             # when this process cannot name them all (a restart), so no chat mode.
+            # A request the older rows could not show may be a teammate's too.
+            _unread = marks.unknown and deny_override_slot_teammates(state, slot)
             _reached = (
                 None
-                if _now.unnamed or marks.unnamed
+                if _now.unnamed or marks.unnamed or _unread
                 else _senders.merge(_now.senders, marks.senders)
             )
             _outside = (

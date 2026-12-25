@@ -361,6 +361,13 @@ def _queue_recovery(
     # its message or a continuation) is the same Regenerate's next attempt: it
     # settles the previous reply, not this turn.
     carry_regenerate_target(slot, _recovery_qid)
+    # Whoever the turn rested on, whatever its retry's own marks say: what it starts
+    # rests on them too (``turn_sender.RESTS_ON_KEY``).
+    from kiro_crew.shared_crew.turn_sender import RESTS_ON_KEY, of_turn
+
+    for _item in slot._queue:
+        if _item.get("id") == _recovery_qid and of_turn(slot):
+            _item[RESTS_ON_KEY] = of_turn(slot)
     # A retry of a completion turn still reports on the same sub-agent runs, so
     # its trace joins theirs (tracing/subagents.py).
     from kiro_crew.tracing import subagents as trace_subagents

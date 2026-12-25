@@ -1100,19 +1100,21 @@ async def continuation_senders_known(state: Any, conv_id: str, parent_session: s
         return True
     key = f"subagent:{conv_id}"
     kept = manager.__dict__.setdefault("_conversation_senders", {})
-    agents = getattr(manager, "_agents", None) or {}
-    if key in kept or any(turn_sender._conversation_of(run) == key for run in agents.values()):
-        return True
+    # Known: it started in this process, or its records were read here before. A run of
+    # it held now proves neither (a restart's resume holds one that read nothing).
+    born = manager.__dict__.get("_conversations_born") or {}
+    if key in kept or key in born:
+        return not any(k in turn_sender.UNNAMED for k in kept.get(key, ()))
     try:
         saved = await asyncio.to_thread(turn_sender.recorded_conversation, key)
     except Exception:  # noqa: BLE001 -- unread is unknown
         logger.warning("could not read the records of %s", key, exc_info=True)
         saved = None
-    if saved is None:
-        return not _teammate_wrote_in(state, parent_session)
-    if saved:
-        kept[key] = turn_sender.merge(kept.pop(key, ()), saved)
-    return True
+    if saved is None and _teammate_wrote_in(state, parent_session):
+        # Every later continuation of it rests on words nobody can name.
+        saved = turn_sender.UNNAMED
+    kept[key] = turn_sender.merge(kept.pop(key, ()), saved or ())
+    return not any(k in turn_sender.UNNAMED for k in kept[key])
 
 
 def stop_revoked_runs_following(state: Any) -> None:

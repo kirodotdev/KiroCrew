@@ -140,6 +140,7 @@ class _GateMixin(ManagerComponent):
         _first_run_key: str | None = None,
         _guard_consent: "tuple | None" = None,
         _owner_grants_withheld: bool = False,
+        _spawn_senders: "list[str] | tuple[str, ...] | None" = None,
     ) -> "SubagentInfo | PreparedSpawn | ClaimPoint | MemoryReadPoint | None":
         """Spawn a subagent for *task*.
 
@@ -793,6 +794,13 @@ class _GateMixin(ManagerComponent):
         _owner_grants_withheld = owner_grants.admitted_withheld(
             self._manager, parent_session_key, _owner_grants_withheld, _from_queue
         )
+        from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
+
+        _row_senders = (
+            list(_spawn_senders)
+            if _spawn_senders is not None
+            else (None if _from_queue else list(SPAWN_SENDERS.get()))
+        )
         queue_params: dict = {
             "task": task,
             "parent_session_key": parent_session_key,
@@ -855,6 +863,9 @@ class _GateMixin(ManagerComponent):
             # The chat's row this spawn came from: read again at the drain, it would be a later one.
             "_live_place": _live_place,
             "_owner_grants_withheld": _owner_grants_withheld,
+            # Same reason: who the run rests on, read from the route when it is first
+            # admitted, so a durable row drained after a restart still names them.
+            "_spawn_senders": _row_senders,
             # Same rule for the asking turn: `spawn_async` re-enters from this
             # dict (prepare -> write -> re-enter), so a follow-up whose asking
             # ordinal was pinned by its watcher would otherwise be re-read from
@@ -1802,7 +1813,7 @@ class _GateMixin(ManagerComponent):
         info._taskq_generation = info._taskq_attempt = taskq_generation
         info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
         info._spawn_senders = self._manager._take_spawn_senders(
-            agent_id, _from_queue, conversation_key
+            agent_id, _from_queue, conversation_key, _spawn_senders, parent_session_key
         )
         info._owner_grants_withheld = _owner_grants_withheld
         self._manager._agents[agent_id] = info
