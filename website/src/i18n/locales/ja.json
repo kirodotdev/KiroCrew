@@ -9804,6 +9804,7 @@
         "links": "Links",
         "load_output_from_disk": "ディスクから出力を読み込む",
         "never_started": "開始されませんでした",
+        "never_started_lane_share_reason": "順番を長く待ちすぎました。別のレーンのサブエージェントが開始を待ち続けていました。実行中のエージェントが終了したら、「失敗を再試行」を使ってください",
         "never_started_low_memory_reason": "時間内に十分なメモリが空きませんでした。メモリを空けてから、「失敗を再試行」を使ってください",
         "never_started_memory_pressure_reason": "macOS のメモリプレッシャーが時間内に下がりませんでした。プレッシャーが下がるか実行中のエージェントが終了したら、「失敗を再試行」を使ってください",
         "loading": "読み込み中…",
@@ -10438,6 +10439,9 @@
         "some_finished_runs_not_shown": "完了した実行の一部は非表示"
       },
       "subagentQueued": {
+        "lane_share": "順番待ち — 別のレーンのサブエージェントが開始を待っており、このレーンはすでに割り当て分を実行しています",
+        "lane_share_limit": "順番待ち — 別のレーンのサブエージェントが開始を待っており、このレーンはすでに割り当て分を実行しています。この状態が {{limit}} 続くと、開始されません",
+        "lane_share_no_limit": "順番待ち — 別のレーンのサブエージェントが開始を待っており、このレーンはすでに割り当て分を実行しています。待機時間の上限はありません",
         "low_memory": "開始待ち — {{required}} の空きメモリが必要です（現在の空き {{available}}）。続行するにはメモリを空けてください",
         "low_memory_limit": "開始待ち — {{required}} の空きメモリが必要です（現在の空き {{available}}）。続行するにはメモリを空けてください。メモリ不足が {{limit}} 続くと、開始されません",
         "low_memory_no_figures": "開始待ち — 空きメモリが不足しています。続行するにはメモリを空けてください",
@@ -10461,6 +10465,7 @@
         "agent_ran_of_total_other": "{{total}} 個中 {{count}} 個のエージェントが実行されました",
         "never_started_memory_pressure_other": "{{count}} 個が開始されませんでした — macOS のメモリプレッシャーが時間内に下がりませんでした。プレッシャーが下がるか実行中のエージェントが終了したら、サブエージェントパネルの「失敗を再試行」を使ってください（プレッシャーはアクティビティモニタの「メモリ」タブで確認できます）",
         "never_started_low_memory_other": "{{count}} 個が開始されませんでした — 時間内に十分なメモリが空きませんでした。メモリを空けてから、サブエージェントパネルの「失敗を再試行」を使ってください",
+        "never_started_lane_share_other": "{{count}} 個が開始されませんでした — 順番待ち: 別のレーンのサブエージェントが開始を待ち続けていました。実行中のエージェントが終了したら、サブエージェントパネルの「失敗を再試行」を使ってください",
         "agent_other": "{{count}} 個のエージェント",
         "agent_queued_other": "{{count}} 個のエージェントが待機中",
         "agent_running_other": "{{count}} 個のエージェントが実行中",
@@ -12283,6 +12288,7 @@
       "archived_sessions_kept_other": "アーカイブ済みのセッション {{count}} 件は「以前のセッション」に残ります",
       "archived_count_other": "アーカイブ済み {{count}} 件",
       "waiting_for_memory": "空きRAM待ち",
+      "waiting_for_turn": "他が先に開始",
       "crew_status_disabled": "オフ",
       "crew_group_disabled": "オフです。有効にするまで接続しません。",
       "crew_enable": "有効にする",
