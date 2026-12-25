@@ -36,8 +36,10 @@ def close_to_same_user() -> None:
 
 
 def main() -> None:
-    port = int(os.environ.get("CHANNEL_PORT", "0"))
-    if port <= 0:
+    # 0 asks the OS for a free port, which the "Uvicorn running on" line then
+    # names: a caller that reads it has no window between picking and binding.
+    port = int(os.environ.get("CHANNEL_PORT") or "-1")
+    if port < 0:
         raise SystemExit("CHANNEL_PORT is not set")
     close_to_same_user()
     host_pid = os.environ.get("CHANNEL_HOST_PID", "")
