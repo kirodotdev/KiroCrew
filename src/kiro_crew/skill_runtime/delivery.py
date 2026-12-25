@@ -125,12 +125,36 @@ def _is_package_key(key: str) -> bool:
     return re.fullmatch(r"mapped/[0-9a-f]{16}/[^/]+", key) is not None
 
 
-def _index_header(by_key: bool) -> str:
+#: How many user-only skills :func:`_user_only_hint` names.
+_USER_ONLY_NAMES_MAX = 20
+
+
+def _user_only_hint(skills: list[dict]) -> str:
+    """The sentence that stands for the user-only *skills*, which get no row; ``""`` for none.
+
+    Measured wording. Without the names, a listed skill with a similar name was loaded in
+    place of the one the user named. Without "merely sounds like one", a request for a
+    handoff document started the handoff skill.
+    """
+    # 64 characters is the longest name the Agent Skills format allows.
+    names = sorted({" ".join(str(s["name"]).split())[:64] for s in skills})
+    if not names:
+        return ""
+    more = len(names) - _USER_ONLY_NAMES_MAX
+    listed = ", ".join(names[:_USER_ONLY_NAMES_MAX]) + (f" and {more} more" if more > 0 else "")
+    return (
+        f"Only the user starts these skills: {listed}. A request that merely sounds like one "
+        "is not a request for it: do that work yourself. When the user asks for one as a "
+        "skill, skill_search that exact name first, not a similar row."
+    )
+
+
+def _index_header(by_key: bool, hint: str = "") -> str:
     """The startup index's instructions, offering the exact-key read when *by_key*.
 
     Measured wording: saying what a row starts with, and "the key, not the path", is what
     stops the model passing the path as the key. A shorter form that only said "bold key"
-    did not.
+    did not. *hint* is :func:`_user_only_hint`.
     """
     if by_key:
         rows = "`key: when to use it -> file`"
@@ -143,7 +167,9 @@ def _index_header(by_key: bool) -> str:
     return (
         f"## Available Skills\n\nRows are {rows}. Before acting on a request that matches a "
         f"row, load it and follow it{load}. Run scripts from its directory. "
-        "skill_search(query) searches; action='list' pages through all.\n\n"
+        "skill_search(query) searches; action='list' pages through all."
+        + (f" {hint}" if hint else "")
+        + "\n\n"
     )
 
 
@@ -369,6 +395,10 @@ def get_context(
     # `_dedupe_identical_skills` verifies exactly that: same-metadata rows
     # whose content differs are all kept.
     all_skills = _listing._dedupe_identical_skills(all_skills)
+    # A skill only the user may start is never offered, in either renderer.
+    offered = [s for s in all_skills if not s.get("user_only")]
+    user_only_hint = _user_only_hint([s for s in all_skills if s.get("user_only")])
+    all_skills = offered
     # A first-run scope whose discovery pass has not finished enumerates to
     # nothing, and nothing is indistinguishable from a machine with no skills.
     # That matters here and nowhere else: `always: true` bodies are REQUIRED
@@ -384,7 +414,7 @@ def get_context(
     notice = (
         sk._DISCOVERY_IN_PROGRESS_NOTICE if loader.catalog_status(project_dir) == "building" else ""
     )
-    if not all_skills:
+    if not all_skills and not (user_only_hint and budget is not None):
         return notice
     if budget is None:
         return notice + loader._legacy_context(
@@ -506,9 +536,9 @@ def get_context(
         )
         # Equal usage ranks fall back to key order so the eight names shown
         # do not depend on directory iteration order.
-        by_key = sorted(listable, key=lambda s: s["key"])
+        in_key_order = sorted(listable, key=lambda s: s["key"])
         named: set[str] = set()
-        for skill in loader._user_first(sorted(by_key, key=loader._rank_key, reverse=True))[
+        for skill in loader._user_first(sorted(in_key_order, key=loader._rank_key, reverse=True))[
             : sk._INDEX_HEAD_SLOTS
         ]:
             line = f"- {skill['key']}: {loader._short_desc(skill['description'])[:100]}\n"
@@ -537,6 +567,9 @@ def get_context(
             line = f"More families: {groups}\n"
             if len(wrap([pointer + line])) <= optional_budget:
                 pointer += line
+        # Last, so it never takes the room of a line about a skill the model may start.
+        if user_only_hint and len(wrap([f"{pointer}{user_only_hint}\n"])) <= optional_budget:
+            pointer += f"{user_only_hint}\n"
         if len(wrap([pointer])) <= optional_budget:
             optional.append(pointer)
         if index_counts_out is not None:
@@ -545,7 +578,8 @@ def get_context(
     elif on_demand:
         ranked = loader._user_first(sorted(listable, key=loader._rank_key, reverse=True))
         # The key read is offered only when every row shows its key (see _index_row).
-        header = _index_header(by_key=not any(_is_package_key(str(s["key"])) for s in ranked))
+        by_key = not any(_is_package_key(str(s["key"])) for s in ranked)
+        header = _index_header(by_key)
 
         def summary(lines: list[str], hidden: list[dict]) -> str:
             # *hidden* is passed in rather than derived from the row count: the
@@ -568,7 +602,13 @@ def get_context(
         # so it still lists a skill.
         one_row = len(wrap([summary([], ranked)])) + min(map(len, candidates), default=0) + 1
         if min(one_row, len(wrap([summary(candidates, [])]))) > optional_budget:
-            header = _index_header(by_key=False)
+            by_key = False
+            header = _index_header(by_key)
+        # The user-only sentence never takes the room of a row: it joins the instructions
+        # of a complete index, and else follows the rows, each only where it fits.
+        plain, header = header, _index_header(by_key, user_only_hint)
+        if len(wrap([summary(candidates, [])])) > optional_budget:
+            header = plain
         lines: list[str] = []
         admitted: list[int] = []
         hidden: list[dict] = []
@@ -595,15 +635,24 @@ def get_context(
             lines = [candidates[i] for i in admitted]
             hidden = [row for i, row in enumerate(ranked) if i not in taken]
             block = summary(lines, hidden)
+        if user_only_hint and header == plain:
+            followed = f"{block}\n\n{user_only_hint}"
+            if len(wrap(optional + [followed])) <= optional_budget:
+                block = followed
         admitted_block = len(wrap(optional + [block])) <= optional_budget
         if admitted_block:
             optional.append(block)
         if index_counts_out is not None:
             index_counts_out["listed"] = len(lines) if admitted_block else 0
             index_counts_out["total"] = len(on_demand)
-    elif index_counts_out is not None:
-        index_counts_out["listed"] = 0
-        index_counts_out["total"] = 0
+    else:
+        # Nothing to list, but the user can still name a skill that was held back.
+        alone = f"## Available Skills\n\n{user_only_hint}\n"
+        if user_only_hint and len(wrap([alone])) <= optional_budget:
+            optional.append(alone)
+        if index_counts_out is not None:
+            index_counts_out["listed"] = 0
+            index_counts_out["total"] = 0
 
     return notice + (required if required_parts_out is None else "") + wrap(optional)
 

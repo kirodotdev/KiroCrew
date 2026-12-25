@@ -810,6 +810,7 @@ export function useComposerSend({
             dispatch(addNotification({
               ts: uniqueNotificationTs(),
               kind: 'agent',
+              _local: true,
               priority: 'critical',
               title: i18nT('pages.chatPage.could_not_start_a_new_session'),
               body: queuedBody,
@@ -831,6 +832,7 @@ export function useComposerSend({
           dispatch(addNotification({
             ts: uniqueNotificationTs(),
             kind: 'agent',
+            _local: true,
             priority: 'critical',
             title: i18nT('pages.chatPage.could_not_start_a_new_session'),
             body: draftBody,

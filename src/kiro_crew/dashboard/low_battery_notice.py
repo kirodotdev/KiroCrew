@@ -78,6 +78,7 @@ def deliver_notice(state: Any, percent: int) -> None:
             NOTE_BODY.format(n=percent),
             channel=NOTE_CHANNEL,
             i18n={"id": NOTE_COPY_ID, "params": {"n": percent}},
+            waits_on_person=True,
         )
         payload.group_key = NOTE_GROUP_KEY
         state.notification_bus.push(payload)

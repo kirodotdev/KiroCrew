@@ -173,6 +173,7 @@ def _build_v2_essentials(
     soul_override: tuple[str, bool] | None = None,
     own_library: bool = True,
     own_worker: bool = False,
+    recalls: bool = True,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
@@ -205,4 +206,5 @@ def _build_v2_essentials(
         own_library=own_library,
         own_worker=own_worker,
         user_memory_loaded=user_memory_loaded,
+        recalls=recalls,
     )

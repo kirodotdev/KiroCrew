@@ -25,6 +25,7 @@ from test_sandbox_argv_profile import _require_live_sandbox_exec
 
 from conftest import forget_env_at_teardown
 from kiro_crew.cli_commands import _cron_preview
+from kiro_crew.mcp_cron import _vet_script_file
 from kiro_crew.sandbox import SandboxUnavailableError
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, github_classic
 from kiro_crew.testing.wait import default_timeout
@@ -235,6 +236,35 @@ class TestCronPreviewValidation:
         out = capsys.readouterr()
         assert out.out == ""
         assert out.err == f"Error: {error}\n"
+
+    def test_a_script_the_scheduled_run_refuses_is_refused_before_it_is_imported(
+        self, tmp_path: Path, capsys
+    ):
+        # Not named s.py: the bytecode fixture expects s.py to be imported,
+        # and this script never is.
+        script = _write_script(
+            tmp_path,
+            "refused.py",
+            "STORE = '~/.kiro/crew/cron-store'\n"
+            "print('module body ran')\n"
+            "def run(ctx): pass\n",
+        )
+        refusal = _vet_script_file(str(script))
+        assert refusal and refusal.startswith("Error: cron script blocked: ")
+        with (
+            _patch_resolve(tmp_path, name="refused.py"),
+            patch("kiro_crew.cli_commands.sel") as sel,
+            pytest.raises(SystemExit) as exc,
+        ):
+            _cron_preview(_make_args(f"{script}:run"))
+        assert exc.value.code == 1
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert out.err == f"{refusal}\n"
+        sel.return_value.log_api_access.assert_called_once()
+        audited = sel.return_value.log_api_access.call_args.kwargs
+        assert audited["outcome"] == "denied"
+        assert audited["resources"] == f"script={script}:run reason=script_check"
 
     def test_unloadable_script_refused_on_stderr(self, tmp_path: Path, capsys):
         # Not named s.py: the bytecode fixture expects s.py to be imported,

@@ -13,6 +13,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from aiohttp import web
@@ -29,6 +30,7 @@ from kiro_crew.dashboard.chat_delivery import (
 from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+from kiro_crew.dashboard.deferred_approvals import turn_waits_on_approval
 from kiro_crew.dashboard.handlers.source_providers import (
     is_host_owner_dashboard_request,
     is_owner_dashboard_request,
@@ -39,6 +41,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     SHARED_ROW_KEY,
 )
 from kiro_crew.dashboard.state import durable_row_count
+from kiro_crew.history_schema import monotonic_transcript_ts
 from kiro_crew.session_lifecycle import compaction_in_flight
 
 logger = logging.getLogger(__name__)
@@ -64,9 +67,15 @@ _SEND_ORDER = itertools.count()
 # instead of writing the same message twice. It grants nothing: priority and
 # human authority still come only from the live entry.
 QUEUED_ROW_META_KEY = "queuedEntryId"
+# Row meta giving the time the turn that took the row's message began. The row itself
+# stays where the message was sent, inside the turn it waited for, so the order of the
+# rows alone does not say which reply answers it (``inbox_context`` reads this).
+QUEUED_TURN_BEGAN_META_KEY = "queuedTurnBeganAt"
 
+# Sent once per conversation, not on every turn (``once_prefix_context`` of
+# ``build_message``), so it speaks of every turn the person sends.
 RESPONSE_GUIDANCE = (
-    "For this turn, the person is waiting in your Bot conversation. "
+    "On each turn the person sends, they are waiting in your Bot conversation. "
     "They see nothing until you write, so write your first sentence to them within your "
     "first few lines of thought. If a tool will check or find the answer this turn, the "
     "first sentence says only what you will check, not the answer; give the answer once, "
@@ -233,6 +242,31 @@ def reusable_row(slot: Any, consumed: list[dict], text: str) -> dict | None:
     if consumed[0].get("content") != text:
         return None
     return _present_row(slot, consumed[0])
+
+
+def stamp_turn_began(slot: Any, consumed: list[dict]) -> None:
+    """Record on the row of each message in *consumed* that its turn begins now.
+
+    Only on a row that opened no turn where it was written: a waiting send's, or that of
+    a steer the turn never took. The time sorts after every row already in the window and
+    not after the ones the new turn writes, as a row's own ``ts`` does. Only the bell reads
+    it, so with Smart notification off nothing is recorded.
+    """
+    from kiro_crew.crew_timeline import _opens_turn
+    from kiro_crew.notifications import inbox
+
+    if not inbox.enabled():
+        return
+    began = monotonic_transcript_ts(
+        slot.messages[-1].get("ts") if slot.messages else None, datetime.now(timezone.utc)
+    )
+    for item in consumed:
+        row = item.get("_responsive_row")
+        if not isinstance(row, dict):
+            row = _restored_row(slot, item, str(item.get("content") or ""))
+        meta = row.get("meta") if row is not None else None
+        if isinstance(meta, dict) and not _opens_turn("user", meta):
+            meta[QUEUED_TURN_BEGAN_META_KEY] = began
 
 
 def _put_back_row(slot: Any, consumed: list[dict]) -> dict | None:
@@ -462,7 +496,7 @@ def eligible(request: web.Request, slot: Any, cfg: Any, binding: dict | None) ->
 
 def pending_interaction(slot: Any, *, idle: bool = False) -> bool:
     return bool(
-        any(not future.done() for future in slot._approval_futures.values())
+        turn_waits_on_approval(slot)
         or any(record.get("blocking") or not idle for record in slot._question_pending.values())
         or getattr(slot._acp_client, "awaiting_permission", False)
     )
@@ -646,6 +680,7 @@ async def accept(
     *,
     steer_first: bool = True,
     text_injected: bool = False,
+    answers: str | None = None,
 ) -> web.Response:
     """Steer a live turn first; otherwise retain the send for one exact-owner cancel.
 
@@ -654,7 +689,10 @@ async def accept(
 
     *text_injected*: the person did not type the text, so the turn it runs as sends
     it as injected context (``queue_for_next_turn``, ``steer_into_running_turn``).
+    *answers*: the wait the send answers, if it named one (``_wait_over_refusal``).
     """
+    from kiro_crew.dashboard.chat_handlers import late_wait_over_refusal
+
     state = request.app["state"]
     turn = turn_state(slot)
     # Whether this send waits behind a turn that is live (or about to be):
@@ -682,6 +720,8 @@ async def accept(
         return _sc_entry.chat_replay_response(queued_admission, slot_key=slot.key)
     if (closed := await _sc_entry.refuse_if_slot_closed(state, slot, queued_admission)) is not None:
         return closed
+    if (over := await late_wait_over_refusal(slot, answers, queued_admission)) is not None:
+        return over
     qid = queue_for_next_turn(
         state,
         slot,

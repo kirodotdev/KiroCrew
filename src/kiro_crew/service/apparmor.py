@@ -80,7 +80,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -659,6 +661,35 @@ def default_exec_path() -> str | None:
     """
     value = os.environ.get("APPIMAGE", "").strip()
     return value or None
+
+
+def bundled_cli() -> str:
+    """This launch's CLI for the user's shell, quoted; the bare name if not found.
+
+    The bundled launcher execs ``python -m kiro_crew``, so ``sys.argv[0]`` names
+    the package's entry module there and the launcher is the file beside the
+    interpreter.
+    """
+    from kiro_crew.sandbox import _bundled_cli_invocation  # circular import
+
+    launcher = os.path.join(os.path.dirname(sys.executable), "kirocrew")
+    beside = shlex.quote(launcher) if os.access(launcher, os.X_OK) else "kirocrew"
+    return _bundled_cli_invocation() or beside
+
+
+def userns_fix_command() -> str:
+    """The install guide's fix for an AppArmor userns denial, for this launch.
+
+    ``service install`` attaches its profile to the kirocrew launcher, which an
+    AppImage launch never runs, and an AppImage puts no ``kirocrew`` on the
+    user's PATH. So an AppImage gets its bundled CLI by absolute path and
+    ``sandbox install-profile`` for the AppImage file, quoted for a shell, as the
+    sandbox's own refusal text names them.
+    """
+    appimage = default_exec_path()
+    if appimage is None:
+        return "kirocrew service install"
+    return f"{bundled_cli()} sandbox install-profile --path {shlex.quote(appimage)}"
 
 
 def _substitutable_by_others(

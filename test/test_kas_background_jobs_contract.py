@@ -5,10 +5,11 @@ with the runtime, and the ``wait`` advice to watch a background build by its pid
 contract reads what the session start stated (``kas_background_jobs.kas_jobs_on``), so
 the whole gate applies: the ``kas_background_jobs`` preview, ``agent_started_turns``,
 a kind of chat jobs are for, the kiro-cli floor and the engine's ``initialize`` answer.
-Every other chat (preview off, another backend, a cron run, a sub-agent, a messaging
-channel, a Bot, an engine without jobs, a session not started yet) keeps today's
-contract byte for byte. A worker and a conductor with jobs on:
-``test_kas_background_jobs_workers.py``.
+Every other chat (preview off, another backend, a cron run or a sub-agent no run
+admitted, a messaging channel, a Bot, an engine without jobs, a session not started
+yet) keeps today's contract byte for byte. A worker and a conductor with jobs on:
+``test_kas_background_jobs_workers.py``; a run that reads its own jobs:
+``test_kas_background_jobs_runs.py``.
 """
 
 from __future__ import annotations
@@ -89,6 +90,7 @@ def _has_job_text(text: str) -> bool:
 def test_the_shipped_prompt_holds_each_replaced_text_once():
     assert _PROMPT.count(sections.RUNTIME_PROCESS_RULE + "\n") == 1
     assert _PROMPT.count(sections.WAIT_UNTIL_PID_SENTENCE) == 1
+    assert _PROMPT.count(sections.AGENT_READER_WAIT_SENTENCE) == 1
 
 
 def test_agent_started_turns_off_renders_todays_contract_byte_for_byte(setting):
@@ -138,7 +140,15 @@ def test_a_later_start_with_jobs_off_takes_the_text_away(setting):
 
 def test_the_job_text_says_what_still_holds():
     rule = sections.JOBS_RUNTIME_PROCESS_RULE
-    assert "`nohup`, `&`, `setsid` or `disown`" in rule
+    # The flag is named over the shell tool's own text, which keeps it for servers, and
+    # the `&` warning sits next to it, where a model reads it.
+    assert (
+        "with `start_in_background: true`, although the shell tool's own text keeps that "
+        "flag for servers. Never start one with `&`, `nohup`, `setsid` or `disown`"
+    ) in rule
+    assert "Start independent commands at once" in rule
+    assert "between two tool calls of this turn, or in a new turn" in rule
+    assert "say so in one line" in rule
     assert "not recycled" in rule
     assert "A gateway restart still ends it" in rule and "`outcome_unknown`" in rule
     # A gateway restart stops cron jobs too, so nothing in Kiro Crew is offered as
@@ -147,6 +157,66 @@ def test_the_job_text_says_what_still_holds():
     assert "survive a gateway restart belongs outside Kiro Crew" in rule
     assert "`until_pid`" not in sections.JOBS_WAIT_SENTENCE
     assert "end your turn" in sections.JOBS_WAIT_SENTENCE
+    # An outside system a command can check is watched by one flagged job. It prints a
+    # line each round, so KAS starts no check-in turn for it, and its rounds are
+    # bounded. It starts with `for`: KAS never moves a command whose first word sleeps.
+    loop = sections.JOBS_WATCH_LOOP
+    assert loop in sections.JOBS_WAIT_SENTENCE
+    assert "`start_in_background: true`" in loop and "echo pending" in loop
+    assert "runs `for i in $(seq 60); do <check> && break;" in loop
+
+
+def test_native_windows_puts_each_watch_loop_in_words():
+    """Its shell is PowerShell: no POSIX loop is left, on the ``wait`` line or on a
+    run's own line on waiting."""
+    prompt = f"{sections.JOBS_WAIT_SENTENCE}\n{sections.JOBS_RUN_AGENT_READER_WAIT_SENTENCE}"
+    reworded = sections.windows_cron_section(prompt)
+    assert "$(seq" not in reworded
+    assert reworded.count(sections.WINDOWS_JOBS_WATCH_LOOP) == 2
+    assert "`start_in_background: true`" in sections.WINDOWS_JOBS_WATCH_LOOP
+
+
+def test_no_shipped_skill_copies_the_posix_watch_loop():
+    """Only the contract is reworded for native Windows, so a skill that watches an
+    outside system points at the contract's loop instead of spelling the POSIX one."""
+    skills = Path(sections.__file__).resolve().parent.parent / "builtin_skills"
+    copies = [
+        path.relative_to(skills).as_posix()
+        for path in sorted(skills.rglob("*.md"))
+        if "echo pending" in path.read_text(encoding="utf-8")
+    ]
+    assert copies == []
+    babysit = (skills / "kirocrew-dev" / "babysit" / "SKILL.md").read_text(encoding="utf-8")
+    assert "watch-loop job your rules give for an outside system" in babysit
+
+
+def test_a_runs_job_text_speaks_to_no_person():
+    """A cron run or a sub-agent that reads its own jobs: the run waits for them, and
+    its limits stop what still runs."""
+    rule = sections.JOBS_RUN_RUNTIME_PROCESS_RULE
+    assert "`start_in_background: true`" in rule
+    assert "Never start one with `&`, `nohup`, `setsid` or `disown`" in rule
+    assert "This run waits for every job" in rule and "`job_cancel`" in rule
+    # Every turn's text joins the run's one result, so a check-in turn says nothing.
+    assert "end that one without text" in rule
+    assert "write the full report once, when no job runs any more" in rule
+    assert "time, turn or credit limit is stopped" in rule
+    for chat_words in ("this chat", "the user", "`cron_add`"):
+        assert chat_words not in rule
+    reader = sections.JOBS_RUN_AGENT_READER_WAIT_SENTENCE
+    assert sections.JOBS_WATCH_LOOP in reader
+    assert "only for a state no command can check" in reader
+
+
+def test_the_wait_tool_teaches_no_way_to_hold_a_turn_on_your_own_command():
+    """Whatever the session, ``wait``'s own description shows no ``cmd &`` recipe: with
+    jobs on that command moves to a job whose end needs the turn ``wait`` would hold.
+    A session without jobs reads the recipe in its contract (``WAIT_UNTIL_PID_SENTENCE``)."""
+    from kiro_crew.mcp_tools.control_parts.schemas import schemas
+
+    wait = next(t for t in schemas() if t["name"] == "wait")
+    assert "&" not in wait["description"]
+    assert "Not for a background job of your own or a sub-agent" in wait["description"]
 
 
 @pytest.mark.parametrize(
@@ -332,6 +402,7 @@ def test_a_prompt_without_the_texts_is_unchanged():
     custom = "You are a custom agent.\n- `wait` — pause.\n"
     assert sections.names_background_jobs_rules(custom) is False
     assert sections.background_jobs_section(custom) == custom
+    assert sections.background_jobs_section(custom, run=True) == custom
 
 
 def _builder(tmp_path, monkeypatch):

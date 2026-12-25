@@ -26,9 +26,11 @@ from kiro_crew.dashboard.handlers._shared import (
     require_owner_for_dashboard_caller,
 )
 from kiro_crew.dashboard.host_sandbox_refusal import plan_error_text
+from kiro_crew.dashboard.inbox_settle import settle_paused_run
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_review_session_key
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.task_run_notices import runs_the_bell_leads_to
 from kiro_crew.execution_context import ExecutionContext, bind_session_execution
 from kiro_crew.hooks import FileTooLargeError, validate_file_path
 from kiro_crew.llm_helpers import RefusalHopText, _steer_host_deny, unfinished_turn_error
@@ -265,7 +267,12 @@ async def api_taskrunner_status(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     visible_sources = {"text", "spec", "file", "chat", "dashboard", "mcp", "yaml"}
-    data["runs"] = [r for r in data["runs"] if r.get("source") in visible_sources]
+    asked_about = runs_the_bell_leads_to(state, data["runs"])
+    data["runs"] = [
+        r
+        for r in data["runs"]
+        if r.get("source") in visible_sources or r.get("task_id") in asked_about
+    ]
     data["running"] = any(row.get("running") for row in data["runs"])
     for run in data["runs"]:
         if run.get("error"):
@@ -897,6 +904,7 @@ async def api_taskrunner_retry(request: web.Request) -> web.Response:
     except BaseException:
         await run_admission.abandon()
         raise
+    settle_paused_run(state, str(task_id))
     await run_admission.attach_child(str(task_id), session_key=f"taskrunner:{task_id}")
     return web.json_response({"ok": True, "task_id": task_id})
 
@@ -1379,6 +1387,7 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     except BaseException:
         await run_admission.abandon()
         raise
+    settle_paused_run(state, run_id)
     await run_admission.attach_child(run_id, session_key=f"taskrunner:{run_id}")
     return web.json_response({"ok": True, "task_id": task_id})
 

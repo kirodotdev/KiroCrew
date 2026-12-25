@@ -20,7 +20,13 @@ from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.drivers.acp import resolve_ssh_auth_sock
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.mcp_gateway.agent_socket import agent_socket_refusal
-from kiro_crew.sandbox import scrub_env
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    create_subprocess_limited,
+    scrub_env,
+    wrap_argv,
+    wrap_argv_async,
+)
 
 logger = logging.getLogger(_FACADE)
 
@@ -464,6 +470,69 @@ def anonymous_git_env(**extra: str) -> dict[str, str]:
     env["LC_ALL"] = _GIT_CLONE_LOCALE
     env.update(extra)
     return _with_windows_longpaths(env)
+
+
+async def _system_tls_backend(git_bin: str) -> str:
+    """*git_bin*'s own system ``http.sslBackend``, or ``""`` when it names none.
+
+    The git comes from ``PATH``, so it runs in the strict sandbox with
+    :func:`anonymous_git_env`. ``--system`` names the file, so git reads it although
+    that environment masks it; a named file's includes count only with ``--includes``.
+    Every failure reads as no answer.
+    """
+    try:
+        argv, _cleanup = await wrap_argv_async(
+            [git_bin, "config", "--system", "--includes", "--get", "http.sslBackend"],
+            mode="strict",
+            _prepare=wrap_argv,
+        )
+        proc = await create_subprocess_limited(
+            *cgroup_scope_argv(argv),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=anonymous_git_env(),
+            start_new_session=platform_compat.IS_POSIX,
+            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+        )
+    except (OSError, RuntimeError):
+        return ""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+    except asyncio.TimeoutError:
+        await platform_compat.kill_and_reap(proc)
+        return ""
+    except asyncio.CancelledError:
+        await platform_compat.kill_and_reap(proc)
+        raise
+    return out.decode(errors="replace").strip() if proc.returncode == 0 else ""
+
+
+async def _index_tls_config(git_bin: str, git_url: str) -> list[tuple[str, str]]:
+    """The TLS config an index or ``gh`` sign-in transfer of *git_url* by *git_bin* gets.
+
+    Git for Windows keeps ``http.sslBackend=schannel`` in the system gitconfig the
+    transfer masks. Without it schannel checks certificate revocation strictly, and
+    behind a TLS-inspecting CA whose revocation status cannot be checked the fetch
+    fails with ``CRYPT_E_NO_REVOCATION_CHECK``. It is put back only for a git whose
+    own system config says ``schannel``: a git built with OpenSSL alone refuses the
+    value. The key picks a TLS library and names no program or credential.
+
+    With that backend set, git stops handing schannel a CA bundle, so an operator's
+    ``GIT_SSL_CAINFO`` also needs ``http.schannelUseSSLCAInfo`` to stay the trust root.
+    Schannel does not read a CA directory, so with ``GIT_SSL_CAPATH`` nothing is put back.
+    ``SSL_CERT_FILE`` and ``SSL_CERT_DIR`` do not count: the curl of Git for Windows has
+    a CA file of its own and does not read them with OpenSSL either.
+    """
+    if not (platform_compat.IS_WINDOWS and git_bin and _uses_http_proxy(git_url)):
+        return []
+    if os.environ.get("GIT_SSL_CAPATH"):
+        return []
+    if await _system_tls_backend(git_bin) != "schannel":
+        return []
+    pairs = [("http.sslBackend", "schannel")]
+    if os.environ.get("GIT_SSL_CAINFO"):
+        pairs.append(("http.schannelUseSSLCAInfo", "true"))
+    return pairs
 
 
 def _with_windows_longpaths(env: dict[str, str]) -> dict[str, str]:

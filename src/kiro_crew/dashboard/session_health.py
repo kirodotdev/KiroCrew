@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Tuple
 
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard.deferred_approvals import is_deferred
 from kiro_crew.dashboard.gateway_notice import (
     GATEWAY_NOTICE_FIRST_EVENT_WAIT,
     GATEWAY_NOTICE_META_KEY,
@@ -407,7 +408,9 @@ def snapshot_slot(
     )
     futures = _getattr_soft(slot, "_approval_futures", None) or {}
     try:
-        snap.pending_approval = any(not f.done() for f in futures.values())
+        snap.pending_approval = any(
+            not f.done() and not is_deferred(slot, rid, f) for rid, f in futures.items()
+        )
     except Exception:
         snap.pending_approval = False
     snap.question_pending = bool(_getattr_soft(slot, "_question_pending", False))

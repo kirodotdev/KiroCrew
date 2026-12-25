@@ -227,7 +227,7 @@ _LOADER_SIGNATURES = {
     "_resolve_path": "(self, name: 'str', project_dir: 'str | Path | None' = None) -> 'Path | None'",
     "_resolve_path_and_root": "(self, name: 'str', project_dir: 'str | Path | None' = None) -> 'tuple[Path, str | None] | None'",
     "_resolve_snapshot_version": "(self, versions_dir: 'Path', fm_version: 'int') -> 'int'",
-    "_rewrite_update_frontmatter": "(candidate_content: 'str', *, target_name: 'str', created_at: 'str', version: 'int', pinned: 'bool' = False, pointer_only: 'bool' = False) -> 'str'",
+    "_rewrite_update_frontmatter": "(candidate_content: 'str', *, target_name: 'str', created_at: 'str', version: 'int', pinned: 'bool' = False, pointer_only: 'bool' = False, user_only: 'bool' = False) -> 'str'",
     "_run_catalog_build": "(self, project_key: 'str', generation: 'int') -> 'None'",
     "_safe_name": "(name: 'str') -> 'bool'",
     "_scoped_entries": "(self, project_dir: 'str | Path | None', only: 'list[str] | None') -> 'list[_ScopedSkillEntry]'",
@@ -345,8 +345,8 @@ _IMPORTED_KIRO_CREW_NAMES = """
 FileTooLargeError KiroCrewConfig MAX_SCRIPT_BYTES MIN_TRIGGER_OVERLAP PinnedDirectory
 SKILL_LOADER SKILL_SEARCH_INDEX_FILENAME SKILL_USAGE_FILENAME SkillSearchIndex
 SkillUsageLedger atomic_write body_fingerprint config_dir ensure_owner_rwx_dirs
-file_lock get_recorder hooks_module is_link_or_junction is_sensitive_path
-is_sensitive_resolved_path live open_access_control_source parse_frontmatter
+file_lock get_recorder hooks_module invocation_disabled is_link_or_junction
+is_sensitive_path is_sensitive_resolved_path live open_access_control_source parse_frontmatter
 pinned_directory pinned_fs pinned_parent_replace_supported project_scope_satisfied
 recall_terms redact_credentials redact_exfiltration_urls referenced_skill_names
 rmtree_force safe_read_file safe_read_file_bytes_nolink sel skill_trust trigger_score

@@ -38,11 +38,12 @@ import { AcceptedBodyUnreadable, ApiError } from '../api/apiError'
 import { answerFailureKey, answerRestoredNotice, answersAsText, type DraftAnswers } from '../utils/questionAnswers'
 import { answeredByIntermediary } from '../utils/sendDelivery'
 import type { ChatQuestionSource } from '../chat-core/transport/chatTransport'
+import type { QuestionCardBrief, QuestionOptionBrief, QuestionRecommendation } from '../types/questionBrief'
 
-interface EmbedQuestion {
+interface EmbedQuestion extends QuestionRecommendation {
   question: string
   header?: string
-  options: { label: string; description?: string }[]
+  options: ({ label: string; description?: string } & QuestionOptionBrief)[]
   multiSelect?: boolean
   choicesOnly?: boolean
 }
@@ -59,6 +60,8 @@ export interface EmbedPendingQuestion {
   native?: boolean
   slot: string
   questions: EmbedQuestion[]
+  /** The asker's decision brief, when it sent one. */
+  brief?: QuestionCardBrief
   ts?: number
 }
 

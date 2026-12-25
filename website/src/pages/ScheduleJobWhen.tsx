@@ -11,9 +11,11 @@ import { i18nT } from '../i18n/t'
 import type { CronJob } from '../types'
 import { isCancelledByUser } from '../utils/cronCancelled'
 import { isPartlyBlocked } from '../utils/cronPartlyBlocked'
+import { isPausedOneShot } from '../utils/cronOneShot'
 import { runWaitingUntil } from '../utils/cronRunWait'
 import { isTimedOut } from '../utils/cronTimedOut'
 import { FailedRunReason } from './SchedulePageFailedRunReason'
+import { pausedOneShotNote } from './scheduleOneShot'
 
 /** A state pill: the shared Badge, one line (its own whitespace-nowrap); the
  *  Next Run column's width is set so the longest English pill fits, and a
@@ -46,6 +48,13 @@ function UsageLimitWait({ until, ranAt }: { until?: number | null; ranAt: number
   return waiting && at > 0
     ? <span className="block whitespace-normal text-[11px] leading-tight" data-testid="cron-usage-limit-wait">{i18nT('pages.schedulePage.usage_limit_wait', { time: fmtDateTimeNumeric(at) })}</span>
     : <span className="block truncate text-[11px]"><Ago ts={ranAt} word={time => i18nT('pages.schedulePage.last_ran_at', { time })} /></span>
+}
+
+/** `pausedOneShotNote` read against the shared clock, so the line appears when
+ *  the job's time passes on a page left open. */
+export function PausedOneShotNote({ job }: { job: CronJob }) {
+  const note = useSecondClock(nowMs => pausedOneShotNote(job, nowMs / 1000), isPausedOneShot(job))
+  return note ? <span className="block whitespace-normal text-[11px] leading-tight text-muted" data-testid="cron-one-shot-note">{note}</span> : null
 }
 
 /** Why the next run sits later than the schedule says: a job with auto-pause

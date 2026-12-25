@@ -135,13 +135,15 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     # the context (expand-what-the-user-typed, principle of least surprise).
     # Skipped for slash commands; _prompt_depth<1 blocks the recursive _run_chat
     # path. Token is left literal; resolved bodies are appended. Skipped for a
-    # chat option tap too (`_expansions_off`): the model wrote that label.
+    # chat option tap too (`_expansions_off`): the model wrote that label. And in a
+    # guest's session, which takes the message as typed.
     if (
         "$" in _asked
         and not is_slash
         and not prompt_expanded
         and _prompt_depth < 1
         and not turn._expansions_off
+        and not turn._guest_session
     ):
         # Offloaded: expansion walks the skills tree(s) and reads skill
         # bodies, which is filesystem work that must not run on the event
@@ -173,9 +175,15 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     # starts a turn of its own, and a card never carries a secret value. A card
     # still open now may be pressed while this turn runs, which neither this
     # block nor the model the turn starts on can show, so the block says so.
-    # An observe turn sends no prompt either (see _turn_build_prompt), so these
-    # three blocks wait for the chat's next prompt.
-    if _sends_prompt and not is_slash and not turn._kas_observe and _prompt_depth < 1:
+    # An observe turn sends no prompt either (see _turn_build_prompt), and a guest's
+    # session is not told of them, so these three blocks wait for the chat's next prompt.
+    if (
+        _sends_prompt
+        and not is_slash
+        and not turn._kas_observe
+        and not turn._guest_session
+        and _prompt_depth < 1
+    ):
         try:
             from kiro_crew.context_blocks import render_change_card_results
             from kiro_crew.dashboard.change_cards import card_store_for
@@ -420,7 +428,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         turn._prompt_hooks_fired = True
     else:
         injected = []
-    all_injected = spawn_injected + injected
+    # The hooks run for what the owner typed; what they print stays out of a guest's session.
+    all_injected = [] if turn._guest_session else spawn_injected + injected
     if all_injected:
         hook_ctx = "\n\n".join(all_injected)
         if turn._sender_tags:
@@ -470,8 +479,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # the person ticked in the pill since its last snapshot (todo_sync_prompt),
     # which is how a click reaches a live agent instead of being reverted by
     # its next full snapshot. A harness that keeps its checklist itself gets
-    # neither (see _checklist_resync).
-    if _sends_prompt and not is_slash and not turn._kas_observe:
+    # neither (see _checklist_resync), nor does a guest's session, which has no list.
+    if _sends_prompt and not is_slash and not turn._kas_observe and not turn._guest_session:
         full_message, _todo_sync_rendered, _todo_recovery_carried = await _checklist_resync(
             slot,
             full_message,
@@ -1205,6 +1214,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         crew_api_chat_stream.sent_ids(turn),
     )
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
+    # The chat goes on, so the bell's note that it had stopped waits for nothing.
+    from kiro_crew.dashboard.inbox_settle import settle_stopped_chat
+
+    settle_stopped_chat(turn.state, slot.key)
     # And the chat's own stream's ``turn.started``, when a caller opened it.
     from kiro_crew.dashboard import crew_api_chat_events
 

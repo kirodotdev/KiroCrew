@@ -137,12 +137,12 @@ def _load_config() -> Any:
     return KiroCrewConfig.load()
 
 
-async def _resolve_bot(request: web.Request) -> tuple[str, Any] | web.Response:
-    """``(config name, loaded config)`` of the Bot the path names, or the refusal."""
+async def _resolve_bot(request: web.Request, cfg: Any = None) -> tuple[str, Any] | web.Response:
+    """``(config name, config)`` of the Bot the path names in *cfg* or a new load, or the refusal."""
     from kiro_crew.dashboard.handlers.members import _member_names_for_slug
 
     slug = request.match_info.get("slug", "")
-    cfg = await asyncio.to_thread(_load_config)
+    cfg = cfg or await asyncio.to_thread(_load_config)
     names = _member_names_for_slug(cfg, slug)
     member = request.query.get("member")
     if member is not None:

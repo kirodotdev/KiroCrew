@@ -1322,6 +1322,8 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 except (OSError, ValueError, RecursionError):
                     logger.debug("archive page read fell back for %s", history_key, exc_info=True)
                     bounded_page = None
+            elif bounded_page is not None and archived and before is None:
+                await asyncio.to_thread(archived_prefix.warm, state.conversation_log, history_key)
 
         if bounded_page is not None:
             messages, total, has_more, next_before, prompt_plan = bounded_page

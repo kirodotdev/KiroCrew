@@ -2,9 +2,9 @@
 
 The warm-mint scavenge and its cleanup, the local decision model, the session search
 indexer with the Older Sessions listing index build it runs first, the knowledge
-orphan reclaim, the data home's owner-only mode repair, the pinned-session order
-load, the own-address read for the ssh self-target floor, and the carry-over of an
-install that used Kiro CLI.
+orphan reclaim, the data home's owner-only mode repair, the old desktop driver's file
+removal, the pinned-session order load, the own-address read for the ssh self-target
+floor, and the carry-over of an install that used Kiro CLI.
 """
 
 from __future__ import annotations
@@ -139,6 +139,31 @@ def _kick_display_verdicts(state: DashboardState) -> None:
             logger.warning("display verdicts could not be enabled", exc_info=True)
 
     task = asyncio.create_task(_display_verdicts_enable())
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+
+
+def _kick_driver_removal(state: DashboardState) -> None:
+    """Remove the old downloaded desktop driver's files, post-bind, off the loop.
+
+    ``computer_use.driver_removal_migration`` lstats a closed list under
+    ``<data-home>/computer-use/`` and removes what an older release installed there. It
+    runs on a worker thread after the listener is serving, every start: an entry it
+    could not remove (a file held open on Windows) is tried again at the next one.
+    """
+
+    def _remove_in_thread() -> None:
+        from kiro_crew.computer_use import driver_removal_migration
+
+        driver_removal_migration.run(data_home())
+
+    async def _driver_removal() -> None:
+        try:
+            await asyncio.to_thread(_remove_in_thread)
+        except Exception:  # noqa: BLE001 -- a leftover file never fails the gateway
+            logger.warning("computer use: removing the old driver's files failed", exc_info=True)
+
+    task = asyncio.create_task(_driver_removal())
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
 

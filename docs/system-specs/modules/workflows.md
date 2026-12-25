@@ -1734,7 +1734,11 @@ entry, and deletes any stale SessionMap entry. A workflow's authoring context
 therefore never pollutes (or is polluted by) chat, consolidation, or another run. It
 uses the tool-less `kirocrew-lite` agent with `ToolApprovalPolicy.REJECT_ALL`: the
 dominant cold-start cost is loading the full MCP toolset and system prompt, and
-authoring is pure text generation, so lite is what makes a fresh session cheap.
+authoring is pure text generation, so lite is what makes a fresh session cheap. Its
+prompt teaches no tool either: `[TOOL NAMES]`, `[Memory tools]`, a Bot's on-demand memory
+note and `[AWS ACCESS]` stay out for an agent in `agent_files.TOOL_LESS_AGENT_NAMES`. The
+headings and omission notices of stored memory keep their wording, which names
+`memory_recall`.
 `REJECT_ALL` is belt-and-suspenders against an alternate ACP backend injecting tools
 without `set_mode`.
 

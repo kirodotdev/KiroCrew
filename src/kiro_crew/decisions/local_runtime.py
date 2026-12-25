@@ -647,6 +647,10 @@ class LocalModelRuntime:
                     self._set(run, state=STATE_RUNNING)
                     started = time.monotonic()
                     proc.wait()
+                    # The port is free now and another process may bind it, so the
+                    # status stops attesting it before anything slow (the log read
+                    # below) runs; the error text follows in the next ``_set``.
+                    self._set(run, state=STATE_STARTING)
                     # Only a server that stayed up a while clears the budget, so one
                     # that attests and then dies keeps counting towards MAX_FAILURES.
                     if time.monotonic() - started >= STABLE_RUN_SECS:

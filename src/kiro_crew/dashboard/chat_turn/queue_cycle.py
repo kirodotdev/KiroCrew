@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _notify_turn_limit,
         _turn_full_reply_text,
         _turn_reply_segments,
     )
@@ -771,6 +772,7 @@ class _TurnExit:
 
     __slots__ = (
         "actor",
+        "bell_settled",
         "depth",
         "ended",
         "failed",
@@ -783,6 +785,7 @@ class _TurnExit:
         "reached_provider",
         "responsive_owner",
         "runner",
+        "session_key",
         "stop_reason",
         "turn_id",
         "turn_no",
@@ -793,6 +796,9 @@ class _TurnExit:
         # this turn's own recovery from a new turn (``_start_next_queued_turn``).
         self.actor = ""
         self.turn_id = ""
+        # The turn rang its own dead-turn note, or a person stopped it: its time
+        # limit rings none (``_notify_turn_limit``).
+        self.bell_settled = False
         self.depth = 0
         # How the turn ended (``turn_end_event.RESULTS``), for its
         # ``chat.turn.completed`` frame; None while it recorded none.
@@ -812,6 +818,8 @@ class _TurnExit:
         self.outcome: _TurnOutcome | None = None
         self.reached_provider = False
         self.responsive_owner: Any = None
+        # The slot's session as the turn started; a channel rebind moves the slot's own.
+        self.session_key = ""
         # The terminal event's stop reason; None while the turn reached none.
         self.stop_reason: str | None = None
         # The turn's crew-log turn number, set as its crew-log turn opens: the
@@ -846,6 +854,20 @@ def _end_computer_use_live_turn(own: TurnRecord | None) -> None:
         driving().turn_ended(own.session_key, turn=own.turn, final=True)
     except Exception:  # noqa: BLE001 - the stream never fails the turn's hand-off
         logger.debug("computer use live turn_ended failed", exc_info=True)
+
+
+def _note_owner_wake_end(
+    state: DashboardState, slot: _ChatSlot, turn_exit: _TurnExit, result: str | None
+) -> None:
+    """Tell the owner's wake that ran as this turn, if one did, how it ended."""
+    try:
+        from kiro_crew.dashboard import crew_api_owner_bot_wake
+
+        crew_api_owner_bot_wake.note_turn_end(
+            state, slot, result, actor=turn_exit.actor, turn_id=turn_exit.turn_id
+        )
+    except Exception:  # noqa: BLE001 - a wake's event never fails the turn's hand-off
+        logger.warning("owner wake turn end not noted", exc_info=True)
 
 
 def _end_desktop_agent_turn(slot: _ChatSlot) -> None:
@@ -1037,6 +1059,7 @@ async def _end_turn_tail(
     # The turn's rows are in the slot and its successor has not started, so a read
     # made on this frame returns the reply and turn N's frame precedes turn N+1's.
     result = announce_turn_end(state, slot, turn_exit)
+    _note_owner_wake_end(state, slot, turn_exit, result)
     if turn_exit.turn_no is not None:
         # The live turn stream ends with the turn's own result, after its rows.
         from kiro_crew.dashboard import crew_api_chat_stream
@@ -1061,6 +1084,7 @@ async def _end_turn_tail(
             result,
             replied=bool((_mate_report_text(turn_exit.outcome) or "").strip()),
         )
+    generation = getattr(slot, "_turn_generation", None)
     await _hand_off_queue(
         state,
         slot,
@@ -1069,6 +1093,9 @@ async def _end_turn_tail(
         predecessor_actor=turn_exit.actor,
         predecessor_turn_id=turn_exit.turn_id,
     )
+    # After the hand-off: a chat whose next turn started has not stopped.
+    if getattr(slot, "_turn_generation", None) == generation:
+        _notify_turn_limit(state, slot, turn_exit)
 
 
 def _hand_off_unstarted_turn(

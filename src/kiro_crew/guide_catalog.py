@@ -70,6 +70,7 @@ from pathlib import Path
 from typing import Any, Callable, Generic, Iterable, TypeVar
 from urllib.parse import parse_qs
 
+from kiro_crew import served_dist
 from kiro_crew.apps.manifest_names import APP_NAME_MAX_LENGTH
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,7 @@ _REGISTRY_PATH = Path(__file__).resolve().parent / "docs" / "settings-registry.g
 _UI_INDEX_PATH = Path(__file__).resolve().parent / "docs" / "ui-index.generated.json"
 #: The build-time auto tier, shipped in the dashboard bundle and never committed
 #: (the same file :data:`kiro_crew.ui_index.AUTO_INDEX_PATH` names).
-_UI_AUTO_INDEX_PATH = Path(__file__).resolve().parent / "static" / "dist" / "ui-index.auto.json"
+_UI_AUTO_INDEX_PATH = served_dist.dist_dir() / "ui-index.auto.json"
 #: Ceiling on the auto tier file this module reads (the find_ui loader's own).
 _UI_AUTO_MAX_BYTES = 8 * 1024 * 1024
 _T = TypeVar("_T")

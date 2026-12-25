@@ -661,6 +661,36 @@
         }
       }
     },
+    "/v1/crew/owner/bots/{slug}/wake": {
+      "post": {
+        "operationId": "post_v1_crew_owner_bots_slug_wake",
+        "summary": "Wake a Bot in its own chat",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "Idempotency-Key", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1, "maxLength": 255}},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotWake"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "429": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/crew/owner/bots/{slug}/goals": {
       "get": {
         "operationId": "get_v1_crew_owner_bots_slug_goals",
@@ -1395,6 +1425,11 @@
         "type": "object",
         "required": ["ok", "staged"],
         "properties": {"ok": {"type": "boolean"}, "staged": {"type": "boolean"}, "token": {"type": "string"}}
+      },
+      "OwnerBotWake": {
+        "type": "object",
+        "required": ["object", "id", "bot", "slug", "ref", "status", "waiting"],
+        "properties": {"object": {"const": "bot.wake"}, "id": {"type": "string"}, "bot": {"type": "string"}, "slug": {"type": "string"}, "ref": {"type": "string"}, "status": {"enum": ["started", "queued"]}, "waiting": {"type": "integer"}}
       },
       "OwnerBotGoals": {
         "type": "object",
