@@ -260,7 +260,7 @@ async def detach(state: Any, job: Any, *, clean: bool = False) -> tuple[Any, dic
     still forgotten; the answer says what may still run there.
     """
     from kiro_crew.apps.host_pods_sdk import close_job_forwards
-    from kiro_crew.apps.hosts_sdk import _mark_removed
+    from kiro_crew.apps.hosts_sdk import _mark_removed, _mark_requested
     from kiro_crew.cloud import host_pod_scripts as hps
     from kiro_crew.cloud import host_pod_transport as tr
 
@@ -273,6 +273,10 @@ async def detach(state: Any, job: Any, *, clean: bool = False) -> tuple[Any, dic
             "cleaned": False,
             "left_behind": _left_behind(False, []),
         }
+    # Marked under the launch lock before the pods are read, so no new up starts a pod
+    # this detach does not see; an up already let through ends before the read.
+    job = await _mark_requested(state, job) or job
+    job = await _after_running_ups(state, job)
     made = folder_made(job)
     transport = ae.engine_for_job(job).pod_transport(
         instance_id="", tag="", profile=job.profile, region=""
@@ -315,6 +319,23 @@ async def detach(state: Any, job: Any, *, clean: bool = False) -> tuple[Any, dic
     }
 
 
+async def _after_running_ups(state: Any, job: Any) -> Any:
+    """*job* read again once no up of it runs, or after :data:`UP_SETTLE_SECS`."""
+    from kiro_crew.apps.host_pods_sdk import _pending_names
+    from kiro_crew.apps.hosts_sdk import _hc
+
+    deadline = time.monotonic() + UP_SETTLE_SECS
+    while any(jid == job.id for jid, _ in _pending_names(state)):
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(UP_SETTLE_POLL_SECS)
+    store = await _hc()._astore(state)
+    return await asyncio.to_thread(store.get, job.id) or job
+
+
+#: The longest a detach waits for an up of the host that was let through before its mark.
+UP_SETTLE_SECS = DOWN_WAIT_SECS
+UP_SETTLE_POLL_SECS = 0.2
 #: The longest the preflight's one run may take.
 PREFLIGHT_SECS = 120
 #: The least free disk a pod needs, in bytes.

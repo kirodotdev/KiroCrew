@@ -30,7 +30,7 @@ from kiro_crew.apps import hosts_sdk as hosts
 from kiro_crew.cloud import attach_engine as ae
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud import ssh_pod_transport as st
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the attach lane is POSIX")
 
@@ -232,6 +232,40 @@ def test_removing_an_attached_host_detaches_it(world) -> None:
     assert (world.host.home / "kirocrew-host-pods").is_dir()
     seen = calls(world.log)
     assert any("-O" in argv and "exit" in argv for argv in seen)
+
+
+def test_a_detach_lets_no_up_start_a_pod_it_does_not_stop(world, monkeypatch) -> None:
+    """A detach marks the host as being removed before it reads the pods, and stops a
+    pod whose up was let through before the mark only once that up has ended."""
+    from kiro_crew.apps import host_pods_sdk as hp
+    from kiro_crew.cloud import host_pod_transport as tr
+
+    job = _with_pod(world)
+    job.app_pods = ["p1", "p2"]
+    world.state.cloud_launch_store.save(job)
+    running = hp._pending_names(world.state)
+    running.add((job.id, "p2"))
+    downs: list[tuple[str, bool, bool]] = []
+
+    def run_verb(transport: Any, verb: str, name: str, **kwargs: Any) -> dict:
+        marked = bool(world.state.cloud_launch_store.get(job.id).removal_requested_at)
+        downs.append((name, marked, (job.id, name) in running))
+        return {}
+
+    monkeypatch.setattr(tr, "run_verb", run_verb)
+
+    async def detach_while_an_up_runs() -> Any:
+        task = asyncio.create_task(ha.detach(world.state, job))
+        await async_wait_until(
+            lambda: world.state.cloud_launch_store.get(job.id).removal_requested_at
+        )
+        assert downs == []
+        running.discard((job.id, "p2"))
+        return await task
+
+    _updated, info = _run(detach_while_an_up_runs())
+    assert info["pods_stopped"] == ["p1", "p2"]
+    assert downs == [("p1", True, False), ("p2", True, False)]
 
 
 def test_clean_deletes_the_host_pods_folder_and_nothing_else(world) -> None:
