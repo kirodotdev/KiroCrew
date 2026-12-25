@@ -165,7 +165,7 @@ def test_the_store_writes_nothing_when_the_record_changed_kind(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_page_with_every_stored_part_refused_is_repaired_step_by_step(monkeypatch, store):
-    """The worst case: stored widgets that no longer bind, a type today's redactor
+    """The worst case: stored widgets that bind nothing the model declares, a type today's redactor
     masks and a script Schedule would show masked, all at once. Each refused save
     names one part to fix, the scripts first, and following the messages always
     ends in a saved page."""
