@@ -49,7 +49,6 @@ import contextlib
 import json
 import logging
 import os
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -96,19 +95,10 @@ def _blob(con: Any, key: str) -> Optional[dict[str, Any]]:
 
 
 def _profile_arn(con: Any) -> str:
-    from kiro_crew import identity_stores
+    from kiro_crew.lts_sign_in import kiro_cli_profile_arn
 
     tables = {row[0] for row in con.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if "state" not in tables:
-        return ""
-    row = con.execute(
-        "SELECT value FROM state WHERE key=?", (identity_stores.AUTH_PROFILE_STATE_KEY,)
-    ).fetchone()
-    if not row or not isinstance(row[0], str) or len(row[0]) > MAX_BLOB_CHARS:
-        return ""
-    data = json.loads(row[0])
-    arn = data.get("arn") if isinstance(data, dict) else None
-    return arn if isinstance(arn, str) and arn.startswith("arn:aws:codewhisperer:") else ""
+    return kiro_cli_profile_arn(con, tables)
 
 
 def _epoch(raw: object) -> Optional[int]:
@@ -181,9 +171,10 @@ def _token_from(con: Any, prefix: str, now: datetime) -> Optional[KasToken]:
 
 
 def _store_path() -> Path:
-    from kiro_crew import identity_stores
+    """kiro-cli's store, chosen as the LTS sign-in reader chooses it (an unreachable anchor raises)."""
+    from kiro_crew.lts_sign_in import _kiro_cli_store
 
-    return identity_stores.selected_store(sys.platform, Path.home())
+    return _kiro_cli_store()
 
 
 def read_kiro_cli_sign_in() -> Optional[KasToken]:

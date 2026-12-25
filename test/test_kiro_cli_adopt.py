@@ -27,11 +27,13 @@ def _own_sel_root(sel_private_root):
 
 
 @pytest.fixture(autouse=True)
-def _host_takes_the_vault(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("kiro_crew.edition.is_lts", lambda: False)
-    monkeypatch.setattr("kiro_crew.workload_identity.active", lambda *a, **k: False)
-    monkeypatch.setattr("kiro_crew.pod_host_sign_in.active", lambda: False)
-    monkeypatch.setattr("kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: None)
+def _host_takes_the_vault(_floor_monkeypatch: pytest.MonkeyPatch):
+    _floor_monkeypatch.setattr("kiro_crew.edition.is_lts", lambda: False)
+    _floor_monkeypatch.setattr("kiro_crew.workload_identity.active", lambda *a, **k: False)
+    _floor_monkeypatch.setattr("kiro_crew.pod_host_sign_in.active", lambda: False)
+    _floor_monkeypatch.setattr(
+        "kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: None
+    )
 
 
 @pytest.fixture(name="vault")

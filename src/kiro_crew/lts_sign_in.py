@@ -461,6 +461,24 @@ def _expiry(raw: object) -> Optional[datetime]:
     return identity_stores.parse_token_expiry(raw.strip())
 
 
+def kiro_cli_profile_arn(con: Any, tables: set[str]) -> str:
+    """The profile ARN kiro-cli's open store records, or ``""``. Raises on a row that cannot be decoded."""
+    from kiro_crew import identity_stores
+
+    if "state" not in tables:
+        return ""
+    row = con.execute(
+        "SELECT value FROM state WHERE key=?", (identity_stores.AUTH_PROFILE_STATE_KEY,)
+    ).fetchone()
+    if not row:
+        return ""
+    data = json.loads(row[0])
+    found = data.get("arn") if isinstance(data, dict) else None
+    if isinstance(found, str) and found.startswith("arn:aws:codewhisperer:"):
+        return found[:_MAX_ARN_CHARS]
+    return ""
+
+
 def _kiro_cli_rows(con: Any) -> list[_CliEntry]:
     """Every token row in the open store. Raises on any query or decoding failure.
 
@@ -471,16 +489,7 @@ def _kiro_cli_rows(con: Any) -> list[_CliEntry]:
     from kiro_crew import identity_stores
 
     tables = {row[0] for row in con.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    arn = ""
-    if "state" in tables:
-        row = con.execute(
-            "SELECT value FROM state WHERE key=?", (identity_stores.AUTH_PROFILE_STATE_KEY,)
-        ).fetchone()
-        if row:
-            data = json.loads(row[0])
-            found = data.get("arn") if isinstance(data, dict) else None
-            if isinstance(found, str) and found.startswith("arn:aws:codewhisperer:"):
-                arn = found[:_MAX_ARN_CHARS]
+    arn = kiro_cli_profile_arn(con, tables)
     entries: list[_CliEntry] = []
     if "auth_kv" not in tables:
         # kiro-cli's store always carries this table; a file without it (an empty
