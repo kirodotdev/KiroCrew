@@ -333,6 +333,8 @@ class _Session:
     touched: float = field(default_factory=time.monotonic)
     #: The job whose end notification came last, until a wake turn starts.
     pending_wake_task: str | None = None
+    #: That notification was a check-in on a job still running, not its end.
+    pending_wake_check_in: bool = False
     #: The origin (``reason``, ``task_id``) of the wake turn the chat reads now or read last.
     wake: dict[str, Any] | None = None
     #: Wake turns the engine started that no chat turn has taken yet, oldest first, so
@@ -597,17 +599,23 @@ class BackgroundTaskStore:
             if t.under_timed_grant and t.stop_reason is None
         ]
 
-    def note_wake_notification(self, session_id: str, task_id: str) -> None:
-        """A job's end notification reached *session_id*: the very next frame may be its wake.
+    def note_wake_notification(
+        self, session_id: str, task_id: str, *, check_in: bool = False
+    ) -> None:
+        """A job's notification reached *session_id*: the very next frame may be its wake.
 
-        Not for a job the model stopped itself (``job_cancel``): KAS starts no wake
-        for it. Any other frame in between disarms it (:meth:`disarm_wake`).
+        Its end, or a *check_in* on it while it still runs (KAS starts a turn for
+        that too). Not for a job the model stopped itself (``job_cancel``): KAS
+        starts no wake for it. Any other frame in between disarms it
+        (:meth:`disarm_wake`).
         """
         task = self.get(session_id, task_id)
         if task is not None and task.stop_reason == "model":
             self.disarm_wake(session_id)
             return
-        self._session(session_id, "").pending_wake_task = task_id
+        sess = self._session(session_id, "")
+        sess.pending_wake_task = task_id
+        sess.pending_wake_check_in = check_in
 
     def wake_may_follow(self, session_id: str) -> bool:
         """Whether a job's wake may still reach *session_id*: a job ended under
@@ -635,11 +643,18 @@ class BackgroundTaskStore:
         sess = self._records.get(session_id)
         if sess is None or sess.pending_wake_task is None:
             return False
-        sess.wake_current = {"reason": None, "task_id": sess.pending_wake_task}
+        if sess.pending_wake_check_in:
+            # KAS names its check-in turns ``job-end-wake`` too, so the mark says what
+            # the turn is (:meth:`wake_check_in`, :meth:`note_wake_reason`), and it names
+            # no job: the job, still running, has not ended.
+            sess.wake_current = {"reason": None, "task_id": None, "check_in": True}
+        else:
+            sess.wake_current = {"reason": None, "task_id": sess.pending_wake_task}
         self._queue_wake(sess, sess.wake_current)
         sess.wake_starts += 1
         sess.wake_open += 1
         sess.pending_wake_task = None
+        sess.pending_wake_check_in = False
         sess.ended_awaiting_wake = 0.0
         if frame is not None:
             sess.wake_frames.append(frame)
@@ -704,8 +719,8 @@ class BackgroundTaskStore:
             sess.wake_starts += 1
             sess.wake_open += 1
         if wake.get("reason") is None:
-            wake["reason"] = reason
-            if reason != "job_end":
+            wake["reason"] = "check_in" if wake.get("check_in") is True else reason
+            if wake["reason"] != "job_end":
                 wake["task_id"] = None
 
     def note_prompt_start(self, session_id: str) -> None:
@@ -868,9 +883,22 @@ class BackgroundTaskStore:
     def wake_origin(self, session_id: str) -> dict[str, Any] | None:
         """``{"reason", "task_id"}`` of the wake turn *session_id*'s chat reads or read last."""
         sess = self._records.get(session_id)
-        if sess is None or sess.wake is None or sess.wake.get("reason") is None:
+        wake = None if sess is None else sess.wake
+        if wake is None:
             return None
-        return dict(sess.wake)
+        # A check-in is known from its notification, before (or without) a chunk.
+        reason = "check_in" if wake.get("check_in") is True else wake.get("reason")
+        if reason is None:
+            return None
+        return {"reason": reason, "task_id": wake.get("task_id")}
+
+    def wake_check_in(self, session_id: str) -> bool:
+        """Whether the wake turn *session_id*'s chat reads now is a check-in on a running
+        job, known from its notification before any chunk names a reason."""
+        sess = self._records.get(session_id)
+        return (
+            sess is not None and isinstance(sess.wake, dict) and sess.wake.get("check_in") is True
+        )
 
     def forget(self, session_id: str) -> bool:
         """Drop *session_id*'s tasks (its session was replaced); whether it had any."""
