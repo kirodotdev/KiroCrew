@@ -19,6 +19,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
     settle_effort_overlay_clear,
 )
 from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
+from kiro_crew.messaging.dispatch import guest_allocation_kwargs
 from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
@@ -1002,6 +1003,7 @@ async def _slot_claim(
         **_slot_backend_allocation_kwargs(slot),
         **_context_scope_allocation_kwargs(slot),
     )
+    kwargs.update(await guest_allocation_kwargs(session_key, kwargs["agent"]))
     return _SlotClaim(kwargs, _requested_model, _overlay_mark)
 
 

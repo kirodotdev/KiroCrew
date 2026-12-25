@@ -683,6 +683,16 @@ class TestTheRunnersApprovalWindow:
         assert note["slot"] == slot.key
         assert note["body"].startswith("fs_write in ")
         assert f"waited {window // 60} minutes for approval and was declined" in note["body"]
+        assert "waits_on_person" not in note  # read and dropped before the note is stored
+
+    @pytest.mark.asyncio
+    async def test_with_smart_notification_on_an_expired_prompts_note_is_listed(
+        self, monkeypatch
+    ) -> None:
+        # The request left the bell with its card, so this note is what says so there.
+        monkeypatch.setattr("kiro_crew.notifications.inbox.enabled", lambda: True)
+        [note] = _expiry_notes(await run_turn(_prompt_turn()))
+        assert note["inbox"] == "waiting"
 
     @pytest.mark.asyncio
     async def test_an_answered_prompt_leaves_no_bell_note(self) -> None:

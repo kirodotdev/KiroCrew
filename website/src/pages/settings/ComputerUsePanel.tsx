@@ -6,14 +6,14 @@ import { SettingsSection, SettingsCard, SettingsToggle, SettingsInput, SettingsS
 import { Badge, Btn, FormSkeleton } from '../../components/ui'
 import { LockedByPolicyBadge, lockedNote } from '../../components/settingRef/LockedByPolicyBadge'
 import { api } from '../../api/client'
-import type { ComputerUseConfigData, ComputerUseConfigSave, ComputerUsePermissions } from '../../api/client'
+import type { ComputerUseConfigData, ComputerUseConfigSave, ComputerUseSetupDoc } from '../../api/client'
 
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
 import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from '../../components/AgentSpecNotRewrittenNotice'
 import { ComputerUseSetupStatus } from './ComputerUseSetupStatus'
-import { SETUP_QUERY_PARAM } from './computerUseSetup'
-import { COMPUTER_USE_SETUP_QK, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
+import { SETUP_QUERY_PARAM, namesRetiredDriver } from './computerUseSetup'
+import { COMPUTER_USE_SETUP_QK } from '../../hooks/useComputerUseSetup'
 import { useDesktopAgentOffered } from '../../hooks/useDesktopAgent'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 
@@ -108,6 +108,16 @@ export function commitNumericDraft(
  * so a language switch re-reads the catalog. */
 
 /**
+ * The settings a save is expected to leave, shown until the PUT answers: the patch
+ * over `prev`, with `live` merged key by key as the PUT merges it, so saving the
+ * switch keeps the frame rate and its choices.
+ */
+export function optimisticConfig(prev: ComputerUseConfigData, patch: Partial<ComputerUseConfigSave>): ComputerUseConfigData {
+  const { live, ...flat } = patch
+  return { ...prev, ...flat, ...(live && prev.live ? { live: { ...prev.live, ...live } } : {}) }
+}
+
+/**
  * Settings → Computer Use.
  *
  * Two shapes:
@@ -119,45 +129,6 @@ export function commitNumericDraft(
  * keystone `computer_use.json`, which the agent can neither read nor write. That
  * is why this panel is the only way to turn the feature on.
  */
-/** The Setup summary on an unsupported Mac, only when the cause is the
- *  open-source driver choice (not offered on macOS): it offers Continue setup,
- *  whose dialog switches back to the built-in driver. */
-function MacUpstreamRecovery({
-  onOpenSetup,
-  permissions,
-  locked,
-}: {
-  onOpenSetup: () => void
-  permissions: ComputerUsePermissions
-  locked: boolean
-}) {
-  const setupQ = useComputerUseSetupQuery()
-  const doc = setupQ.data
-  // A failed read is not "nothing to recover": say so, with Check again. Rendered
-  // here rather than through the status card, whose own query observer would
-  // refetch on mount and flip this branch back to pending in a loop.
-  if (setupQ.isError && !doc) {
-    return (
-      <div className="flex flex-wrap items-center gap-3 pt-2" data-testid="cu-mac-recovery-error">
-        <ErrorNotice className="flex-1 min-w-[16rem]" askAgent message={i18nT('pages.settings.computerUseSetup.status_load_error')} />
-        <Btn onClick={() => void setupQ.refetch()}>{i18nT('pages.settings.computerUseSetup.check_again')}</Btn>
-      </div>
-    )
-  }
-  if (!doc || doc.platform !== 'macos' || doc.driver.kind !== 'upstream' || doc.state !== 'unsupported') return null
-  return <ComputerUseSetupStatus part="summary" onOpenSetup={onOpenSetup} permissions={permissions} locked={locked} handoff />
-}
-
-/**
- * The settings a save is expected to leave, shown until the PUT answers: the patch
- * over `prev`, with `live` merged key by key as the PUT merges it, so saving the
- * switch keeps the frame rate and its choices.
- */
-export function optimisticConfig(prev: ComputerUseConfigData, patch: Partial<ComputerUseConfigSave>): ComputerUseConfigData {
-  const { live, ...flat } = patch
-  return { ...prev, ...flat, ...(live && prev.live ? { live: { ...prev.live, ...live } } : {}) }
-}
-
 export function ComputerUsePanel() {
   const qc = useQueryClient()
   const [saveError, setSaveError] = useState('')
@@ -249,6 +220,13 @@ export function ComputerUsePanel() {
   const save = (patch: Partial<ComputerUseConfigSave>) => {
     setSaveError('')
     saveMut.mutate(patch)
+  }
+  // Turning on an older gateway whose driver this page no longer knows would run that
+  // driver at the next call, so the switch opens the setup dialog, which asks for a restart.
+  const setEnabled = (on: boolean) => {
+    const doc = on ? qc.getQueryData<ComputerUseSetupDoc>(COMPUTER_USE_SETUP_QK) : undefined
+    if (doc && namesRetiredDriver(doc)) setSetupOpen(true)
+    else save({ enabled: on })
   }
   // Commit a numeric draft (see commitNumericDraft): clamped to the
   // server-published bound rather than sending an out-of-range value the PUT would
@@ -346,18 +324,7 @@ export function ComputerUsePanel() {
           <div className="text-[13px] text-muted">
             {cfg.reason || i18nT('pages.settings.computerUsePanel.computer_use_not_available', { platform: cfg.platform })}
           </div>
-          {/* The open-source driver chosen on a Mac, where it is not offered: the
-              setup dialog's Use the built-in driver is the way back, so keep it
-              reachable here (and through ?setup=1). */}
-          {cfg.platform === DARWIN && (
-            <MacUpstreamRecovery onOpenSetup={() => setSetupOpen(true)} permissions={cfg.permissions} locked={locked} />
-          )}
         </SettingsCard>
-        {setupOpen && cfg.platform === DARWIN && (
-          <Suspense fallback={null}>
-            <ComputerUseSetupDialog open={setupOpen} onOpenChange={setSetupOpen} config={cfg} />
-          </Suspense>
-        )}
       </SettingsSection>
     )
   }
@@ -394,7 +361,7 @@ export function ComputerUsePanel() {
               label={i18nT('pages.settings.computerUsePanel.enable_computer_use')}
               hint={i18nT('pages.settings.computerUsePanel.let_the_agent_read_desktop_app_windows_through_a')}
               checked={cfg.enabled}
-              onChange={v => save({ enabled: v })}
+              onChange={setEnabled}
               disabled={busy || locked}
               describedBy={locked ? LOCKED_NOTE_ID : undefined}
             />

@@ -242,6 +242,7 @@ export function useErrorHandoffIntake({
       dispatch(addNotification({
         ts: uniqueNotificationTs(),
         kind: 'agent',
+        _local: true,
         priority: 'critical',
         title: restageTitle,
         body: restageBody,

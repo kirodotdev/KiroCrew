@@ -44,6 +44,7 @@ from kiro_crew.dashboard.state import (
     REFUSAL_RECOVERY_PREFIX,
     SUBAGENT_SYNTHESIS_PREFIX,
 )
+from kiro_crew.dashboard.turn_dispatch import release_turn_limit
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
@@ -600,8 +601,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # this stops the second and later members from repeating it; re-armed each
     # time ``slot._batch_rejected`` is set, so a second batch denied later in
     # the same turn gets its own notice.
-    _batch_cascade_steered = False
-    turn._batch_cascade_steered = _batch_cascade_steered
+    turn._batch_cascade_steered = False
     # Track how deep an unbroken hook-continuation run is, so the Stop hook can
     # see it: each consecutive hook continuation is one deeper; any other turn
     # (a real user message, a refusal recovery) breaks the run and resets it.
@@ -773,8 +773,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 # fallback is ``user``, so dropping it here would record a person
                 # who never typed anything.
                 # The nested call is a whole turn with its own exit guard, so the
-                # tail is its to run, however it ends.
+                # tail is its to run, however it ends, and so is the turn's time limit.
                 turn_exit.handed_off = True
+                release_turn_limit(turn_exit.runner)
                 # The caller's trace id (tracing/inbound.py) goes to the nested turn,
                 # the one that produces the reply.
                 from kiro_crew.tracing import inbound as trace_inbound

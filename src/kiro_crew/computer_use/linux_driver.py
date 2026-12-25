@@ -1,16 +1,15 @@
 """Kiro Crew's built-in Linux driver: X11 for windows and input, AT-SPI for controls.
 
-Selected by ``driver: auto`` or ``native`` in the keystone; ``upstream`` is the
-open-source driver on Linux. It works on a plain X11 session with the AT-SPI bus
-running, and on a Wayland session in observe-only mode: with no X server (route
-``wa``) ``linux_wayland`` reads each window as an AT-SPI frame, and with Xwayland or
-a ``DISPLAY`` (route ``wx``) it lists X clients through the X server beside those
-frames. There it reads trees and acts on elements only, captures nothing, and
-gives every verb that needs raw input one refusal. It refuses every other session
+The one Linux driver (``backend.select_default_backend``). It works on a plain X11
+session with the AT-SPI bus running, and on a Wayland session in observe-only mode: with
+no X server (route ``wa``) ``linux_wayland`` reads each window as an AT-SPI frame, and
+with Xwayland or a ``DISPLAY`` (route ``wx``) it lists X clients through the X server
+beside those frames. There it reads trees and acts on elements only, captures nothing,
+and gives every verb that needs raw input one refusal. It refuses every other session
 with the reason ``linux_session`` gives. A gateway started as a service, whose
-environment names no display server, finds this user's own display and cookie
-through ``x11_discovery``, and ``atspi_bus`` finds the accessibility bus when the
-environment names none that answers. Each member picks its lane by route, so
+environment names no display server, finds this user's own display and cookie through
+``x11_discovery``, and ``atspi_bus`` finds the accessibility bus when the environment
+names none that answers. Each member picks its lane by route, so
 ``backend.select_default_backend`` stays the one platform branch.
 
 How each verb is delivered, and what it never does:

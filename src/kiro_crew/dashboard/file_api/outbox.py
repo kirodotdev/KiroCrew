@@ -313,6 +313,14 @@ def _caller_is_owner(request: web.Request) -> bool:
 
 async def api_outbox_download(request: web.Request) -> web.StreamResponse:
     """GET /api/outbox/{filename} — download a file from the outbox."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # One folder holds every file the owner's agents sent, so a dashboard session
+    # that is neither the owner nor a teammate (a messaging allow-list link) is
+    # refused. App tokens and internal callers pass to their own controls.
+    denied = await require_owner_for_dashboard_caller(request, "outbox.download")
+    if denied is not None:
+        return denied
     filename = request.match_info["filename"]
     try:
         path, raw = await _run_path_probe(_read_outbox_file, filename, True, transfer=True)
@@ -505,6 +513,12 @@ def _list_outbox_entries() -> list[dict[str, object]]:
 
 async def api_outbox_list(request: web.Request) -> web.Response:
     """GET /api/outbox — list files in the outbox."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # The same refusal as the download route: the list names every sent file.
+    denied = await require_owner_for_dashboard_caller(request, "outbox.list")
+    if denied is not None:
+        return denied
     entries = await asyncio.to_thread(_list_outbox_entries)
 
     _sel().log_tool_invocation(

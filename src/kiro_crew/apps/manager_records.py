@@ -923,6 +923,10 @@ def _write_installed(
             # Same revoke-only rule for the app's worker auto-approve grants: one
             # minted while a disable was in flight ends once the record says so.
             revoke_worker_auto_approve(name)
+            # And what the gateway's audit route kept for it (limiter, retry ids).
+            from kiro_crew.apps.sel_routes import forget_app  # noqa: PLC0415
+
+            forget_app(name)
         # Pause-or-narrow only, for the same reason: never makes or resumes a grant.
         # Deferred: keeps the Crew API grant code off the facade's import path.
         from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
@@ -1727,6 +1731,8 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         pull_requests_grant,
         slack_grant,
     )
+    from kiro_crew.apps.aws_cli_operations import GRANT_KEY as AWS_CLI_KEY  # noqa: PLC0415
+    from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY  # noqa: PLC0415
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
 
     name = str(app_info.get("name", ""))
@@ -1745,14 +1751,16 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES
             or family in members_grant.MEMBERS_GRANT_FAMILIES
             or family in flags
-            or family == HOST_DATA_KEY
+            or family in (HOST_DATA_KEY, AWS_CLI_KEY, GITHUB_CLI_KEY)
         ):
             # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
             # ``pods``, ``pullRequests`` and ``hosts`` are flags, not entry lists, and
-            # ``permissions.hostData`` builds its seams from what is declared: each stays
-            # as declared, because every use re-reads the owner's approval
+            # ``permissions.hostData``, ``awsCli`` and ``githubCli`` build their seams from
+            # what is declared: each stays as declared, because every use re-reads the
+            # owner's approval
             # (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
-            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
+            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``,
+            # ``aws_cli_sdk.grant_refusal``, ``github_cli_sdk._granted``), so an entry the
             # owner approves after an update works with no restart.
             continue
 
@@ -1865,9 +1873,10 @@ class AppResult:
     #: left the app disabled pending consent). Serialized as ``notice`` so it can
     #: never be mistaken for the failure ``code``.
     notice: str = ""
-    #: What a SUCCESSFUL operation left for the owner to do by hand, each also in
-    #: ``message`` for the CLI. Not serialized here: the dashboard route that ran the
-    #: operation adds each to its own ``warnings`` list, which the dashboard shows.
+    #: What a SUCCESSFUL uninstall left for the owner to do by hand, each also in
+    #: ``message`` for the CLI, or the unknown ``permissions`` keys an enable or update
+    #: ignored. Not serialized here: the dashboard route that ran the operation adds
+    #: each to its own ``warnings`` list, which the dashboard and the CLI show.
     warnings: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:

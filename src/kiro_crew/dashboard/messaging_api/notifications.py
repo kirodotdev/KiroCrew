@@ -12,15 +12,16 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.messaging import (
-        CronStoreBusy,
-        CronStoreUnreadable,
         DashboardState,
         body_not_object_error,
         clear_cron_item_recorded,
+        cron_item_pending,
         cron_note_transition,
-        logger,
+        mark_cron_item_recorded,
         recorded_cron_item,
+        take_back_cron_item,
         unread_count,
+        unsaved,
     )
 
 
@@ -36,22 +37,22 @@ async def _feed_write_refusal(request: web.Request, operation: str) -> web.Respo
 
 
 async def api_notifications(request: web.Request) -> web.Response:
+    from kiro_crew.notifications import inbox
+
     state: DashboardState = request.app["state"]
     hidden = _withheld_from(request)
+    notes = list(state._notification_log)
     if hidden is not None:
         # Owner-only notes are withheld from anyone but the machine owner, as the
         # live WebSocket and SSE feeds withhold them. Unread is counted over the
         # notes this view returns.
-        notes = [note for note in state._notification_log if not hidden(note)]
+        notes = [note for note in notes if not hidden(note)]
         if len(notes) != len(state._notification_log):
             _audit_withheld("notification")
-        return web.json_response({"notifications": notes, "unread": unread_count(notes)})
-    return web.json_response(
-        {
-            "notifications": state._notification_log,
-            "unread": unread_count(state._notification_log),
-        }
-    )
+    # A note held while Smart notification was on keeps its own priority once it is off.
+    on = inbox.enabled()
+    notes = inbox.as_served(notes, on=on)
+    return web.json_response({"notifications": notes, "unread": unread_count(notes, on=on)})
 
 
 async def api_notification_delete(request: web.Request) -> web.Response:
@@ -74,6 +75,8 @@ async def api_notification_delete(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     ok = await state.delete_notification(ts)
+    if unsaved(state, ts, ok):
+        return _persist_failed()
     return web.json_response({"ok": ok})
 
 
@@ -91,6 +94,55 @@ def _withheld_from(request: web.Request) -> Callable[[dict], bool] | None:
     return owner_only_note
 
 
+#: The most notes a Clear all or Mark all read may name: twice the store's ring of 200.
+LISTED_MAX = 400
+
+
+async def _listed_notes(request: web.Request) -> frozenset[str] | web.Response | None:
+    """The stored notes a Clear all or Mark all read names (``{"listed": [ts, ...]}``),
+    ``None`` for the whole-feed request, which sends no body, or a 400 answer for any
+    other body: a body that names no readable list never widens to the whole feed. An entry
+    that is not text names no note: a damaged row the list shows has no stamp to send, and
+    it must not hold back the notes named with it. With Smart notification off a body that
+    names no list is ignored, as before the setting."""
+    from kiro_crew.notifications import inbox
+
+    if not getattr(request, "can_read_body", False):
+        return None
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 -- not JSON
+        body = None
+    named = isinstance(body, dict) and isinstance(body.get("listed"), list)
+    if not named and not inbox.enabled():
+        return None
+    if not isinstance(body, dict):
+        return web.json_response(
+            {"error": "the body must be a JSON object", "code": "invalid_json"}, status=400
+        )
+    listed = body.get("listed")
+    if isinstance(listed, list) and len(listed) <= LISTED_MAX:
+        return frozenset(ts for ts in listed if isinstance(ts, str))
+    return web.json_response(
+        {"error": f"listed: at most {LISTED_MAX} note ts", "code": "invalid_listed"}, status=400
+    )
+
+
+def _not_listed(
+    listed: frozenset[str], withheld: Callable[[dict], bool] | None
+) -> Callable[[dict], bool]:
+    """The notes a listed action leaves alone: every note but those *listed* that the
+    caller may see (not *withheld*) and that wait on the person (``inbox.is_waiting``),
+    the only notes a Smart notification list shows, whatever the setting is now."""
+    from kiro_crew.notifications import inbox
+
+    return lambda note: (
+        note.get("ts") not in listed
+        or not inbox.is_waiting(note)
+        or (withheld is not None and withheld(note))
+    )
+
+
 def _audit_withheld(event_type: str) -> None:
     from kiro_crew.dashboard.ws_event_scope import audit_owner_only_withheld
 
@@ -98,7 +150,7 @@ def _audit_withheld(event_type: str) -> None:
 
 
 def _persist_failed() -> web.Response:
-    """The answer when a filtered clear or ack-all could not be written."""
+    """The answer when a change to the stored notes could not be written."""
     return web.json_response(
         {"error": "Couldn't save the notification change.", "code": "persist_failed"},
         status=500,
@@ -132,6 +184,17 @@ async def api_notifications_clear(request: web.Request) -> web.Response:
         return denied
     state: DashboardState = request.app["state"]
     withheld = _withheld_from(request)
+    listed = await _listed_notes(request)
+    if isinstance(listed, web.Response):
+        return listed
+    if listed is not None:
+        # Only the named notes the caller may see; the answer names those cleared.
+        persisted, cleared = await state.clear_visible_notifications(_not_listed(listed, withheld))
+        if not persisted:
+            return _persist_failed()
+        if withheld is not None and any(withheld(note) for note in state._notification_log):
+            _audit_withheld("notifications_clear")
+        return web.json_response({"ok": True, "cleared": [ts for ts in cleared if ts]})
     if withheld is not None and any(withheld(note) for note in state._notification_log):
         # Clear what the caller sees and keep what they are withheld: no whole-feed
         # clear, and no clear broadcast that would empty the owner's. Each cleared
@@ -165,6 +228,8 @@ async def api_notification_ack(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     ok = await state.ack_notification(ts)
+    if unsaved(state, ts, ok):
+        return _persist_failed()
     return web.json_response({"ok": ok})
 
 
@@ -192,24 +257,21 @@ async def api_notification_unack(request: web.Request) -> web.Response:
     # note, so it cannot interleave with that note's ack.
     async with cron_note_transition(state, ts):
         recorded = recorded_cron_item(state, ts)
+        step = cron_item_pending(state, ts)
+        # The note's own write first: a note that could not be saved stays read, and the job
+        # still skips what it reported. The record stays, on disk too and marked pending,
+        # until the job gave the entry up, so an unack cut short at any step leaves the next
+        # ack or unack what it needs.
         if recorded is not None:
-            job_id, ack_id = recorded
-            try:
-                await state.crons.unack_job_async(job_id, ack_id)
-                # Removed now, or already gone from the job: either way the
-                # record has nothing left to take back.
-                clear_cron_item_recorded(state, ts)
-            except (CronStoreBusy, CronStoreUnreadable) as exc:
-                # Store transiently contended, or refusing writes outright —
-                # the notification-level unack below still succeeds; the
-                # acked-item trim is best-effort. Unreadable degrades here
-                # rather than surfacing a 409: the person unacking a
-                # notification asked nothing of the cron store, so failing
-                # their request for a bookkeeping trim they did not request
-                # would be the wrong trade. Escaping instead becomes a 500 on
-                # a request that does not depend on the store at all.
-                logger.warning("unack_job skipped: %s (job %s)", type(exc).__name__, job_id)
-    ok = await state.unack_notification(ts)
+            mark_cron_item_recorded(state, ts, *recorded, pending="unack")
+        ok = await state.unack_notification(ts)
+        if unsaved(state, ts, ok):
+            if recorded is not None:
+                mark_cron_item_recorded(state, ts, *recorded, pending=step)
+            return _persist_failed()
+        if recorded is not None and await take_back_cron_item(state, *recorded):
+            clear_cron_item_recorded(state, ts)
+            await state._rewrite_notifications_async()
     return web.json_response({"ok": ok})
 
 
@@ -220,22 +282,36 @@ async def api_notifications_ack_all(request: web.Request) -> web.Response:
         return denied
     state: DashboardState = request.app["state"]
     hidden = _withheld_from(request)
-    if hidden is not None:
-        # Acknowledge what the caller sees: a note withheld from them keeps its read
-        # state, so the ack goes out per entry rather than as "*", once written.
-        withheld = any(hidden(note) for note in state._notification_log)
-        if not await state.acknowledge_visible_notifications(hidden):
+    listed = await _listed_notes(request)
+    if isinstance(listed, web.Response):
+        return listed
+    if listed is not None:
+        # Only the named notes the caller may see, through the one writer that saves first,
+        # after a change still being saved and before a later one (``acknowledge_visible``).
+        leave = _not_listed(listed, hidden)
+        withheld = hidden is not None and any(hidden(note) for note in state._notification_log)
+        acked = await state.acknowledge_visible_notifications(leave)
+        if acked is None:
             return _persist_failed()
+        # The named notes the gateway holds unread for this caller: a held one, or one
+        # the write could not reach. The caller puts exactly those back.
+        unread = [
+            n["ts"]
+            for n in state._notification_log
+            if n.get("ts") in listed
+            and not n.get("acked")
+            and not (hidden is not None and hidden(n))
+        ]
         if withheld:
             _audit_withheld("notification_ack")
-        return web.json_response({"ok": True})
-    for n in state._notification_log:
-        n["acked"] = True
-    # Same ordered executor as every other notification-file mutation: a
-    # rewrite submitted after a queued delivery append can never be
-    # overtaken by it, and durability is awaited before responding.
-    await state._rewrite_notifications_async()
-    state.broadcast_ws("notification_ack", {"ts": "*"})
+        return web.json_response({"ok": True, "acked": acked, "unread": unread})
+    # Acknowledge what the caller sees: a note withheld from them keeps its read
+    # state, so the ack goes out per entry rather than as "*", once written.
+    withheld = hidden is not None and any(hidden(note) for note in state._notification_log)
+    if await state.acknowledge_visible_notifications(hidden) is None:
+        return _persist_failed()
+    if withheld:
+        _audit_withheld("notification_ack")
     return web.json_response({"ok": True})
 
 

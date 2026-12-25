@@ -14,7 +14,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route, useLocation, useSearchParams } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { deleteSlot } from '../store/chatSlice'
-import { fetchSlots, sseConnected, sseSlotPatch, sseSlots } from '../store/dashboardSlice'
+import { fetchSlots, sseConnected, sseSlotPatch, sseSlots, sseSlotsPartial } from '../store/dashboardSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
@@ -252,6 +252,7 @@ describe("a popout's closed-session notice", () => {
     vi.mocked(api.chatSlots).mockResolvedValueOnce(midRestore as never)
     await act(async () => {
       store.dispatch(sseConnected())
+      store.dispatch(sseSlotsPartial(true))
       store.dispatch(sseSlots(midRestore))
     })
     await act(async () => { await store.dispatch(fetchSlots()) })

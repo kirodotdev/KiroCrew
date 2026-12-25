@@ -64,6 +64,7 @@ from kiro_crew.mcp_gateway import backend_liveness as _backend_liveness
 from kiro_crew.mcp_gateway import backend_mcp_apps as _backend_mcp_apps
 from kiro_crew.mcp_gateway import backend_routing as _backend_routing
 from kiro_crew.mcp_gateway import backend_stubs as _backend_stubs
+from kiro_crew.mcp_gateway import hashing as _hashing
 from kiro_crew.mcp_gateway import hazards, lifecycle_log  # noqa: F401
 from kiro_crew.mcp_gateway.apps import (  # noqa: F401
     WithheldTools,
@@ -168,6 +169,16 @@ class Backend:
     # announces a different port, the pool retires a backend whose value differs
     # and never hands it out again (``launch.bound_to_owner_port``).
     owner_port: int = 0
+    # ``hash_command`` of the command and args :func:`spawn_backend` ran, taken from
+    # the same resolved target that spawned the process: the stub's
+    # ``pool_key.command_args_hash`` names the launch it asked for, which a
+    # name-only target mapping may serve with another. Empty for a backend no
+    # spawn made (a test double).
+    launch_hash: str = ""
+    # ``launch_approval.env_fingerprint`` of the declared env that spawn applied:
+    # one command run with two declared envs is two launches. Set by gatewayd's
+    # spawn from the same read that supplied the env; empty for a test double.
+    launch_env_hash: str = ""
     _shutdown_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # --- Sharing boundary state (Milestone 2) -------------------------------
     # Each attached stub appears in ``_stub_inboxes`` keyed by stub_uuid; the
@@ -931,6 +942,7 @@ async def spawn_backend(
         initialize_timeout_secs=_effective_initialize_timeout_secs(initialize_timeout_secs),
         backend_generation_id=generation_id,
         attempt_id=attempt_id,
+        launch_hash=_hashing.hash_command(command, list(args)),
     )
     backend._last_ping_response_mono = now  # cold-start: not insta-stale
     backend._stderr_task = stderr_task
@@ -1390,8 +1402,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _with_progress_token,
     )
     from kiro_crew.mcp_gateway.backend_wire import (  # noqa: F401
+        _CALL_META_FAILED_SAID,
+        _CALL_META_PROVIDER,
         _JSONRPC_SERVER_ERROR,
         _MCP_IDENT_LOG_MAX,
+        _NO_LOOKUP,
         _PEM_END_PREFIX,
         _STDERR_PEM_WITHHELD,
         _STDERR_TAIL_LINE_MAX,
@@ -1403,14 +1418,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TOOL_SURFACE_STUB_PREFIX,
         BackendGone,
         ForwardWithdrawn,
+        _apply_edition_call_meta,
         _carry_tool_call_id,
         _collapse_nonprintable,
+        _compose_call_meta_provider,
+        _edition_call_meta,
         _inject_caller_meta,
         _inject_tenant_meta,
+        _is_namespaced,
         _log_safe_identifier,
         _mcp_result_error_text,
         _strip_caller_meta,
         _tool_call_error_text,
+        _without_namespaced_meta,
         _write_json_line,
         _write_json_lines,
     )

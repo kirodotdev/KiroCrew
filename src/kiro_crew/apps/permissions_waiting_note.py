@@ -208,6 +208,7 @@ async def _publish(state: Any, name: str, before: dict[str, list[str]] | None) -
             url=f"/apps/detail/{name}",
             key=_key(name),
             i18n={"id": I18N_ID, "params": {"name": name}},
+            waits_on_person=True,
         )
     )
     persisted = getattr(state, "last_notification_persist", None)

@@ -2333,6 +2333,13 @@ packages at all.
 | `permissions.hostData` | string[] | Records the Gateway keeps for the person that the app reads or edits through the Gateway, each an entry of Kiro Crew's frozen table: `"awsProfiles.read"` (the registered AWS profiles, the profile names the AWS CLI reports, and the drive-tier IAM policy text, through [`ctx.aws_profiles`](api-reference.md#profile-registry-ctxaws_profiles)), `"awsProfiles.edit"` (add and remove registered profiles, under the registry's own lock) and `"artifacts.read"` (list and read every artifact in the person's library, not only ones the app made, read-only, through [`ctx.artifact_library`](api-reference.md#artifact-library-ctxartifact_library)), and from seam level 41 `"export.snapshot"`, `"export.sessions"` and `"export.conversations"` (redacted copies of the data-home snapshot, the chat sessions and kiro-cli's conversations, made by the Gateway into the app's own folder, through [`ctx.host_exports`](api-reference.md#host-exports-ctxhost_exports)), and from seam level 67 `"export.sessions.attachments"` (the pictures shared in those chats, added to the sessions copy: a PNG, JPEG, GIF, WebP or BMP image byte for byte with its image data not redacted (left out when its bytes also read as text holding a credential), a file among them that reads as text redacted like a transcript, and anything else left out; never implied by `"export.sessions"`, and declarable only beside it); an entry off the table, and `"export.sessions.attachments"` without `"export.sessions"`, fail validation. Each entry is listed at the trust prompt and in the CLI's install summary, an entry an update adds waits for the owner's approval on the app's page, and every call is checked against the declaration, the approval and the owner's enable, and refused (with a Security Event Log row) otherwise. Seam level 39 (41 for an `export.*` entry, 67 for `"export.sessions.attachments"`) |
 | `permissions.exposeToApps` | string[] | App names (or `"*"`) allowed to request cross-app visibility into this app's slots/subagents |
 
+A `permissions` key not in this table grants nothing. It is not refused, so a
+manifest written for a newer host still installs, but `kirocrew app install`,
+`kirocrew app update` and `kirocrew app enable` print
+`ignored unknown manifest keys, which grant nothing` with each such key,
+so a guessed key such as `permissions.chat` does not pass for the grant it meant
+(chat control is `permissions.sessionApproval`).
+
 #### `permissions.spawn` — Background Agents
 
 Unlike the advisory fields above, this one **gates a real capability**: `ctx.spawn`
@@ -2671,15 +2678,18 @@ succeeds with an `onEnableFailed` reason, the user gets a notification, and the
 next enable or update runs the script again. `onDisable`
 failures are logged as warnings but do not block the disable operation. Local-path
 installs do not run `onInstall`; build first, then install. The `onEnable`,
-`onDisable` and `onUninstall` hooks always invoke `/bin/bash`, so they are
+`onDisable` and `onUninstall` hooks always invoke the system bash (`/bin/bash`, or
+where that is absent, as on NixOS, the one in another system directory such as
+`/run/current-system/sw/bin`; never one found on `PATH`), so they are
 **not run on native Windows** (which has no `/bin/bash`): the runner refuses the
 hook before any process is started and reports a failure whose message names the
 unsupported platform, rather than letting the spawn fail opaquely and look like
-your script breaking. `onInstall` also runs through `/bin/bash` and gets the
+your script breaking. `onInstall` also runs through that bash and gets the
 same up-front refusal: a registry install or update of an app that declares it
 fails on a native-Windows host with an error naming the unsupported platform,
-before the script is started. Write hooks for POSIX shells; do not rely on them
-running on a native-Windows host.
+before the script is started. A Linux or macOS host with no bash in its system
+directories refuses all four hooks the same way, with an error saying so.
+Write hooks for POSIX shells; do not rely on them running on a native-Windows host.
 
 **Exception — `platform.installMode: "client"` apps.** For a client app the
 script is **advisory**: a failure is reported on the response as

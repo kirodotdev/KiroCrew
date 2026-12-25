@@ -204,7 +204,8 @@ class McpToolClient:
         # three are load-bearing:
         #   * _clean_cron_env() strips secrets from the INHERITED env;
         #   * _CRON_ENV_DENY is re-applied to the spec overlay so a denied key
-        #     cannot be reintroduced through the config;
+        #     cannot be reintroduced through the config, in any case on Windows,
+        #     where a name is read without regard to case;
         #   * sanitize_spec_env() drops loader/interpreter-injection keys
         #     (LD_*, DYLD_*, and the specific PYTHONPATH/HOME/STARTUP/USERBASE
         #     startup channels -- see env._SPEC_ENV_DENIED_PREFIXES; it is a prefix
@@ -235,12 +236,15 @@ class McpToolClient:
         # without a warning.
         from kiro_crew import agent as _agent
 
-        proc_env.update(
-            sanitize_spec_env(
-                ((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY),
-                pinned=_agent._managed_mcp_env(),
-            )
+        overlay = sanitize_spec_env(
+            ((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY),
+            pinned=_agent._managed_mcp_env(),
         )
+        if platform_compat.IS_WINDOWS:
+            # After the sanitizer, so it reports a reserved name in any case.
+            denied = platform_compat.env_key_allowed
+            overlay = {k: v for k, v in overlay.items() if not denied(k, _CRON_ENV_DENY)}
+        proc_env.update(overlay)
         if self._session_key:
             # Hard-assigned (not setdefault) AFTER both overlays, for the same
             # reason ScriptContext.notify() hard-assigns ``caller_session``: the

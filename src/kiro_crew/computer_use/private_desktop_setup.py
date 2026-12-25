@@ -11,14 +11,14 @@ bounded and never raising:
   Check again sees programs installed a moment ago; while the key is on it never looks
   for a desktop, only at the owner's state and the host check.
 * :func:`outcome` is the document's state when the private desktop decides it, or
-  ``None`` when the native driver's own desktop check does (the desktop runs and its
+  ``None`` when the built-in driver's own desktop check does (the desktop runs and its
   session is supported).
-* :func:`start` turns the key on with one keystone save of ``{driver: native,
-  virtual_desktop: true}``, keeping every other key, and asks the owner for a start.
-  Before the key is on it reads the offer again and refuses unless the offer is open
-  and the host allows a start, so the key is never on where it cannot run.
-* :func:`stop` turns the key off and leaves ``driver`` alone. The owner's save listener
-  then stops the desktop, and every app on it closes.
+* :func:`start` turns the key on with one keystone save of ``{virtual_desktop: true}``,
+  keeping every other key, and asks the owner for a start. Before the key is on it
+  reads the offer again and refuses unless the offer is open and the host allows a
+  start, so the key is never on where it cannot run.
+* :func:`stop` turns the key off. The owner's save listener then stops the desktop,
+  and every app on it closes.
 
 Neither action waits for the desktop: both only save the keystone and post to the
 owner, so both run under the config lock with no deadline of their own.
@@ -37,13 +37,7 @@ from kiro_crew.computer_use import backend as backend_mod
 from kiro_crew.computer_use import private_desktop as pd
 from kiro_crew.computer_use import private_desktop_host as host
 from kiro_crew.computer_use import private_desktop_spawn as spawn
-from kiro_crew.computer_use.types import (
-    DRIVER_NATIVE,
-    DRIVER_UPSTREAM,
-    PLATFORM_LINUX,
-    STATE_KEY_DRIVER,
-    STATE_KEY_VIRTUAL_DESKTOP,
-)
+from kiro_crew.computer_use.types import PLATFORM_LINUX, STATE_KEY_VIRTUAL_DESKTOP
 
 logger = logging.getLogger(__name__)
 
@@ -150,19 +144,6 @@ def _linux() -> bool:
     return backend_mod.platform_id_for_current_os() == PLATFORM_LINUX
 
 
-def offer_withheld(keystone: dict) -> bool:
-    """Whether the key is off under the open-source driver, where nothing is offered.
-
-    That driver finds and drives sessions itself, so its setup and its calls stay its
-    own; the private desktop is offered only under the native driver.
-    """
-    from kiro_crew.computer_use import enable_state
-
-    if enable_state.virtual_desktop(keystone):
-        return False
-    return enable_state.driver_choice(keystone) == DRIVER_UPSTREAM
-
-
 def host_check(owner: Any, on: bool, *, fresh: bool) -> "tuple[host.Availability, bool] | None":
     """What the host allows, and whether Start is offered; ``None`` beside a desktop session.
 
@@ -180,7 +161,7 @@ def host_check(owner: Any, on: bool, *, fresh: bool) -> "tuple[host.Availability
 
 def view(keystone: dict) -> "View | None":
     """The ``private_desktop`` block for the setup document, or ``None`` where none applies."""
-    if not _linux() or offer_withheld(keystone):
+    if not _linux():
         return None
     try:
         from kiro_crew.computer_use import enable_state
@@ -252,15 +233,13 @@ def check_identity() -> tuple[tuple[str, str], ...]:
     return pd.check_identity(platform_compat.effective_uid())
 
 
-def outcome(
-    found: View, *, native: bool, session_supported: bool, checked: bool = False
-) -> "Outcome | None":
+def outcome(found: View, *, session_supported: bool, checked: bool = False) -> "Outcome | None":
     """The document's state for *found*, or ``None`` when the desktop check decides it.
 
-    *native* is whether the native driver is the one in use, *session_supported* what
-    the session check said of the private desktop, and *checked* whether a desktop check
-    on it passed on this version, which holds across starts. Each problem says one next
-    step: a reason that names its own is the whole answer.
+    *session_supported* is what the session check said of the private desktop, and
+    *checked* whether a desktop check on it passed on this version, which holds across
+    starts. Each problem says one next step: a reason that names its own is the whole
+    answer.
     """
     state = found.block["state"]
     reason = found.block["reason"]
@@ -269,9 +248,6 @@ def outcome(
     if not found.on:
         if found.refusal:
             return _refused(found)
-        return Outcome(_NOT_CONFIGURED, TEXT_START, current="verify")
-    if not native:
-        # Start sets the native driver again; nothing else drives the private desktop.
         return Outcome(_NOT_CONFIGURED, TEXT_START, current="verify")
     if state == pd.STATE_RUNNING:
         if session_supported:
@@ -340,14 +316,12 @@ def start(keystone_for_update: Callable[[], dict]) -> str:
         return ERR_NO_OWNER
     state = keystone_for_update()
     if not enable_state.virtual_desktop(state):
-        # The native driver's offer: Start sets that driver.
         offer = owner.offer(fresh=True)
         if not offer.no_desktop:
             return ERR_DESKTOP_FOUND
         if not offer.availability.ok:
             found = offer.availability
             return shown_reason(found.refusal, found.reason or pd.TEXT_NOT_RUNNING)
-    state[STATE_KEY_DRIVER] = DRIVER_NATIVE
     state[STATE_KEY_VIRTUAL_DESKTOP] = True
     enable_state.save_state(state)
     owner.request_start(pd.TRIGGER_OWNER)
@@ -381,7 +355,6 @@ __all__ = [
     "check_problem",
     "ensure_for_check",
     "host_check",
-    "offer_withheld",
     "outcome",
     "start",
     "stop",

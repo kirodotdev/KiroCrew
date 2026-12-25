@@ -642,16 +642,19 @@ concurrency or wake limit was hit).
 | 409 | `conflict_error` | `idempotency_key_in_use` | Proposed, 2026-12-03: a request with the same `Idempotency-Key` and the same body is still running; with `Retry-After`. On `POST /v1/responses` the body's `response_id` names the turn once it can be read back |
 | 409 | `conflict_error` | `grant_request_already_resolved` | Owner tier only: the grant request named on `POST /v1/crew/owner/grant-requests/{request_id}/decision` was already answered |
 | 409 | `conflict_error` | `ambiguous_slug` | Owner tier only, proposed amendment, 2026-12-18: several Bots share the slug in the path of `/v1/crew/owner/bots/{slug}`; the `member` query parameter names the one meant |
+| 409 | `conflict_error` | `approval_mode_unset`, `member_pin_mismatch`, `member_binding_missing`, `member_slot_conflict`, `changed_since_apply` | Owner tier only, amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713: on `POST /v1/crew/owner/bots/{slug}/wake`, the Bot has no approval mode (`param` is `approval_mode`, the field to set on `PATCH /v1/crew/owner/bots/{slug}`), or its own chat could not be opened: another Bot holds it, its binding is lost, or another session holds its place. `changed_since_apply`: the Bot, its approval mode or its chat changed during the request; send it again. Nothing ran |
 | 409 | `conflict_error` | `channel_paused`, `channel_closed` | Planned, proposed amendment, 2026-12-16: a Bot posted in a paused channel, or anyone posted or added a member in a closed one |
+| 409 | `conflict_error` | `artifact_conflict` | Proposed, 2026-12-23: on `PATCH /v1/crew/artifacts/{artifact_id}` with `expected_token`, the content changed since the read that gave the token. Nothing was written; read the artifact again |
 | 409 | `conflict_error` | `name_taken` | Proposed, 2026-12-16: on `POST /v1/crew/bot-messaging/channels`, a Kiro bot messaging channel of that name exists |
 | 410 | `resync_required_error` | `resync_required` | The event cursor is stale or untrustworthy; the body carries `oldest_seq` and `latest_seq` |
 | 413 | `invalid_request_error` | `payload_too_large` | Input too large |
-| 415 | `invalid_request_error` | `unsupported_media_type`, `unsupported_content_encoding` | Proposed, 2026-12-23: on `POST /v1/crew/chats` and `POST /v1/crew/chats/{chat_id}/messages`, a body whose `Content-Type` is not JSON, or a compressed body; on `PATCH /v1/crew/chats/{chat_id}`, the first only |
+| 415 | `invalid_request_error` | `unsupported_media_type`, `unsupported_content_encoding` | Proposed, 2026-12-23: on `POST /v1/crew/chats` and `POST /v1/crew/chats/{chat_id}/messages`, a body whose `Content-Type` is not JSON, or a compressed body; on `PATCH /v1/crew/chats/{chat_id}`, the first only; on `POST /v1/crew/owner/bots/{slug}/wake` (Owner tier; amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713), a body not declared `application/json` |
 | 422 | `invalid_request_error` | `idempotency_key_reused` | The same `Idempotency-Key` with a different body |
 | 422 | `capability_error` | `capability_unavailable` | The agent or this Kiro Crew cannot do it |
 | 422 | `invalid_request_error` | `entitlement_not_requested`, `entitlement_not_held` | Owner tier only, proposed amendment, 2026-12-07: a decision gives an entitlement the app did not ask for, or an update adds one the grant does not hold |
 | 429 | `rate_limit_error` | `rate_limited` | Too many requests; with `Retry-After` |
 | 429 | `rate_limit_error` | `concurrency_limit` | A concurrency limit was hit; `limit` says which: `turns` (running and queued turns are full) or `event_streams` (too many event streams). With `Retry-After` |
+| 429 | `rate_limit_error` | `wake_queue_full` | Owner tier only, amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713: on `POST /v1/crew/owner/bots/{slug}/wake`, 10 refs already wait for the Bot (`limit` is `waiting_wakes`); they stay. With `Retry-After` |
 | 429 | `rate_limit_error` | `quota_exhausted` | The grant's credit quota is used up; `Retry-After` runs until the quota resets |
 | 429 | `rate_limit_error` | `notification_limited` | The grant's notification limit is reached; with `Retry-After` |
 | 500 | `server_error` | `internal_error` | Gateway error. Retry with the same `Idempotency-Key` |
@@ -710,6 +713,10 @@ that route carries `X-Crew-RateLimit-Limit`, `X-Crew-RateLimit-Remaining` and
 `X-Crew-RateLimit-Reset` (Unix seconds) for the limit with fewer wakes left. They are apart from
 `X-Crew-Quota-*`, which stay the daily credit quota.
 
+`POST /v1/crew/owner/bots/{slug}/wake` (amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713) carries none of these
+headers. Its 429 has `Retry-After`, and `limit` says which limit was reached: `bot_wakes`,
+`waiting_wakes` or `turns`.
+
 Request limit (amendment, 2026-12-18, proposed). One grant may make at most 600 requests in any 60
 seconds across the routes that serve a delegated credential, `POST /v1/crew/bots/{bot_id}/wake`
 left out (it keeps its own limits above). A request is counted once, when it is let in; a refused
@@ -765,6 +772,8 @@ is 503; a JSON-answered turn stopped because its caller's connection dropped is 
 so its retry runs a new turn; a JSON answer over 256 KiB is not kept;
 one caller keeps at most 10,000 keys at once. `POST /v1/responses/{response_id}/cancel` keeps its
 accepted amendment (5): it does not read the key, and a repeated cancel answers the turn's state.
+`POST /v1/crew/owner/bots/{slug}/wake` reads the key too (amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713), though it
+is an Owner route.
 
 On `POST /v1/crew/chats`, a retry with the same key gets the same chat only within 24 hours of the first
 request's arrival and while the gateway has not stopped. After 24 hours the same key makes another chat. A
@@ -977,6 +986,58 @@ projects:
 | Bots listed | Every global Bot | Only the grant's Bot range |
 | Each row | Name, private chat binding and its last line, configuration, live state | Only id, name, description, avatar, status (`idle` or `busy`) and `has_goal` |
 | Private chat, briefing, rules | The last line of the private chat is present | Never |
+
+**Waking a Bot in its own chat** (amendment, 2026-12-23; accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713). `POST /v1/crew/owner/bots/{slug}/wake` lets a program of the owner's on the same machine
+tell a Bot there is work for it. It wraps no route, and the 11 new operations below do not count it.
+The Public wake, its text and the App SDK's wake are unchanged. The route is a preview until the
+sign-off, and can be withdrawn.
+
+| | `POST /v1/crew/owner/bots/{slug}/wake` | `POST /v1/crew/bots/{bot_id}/wake` |
+|---|---|---|
+| Caller | The machine owner alone, on this machine; every app credential, and a request a proxy or the relay forwarded, is 403 `owner_only` | An app with `bots:wake`, or the owner |
+| Runs in | The Bot's own chat, opened if it is not open | A session of its own |
+| Memory | Read and written | Read only |
+| Tools | The Bot's approval mode; none set is 409 `approval_mode_unset` | Every call asks |
+| A second wake while the Bot is busy | Waits, up to 10 refs; one turn takes them all | Replaces the one that waits |
+
+1. The body is `ref` alone. The gateway writes every other word the Bot reads, and that text says
+   the work is not a message from the owner: it cannot approve a tool or change a setting.
+2. A stopped or paused Bot answers `queued`. A paused Bot's refs run after Resume; a Bot that a
+   person stopped runs them after the next turn in its chat. The Bot, its approval mode
+   and its chat are checked again before the turn starts and when a Bot's settings change. A ref whose
+   Bot, approval mode or chat is gone by then ends `cancelled` and runs nothing. While the Bot is
+   busy, that end comes when its running turn is over. A turn that has started runs to its end: an
+   approval mode cleared meanwhile does not stop it, and the next wake is 409. A Bot with no approval
+   mode runs its tools without asking, so clearing the mode does not hold the rest of that turn back.
+   To stop it at once, the owner presses Stop in the chat. The turn uses the approval mode its chat
+   has now. A mode set with `PATCH /v1/crew/owner/bots/{slug}` reaches an open chat at once; one
+   written into `config.json` by hand does not reach a chat that is already open.
+3. The refs wait where an App's wakes wait, under a name no App can have, and the same delivery
+   takes them. An App's refs and the owner's never share a turn; what has waited longer goes first.
+4. Each ref ends with one `bot.turn.completed` on the owner's instance stream. The turn's end is not
+   the end of the work: workers it started may still run. The event does not say what the turn used.
+   A failed wake is not tried again. The program sends it again with a new `Idempotency-Key`; what the
+   turn already did is not undone, so it checks the state of the work first. When the gateway
+   continues a turn that did not fail, for example after it compacted the context, the ref ends once
+   the continuation has run. A continuation that a pause holds back does not run, and the ref ends
+   `incomplete`; after a Stop or a close it ends `cancelled`. When a pause stops the wake's own turn,
+   the ref ends `cancelled`. A turn that waits for an approval or an answer, or is compacting its
+   context, can go on through a pause, and the ref then ends with that turn's result. Resume normally
+   continues a stopped turn in the chat, as Continue does after a Stop; a message queued meanwhile
+   runs instead. No second event is sent. So after `cancelled`, too, the program checks the state of
+   the work before it sends the ref again.
+5. Limits: 20 wakes of one Bot in any 5 minutes, and 10 waiting refs. They are the App SDK's wake
+   limits, counted apart from every App's, and guard against a program that wakes in a loop. Both
+   are proposals with no measured data behind them. They are not a spend cap; a wake has none.
+6. The waiting refs are in memory. A restart loses them, and the owner's stream then answers 410
+   `resync_required`. A kept `Idempotency-Key` still answers its first 202 and runs nothing, so a
+   wake sent again needs a new key. When the gateway stopped after it recorded the key and before it
+   kept the answer, or could not keep the answer and then restarted, a retry with the same key is
+   404 `idempotency_result_gone` and runs nothing: whether the wake ran is not known. The program
+   checks the state of the work, then sends the ref with a new key. When the gateway stopped before
+   it recorded the key, nothing was queued, and the same key runs (amendment, 2026-12-24; accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8047871783).
+7. Checks in front of the route (`Host`, cross-site, compressed body, relay) still answer in the
+   gateway's older shapes, not the contract's error body. The route's description lists each one.
 
 **Candidates for more wrappers.** The route inventory assigns 96 existing routes (distinct method
 and path) to the Owner tier: conversations, approvals, events, models, Bots, memory, schedules,

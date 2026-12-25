@@ -5,7 +5,7 @@ import type { AppDispatch } from '../../../store'
 import type { ChatSlot } from '../../../types'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createSlot } from '../../../store/chatSlice'
-import { selectSlotListPending } from '../../../store/dashboardSlice'
+import { selectSlotListPending, selectSlotListRestoring } from '../../../store/dashboardSlice'
 import { useAppSelector } from '../../../store'
 import { EmptyState, Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
@@ -72,7 +72,8 @@ export default function ChatEmptyState({
   // arrived yet": saying "start a new chat" then tells a user with many chats
   // that they have none (#21785). Show a neutral placeholder until it lands.
   // A failed create still gets its retry button: that failure is known now.
-  const slotListPending = useAppSelector(selectSlotListPending)
+  // The same while a restarted gateway still restores chats.
+  const slotListPending = useAppSelector(s => selectSlotListPending(s) || selectSlotListRestoring(s))
   if (slotListPending && !newSlotFailed && !closedElsewhere) {
     return (
       <div

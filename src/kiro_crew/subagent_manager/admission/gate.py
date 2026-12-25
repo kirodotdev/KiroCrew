@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from ...subagent import (
         _MAX_SPAWN_DEPTH,
         AGENT_NOT_AVAILABLE_CODE,
+        LANE_SHARE_DETAIL,
         MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
         MEMORY_CAUSE_READ_UNANSWERED,
         MEMORY_PRESSURE_DETAIL,
@@ -24,7 +25,6 @@ if TYPE_CHECKING:
         QUEUED_REASON_CONCURRENCY_LIMIT,
         QUEUED_REASON_LOW_MEMORY,
         QUEUED_REASON_MEMORY_PRESSURE,
-        QUEUED_WAIT_EXPIRED_TEXT,
         AgentCheck,
         KiroCrewConfig,
         ParentSpawnPolicy,
@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         parent_spawn_policy,
         platform_compat,
         pop_memory_check_cause,
+        queued_wait_expired_text,
         redact_credentials,
         redact_exfiltration_urls,
         sel,
@@ -135,6 +136,7 @@ class _GateMixin(ManagerComponent):
         _memory_reading: "tuple[float, str] | None" = None,
         _depth: int | None = None,
         _root_session_key: str | None = None,
+        _live_place: "list[str] | None" = None,
         _card_turn: bool = False,
         _first_run_key: str | None = None,
         _guard_consent: "tuple | None" = None,
@@ -454,6 +456,8 @@ class _GateMixin(ManagerComponent):
             from kiro_crew.subagent_manager.admission.start_rungs import lineage_root
 
             _root_session_key = lineage_root(self._manager, parent_session_key, _parent_run_id)
+        if _live_place is None and not _from_queue and self._manager.spawn_place is not None:
+            _live_place = self._manager.spawn_place(parent_session_key, _root_session_key)
         # The second half of a claimed dispatch is never refused for depth: its
         # first half already was checked, and a refusal here would return the
         # claimed row to the store as claimable work the caller was told was
@@ -599,12 +603,13 @@ class _GateMixin(ManagerComponent):
         if cwd and _gate:
             try:
                 from kiro_crew.config import load_memo
+                from kiro_crew.subagent_backend_guards import allowed_cwd_roots
 
                 allowed_roots = list(
                     load_memo.memoized(
                         "agent.subagent_cwd_allowed_roots",
                         KiroCrewConfig.load,
-                        lambda c: tuple(c.agent.subagent_cwd_allowed_roots),
+                        lambda c: tuple(allowed_cwd_roots(c)),
                     )
                 )
             except Exception:
@@ -848,6 +853,8 @@ class _GateMixin(ManagerComponent):
             "_memory_mode": _memory_mode,
             "_depth": _depth,
             "_root_session_key": _root_session_key,
+            # The chat's row this spawn came from: read again at the drain, it would be a later one.
+            "_live_place": _live_place,
             "_owner_grants_withheld": _owner_grants_withheld,
             # Same rule for the asking turn: `spawn_async` re-enters from this
             # dict (prepare -> write -> re-enter), so a follow-up whose asking
@@ -1269,14 +1276,23 @@ class _GateMixin(ManagerComponent):
                 MEMORY_CAUSE_READ_UNANSWERED: (
                     "memory headroom unknown: the host memory reading did not answer in time"
                 ),
-                self.MEMORY_CAUSE_LANE_SHARE: (
-                    "waiting for memory: subagents of another chat are waiting for memory "
-                    "and this chat already runs its share"
-                ),
+                # No reading was taken, so the words name the share, never a
+                # shortage (``LANE_SHARE_DETAIL``).
+                self.MEMORY_CAUSE_LANE_SHARE: LANE_SHARE_DETAIL,
             }.get(memory_cause, "")
             unknown_usage = bool(unknown_note)
+            if lane_held:
+                memory_detail = unknown_note
+            elif unknown_usage:
+                memory_detail = f"{unknown_note}; need {min_mem:.1f} GB"
+            else:
+                memory_detail = (
+                    f"low memory: {avail_gb:.1f} GB free, needs {min_mem:.1f} GB; "
+                    "close other apps to free some"
+                )
             # The record keeps what this start charges, which the event wake's
-            # fit pass rebuilds the bar from.
+            # fit pass rebuilds the bar from, and the sentence a read of a start
+            # with no durable row answers with.
             self._manager._admission.memory_wait_began(
                 agent_id,
                 parent_session_key=parent_session_key,
@@ -1285,6 +1301,7 @@ class _GateMixin(ManagerComponent):
                 nested=_is_child,
                 durable=_durable,
                 remote=remote_child,
+                detail=memory_detail,
             )
             if lane_held:
                 # No reading was taken and the bar is not what holds it.
@@ -1302,7 +1319,7 @@ class _GateMixin(ManagerComponent):
                 session_key=parent_session_key or "",
                 source="subagent",
                 tool_name="spawn_run",
-                outcome="deferred_low_memory",
+                outcome="deferred_lane_share" if lane_held else "deferred_low_memory",
                 metadata={
                     # No figure when nothing was read: -1 is not an amount.
                     **(
@@ -1318,15 +1335,6 @@ class _GateMixin(ManagerComponent):
                     **_task_audit,
                 },
             )
-            if lane_held:
-                memory_detail = unknown_note
-            elif unknown_usage:
-                memory_detail = f"{unknown_note}; need {min_mem:.1f} GB"
-            else:
-                memory_detail = (
-                    f"low memory: {avail_gb:.1f} GB free, needs {min_mem:.1f} GB; "
-                    "close other apps to free some"
-                )
             # A floor wait carries no pressure clock (the hold below is not
             # evaluated for it): one an earlier hold started is dropped, so time
             # spent below the floor never counts toward the hold's bound.
@@ -1342,15 +1350,15 @@ class _GateMixin(ManagerComponent):
                 # either. Both name their cause, so the chip says free memory is
                 # unknown, or that the reading did not answer, instead of naming
                 # a shortage nothing measured. A start the lane share holds
-                # names no bar either: the bar is not what holds it, so the UI
-                # says "waiting for memory" figure-less.
+                # names no bar either, since the bar is not what holds it; it
+                # names its cause, so the chip says it waits for its turn.
                 **(
                     {"available_gb": round(float(avail_gb), 2)}
                     if avail_gb >= 0 and not headroom_unknown
                     else {}
                 ),
                 **({} if lane_held else {"required_gb": round(float(min_mem), 2)}),
-                **({"cause": memory_cause} if headroom_unknown else {}),
+                **({"cause": memory_cause} if headroom_unknown or lane_held else {}),
             }
             if _durable:
                 # Built ahead of the deferral, not after it: a durable defer the
@@ -1396,11 +1404,15 @@ class _GateMixin(ManagerComponent):
             floor_parked += max(0, min(park_end, floor_now) - park_from)
             bound = self._manager._admission.taskq_memory_wait_bound_secs()
             if bound > 0 and floor_parked >= round(bound * 1e9):
+                # Named for the hold this re-check decided on: the share, or a
+                # reading that still finds the host short. The WARNING names no
+                # cause: the terminal it quotes does.
+                expired = queued_wait_expired_text(memory_detail)
                 logger.warning(
-                    "Subagent %s waited for memory longer than %.0fs; ending it (%s)",
+                    "Subagent %s reached the maximum queue wait of %.0fs; ending it (%s)",
                     agent_id,
                     bound,
-                    QUEUED_WAIT_EXPIRED_TEXT,
+                    expired,
                 )
                 self._manager._forget_pending_start(agent_id)
                 ended = SubagentInfo(
@@ -1411,7 +1423,7 @@ class _GateMixin(ManagerComponent):
                     parent_session_key=parent_session_key,
                     app=app,
                     done=True,
-                    error=QUEUED_WAIT_EXPIRED_TEXT,
+                    error=expired,
                     batch_id=batch_id,
                     batch_total=max(0, int(batch_total)),
                 )
@@ -1776,6 +1788,8 @@ class _GateMixin(ManagerComponent):
             memory_mode=_memory_mode,
             depth=_depth,
             root_session_key=_root_session_key,
+            computer_use_row=tuple(_live_place[:2]) if _live_place and any(_live_place[:2]) else (),
+            computer_use_top=_live_place[2] if _live_place else "",
             **run_fields,
         )
         info._start_price_gb = candidate_price

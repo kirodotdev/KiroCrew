@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.config import live, syntax_report
+from kiro_crew.config.resolution import NOT_UTF8_NOTICE
 from kiro_crew.config.syntax_report import ConfigSyntaxError, find_config_syntax_errors
 from kiro_crew.dashboard.source_providers.adf import _md_inline_code
 from kiro_crew.notifications.bus import NotificationPayload
@@ -56,13 +57,20 @@ def report_to_terminal(errors: list[ConfigSyntaxError]) -> None:
     """Print each error to stderr and log it at WARNING."""
     for err in errors:
         text = err.explain()
-        logger.warning("%s", text)
+        logger.warning("%s", text, extra={NOT_UTF8_NOTICE: err.not_utf8 is not None})
         print(f"WARNING: {text}", file=sys.stderr, flush=True)
+    # The live watcher does not repeat these on the terminal.
+    live.watch().start_reported = frozenset(str(e.not_utf8) for e in errors if e.not_utf8)
 
 
 def _title(errors: list[ConfigSyntaxError]) -> str:
     names = " and ".join(err.path.name for err in errors)
     has, is_ = ("has", "is") if len(errors) == 1 else ("have", "are")
+    not_utf8 = [err.not_utf8 is not None for err in errors]
+    if all(not_utf8):
+        return f"{names} {is_} not UTF-8 text and {is_} ignored"
+    if any(not_utf8):
+        return f"{names} cannot be read and {is_} ignored"
     return f"{names} {has} a syntax error and {is_} ignored"
 
 

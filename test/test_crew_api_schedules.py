@@ -119,7 +119,7 @@ class _Grants:
     def grant(self, grant_id: str) -> dict[str, Any] | None:
         return self.rows.get(grant_id)
 
-    def verify(self, token: str) -> LocalCredential | None:
+    def verify(self, token: str, **_expired_ok: bool) -> LocalCredential | None:
         grant_id = token.split(".")[1]
         row = self.grant(grant_id)
         if row is None:
