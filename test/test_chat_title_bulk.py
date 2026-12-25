@@ -940,7 +940,7 @@ class TestProgress:
             return "Unsaved title"
 
         async def not_saved(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             return False
 
@@ -968,7 +968,7 @@ class TestProgress:
             return "New title"
 
         async def saved(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             events.append(("saving", slot.title, slot._title_staged[1]["title"]))
             return True
@@ -996,7 +996,7 @@ class TestProgress:
             return "New title"
 
         async def saved(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             flush["title"] = slot.title
             flush["generation"] = slot._dirty_gen
@@ -1027,7 +1027,7 @@ class TestProgress:
             return "New title"
 
         async def renamed_mid_save(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             slot.title = "Renamed"
             slot._title_origin = "user"
@@ -1056,7 +1056,7 @@ class TestProgress:
             return "New title"
 
         async def turn_first(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             slot._turn_admission_reserved = True
             if not _gate(still_current, may_overwrite):
@@ -1089,7 +1089,7 @@ class TestProgress:
             return "New title"
 
         async def write_then_turn(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             if not _gate(still_current, may_overwrite):
                 return False
@@ -1119,7 +1119,7 @@ class TestProgress:
             return "New title"
 
         async def broken(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             raise OSError("disk full")
 
@@ -1150,7 +1150,7 @@ class TestProgress:
             return "New title"
 
         async def rename_first(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             slot.title = "Renamed"
             slot._title_origin = "user"
@@ -1210,7 +1210,7 @@ class TestProgress:
             return "New title"
 
         async def peer_renamed_first(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             state._slots["peer"]._title_origin = "user"
             if not _gate(still_current, may_overwrite):
@@ -1239,7 +1239,7 @@ class TestProgress:
             return "New title"
 
         async def refused(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             return False
 
@@ -1263,7 +1263,7 @@ class TestProgress:
             return "New title"
 
         async def record(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             staged = slot._title_staged[1]
             seen.append((staged.get("session_title_notice", "absent"), slot.session_title_notice))
@@ -1306,7 +1306,7 @@ class TestProgress:
             return "New title"
 
         async def peer_renamed_first(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             state._slots["peer"]._title_origin = "user"
             if not _gate(still_current, may_overwrite):
@@ -1340,7 +1340,9 @@ class TestProgress:
         async def generate(state, slot):
             return "New title"
 
-        async def held(state, slot, *, still_current=None, require_write=False, may_overwrite=None):
+        async def held(
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
+        ):
             writing.set()
             await release.wait()
             return True
@@ -1377,7 +1379,7 @@ class TestProgress:
             return "New title"
 
         async def held_then_broken(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             writing.set()
             await release.wait()
@@ -1408,7 +1410,7 @@ class TestProgress:
             return "Same title"
 
         async def broken(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             raise OSError("disk full")
 
@@ -1434,7 +1436,7 @@ class TestProgress:
             return "New title"
 
         async def renamed_then_broken(
-            state, slot, *, still_current=None, require_write=False, may_overwrite=None
+            state, slot, *, still_current=None, require_write=False, may_overwrite=None, stage=None
         ):
             slot.title = "Renamed"
             slot._title_origin = "user"

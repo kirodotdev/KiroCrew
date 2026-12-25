@@ -120,15 +120,21 @@ def _renamed(state: DashboardState, slot: Any) -> bool:
     return any(tab._title_origin == _TITLE_ORIGIN_USER for tab in binding_tabs(state, slot))
 
 
-def _binding_epochs(state: DashboardState, slots: list[Any]) -> dict[str, int]:
-    return {tab.key: tab._title_epoch for slot in slots for tab in binding_tabs(state, slot)}
+_Epochs = dict[str, tuple[Any, int]]
 
 
-def _binding_moved(
-    state: DashboardState, slot: Any, epochs: dict[str, int], *, skip: Any = None
-) -> bool:
+def _binding_epochs(state: DashboardState, slots: list[Any]) -> _Epochs:
+    return {tab.key: (tab, tab._title_epoch) for slot in slots for tab in binding_tabs(state, slot)}
+
+
+def _epoch_at_start(epochs: _Epochs, tab: Any) -> int:
+    seen = epochs.get(tab.key)
+    return seen[1] if seen is not None and seen[0] is tab else 0
+
+
+def _binding_moved(state: DashboardState, slot: Any, epochs: _Epochs, *, skip: Any = None) -> bool:
     return any(
-        tab is not skip and tab._title_epoch != epochs.get(tab.key, tab._title_epoch)
+        tab is not skip and tab._title_epoch != _epoch_at_start(epochs, tab)
         for tab in binding_tabs(state, slot)
     )
 
@@ -195,7 +201,7 @@ async def _retitle_one(
     slot: Any,
     gate: asyncio.Semaphore,
     *,
-    epochs: dict[str, int],
+    epochs: _Epochs,
     include_renamed: bool,
 ) -> str:
     async with gate:
@@ -273,7 +279,7 @@ async def _tracked(
     slot: Any,
     gate: asyncio.Semaphore,
     *,
-    epochs: dict[str, int],
+    epochs: _Epochs,
     include_renamed: bool,
     settled: set[str],
 ) -> None:
@@ -303,7 +309,7 @@ async def run_bulk_titles(
     *,
     include_renamed: bool,
     run: _BulkTitleRun | None = None,
-    epochs: dict[str, int] | None = None,
+    epochs: _Epochs | None = None,
 ) -> None:
     if run is None:
         run = _BulkTitleRun(id=next(_run_ids), total=len(slots))

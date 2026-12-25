@@ -196,6 +196,7 @@ async def save_regenerated_title(
                 still_current=still_current,
                 require_write=True,
                 may_overwrite=_write_gate,
+                stage=staged,
             )
         )
         while True:
@@ -246,6 +247,7 @@ async def save_regenerated_title(
     finally:
         if slot._title_staged is staged:
             slot._title_staged = None
+            slot._title_staged_landed = None
             if slot._title_epoch == epoch and not saved and not write_refused:
                 slot._dirty = True
     if cancelled:
