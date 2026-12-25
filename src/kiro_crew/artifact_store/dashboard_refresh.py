@@ -81,9 +81,10 @@ def _defines_refresh(source: str) -> bool:
 
 def _top_level_names(node: ast.stmt) -> set[str]:
     """The module-level names *node* binds: a ``def`` or class, an import, and any name
-    stored at module scope (an assignment, a loop or ``with`` target, a walrus).
+    stored or deleted at module scope (an assignment, a loop or ``with`` target, a walrus,
+    a ``del``, an ``except ... as`` name, a ``match`` capture).
 
-    Only a bare name in Store context counts, so ``refresh.__doc__ = ...`` or a subscript
+    Only a bare name counts, so ``refresh.__doc__ = ...`` or a subscript
     keyed by ``refresh`` rebinds nothing. A nested ``def``, class, lambda or comprehension
     has its own scope and is not entered.
     """
@@ -101,8 +102,14 @@ def _top_level_names(node: ast.stmt) -> set[str]:
             continue
         if isinstance(cur, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             continue
-        if isinstance(cur, ast.Name) and isinstance(cur.ctx, ast.Store):
+        if isinstance(cur, ast.Name) and isinstance(cur.ctx, (ast.Store, ast.Del)):
             names.add(cur.id)
+        # Names bound as plain strings: ``except E as n``, ``case n``, ``case [*n]``,
+        # ``case {**n}``.
+        if isinstance(cur, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and cur.name:
+            names.add(cur.name)
+        if isinstance(cur, ast.MatchMapping) and cur.rest:
+            names.add(cur.rest)
         stack.extend(ast.iter_child_nodes(cur))
     return names
 

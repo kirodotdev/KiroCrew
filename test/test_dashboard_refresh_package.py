@@ -151,6 +151,11 @@ def test_a_utf8_coding_line_is_accepted(head: str):
         "def refresh(ctx):\n    pass\nwith open('x') as refresh:\n    pass\n",
         "def refresh(ctx):\n    pass\n(refresh := print)\n",
         "def refresh(ctx):\n    pass\nimport os.path as refresh\n",
+        "def refresh(ctx):\n    pass\nmatch {}:\n    case {'refresh': refresh}:\n        pass\n",
+        "def refresh(ctx):\n    pass\nmatch []:\n    case [*refresh]:\n        pass\n",
+        "def refresh(ctx):\n    pass\nmatch {}:\n    case {**refresh}:\n        pass\n",
+        "def refresh(ctx):\n    pass\ntry:\n    pass\nexcept Exception as refresh:\n    pass\n",
+        "def refresh(ctx):\n    pass\ndel refresh\n",
     ],
 )
 def test_a_script_that_binds_refresh_more_than_once_is_refused(script: str):
