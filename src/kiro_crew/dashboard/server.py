@@ -302,6 +302,8 @@ from kiro_crew.dashboard.server_runtime.listener import (  # noqa: F401
     _export_bound_port,
     _export_reserved_bind_evidence,
     _holds_every_loopback_family,
+    _is_windows_port_refusal,
+    _log_port_refused,
     _log_port_still_in_use,
     _port_wait_message,
     _register_unix_socket_cleanup,
@@ -341,6 +343,7 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
 from kiro_crew.dashboard.server_runtime.maintenance import (  # noqa: F401
     _kick_connections_warm_scavenge,
     _kick_display_verdicts,
+    _kick_driver_removal,
     _kick_kiro_cli_carry_over,
     _kick_knowledge_orphan_reclaim,
     _kick_local_decision_model,
@@ -459,7 +462,11 @@ from kiro_crew.dashboard.slowloris import (  # noqa: F401
     build_hardened_runner,
     reject_compressed_body_middleware,
 )
-from kiro_crew.dashboard.state import _DEFAULT_PORT, DashboardState
+from kiro_crew.dashboard.state import (  # noqa: F401
+    _DEFAULT_PORT,
+    DashboardState,
+    hold_file_to_ring,
+)
 from kiro_crew.dashboard.token_auth import (  # noqa: F401
     _cookie_port_from_host,
     _is_spa_shell_request,
@@ -724,6 +731,10 @@ _APP_WINDOWS_SUBDIR = "src/apps"
 # this budget ONLY on Windows and ONLY when the reclaim probe found no live
 # holder — see _reserve_dashboard_port.
 _TIME_WAIT_BUDGET_SECS = 240
+
+# Winsock's WSAEACCES, the ``winerror`` of a bind Windows refuses: an excluded
+# port range, or a holder whose bind bars ours. See _is_windows_port_refusal.
+_WSAEACCES = 10013
 
 
 SECONDARY_LOOPBACK_FOR = {
@@ -1582,6 +1593,7 @@ async def start_dashboard(
     # history, so they start once the saved chats are back.
     _kick_owner_only_sweep(state, after=state.startup_tabs_rebuilt)
     _kick_display_verdicts(state)
+    _kick_driver_removal(state)
     _kick_kiro_cli_carry_over(state)
     # Bind the crew-log push to this loop and register it with the session emitter,
     # once the listener is serving: installing it imports and builds the publisher,

@@ -13,6 +13,7 @@ import type { AgentSwitchNotice } from '../../utils/agentSwitchFeedback'
 import type { HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
 import type { ParkedThinking } from './thinking'
 import type { PasteBlock } from '../../utils/pasteTokens'
+import type { QuestionCardBrief, QuestionOptionBrief, QuestionRecommendation } from '../../types/questionBrief'
 
 /** What the transcript's card of a run that drove a window needs once the run has left the
  *  sub-agents list (`drivenRuns`). */
@@ -780,7 +781,7 @@ export interface ChatState {
   /** Pending ask_question cards keyed by slot. Keyed (rather than a single
    *  card) so concurrent ask_question calls from two slots cannot evict each
    *  other — the losing agent would block until its timeout. */
-  pendingQuestions: Record<string, { slot: string; ask_id?: string; questions: Array<{ question: string; header?: string; options: Array<{ label: string; description?: string }>; multiSelect?: boolean; choicesOnly?: boolean }>; serverCardId?: string; native?: boolean; draftActive?: boolean; draftAnswers?: DraftAnswers }>
+  pendingQuestions: Record<string, { slot: string; ask_id?: string; questions: Array<{ question: string; header?: string; options: Array<{ label: string; description?: string } & QuestionOptionBrief>; multiSelect?: boolean; choicesOnly?: boolean } & QuestionRecommendation>; brief?: QuestionCardBrief; serverCardId?: string; native?: boolean; draftActive?: boolean; draftAnswers?: DraftAnswers }>
   /** Per slot, by identity, the cards a newer card keeps off screen, with each one's
    *  draft (written by `setQuestionCard` and `noteDisplacedQuestion`). */
   displacedQuestions?: Record<string, Record<string, { draftAnswers?: DraftAnswers; ask?: true }>>

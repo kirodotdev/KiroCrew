@@ -2049,7 +2049,23 @@ the same hold (`goal_setup`), `mate_welcome.dispatch_hidden_turn` starts nothing
 app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. What
 asks `wake_held` waits while that Resume runs too (`crew_pause.resume_running`), so the stopped turn is
 continued before them, and the flush is scheduled when the route ends, also when it was
-cancelled or failed. Its
+cancelled or failed. A Heartbeat or goal check-in that fires during that Resume waits for
+it and for the turn it continues, then runs (`goal_reminder.fire`); a Heartbeat's page
+refresh scripts, which need no model turn, run at once and only once. The wait is a
+sleep in the check-in's own run: it holds no lock and no other schedule. Each look reads
+the switch, the Bot and the pause again, so a check-in turned off, a Bot deleted or
+paused again and a stopping gateway end it with that skip. After 25 minutes it records
+`skipped: the Bot is busy`, since a schedule's run may take 30. Once its prompt is
+ready, a check-in that waited passes the fire-time governance gate again
+(`cron_fire._check_in_stops`), so a `capabilities.cron` ceiling tightened meanwhile
+denies it as it does one that fires. Every check-in then reads the switch, the Bot and the
+pause again, as the last read before its turn: the gate may queue, and a check-in turned
+off meanwhile must not run. A ceiling tightened during that last read applies from the
+next check-in. A Resume that runs once the chat is loaded, or, with
+nothing awaited after it, right before the turn, makes the check-in start over, before a
+busy or paused Bot would make it skip.
+The stale-wake job leaves the Bot for its next
+tick, also when the Resume began during that job's own reads. While the Bot is paused, its
 Heartbeat and goal check-ins record `skipped: the Bot is paused`
 (`goal_reminder.fire`), and a schedule that runs as this Bot alone skips too,
 leaving its last outcome and failure count as they were (`learn-cron-dashboard`);
@@ -4272,9 +4288,9 @@ view: a stage opened for another of its sessions closes the older one.
   be built (no transcript, or a binding that resolves to no Bot) skips,
   logging `skipped: the mate's thread could not be loaded`. A check-in
   that fires with a turn running in the thread (or a send's admission
-  reservation) does nothing that time;
-  the weekly and monthly ones check again after reading the work ledger, so a
-  turn that started meanwhile never carries the review mark. With no turn
+  reservation) does nothing that time, unless a Resume of the Bot runs (see "Pause");
+  every check-in checks again right before its turn, so a
+  turn that started during its reads never carries the review mark. With no turn
   running, a queued message that will send on its own (a drain held for child
   work or memory preparation) makes the check-in skip with
   `skipped: the Bot's queued messages wait to run`. A card restored after a
@@ -4369,7 +4385,8 @@ view: a stage opened for another of its sessions closes the older one.
   fire under another. `ledger_wake.worker_looping` still counts the held loop,
   because the work ledger's stale check, the crew row and session activity read
   that answer. The stale-fields wake (`dashboard/stale_wake.py`) reads the same
-  `_monitor_loop_drives`, so it skips and runs by the same rule. While a
+  `_monitor_loop_drives`, so it skips and runs by the same rule. Both ask it with
+  nothing awaited before the turn starts. While a
   `crewmate.key_results` card the Bot proposed is pending or applying in the
   thread (`goal_reminder.milestones_card_waiting`;
   an unreadable card store counts as no card), the prompt drops new milestones
@@ -5322,7 +5339,9 @@ keeps the same order: a send that waits behind a live turn
 (not marked interrupted, the reply goes on) and writes the person's user row at
 send time, and the drain reuses that row (`reusable_row`) instead of writing
 one after the whole reply -- so the turn-end reconcile and a reload read the
-order the chat drew live. The send also records the row's durable position, so
+order the chat drew live. The drain writes the time that turn begins on the row
+(`stamp_turn_began`, `meta.queuedTurnBeganAt`), since the order of the rows does not
+say which reply answers it. The send also records the row's durable position, so
 a row the capped live window evicts during a long reply is still reused (it is
 already in the transcript) instead of being written a second time. Its echo takes the queued bubble's place and key
 (`reconcileOptimisticEcho`). No row is written for a send that starts its turn

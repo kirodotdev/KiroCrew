@@ -530,18 +530,8 @@ async def api_session_keepalive(request: web.Request) -> web.Response:
         return web.json_response({"error": "X-Session-Key required"}, status=400)
     provider = state.sessions.get_provider(session_key)
     if provider is None:
-        return web.json_response({"error": "session not found"}, status=404)
-    body: dict = {}
-    try:
-        if request.can_read_body:
-            parsed = await request.json()
-            if isinstance(parsed, dict):
-                body = parsed
-    except Exception:
-        # A malformed body must never cost the session its keepalive — that is
-        # the half of this route that keeps the watchdog from killing the ACP
-        # subprocess mid-wait.
-        body = {}
+        return await _run_keepalive(request, state, session_key)
+    body = await _keepalive_body(request)
     try:
         provider.touch_activity()
     except Exception as exc:
@@ -573,6 +563,44 @@ async def api_session_keepalive(request: web.Request) -> web.Response:
     mcp_server = body.get("mcp_server")
     if isinstance(mcp_server, str) and mcp_server.strip():
         reply.update(mcp_server_state(provider, mcp_server.strip()[:128]))
+    return web.json_response(reply)
+
+
+async def _keepalive_body(request: web.Request) -> dict:
+    """The keepalive's JSON object body, ``{}`` for none or for anything else."""
+    try:
+        if request.can_read_body:
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                return parsed
+    except Exception:
+        # A malformed body must never cost the session its keepalive — that is
+        # the half of this route that keeps the watchdog from killing the ACP
+        # subprocess mid-wait.
+        pass
+    return {}
+
+
+async def _run_keepalive(
+    request: web.Request, state: DashboardState, session_key: str
+) -> web.Response:
+    """The keepalive of a session the pool does not hold: a cron run's or a sub-agent's.
+
+    Its run keeps it alive, so nothing is touched here, but a `wait` it sleeps in still
+    ends when one of its background jobs ends (``agent_sdk.background_settle.run_jobs``
+    finds the run). It reads and writes no tab: a cron run's key folds to its job's tab,
+    whose countdown and queue are the tab's own. Any other key is not found.
+    """
+    from kiro_crew.agent_sdk.background_settle import run_jobs
+
+    provider = run_jobs(session_key)[0]
+    if provider is None:
+        return web.json_response({"error": "session not found"}, status=404)
+    body = await _keepalive_body(request)
+    reply: dict = {"ok": True}
+    wait_id = str(body.get("wait_id") or "").strip()[:64]
+    if wait_id:
+        _end_on_own_job(session_key, wait_id, body, reply, provider)
     return web.json_response(reply)
 
 
@@ -691,7 +719,7 @@ def _subagent_activity_at(
 def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
     """Why this sleep should return early, or None to keep sleeping.
 
-    Exactly three reasons, and the narrowness is the design:
+    Exactly four reasons, and the narrowness is the design:
 
     ``"user"``
         The End-wait button parked an explicit request naming this ``wait_id``,
@@ -717,6 +745,13 @@ def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
         the ids are remembered in ``slot._wait_queue_seen`` until the turn
         ends, so a model that calls `wait` again sleeps normally rather than
         getting a `wait` that returns instantly.
+
+    ``"job_end"``
+        A background job of this session ended, and KAS holds its notice for the
+        running turn, which reads it at its next model call: a sleeping turn makes
+        none, so the agent would sleep past the result it waits for. Each notice ends
+        one sleep (``agent_sdk.held_job_notices.take_for_wait``); a tab-less session
+        and a cron run or a sub-agent end on this reason alone (:func:`_end_on_own_job`).
 
     "After this sleep began" is decided by comparing the provider's steer stamp
     against the reading taken when this sleep was minted, so the handler reads
@@ -747,7 +782,33 @@ def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
     steered_at = _provider_steer_stamp(provider)
     if steered_at > slot._wait_steer_baseline:
         return "steer"
-    return "queued" if _queued_ids(state, slot) - slot._wait_queue_seen else None
+    if _queued_ids(state, slot) - slot._wait_queue_seen:
+        return "queued"
+    return "job_end" if _own_job_ended(provider, wait_id) else None
+
+
+def _own_job_ended(provider: Any, wait_id: str) -> bool:
+    """Whether a job of *provider*'s session ended that ends the sleep *wait_id*.
+
+    Consumes what it reads: a notice that ends one sleep ends no other, though the same
+    sleep is told again when it asks again (``held_job_notices.take_for_wait``).
+    """
+    from kiro_crew.agent_sdk import held_job_notices
+    from kiro_crew.agent_sdk.background_tasks import provider_session
+
+    session_id = provider_session(provider)[0] if provider is not None else ""
+    return bool(session_id) and held_job_notices.take_for_wait(session_id, wait_id)
+
+
+def _end_on_own_job(session_key: str, wait_id: str, body: dict, reply: dict, provider: Any) -> None:
+    """End the sleep *wait_id* of a session no tab shows once a job of its own ended.
+
+    No countdown renders and no button is pressed for it, so that is its one reason.
+    """
+    if not body.get("wait_done") and _own_job_ended(provider, wait_id):
+        reply["end_wait"] = wait_id
+        reply["end_wait_reason"] = "job_end"
+        logger.info("wait ending early for %s (reason=job_end)", session_key)
 
 
 def _queued_ids(state, slot) -> frozenset[str]:
@@ -791,11 +852,13 @@ def _service_wait_ping(
     Mutates ``reply`` in place, adding ``end_wait`` when the sleep should return
     early (see :func:`_wait_end_reason`). The sleep is tracked on the tab showing
     the calling session, so a result tab, whose name is not its key's fold, is
-    found too. Silent no-op when no tab shows the session (a Slack/cron session
-    can call `wait` too — it just has nothing to render a countdown on).
+    found too. When no tab shows the session (a Slack thread, a cron run, a
+    sub-agent) there is no countdown to render and no button to press, so only a
+    job of its own that ended ends the sleep.
     """
     slot = _displaying_slot(state, session_key)
     if slot is None:
+        _end_on_own_job(session_key, wait_id, body, reply, provider)
         return
     now = time.time()
     # How stale the incumbent's last ping must be before its sleep is presumed
@@ -895,7 +958,7 @@ def _service_wait_ping(
         # field honours ``end_wait`` alone exactly as before.
         if ended_by:
             reply["end_wait_by"] = ended_by
-        if reason == "queued":
+        if reason in ("queued", "job_end"):
             reply["end_wait_reason"] = reason
         logger.info("wait ending early for %s (reason=%s)", session_key, reason)
         state.push_slots_update()

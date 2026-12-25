@@ -4,7 +4,7 @@
  * `api/desktopAgentStateQuery.ts` owns.
  */
 import type { QueryClient } from '@tanstack/react-query'
-import { DESKTOP_AGENT_STATE_QUERY_KEY, readDesktopAgentState } from '../../api/desktopAgentStateQuery'
+import { DESKTOP_AGENT_STATE_QUERY_KEY, DUPLEX_VOICE_CHOICE_QUERY_KEY, readDesktopAgentState } from '../../api/desktopAgentStateQuery'
 
 export const DESKTOP_AGENT_STATE_FRAME = 'desktop_agent_state'
 
@@ -13,5 +13,8 @@ export const DESKTOP_AGENT_STATE_FRAME = 'desktop_agent_state'
  *  (`deliver_ws_host_owners`), with the State as `data`. */
 export function handleDesktopAgentStateFrame(queryClient: QueryClient, data: unknown): void {
   const state = readDesktopAgentState(data)
-  if (state) queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state)
+  if (!state) return
+  queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state)
+  // The owner's voice provider may be another now, or a missing one removed, in another window.
+  void queryClient.invalidateQueries({ queryKey: DUPLEX_VOICE_CHOICE_QUERY_KEY })
 }

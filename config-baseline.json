@@ -5900,7 +5900,8 @@
       "defaultValue": {
         "servers": {},
         "auto_event_subscriptions": {},
-        "auto_event_sessions": []
+        "auto_event_sessions": [],
+        "inboxes": {}
       }
     },
     {
@@ -5987,6 +5988,35 @@
       "label": "*",
       "help": "",
       "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.inboxes",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": true,
+      "tags": [],
+      "label": "Inboxes",
+      "help": "Inbox name -> {session, address, path, account} for a local file, or {session, address, url, token} for an inbox service. session is the session key each message starts an untrusted turn in; address is what python -m kiro_crew.portable_events create printed; token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) runs nothing. A bad entry is skipped with a warning. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.inboxes.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
       "enumValues": null,
       "defaultValue": null
     },
@@ -8303,6 +8333,7 @@
       "defaultValue": {
         "max_live_per_app": 2,
         "lifetime_hours": 4,
+        "max_attached_per_app": 3,
         "sizes": [
           "light",
           "light-x86"
@@ -8336,6 +8367,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4
+    },
+    {
+      "path": "app_hosts.max_attached_per_app",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Attached machines per app",
+      "help": "The most machines you already have, reached over SSH, that you may attach for one app. They cost nothing here and have no lifetime, so they do not count against Hosts per app. 0 stops attaching. Default 3; loads clamped to [0, 20].",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 3
     },
     {
       "path": "app_hosts.sizes",
@@ -12234,6 +12279,7 @@
         "language": "",
         "recent_tint_count": 0,
         "warm_task_brief_away_minutes": 30,
+        "smart_notification": false,
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
@@ -14203,6 +14249,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 30
+    },
+    {
+      "path": "dashboard.smart_notification",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Smart notification",
+      "help": "When it is on, notifications that need nothing from you are no longer shown, make no sound, banner or push and are not forwarded to a chat app; the bell lists what waits on you and you answer it there. They are still stored, so turning it off shows them again. Read at each delivery; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.show_unread_dot",

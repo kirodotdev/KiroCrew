@@ -1136,8 +1136,12 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # opener. ``_directive_user_origin`` alone is not enough: it is a flag a
     # dispatcher passes, so the turn's structural actor must also be ``user`` (as
     # the attended-turn checks above require), whoever set the flag.
+    # And a late approval passed on (``_approval_opener``) is no new message.
     _persons_message = (
-        _new_turn and turn._directive_user_origin is True and turn._crew_log_actor == "user"
+        _new_turn
+        and turn._directive_user_origin is True
+        and turn._crew_log_actor == "user"
+        and not turn._approval_opener
     )
     if not turn._agent_cancel_owed:
         # A stopped agent-started turn opens only to send its cancel: not a turn.
@@ -1214,6 +1218,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         crew_api_chat_stream.sent_ids(turn),
     )
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
+    # The chat goes on, so the bell's note that it had stopped waits for nothing.
+    from kiro_crew.dashboard.inbox_settle import settle_stopped_chat
+
+    settle_stopped_chat(turn.state, slot.key)
     # And the chat's own stream's ``turn.started``, when a caller opened it.
     from kiro_crew.dashboard import crew_api_chat_events
 

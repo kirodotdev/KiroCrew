@@ -27,7 +27,6 @@ from kiro_crew.computer_use import private_desktop as pd
 from kiro_crew.computer_use import private_desktop_host as host
 from kiro_crew.computer_use import private_desktop_setup as pds
 from kiro_crew.computer_use import setup
-from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.types import (
     PLATFORM_LINUX,
     PLATFORM_MACOS,
@@ -221,8 +220,7 @@ def test_the_key_on_never_looks_for_a_desktop(owner, monkeypatch) -> None:
         "reason": "",
         "restart": "",
     }
-    # A desktop the key asks for keeps its block under the open-source driver too, so its
-    # owner can still stop it there.
+    # A ``driver`` key an older release wrote is never read: the block is the same.
     assert pds.view({"virtual_desktop": True, "driver": "upstream"}) == found
 
 
@@ -240,9 +238,9 @@ def test_a_desktop_that_does_not_run_shows_no_display(owner) -> None:
     assert block["reason"] == _MISSING.reason
 
 
-def test_start_reads_the_native_drivers_offer_whatever_the_driver(owner, saved) -> None:
+def test_start_reads_the_offer_and_leaves_an_old_driver_key_as_it_was(owner, saved) -> None:
     assert pds.start(lambda: {"enabled": True, "driver": "upstream"}) == ""
-    assert owner.fresh == [True] and saved[0]["driver"] == "native"
+    assert owner.fresh == [True] and saved[0]["driver"] == "upstream"
 
 
 def test_an_owner_that_cannot_answer_gives_no_block(owner, monkeypatch) -> None:
@@ -346,7 +344,7 @@ def _view(on: bool, state: str = pd.STATE_OFF, refusal: str = "", **block: Any) 
     ],
 )
 def test_the_private_desktop_decides_the_document_until_it_runs(found, expected) -> None:
-    decided = pds.outcome(found, native=True, session_supported=False)
+    decided = pds.outcome(found, session_supported=False)
     assert decided is not None
     assert (decided.state, decided.user_action, decided.problem) == expected
     # A refused action keeps every problem the private desktop decides.
@@ -368,18 +366,13 @@ def test_a_starting_desktop_has_no_step_and_waits_on_the_check_step() -> None:
 
 def test_a_running_desktop_leaves_the_state_to_the_desktop_check() -> None:
     running = _view(True, pd.STATE_RUNNING)
-    assert pds.outcome(running, native=True, session_supported=True) is None
-    broken = pds.outcome(running, native=True, session_supported=False)
+    assert pds.outcome(running, session_supported=True) is None
+    broken = pds.outcome(running, session_supported=False)
     assert broken is not None
     assert (broken.state, broken.problem, broken.detail) == (
         "error",
         pds.PROBLEM_FAILED,
         pds.ERR_SESSION_FAILED,
-    )
-    other = pds.outcome(running, native=False, session_supported=True)
-    assert other is not None and (other.state, other.user_action) == (
-        "not_configured",
-        pds.TEXT_START,
     )
 
 
@@ -467,7 +460,7 @@ def test_a_refusal_asks_for_a_restart_only_where_the_block_offers_it(owner, on, 
 def test_each_problem_says_one_next_step(found: pds.View) -> None:
     """A reason that names its own step is the whole answer, so no second step is added;
     and the document is read in Settings > Computer Use, so it never sends the owner there."""
-    decided = pds.outcome(found, native=True, session_supported=False)
+    decided = pds.outcome(found, session_supported=False)
     assert decided is not None and decided.problem, decided
     shown = _shown(decided)
     sentences = shown.replace("? ", ". ").split(". ")
@@ -480,7 +473,7 @@ def test_each_problem_says_one_next_step(found: pds.View) -> None:
 def test_every_problem_fails_the_check_step(found: pds.View) -> None:
     """Every problem fails the check step, the one a Start leaves current, and leaves
     Ready pending, a host refused for good included, so the steps read the same for each."""
-    decided = pds.outcome(found, native=True, session_supported=False)
+    decided = pds.outcome(found, session_supported=False)
     assert decided is not None and decided.problem, decided
     assert (decided.failed, decided.current) == ("verify", "")
 
@@ -502,13 +495,9 @@ _NO_SESSION = desktop_session.SessionInfo(
 def _status(private: "pds.View | None", **kw: Any) -> dict[str, Any]:
     args: dict[str, Any] = dict(
         platform=PLATFORM_LINUX,
-        choice="native",
         keystone_enabled=True,
         locked=False,
-        install_state=install_mod.InstallState(installed=False, detail="not installed"),
-        install_progress={},
         session=_NO_SESSION,
-        progress={},
         private=private,
     )
     args.update(kw)
@@ -521,12 +510,12 @@ def _check(passed: bool, detail: str = "") -> check_record.CheckEntry:
 
 def test_the_document_carries_the_block_and_its_state() -> None:
     found = _view(False, refusal=host.REFUSED_MISSING, reason="needs Xvfb")
-    doc = _status(found, choice="auto")
+    doc = _status(found)
     assert doc["private_desktop"] == found.block
     assert doc["state"] == "error" and doc["problem"]["code"] == pds.PROBLEM_MISSING
     assert doc["problem"]["message"] == "needs Xvfb" and doc["problem"]["recoverable"]
     assert [s["id"] for s in doc["steps"]] == ["verify", "ready"]
-    offered = _status(_view(False), choice="auto")
+    offered = _status(_view(False))
     assert offered["steps"] == [
         {"id": "verify", "status": "current"},
         {"id": "ready", "status": "pending"},
@@ -615,25 +604,20 @@ def _step_at(doc: dict[str, Any]) -> str:
 
 
 @pytest.mark.parametrize(
-    "found, choice",
+    "found",
     [
-        pytest.param(_view(False), "auto", id="offer"),
+        pytest.param(_view(False), id="offer"),
+        pytest.param(_view(False, refusal=host.REFUSED_MISSING, reason="needs Xvfb"), id="missing"),
         pytest.param(
-            _view(False, refusal=host.REFUSED_MISSING, reason="needs Xvfb"), "auto", id="missing"
+            _view(False, refusal=host.REFUSED_FOLDER_CHANGED, reason="moved"), id="refused-now"
         ),
-        pytest.param(
-            _view(False, refusal=host.REFUSED_FOLDER_CHANGED, reason="moved"),
-            "auto",
-            id="refused-now",
-        ),
-        pytest.param(_view(True, pd.STATE_IDLE), "upstream", id="start-again-on-another-driver"),
     ],
 )
-def test_start_and_its_refusals_sit_on_the_step_a_start_leaves_current(found, choice) -> None:
+def test_start_and_its_refusals_sit_on_the_step_a_start_leaves_current(found) -> None:
     """The offer, and each refusal that a fix and Check again turn back into it, are on
     the check step, where a starting and an idle desktop are: the steps never go back
     after Start."""
-    before = _status(found, choice=choice)
+    before = _status(found)
     starting = _status(_view(True, pd.STATE_STARTING, reason=pd.TEXT_STARTING))
     idle = _status(_view(True, pd.STATE_IDLE))
     assert _step_at(before) == _step_at(starting) == _step_at(idle) == "verify"
@@ -699,12 +683,12 @@ def test_a_status_read_finds_the_check_a_waiting_desktop_passed(monkeypatch, tmp
     """No session names a desktop that waits, so the private desktop's own identity
     finds its check."""
     identity = (("private", "1"), ("xvfb", "7:8:9:10"), ("uid", "1000"))
-    keystone = {"enabled": True, "driver": "native", "virtual_desktop": True}
+    keystone = {"enabled": True, "virtual_desktop": True}
     monkeypatch.setattr(setup, "_keystone", lambda: dict(keystone))
     monkeypatch.setattr(pds, "view", lambda _state: _view(True, pd.STATE_IDLE))
     monkeypatch.setattr(pd, "check_identity", lambda *_args: identity)
     monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
-    monkeypatch.setattr(setup, "_session", lambda _platform, _kind: _NO_SESSION)
+    monkeypatch.setattr(setup, "_session", lambda _platform: _NO_SESSION)
     assert setup.get_setup_status(tmp_path)["state"] == "not_configured"
     directory = setup._check_dir(tmp_path)
     directory.mkdir(parents=True, exist_ok=True)
@@ -772,7 +756,7 @@ def test_settings_shows_a_linux_too_old_as_that_alone_and_keeps_why(code: str) -
 
 def test_latched_names_its_state_and_leaves_the_step_to_start() -> None:
     decided = pds.outcome(
-        _view(True, pd.STATE_LATCHED, reason=pd.TEXT_LATCHED), native=True, session_supported=False
+        _view(True, pd.STATE_LATCHED, reason=pd.TEXT_LATCHED), session_supported=False
     )
     assert decided is not None
     assert _shown(decided) == pds.TEXT_LATCHED_STOPS
@@ -797,7 +781,7 @@ def test_a_status_read_carries_the_block_it_was_given(monkeypatch, tmp_path: Pat
     monkeypatch.setattr(pds, "view", view)
     # The document is built for a fixed computer, never from the suite's own session.
     monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
-    monkeypatch.setattr(setup, "_session", lambda _platform, _kind: _NO_SESSION)
+    monkeypatch.setattr(setup, "_session", lambda _platform: _NO_SESSION)
     doc = setup.get_setup_status(tmp_path)
     assert seen == [keystone] and doc["private_desktop"] == _view(False).block
 
@@ -805,11 +789,11 @@ def test_a_status_read_carries_the_block_it_was_given(monkeypatch, tmp_path: Pat
 # Start and Stop.
 
 
-def test_start_turns_the_key_on_with_the_native_driver(owner, saved) -> None:
+def test_start_turns_the_key_on_and_keeps_every_other_key(owner, saved) -> None:
     keystone = {"enabled": True, "driver": "auto", "allowed_apps": ["gedit"]}
     assert pds.start(lambda: dict(keystone)) == ""
     assert saved == [
-        {"enabled": True, "driver": "native", "allowed_apps": ["gedit"], "virtual_desktop": True}
+        {"enabled": True, "driver": "auto", "allowed_apps": ["gedit"], "virtual_desktop": True}
     ]
     assert owner.fresh == [True] and owner.started == [pd.TRIGGER_OWNER]
 
@@ -836,8 +820,8 @@ def test_start_refuses_where_the_desktop_could_not_run(owner, saved, offer, text
 
 def test_start_with_the_key_on_asks_for_a_start_without_an_offer(owner, saved, monkeypatch):
     monkeypatch.setattr(owner, "offer", _never)
-    assert pds.start(lambda: {"virtual_desktop": True, "driver": "auto"}) == ""
-    assert saved == [{"virtual_desktop": True, "driver": "native"}]
+    assert pds.start(lambda: {"virtual_desktop": True}) == ""
+    assert saved == [{"virtual_desktop": True}]
     assert owner.started == [pd.TRIGGER_OWNER]
 
 
@@ -852,7 +836,7 @@ def test_start_needs_the_gateways_owner_on_linux(owner, saved, monkeypatch) -> N
     assert owner.ensured == []
 
 
-def test_stop_turns_the_key_off_and_keeps_the_driver(saved, monkeypatch) -> None:
+def test_stop_turns_the_key_off_and_keeps_every_other_key(saved, monkeypatch) -> None:
     monkeypatch.setattr(pd, "gateway_owner", lambda: None)
     pds.stop(lambda: {"enabled": True, "driver": "native", "virtual_desktop": True})
     assert saved == [{"enabled": True, "driver": "native", "virtual_desktop": False}]
@@ -941,7 +925,7 @@ def test_a_refused_action_keeps_the_problem_the_private_desktop_decided(
     actions, owner, monkeypatch, action, cause, text
 ) -> None:
     """Only the text changes, so the dialog keeps the private desktop's view, never the
-    driver's error view, whose Reset removes the open-source driver's install."""
+    driver's error view, whose Reset forgets the desktop check."""
     actions.keystone = {"enabled": True, "virtual_desktop": True}
     monkeypatch.setattr(setup, "get_setup_status", _crash_loop_doc)
     if cause == "pending":
@@ -1074,7 +1058,7 @@ def test_the_check_starts_the_private_desktop_and_says_its_own_no_target(
         return desktop_check.CheckOutcome(False, no_target)
 
     monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
-    monkeypatch.setattr(setup, "_keystone", lambda: {"driver": "native"})
+    monkeypatch.setattr(setup, "_keystone", lambda: {})
     monkeypatch.setattr(setup, "_native_linux_session", lambda: _PRIVATE_SESSION)
     monkeypatch.setattr(pd, "wanted", lambda state=None: True)
     monkeypatch.setattr(backend_mod, "get_shared_backend", lambda: object())

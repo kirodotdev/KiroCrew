@@ -16,8 +16,9 @@ import { CrewMemberMark } from '../components/CrewMemberMark'
 import { registerBuiltinSurface } from './registry'
 import { BUILTIN_SURFACE_NAV, CAPABILITY_SUB_ITEM_NAV, capabilitySubItemNav } from './surfaceData'
 import { selectSubagentActivityCount } from '../store/chatSlice'
-import { isSilencedNote } from '../store/notificationsSlice'
+import { noteCountsUnread, waitingNoteCount } from '../components/notifications/notificationInboxCount'
 import type { RootState } from '../store'
+import type { SurfaceCountInputs } from './registry'
 
 /** Task Runner's rail mark: a theme-painted SVG, inlined by `AppIcon` like an app's. */
 const TASK_RUNNER_ICON_URL = '/app-assets/projects/icon.svg'
@@ -35,9 +36,20 @@ const CHANNELS_ICON_URL = '/app-assets/channels/icon.svg'
 // a `(n)` in the title that no surface the user can open accounts for: the bell
 // omits it and the feed keeps silenced rows behind the muted disclosure, so
 // there is nothing to click that would clear it.
-const selectUnacknowledgedNotificationCount = createSelector(
+//
+// With Smart notification on it counts only what waits (waiting
+// notes and live approval rows), so unread notes from before the preview was
+// turned on hold no number up. The setting comes in as `inputs`, from a host
+// subscribed to it: read here, a flip would leave the count stale until some
+// unrelated dispatch, since this selector answers the same root state from cache.
+export const selectUnacknowledgedNotificationCount = createSelector(
   (s: RootState) => s.notifications.items,
-  items => items.filter(n => !n.acked && !isSilencedNote(n)).length,
+  (s: RootState) => s.notifications.retiredApprovals,
+  (s: RootState) => s.notifications.dismissFailed,
+  (_s: RootState, inputs: SurfaceCountInputs) => inputs.smartNotification,
+  (items, retiredApprovals, dismissFailed, inbox) => inbox
+    ? waitingNoteCount(items, { retiredApprovals, dismissFailed })
+    : items.filter(n => noteCountsUnread(n, false)).length,
 )
 
 // ── Main ───────────────────────────────────────────────────────────────────

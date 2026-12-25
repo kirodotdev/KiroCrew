@@ -155,6 +155,9 @@ _MODIFIER_CHOICES: dict[str, tuple[int, ...]] = {
 MODIFIER_ORDER = ("ctrl", "alt", "shift", "win")
 _MODIFIER_LABELS = {"shift": "Shift", "ctrl": "Ctrl", "alt": "Alt", "win": "Super"}
 
+#: Modifiers that make a key press a shortcut, which types no text.
+_SHORTCUT_MODIFIERS = frozenset({"ctrl", "alt", "win"})
+
 UNHOLDABLE_MODIFIERS: dict[str, str] = {
     "capslock": (
         "'capslock' cannot be used as a modifier on Linux: pressing Caps Lock toggles a "
@@ -369,6 +372,20 @@ def _canonical(keysym: int) -> int:
     return _LEGACY_KEYSYMS.get(keysym, keysym)
 
 
+def _is_non_latin_letter(keysym: int) -> bool:
+    """Whether canonical *keysym* is a letter, or a vowel sign, of a non-Latin script.
+
+    Of the combining marks only one that Unicode names a vowel sign: a tone mark or an
+    accent is no letter.
+    """
+    code = keysym - _UNICODE_KEYSYM
+    if not 0xFF < code <= 0x10FFFF:
+        return False
+    char = chr(code)
+    kind, name = unicodedata.category(char)[0], unicodedata.name(char, "LATIN")
+    return (kind == "L" and "LATIN" not in name) or (kind == "M" and "VOWEL SIGN" in name)
+
+
 def _is_keypad(keysym: int) -> bool:
     return _KEYPAD_FIRST <= keysym <= _KEYPAD_LAST
 
@@ -474,6 +491,27 @@ class Keymap:
         if group not in (0, 1) or not keysym:
             return None
         return self._lookup_index(group, numlock).get(_canonical(keysym))
+
+    def shortcut_lookup(
+        self, keysym: int, *, group: int, numlock: bool, shift: bool
+    ) -> tuple[int, bool] | None:
+        """:meth:`lookup` for a chord, in the other layout when *group* lacks *keysym*.
+
+        An app matches a shortcut against each layout of the pressed key, so Ctrl and
+        the ``s`` key saves while a Cyrillic layout is active. The other layout's key
+        is taken only when, with *shift* as the chord holds it, the active one types a
+        non-Latin letter there: a key that types a Latin letter, a digit or a sign, or
+        is a named key, could be read as another chord than the one asked for.
+        """
+        found = self.lookup(keysym, group=group, numlock=numlock)
+        if found is not None:
+            return found
+        found = self.lookup(keysym, group=1 - group, numlock=numlock)
+        if found is None:
+            return None
+        keycode, needs_shift = found
+        typed = self._levels(keycode, group)[needs_shift or shift]
+        return found if _is_non_latin_letter(typed) else None
 
     def modifier_bit(self, keycode: int) -> int:
         """The state bit pressing *keycode* sets, or 0 when it is no modifier."""
@@ -890,6 +928,10 @@ def send_chord(
     such as the AltGr ``@`` of a German layout, refuses; it is never sent as Shift
     and the US key.
 
+    A chord that holds Ctrl, Alt or Super may take its key from the other layout
+    (:meth:`Keymap.shortcut_lookup`); the layout itself stays as it is. A bare or
+    shifted key is text, so it follows the active layout alone.
+
     Every name is resolved before the first press, so a refusal sends nothing.
     """
     for name in spec.modifiers:
@@ -906,7 +948,10 @@ def send_chord(
     if keysym is None:
         raise InputRefused(missing)
     before, group, numlock = _keyboard_state(conn, km)
-    found = km.lookup(keysym, group=group, numlock=numlock)
+    if held & _SHORTCUT_MODIFIERS:
+        found = km.shortcut_lookup(keysym, group=group, numlock=numlock, shift="shift" in held)
+    else:
+        found = km.lookup(keysym, group=group, numlock=numlock)
     if found is None:
         raise InputRefused(missing)
     keycode, needs_shift = found

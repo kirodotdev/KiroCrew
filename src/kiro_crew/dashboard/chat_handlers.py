@@ -164,7 +164,6 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
     _send_harness_command,
-    _sweep_stale_permissions,
     api_chat,
 )
 from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
@@ -282,6 +281,10 @@ from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     _composer_locked_answer,
     _send_id_of,
     _settle_send_race,
+    _wait_over_refusal,
+    late_wait_over_refusal,
+    retire_answered_card,
+    steered_answer,
 )
 from kiro_crew.dashboard.chat_api.session_relaunch import (  # noqa: F401
     _report_reload_respawn,
@@ -304,6 +307,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     _shared_crew_teammate,
     _still_owning,
     _sweep_pending_approvals,
+    _sweep_stale_permissions,
     api_chat_mode,
     apply_approval_mode,
     deny_session_approval_caller,
@@ -687,6 +691,7 @@ from kiro_crew.dashboard.request_priority import owner_start_priority  # noqa: F
 from kiro_crew.dashboard.session_approval_refusal import (  # noqa: F401 -- read by chat_api.slot_approval
     session_approval_refusal,
 )
+from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SessionFolderError,
     create_session_folder,
@@ -964,6 +969,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         "noteId",
         "noteRowFor",
         CARD_ORIGIN_META_KEY,
+        DELIVERY_ID_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,

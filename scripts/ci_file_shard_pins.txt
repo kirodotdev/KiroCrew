@@ -2572,7 +2572,6 @@
 3 test/test_computer_use_check_record.py
 5 test/test_computer_use_cli.py
 4 test/test_computer_use_cli_coverage.py
-6 test/test_computer_use_cua_backend.py
 8 test/test_computer_use_cursor_motion.py
 3 test/test_computer_use_desktop_agent_addressed.py
 4 test/test_computer_use_desktop_agent_approvals.py
@@ -2587,11 +2586,6 @@
 7 test/test_computer_use_dispatch_pool.py
 3 test/test_computer_use_display_awake.py
 8 test/test_computer_use_drag_path.py
-4 test/test_computer_use_driver_blocked.py
-3 test/test_computer_use_driver_install.py
-8 test/test_computer_use_driver_lifecycle.py
-5 test/test_computer_use_driver_runtime_boundary.py
-1 test/test_computer_use_driver_supervisor.py
 8 test/test_computer_use_effect.py
 5 test/test_computer_use_enable_state.py
 3 test/test_computer_use_ffi.py
@@ -2697,7 +2691,6 @@
 4 test/test_computer_use_uia_timeouts.py
 5 test/test_computer_use_unix_listener.py
 2 test/test_computer_use_unsupported.py
-7 test/test_computer_use_upstream_retirement_texts.py
 5 test/test_computer_use_walk_stop.py
 5 test/test_computer_use_what_comes_forward.py
 4 test/test_computer_use_window_change.py

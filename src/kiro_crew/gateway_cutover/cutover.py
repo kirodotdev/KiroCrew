@@ -455,6 +455,7 @@ async def _make_live_inner(
     the path (its own codes, ``unknown_path`` among them) and it still exists
     (``missing_path``); NOT inside a pod, fail-CLOSED on indeterminate pod status
     (``pod`` / ``pod_indeterminate``); not already live (``already_live``); the
+    running live service is not another gateway's (``not_live_gateway``); the
     worktree has its own executable venv entry point
     (``live_target.target_bin``: ``.venv/bin/kirocrew``, or
     ``.venv/Scripts/kirocrew.exe`` on Windows; else Provision -> ``missing_venv``
@@ -820,6 +821,17 @@ async def _make_live_inner(
             ),
         }
 
+    # Set when the manual command would restart another gateway, so no cutover may end
+    # by naming it. Placed after the cancel above, which touches only this gateway's own
+    # pointer. The foreground restart names this gateway's port, so it is still tried.
+    not_ours: dict | None = None
+    if not can_restart and await service._manual_restart_hits_another_gateway(unit_status):
+        code = backends.STATUS_NOT_LIVE_GATEWAY
+        error = await _off(subprocess_executor(), _plan._make_live_status_error, code)
+        not_ours = {"ok": False, "code": code, "error": error}
+        if foreground is None:
+            return not_ours
+
     # The checkout's own venv entry point, the one ``live_target.validate`` and the
     # gateway's re-exec use: ``.venv/Scripts/kirocrew.exe`` on Windows.
     kcbin = live_target.target_bin(real)
@@ -1086,6 +1098,9 @@ async def _make_live_inner(
                         "plan": plan,
                         "start_id": start_id,
                     }
+                if not_ours is not None:
+                    # No command could finish this stage, so it does not stay.
+                    return {**not_ours, "rolled_back": await _unwind()}
                 # FAIL SAFE: the spawn was never established, so nothing has
                 # been signalled and the gateway is untouched. The pointer
                 # stays staged (it is written and correct) and the operator

@@ -29,7 +29,9 @@ from kiro_crew.apps.manager_records import (
 from kiro_crew.apps.manifest_sections import Permissions
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.config.loader import KiroCrewAgentConfig
-from kiro_crew.dashboard import app_bot_wake, create_rate_limit, mate_thread_wakes
+from kiro_crew.dashboard import app_bot_wake, create_rate_limit
+from kiro_crew.dashboard import crew_api_owner_bot_wake as owner_wake
+from kiro_crew.dashboard import mate_thread_wakes
 from kiro_crew.dashboard.handlers import member_goals as goals_handlers
 from kiro_crew.dashboard.handlers import members as m
 from kiro_crew.testing.wait import await_until
@@ -385,6 +387,7 @@ def wake_world(monkeypatch):
     dispatched: list[dict] = []
     monkeypatch.setattr(m, "_resolve", lambda _cfg, _slug: CREW)
     monkeypatch.setattr(m, "_thread_key", lambda _slug, _name: key)
+    monkeypatch.setattr(owner_wake, "_chat_key", lambda _cfg, _name: key)
 
     async def _loaded(_state, _key):
         return ""
@@ -542,6 +545,44 @@ async def test_a_held_wake_is_dropped_once_the_app_loses_the_bot(wake_world, mon
     await _flushed(state, slot, "the turn-end flush")
     assert dispatched == []
     assert mate_thread_wakes.app_wakes(state) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_grant_taken_away_while_the_bots_chat_is_read_starts_no_turn(
+    wake_world, monkeypatch
+):
+    state, slot, dispatched, _clock = wake_world
+
+    def _untick_meanwhile(_slug, _key):
+        monkeypatch.setattr(bot_grants, "app_granted_bots", lambda _a: ())
+        return False
+
+    monkeypatch.setattr(app_bot_wake, "left_chat", _untick_meanwhile)
+    assert await app_bot_wake.request_wake(state, APP, SLUG, "a") == app_bot_wake.STARTED
+    await _flushed(state, slot, "the flush that finds the grant gone")
+    assert dispatched == []
+    assert mate_thread_wakes.app_wakes(state) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_report_that_arrives_while_the_grant_is_read_goes_first(wake_world, monkeypatch):
+    state, slot, dispatched, _clock = wake_world
+    loop, reported = asyncio.get_running_loop(), []
+
+    async def _report():
+        mate_thread_wakes._record_report(state, slot.key, "worker-1", "Worker", "finished")
+
+    def _report_meanwhile(_slug, _key):
+        if not reported:
+            reported.append(True)
+            asyncio.run_coroutine_threadsafe(_report(), loop).result(30)
+        return False
+
+    monkeypatch.setattr(app_bot_wake, "left_chat", _report_meanwhile)
+    assert await app_bot_wake.request_wake(state, APP, SLUG, "a") == app_bot_wake.STARTED
+    await _flushed(state, slot, "the flush that finds a report")
+    assert [d["actor"] for d in dispatched] == ["gateway"]
+    assert mate_thread_wakes.app_wakes(state) == {slot.key: {APP: ["a"]}}
 
 
 @pytest.mark.asyncio
