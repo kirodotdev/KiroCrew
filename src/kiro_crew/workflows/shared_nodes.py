@@ -362,6 +362,20 @@ async def _acquire_step_session(
     effort_kwargs = effort_kwargs or {}
     backend_kwargs = backend_kwargs or {}
     cfg = await _load_config()
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew import fabric_session_verdict as verdict
+
+        # A step names its own agent, so the chat's own answer does not cover it. Read
+        # before the place is taken: nothing may await between the two below.
+        step_facts = await verdict.child_facts(
+            sessions,
+            parent_session_key,
+            key,
+            agent=agent or _DEDICATED_DEFAULT_AGENT,
+            work_dir=cwd,
+        )
     runtime = (
         None
         if owning_app
@@ -379,6 +393,8 @@ async def _acquire_step_session(
             step_key=key,
         )
     )
+    if runtime_fabric_on() and not verdict.rides_parent(sessions, parent_session_key, step_facts):
+        runtime = None  # the engine's own MCP servers or its joined tool list forbid it
     # No await between the cap check above and this reservation.
     if runtime is not None:
         # The agent a dedicated start with no agent runs, never the chat's own:
@@ -435,11 +451,17 @@ async def _acquire_step_session(
             # workspace binding): that start carried no model or env, so it is
             # replaced by the dedicated start this step would have had.
             forget(key)
+            if runtime_fabric_on():
+                from kiro_crew.workflow_memory_fabric import parent_of, relink
+
+                run = parent_of(key)
             try:
                 sessions.release(key, cleanup=True)
                 await sessions.destroy(key)
             except Exception:
                 logger.debug("workflow step %s: replacing a fallback start failed", key)
+            if runtime_fabric_on():
+                relink(key, run)  # the release dropped it: the step borrows its run's slot
     return await sessions.get_or_create(
         key,
         agent=agent,

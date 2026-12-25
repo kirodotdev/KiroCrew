@@ -187,13 +187,23 @@ def turn_block(
     member: str = "",
     *,
     rebuilt: bool = False,
+    project: str | Path | None = None,
 ) -> str:
     """The ``[WORKER MCP]`` block this turn's prompt carries, or ``""``.
 
     *rebuilt*: this turn's context window is a new one, so the record of what an
     earlier window was told is dropped and the block is sent again. Otherwise it
     is sent only when the worker's rows differ from the ones told.
+
+    *project* is the turn's, read only with the Runtime Fabric on
+    (:mod:`kiro_crew.fabric_worker_mcp`, its block).
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        from kiro_crew.fabric_worker_mcp import turn_block_on  # noqa: PLC0415
+
+        return turn_block_on(self, session_key, agent, member, rebuilt=rebuilt, project=project)
     if not session_key or session_key.startswith("subagent:"):
         return ""
     key = self._cap_memo_key(session_key)

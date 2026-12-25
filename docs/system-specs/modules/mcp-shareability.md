@@ -179,6 +179,19 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   The gateway start's pass widens the set it hands the wrapping sites (not the
   fingerprint) with the folder users and the session-label opt-ins, named by
   their routed spelling ("Auto-share at gateway start", below).
+  With the runtime fabric on, a server that the roots rule takes out of the set
+  keeps its target in the daemon and its env sidecar
+  (`rewriter_fabric.AttachedTargets`). No overlay names its stub, so a new session
+  starts its own copy as before. An engine session opened earlier still holds the
+  stub, re-attaches after the broker restart and gets a private backend when the
+  launch has a retreat code; its held calls are sent there once. With the switch off
+  the daemon has no target for that stub, and its call fails with "stopped being
+  shared". A server that another rule keeps per chat (the edition's list, a folder
+  user, a session-label opt-in) keeps no target. A pass with such a server never
+  comes from the cache, since the target can be read from no overlay. A kept target
+  does not count as shared: the memory reading (`GET /api/mcp-gateway/footprint`) takes
+  a server as shared for new chats only when an overlay names its stub
+  (`rewriter_fabric.mounted_stems`), so it offers no reload that could not help.
   Config hints such as a `.` argument are not read; an unknown server is asked.
 
 The answer only gates routing today. Whether `work_dir` joins the pool signature
@@ -197,6 +210,20 @@ the one per-caller hook on the forward path):
   can reach the socket, so a claim from any other sender updates identities as
   before but its folder is ignored. The stub's register frame
   never names it. Only an absolute path is kept.
+  A session on the HTTP front also carries it on its `http_grant` frame, which
+  gatewayd takes only from its owner pid (`http_front.apply_grant`). A first
+  grant writes it like a claim: it follows its own start's claim. A re-grant
+  after a restart replays a frame from memory, so it records the folder only
+  when the session has none yet (`if_unknown`) and never replaces a newer
+  claim's. A call served from the grant is then scoped even when the claim was
+  not applied: a first-start claim that timed out, or a restart whose claims
+  replay stopped, since the re-grant replays the frame
+  (`test_mcp_http_grant_folder.py`). Each entry keeps the runtime pid and start
+  id the claim or grant named; past 512 entries only a session whose runtime is
+  gone loses its folder, so a live session in a long turn keeps it however many
+  others claim meanwhile, up to the table's hard ceiling of 65,536 entries (`live_bound`, in
+  [mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md)). With the runtime
+  fabric off the table holds at most 512, as on main: past it the oldest goes, live or not.
 - **Tool scopes** are learned from the backend's own complete `tools/list`
   answers. A tool is confinable when its schema is readable and it has no
   command or URL argument. A server is confinable when every tool is. A stub
@@ -270,6 +297,13 @@ the one per-caller hook on the forward path):
   stub attaches, so the chat's folder is seeded first
   (`seed_caller_folder`, from `daemon/replacement.py`) and a roots request
   during the replayed handshake is answered, not declined.
+  With the runtime fabric on, a local chat is also named to the backend before its
+  stub attaches (`connection_fabric.name_caller`, on first attach and on a respawn).
+  A front session opened ahead sends its first frame about 0.5 s after it attaches.
+  Unnamed for that time it counted as not local, so a server that asked for its
+  roots then was refused, recorded `unroutable_server_request` and was withdrawn
+  from sharing. A chat that is not local, or has no session yet, is still named by
+  its first frame.
 - **Protocol 2026-07-28** has no handshake and no `roots/list`, so a server
   given no folder can never receive one there (server-filesystem 2.4.1 refuses
   every call). The gateway answers a stub's `server/discover` on a third-party
@@ -371,8 +405,42 @@ own copy through the hazard retreat. chrome-devtools-mcp started directly on its
 saved profile folder (its default, or `--userDataDir`) stays shared: Chrome
 refuses a second copy on that folder, so only the first chat would have a browser.
 `--isolated` in its arguments gives each chat its own copy. Tabs a departed chat left open
-stay until the backend goes (shortcut: closed on detach once a detach can queue
-work on the gate).
+stay until the backend goes. With the runtime fabric on, those the chat opened are closed
+(`mcp_gateway/tab_tenancy_fabric.py`) once none of the chat's connections has been
+attached for 120 s, so a config change or a move to another engine keeps its page. Nobody
+asks for that close, so it takes only a tab that is certainly the chat's, and each of these
+leaves a tab open:
+
+- a browser the server did not start, or one with a window, where the tab may be a
+  person's. The launch decides (`starts_its_own_browser`): it must be playwright-mcp with
+  `--headless` and only options from a closed list. `--cdp-endpoint`, `--extension`,
+  `--endpoint`, `--config`, a script around the server and an option not on the list each
+  keep every tab of that browser, as does a key Playwright reads (`PLAYWRIGHT_MCP_*`,
+  `PWDEBUG`, `SELENIUM_*`, also under npm's config names). No attach option is looked for by
+  name, so a new one needs no entry. A server that picks headless itself, on a Linux host
+  with no display, is not on the list either;
+- a tab of the default context. The browser opens the first one itself, at the gateway's
+  first listing, and nothing tells it from one a person had open. So the first chat of
+  each browser process leaves its page until the backend goes, as with the fabric off;
+- every tab of a chat where the gateway did not see each one opened. It counts the tabs it
+  makes for the chat and those of the chat's own `new` and `close`; a listing with another
+  number (a popup, a page that closed itself) ends the count (`listed`). One tab gone and
+  another come between two listings is not seen: both are in the chat's own context.
+
+The close is one call at the gate, made for the chat (`close_departed`): each tab is made
+current, checked to be the chat's and the browser's last, and closed by its number, and the
+chat whose tab the browser goes to then is put back on the one it was on. The tabs tool takes
+only a number, and when a page closes itself each later one moves down, so a number read a
+moment ago can name another chat's tab. The last number cannot: once that tab, or one before
+it, is gone, it names none, the browser refuses the close and the tab stays (only a tab that
+also opens in that moment could take the number). A tab with another chat's behind it stays
+too, and is looked at again when the gateway sees a tab of that browser close. It stops
+when the chat is attached again, and with tab tenancy switched off it sends no close. A
+chat with nothing to close is not listed for, since a listing would start the browser. A
+chat that comes back after its tabs were closed is
+told so once, in the answer to its next call. A
+tabs tool offers no way to end a context, so an empty one stays, with its cookies, until
+the backend goes (`test_mcp_tab_close_fabric.py`).
 
 ## Session-bound by construction, which is not the same as "ours"
 

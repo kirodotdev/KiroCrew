@@ -201,6 +201,22 @@ async def open_task_session(
     rule ``kiro_crew.start_priority``), after the Kiro account check
     (:meth:`_acquire_after_identity_check`). *runtime*: a live process the
     caller chose instead (``SessionAllocationService.open_task_session``)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew import claims_fabric  # noqa: PLC0415 -- on only
+
+        return await claims_fabric.open_task_session(
+            self,
+            parent_session_key,
+            session_key,
+            agent=agent,
+            cwd=cwd,
+            approval_policy=approval_policy,
+            _won_race_retries=_won_race_retries,
+            start_priority=start_priority,
+            runtime=runtime,
+        )
     async with self._acquire_after_identity_check(identity_checked=False):
         return await self._allocation_boundary().open_task_session(
             parent_session_key,

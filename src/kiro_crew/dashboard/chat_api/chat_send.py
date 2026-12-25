@@ -5,6 +5,7 @@ human send asks for.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -14,6 +15,7 @@ from aiohttp import web
 from kiro_crew import chat_names, turn_timing
 
 if TYPE_CHECKING:
+    from kiro_crew.dashboard.chat_api.send_prep import _send_harness_command
     from kiro_crew.dashboard.chat_handlers import (
         _CREATABLE_MODES,
         _CREW_PERSON_STEER,
@@ -36,12 +38,10 @@ if TYPE_CHECKING:
         _arm_pending_reset_retry,
         _build_stream_chunk,
         _channel_pin_refusal,
-        _ChatSlot,
         _committed_if_accepted,
         _composer_locked_answer,
         _deny_app_session_settings,
         _emit_agent_assignment,
-        _forwards_harness_command,
         _history_key_for,
         _loading_refusal,
         _maybe_auto_title,
@@ -72,7 +72,6 @@ if TYPE_CHECKING:
         effective_session_key,
         fork_title_pending,
         hold_crew_steer,
-        is_claude_code,
         is_registered_agent_name,
         knowledge_meta,
         late_wait_over_refusal,
@@ -116,24 +115,6 @@ if TYPE_CHECKING:
         warn_if_not_durable,
         write_sse_or_abort,
     )
-
-
-async def _send_harness_command(message: str, state: DashboardState, slot: _ChatSlot) -> str:
-    """The harness slash command *message* opens with, or ``""`` for plain text.
-
-    The same predicate the runner forwards on (``_forwards_harness_command``), so
-    what this refuses is exactly what would reach the harness as a command. The
-    config is read only for a first word that starts with ``/``.
-    """
-    first_word = message.split()[0] if message.strip() else ""
-    if not first_word.startswith("/"):
-        return ""
-    cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    cc_provider = is_claude_code(cfg.agent.provider)
-    forwarded = await _forwards_harness_command(
-        state, effective_session_key(slot), first_word, cc_provider=cc_provider, message=message
-    )
-    return first_word if forwarded else ""
 
 
 async def api_chat(request: web.Request) -> web.StreamResponse:
@@ -541,18 +522,26 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 {"error": "this session is being deleted; try again", "code": "delete_in_flight"},
                 status=409,
             )
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+    if runtime_fabric_on():
+        from kiro_crew.fabric_slot_directory import fresh_scope  # noqa: PLC0415 -- on only
+
+        scope = fresh_scope()
     try:
-        slot = state.get_or_create_slot(
-            slot_name,
-            app=request.get("app", ""),
-            origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
-            mode=requested_mode,
-            memory_mode=requested_memory_mode,
-            # Human request-layer path: a person sending a chat message. The
-            # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
-            # slot an attested cron opens is not a person's and is not counted.
-            count_user_session=_person_send,
-        )
+        with scope:
+            slot = state.get_or_create_slot(
+                slot_name,
+                app=request.get("app", ""),
+                origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
+                mode=requested_mode,
+                memory_mode=requested_memory_mode,
+                # Human request-layer path: a person sending a chat message. The
+                # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
+                # slot an attested cron opens is not a person's and is not counted.
+                count_user_session=_person_send,
+            )
     except ValueError as exc:
         sel().log_api_access(
             caller=request.get("app", ""),
@@ -1229,6 +1218,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if _sender_outside:
             outside_text.note_queued(slot, qid)
         _send_race.commit_request(request, message_id=qid)
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if runtime_fabric_on():
+            logger.info("chat send: queued a send on slot %s as %s", slot.key, qid)  # no text
         # The admission await (a config refresh included, even when admission
         # turns out off) may have outlived the running turn's handoff: the
         # guarded drain starts the entry if the slot went idle meanwhile.

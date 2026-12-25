@@ -963,6 +963,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``.cmd`` or ``.bat`` head starts through the system ``cmd.exe`` on the
         # line ``deploy.engine.aws_spawn_command`` writes, with the same argv.
         "mcp_gateway/backend.py::_spawn_backend_process",
+        # Asks the host's own ``systemctl`` (``trusted_system_bin_quiet``) whether a scope
+        # unit is gone. The unit's name is the one gatewayd minted and recorded for a
+        # copy; nothing an agent chose reaches the argv.
+        "mcp_gateway/backend_record.py::_scope_absent",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
         # ``run`` on base ``asyncio``), used here only to drive the one-shot
         # ``_ping_async`` coroutine from a synchronous CLI path -- ``kirocrew
@@ -1015,6 +1019,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # the operator's agent spec through ``acp/harness/codex.py``. Not sandboxed
         # for the same reason: the relay already runs where codex runs the server.
         "mcp_gateway/stub_fallback.py::_fallback_filtered_child",
+        # The trial start of the direct launch with the runtime fabric on: the same
+        # target command, already vetted as Kiro Crew's own control plane, with
+        # ``--help`` and no session token, to learn whether it starts without the
+        # inherited loader keys. Not sandboxed for the same reason as the two above:
+        # the stub already runs in the session's own sandbox.
+        "mcp_gateway/stub_fallback_fabric.py::_trial_status",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
         # runs the command and env the gateway recorded in an owner-only snapshot
@@ -1023,6 +1033,21 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # match its reference. A spawn only because Windows has no in-place exec;
         # the POSIX path is ``os.execvpe``. It must keep this process's stdio pipe.
         "kas_env_shim.py::_spawn_child",
+        # The KAS lazy MCP launcher's server process (``_Backend.__init__``, the
+        # one spawn among the file's ``__init__``s; the key covers every
+        # ``__init__`` in kas_mcp_lazy.py). The KAS engine, already inside Crew's
+        # sandbox (acp/launch.py's wrap_argv_async), starts the launcher from the
+        # session array, and the launcher starts the argv after its ``--``: the
+        # declared server's own command and args, the env KAS gives that server,
+        # no cwd. Main starts that same argv straight from the engine, in the
+        # same layer, so this adds a process, not an exit from the sandbox. A
+        # stricter chat has its own engine (ChatRuntimeKey keys the tier). No
+        # gateway or gatewayd path runs it: the list ask only connects to a
+        # running launcher's socket.
+        "kas_mcp_lazy.py::__init__",
+        # Same launcher, Windows only: fixed argv ``taskkill /T /F /PID`` on the
+        # pid of its own server child; nothing else reaches the argv.
+        "kas_mcp_lazy.py::_signal_group",
         # The update seam's one read-only git chokepoint: `git config` (the
         # `updates.source` pin's remote, the repo-driver probe, and which remote a
         # branch tracks) and `git ls-remote --get-url`. Fixed list-argv (no
@@ -1264,6 +1289,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # constant unit with only the properties shown as `infinity`. Same
         # trusted systemctl and config-derived integers as the apply above.
         "sandbox_slice.py::_fill_unset_parent_limits",
+        # The sampler's MemoryMax restore of the same unit: `systemctl --user
+        # set-property --runtime <unit> MemoryMax=<N>M MemorySwapMax=0`. Same
+        # trusted systemctl, unit names and config-derived integer as the apply.
+        "sandbox_slice_fabric.py::_write_memory_max",
         # Shared Crew per-principal slices: `systemctl --user set-property
         # --runtime <slice> CPUQuota=<N>% MemoryMax=<N>M MemorySwapMax=0
         # TasksMax=<N>`, `start|stop <slice>` and `is-active <unit>`. The binary
@@ -1280,6 +1309,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Sandboxing it would also be circular: it CONFIGURES the cgroup
         # containment that agent spawns are wrapped in.
         "sandbox_slice.py::_ensure_agent_slice_memory_high",
+        # A clean stop of a gateway with the runtime fabric on (sandbox_slice_fabric): the
+        # slice's two memory lines read, and main's written back. As above: a trusted
+        # systemctl, the fixed kirocrew-agents.slice, and numbers sized from host RAM or the
+        # operator's config; nothing an agent chose.
+        "sandbox_slice_fabric.py::_slice_reads",
+        "sandbox_slice_fabric.py::give_back_main_pair",
         # Fixed `systemd-run --user --scope -p OOMPolicy=continue <true>` from
         # trusted system dirs; nothing agent-influenced.
         "sandbox_slice.py::probe_scope_oom_policy",
@@ -1341,6 +1376,20 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # list-argv element, shell is never enabled, and no cwd is passed.
         "session_scope_reap.py::_scope_active_enter_us",
         "session_scope_reap.py::_systemctl_stop",
+        # A per-chat copy's scope stop. The binary comes only from
+        # platform_compat.trusted_system_bin_quiet("systemctl")'s fixed system
+        # directories; a miss returns without spawning. Argv is fixed
+        # `--user stop <unit>` or `--user show -p LoadState --value <unit>`; the
+        # unit is one separate list-argv element, shell is never enabled, and no
+        # cwd is passed. The unit is either the name this gatewayd minted, read
+        # back from the copy's own argv, or the third field of a
+        # `<socket>.backends` row that matched backend_record._COPY_UNIT
+        # (`\Akirocrew-pc-[0-9a-f]{16}\.scope\Z`); any other field is skipped.
+        # Limit: that record sits in the data home beside the socket and is not
+        # a sealed sandbox leaf, so a process of the same user may be able to
+        # rewrite it; the most a rewritten row does is stop a per-chat copy unit
+        # of this user.
+        "mcp_gateway/per_chat_copy.py::_systemctl",
         # The stale-asset watchdog's re-entry check reads the gateway's own unit:
         # `systemctl [--user] show -p <fixed properties> kirocrew.service`, a fixed
         # argv with no agent input, bounded by a timeout. The binary comes only from

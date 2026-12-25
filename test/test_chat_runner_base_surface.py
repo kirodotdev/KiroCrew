@@ -748,26 +748,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
     ),
     "prompt_assembly": (
         (
-            "_resolve_prompt_mention",
-            "function",
-            "(message: 'str', project_dir: 'Path | None') -> 'tuple[str, str, str]'",
-        ),
-        (
-            "_slot_prompt_project",
-            "function",
-            "(slot: '_ChatSlot', project: 'str | None' = None) -> 'Path | None'",
-        ),
-        (
-            "_surface_prompt_chip",
-            "function",
-            "(state: 'DashboardState', slot: '_ChatSlot', chip: 'str') -> 'None'",
-        ),
-        (
-            "_expand_prompt_mention",
-            "function",
-            "(message: 'str', state: 'DashboardState', slot: '_ChatSlot') -> 'tuple[str, str]'",
-        ),
-        (
             "_expand_dollar_skills",
             "function",
             "(message: 'str', state: 'DashboardState', slot: '_ChatSlot', session_key: 'str', project: 'str') -> 'tuple[str, int]'",
@@ -791,6 +771,28 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_embed_startup_query_off_loop",
             "async function",
             "(builder: 'Any', text: 'str', *, workspace: 'str | None', memory_store: 'str | None') -> 'None'",
+        ),
+    ),
+    "prompt_mentions": (
+        (
+            "_resolve_prompt_mention",
+            "function",
+            "(message: 'str', project_dir: 'Path | None') -> 'tuple[str, str, str]'",
+        ),
+        (
+            "_slot_prompt_project",
+            "function",
+            "(slot: '_ChatSlot', project: 'str | None' = None) -> 'Path | None'",
+        ),
+        (
+            "_surface_prompt_chip",
+            "function",
+            "(state: 'DashboardState', slot: '_ChatSlot', chip: 'str') -> 'None'",
+        ),
+        (
+            "_expand_prompt_mention",
+            "function",
+            "(message: 'str', state: 'DashboardState', slot: '_ChatSlot') -> 'tuple[str, str]'",
         ),
     ),
     "prompt_assembly_frontmatter": (
@@ -1002,7 +1004,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_start_next_queued_turn",
             "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', *, allow_user_during_subagents: 'bool' = False, signout_drain: 'bool' = False, required_queue_id: 'str | None' = None, predecessor_actor: 'str' = '', predecessor_turn_id: 'str' = '', end_batch: 'bool' = False) -> 'bool'",
+            "(state: 'DashboardState', slot: '_ChatSlot', *, allow_user_during_subagents: 'bool' = False, signout_drain: 'bool' = False, required_queue_id: 'str | None' = None, predecessor_actor: 'str' = '', predecessor_turn_id: 'str' = '', end_batch: 'bool' = False, before_dispatch: 'Callable[[], bool] | None' = None) -> 'bool'",
         ),
     ),
     "turn_entry": (

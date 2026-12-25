@@ -84,6 +84,12 @@ def test_any_other_failure_does_not(message):
     assert is_refused_sign_in(message) is False
 
 
+class _Runtime(SimpleNamespace):
+    """A stand-in runtime that, as the real one, can key a weak table."""
+
+    __hash__ = object.__hash__  # type: ignore[assignment]
+
+
 def _handle(begun: list) -> AcpSessionHandle:
     def begin(session_id, name):
         begun.append((session_id, name))
@@ -91,7 +97,7 @@ def _handle(begun: list) -> AcpSessionHandle:
 
     handle = bare_session_handle()
     handle._session_id = "s1"
-    handle._runtime = SimpleNamespace(begin_mcp_sign_in=begin)
+    handle._runtime = _Runtime(begin_mcp_sign_in=begin)
     handle._mcp_sign_in_needed = set()
     handle._mcp_sign_in_wanted = set()
     handle._mcp_sign_in_ask = ""

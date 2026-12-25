@@ -63,6 +63,9 @@ class _Fixture:
             cancel_later=lambda: None,
             exit_now=lambda: self.exits.append(self.clock.t),
             loop_major_faults=lambda _tid: None,
+            # A wedged loop thread's progress is flat. Read for real (the fabric's busy
+            # deferral, on), any other thread taking the GIL moves this one's switches.
+            loop_progress=lambda _tid: 0,
             log=log,
             host_stalled=(lambda: self.stalled) if reader else None,
             desktop_hosted=desktop_hosted,
@@ -300,3 +303,67 @@ def test_the_gateway_wires_the_psi_reader_and_the_desktop_flag(
     asyncio.run(server._open_loop_watchdog({}))
     assert built[0]["host_stalled"] is host_memory_stalled
     assert built[0]["desktop_hosted"] is desktop
+
+
+def _windows_off_kwargs(monkeypatch, server, recorder) -> set[str]:
+    """The arguments main's Windows branch passes: the same build with the switch off."""
+    import asyncio
+
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+
+    built: list[dict[str, object]] = []
+    monkeypatch.setattr(recorder, "__init__", lambda self, **kw: built.append(kw))
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
+    asyncio.run(server._open_loop_watchdog({}))
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
+    return set(built[0])
+
+
+@pytest.mark.parametrize("desktop", [False, True], ids=["browser", "desktop"])
+@pytest.mark.parametrize("fabric", [False, True], ids=["fabric-off", "fabric-on"])
+def test_windows_takes_the_page_fault_reader_only_with_the_fabric_on(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, fabric: bool, desktop: bool
+) -> None:
+    """On Windows the process page-fault deferral is the runtime fabric's; off, the
+    gateway builds main's watchdog there, the PSI reader and desktop flag included."""
+    import asyncio
+
+    from kiro_crew.dashboard import server
+    from kiro_crew.dashboard.loop_watchdog import (
+        host_memory_stalled,
+        read_process_pagefaults_under_pressure,
+    )
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    else:
+        monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
+    built: list[dict[str, object]] = []
+
+    class _Recording:
+        def __init__(self, **kwargs: object) -> None:
+            built.append(kwargs)
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+    monkeypatch.setattr(server, "sweep_stale_dumps", lambda: None)
+    monkeypatch.setattr(server, "rotate_dumps", lambda: None)
+    monkeypatch.setattr(server, "open_dump_file", lambda: None)
+    monkeypatch.setattr(server, "LoopStallWatchdog", _Recording)
+    monkeypatch.setattr(server, "load_loop_stall_exit_after", lambda _e: 25)
+    monkeypatch.setattr(server, "hosted_by_desktop", lambda: desktop)
+    monkeypatch.setattr(server, "register_pre_exec_stop", lambda *_a: None)
+    asyncio.run(server._open_loop_watchdog({}))
+    if fabric:
+        off_kwargs = _windows_off_kwargs(monkeypatch, server, _Recording)
+        assert built[0]["loop_major_faults"] is read_process_pagefaults_under_pressure
+        assert built[0]["host_stalled"] is host_memory_stalled
+        assert built[0]["desktop_hosted"] is desktop
+        assert callable(built[0]["reasons"])
+        assert "tree_hold" in built[0]
+        assert set(built[0]) == {*off_kwargs, "loop_major_faults"}
+    else:
+        assert "loop_major_faults" not in built[0]
+        assert built[0]["host_stalled"] is host_memory_stalled
+        assert built[0]["desktop_hosted"] is desktop

@@ -25,6 +25,7 @@ from aiohttp import web
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway import footprint, footprint_probe
 from kiro_crew.mcp_gateway.launch_approval import refused_servers, target_env_stem, target_stem
@@ -190,6 +191,17 @@ async def api_mcp_gateway_footprint(request: web.Request) -> web.Response:
         )
         if adopted_stems is not None:
             routed &= adopted_stems
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import rewriter_fabric  # noqa: PLC0415 -- on only
+            from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
+
+            # The daemon also holds the target of a server withdrawn for asking for roots,
+            # for the stubs already attached: a reload moves no chat onto that one.
+            def mounted() -> Any:  # the config load stats its files: off the loop too
+                overlay_dir = resolve_overlay_dir(KiroCrewConfig.load().mcp_gateway.overlay_dir)
+                return rewriter_fabric.mounted_stems(overlay_dir)
+
+            routed &= await asyncio.to_thread(mounted)
     refused = await asyncio.to_thread(refused_servers)
     specs = await asyncio.to_thread(_specs, enabled, refused, routed)
 

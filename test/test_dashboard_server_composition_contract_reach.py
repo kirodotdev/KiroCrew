@@ -935,6 +935,23 @@ _API_ELSEWHERE = tuple("""
     T:warm_own_host_names
     """.split())
 
+#: The boot step the runtime fabric adds that runs with the switch off too, after the step
+#: of main's boot it follows: ``_kick_tab_index_warm``, which returns at once off
+#: (``server_runtime.maintenance._kick_tab_index_warm``). Every other step the fabric adds
+#: is a binder call of one of its routes (:data:`_FABRIC_ROUTES`), made only on. Both are
+#: applied to main's tuples above at test time, so a step main adds there reaches the
+#: expectation of either state with no edit here.
+_FABRIC_BOOT_STEP = ("_kick_connections_warm_scavenge", "_kick_tab_index_warm")
+
+
+def _with_the_fabric_step(boot: tuple[str, ...]) -> tuple[str, ...]:
+    """Main's boot chain *boot* with :data:`_FABRIC_BOOT_STEP` after its anchor."""
+    anchor, step = _FABRIC_BOOT_STEP
+    assert boot.count(anchor) == 1, f"main's boot calls {anchor} {boot.count(anchor)} times"
+    at = boot.index(anchor) + 1
+    return (*boot[:at], step, *boot[at:])
+
+
 #: Done callbacks of tasks the boot creates, whose position depends on when a worker
 #: thread finishes rather than on the boot's own order.
 _TIMING_DEPENDENT = frozenset({"_own_host_warm_done", "_log_prewarm_outcome"})
@@ -987,6 +1004,55 @@ def _install_trace(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             wrapped = functools.wraps(value)(_sync)
         monkeypatch.setattr(server, name, wrapped)
     return trace
+
+
+#: The route binders the MCP route table calls, by server global name: each call binds
+#: one handler without importing its module at boot (``server_runtime.mcp_routes``).
+_BINDERS = ("_deferred", "_deferred_work_ledger", "_deferred_instances")
+
+
+def _record_binds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the handler each binder call binds, in call order.
+
+    Patched before the boot installs its trace, which then wraps these and records each
+    binder call by name in the same order: the n-th binder name in the trace is the call
+    that bound the n-th handler here."""
+    bound: list[str] = []
+
+    def _recording(real: Any) -> Any:
+        @functools.wraps(real)
+        def _bind(*args: Any, **kwargs: Any) -> Any:
+            bound.append(kwargs.get("handler_name") or args[-1])
+            return real(*args, **kwargs)
+
+        return _bind
+
+    monkeypatch.setattr(server, "_deferred", _recording(server._deferred))
+    monkeypatch.setattr(server, "_deferred_work_ledger", _recording(server._deferred_work_ledger))
+    monkeypatch.setattr(server, "_deferred_instances", _recording(server._deferred_instances))
+    return bound
+
+
+def _without_the_fabric_routes(trace: list[str], bound: list[str]) -> list[str]:
+    """*trace* without the binder call of each of :data:`_FABRIC_ROUTES`, which the boot
+    makes once each, from its own task. Where each route sits in the table is
+    :func:`test_the_mcp_route_table_keeps_its_rows_and_order`'s to pin."""
+    fabric = sorted(row.rsplit(" ", 1)[1] for _, row in _FABRIC_ROUTES)
+    calls = [token for token in trace if token.split(":", 1)[-1] in _BINDERS]
+    assert len(calls) == len(bound), "a binder call reached only one of the trace and the record"
+    handlers = iter(bound)
+    kept: list[str] = []
+    taken: list[tuple[str, str]] = []
+    for token in trace:
+        if token.split(":", 1)[-1] in _BINDERS:
+            handler = next(handlers)
+            if handler in fabric:
+                taken.append((token, handler))
+                continue
+        kept.append(token)
+    assert sorted(handler for _, handler in taken) == fabric, taken
+    assert all(":" not in token for token, _ in taken), taken
+    return kept
 
 
 def _own(trace: list[str]) -> tuple[str, ...]:
@@ -1103,13 +1169,14 @@ async def _traced_api(
 
 @pytest.mark.asyncio
 async def test_the_dashboard_boot_keeps_its_chain_hooks_and_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
 ) -> None:
     import test_dashboard_server_startup_coverage as harness
 
     # The pinned chain is the Shared Crew preview boot: without the preview the
     # team-config gate and the Shared Crew hooks are not installed at all.
     monkeypatch.setenv("KIROCREW_SHARED_CREW_PREVIEW", "1")
+    bound = _record_binds(monkeypatch)
     runner, state, boot, teardown = await _traced_dashboard(tmp_path, monkeypatch)
     try:
         app = runner.app
@@ -1117,7 +1184,8 @@ async def test_the_dashboard_boot_keeps_its_chain_hooks_and_order(
         token_auth = [mw for mw in app.middlewares if getattr(mw, "_is_token_auth", False)]
         assert [mw.__name__ for mw in token_auth] == ["middleware"]
         assert _server_hooks(app) == _DASHBOARD_HOOKS
-        assert _own(boot) == _DASHBOARD_BOOT
+        mains = _own(_without_the_fabric_routes(boot, bound))
+        assert mains == _with_the_fabric_step(_DASHBOARD_BOOT)
     finally:
         await runner.cleanup()
         await harness._cancel_stray_tasks()
@@ -1128,19 +1196,63 @@ async def test_the_dashboard_boot_keeps_its_chain_hooks_and_order(
 
 @pytest.mark.asyncio
 async def test_the_headless_boot_keeps_its_chain_hooks_and_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
 ) -> None:
     import test_dashboard_server_startup_coverage as harness
 
     # The pinned chain is the Shared Crew preview boot: without the preview the
     # team-config gate and the Shared Crew hooks are not installed at all.
     monkeypatch.setenv("KIROCREW_SHARED_CREW_PREVIEW", "1")
+    bound = _record_binds(monkeypatch)
     runner, _state, boot, teardown = await _traced_api(tmp_path, monkeypatch)
     try:
         app = runner.app
         _chain_matches(app, _API_CHAIN)
         assert _server_hooks(app) == _API_HOOKS
-        assert _own(boot) == _API_BOOT
+        assert _own(_without_the_fabric_routes(boot, bound)) == _with_the_fabric_step(_API_BOOT)
+    finally:
+        await runner.cleanup()
+        await harness._cancel_stray_tasks()
+    assert _own(teardown) == _API_TEARDOWN
+    assert _elsewhere(boot + teardown) == _API_ELSEWHERE
+
+
+@pytest.mark.asyncio
+async def test_with_the_fabric_off_the_dashboard_boot_is_mains_plus_one_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import test_dashboard_server_startup_coverage as harness
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    monkeypatch.setenv("KIROCREW_SHARED_CREW_PREVIEW", "1")
+    runner, state, boot, teardown = await _traced_dashboard(tmp_path, monkeypatch)
+    try:
+        app = runner.app
+        _chain_matches(app, _DASHBOARD_CHAIN)
+        assert _server_hooks(app) == _DASHBOARD_HOOKS
+        assert _own(boot) == _with_the_fabric_step(_DASHBOARD_BOOT)
+    finally:
+        await runner.cleanup()
+        await harness._cancel_stray_tasks()
+        harness._release_process_handles(state)
+    assert _own(teardown) == _DASHBOARD_TEARDOWN
+    assert _elsewhere(boot + teardown) == _DASHBOARD_ELSEWHERE
+
+
+@pytest.mark.asyncio
+async def test_with_the_fabric_off_the_headless_boot_is_mains_plus_one_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import test_dashboard_server_startup_coverage as harness
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    monkeypatch.setenv("KIROCREW_SHARED_CREW_PREVIEW", "1")
+    runner, _state, boot, teardown = await _traced_api(tmp_path, monkeypatch)
+    try:
+        app = runner.app
+        _chain_matches(app, _API_CHAIN)
+        assert _server_hooks(app) == _API_HOOKS
+        assert _own(boot) == _with_the_fabric_step(_API_BOOT)
     finally:
         await runner.cleanup()
         await harness._cancel_stray_tasks()
@@ -1165,22 +1277,67 @@ def _routes(app: web.Application) -> list[tuple[str, str, str]]:
 #: make every such change rewrite one shared line (see testing-conventions.md
 #: § Merge-safe ratchets and counts).
 _MCP_TABLE_FILE = Path(__file__).resolve().parent / "fixtures" / "dashboard_mcp_route_table.txt"
+#: The runtime fabric's three routes, each after the row of main's table it follows. The
+#: gateway registers them only with the switch on (``mcp_routes._register_mcp_routes``),
+#: so with it on the table is main's file with these added, and a route main adds, moves
+#: or drops in that file reaches the expectation of either state with no edit here.
+_FABRIC_ROUTES = (
+    (
+        "POST /api/work-ledger/record api_work_ledger_record",
+        "POST /api/work-ledger/dispatch api_work_dispatch_batch",
+    ),
+    (
+        "POST /api/work-ledger/report api_work_report",
+        "POST /api/work-ledger/grant-mcp api_work_grant_mcp",
+    ),
+    (
+        "POST /api/agent-ask/open api_agent_ask_open",
+        "POST /api/agent-ask/watch api_agent_ask_watch",
+    ),
+)
 
 
-def test_the_mcp_route_table_keeps_its_rows_and_order() -> None:
+def _recorded(path: Path) -> list[str]:
+    rows = [
+        line
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    ]
+    assert rows, f"{path} holds no rows"
+    return rows
+
+
+def _with_the_fabric_routes(rows: list[str]) -> list[str]:
+    """Main's table *rows* with each of :data:`_FABRIC_ROUTES` after its anchor."""
+    out = list(rows)
+    for anchor, row in _FABRIC_ROUTES:
+        assert out.count(anchor) == 1, f"main's table holds {anchor!r} {out.count(anchor)} times"
+        out.insert(out.index(anchor) + 1, row)
+    return out
+
+
+def test_the_mcp_route_table_keeps_its_rows_and_order(runtime_fabric_on: None) -> None:
+    """The whole table with the runtime fabric on: main's rows and the fabric's three."""
     app = web.Application()
     server._register_mcp_routes(app)
     rows = [" ".join(row) for row in _routes(app)]
-    recorded = [
-        line
-        for line in _MCP_TABLE_FILE.read_text(encoding="utf-8").splitlines()
-        if line and not line.startswith("#")
-    ]
-    assert recorded, f"{_MCP_TABLE_FILE} holds no rows"
-    assert rows == recorded, (
-        f"the MCP route table changed; if on purpose, write these rows to {_MCP_TABLE_FILE}:\n"
+    assert rows == _with_the_fabric_routes(_recorded(_MCP_TABLE_FILE)), (
+        f"the MCP route table changed; if on purpose, write main's rows to {_MCP_TABLE_FILE} "
+        "and a fabric route to _FABRIC_ROUTES. The table with the fabric on:\n" + "\n".join(rows)
+    )
+
+
+def test_with_the_fabric_off_the_mcp_route_table_is_mains(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off, the table is main's file row for row, and none of the fabric's routes is there."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    app = web.Application()
+    server._register_mcp_routes(app)
+    rows = [" ".join(row) for row in _routes(app)]
+    assert rows == _recorded(_MCP_TABLE_FILE), (
+        f"the off MCP route table changed; if on purpose, write these rows to {_MCP_TABLE_FILE}:\n"
         + "\n".join(rows)
     )
+    assert not {row for _, row in _FABRIC_ROUTES} & set(rows)
 
 
 def test_a_literal_mcp_route_precedes_the_pattern_that_would_swallow_it() -> None:

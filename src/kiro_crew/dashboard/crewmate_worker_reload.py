@@ -82,6 +82,20 @@ def _mark(
         _owed(state).pop(key, None)
 
 
+def _with_owed(state: Any, key: str, on_reloaded: OnReloaded | None) -> OnReloaded | None:
+    """*on_reloaded* after the callback *key*'s owed reload was asked with, which this
+    reload does the work of (runtime fabric on: a grant's notice is only told by it)."""
+    before = _owed(state).get(key, ("", None))[1]
+    if before is None or on_reloaded is None or before is on_reloaded:
+        return on_reloaded or before
+
+    def both() -> None:
+        _run_on_reloaded(before, key)
+        _run_on_reloaded(on_reloaded, key)
+
+    return both
+
+
 def _is_busy(state: Any, slot: Any, session_key: str) -> bool:
     from kiro_crew.dashboard.chat_handlers import _switch_target_busy
 
@@ -111,8 +125,11 @@ async def reload_if_idle(
     """
     from kiro_crew.dashboard.chat_handlers import reload_slot_session
     from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.edition_locks import runtime_fabric_on
 
     key = getattr(slot, "key", "")
+    if runtime_fabric_on():
+        on_reloaded = _with_owed(state, key, on_reloaded)
     try:
         if state._slots.get(key) is not slot:
             return GONE

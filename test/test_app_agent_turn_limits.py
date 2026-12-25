@@ -496,3 +496,36 @@ def test_an_attempt_a_retry_abandons_counts_toward_the_credit_cap(monkeypatch) -
     assert controls.stopped == limits.STOP_MAX_CREDITS
     assert controls.credits == pytest.approx(1.2)
     assert provider.cancels == 1
+
+
+def test_the_real_stream_hands_its_floor_and_withdrawal_to_each_permission_request(
+    sel_rows: Any,
+) -> None:
+    """``stream_and_collect`` itself passes both to ``_resolve_permission``: the fake stream
+    the task tests use replaces it, so only the real one shows a dropped keyword."""
+    floors: list[str] = []
+
+    class _Asks(Provider):
+        async def stream(self, _message: str, **_kw: Any) -> Any:
+            yield read("r-floor", "/x")
+            yield read("r-ended", "/y")
+            yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    async def _floor(event: Any) -> tuple[str, str] | None:
+        floors.append(event.request_id)
+        if event.request_id == "r-floor":
+            return "this tool is not on the task's allowlist", limits.MECHANISM_ALLOWLIST
+        return None
+
+    provider = _Asks()
+    run(
+        llm_helpers.stream_and_collect(
+            provider,
+            "x",
+            hooks=Gate(),
+            turn_floor=_floor,
+            turn_withdrawal=lambda: ("the task's grant ended", "turn_withdrawn"),
+        )
+    )
+    assert floors == ["r-floor", "r-ended"]
+    assert (provider.approved, provider.rejected) == ([], ["r-floor", "r-ended"])

@@ -50,6 +50,7 @@ from kiro_crew.acp.client import DEFAULT_MODEL, AcpError
 from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged
 from kiro_crew.acp.types import ACP_BACKENDS_MCP_WIRE_REINJECT, ACP_BACKENDS_MEMBER_DISPATCH
 from kiro_crew.agent_sdk import background_tasks
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -258,6 +259,12 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
 
     person = getattr(old, "kas_folder_hooks_projected", False) is True
+    if runtime_fabric_on():
+        # Before anything is closed: a chat whose agent now has the engine start MCP
+        # servers itself leaves a shared engine, or has them held back on it.
+        from kiro_crew.acp.engine_native_leave import settle_engine_native  # noqa: PLC0415
+
+        await settle_engine_native(self, agent)
     # Whether this apply sent ``session/close``: after it the engine holds nothing
     # of the session, so a failed load cannot fall back to the resident copy.
     closed = False
@@ -265,6 +272,11 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     # What the resident session's start recorded for background jobs, which the load
     # rewrites as it composes: put back while that session runs on (kept or refused).
     jobs_before = background_tasks.session_jobs_record(self._session_key or "")
+    if runtime_fabric_on():
+        # So are the generations its servers were declared with, which its children take.
+        from kiro_crew.acp import kas_mcp_session_scope  # noqa: PLC0415
+
+        generations_before = kas_mcp_session_scope.owner_generations(self._session_key or "")
     try:
         # The same rule as the provider layer's ``_member_session_key``: a member
         # DM, or a Bot worker that conducts, on a dispatch-capable backend re-mounts
@@ -302,7 +314,13 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                 if closed:
                     return True
                 if fingerprint == recorded:
-                    return False
+                    if not runtime_fabric_on():
+                        return False
+                    # A session whose HTTP front grant was lost reloads to get one.
+                    from kiro_crew.mcp_gateway.http_session import grant_lost  # noqa: PLC0415
+
+                    if not grant_lost(getattr(old, "stub_session_token", "")):
+                        return False
                 # Cleared before the close: after it the engine holds nothing the
                 # old handle records, so a load that then fails must not let a
                 # later equal compose keep the closed session.
@@ -316,6 +334,13 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
             if not comparable:
                 closed = True
                 await runtime.evict_session(sid)
+            priority: dict[str, Any] = {}
+            if runtime_fabric_on():
+                # The turn's own priority: a person's turn waits on this load and
+                # its grant, which a gatewayd restart's re-grant pass serves first.
+                from kiro_crew import cpu_lane  # noqa: PLC0415
+
+                priority["start_priority"] = cpu_lane.PRIORITY.get()
             try:
                 new_handle = await _load_after_the_close(
                     runtime,
@@ -330,14 +355,31 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                     kas_memory_mode=self.kas_memory_mode,
                     harness_options=self._harness_options,
                     **compare,
+                    **priority,
                 )
             except McpProjectionUnchanged as unchanged:
                 background_tasks.restore_session_jobs(self._session_key or "", jobs_before)
+                if runtime_fabric_on():
+                    kas_mcp_session_scope.restore_owner_generations(
+                        self._session_key or "", generations_before
+                    )
                 await _keep_resident_session(self, old, unchanged)
                 return
     except BaseException as exc:
         if not closed:
             background_tasks.restore_session_jobs(self._session_key or "", jobs_before)
+        if runtime_fabric_on() and not closed:
+            kas_mcp_session_scope.restore_owner_generations(
+                self._session_key or "", generations_before
+            )
+            from kiro_crew.acp.front_upgrade_fabric import given_up  # noqa: PLC0415
+
+            if given_up(old, exc):
+                # A chat leaving its stubs: no config changed, so the set the session runs
+                # is still the right one and the turn runs on it.
+                if isinstance(exc, Exception):
+                    return
+                raise
         if not isinstance(exc, Exception):
             # A cancel is no verdict on the change: it is applied at the next boundary.
             self._mcp_reinject_pending = True
@@ -440,6 +482,13 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     mark alone would say the old report is current. ``AcpProvider.mcp_reinject_pending``
     reads both, so a reader of a worker's report waits for the reloaded one.
     """
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import http_rule
+
+        http_rule.hand_back_at_turn(self)
+        from kiro_crew.acp import front_upgrade_fabric
+
+        await front_upgrade_fabric.upgrade_at_turn(self)
     if not getattr(self, "_mcp_reinject_pending", False):
         return
     self._mcp_reinject_applying = True

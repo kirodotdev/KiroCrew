@@ -102,6 +102,15 @@ def test_the_gateway_requires_table_equals_the_dashboard_one():
     assert _frontend_requires() == FEATURE_PREVIEW_REQUIRES
 
 
+def test_runtime_fabric_is_listed_on_both_sides_and_needs_a_restart():
+    from kiro_crew.config.schema import requires_restart
+
+    assert "runtime_fabric" in FEATURE_PREVIEW_FLAGS
+    assert "runtime_fabric" in _frontend_flag_names()
+    assert requires_restart("dashboard.feature_previews.runtime_fabric")
+    assert not requires_restart("dashboard.feature_previews.widgets")
+
+
 #: What a config that names no preview loads as: only the default-on previews on.
 DEFAULTS = {"installed_app_crew_api": True}
 

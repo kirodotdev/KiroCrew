@@ -94,6 +94,74 @@ def idle_limit(session: object, timeout_secs: int, automated_timeout_secs: int) 
     return timeout_secs
 
 
+#: Idle seconds after which a person's or an app's session leaves its process: the
+#: default idle timeout, so with that default such a session never leaves early.
+PERSON_HIBERNATE_AFTER_SECS = 3600
+
+#: Idle seconds after which a kept sub-agent's session leaves a process of its own. Its
+#: conversation stays on disk and the next message loads it back through
+#: ``session/load`` (measured: 0.04-0.05 s in the same process, 0.4 s in a new
+#: one, plus the engine's start), so it holds no engine memory and no MCP servers.
+#: One whose last turn declared automation leaves sooner
+#: (:data:`AUTOMATED_HIBERNATE_AFTER_SECS`).
+HIBERNATE_AFTER_SECS = 300
+
+#: Idle seconds after a turn no person sent before its session leaves: short, but
+#: not zero, because the clock counts backend frames only up to one window past
+#: the last turn, and at zero a session whose engine still works after the turn (a
+#: background shell, a KAS workflow) would be closed on the next sweep mid-work.
+AUTOMATED_HIBERNATE_AFTER_SECS = 60
+
+#: Idle seconds after which a background session on a SHARED process leaves it. There an
+#: idle session holds about 4-16 MB of the engine and no MCP process of its own, while
+#: leaving costs a ``session/close`` on the busy node thread (62 of them timed out
+#: at 5 s in a 512-chat run) and coming back a ``session/load`` through the start
+#: queues. The same window as kiro-cli's own idle session timeout.
+SHARED_HIBERNATE_AFTER_SECS = 1800
+
+
+def turn_waiting(owner: object, key: str) -> bool:
+    """Whether *owner* names *key* as a session a turn was admitted onto but has not yet taken."""
+    probe = getattr(owner, "turn_waiting", None)
+    return callable(probe) and probe(key) is True
+
+
+def hibernate_limit(session: object, limit: int, *, key: str = "") -> int:
+    """The idle seconds after which the sweep ends *session*'s resident copy.
+
+    Never longer than *limit* (the idle timeout already in force), and shorter only for
+    a session of a harness in ``ACP_BACKENDS_IDLE_HIBERNATION``. Whether the session can
+    be brought back is the caller's question (``session_hibernate.limit_for``). With the
+    runtime fabric off no session hibernates: every one keeps *limit*.
+
+    A session is background when its last turn declared a starter that is not a person,
+    or when it is a sub-agent's (*key*), whose runs declare none. An app's own session is
+    not, whoever started its last turn: the app is its user. The gateway's own ``_bg``
+    keeps *limit*: it is no chat, so it has no expiry to defer and no return to announce.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.session_parts.policy import BACKGROUND_KEY
+
+    if limit <= 0 or not runtime_fabric_on() or key == BACKGROUND_KEY:
+        return limit
+    provider = getattr(session, "provider", None)
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_IDLE_HIBERNATION
+
+    client = getattr(provider, "_client", None)
+    if getattr(client, "backend", None) not in ACP_BACKENDS_IDLE_HIBERNATION:
+        return limit
+    subagent = key.startswith("subagent:")
+    app = getattr(provider, "owning_app", "")
+    app_owned = isinstance(app, str) and bool(app) and not subagent
+    automated = getattr(session, "last_turn_automated", False) is True and not app_owned
+    if not automated and not subagent:
+        return min(limit, PERSON_HIBERNATE_AFTER_SECS)
+    if getattr(client, "_shared_runtime", False) is True:
+        return min(limit, SHARED_HIBERNATE_AFTER_SECS)
+    after = AUTOMATED_HIBERNATE_AFTER_SECS if automated else HIBERNATE_AFTER_SECS
+    return min(limit, after)
+
+
 _NAMED_KEPT = 10  # keys the summary names; each kept one also has its own INFO line
 
 

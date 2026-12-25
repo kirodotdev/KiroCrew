@@ -1001,7 +1001,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   legitimately serve results up to their TTL, and an undated "Online" reads as
   "now". A remote result may additionally carry **`authChallenge`** and, when
   the grant lookup produced a verdict, **`authGrantPresent`**. Both ride the
-  same cache and are described with `needs_auth` below.
+  same cache and are described with `needs_auth` below. With the Runtime Fabric
+  preview on, a remote handshake also tells `mcp_remote_session_fabric` whether the
+  server issued an `Mcp-Session-Id`: chats on one KAS engine share a connection only to
+  a server that issued none ([acp-client](../system-specs/modules/acp-client.md), "A
+  remote server that keeps a session keeps one per chat").
 - Timeout is `dashboard.mcp_probe_timeout_secs` (default 15s;
   `_PROBE_TIMEOUT_SECS` is the fallback if config is not loaded yet), widened
   for a local server as described above. Results
@@ -2010,7 +2014,12 @@ the confidential clients' secrets by their secret-free digests, the vault
 identity and the member mount, and through the projection's settings stamp a
 digest of the mcp.json entries KAS reads itself on load; the per-session stub token and the stub start
 priority are normalized out, since both differ on every start without changing
-what a server runs). The apply composes its load first and hands `load_session`
+what a server runs, and with the Runtime Fabric on so is the composition's own
+HTTP grant token, whose grant a declined load revokes through
+`revoke_on_failed_start`; the grant's `servers`, each front-served stub's argv that
+no HTTP element shows, are digested in its place, and an equal digest still loads
+when the resident session held a grant and the gateway no longer records one under
+its stub token, `http_session.grant_lost`). The apply composes its load first and hands `load_session`
 a `before_send` hook: an equal digest sends nothing, closes nothing and spends the
 mark (the composition's launch-snapshot holds pass to the kept handle and its
 stub claim is pushed again); a different one clears the old handle's digest,
@@ -2105,6 +2114,177 @@ Joining the stub set mounts nothing: only
 servers a spec already declares are wrapped. An operator can turn any one off in
 MCP Management; that choice is stored as an override and survives later
 `kirocrew-core` toggles.
+
+### With the Runtime Fabric off
+
+Kiro Crew's own servers are stubbed by default, served over the loopback HTTP front
+on KAS, and a person's servers are scoped per session, the stdio ones launched lazily, only
+with the Runtime Fabric feature preview on (`edition_locks.runtime_fabric_on`, frozen at
+gateway start). With it off each is main's:
+
+- the stub set is the roster and the operator's overrides
+  (`config.integration_sections._resolve_stub_base`). A config load takes the one
+  value of its gateway (`runtime_fabric_on(document)`: `KIROCREW_RUNTIME_FABRIC` when
+  present, the document only before the freeze). `kirocrew gateway` drops an inherited
+  variable before its first config load (`cli.main`), so that load reads the stored
+  switch and the freeze is the only setter. The dataclass default is `[]`;
+- `crew_placement.crew_spec_side` is empty, so no session keeps Kiro Crew's servers
+  in its spec;
+- no HTTP listener is handed to gatewayd and every stub stays a stub;
+- gatewayd and its manager run main's lines: a forwarded `tools/call` carries no
+  `origin` in its caller block, the binding, folder and claim tables evict as main
+  does with main's log lines, the manager waits main's 20 s after SIGTERM, the
+  footprint walks `/proc` fresh, every wait uses `select`, the backend record is
+  written in place, and the daemon loads no HTTP front, per-chat copy or `live_bound`
+  module. Each fabric half sits behind one switch read in the main function
+  (`identity_fabric`, `claim_fabric`, `gatewayd_fabric`); `test_mcp_gateway_fabric_off.py`
+  pins main's answers;
+- `kas_mcp_list_ask.scoped_current` returns the declarations as written (no
+  `KIROCREW_MCP_SESSION_SCOPE`, no lazy launcher), and a `KIROCREW_MCP_LAZY` opt-out
+  adds no env entry;
+- a dispatched worker, sub-agent or step keeps every server: no default selection
+  (`worker_mcp_selection.takes_default`, `automated_mcp_scope.start_default`), a named
+  `mcp_servers` reaching a route is ignored (spawn, session_create, the task runner) and
+  a workflow step's `ctx.agent(mcp_servers=...)` raises main's `TypeError`, and the gate's
+  `mcp-not-given` row refuses nothing; `mcp_selection`, `mcp_granted`, `mcp_granted_for` and `mcp_bare`
+  are baggage off: carried and stored exactly as found (a record an on run wrote keeps
+  them, whatever process of this build rewrites it), never cleared, dropped or chosen,
+  and no off write touches the generation mark beside them. Only the
+  readers ignore them (`worker_mcp_selection.selection_of`, `bare_of`, `starter_scope`,
+  `starter_ceiling`, and `ExecutionContext.__eq__`, which compares the other fields), and
+  main ignores the unknown keys; a durable vouch file is withdrawn by its off form too
+  (`_durable_vouch._off_form`);
+- a conductor's `[WORKER MCP]` block is main's (`context_assembly.worker_mcp`, the
+  `_off_*` functions): the worker's callable servers less Kiro Crew's own, no word about
+  `mcp_servers`, and no "not given" block for any session;
+- every tool list is main's, byte for byte. Each server reads the switch where it
+  builds the list, on every `tools/list`: the `mcp_servers` argument of `spawn_run`,
+  `spawn_continue`, `spawn_sub_agents` and `task_run` and the sentences naming it there
+  and on `workflow_run` (`spawn_parts/schemas.py`, `control_parts/schemas.py`,
+  `catalog/workflows.py`); `session_create`'s `mcp_servers`, `work_dispatch`'s
+  `mcp_servers`, `items` and `retry_unbound` and its batch sentence, and the
+  `work_grant_mcp` tool (`fabric_fields_on.listed`);
+  `work_ledger_read`'s `summary`, `limit` and `after`, `accept_eval`'s `settle` and
+  `close_workers`, their two sentences, and `concurrency_cap`'s bound, 32 off and
+  1,000,000 on (`fabric_fields_on.listed`, called from `mcp_work_tool_list`). Off, every description is main's
+  text; on, the descriptions of `work_ledger_read`, its `compact`, `accept_eval`, its
+  `items` and `work_dispatch` are the trunk's whole text (`fabric_texts.ON_TEXTS`,
+  chosen by `fabric_texts.text`), not main's with sentences appended. The argument validators are built at import with these
+  names, and `validate_tool_args` narrows Crew's own registered schema of each tool per
+  call (`kiro_crew.fabric_fields.narrowed`): off, every one is refused as an unknown
+  field in main's words, accepted fields included, and `work_ledger_record` bounds
+  `concurrency_cap` at main's 32. An app tool's schema is never narrowed, whatever its
+  name. `work_grant_mcp` is an unknown tool off (`fabric_fields.tool_off`). The three
+  fabric-only gateway routes, `POST /api/work-ledger/dispatch`,
+  `POST /api/work-ledger/grant-mcp` and `POST /api/agent-ask/watch`, are registered only
+  with the switch on (`server_runtime/mcp_routes.py`), so off a caller gets what main
+  answers for a path it does not have; the record route reads `close_worker` only with
+  the switch on, and off the work-ledger read refuses a `batch` query key as an unknown
+  field, as main does.
+- a tool server's loop is main's: off it does not offload (the loop reads the switch once
+  when it starts, `mcp_shared_dispatch._run_stdio_dispatch_loop`, and builds the fabric's
+  `mcp_shared_dispatch_fabric.LoopFabric` only on), so every call runs in turn
+  on the one tool thread, every `tools/list` is answered on the read loop, no ask watch is
+  built, the parked table refuses the 65th parked call, main's bound of 64, and a busy
+  tool thread queues main's 32 calls and answers "Server busy" from the 33rd, each with
+  main's busy error (a lower patched bound still holds). On, the trunk's offload, list
+  pool, ask watch and the fabric's bounds (`mcp_shared_calls_fabric`:
+  `FABRIC_DEFERRED_PARKED_MAX` 16,384 and `FABRIC_PENDING_CALLS_MAX` 65,536) apply,
+  and the queue and the table together hold at most
+  `mcp_shared_dispatch_fabric.FABRIC_HELD_ARGS_BYTES_MAX` (two 64 MiB frames, 128 MiB) of
+  wire bytes: each frame's length as it was read, carried on the request, then its
+  pending record, then the parked call (`LoopFabric._sized_read`, `note_pending`,
+  `wrap_call`), with no table beside them and no walk of the parsed value. A call past it
+  gets the busy refusal its count bound gives. That is not resident memory: Python holds
+  about 27 times the wire bytes for container-dense arguments (measured 27.1), about
+  3.4 GB at the bound. Two limits stay. Each admission sums the parked table (O(parked),
+  about 1.6 ms a sum at 16,383 parked: one sum for a call parked at once, two for one
+  that waited in the queue, three when it met the queue's cap), because a parked call
+  leaves that table at many places in main's loop and no one place could keep a running
+  total. And a frame read before the loop exists (`relay_before_boot`, the early pump)
+  has no size and counts 0: on POSIX that is one carried request, up to one 64 MiB frame
+  per backend start; on Windows up to 66 frames (the one carried request, 64 queued in
+  the pump and one in hand). An
+  `accept_eval` over the caller's own ledger is main's too: one read of the whole board
+  and one inline evaluation (`mcp_work._accept_eval`), no `left`; on, it reads with
+  `events=0` and is a parked call (`mcp_work_eval`) that evaluates for at most
+  `CALL_BUDGET_SECS` (120 s) per call and always answers `left` (with `not_evaluated` when
+  it stopped early).
+  With `settle` each verdict and close names the bar it was judged against and the `done`
+  report it was judged for (`judged_report_at`, that report's `last_report_at`, taken off
+  the body by `pop_settle_marks`): the store refuses both under the item lock once either
+  was replaced, so an item whose worker withdrew its `done` during the check stays open.
+  Each settle write is posted once per request id (`mcp_work_once.post_once`, a pass's
+  verdict and close under one deadline); one whose reply stays lost is listed under
+  `write_unknown`, never `write_failed`, since the item may be closed.
+  A check is ended `CHECKS_END_SECS` (240 s) after the call began, so the writes that
+  follow end inside the caller's wait. A check that took `CANCEL_CHECK_SECS` (0.5 s) or
+  more is settled in the next step, so a cancel that came while it ran writes nothing. An item cut short by earlier ones stays in
+  `not_evaluated` with nothing written; one that had the whole call is an `error`.
+  The items already judged are taken in a new order each call, after the ones with no
+  verdict, so a repeated call that runs out of time reaches each of them.
+  On, a `pr_checks` bar with no `repo` is `refused` like a relative `file` path: `gh` would
+  take the repository from the shared backend's own folder. So is a Windows `git_commit`
+  `repo` with no drive, which would be read on the server's own.
+  On, a code channel's conductor is refused `settle`, whose bars only the gateway reads,
+  with nothing evaluated or recorded.
+  A ledger-fed reply over its budget also cuts the lists that name what was left out,
+  each counted under `<list>_omitted` (`mcp_work_eval.fit_lists`).
+  Queued calls run in arrival order, as on main; on, a person's first,
+  then a conductor's, then the rest, oldest first (`mcp_shared_dispatch_queue._take_next_call`).
+  Parked steps go to the step pool with no rank and run in arrival order, as on main; on,
+  each carries its caller's origin rank (`mcp_shared_dispatch_fabric.step_rank`) on the
+  fabric's `RankedStepPool`, a person's first. Off, a buffered call waits as long as its
+  caller does on every server; on, `kirocrew-secrets` bounds it at
+  `PENDING_CALL_WAIT_MAX_SECONDS` (2560 s).
+  A `kirocrew-work` gateway read waits as on main, off and on: the ledger read,
+  `work_brief`, `accept_eval`'s read and the rebuild up to `_LEDGER_READ_TIMEOUT_S`
+  (30 s). Off, each write (`work_report`, `work_ledger_record`, `work_ask_record`) ends
+  inside `mcp_work_once.call_deadline` (65 s, each post at most `POST_TIMEOUT_S`, 30 s).
+  On, the call runs on the step pool, so a write ends inside
+  `mcp_work_eval.ROUTE_TIMEOUT_SECS` (55 s, `_write_deadline`, 30 s a post), under
+  `DEFERRED_STEP_STUCK_SECS` (60 s), past which a step is answered retry while its write
+  may still land.
+  Off still differs from main in these ways:
+  - gatewayd's per-session tables hold their bound but drop as described in
+    [mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md):
+    gone entries first, so the kept set can differ from main's, and no line is logged.
+  - with `_record_spawn` reporting `True` for a creator with no session id, a withdrawn
+    create or fork logs main's "withdrawn after its edge" warning although no edge was
+    written (log only).
+- `file_send` and a `kind: file` accept bar read a relative path as main does: the
+  refusal of one (`mcp_tools/messaging.file_send`, `mcp_work._screen_file_item`) holds only
+  with the switch on, whose shared backends run in `<workspace>/_default`; off no Crew server
+  runs on such a backend. The sensitive-path checks behind both apply in both positions.
+- every text a model reads is main's: the conductor, team-lead and worker spec
+  prompts, a Bot conductor's rules, the crewmate pieces, the patrol message and the
+  wake line. Each block the fabric changes keeps main's text in main's place and the
+  fabric's in `kiro_crew/fabric_texts.py` (`crewmate_prompts_fabric.json` for the
+  crewmate pieces), and one chooser, `fabric_texts.text` (`sections`, `joined`, `rules`,
+  `rules_block` build on it), picks per use from the frozen switch. The
+  gateway rewrites every managed spec at start, so an off start replaces a prompt an
+  on run wrote. The goal-conductor skill is static: its fabric lines say they need
+  the preview on.
+
+Tests: `test_runtime_fabric_mcp_off.py`, `test_runtime_fabric_tools_off.py`,
+`test_runtime_fabric_validators_off.py`.
+
+### A confined session runs its servers per chat
+
+A session confined beyond the default `standard` tier, or whose enforced harness
+runs under Kiro Crew's credential mask, is marked per chat
+(`mcp_gateway/session_confinement.uses_shared_backends`, `PER_CHAT_ENV`): each of
+its stubs runs the server inside the session's own sandbox, and gatewayd refuses
+a Register from inside a confined runtime (`daemon.identity._caller_confined`),
+except Kiro Crew's own attested control plane, which stays on the gateway
+(`stub._attested_control_plane`). The rule and its tests are in
+[security](../system-specs/modules/security.md) and
+[mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md).
+On KAS a confined session's HTTP grant names only the control plane
+(`http_session.serve_over_http`), so its user servers stay stubs. That holds for
+a runtime confined by its own tier with no per-chat mark too
+(`crew_placement.session_confined`): its stubs are then refused at Register and
+fall back per chat, as on main.
 
 ### Stub launch approval
 
@@ -2517,11 +2697,15 @@ with the configured set: the broker is stopped and started with it
 daemon's environment from spawn (`daemon.launch.env_target_resolver`) and the
 overlays are written with it. The gateway keeps running. Chats attached to the old
 daemon get their in-flight routed calls failed with a retryable error after
-`DRAIN_SECS`. Stubs for retained targets reconnect (`stub.py`) unless they have
+`DRAIN_SECS`; a call over the loopback front gets the same drain, then an
+error saying it may or may not have executed. Stubs for retained targets reconnect (`stub.py`) unless they have
 requested resource subscriptions, which the new daemon cannot recover. A stub for
 a removed target reaches the new daemon, is told it has no target for the server,
 and fails its outstanding calls saying the server stopped being shared
-(`StubSession.target_withdrawn`), not that the gateway stopped responding. Every
+(`StubSession.target_withdrawn`), not that the gateway stopped responding. With the
+runtime fabric on, a server the rewrite took out only because it asked for its
+client's roots keeps its target for those stubs
+([mcp-shareability](../system-specs/modules/mcp-shareability.md)). Every
 broker restart resets open chats through `reset_sessions`, including additions
 and approved launches; removing a served target also resets them. Busy chats
 reset when their turn ends (`defer_busy=True`, `keep_busy=True`), and the response
@@ -2664,7 +2848,10 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   waiting on (`session_servers.attach_stub_start_priority`; nothing is written for
   a background start), the stub reports it as `start_priority` on its Register
   frame and removes the variable from its own environment, and the daemon passes
-  it to the gate. A frame without the field, as an older stub or a stub launched
+  it to the gate. A Register the HTTP front builds inside gatewayd takes the field
+  from the grant instead (`http_front._mark_from_grant`): `fg` when the grant's
+  caller `origin` is `person`, never from gatewayd's own environment.
+  A frame without the field, as an older stub or a stub launched
   from an agent file sends, is background. It is queue order only: never a
   `PoolKey` dimension, and it moves no capacity. Fixed capacity from `spawn_concurrency_initial`
   (default 4), clamped to `[spawn_concurrency_min, spawn_concurrency_max]`
@@ -2750,7 +2937,9 @@ default -- so a queue of ten reaches the ceiling with nothing running and the
 eleventh stub is refused `capacity` on an idle host, a refusal that deliberately
 authorises no fallback. Taken after the permit, the budget and the slot are read
 against the host as it is at the moment of the fork. The daemon's drain closes
-admission FIRST -- queued waiters fail with `SpawnGateClosed`, watchers are
+admission FIRST -- queued waiters fail with `SpawnGateClosed` (with the Runtime Fabric
+on their stubs wait for the next daemon,
+[mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)), watchers are
 cancelled (releasing their permits neutral), charges are dropped -- then
 proceeds with the existing teardown.
 
@@ -2787,6 +2976,23 @@ never inherits it. Without the token a fallback control plane relies on the
 kernel peer check alone, which cannot name the session on a runtime hosting
 several sessions or over TCP, and every policy read is refused
 `identity_unattested`.
+
+With the Runtime Fabric on, an engine hosts several sessions, so an inherited
+loader or interpreter key must not cost the token. For a Kiro Crew server name the
+fallback drops every inherited `LD_*`, `DYLD_*` and `PYTHON*` key before the same
+vetting, as the pooled resolver does (`stub_fallback_fabric.pooled_launch_env`). The
+pinned UTF-8 values stay, a key the server's config declares stays and still costs
+the token, and the token never enters an env that holds an inherited one. Some
+installs start only with such a key, for example a shared `libpython` found through
+`LD_LIBRARY_PATH`. So when a key other than `PYTHONUNBUFFERED` was dropped, the stub
+first runs the vetted command with `--help`, without the token, for at most 10 s
+(`startable_env`). The stub's loop runs meanwhile, so a stop during the trial ends it and
+starts no server (`serve`). `--help` imports the whole CLI, which holds what the servers
+import, and writes nothing. If it fails, the server starts with its inherited env
+and no token, as with the switch off, and a warning names the keys. If it is still
+running at 10 s, the host is slow, and the clean start goes ahead. A session left
+without the token stays so until its servers start again: nothing restarts a direct
+server when the daemon comes up.
 
 `REGISTERED_CAPABILITIES` carries `spawn_queue`. A stub that saw it
 sends `{"type": "ensure_backend", "wait_budget_secs": N}` and the daemon queues
@@ -2855,6 +3061,449 @@ left open (`_serve_capacity_refusal`): the session is told the gateway is full,
 not that the server crashed, and no exec is run. The `stats` frame carries an
 `admission` snapshot (gate capacity/in-flight/queued/outcomes, budget counters).
 
+### Shared servers over loopback HTTP
+
+On KAS (`ACP_BACKENDS_HTTP_CREW_MCP`) a session's broker stubs reach the engine as
+`http` elements, not stub processes: Kiro Crew's control-plane servers
+(`kirocrew-core` and `MANAGED_STUB_FOLLOWERS`), and every server main's sharing
+rule stubbed for the session's agent (a person's server they shared). Which servers
+is that rule's alone: the stub entries `pooled_session_servers` hands the session,
+so a grant names a person's server only for a session whose own spec declares it,
+and a confined session (no overlay, no socket) has none. A `--refuse` stub stays a
+stub. `AcpRuntime._own_stub_session` calls
+`mcp_gateway.http_session.serve_over_http` after the claim: it mints a per-session
+token (never the stub token, which rides an `env` pair), sends an `http_grant`
+control frame naming the session's caller, its runtime pid and start token,
+each server's stub argv and the session's folder (`work_dir`, as its claim
+carries it: a first grant records it like a claim, and the re-grant after a
+restart, which replays the frame, only when the session has no folder yet, so a
+third-party call is scoped to it even when the claim was not applied), and on `http-granted` replaces each stub element the
+answer's `served` list names with
+`{"type": "http", "url": "http://127.0.0.1:<port>/mcp/<server>", "headers":
+[Authorization: Bearer <token>], "_meta": {"kiro": {"oauth": {"redirectUri":
+"http://127.0.0.1:<port>/kiro-mcp/oauth/callback"}}}}` (`http_session.http_element`).
+`<server>` is the name percent-encoded as one path segment: a key a person wrote into
+their own agent spec reaches the stubs as written (`@org/server`), and the front's
+one-segment route hands its handlers the name decoded. A server named `.` or `..`
+keeps its stub: every client folds such a segment out of the URL.
+The pin is there because KAS binds a loopback OAuth callback listener on port 0 for
+every http element it connects and holds it for the connection's life, unless
+`oauth.redirectUri` pins it; then it binds only when a browser sign-in starts. While
+the gateway lives, such a sign-in cannot listen on the front's own port. The gateway
+holds that port for its whole life, and the front answers no client registration, so a
+401 fails before any sign-in. Once the gateway and gatewayd are gone, another program
+can take the port; what that leaves is in
+[security.md](../system-specs/modules/security.md#mcp-http-endpoint-for-a-sessions-shared-servers). Without the pin a session held one listener and one connection
+per element: 15 elements a session ran out of Linux's 28232 local ports near 947
+sessions. A person's own remote http server, a stdio entry and a stub are not
+changed. KAS 0.66.111 and later honour the field (measured on
+0.66.111, 0.66.117 and 0.66.119: 0 listeners). 0.66.95 and 0.66.102, the engines
+kiro-cli 3.2.0 to 3.3.0 bundle, drop it: their elements still connect and keep one
+listener each, as without the pin. Anything short of a grant keeps the stubs, and an
+answer with no `served` list (an older daemon) converts the control plane only.
+gatewayd always serves the control plane, told by its launch and not by its name: at the
+grant a server under one of Kiro Crew's own names is asked the check a spawn makes
+(`control_plane._spawns_own_control_plane`, or the answer the running backend already
+carries; `http_front_probes._own_servers`). One that fails it is another server and keeps
+its stub, which the engine starts or refuses as on main
+(`test_mcp_http_front_attested.py`). It serves a person's server only when the
+shared backend that server's register would attach to is up (`pool.shared_backend_up`; a connection asking for its own backend, or one a
+hazard retreat sends to one, is never up). A server kept one copy per chat is served
+that copy where the grant carries its engine's launch, and one whose hazard retreat
+cannot be told counts as kept per chat. The first session that finds the backend down
+keeps that stub, so a first open that fails gets the stub's own
+answer (an exec per chat for `compat`/`isolation`, a typed error for `capacity`).
+That stub starts the backend. A first grant that comes meanwhile waits for that start,
+at most 5 s (`http_front_probes._await_starting`), so chats opened together run one stub
+and not one each; a backend that did not come up within one such wait is not waited for
+again for 60 s. A session left on a stub the front could serve, because it was that first
+one or because gatewayd itself was down, moves once: at the start of a later turn the
+gateway asks gatewayd what a grant would serve now (an `http_grant` frame with `ready`,
+which grants nothing), and if anything, main's MCP re-injection closes the session and
+loads the same id with those servers on the front (`acp.front_upgrade_fabric`). That load
+connects every server of the session again, and the engine rebuilds the session's tool list
+at each, so a session with more than `SERVERS_AT_A_TURN` (12) servers keeps its stubs, as
+on main. Not at the first turn after a start, nor at one sent again because the last got
+no answer (a throttle), not while the chat holds live work
+(`session_hibernate.holds_live_work`), not on a surface that runs no turn again whose
+session was lost (Slack and Discord chats keep their stubs), and once per chat; a
+re-injection that found nothing to change does not spend it. A set that cannot be
+composed leaves the chat on its stubs and the turn runs: main refuses a turn whose
+config change could not be applied, and no config changed here
+(`front_upgrade_fabric.given_up`). A config change that lands while the move is being
+decided ends the move: the change is applied or the turn refused, and it stays owed, as on
+main. A session with no recorded set, which main closes
+before it composes, and one the re-injection would take off its shared engine, are not
+moved. The move's close ends every MCP
+server of the session, so a chat that has called a server which is not Kiro Crew's own
+since its start is never moved: an open page or a login there would be gone with nobody
+told. It keeps its stubs until its session ends, as on main. The runtime's reader notes
+the call from the engine's `tool_call` updates (`front_upgrade_fabric.note_call`,
+`test_mcp_http_front_leaves_stubs.py`). gatewayd opens no
+person's server only to start it: an open that sends no `initialize` holds a spawn
+permit for the gate's whole window (`SPAWN_PERMIT_INIT_WINDOW_SECS`, 30 s), ahead of
+Kiro Crew's own servers a session start waits for. A re-grant after a restart (the
+frame carries `regrant`) serves every server in it, since that session already holds
+http elements, but opens none of them ahead (`_open_ahead`), so the rule above holds
+after a restart too.
+A server that is not Kiro Crew's gets main's answer under the organization's sandbox
+rule: each request on the front waits for the session's verdict (at most 20 s), is
+served only when no sandbox is asked for. Where one is, running or not, the engine
+decides as on main: the session's entries are sent again as main's before its turn, and
+the chat keeps them so across a hibernation. A server that declares `waitForReady` stays
+its stub. Under a declared MCP registry the front replaces nothing. Kiro Crew's own servers (every
+`KIROCREW_BIN_MCP_SERVERS` name, the set main's rule path serves over its loopback web
+entries) never wait and are refused only where the engine could not read the rules,
+where main's start stops. The gateway names the verdict from the two rule
+frames the engine sends before it answers `session/new` (`http_rule`); the full rule is
+in [mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md#the-organizations-sandbox-rule-on-the-http-front).
+The front's listening socket is the gateway's (`mcp_gateway.http_listener`): bound on
+`127.0.0.1:0` with neither `SO_REUSEADDR` nor `SO_REUSEPORT`, held open for the
+gateway's whole life, and handed to each gatewayd it spawns (`--http-listen-fd`: a
+descriptor from `pass_fds`, or on Windows `0`, the socket's duplicate written to the new
+process's stdin). So the port is never free while the gateway lives, even with no
+gatewayd running (the kernel holds up to the backlog of handshakes until the next one
+accepts), and a token is only ever honoured on a listener that has been ours since it
+was minted. gatewayd adopts the handed socket only as an IPv4 TCP socket bound to
+`127.0.0.1` (`http_listener.adopt_handed`, the fence on every platform) and not
+inheritable once taken. Where the kernel answers, it must also report the socket
+listening, a check on the hand-over; macOS refuses that question (`SO_ACCEPTCONN` fails
+with ENOPROTOOPT), so there a bound socket is taken whether or not it listens and the
+front's own start puts it in the listening state, accepting nothing before. The one
+hand-over (`http_listener.spawn_args`, from `bind_listener`) always listens first. A gatewayd handed no socket runs no front, and the gateway grants nothing
+on a daemon that is not the one it spawned with its socket, or that answers on another
+port: those sessions keep their stubs. Linux, macOS and Windows
+(`http_listener.SUPPORTED`, read where `_own_stub_session` chooses http or stub).
+
+Three things differ on Windows, and none of them shows to an engine:
+
+- **The hand-over.** `socket.share(pid)` makes a duplicate that one process can open, so
+  the gateway writes it to the stdin of the gatewayd it just started and closes the pipe
+  (`http_listener.hand_over`); gatewayd reads it to its end. No data, or data that is no
+  socket, is a gatewayd handed none. Chats that already hold the front's URL would then have
+  no tools until the next daemon, so such a gatewayd names `front_missing` in its pong, and
+  the gateway answers with an `http_listener` frame holding another duplicate, on that
+  pong (within about a minute of the restart) and before it grants its sessions again; a call
+  that waited meanwhile is answered then. gatewayd takes the frame from
+  its owner only and starts the front on it (`gatewayd_fabric.take_listener`). The pid must be the daemon's own, and a virtual
+  environment's `python.exe` is a launcher with the interpreter as its child, so the
+  gateway starts that interpreter itself (`http_listener.launch`).
+- **The bind.** The socket carries `SO_EXCLUSIVEADDRUSE`: without it Windows lets a socket
+  with `SO_REUSEADDR` take a port that is held. Its queue of clients that wait for the next
+  gatewayd is 4096 long, as elsewhere, only when asked for with `SOMAXCONN_HINT`; a plain
+  `listen()` number gives 200 and the next client is refused.
+- **Who accepts.** Every duplicate is the same kernel object, and Windows ties a socket for
+  good to the first completion port that uses it. asyncio's loop accepts through one, so
+  the second gatewayd could never accept. A thread waits on the listener with `select`,
+  accepts, and gives each connection, a socket of its own, to the loop
+  (`http_front_accept`). `http_front_stop` starts and stops that site as it does the
+  loop's.
+
+A Windows server that is not on the front (a kept stub) still runs a relay process. With
+the fabric on, a relay that has started to bridge gives up the console Windows made for
+it alone, and with it its `conhost.exe` (`platform_compat.leave_own_console`); before that
+it may still have to run the server itself, which shares that console.
+gatewayd (`mcp_gateway.http_front`) serves that socket only, accepts a grant
+only from the peer the kernel names as its owner (`facade._OWNER_PID`), and
+answers `401` with no body for a missing, unknown or revoked token, a `Host` that
+is not its own loopback address, or any `Origin`. A grant ends with
+`http_revoke`, or when its runtime pid is gone or carries another start token;
+gatewayd sweeps for such grants every 30 s (`http_front_stop.sweep_gone`, one
+probe per engine process, on a worker thread), since a
+virtual session's in-process socket never fails a write, and closes their sessions.
+One grant keeps at most the larger of 32 and twice its servers open MCP sessions,
+closing the oldest past that.
+The front is seven modules. `http_front.py` is the import path and owns the grants, the
+state, the virtual session and the request handlers. `http_front_handshakes.py` holds which sessions a grant keeps. `http_front_probes.py` holds what a
+grant asks and opens before any request (is a server's backend up, is it kept one copy
+per chat, the sessions opened ahead). `http_front_budget.py` holds the descriptors its
+connections and sessions share. `http_front_stop.py` holds what ends things (a
+revoke, the sweep, room in a full table, a closed session's socket drain, the front's
+two-step stop). `http_front_stream.py` holds the event streams: the GET, and what a held call's POST opens with. The last four read
+every name they share with the front, their own functions included, as
+`http_front.<name>` at call time (only `_handle_get` calls its own `_next_event`
+directly, and the budget its own counts), so a patch on `http_front` reaches them; new front code goes to the module
+whose job it is.
+`http_front_accept.py` holds who accepts its connections (above).
+The gateway sends `http_revoke` with the session's stub token when the session
+unregisters (`runtime_session_registry.unregister_session`), and gatewayd drops
+every grant carrying that token, and with them the token's claim and agent bindings
+and, unless another live session names its key, its folder
+(`identity_fabric.release_session`). A start whose grant went out before `session/new`
+and that then fails or is cancelled sends it too (`http_session.revoke_on_failed_start`,
+on `create_session` and `load_session`); a start that timed out sends it once its
+late-start collector settles, unless the session it adopted holds the grant. The start
+notes the grant before gatewayd answers it, so a grant whose answer timed out or was
+cancelled is revoked the same way (gatewayd may have applied it after the gateway
+stopped waiting). A revoke can reach gatewayd before the grant it names, as when the
+start is cancelled while gatewayd still prepares the grant, so gatewayd notes every
+stub token it was asked to revoke (at most 65536, the oldest dropped first;
+`http_front._REVOKED_STUBS`) and refuses a grant for one of them. Each start attempt
+mints its own stub token and a re-grant names only a live session's, so no live grant
+is refused; a restarted gatewayd starts with an empty note, as with an empty table. The
+gateway sends a revoke without waiting for it, and keeps each one until a gatewayd
+answers `http-revoked` (`http_session._UNREVOKED`, by stub token, at most 65536, the oldest
+dropped first): a revoke that met a full accept queue, timed out, was refused (the kernel
+did not name the gateway as the peer) or found no daemon is sent
+again, oldest first, at the start of the next re-grant pass, before any grant, so on that
+daemon's next liveness pong or to the next daemon; the first not delivered stops that
+resend until the next pass, and the re-grants go on. The pass reads each record again
+right before it sends that record's grant, so a session that ended after the pass took
+its list is not granted again, and a re-grant whose session ended while it was on the
+wire is revoked again, owed the same way. So a stub token's revoke ends every grant of
+it whatever order it and a re-grant reach gatewayd in, on every daemon
+(`test_mcp_http_revoke_owed.py`). A full table (65536 grants) makes room by dropping
+the oldest grant whose MCP sessions were opened and have all closed (one whose runtime is
+gone is the sweep's); a grant not opened yet or with an open session is never
+dropped, so with every grant live the new grant is refused and that session keeps
+its stubs (`http_front_stop._make_room`). A restarted gatewayd has no grant,
+while each KAS session keeps the URL and token it was given, so the gateway keeps
+every grant it sent (`http_session._GRANTED`, by stub token) and grants each live
+session again (`regrant_after_restart`) right after it spawns the next daemon with the
+same socket, and on a liveness pong from that daemon; never to another daemon. When
+turning sharing off stops gatewayd and starts none (no server left routed), every open
+chat that re-sends its MCP projection (KAS) is marked to do so at its next turn
+(`mcp_broker._apply_mcp_gateway_enabled`): its `http` elements name a port nothing
+serves, and the re-sent projection gets no grant, so it keeps its stubs.
+When a served server leaves the set, with others still served or not, KAS chats are marked
+the same way, and a session of another harness runs a stub whose every call would fail:
+one that relaunches for an MCP change
+is marked too, and any other is reset, a busy one when its turn ends
+(`mcp_broker_fabric.leave_ended_stubs`).
+After a spawn the restarted daemon learns from a session's claim alone the token binding a stub's
+identity rests on, the session's confinement and its folder (which a third-party server's
+paths are scoped to), while a grant names its own caller and the restarted front holds
+requests only for one grant frame's timeout from listen, moved by each re-grant it takes.
+So the re-grant pass runs beside the claims, one lane failing logged and never stopping
+the other, and a session that may need its claim is granted again right behind that
+claim (sent once, by whichever lane reaches it first), never behind another session's.
+The other lane sends those claims first, then the rest, then the agent bindings. A
+session's re-grant goes ahead of its claim only when the gateway knows nothing reads the
+claim before the grant (`http_session.claim_may_wait`, looked up by the stub session
+token both are kept under; no record means it may need it): a live grant of a start
+that kept no stub, served only Kiro Crew's control plane, and is not confined, by the
+start or by the claim (`test_mcp_gateway_claim_order_after_restart.py`,
+`test_mcp_gateway_regrant_before_claims.py`, `test_manager_http_regrant_lanes.py`,
+`test_mcp_gateway_restart_replay_side_by_side.py`). The pass sends one frame after another, sessions a person waits
+on first (the grant's `caller.origin` is `person`), then a conductor's, then the rest,
+each group in its old order (`_pass_rank`, `test_mcp_http_regrant_order.py`). A re-grant
+that takes longer than `_SLOW_GRANT_SECS` (1 s; gatewayd reads the server's files, which
+may be on a mount that hangs) holds no other up: the next starts beside it, at most
+`_MAX_SLOW_GRANTS` (8) at once. One that runs out of time stays pending and goes last on
+later pongs, where the first to run out again ends the pass. A projection a
+person's turn re-sends (`apply_pending_mcp_reinjection`) loads with that turn's priority
+(`cpu_lane.PRIORITY`), so the grant its load mints is a person's too. A conductor's own
+turn, which its budget claim raises to the person's lane (`session_parts.claims._budget_claim`),
+re-sends as a person's, the mark its cold start already mints; a worker's turn stays
+background (`test_kas_mcp_reinject_priority.py`). gatewayd's `http grant recorded` line
+names the grant's session key, origin and whether it is a re-grant. A record the daemon refuses to grant again on that socket is
+dropped, and that session's servers answer `401`; one a daemon answered `no listener` for
+(its front not up yet, or stopped) is kept for the next pong. Until that first pass is over the
+restarted daemon holds a request no live grant admits (`_authorized_or_held`, on all three
+routes), whether or not its body is all in: a body still arriving stays where it is, as
+the rest of the connection does (a split POST is held and served like a whole one, and holds
+no more than aiohttp's own read-ahead, about 128 KiB, which a whole body under that size
+already held). While held, its connection reads nothing
+(`transport.pause_reading()`, resumed at every end of the hold, a cancel included, unless the
+transport is closing; one aiohttp had already paused is left to aiohttp), so a request
+pipelined behind it is parsed and answered only after it, in order, and a client that goes
+away during the hold is not seen until the hold ends. It is parked under its bearer's digest
+(`_STATE["held"]`, an entry it removes as it leaves) and judged again once parked, when its
+own token's grant is recorded (`_wake_held(digest)`: another token's grant wakes nothing, so
+held requests cost a grant nothing), when the gateway says the pass is over, each record granted or dropped
+(an owner-checked `http_grant` frame with `regrant_done`, sent once per daemon that
+answers `http-regrant-done`, and again at the next ping when refused; it carries no grant,
+and a frame with both is taken as the marker only), when
+`http_session._GRANT_TIMEOUT_SECS` has passed since the front's start or since the last
+re-grant it took (`_extend_regrant_window`: only a taken frame with `regrant: true`, past
+the owner check, moves that end, never a first grant, so a session start cannot keep the
+window open, and none moves it past `_REGRANT_WINDOW_MAX_SECS`, 120 s, from the front's
+start, so a pass that never ends holds no request longer than that; a re-grant taken after the window already ran out opens it again,
+still within that bound, and none moves it once the marker came; a held connection costs what it did, only for longer; at 275
+sessions the pass took about 20 s, `test_mcp_http_front_regrant_window.py`), or at the stop (then
+it is let go unanswered, its connection closed, as is every refusal of a stopping front:
+see the daemon lifecycle spec), and answers `401` then if still no grant admits it: a connect in that window would otherwise
+meet a `401` and the engine would drop that server for the session. A request `_authorized`
+refuses for a reason no grant can cure (an `Origin` header, a wrong `Host`, no bearer) is
+held the same way and still answered `401`: it costs only the wait.
+The listener holds at most half the descriptor limit of connections (1024 where no limit
+can be read; a small limit gives half of it, never below 1;
+`http_front._connection_cap`). Those connections and the socketpair (2 descriptors) each
+virtual session keeps share one budget (`http_front_budget.py`): together at most three
+quarters of the limit, and a pair opens only while they stay at five eighths, so an
+engine can still connect to the sessions it has; the last quarter is left to the daemon's
+stub connections, backend pipes and logs. A pair is reserved in the step that opens it,
+opens ahead of a request included, and given back as each end closes, whatever ended the
+session (`test_mcp_http_front_budget.py`). With no room a first grant is refused, so that
+session keeps its stubs (one descriptor here for each server), and an `initialize` past
+that is answered `503`. Backends have their own ceiling (`host_budget`, 60% of the limit),
+which this budget does not read, so a daemon full of both can still run out. A chat
+of N servers holds about 3N + 1.5 descriptors, so at 65,536 five eighths is about 1,437
+chats of 9 servers (5,461 of 2), and at 10,240 / 4,096 / 1,024 about 224 / 89 / 22 of 9.
+Where no limit can be read pairs have no bound. A share of each line is kept for the
+sessions a person waits on, theirs or their conductor's (the grant's `caller.origin`): a
+background session's first grant is refused from nine sixteenths, and keeps its stubs. A
+connection names its session only at its first request, so one accepted past seven eighths
+of the connections, or past eleven sixteenths of the limit in all, is noted, and closed at
+that request when the session is a background one, as one past the cap is
+(`http_front_budget.turn_away_late`, `test_mcp_http_front_person_share.py`). A connection
+is judged once, so a worker's open one is never cut for a person. With the
+switch on gatewayd asks for a soft limit of 65,536 for itself at its front start, capped
+at the hard limit (`gatewayd_fabric.start_front`): the gateway and its other children
+keep main's 10,240, while every backend gatewayd starts inherits 65,536. A refused
+connection is closed before its request is read (the client reads end of stream or a
+reset), and gatewayd logs at most one line a minute naming the limit to raise. It runs on
+the dashboard's hardened runner (`dashboard.slowloris`: a request's headers within
+30 s, an idle keep-alive closed after 75 s), reads at most 24 request headers, each
+with a name and a value of at most 2 KiB, and a 2 KiB request line before its token
+check (`_MAX_HEADERS`, `_MAX_FIELD_SIZE`, `_MAX_LINE_SIZE`: about 98 KiB of input; at
+aiohttp's defaults one connection could buffer about 2 MiB there), and
+refuses with `400` a POST body that is not one JSON-RPC 2.0 message or that names a
+`type` (the key the daemon's frame loop dispatches control frames on). gatewayd clears
+the inheritable flag of the socket it was handed, so none of its children holds it.
+Each `Mcp-Session-Id` is one virtual connection on `_handle_connection`
+(`virtual=`): no peer check, the grant's caller as its identity, indexed under the
+runtime so a claim still reaches it; pooling, admission, caller injection and
+respawn are the stub path's. A new grant opens one such connection per granted
+server at once (`http_front_probes._open_ahead`: register and `ensure_backend`, which starts
+the backend), and KAS's first `initialize` of that server takes it: the grant goes
+out before `session/new` and KAS asks for its servers only after that answers, so
+a backend that was not running starts during `session/new` instead of after it.
+The backend is told which chat the connection speaks for before it attaches
+(`connection_fabric.name_caller`), so a `roots/list` sent before that `initialize` is
+answered as for any local chat.
+A re-grant after a gatewayd restart opens nothing ahead: the engine connected its
+servers before the restart and may never initialize one again, so each session opens
+at the engine's own `initialize` instead.
+The engine also keeps each session's `Mcp-Session-Id`, which only the daemon before the
+restart knew; a `404` for it makes KAS reset that server and tell the model the call may
+not have run. So on a grant this daemon took as a re-grant (`_Grant.rejoined`, set only
+when the frame's `regrant` built a new grant) a POST or GET naming an id it does not know,
+for a server the grant serves, is served on a session rebuilt under that id
+(`http_front._rejoin`): opened as an `initialize` would open it (a per-chat server on the
+chat's copy), sent an `initialize` built from the last one this daemon took from the same
+engine process (the grant's pid and start id, `_Grant.init_params`), then
+`notifications/initialized`, then the request (`http_front._rejoin_init`). A shared backend
+gets those params with the request's `MCP-Protocol-Version`, the version the engine speaks
+on that session. A per-chat copy gets them whole, the engine's own version included (the
+request's version only when they name none), as a first start of the copy sends them. The
+copy's start records its answer under those params (`PerChatCopy._ensure_started` through
+`per_chat_record.note_handshake`), and a later `initialize` on that copy is answered from
+the record (`PerChatCopy.answer_from_record`) only when its params are the same. They are
+when it comes from the same engine process, which sends one params object from every MCP
+client (KAS 0.66.117, the fact the handshake carry below states), as a session load after
+an MCP change does. An `initialize` with other params on a running copy finds no record,
+and the copy does not shake hands again, so it is answered with an error (`gave no
+handshake answer`). Kiro Crew's own servers (`MANAGED_STUB_LEADER` and
+`MANAGED_STUB_FOLLOWERS`) read nothing of a
+client's `initialize` but the in-flight key the daemon adds itself, so before any such
+`initialize` is seen theirs carries the request's protocol version and no capabilities. A
+backend or a per-chat copy is so never handed capabilities the engine did not declare, and
+a server request on a rebuilt session reaches only that session, as on any other. No such
+`initialize` seen yet, no protocol version header, a failed handshake, or a first grant
+(whose unknown id is one this daemon ended itself) answers as before: `404` to a POST,
+`405` to a GET; a DELETE never rebuilds. The session cap and the grant check are
+unchanged, and an id is only ever looked up in its own grant's sessions. There is one
+rebuild per id (`_Grant.rebuilding`), shielded from the request that started it: every
+request naming that id waits for its handshake's answer, with no timeout of its own, and
+is then served on it or answered as an unknown id. A per-chat id already in the chat
+copy's table (another grant's live session there) is never rebuilt. A grant revoked
+while a session of it opened, on this path or a first `initialize`, keeps nothing: the
+session is closed and the request answered `401`. A restart the gateway itself starts (a
+server added, edited or deleted: `mcp_broker._keep_mcp_handshakes` before
+`_stop_mcp_broker` when the broker starts again) first asks the old daemon, and each
+liveness pong (30 s) asks the running one (`http_session.regrant_after_restart`). Between
+pongs the gateway asks once a second (`_FOLLOW_GAP_SECS`) from a grant, a re-grant or a
+change it heard of until nothing changed for 35 s (`_FOLLOW_SECS`,
+`http_session._follow_handshakes`), so a crash loses what about the last second brought.
+A session it loses meets a `404`, and the engine reports that call's outcome as unknown.
+There is one line of these asks for each daemon, one at a time, never one per chat or
+session: at most 60 short-lived control connections a minute with any number of chats
+opening, about 35 after a lone chat's last change, and none at rest. They end when the
+daemon does not answer, and start again with the next grant or change. Up to one pong
+interval is still lost for a session that opens after 35 s with no grant and no change,
+as one whose server takes longer than that to answer its handshake. The ask goes over the
+owner-checked control socket, names the last change the gateway heard of (`since`, so an
+unchanged grant is not sent again), and is for the `initialize` params each engine process sent it
+(`http_grant` with `handshakes`; KAS 0.66.117 sends the same params from every MCP client of
+a process, so the answer names each distinct params object once with the pid and start id
+of every engine that sent it: about 23 bytes an engine, 46 KB at 2000, under the
+transport's 64 KiB read limit up to about 2800). An engine with no start id is not listed,
+and a record with none takes nothing, since a reused pid could match it. The gateway keeps
+the params on that process's grant records (`http_session.keep_handshakes`, one pass over
+its records), the re-grant frame carries them,
+and the new daemon sets them, whole, only from a `regrant` frame that passed the owner
+check, so `_engine_init` finds them. The ask is bounded by `_GRANT_TIMEOUT_SECS`; an
+answer that is missing, late, past the read limit or malformed keeps nothing and the
+restart goes on; it logs one warning (`handshakes not carried`) when an answer came but
+could not be read or used, and only a debug line when no daemon answered at all or the
+daemon runs no HTTP front (`no listener`), where nothing could have been carried. The
+answer also names, per grant, each MCP session with a digest of the handshake result its
+client was given and whether a call that can hold state ran on its per-chat copy
+(`http_front_carry.SESSIONS_FIELD`), and the new daemon does not resume
+one whose server now answers its handshake differently, as a stdio stub does not on its
+reconnect (`stub_link._replay_initialize`), nor a third-party session the gateway had not
+heard of: the request meets the `404` and the engine opens the server again.
+The rule for what a session carries across a restart: what lets a later daemon rebuild it
+may reach the gateway late, because missing it costs one `404`; what forbids a rebuild is
+written down before it takes effect. A session its client deleted, and one that asks for a
+resource subscription (it dies with the daemon, and a stub refuses to reconnect for the
+same reason), are appended to `<socket>.mcp-ended` (owner-only, digests only,
+`http_front_carry.end_rebuilds`) before the DELETE is answered or the subscribe is sent on;
+when that write fails the DELETE is answered `500` with the session left open, so a retry
+writes it first, and the subscribe is answered with an error, unsent.
+The next daemon reads the file before its front serves (`open_ended`) and, when it cannot,
+resumes nothing. The file outranks what the gateway carries, and past 16,384 ids it forgets
+those of grants that are gone. A live chat that still loses one to that bound is marked
+whole in its place, so its engine opens each of its servers again after a restart and
+subscribes again (`_compact`, `test_mcp_http_ended_sessions.py`).
+Left over: when nothing was carried, until an engine process sends
+the restarted daemon one `initialize` (a new chat, a session load, or the first such
+reset), each of its sessions' first request per server still meets the `404` once.
+Every shared server's session belongs to its grant from the start of its open, and a chat
+copy's from its handshake, until the server answered that handshake or it closes
+(`_Grant.opening`, `http_front_handshakes`), whoever waits for it: the first
+`initialize` that took one opened ahead, a request opening one of its own, or a rebuild.
+Only an answered session takes one of the places a grant keeps (`_session_cap`); one that
+is refused, or whose client hung up, is closed. Past those places the oldest session of
+the server that holds most is closed, so a server opened over and over costs another
+server's only session nothing.
+So it closes with the grant, at once: one still opening hangs up, and the per-key spawn
+lock and the gate place its handler waited in are freed for another chat's stub of that
+server. A private backend replaced before any handshake reached it (its agent was bound just
+after it started, as after a daemon restart) gives its gate place back before its replacement
+queues for one (`connection_fabric.free_start_place`). A session that finds no descriptors
+free waits for some up to `ROOM_WAIT_SECS` (25 s, `http_front_budget.pair_when_room`) before
+it is refused, because an engine does not ask again for a server that failed to connect. The same holds for a frame taken off a session's queue: before the front waits
+for anything, a new frame is queued and each dropped server request's refusal is written,
+and an event a dropped stream took and never wrote goes back to the head of the queue,
+whose bounds count it from the take to the write (`EventQueue.take`).
+A request of a session is its grant's from its arrival until it is sent (`_Grant.arriving`,
+keyed by server, session and request id; a handshake names no session, and every server's
+is numbered 0 on the one grant, so none is held there): a cancel,
+or a session's hard stop, that comes while it waits for its session's rebuild or verdict
+withdraws it, so no stop reaches the server ahead of its call. A call its client left or
+cancelled may still be answered, so the next call under that id goes to the shared server
+under a name of its own (`http_front_events.CallNames`) and never gets the first one's
+answer; the record of such ids is bounded, and once one was dropped every later call of the
+session does. A per-chat copy keeps a session subscribed to a resource while the server took
+a subscribe of it or has yet to answer one, so a refusal that comes after its client hung up
+still ends the hold (`http_per_chat.PerChatCopy._subscribing`). A shared server's request
+is handed to the client under an id of the session's own, which names that run of the
+server (`http_front_events.OpenAsks`): when the server is lost the client is told its
+questions are void, whether or not a call still waits for the answer that says so, and a late answer to one never reaches the server that replaced it. A
+close answers every question still open, read by the client or not, and the daemon hands a
+server's cancel of its own request to the stub it asked (`connection_fabric.note_ask`; the
+client's answer drops that route, `note_answered`).
+A daemon stop closes a request that waits for its verdict unanswered, as every other
+(`test_mcp_http_front_ownership.py`).
+Responses return on the POST that asked; notifications
+and server requests go out on the session's GET event stream. `server/discover` is
+answered `-32601` so KAS initializes. KAS 0.66.117 keeps an http element's headers
+in memory only (no file under its homes held the value on a test host).
+Measured there, 32 chats calling `kirocrew-core`: 128 Crew MCP processes (8.4 GiB)
+became zero per session, four shared backends and the daemon (0.42 GiB).
+
 ### Windows target command spelling
 
 A bare Windows command resolved through `shutil.which` has its on-disk basename
@@ -2913,9 +3562,10 @@ starts nothing: the launcher exits unstartable and the fallback raises
 when one exists (`shutil.which` on the path, as cmd.exe does: `CreateProcess`
 adds no extension to a path), else the path as given, and POSIX keeps
 `os.execvpe`. The pooled backend spawn (`backend.spawn_backend`, except for a
-managed control plane, which starts the binary the daemon attested) and the
-dashboard probe start an absolute command through the same helper on Windows,
-so a launcher `srv` with `srv.exe` beside it starts `srv.exe` on every launch
+managed control plane, which starts the binary the daemon attested), with the
+Runtime Fabric on its per-chat copy (`per_chat_copy.spawn_copy`, the same
+exception), and the dashboard probe start an absolute command through the same
+helper on Windows, so a launcher `srv` with `srv.exe` beside it starts `srv.exe` on every launch
 path. Before starting the child, the two launchers put their own process
 in an anonymous Windows job with kill-on-close
 (`kas_env_shim.windows_bind_children_to_self`), so a launcher that is
@@ -2942,6 +3592,9 @@ its stderr as `kirocrew: MCP server resolved program: ...`, the stream its
 unstartable line uses; the fallback logs it at INFO as `fallback: ...`. A miss
 is recorded before the refusal. The line carries no arguments or env values,
 and the home folder is written `~`. Pinned by `test/test_program_resolution.py`.
+With the runtime fabric on, on Windows only, the lazy launcher (`kas_mcp_lazy`) is a
+third: it prints the same line on its stderr from its own copy of the lookup and the
+format, pinned by `test/test_kas_env_shim_windows_copy.py`.
 
 ### Stub argument transport
 
@@ -3372,6 +4025,53 @@ approval bypass, and it is the same staleness an `~/.kiro/agents` spec edited
 after start has; restarting the gateway (or any refresh that runs a pass)
 picks the edit up.
 
+### A dispatched worker's servers are narrowed per session
+
+A conductor's `mcp_servers` (and its default) lives on the worker's execution
+record, never in a spec file and never in a module global, so the dashboard tools
+stay stateless (`worker_mcp_selection`). Each projection reads it from the record:
+KAS's agent block and engine sub-agent batch (`narrowed_for_session`,
+`narrowed_batch_with`), the array hosts' per-session seam
+(`session_mcp_crewmate._crewmate_worker_spec`), and Crew's gate row `mcp-not-given`.
+A withheld server's entry is switched off and its `@server` refs dropped, so it
+is withheld the way a person's switch-off is. `kirocrew-core` and `kirocrew-work`
+are always kept. A Bot's own worker takes the same default, checked against its
+own Bot's kit, so it starts with no per-session launcher of that kit; a Bot's
+conducting worker also keeps `kirocrew-dashboard`, its session control. `work_grant_mcp`
+widens the record for one item. It is a memory
+and start-time measure, not a permission fence: every call still meets the gate.
+Details: [session-control](../system-specs/modules/session-control.md).
+
+Main drops the three fields where it rewrites the payload, since its `to_record` has
+none of them, and back on the session then reads as no selection. After a rollback to
+main that is a sub-agent run's first continue (`update_execution_context`, through
+`bind_session_execution`, rewrites its `state.json` payload on every continue), and a
+chat only where main publishes its execution again (`bind_session_execution`: an agent
+or member switch, a privacy tightening); a person's ordinary turn on a dispatched
+worker does not rewrite it, so its fields stay. A write on puts the generation mark
+`execution_mcp_generation` beside the payload of a chat's metadata line or a sub-agent
+run's `state.json` while that payload carries a field
+(`execution_context_fabric.stamp_mcp_mark`, from `history_projection.metadata_record_for_update`
+and the two `state.json` writers), and drops it when the payload carries none. Main
+merges into the record and keeps the mark, so the first read on of a marked record
+without the fields logs one WARNING per session and process
+(`note_lost_mcp_fields`, from `read_session_execution` and `read_run_execution`). The
+answer stays main's, every server: the lost names cannot be recovered, and narrowing
+to a default instead would refuse servers main gives. Off, nothing writes or reads the
+mark. Tests: `test/test_execution_mcp_generation_mark.py`.
+
+The same record field narrows every session automation starts on the default
+agent or its worker mirror (`template_mcp_additions.DEFAULT_TEMPLATES`), decided per
+kind in one owner, `automated_mcp_scope`: a `spawn_run` or `spawn_sub_agents` run
+keeps `kirocrew-core` plus the call's `mcp_servers`; a workflow or task-runner step
+keeps nothing beyond what its run names (`mcp_bare` on the record). A run on an agent
+the person wrote, a member's run, a person's own chat, cron, heartbeat, webhooks and
+engine sub-agents are unchanged. A child is checked against its starter's own
+selection, so it never has more. The starter's reply names what was left out and
+the child's first prompt carries the "not given" block, a workflow or task step's
+included (its turn names no agent, so the block reads the record's own)
+([subagent](../system-specs/modules/subagent.md), [workflows](../system-specs/modules/workflows.md)).
+
 ## How app agents reach MCP servers
 
 An app declares MCP servers in its manifest, and
@@ -3662,7 +4362,7 @@ Managed servers, registered by `agent._MANAGED_MCP_SERVERS` and installed into
 | `kirocrew-cron` | `kirocrew mcp-cron` (`mcp_cron.py` + `mcp_cron_*.py`) | `cron_add`, `cron_list`, `cron_update`, `cron_remove`, `cron_remove_all`, `cron_pause`, `cron_resume`, `cron_trigger`, `cron_secret_request` |
 | `kirocrew-core` | `kirocrew mcp-core` (`mcp_core.py` + `mcp_core_parts/` + `mcp_tools/`) | spawn/subagent, learn, task, messaging, artifact, workflow, knowledge and session-directive tools (see below) |
 | `kirocrew-computer` | `kirocrew mcp-computer` (`mcp_computer.py`) | `computer_list_apps`, `computer_launch_app`, `computer_get_state`, `computer_click`, `computer_drag`, `computer_type_text`, `computer_press_key`, `computer_set_value`, `computer_scroll`, `computer_perform_action`, `computer_end_turn` |
-| `kirocrew-dashboard` | `kirocrew mcp-dashboard` (`mcp_dashboard.py` + `mcp_dashboard_*.py`; its tool list in `mcp_dashboard_tool_list.py`) | `chat_folder_tree`, `chat_folder_create`, `chat_folder_move`, `chat_folder_update`, `chat_folder_move_session`, `chat_folder_delete`, `chat_tag_list`, `chat_tag_create`, `chat_tag_update`, `chat_tag_assign`, `chat_tag_column_list`, `chat_tag_column_create`, `chat_tag_column_move`, `session_move_to_column`, `chat_session_pin`, `chat_session_pin_move`, `session_create`, `session_fork`, `session_stop`, `session_end_wait`, `session_retry`, `session_continue`, `session_set_model`, `session_reload`, `session_rename`, `session_generate_title`, `session_set_color`, `session_set_note`, `session_close`, `session_revive`, `session_history_list`, `session_send`, `session_broadcast`, `session_status`, `session_adopt`, `session_handoff`, `session_release`, `session_read_message`, `session_summary`, `session_queue`, `work_dispatch`, `session_run_queued` |
+| `kirocrew-dashboard` | `kirocrew mcp-dashboard` (`mcp_dashboard.py` + `mcp_dashboard_*.py`; its tool list in `mcp_dashboard_tool_list.py`) | `chat_folder_tree`, `chat_folder_create`, `chat_folder_move`, `chat_folder_update`, `chat_folder_move_session`, `chat_folder_delete`, `chat_tag_list`, `chat_tag_create`, `chat_tag_update`, `chat_tag_assign`, `chat_tag_column_list`, `chat_tag_column_create`, `chat_tag_column_move`, `session_move_to_column`, `chat_session_pin`, `chat_session_pin_move`, `session_create`, `session_fork`, `session_stop`, `session_end_wait`, `session_retry`, `session_continue`, `session_set_model`, `session_reload`, `session_rename`, `session_generate_title`, `session_set_color`, `session_set_note`, `session_close`, `session_revive`, `session_history_list`, `session_send`, `session_broadcast`, `session_status`, `session_adopt`, `session_handoff`, `session_release`, `session_read_message`, `session_summary`, `session_queue`, `work_dispatch`, `work_grant_mcp`, `session_run_queued` |
 | `kirocrew-work` | `kirocrew mcp-work` (`mcp_work.py`) | `work_brief`, `work_report`, `work_ledger_read`, `work_ledger_rebuild`, `work_ask_record`, `work_ledger_record`, `accept_eval` |
 | `kirocrew-crew-log` | `kirocrew mcp-crew-log` (`mcp_crew_log.py`) | `crew_log_list`, `crew_log_read`, `crew_log_projection` |
 | `kirocrew-debug` | `kirocrew mcp-debug` (`mcp_debug.py`) | `debug_gateway`, `debug_refusals`, `debug_threads`, `debug_processes`, `debug_snapshots` |
@@ -5118,17 +5818,26 @@ test code than moving the handlers did.
 
 `mcp_shared.py`, the stdio plumbing every managed server shares, keeps the server's entry
 -- `run_mcp_stdio_loop`, the process identity it declares (`set_internal_caller`) and its
-hard-exit signal handlers -- and is a mirror facade (`kiro_crew._facade_mirror`) over five
+hard-exit signal handlers -- and is a mirror facade (`kiro_crew._facade_mirror`) over seven
 owners, so every name they define still reads and patches as `mcp_shared.<name>`. New work
 goes to the owner of its responsibility:
 
 | Owner | Owns |
 |---|---|
 | `mcp_shared_wire` | the JSON-RPC wire: the framing the first frame decides, the private stdout fd, `respond` and `notify`, the frame size limits, the Windows stdin pump |
-| `mcp_shared_calls` | a tool call's life: the queued, parked and cancelled-call bounds, `DeferredTool` with `drive_deferred` and `map_deferred`, the step pool, `ToolCancelled`, and the audited `call_tool_with_logging` |
+| `mcp_shared_calls` | a tool call's life: the queued, parked and cancelled-call bounds, `DeferredTool` with `drive_deferred` and `map_deferred`, main's step pool, `ToolCancelled`, and the audited `call_tool_with_logging` |
 | `mcp_shared_policy` | which tools a session may list and call: `_resolve_tool_policy` with its cache and failure backoff, `_UNRESOLVED_REFUSES_CALL`, `ToolPolicy`, the identity notes, `serves_managed_tools` |
 | `mcp_shared_listing` | what a server says before it can run a tool: `initialize_result` and `listable_tools`, the one builder of each answer; `StdioServer`, a server's declaration; `serve_before_handlers` and the frames it hands the loop |
-| `mcp_shared_dispatch` | `_run_stdio_dispatch_loop`, the loop `run_mcp_stdio_loop` runs, with its worker, wake pipe and tunables |
+| `mcp_shared_dispatch_requests` | what the loop reads off a request: `_tool_call_name`, `_approved_tool_call_id`, `JSONRPC_METHOD_NOT_FOUND` |
+| `mcp_shared_dispatch_wake` | how the loop waits and wakes: `_WakePipe` and the wait tunables `_WORKER_WAIT_SECS`, `_POLL_SECS`, `_EOF_JOIN_SECS` |
+| `mcp_shared_dispatch` | `_run_stdio_dispatch_loop`, the loop `run_mcp_stdio_loop` runs, with its worker |
+
+Three siblings are the runtime fabric's and are not owners: the loop reaches them only with
+the switch on. `mcp_shared_calls_fabric` holds `OnStepPool`, `RankedStepPool` (main's pool
+with a ranked queue) and the fabric's bounds; `mcp_shared_dispatch_fabric` holds
+`LoopFabric` (the offload, the list pool and `LIST_STEP_WORKERS`, the ask watch, the
+per-session order), `step_rank` and `_orders`; `mcp_shared_dispatch_queue` holds
+`_take_next_call` and `_answer_waited_too_long`.
 
 Two modules outside the family carry a server's first two answers from its gateway
 (below, "The gateway builds, the server relays"): `mcp_listing_relay`, the server's one
@@ -6628,7 +7337,7 @@ is remembered for the life of the process (`kiro_cli.note_tools_list_refusal`), 
 later spawn keeps the servers resident, a warm-pool process started before it is
 discarded at claim, and the dashboard's one-shot rebuild of the refused conversation
 therefore starts its process with the full list. One case is not covered: with the
-`chat_runtime_sharing` preview on (off by default), the rebuilt conversation can be
+chat runtime sharing on (the Runtime Fabric preview, or the ACP runtime sharing preview with Runtime Fabric off; both off by default), the rebuilt conversation can be
 placed on a shared process that started before the refusal and still defers. On Crew's
 own KAS engine bundle (a spawn whose program sits under `<data home>/engines/kas` or the desktop app's
 staged engine copy),
@@ -6726,7 +7435,17 @@ whole by Crew and so gains the row. Either way the list decides only what is lis
 up front; what the session may call is unchanged. The row holds on a process the
 custom agent founded: as a sub-agent on its parent's process, which is the default,
 or on a process it joins under the sharing preview, it runs on the founder's list
-(above).
+(above). A spec that grants no loader
+keys its own agent and spec instead, so it never runs on another's list. An
+installed app's agent that has tools is projected onto KAS with `tool_search` added
+to its `tools` (`acp/kas_app_loader.with_app_tool_search_loader`, applied by
+`harness.kas.resolve_projected_spec` and to a bound app spec), told by the file the spec
+was read from (`<app>--<agent>.json`, `kas_app_loader.registered_by_app`), never by the
+agent's name, which a person's own agent can share. So an app's turn
+joins the gateway's one pool of processes as a chat does: the loader reaches only
+tools the spec already grants.
+A spec that mounts nothing, or that lists `tool_search` in `excludedTools`, keeps
+its own process.
 
 `mcp_server_wait` is in every row because every shipped agent's turn can be told a
 server is still starting (the `[MCP SERVERS]` block), and a load in front of the
@@ -7354,7 +8073,10 @@ gatewayd takes that flag only from its owner, keeps it for
 the runtime and the token until the runtime is gone, and refuses every Register
 from under that runtime or carrying that token with a fallback class, so the
 stub runs the server per chat inside the runtime's own sandbox; only a backend
-attested as Kiro Crew's own control plane is still served. A caller
+attested as Kiro Crew's own control plane is still served. Such a session is
+handed each of Kiro Crew's own servers as a stub exactly when main would stub it
+(`_resolve_stub_servers` without the sharing default); every other one stays in its
+spec and runs inside its sandbox (`mcp_gateway/crew_placement.crew_spec_side`). A caller
 outside every confined runtime is served as before
 ([daemon lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)).
 
@@ -7446,8 +8168,9 @@ and a daemon restarted in the middle of it would leave every identity-bound tool
 call of that turn refused. So the gateway keeps the last claim frame it built for
 each live session (`claim._SENT_CLAIMS`, dropped with the session's agent binding
 at teardown) and sends them again once a daemon it spawned is serving
-(`GatewayManager._replay_bindings_when_ready`: `claim.replay_claims`, then
-`claim.replay_agent_bindings`). The frame is replayed as built, with the runtime's
+(`GatewayManager._replay_bindings_when_ready`, held in `manager_http_regrant.py`: the
+claims of the sessions that may need one, then those of the rest and
+`claim.replay_agent_bindings`, beside the HTTP front's re-grant pass). The frame is replayed as built, with the runtime's
 start token read when the claim was made, so a recycled pid is not named.
 
 A claim carries a session key or gatewayd discards it, so every provider is told
@@ -7496,7 +8219,12 @@ channels, home-deriving and launcher-exec keys dropped. Of the spec's other keys
 repaired entry keeps only `type`, `timeout`, `disabled` and `disabledTools`
 (`rewriter._RESERVED_ENTRY_SPEC_KEYS`), which can only narrow the grant. `autoApprove`
 is dropped, because kiro-cli would honour it ahead of the PreToolUse gate, and so is
-every other declared key; each drop is named in a gateway WARNING. So a spec that spells the
+every other declared key; each drop is named in a gateway WARNING, except each key and
+value of the gateway's own pin (`agent._managed_mcp_env`): the data-home pin under an
+override data home, and up to three policy cache markers under a central ceiling, with or
+without an override. Those are dropped without a line; the same key with another value is
+named. A hand-written entry that declares the same key and the same value is also dropped
+without a line, and the child's environment is the same either way. So a spec that spells the
 launcher the only way a hand can (`"command": "kirocrew"`, which resolves to the
 shared Toolbox dispatcher, not the versioned binary) or pins a path an upgrade
 has since reaped still runs our binary, and a third-party command declared under
@@ -7850,8 +8578,9 @@ the same turn.
 the strict internal transport vouches for the `X-Session-Key`, never a body
 field. The open refuses a session with no dashboard tab (404) or no attached
 client (`clients: 0`) rather than blocking for the full window on a card nobody
-will render; the tool then waits in fixed 5s slices (`ASK_WAIT_SLICE_SECS`) with a keepalive between
-them and the answer is routed back by `ask_id` from
+will render; the parked call is then watched with every other parked card of its
+backend in one long-poll (`POST /api/agent-ask/watch`, `mcp_ask_watch`), reads its own
+card on `/wait` once the watch says it ended, pings its keepalive every 60s, and the answer is routed back by `ask_id` from
 `POST /api/ask-question/{ask_id}/answer`. A stateful version, parking the pending
 question in a module global and trusting env-var identity, would hand the answer
 to whichever session the shared process last saw and let a sub-agent's card land
@@ -8231,21 +8960,56 @@ identity installed as the worker had it. A `spawn_sub_agents` pass asks the
 gateway to hold its status reads until the child ends, for at most 2s per pass,
 and at most half of the pool's threads sit in such a read at once
 (`spawn_parts/wave.py` `_HELD_READS`); a wave past that bound reads without
-holding and is stepped again on its 2s interval, so held reads never take the
-threads the quick steps and the ask slices run on. An ask step's wait slice is the server's fixed
-`validation.ASK_WAIT_SLICE_SECS` (5s; the wait route reads no body, so a caller
-cannot choose it): a step holds a pool thread for one slice, so the admitted-card
-queue budget `ceil(DEFERRED_PARKED_MAX / DEFERRED_STEP_WORKERS) * 5` = 40s stays
-below the dashboard's 120s answer-retention grace, while an idle card costs one
-request every 5s rather than every 2s. Steps run on a small shared pool
+holding and is stepped again on its 2s interval. Parked asks hold no slice each
+(an ask an offloading server ran through `OnStepPool` hands out its parked call's
+`watch()` handle):
+the loop names them all in watch requests of one `validation.ASK_WAIT_SLICE_SECS`
+slice (5s, fixed server-side), at most `WATCH_JOBS` in flight, and a card's own step
+is a quick read (`peek`) when its card ended, for its keepalive, or, after a failed
+watch request, once a slice for `WATCH_OFF_SECS`. So the gap between two polls of
+one card is about one slice whatever the number parked, measured on the real loop
+up to the dashboard's 500 live asks, with the watch working, failing, missing, and
+beside four held reads (`test_mcp_ask_watch.py`); the dashboard withdraws a card
+unpolled for 120s. The pool reserves no thread for the quick steps. Steps run on a small shared pool
 (`DEFERRED_STEP_WORKERS`), not the dispatch thread, so a step blocked on a stalled
 gateway delays other steps
 and nothing else. `notifications/cancelled` for a parked call drops it with no
 response and runs its `cancel()` hook (the countdown card is retired, the
 question card withdrawn); a cancel that lands mid-step discards that step's
 result. Cancel hooks run with the call's caller identity and tenant nonce installed,
-and the parked table is bounded by `DEFERRED_PARKED_MAX`; overflow is cancelled,
+and the parked table is bounded by `DEFERRED_PARKED_MAX` (off, main's 64); overflow is cancelled,
 SEL-audited as `failed`, and answered with a retryable `-32000` busy error.
+
+With the Runtime Fabric on, every shared Crew backend (`kirocrew-core` and the
+`MANAGED_STUB_FOLLOWERS`: cron, guide, mate, panel, dashboard, work, crew-log, debug)
+parks EVERY call (`run_mcp_stdio_loop(offload_calls=True)`, `mcp_shared_calls_fabric.OnStepPool`;
+off the loop ignores the option and runs each call in turn, as main): its first
+step is the whole call, so the tool thread frees at once and the call runs on a
+step pool of `OFFLOAD_STEP_WORKERS` (32) threads. One process serves every session,
+and on one thread one long call held them all: on a 1000-worker run reports and
+briefs waited up to 1680 s behind a conductor's board read and the engine gave up
+("fetch failed"), and a batch `work_dispatch` holds its route for up to 300 s. A
+call that is itself deferred (`accept_eval` settle, `wait`, `spawn_run`) carries on
+as its own steps, and the wrapper hands every hook the call's own tool defines to
+that tool, `on_relayed` included: a pooled `spawn_sub_agents` reply is marked
+relayed as without the wrapper, so its members play no second turn. Past 32 long calls at once a short call waits for the first of
+them to end. One session's calls still take effect in the order it sent them, as on
+one thread: a call of a session still in its whole-call step holds that session's
+later calls back (`mcp_shared_dispatch_fabric._orders`), and no other session's. A directly
+launched server's calls carry no caller block, so no session key, and order as one
+session. Such a
+server also answers `tools/list` off its read loop (with the switch on only), on its own pool of
+`mcp_shared_dispatch_fabric.LIST_STEP_WORKERS` (16) threads ranked by origin like the step
+pool: a person's list first. At most `LIST_PENDING_MAX` lists wait or run there; one past
+it is answered busy (`-32000`, `retry`). Each list reads the session's tool policy and the app tools
+through the gateway, and on the loop a 1000-session restart wave listed one after
+another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. The
+per-session policy cache holds `_FABRIC_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions with the switch on (off, main's
+`_EXCLUDED_TOOLS_CACHE_MAX`, 256), a whole fleet, under one lock, so a list or call of a session that resolved once does not read
+the gateway again; a read that failed or was refused is never cached. In either switch position only
+`kirocrew-core` reports its calls in flight, as on main: offloading does not opt a server in (the in-flight report, below). `kirocrew-work`'s reads wait main's
+30 s, on and off; on, a write ends inside `mcp_work_eval.ROUTE_TIMEOUT_SECS` (55 s, under
+`DEFERRED_STEP_STUCK_SECS`).
 The SEL `completed`/`failed` row `call_tool_with_logging` writes for a
 blocking tool at return is written for a deferred one by the DRIVER, through
 `DeferredTool.on_settled`, after the dispatch thread has ruled out a cancel --
@@ -8303,7 +9067,10 @@ the retry error or failure, settled through `on_settled` like any other answer; 
 no child accepted yet and no transport error indicating unknown acceptance it
 returns `None`, since the whole call may be retried. `spawn_run` preserves its
 unknown-acceptance warning even without confirmed IDs and reports only the
-unsubmitted members as safe to resubmit. A hook
+unsubmitted members as safe to resubmit. An `OnStepPool` whole call still queued
+returns `None` (nothing ran); one already running returns
+`mcp_shared_calls_fabric.ABANDONED_WHILE_RUNNING`, which says its outcome is unknown, since a
+batch `work_dispatch` may already have made items. A hook
 that returns `None` (the default) or raises keeps that moment's own refusal. However the loop ends --
 EOF, the pruned exit, an exception that escaped -- its `finally` cancels every
 still-queued future before the pool's shutdown sentinels queue behind them.
@@ -8323,7 +9090,10 @@ frame was read.
 gets its answer, so the loop logs one WARNING, `stdio EOF: tool call abandoned;
 tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
 result; a call that ends inside the wait is settled as any finished call is
-and logs nothing new.
+and logs nothing new. On a server that offloads its calls (`offload_calls`, the runtime
+fabric on) the same wait, answers and line cover the calls running whole on the step pool
+(`LoopFabric.finish_at_eof`); a call parked past that step takes no further one
+(`LoopFabric.client_gone`).
 
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an
@@ -8352,6 +9122,29 @@ held anywhere else (`kirocrew chat`, `kirocrew run`, a sub-agent run on a shared
 session) does not time these tools' calls at all, and the oracle and the hard cap
 judge them there.
 
+**A person's call goes first.** The loop's queue of calls that arrived while the
+worker was busy is taken oldest first within three classes: a caller block saying
+`origin: "person"` first, then `origin: "conductor"`, then the rest
+(`mcp_caller.ORIGINS`, `CallerContext.origin`, `_take_next_call`). Each queued call's
+caller block is parsed once and its rank kept until the call leaves the queue
+(`LoopFabric.pending_ranks`). The rank cannot change while it waits: the origin is in the
+frame and nothing edits a queued frame, a Stop only cancels the call, and a caller whose
+origin changes carries the new one on the calls it sends afterwards. One backend serves every session of the
+gateway, and in the 1000-worker run a person's `kirocrew-core` call waited behind
+every queued worker call. gatewayd sets the origin, never the caller: from a stub's
+Register `start_priority: fg` (`session_servers.attach_stub_start_priority`, kept
+when the session's claim names the caller) and from an `http_grant` frame whose
+elements carry that priority (`http_session._waited_on_by_a_person`); a session
+running one of Crew's conductor specs (`call_origin.CONDUCTOR_AGENTS`, by name) is
+`conductor`, carried as `KIROCREW_STUB_ORIGIN` on its elements
+(`call_origin.attach_origin`) to the Register frame and the grant. It orders the
+queue and grants nothing. With the Runtime Fabric on, a session that owns a work
+ledger is `conductor` too (`turn_class`), and a session resumed with `session/load`
+is stamped as a new one is (`call_origin.stamp_session_origin`). Off, as on main,
+only a new session's stubs carry its start priority, and a resumed one is not
+stamped. A stub keeps its origin, a person's start included, for the Register frame it sends after
+a reconnect.
+
 **The in-flight report.** A backend whose long calls are all deferred can prove
 they are healthy. When the client's `initialize` declared
 `mcp_caller.INFLIGHT_CAPABILITY_KEY` under `capabilities.experimental`, the loop
@@ -8362,13 +9155,25 @@ loop's FIFO behind the worker: time spent queued is the queue's, so five slow
 synchronous calls back to back do not age the last one past the ceiling. The
 call RUNNING on the worker is never named, so its stamp freezes at about its
 start and the ceiling bounds how long one call runs. The report is opt-in per
-server (`run_mcp_stdio_loop(..., reports_inflight=True)`), and only
-`kirocrew-core` opts in: it is the one server that parks `DeferredTool` calls,
-while a server whose every tool is synchronous gains nothing from the report and
-would only have its recycle ceiling lowered under its running call. A server that
+server (`run_mcp_stdio_loop(..., reports_inflight=True)`), and in either switch
+position only `kirocrew-core` opts in, as on main: it is the one server there that
+parks `DeferredTool` calls, while a server whose every tool is synchronous gains
+nothing from the report and would only have its recycle ceiling lowered under its
+running call. With the runtime fabric on every shared Crew server runs its calls on
+the step pool (`offload_calls`), and that does not opt it in: a whole call that has
+held its pool thread past `DEFERRED_STEP_STUCK_SECS` is not named, so a reporting
+`kirocrew-cron` or `kirocrew-work` would be recycled about 15 minutes into one stalled
+call, where main holds those servers to the hard ceiling. On `kirocrew-core`, which
+offloads with the fabric on, a whole call still waiting for a pool thread is the
+queue's wait, as a call queued behind main's worker is, and stays named
+(`LoopFabric.service_deferred`); a call holding its thread past the bound is dropped,
+so a call that never ends still recycles the backend, as on main. The gateway keeps no
+age for a call its client cancelled, so a call that waits for what a stuck one holds, its
+session's turn or (where every thread is stuck) a pool thread, is not named either and
+recycles the backend (`LoopFabric._stuck`). A server that
 did not opt in neither advertises the key nor sends the frame, even to a client
 that declared it. An opted-in loop advertises the key in its
-`initialize` result on every platform. The gateway asks for the report on every `initialize`
+`initialize` result on every platform; the relayed one (`mcp_listing_gateway`) reads the same `StdioServer.reports_inflight`. The gateway asks for the report on every `initialize`
 it forwards (`_inject_inflight_capability`, beside the MCP Apps extension
 injection) and in its own prewarm `send_initialize`; `Backend._apply_inflight_report`
 consumes the frame off the backend's stdout (it names gateway forward ids, so it

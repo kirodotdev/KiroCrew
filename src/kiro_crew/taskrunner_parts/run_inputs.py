@@ -285,7 +285,17 @@ def _clamp_parallel_steps(
 
     *auto_cap* is that ceiling when the caller already sized it for *cfg*; handed none,
     the clamp sizes it here, on the calling thread.
+
+    With the runtime fabric on and the memory-sized ceiling lifted
+    (``limits_off.TASK_STEPS``) an explicit request is the cap and ``0`` asks for no cap
+    of its own: the agent budget admits each step.
     """
+    from kiro_crew.edition_locks import limit_lifted
+
+    if limit_lifted("task_steps"):
+        from kiro_crew.limits_off import UNLIMITED  # noqa: PLC0415 -- on only
+
+        return int(requested) if requested and requested >= 1 else UNLIMITED
     if auto_cap is None:
         auto_cap = _host_safe_parallel_cap(cfg)
     if requested and requested >= 1:

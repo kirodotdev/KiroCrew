@@ -206,6 +206,18 @@ class SessionTreeProjection:
         #: current exactly while that object is the one held.
         self._created: "tuple[dict[str, TreeNode], dict[str, tuple[str, int]]] | None" = None
         self._incomplete = False
+        #: A load-bearing ``session/spawned`` was evicted past a cap. Part of
+        #: ``incomplete``, and kept apart from ``_incomplete`` because it hides only the
+        #: parent of a child the fold then holds no node for (:attr:`TreeReading.spawns_only`).
+        self._spawns_cut = False
+        #: A spawn left the held set while its child's record named a parent (a spare,
+        #: or any spawn a capped read dropped). Harmless while that record is held; a
+        #: :meth:`forget` of such a record then marks the spawns hidden, since the whole
+        #: read would cite the child from a spawn this state does not hold.
+        self._spare_evicted = False
+        #: That mark (:attr:`TreeReading.spawns_hidden`). Not part of ``incomplete``: the
+        #: tree is whole for every reader but a chain check, which it sends down a chain.
+        self._spawns_hidden = False
         #: ``(read, sid)`` for each unit whose decision (``"edge"``) or spawn (``"spawn"``)
         #: reconcile read FAULTED and has not read cleanly since. Part of
         #: ``incomplete`` while non-empty, and kept apart from ``_incomplete`` so a
@@ -304,10 +316,13 @@ class SessionTreeProjection:
         with self._lock:
             if self._nodes is None:
                 self._nodes = self._fold_locked()
+            beyond_spawns = self._incomplete or bool(self._fault_sids)
             return TreeReading(
                 nodes=self._nodes,
-                incomplete=self._incomplete or bool(self._fault_sids),
+                incomplete=beyond_spawns or self._spawns_cut,
                 records=tuple(self._records.values()),
+                spawns_only=self._spawns_cut and not beyond_spawns,
+                spawns_hidden=self._spawns_hidden,
             )
 
     @property
@@ -556,7 +571,7 @@ class SessionTreeProjection:
                 found.add(sid)
         return frozenset(found)
 
-    def created(self) -> "dict[str, tuple[str, int]]":
+    def created(self, *, copy: bool = True) -> "dict[str, tuple[str, int]]":
         """Each slot's creator and when, from CREATION records only. No I/O.
 
         A creation record is the creator's own ``session/spawned`` or the child's
@@ -577,8 +592,10 @@ class SessionTreeProjection:
                 found[slot] = (creator, at)
 
         with self._lock:
+            if self._nodes is None and _stp_seed._fabric_on():
+                self._nodes = self._fold_locked()
             if self._created is not None and self._created[0] is self._nodes:
-                return dict(self._created[1])
+                return dict(self._created[1]) if copy else self._created[1]
             for spawn in self._spawned.values():
                 _keep(spawn.slot, spawn.parent_slot, spawn.at)
             for record in self._records.values():
@@ -752,6 +769,12 @@ class SessionTreeProjection:
         surplus = len(self._spawned) - TREE_UNIT_CAP
         if surplus <= 0:
             return
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():  # spare spawns go first (``store_retention.SpawnWindow``)
+            from kiro_crew.crew_log.spawn_eviction_fabric import evict_spawned
+
+            return evict_spawned(self, surplus)
         doomed = sorted(self._spawned.values(), key=lambda e: (e.at, e.slot, e.sid))
         for spawn in doomed[:surplus]:
             self._spawned.pop((spawn.slot, spawn.sid), None)
@@ -1020,7 +1043,7 @@ class SessionTreeProjection:
             if force and not (root / _store_name(sid)).is_dir():
                 # A unit admitted with no log on disk has no spawns to read.
                 return
-            entries, cut, _hit_cap = find_spawned_entries(
+            entries, cut, hit_cap = find_spawned_entries(
                 root / _store_name(sid), SPAWNED_PER_UNIT_CAP, self_parented
             )
         except (OSError, ValueError):
@@ -1040,9 +1063,15 @@ class SessionTreeProjection:
             # Segments were removed under this unit, so the next boot reads it whole.
             # Only a load-bearing cut makes the projection incomplete.
             self._marks.pop(sid, None)
+            fabric = _stp_seed._fabric_on()
+            if fabric:
+                self._spare_evicted = self._spare_evicted or hit_cap
             if cut:
-                # The newest spawns are installed, and the unit is reported as cut.
-                self._incomplete = True
+                # The held spawns are installed, and the unit is reported as cut.
+                if fabric:
+                    self._spawns_cut = True
+                else:
+                    self._incomplete = True
                 self._over_cap = True
                 if sid in self._records:
                     self._suspect_sids.add(sid)
@@ -1093,7 +1122,11 @@ class SessionTreeProjection:
             self._suspect_sids.discard(sid)
             faulted = bool({("edge", sid), ("spawn", sid)} & self._fault_sids)
             self._fault_sids -= {("edge", sid), ("spawn", sid)}
-            if self._records.pop(sid, None) is None and not dropped_edges and not faulted:
+            popped = self._records.pop(sid, None)
+            if popped is not None and popped.parent_slot and self._spare_evicted:
+                # Its child may now be cited from a spawn this state dropped.
+                self._spawns_hidden = True
+            if popped is None and not dropped_edges and not faulted:
                 return
             self._nodes = None
             self._dirty = True
@@ -1261,7 +1294,7 @@ def creator_of(slot: str) -> str:
         proj = projection()
         if not proj.seeded_for_current_store:
             return ""
-        held = proj.created().get(slot)
+        held = (proj.created(copy=False) if _stp_seed._fabric_on() else proj.created()).get(slot)
     except Exception:  # pragma: no cover -- defensive; a read must not fail a wake
         log_exception_text(logger, logging.DEBUG, "session tree creator could not be read")
         return ""
@@ -1306,7 +1339,7 @@ def created_children(creator: str) -> "tuple[str, ...]":
         proj = projection()
         if not proj.seeded_for_current_store:
             return ()
-        created = proj.created()
+        created = proj.created(copy=False) if _stp_seed._fabric_on() else proj.created()
     except Exception:  # pragma: no cover -- defensive; a read must not fail a fold read
         log_exception_text(logger, logging.DEBUG, "session tree children could not be read")
         return ()
@@ -1612,6 +1645,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.crew_log.session_tree_projection_seed import (  # noqa: F401
         SEED_RETRY_COOLDOWN_SECS,
+        _fabric_on,
         _read_unit,
         _read_whole,
         _until_skipped,

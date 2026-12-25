@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from acp_runtime_helpers import one_session_start_gate_for_every_runtime
 from test_start_priority import bounded, settle_tasks, until
 from test_update_provider import _UNALLOCATABLE_PID
 
@@ -44,6 +45,9 @@ def _fresh_gates(monkeypatch):
     # ``_bg`` start stalls every person's start on the gateway.
     monkeypatch.setattr(live_mod, "snapshot", lambda: None)
     monkeypatch.setattr(runtime_mod, "_resolve_session_start_concurrency", lambda: 1)
+    monkeypatch.setattr(
+        runtime_mod, "runtime_session_start_gate", one_session_start_gate_for_every_runtime
+    )
     yield
     runtime_mod._session_start_gates.clear()
     runtime_start._bg_runtime_session_start_gates.clear()
@@ -58,6 +62,13 @@ def _make_runtime() -> AcpRuntime:
     # The project MCP hold is a thread hop too; test_project_mcp_hold_wire covers it.
     rt._hold_project_servers = AsyncMock(  # type: ignore[method-assign]
         side_effect=lambda servers, *_a: servers
+    )
+    # So can the work-dir resolution be, before the gate: a one-run folder name, and with
+    # the runtime fabric on a folder other than the runtime's own (the joined-folder
+    # check). Two starts' hops end in either order, so it answers at once here as well;
+    # test_acp_runtime_spawn and test_fabric_loop_stat_sites cover it.
+    rt._session_work_dir = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda cwd=None: cwd if cwd else rt._work_dir
     )
     proc = MagicMock()
     proc.stdout = asyncio.StreamReader()

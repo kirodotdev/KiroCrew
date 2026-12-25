@@ -48,6 +48,99 @@ resolve to more than one session tree. Binding readers skip the row, so an index
 that exists but cannot be read is never rewritten: every writer reads it strictly first
 (`agent_scratch_trees._index_payload`), leaves it as it is, and takes its write-failure path.
 
+### MCP HTTP endpoint for a session's shared servers
+
+`gatewayd` serves, on `127.0.0.1` only, the KAS sessions it was granted: Kiro Crew's
+own servers and the person's servers main's sharing rule stubbed for that session
+(`mcp_gateway/http_front.py`; design in
+[mcp](../../architecture/mcp.md#shared-servers-over-loopback-http)). The listening
+socket is the gateway's (`mcp_gateway/http_listener.py`): no `SO_REUSEADDR` or
+`SO_REUSEPORT` (on Windows `SO_EXCLUSIVEADDRUSE`), held open for the gateway's life and handed to each gatewayd it
+spawns (which clears its inheritable flag), so no other OS user can bind the port while
+the gateway lives, gatewayd restarts included, and a token is only honoured on a
+listener that has been ours since it was minted; a gatewayd handed none runs no front.
+On Windows the hand-over is a duplicate that opens in the new gatewayd only, written to
+its stdin, or, when that failed, sent in an `http_listener` frame under the grant's own
+owner gate and checked the same way (SEL `mcp-gateway.http-listener`). The bearer token is minted per session by the gateway and is not
+the stub token; it is in no env, argv or file, and reaches gatewayd only in an
+`http_grant` frame whose peer must be the daemon's owning gateway, a narrower gate than
+the same-uid socket admits for other control frames. With the runtime fabric off,
+gatewayd treats neither `http_grant` nor `http_revoke` as a control frame, as on main. Grants are keyed by the token's
+SHA-256 and nothing logs the token. Refused with `401` and no body, before any body is
+read: no or unknown token, a foreign `Host` (DNS rebinding), any `Origin` (a browser).
+Before that check a connection can make the parser hold at most 24 headers, each with
+a name and a value of at most 2 KiB, and a 2 KiB request line: about 98 KiB of input
+(measured by the second security review: at most about 87 KiB of memory per such
+connection, about 2.8 GiB at a connection cap of 32768). A POST body that is not one JSON-RPC 2.0 message, or that names a
+`type`, is `400`. Any OS user can connect, so the listener caps its connections (half
+the descriptor limit; 1024 where none reads, 8192 on Windows, which has none) and bounds header reads (30 s) and idle keep-alive
+(75 s) on the dashboard's hardened runner. A grant ends on revoke or when its runtime
+pid is gone or recycled.
+
+The front's own decisions are SEL `api_access` rows (`source=gateway`, written by
+`daemon/audit._audit_front`; the token and its digest are never in one): a grant kept
+(`mcp-gateway.http-grant`, `allowed`, the session key, its servers), a grant's end
+(`revoked`, with why: revoked, runtime gone, replaced, idle; a stop of the front is one
+row naming the count), a restart's re-grant pass (one `allowed` row naming the count,
+caller `gatewayd`), a refused grant or revoke (`denied`, the reason; a sender that is
+not the owner is named `pid:<n>`, whatever the reason and whatever session key its frame
+names, since `no listener` is answered before the owner check), and a
+request refused `401` (`mcp-gateway.http-request`, `unverified-peer`, `no live grant`)
+or `404` (the grant's session, `not served by this grant`). A refusal of one kind for
+one caller is written once per 60 s window and the rest are counted onto the next row
+(`repeated=N`), flushed by the 30 s grant sweep and at the front's stop; past 1024
+open windows every one is written at once. A served request writes nothing, and a failed write never changes a
+decision. A per-chat copy forwards every session's request as the copy's caller; each
+call's own rows (`mcp-gateway.tab-call`, `mcp-gateway.tools-list-visibility`) also name
+the session that sent it (`sent_by=`), and each MCP session opened on a copy writes its
+own `mcp-gateway.connect` row (`test_mcp_http_front_audit.py`,
+`test_mcp_http_per_chat_sender_audit.py`).
+
+Residuals:
+
+- The token is in the gateway's and KAS's memory, readable by a process at the
+  operator's uid that can read that memory; it reaches only that session's granted
+  servers, the same reach that session's own agent already has.
+- **Holding the cap.** Another OS user, or a sandboxed shell (the `standard` sandbox has
+  no network namespace), can hold every connection under the cap by sending one
+  request without a token every 70 s on each (each is answered `401` and kept alive).
+  The person's new http connections then fail with "Server disconnected", and a
+  session does not fall back to its stub. Availability only; nothing is read.
+- **Known limit, accepted by the owner on 2026-11-29 ("接受"): an engine outlives both the
+  gateway and gatewayd.** It needs three things at once: an in-app restart whose
+  pre-restart chat close times out (`close_sessions_for_restart` is bounded and restarts
+  anyway), so an engine outlives it and the same-pid boot sweep, which keeps rows
+  tagged with its own pid; gatewayd exiting after that (it starts its exit 15 to 30 s
+  after its owning gateway is gone and reaped, `_owner_liveness_sweeper`, and its
+  shutdown closes the port first, `http_front_stop.stop`); and another OS user on the
+  machine who binds the freed port first. That user can read every MCP request the
+  engine sends (tool names and arguments) and answer the engine with false tool lists
+  and results, which can steer it into the tools its projection auto-approves. That
+  user cannot call the person's servers (nothing behind the port reaches them) and
+  cannot keep a usable token (no daemon or later gateway honours one it did not mint).
+  Each front element pins KAS's OAuth callback to that same port
+  (`_meta.kiro.oauth.redirectUri`, `http_session.http_element`), which leaves that user
+  no more than today:
+  - **Mid-session, while that user holds the port.** If that user plays an OAuth server
+    there, the engine's bind on the port fails before it sends `_kiro/openExternalUrl`.
+    Measured on KAS 0.66.117: 0 listeners and 0 requests to the client. Without the pin,
+    the engine sent the client that user's `/authorize` link.
+  - **At connect time (`session/new`).** With or without the pin, the engine writes that
+    user's `/authorize` address into `_kiro/mcp/status.authorizationUrl`. Crew does not
+    read that field.
+  - **If that user frees the port after registration.** The engine binds the port itself
+    and sends the link, as it does today without the pin.
+
+  A broker that will not stop leads only to an adopt of the running gatewayd, which
+  keeps serving the same socket, never to a surviving engine. Measured: the gateway was
+  killed 3 times while a chat ran a long shell call; the engine was gone 0.51 s after
+  the kill each time, and the port was never free while an engine lived. Not measured:
+  an engine carrying 1000 chats, macOS, Windows (Windows keeps stubs and runs no
+  front). When the gateway comes back, nothing reattaches the old engine: the new
+  image only reaps its pid when it exits (`adopt_inherited_children`); the chats open
+  again on new sessions with a new token and a new grant, the ones with a running turn
+  from the restart record (`resume_after_restart`) and the others at their next turn.
+
 ### MCP launch authorization leaves
 
 The `approvals.json` file in the crew-home `mcp-launch-approvals/` directory
@@ -296,6 +389,14 @@ session's token is refused with a fallback class, so the server runs per chat
 inside the runtime's sandbox. Kiro Crew's own control plane stays on the gateway,
 exempted only when its target passes the control-plane check before anything is
 started and its backend attests at spawn, never by its reserved name.
+Each of Kiro Crew's own servers reaches a confined session as a stub exactly when
+main would stub it: main's rule is `config/integration_sections._resolve_stub_servers`
+without the sharing default that stubs them for every other session. Each other one
+the session neither injects as a stub nor withholds from its spec, so its own engine
+starts it inside its sandbox (`mcp_gateway/crew_placement.crew_spec_side`). Every
+path reads that answer once for both halves of the array: the KAS start and reload and
+the mirror path once per session start, the AcpClient path once per assembly
+(`_resolve_session_mcp_servers`), whose read the stubs it injects later take.
 A caller outside every confined runtime is served
 as before; a process that leaves that tree (a double fork) and presents no token
 is one of them. The orderings and residuals are in the
@@ -1975,6 +2076,13 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
 - `_child_realpath.py` — the symlink-resolution worker the bounded resolver in
   `paths_resolver.py` runs as a script in its own interpreter (`python -S`) through
   `kiro_crew.subprocess_pool`; never imported.
+  The pool waits on each child's pipe with `platform_compat_fdwait.wait_readable`
+  (`poll`), never `select.select`: a child respawned once the gateway holds more than
+  1023 descriptors gets a pipe numbered past `FD_SETSIZE`, and `select` raising there
+  refused every path judgment (`test_fd_wait_past_1023.py`).
+  A request that raises an error the pool does not name is passed to the caller
+  unchanged, and that child is killed and replaced, never handed back with an unread
+  answer in its pipe (`test_subprocess_pool_unexpected_error.py`).
 - `inline_payload.py` — static mint-name checks for inline Python payloads selected
   by the argv floor; it selects its own interpreter token in each statement
   (`_names_an_inline_interpreter`). It folds constant string expressions, resolves supported call
@@ -3699,7 +3807,9 @@ so the cold-start resolver can refuse the spawn; a platform composition error
 propagates. A companion without the method keeps the pool. The masks are the
 process's, not the session's: a process serves one session tree, so the sessions that
 join it later (its subagents, or a chat in the same tree under runtime sharing) run
-under the answer for the session it was started for.
+under the answer for the session it was started for. The runtime fabric's one pool keeps
+that rule by keying the tree for a session whose answer names any directory
+([runtime-ownership](runtime-ownership.md), `mask_tree`).
 `test_session_masks_real_sandbox.py` runs two sessions on one install under the real
 backend and checks each reads only its own folder, live, and writes nothing.
 
@@ -3759,6 +3869,8 @@ container detection; `sandbox_unavailable` the consent, guidance and refusal whe
 backend confines, the SSH agent-forward verdict and the cron-child audit refusal; `sandbox_wrap` choosing a spawn's backend (the cache, `detect_backend`)
 and `wrap_argv`; `sandbox_cgroup` the per-spawn scope probe and its sizing;
 `sandbox_slice` the agents-slice ceilings and pressure and `cgroup_scope_argv`;
+`sandbox_slice_reclaim` the agents slice's page-cache reclaim
+(`reclaim_agents_slice_page_cache`);
 `sandbox_rlimit` the rlimit-applying spawn wrappers; and `sandbox_spawn` the entry
 points callers spawn through (`sandboxed_spawn_argv`). `sandbox.py` itself keeps only
 its BASE imports, the `sandbox_plan` aliases and the facade. A new mask
@@ -7265,7 +7377,9 @@ lifts `denyByDefault` only when the spec has no `deniedCommands`, whatever
 the `kas_subagents` preview reads, and
 `spec_write_allowlist` anchored at the session directory by `anchor_write_allowlist`)
 as `AcpClient._spec_shell_allowlist` / `_spec_write_allowlist` / `_spec_write_cwd`,
-reset per spawn. A withheld array carries no spec, so the spec is read again rather
+reset per spawn. On a shared process a session's own setup records them and its handle
+stamps them (`HarnessAdapter.adopt_session_spec` and `bind_session_handle`: claude, and
+goose with the runtime fabric on, `acp/goose_session_fabric.py`). A withheld array carries no spec, so the spec is read again rather
 than the allowlists dropped. That re-read and the seed's ask rules below both go
 through `session_allowlist_spec`, the mirrored read the array uses, so an untrusted
 checkout's same-named spec yields the user's spec there and cannot drop the user's
@@ -9606,7 +9720,9 @@ one place a count is computed. Controls split into two classes:
   `BUILTIN_DENIED_RULES`, `SUSPICIOUS_BASH_PATTERNS`, the MCP dispatch registries
   (`MCP_CORE_SCHEMAS` / `MCP_CRON_SCHEMAS`, **not** the `*_SCHEMA` naming
   convention — several registered tools are inline/shared schemas with no
-  module-level name), `sel.audit_sources()`, and the `token_auth` control (its TTL
+  module-level name; with the runtime fabric on, also its own tools' schemas,
+  `fabric_fields_on.FABRIC_SCHEMAS`, listed as `MCP_DASHBOARD_SCHEMAS`),
+  `sel.audit_sources()`, and the `token_auth` control (its TTL
   windows read from the enforcing module). For these drift is structurally
   impossible.
 - **Curated:** `_REDACTION_SINKS`, `_CREDENTIAL_FAMILIES`, `_EXFIL_HEURISTICS` (whose

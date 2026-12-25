@@ -86,6 +86,25 @@ def _kick_connections_warm_scavenge(state: DashboardState) -> None:
     task.add_done_callback(state._background_tasks.discard)
 
 
+def _kick_tab_index_warm(state: DashboardState) -> None:
+    """Build the transcript tab-id index once, post-bind, with the runtime fabric on
+    (``dashboard.tab_index_warm_fabric.kick_tab_index_warm``); off nothing starts, as on main.
+    Called by both gateway entrypoints after ``_start_site``."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return
+    from kiro_crew.dashboard import (  # noqa: PLC0415 -- on only
+        person_chats_fabric,
+        start_waits_push_fabric,
+        tab_index_warm_fabric,
+    )
+
+    person_chats_fabric.bind(state)  # the lease table asks these tabs whose chat it places
+    start_waits_push_fabric.bind(state)  # a start's wait shows on its chat's row
+    tab_index_warm_fabric.kick_tab_index_warm(state)
+
+
 def _kick_local_decision_model(state: DashboardState) -> None:
     """Start the local decision model the provider names, post-bind.
 

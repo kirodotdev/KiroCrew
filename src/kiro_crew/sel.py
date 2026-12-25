@@ -1154,6 +1154,8 @@ def _infer_source(session_key: str) -> str:
     honest bind target (``bind: {type: surface, id: host}``) instead of the
     accidental ``slack`` an empty key would otherwise classify to.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
     if not session_key:
         return "unknown"
     if session_key == "_host":
@@ -1185,6 +1187,12 @@ def _infer_source(session_key: str) -> str:
         return "background"
     if session_key == "_consolidate":
         return "background"
+    if runtime_fabric_on() and session_key.startswith("_consolidate-"):
+        # A consolidation lane past the first; only the runtime fabric runs them.
+        from kiro_crew.consolidation_gate import keys
+
+        if session_key in keys():
+            return "background"
     if session_key == "_hb":
         return "heartbeat"
     if session_key == "cli_chat" or session_key.startswith("cli_chat:"):

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew import embeddings as emb
-from kiro_crew.testing.wait import await_until, wait_until
+from kiro_crew.testing.wait import await_until, until_parked, wait_until
 
 
 @pytest.mark.parametrize(
@@ -193,10 +193,14 @@ def test_bulk_cooldown_is_shared_but_does_not_delay_interactive_calls(backend, m
 
 
 @pytest.mark.asyncio
-async def test_cancelled_memory_work_keeps_its_slot_until_the_thread_finishes(monkeypatch):
+async def test_cancelled_memory_work_keeps_its_slot_until_the_thread_finishes(
+    fabric_off_and_on, monkeypatch
+):
     from kiro_crew import executors
 
-    monkeypatch.setattr(executors, "_MAX_EMBED_WORKERS", 1)
+    # How wide the memory admission is, read on each call.
+    width = "_EMBED_ADMISSION_WIDTH" if fabric_off_and_on else "_MAX_EMBED_WORKERS"
+    monkeypatch.setattr(executors, width, 1)
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
     release = threading.Event()
@@ -223,7 +227,7 @@ async def test_cancelled_memory_work_keeps_its_slot_until_the_thread_finishes(mo
             with pytest.raises(asyncio.CancelledError):
                 await first
             second = asyncio.create_task(executors.run_in_embed_pool(lambda: "static prompt"))
-            await asyncio.sleep(0)
+            await until_parked(executors._memory_admission(loop))
             assert not second.done()
             assert len(submitted) == 1, "cancelling a caller freed an occupied native slot"
         finally:

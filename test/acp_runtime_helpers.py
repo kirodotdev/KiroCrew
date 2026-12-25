@@ -334,3 +334,22 @@ async def _drain_audits(rt) -> None:
     """Await in-flight audit tasks so none outlives the test's event loop."""
     if rt._audit_tasks:
         await asyncio.gather(*list(rt._audit_tasks), return_exceptions=True)
+
+
+def one_session_start_gate_for_every_runtime(_runtime: object):
+    """A stand-in for ``runtime_start.runtime_session_start_gate``: every runtime
+    takes the loop's one gate, sized by ``_resolve_session_start_concurrency``.
+
+    For tests that drive the gate's own mechanics (permits, collectors, priority)
+    on one gate of a chosen width.
+    """
+    import asyncio
+
+    from kiro_crew.acp import runtime as runtime_mod
+
+    loop = asyncio.get_running_loop()
+    gate = runtime_mod._session_start_gates.get(loop)
+    if gate is None:
+        gate = runtime_mod.SessionStartGate(runtime_mod._resolve_session_start_concurrency())
+        runtime_mod._session_start_gates[loop] = gate
+    return gate

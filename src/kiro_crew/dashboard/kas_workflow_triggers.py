@@ -31,6 +31,7 @@ import logging
 from typing import Any, Callable, Collection
 
 from kiro_crew import runtime_death
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kas_workflows import chat as kas_chat
 
 logger = logging.getLogger(__name__)
@@ -245,6 +246,10 @@ async def reconnect_after_process_exit(state: Any, chats: Collection[str]) -> li
             except Exception:  # noqa: BLE001 -- a timeout or a failed turn reports itself
                 logger.debug("chat %s turn did not settle before its reconnect", slot_key)
             slot = state.get_slot(slot_key)
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import kas_workflow_reconnect_fabric
+
+            await kas_workflow_reconnect_fabric.aim(state, router, slot_key)
         if slot is not None:
             await load_window_off_loop(slot)  # before the checks below (_send_reconnect)
             slot = state.get_slot(slot_key)
@@ -346,6 +351,12 @@ def install_kas_workflow_triggers(state: Any) -> None:
     install_dashboard_hooks(hooks)
     _unsubscribe_all()
     on_death, cancel_reconnect = _death_listener(state)
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import kas_workflow_reconnect_fabric
+
+        on_death, cancel_reconnect = kas_workflow_reconnect_fabric.with_second_pass(
+            state, on_death, cancel_reconnect
+        )
     _UNSUBSCRIBE.append(runtime_death.subscribe(on_death))
     _UNSUBSCRIBE.append(cancel_reconnect)
     set_idle_hold = getattr(getattr(state, "sessions", None), "set_idle_hold", None)

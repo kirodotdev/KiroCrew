@@ -107,6 +107,34 @@ def test_a_build_with_no_query_keeps_the_long_wait(monkeypatch: pytest.MonkeyPat
         assert work.deadline == clock.monotonic() + ctx._PROMPT_BUILD_EMBED_TIMEOUT_SECS
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_background_turns_build_embeds_behind_a_persons() -> None:
+    """300 starting workers' prompt builds queued at the person's embed priority, so a
+    person's new chat waited 12 s in its build beside them (b23b e3). One inference
+    queue serves them: a person's (or a conductor's) build embeds first."""
+    import contextvars
+
+    from kiro_crew import cpu_lane
+    from kiro_crew.embeddings import PRIORITY_NORMAL
+    from kiro_crew.start_priority import StartPriority
+
+    seen: list[int] = []
+
+    def build(priority: StartPriority) -> None:
+        cpu_lane.set_priority(priority)
+        with ctx._prompt_build_embedding_deadline(True):
+            work = embedding_work.get()
+            assert work is not None
+            # Recall's query embeds take the build's priority, not a fixed one.
+            seen.append((work.priority, embeddings.query_priority()))
+
+    for priority in (StartPriority.FOREGROUND, StartPriority.BACKGROUND):
+        contextvars.copy_context().run(build, priority)
+    assert seen == [(PRIORITY_INTERACTIVE,) * 2, (PRIORITY_NORMAL,) * 2]
+    # With no build around it (a search box), a query stays interactive.
+    assert contextvars.copy_context().run(embeddings.query_priority) == PRIORITY_INTERACTIVE
+
+
 class _HeldBackend(embeddings.EmbeddingBackend):
     """Holds each inference until released; reports when one is running."""
 

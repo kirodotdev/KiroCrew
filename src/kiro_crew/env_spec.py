@@ -196,6 +196,8 @@ def sanitize_spec_env(
     wrote), not a config declaring the namespace. Only the log differs; the
     returned mapping is the same with or without *pinned*.
     """
+    from kiro_crew.spec_env_launch_hints import launch_hint
+
     pinned = pinned or {}
     out: dict[str, str] = {}
     for key, value in pairs:
@@ -222,7 +224,9 @@ def sanitize_spec_env(
         if any(folded.startswith(p) for p in _SPEC_ENV_DENIED_PREFIXES):
             logger.warning("dropping spec env key %r: loader/interpreter injection channel", key)
             continue
-        if any(folded.startswith(p) for p in _SPEC_ENV_RESERVED_PREFIXES):
+        if not launch_hint(folded) and any(
+            folded.startswith(p) for p in _SPEC_ENV_RESERVED_PREFIXES
+        ):
             if pinned.get(key) == value:
                 continue
             # Distinct message on purpose: reporting a forged KIROCREW_CLI as a

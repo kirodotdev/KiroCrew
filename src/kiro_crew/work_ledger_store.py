@@ -28,6 +28,7 @@ from typing import Any, Callable, Iterator, TypeVar
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.paths import data_home
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform_compat import file_lock, open_lock_file
 from kiro_crew.session_ledger import _store_name, require_lock_inode, resolved_within
 from kiro_crew.work_ledger_records import (
@@ -1050,7 +1051,12 @@ def _append_event_locked(
     events = _coalesce_progress(held, incoming)
     events.append(incoming)
     if len(events) > MAX_EVENTS_PER_ITEM:
-        events = events[-MAX_EVENTS_PER_ITEM:]
+        if runtime_fabric_on():
+            from kiro_crew.ledger_writes_fabric import newest_events  # noqa: PLC0415
+
+            events = newest_events(events, MAX_EVENTS_PER_ITEM)
+        else:
+            events = events[-MAX_EVENTS_PER_ITEM:]
     body = "".join(json.dumps(event.to_dict(), ensure_ascii=False) + "\n" for event in events)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(path, body, mode=0o600, restrict_to_owner=True, newline="\n")

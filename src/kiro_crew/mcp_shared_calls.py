@@ -31,6 +31,10 @@ from kiro_crew.validation_parts.field_engine import ValidationError
 # Max tools/call requests buffered while a tool worker is busy.
 # Overflow gets an immediate JSON-RPC busy error instead of silence.
 PENDING_CALLS_MAX = 32
+# How long a buffered ``kirocrew-secrets`` call may wait for the worker before it
+# is answered busy (``run_mcp_stdio_loop(pending_wait_max_secs=)``), with the runtime
+# fabric on: its approved grant's life is sized on it (``mediated_request_capability``).
+PENDING_CALL_WAIT_MAX_SECONDS = 2560.0
 
 # One gateway pool shares one backend: bound what the pending queue drains into.
 # Each parked entry holds a dict slot and at most one pool step; twice the queue
@@ -170,6 +174,11 @@ class DeferredTool:
         """
         return None
 
+    def watch(self) -> Any:
+        """The handle a loop watches this call through instead of stepping it, or
+        ``None`` (the default): see :mod:`kiro_crew.mcp_ask_watch`."""
+        return None
+
     def on_answered(self, written: bool) -> None:
         """Hook run once, AFTER the driver wrote the answer that carries the text
         :meth:`on_settled` was handed.
@@ -253,6 +262,9 @@ class _MappedDeferred(DeferredTool):
 
     def on_answered(self, written: bool) -> None:
         self._inner.on_answered(written)
+
+    def watch(self) -> Any:
+        return self._inner.watch()
 
     def on_relayed(self, text: str) -> None:
         self._inner.on_relayed(text)
@@ -670,6 +682,9 @@ class _AuditedDeferred(DeferredTool):
 
     def on_answered(self, written: bool) -> None:
         self._inner.on_answered(written)
+
+    def watch(self) -> Any:
+        return self._inner.watch()
 
     def on_relayed(self, text: str) -> None:
         self._inner.on_relayed(text)

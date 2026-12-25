@@ -348,6 +348,30 @@ class TestAcquire:
         assert not shared_nodes.is_placed("wf:r:0")
 
     @pytest.mark.asyncio
+    async def test_a_replaced_start_still_borrows_its_runs_slot(self, cfg, runtime_fabric_on):
+        """Else a run holds the slot its own step waits for."""
+        from kiro_crew import workflow_memory_fabric as wmf
+        from kiro_crew.agent_budget import AGENT_BUDGET
+
+        class Sessions(_Sessions):
+            def release(self, key: str, cleanup: bool = True) -> None:
+                super().release(key, cleanup)
+                AGENT_BUDGET._parents.pop(key, None)  # as giving its slot back does
+
+            async def get_or_create(self, key: str, **kwargs: Any):
+                self.parent = wmf.parent_of(key)
+                return await super().get_or_create(key, **kwargs)
+
+        sessions = Sessions()
+        sessions.open_returns_dedicated = True
+        wmf.note_run_child("wf:r:0", "r")
+        try:
+            await _acquire(sessions)
+            assert sessions.parent == wmf.run_parent("r")
+        finally:
+            AGENT_BUDGET._parents.pop("wf:r:0", None)
+
+    @pytest.mark.asyncio
     async def test_a_cancel_while_its_model_is_applied_ends_the_session(self, cfg):
         sessions = _Sessions()
         with patch(

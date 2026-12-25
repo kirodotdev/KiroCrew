@@ -55,7 +55,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_defaults.py` | `SectionReader`, which resolves a builder's omitted key and coercer fallback to the DTO field's declared default, and the named defaults a DTO field and a load fallback share (`DEFAULT_MODEL`, `DEFAULT_POOL_SIZE`, ...). |
 | `config/sections_agent_env.py` | The environment an agent process receives: the `agent.env` name policy and its refusals, `agent.child_env_defaults` and `agent.deepseek_env`, and the keyed dashboard writes of `agent.strands_env` and `agent.deepseek_env` (`DASHBOARD_KEYED_ENV_MAPS`: one validator per map over a shared body, one merge). |
 | `config/strands_providers.py` | `agent.strands_providers`, the user's own Strands provider list: type coercion, the entry rules (id, wire, base URL, region, key, extra headers) checked at dashboard save and at spawn, the dashboard's change keyed by entry id and its merge, the plaintext-key and plaintext-header-value check the publish floor runs, and the entry's key-file names. Not on the `sections` facade; consumers import it directly. |
-| `config/sections_agent_fields.py` | Field coercion for `agent` and the crew records: model pins, role maps, effort, the context-token map, approval modes, the avatar record and bot-name filter, the jail, ACP-backend, YOLO-duration and completion-keep readers, and the KAS bundle url. |
+| `config/sections_agent_fields.py` | Field coercion for `agent` and the crew records: model pins, role maps, effort, the context-token map, approval modes, the avatar record and bot-name filter, the jail, ACP-backend, YOLO-duration and completion-keep readers, and the KAS bundle url. The per-role model and effort lookups `AgentConfig` binds as `resolve_model` and `resolve_effort`. |
 | `config/sections_agent_capacity.py` | `CAPACITY_META`: the labels and help texts of the `AgentConfig` fields for runtime sharing, sub-agent limits, memory thresholds, admission, start limits and dependency waits. The fields and their defaults stay in `config/sections_agent.py`. |
 | `config/sections_agent.py` | `AgentConfig`, and the readers that resolve against its declared defaults. |
 | `config/sections_session.py` | `session`, the crew record `KiroCrewAgentConfig`, `workspaces`, `session_environments` (its DTOs; validation lives in `config/session_environments.py`) and a session's `ResolvedBindings`. |
@@ -69,7 +69,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_files.py` | `files`: the file viewer's on-disk budgets (`files.diff_cache_max_bytes`, read by `dashboard/file_diff/cache.py` at each store; see [file-diff.md](file-diff.md)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
 | `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
-| `config/service_sections.py` | `taskrunner`, `messaging`, `cron`, `cron_history`, `monitoring`, `heartbeat`, `watchdog`, `work_ledger` and `power`. |
+| `config/service_sections.py` | `taskrunner`, `messaging`, `cron`, `cron_history`, `monitoring`, `heartbeat`, `watchdog`, `work_ledger` and `power`. `work_ledger.auto_resume_tries` is clamped to 1-20 at load (`_safe_int` with `AUTO_RESUME_TRIES_MIN`/`_MAX` in `_build_work_ledger_config`) and read live at each try (`worker_recovery.max_tries`). |
 | `config/section_builders.py` | The `_build_*` helper of 31 sections (plus `_build_code_channel_defaults` and `_build_shared_access`, which `_build_slack_config` calls), grouped by the module that owns each section's DTO. Each reads its section through `sections.SectionReader`, so an omitted key builds the DTO field's default and a `read()` coercer falls back to it; the values a builder keeps of its own and the deliberate departures are listed under "Defaults come from the DTO fields". Four `_build_*` helpers stay in the loader (agent, session, telemetry, dashboard). Sections with no helper are built inline in the loader's `build_config` (`heartbeat`, the external app `registries`, the added Kiro Space store ids `market_registries` (`loader_builders._market_registry_ids`), `memory_stores`, the `agents` crew roster, `workspaces`) or by their DTO (`DecisionsConfig.from_raw`, `ResourceLimitsConfig.from_raw`, `ChannelConfig.from_dict` for `slack_channels`). |
 | `config/migration.py` | The write-back migration ids, the document transform `apply_document_migrations`, the one-shot `connections_ui` marker name and its pre-launch cohort test, the legacy `skills.lazy_load` cohort test, superseded-default reporting, and the in-memory half of an adoption. |
 | `config/resolution.py` | Raw overlay merging, top-level section classification, and degraded-input tracking. |
@@ -459,6 +459,26 @@ The override is resolved and validated once per distinct raw value
 afresh, while a relative or `~` value stays anchored to the cwd and `HOME` of the
 first call, and a repoint of the same string's symlink target is not seen until
 the value changes or the process restarts.
+
+**A second data home on the same `$HOME`.** Every data home keeps Crew's agent
+specs in kiro-cli's own agents folder, `kiro_agents_dir()`: `$KIRO_HOME/agents`
+when `KIRO_HOME` is set, else `~/.kiro/agents`. Two installs on one `$HOME` share
+that folder unless the second one is started with `KIRO_HOME=<its data
+home>/kiro` exported. Without it, the second install leaves the first one's specs
+alone (`agent._decline_shared_agent_home`), and its first worker dispatch is
+refused with `DerivedSpecStale: … mirrors an older generation of …, and this
+instance's data home does not own …`. With it, each install writes and reads its
+own folder and both dispatch workers (`test/test_second_data_home.py`). `KIRO_HOME`
+moves all of kiro-cli's user folder, not only the agents: the global MCP file,
+skills, steering, prompts, kiro-cli's sessions and the Bot folder `mates/agents`
+are read under it too. So the second install does not see the person's own
+agents in `~/.kiro/agents`, their global MCP servers or their Bots unless those
+are copied in. Kiro Crew itself still reads some of these from the real `~/.kiro`
+whatever `KIRO_HOME` says: global steering (`steering_plan`), quick prompts
+(`quick_prompts`) and several skill listings. What a kiro-cli child under
+`KIRO_HOME` loads can therefore differ from what the dashboard shows for those.
+`kiro_home()` records the same caveat. The KAS sign-in lives in the data home
+and does not move.
 
 **No migration — net-new users only.** All supported installs start directly in
 `~/.kiro/crew`; there is no `~/.kirocrew` to relocate, so `config_dir()` simply
@@ -4321,9 +4341,64 @@ section), `dashboard.restore_sessions`,
 `dashboard.restore_window_minutes`, `dashboard.idle_slot_sweep_days`,
 `dashboard.surface_channel_sessions`,
 `dashboard.loop_stall_exit_after_secs` (read once at boot to build the loop-stall
-watchdog), `dashboard.cautious_boot`, `dashboard.auto_open_browser` and `tunnel.*`
-except the `tunnel.relay_viewer_*` fields.
+watchdog), `dashboard.cautious_boot`, `dashboard.auto_open_browser`,
+`dashboard.feature_previews.runtime_fabric` (the one preview marked on its own
+property's `x-meta`; see below) and `tunnel.*` except the `tunnel.relay_viewer_*` fields.
 When the two disagree, the schema wins.
+
+`dashboard.feature_previews.runtime_fabric` is read once, at gateway start
+(`edition_locks.freeze_runtime_fabric`, called first in `run_gateway`), through
+`edition_locks.preview_on`, and frozen into the process environment as
+`KIROCREW_RUNTIME_FABRIC` (`"1"` on, `"0"` off). Every reader asks
+`edition_locks.runtime_fabric_on()`, which reads only that variable, so a live config
+edit moves nothing until a restart (`GET /api/status` carries `runtime_fabric_at_start: true`
+while it is on and no such key while it is off, so Settings > Developer > Feature previews
+shows the ACP runtime sharing switch and the per-harness switches by the frozen value and
+only the Runtime Fabric switch by the saved one), and every child the gateway starts (the MCP
+gateway daemon, a stub, an engine) inherits the gateway's answer instead of reading
+the config. A command no gateway started and that was not given the variable (a
+`kirocrew` command from a person's terminal) reads the stored switch once at start,
+from the raw `config.json` and `config.local.json`, silently, and sets the variable
+only when it reads on (`cli.main`, and
+`edition_locks.adopt_stored_runtime_fabric` for an MCP server an outside client starts,
+which `mcp_entry` serves without `cli.main`; one a gateway launched, which its port,
+session key or session token in the environment shows, reads that gateway's off
+instead); any failure leaves it unset, which reads off. A
+config load that runs before any freeze passes its raw document to
+`runtime_fabric_on(document)` (the stub base, the sharing-cap clamp, the in-memory
+adoption of `mcp_gateway.enabled`), so one process gives one answer. Between a
+stored change and the gateway's restart, a terminal command follows the stored value
+and the gateway its frozen one. That window is safe only because code on main's path
+reads what a fabric-on process wrote, and the reverse, without error (config keys,
+work ledger records and caps, crew log entries, cron records). An app backend gets
+an allowlisted environment and reads off. An LTS build reads off. With it off, the
+three defaults it raises read as
+main's (`session.max_per_creator` 50, `agent.subagent_auto_max` 32,
+`agent.chat_runtime_sharing_max_sessions` 10, clamped to 1..64 as on main); with it
+on, a gateway whose chats share reads 256, 64 and 64 where the owner stored no other
+number (`limits_off.unless_unshared`), and the sharing cap is clamped to 0..512. No
+superseded-default row adopts them. Whether the owner stored a number is read from the
+live watcher's snapshot once it is armed, so the gateway loop reads no config file for
+it and a live edit counts once the watcher applies it (`limits_off._stored`).
+
+With it off, config reads are main's: `config.live.adopted()` is a
+`KiroCrewConfig.load()`, the permission floor reads `load().hooks`, a whole-document
+save writes only the runtime-fabric keys a stored file holds, at the stored value:
+off, the fabric's fields count as unknown keys (`resolution._unknown_keys_of`), so
+main's capture and restore keep them as main kept a key it did not know, and
+`resolution.drop_fabric_fields` removes the model's copy. The one key main's loader
+dropped, `resource_limits.background_cpu_weight`, is not captured; a stored value
+other than its default stays. The settings help of a key main has is main's.
+`kirocrew config get` and `config set` answer for the fabric's own settings as main
+did: `config set` exits 1 with `Unknown key`, and `config get` shows a stored value
+main kept. The other readers of the loaded document show main's view of a stored
+fabric setting too: `GET /api/config/kirocrew` (and each PATCH reply) holds none of
+them, the guide's `diagnose_settings` lists the ones main kept, and the config watch
+sees no change to `resource_limits.background_cpu_weight`, which main's loader
+dropped. All of them call `resolution.drop_unserved_fabric_keys`; the stored values
+stay in `config.json`.
+With it on, the watcher's snapshot answers `adopted()`, and the fabric's help for
+such a key is in its section's `config/<section>_fabric.py` `HELP` table.
 
 The broker's admission keys are in that `mcp_gateway.*` set and ride the
 daemon's argv from `GatewayManager._spawn_once`: `spawn_concurrency_initial`
@@ -4376,6 +4451,12 @@ per backend) and descriptors from the daemon's soft limit (processes never below
 `max_backends`; memory left unbounded). The loader clamps them (floor ≥ 1,
 ceiling ≥ floor, budgets ≥ 0). Semantics and the wire protocol they govern:
 [`docs/architecture/mcp.md`](../../architecture/mcp.md#admission-before-allocation).
+With the runtime fabric on, while `limits_off.HOST_MEMORY` is lifted (a gateway whose
+chats share processes), an automatic `host_budget_max_procs` stays `0`, no process
+ceiling, instead of being derived from memory (`mcp_gateway/host_budget.resolve_limits`);
+the descriptor ceiling is derived as above, and an explicit `host_budget_max_procs` is
+kept as set. The runtime fabric off, or a backend whose chats do not share, keeps
+main's rule.
 
 ### Which write paths kick the watcher
 
@@ -4460,7 +4541,7 @@ class AgentConfig:
     yolo_duration: str = "6h"      # duration for ad-hoc auto-approval; 30m|1h|6h|12h|24h|until_shutdown
     kas_auto_background: bool = True  # a KAS chat's start and resume state autoMoveToBackground from this (acp/kas_background_jobs.auto_background_on); false keeps a long call in its turn until the person moves it. A cron run or a spawn_run sub-agent that reads its own jobs keeps it on. Stored false only turns it off; unreadable is on. Settings: Chat → Advanced → Move long commands to the background automatically
     agent_started_turns: bool = True  # a turn the agent starts on its own between a dashboard chat's prompts (claude only) shows as its own reply with its permission cards; read by each turn when it registers its session's watch (chat_turn/agent_started._watch_agent_turns), so a change applies from the next turn with no restart mark and no applier. false = no watch, the client's idle reader never starts, and such a reply shows under the next message as before. See claude-code-provider.md "A turn Claude Code starts on its own"
-    max_subagents: int = 0         # 0 = auto: the subagent_auto_max ceiling (3 when host memory cannot be read); memory bounds starts beneath it (spawn_min_memory_gb). With spawn_min_memory_gb <= 0 the floor is off and auto is sized from memory (compute_memory_sized_parallel_cap). Fixed pins load in [3, 64]
+    max_subagents: int = 0         # 0 = auto: the subagent_auto_max ceiling (3 when host memory cannot be read); memory bounds starts beneath it (the agent budget, and spawn_min_memory_gb where chats do not share). With spawn_min_memory_gb <= 0 the floor is off and auto is sized from memory (compute_memory_sized_parallel_cap). Fixed pins load in [3, 64]
     subagent_auto_max: int = 32    # the count ceiling when max_subagents=0 (provider concurrency / fd / PID stand-in; not sized from memory while the spawn floor is on, and capping the memory-sized figure when spawn_min_memory_gb <= 0 disables it); also caps the TaskRunner's memory-sized auto value. Load-time clamped to [3, 64]
     subagent_timeout_secs: int = 0  # per-run wall-clock deadline, captured when the run starts (a reload applies to the next run); 0 is no deadline; a positive value below 60 is raised to 60, with no upper bound
     subagent_max_credits: float = 5000.0  # credits one run may spend before it is stopped with its partial result kept; 0 is off; only a credit-billed harness counts toward it
@@ -5245,12 +5326,22 @@ read by more than one enforcement mechanism, and `0` means
 | `max_address_space_mb` | `RLIMIT_AS` (virtual), opt-in; `0` = leave inherited | - | - |
 | `max_cpu_seconds` | `RLIMIT_CPU`; `0` = leave inherited | — | — |
 | `cpu_weight` | — | `CPUWeight`, 1..10000 | — |
+| `background_cpu_weight` | — | `CPUWeight` of an engine no person waits on, 0..10000; unset = 1; `0` = off (`cpu_weight`); never above `cpu_weight` | — |
 | `max_cpu_percent` | — | `CPUQuota`, opt-in: unset emits no property | — |
 | `max_total_memory_mb` | — | slice `MemoryMax` (all trees together) | — |
 | `max_total_processes` | — | slice `TasksMax`; unset = host-sized default (`host_task_sizing.size_slice_tasks`) | — |
 | `scope_memory_high_pct` | — | per-scope `MemoryHigh` as % of `MemoryMax`, 1..100; unset = 90; `0` = emit none | — |
 | `slice_reclaim_trigger_pct` | — | slice page-cache reclaim trigger, % of slice `memory.high`; unset = `95`, `0` = off for this gateway only, `50..99` used; a save of any other value is refused, and one written into the file by hand is ignored with a warning (runs `95`); never inside a pod | — |
 | `xdist_auto_cap` | — | — | `-1` auto, `0` off, `N` fixed |
+
+With the runtime fabric on, while `limits_off.HOST_MEMORY` is lifted (a gateway whose
+chats share processes), the automatic values are lifted and stored ones are kept: a
+scope gets a `MemoryHigh` only from a stored `scope_memory_high_pct` (out of range counts
+as unset), and only a stored `xdist_auto_cap` `N > 0` is injected; `MemoryMax` stays. An
+app's backend is no chat engine and keeps the automatic `MemoryHigh` (`apps/backend.py`). The
+runtime fabric off, a backend whose chats do not share, or an engine whose session the
+placement refused to share, keeps main's rule
+([resource-protection](../../architecture/resource-protection.md#the-aggregate-slice-ceiling-memoryhigh-on-kirocrew-agentsslice)).
 
 On Windows a fourth mechanism applies: a Job object attached to each agent spawn
 (`sandbox.apply_windows_resource_ceiling`) enforces only `max_processes`

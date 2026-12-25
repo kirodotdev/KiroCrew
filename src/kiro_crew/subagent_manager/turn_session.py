@@ -2,11 +2,12 @@
 
 ``run_turn._run_inner_impl`` calls these in order: a continuation's protected memory mode
 (``restore_memory_mode``, before any session exists), the tool-approval policy the run
-inherits (``resolve_parent_policy``), the factory kwargs of its session start and the
-sharing plan they follow (``start_kwargs``, which reads ``takes_focused_prefix``, the test
+inherits (``resolve_parent_policy``), the refusal of a run whose narrowed MCP selection
+does not hold (``refuse_unheld_mcp_selection``), the factory kwargs of its session start and
+the sharing plan they follow (``start_kwargs``, which reads ``takes_focused_prefix``, the test
 by which ``task_message`` puts ``_SYSTEM_PREFIX`` on the task), the session it runs on, shared
 or dedicated (``acquire_session``, which holds a new session until its agent spec's MCP servers
-report, at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session and the
+report, at most ``mcp_problems.unattended_mcp_wait``), the cleanup identity of that session and the
 judgement of its backend's guards (``session_started``, over ``capture_cleanup_identity``),
 the refusal of a run whose model pin that session withheld (``refuse_withheld_pin``), the
 child's memory, crew activity and folder steering (``prepare_child_context``), the
@@ -16,7 +17,9 @@ the ``AgentSpawn`` and ``UserPromptSubmit`` hooks with their clock bookkeeping
 ``restore_memory_mode``, which needs only the run's record, ``refuse_withheld_pin``, which
 needs the record and the session, and
 ``session_start_notice``, the line saying the agent's file refuses every shell command, or
-naming a named agent's ``model`` pin a claude session does not apply, which needs the same.
+naming a named agent's ``model`` pin a claude session does not apply, which needs the same,
+and ``harness_servers``, the servers a fused-name harness was handed, read at each tool
+dispatch, which needs only the client.
 
 The turn body runs on ``kiro_crew.subagent``'s globals (``bind_component_globals``), and
 tests patch names there (``sel``, ``time``, ``_redact``, the session re-projection
@@ -41,7 +44,7 @@ from collections.abc import Callable
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.agent_sdk.mcp_problems import unattended_mcp_wait, wait_for_declared_mcp
 from kiro_crew.tool_permission import Evidence, Hit, ParentPolicyAuto
 
 from .pid_record import pid_incarnation
@@ -399,6 +402,22 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
     return parent_policy, ask_key
 
 
+async def refuse_unheld_mcp_selection(execution: Any, backend: str | None) -> None:
+    """Stop the run when its session's narrowed MCP selection does not hold here.
+
+    Raises ``RuntimeError`` with ``worker_mcp_selection.run_refusal``'s text. A narrowed
+    selection is the runtime fabric's: with it off nothing is read, as on main.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return
+    from kiro_crew.worker_mcp_selection import run_refusal  # noqa: PLC0415 -- on only
+
+    if refused := await run_refusal(execution, backend):
+        raise RuntimeError(refused)
+
+
 def takes_focused_prefix(info: SubagentInfo) -> bool:
     """Whether the run's task goes out under ``_SYSTEM_PREFIX``: a focused sub-agent.
 
@@ -481,6 +500,19 @@ async def start_kwargs(
     except Exception:
         start_backend = None
     child_aws_profile = await self._resolve_child_aws_profile(info)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on() and not info.keep:  # a kept or continued run never shares
+        from kiro_crew.fabric_session_verdict import child_facts
+
+        sessions = self._manager._sessions
+        info._engine_native_facts = await child_facts(
+            sessions,
+            info.parent_session_key or "",
+            info.conversation_key or f"subagent:{info.id}",
+            agent=start_agent(info),
+            work_dir=info.cwd or str(getattr(sessions, "_pool_cwd", "") or ""),
+        )
     plan = self._manager._sharing_plan(
         info, cfg=cfg, child_aws_profile=child_aws_profile, start_backend=start_backend
     )
@@ -567,6 +599,13 @@ async def acquire_session(
     failed with (``_timed_out_start_sample``), or 0, so the controller counts that start
     and the run's failure as one timeout.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.session_scratch_fabric import follow_parent
+
+        # On either kind of process the run works in its parent's scratch folder.
+        follow_parent(session_key, info.parent_session_key)
     try:
         return await _start_session(
             self,
@@ -849,7 +888,9 @@ async def _start_session(
         # parent's session on this host has given up on (failed, or hung): a
         # dead server would cost every spawn the whole bound.
         parent = _parent_provider(self._manager, info.parent_session_key)
-        await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
+        # Longer on a shared process, whose one engine starts every co-tenant's servers.
+        bound = unattended_mcp_wait(shared_runtime=use_session_sharing)
+        await wait_for_declared_mcp(client, bound, seen_by=parent)
     return client, is_new, _resumed, is_cc, use_session_sharing
 
 
@@ -1301,3 +1342,70 @@ async def session_start_notice(
         return ""
     _facade().logger.warning("Subagent %s (agent %s): %s", info.id, info.agent, text)
     return f"[Session notice] {text}\n\n"
+
+
+def harness_servers(client: Any, fused_names: Any) -> tuple[str, ...]:
+    # A harness with ``names_crew_tools_by_fused_name`` (pi, claude) names a
+    # Crew tool only by a fused name, read as Crew's only for a server the
+    # session handed the harness; read at each dispatch, since a respawn hands
+    # the servers again.
+    names = getattr(getattr(client, "client", None), "_harness_mcp_server_names", None)
+    if not fused_names or not callable(names):
+        return ()
+    found = names()
+    return tuple(found) if isinstance(found, (tuple, list)) else ()
+
+
+# The turn body's waits and its shared-slot check. With the runtime fabric on they go
+# through ``turn_off_cap`` (off the agent budget's cap, the lifted parent bound, the
+# learned throttle cap); off, each does what main's turn body did.
+
+
+def may_take_slot(turn: Any, info: Any) -> bool:
+    """Whether a shared start may take its parent's KAS place."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return not turn._kas_shared_slot_taken(info)
+    from kiro_crew.subagent_manager import turn_off_cap  # noqa: PLC0415 -- on only
+
+    return turn_off_cap.may_take_slot(turn, info)
+
+
+def teach_throttle(exc: BaseException, session_key: str, client: Any) -> None:
+    """A throttle teaches the fabric's learned cap; main has none."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.subagent_manager import turn_off_cap  # noqa: PLC0415 -- on only
+
+        turn_off_cap.teach_throttle(exc, session_key, client)
+
+
+async def park_for_dependency(session_key: str, manager: Any, info: Any, signal: Any) -> Any:
+    """Park the run on its dependency scope (``_yield_for_dependency``)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return await manager._yield_for_dependency(info, signal)
+    from kiro_crew.subagent_manager import turn_off_cap  # noqa: PLC0415 -- on only
+
+    return await turn_off_cap.park_off_cap(session_key, manager, info, signal)
+
+
+#: The same function, under the short name run_turn's one-line call uses.
+park_on_dep = park_for_dependency
+
+
+async def sleep_before_retry(session_key: str, delay: float) -> None:
+    """Sleep *delay* seconds before a transient retry."""
+    import asyncio
+
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        await asyncio.sleep(delay)
+        return
+    from kiro_crew.subagent_manager import turn_off_cap  # noqa: PLC0415 -- on only
+
+    await turn_off_cap.sleep_before_retry(session_key, delay)

@@ -54,6 +54,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
     JsonRpcMessage,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -187,6 +188,13 @@ class AppChannel:
         future: asyncio.Future[dict[str, Any]] = await self.runtime.send_request_for_answer(
             method, params
         )
+        if method == METHOD_KAS_MCP_CALL_TOOL and runtime_fabric_on():
+            # A sign-in this call meets is shown in this chat (``turn_holder``).
+            from kiro_crew.acp import kas_mcp_open_calls_fabric
+
+            kas_mcp_open_calls_fabric.note_view_call(
+                self.runtime, self.session_id, params["serverName"], future
+            )
         return future
 
     def ask_route(self, app_tool_call_id: str, make: Callable[[], AskRoute]) -> AskRoute:

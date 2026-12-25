@@ -275,6 +275,7 @@ async def await_under_no_progress_bound(
     stdin: asyncio.StreamWriter,
     *,
     bound_secs: float,
+    busy: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Await ``aw`` while the writer behind ``stdin`` keeps showing activity.
 
@@ -330,6 +331,10 @@ async def await_under_no_progress_bound(
             return False
         return True
     task = asyncio.ensure_future(aw)
+    if busy is not None:
+        from kiro_crew.acp.fabric_runtime_wire import await_busy_reader  # noqa: PLC0415
+
+        return await await_busy_reader(task, stdin, last, bound_secs=bound_secs, busy=busy)
     window = bound_secs
     try:
         while True:
@@ -353,7 +358,11 @@ async def await_under_no_progress_bound(
 
 
 async def _acquire_lock_bounded(
-    lock: asyncio.Lock, stdin: asyncio.StreamWriter, *, bound_secs: float
+    lock: asyncio.Lock,
+    stdin: asyncio.StreamWriter,
+    *,
+    bound_secs: float,
+    busy: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Acquire ``lock`` under the no-progress bound, but take it inline when it
     is free.
@@ -378,7 +387,9 @@ async def _acquire_lock_bounded(
         return True
     acquire: asyncio.Future[bool] = asyncio.ensure_future(lock.acquire())
     try:
-        acquired = await await_under_no_progress_bound(acquire, stdin, bound_secs=bound_secs)
+        acquired = await await_under_no_progress_bound(
+            acquire, stdin, bound_secs=bound_secs, busy=busy
+        )
     except BaseException:
         _release_if_acquired(lock, acquire)
         raise
@@ -416,6 +427,7 @@ async def write_response_frame_bounded(
     *,
     bound_secs: float,
     before_write: Callable[[], None] | None = None,
+    busy: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Write one response/error frame under the transport's write lock and a
     no-progress bound on BOTH waits -- for the lock and for the drain.
@@ -442,7 +454,7 @@ async def write_response_frame_bounded(
     bool, keeping the two from drifting into two copies of the sequence.
     """
     result = await write_request_frame_bounded(
-        stdin, lock, data, bound_secs=bound_secs, before_write=before_write
+        stdin, lock, data, bound_secs=bound_secs, before_write=before_write, busy=busy
     )
     return result is RequestWriteResult.OK
 
@@ -499,6 +511,7 @@ async def write_request_frame_bounded(
     bound_secs: float,
     before_write: Callable[[], None] | None = None,
     on_written: Callable[[bytes], None] | None = None,
+    busy: Callable[[], Awaitable[bool]] | None = None,
 ) -> RequestWriteResult:
     """Write one REQUEST frame under the write lock and the same no-progress bound
     as :func:`write_response_frame_bounded`, but report WHICH phase stalled.
@@ -518,7 +531,7 @@ async def write_request_frame_bounded(
     state rather than replaying a prompt the backend may already have consumed.
     Pipe errors from ``drain()`` propagate unchanged.
     """
-    if not await _acquire_lock_bounded(lock, stdin, bound_secs=bound_secs):
+    if not await _acquire_lock_bounded(lock, stdin, bound_secs=bound_secs, busy=busy):
         return RequestWriteResult.LOCK_STALL
     try:
         if before_write is not None:
@@ -526,7 +539,9 @@ async def write_request_frame_bounded(
         stdin.write(data)
         if on_written is not None:
             on_written(data)
-        drained = await await_under_no_progress_bound(stdin.drain(), stdin, bound_secs=bound_secs)
+        drained = await await_under_no_progress_bound(
+            stdin.drain(), stdin, bound_secs=bound_secs, busy=busy
+        )
         return RequestWriteResult.OK if drained else RequestWriteResult.DRAIN_STALL
     finally:
         lock.release()

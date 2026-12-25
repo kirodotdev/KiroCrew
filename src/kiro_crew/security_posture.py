@@ -147,6 +147,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The held Claude settings row's text and command rows, redacted before the row
         # is handed to `append_and_surface`; the transcript broadcast is the registered sink.
         "dashboard/claude_project_settings_notice.py",
+        # The server and chat names of the runtime fabric's sign-in rows, redacted before the
+        # row is handed to `append_and_surface`; the transcript broadcast is the registered sink.
+        "dashboard/mcp_sign_in_elsewhere_fabric.py",
         # `kirocrew project-settings status`: values and hook commands, redacted before
         # they are printed to the owner's own terminal.
         "project_settings_cli.py",
@@ -895,6 +898,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_api/followup_card.py",
         "dashboard/chat_api/pending_context.py",
         "dashboard/chat_api/resume.py",
+        "dashboard/chat_api/resume_redact.py",
         "dashboard/chat_api/resume_window.py",
         "dashboard/chat_api/slot_create.py",
         "dashboard/chat_api/slot_detail.py",
@@ -950,6 +954,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/pre_tool_gate.py",
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/prompt_file_notice.py",
+        "dashboard/chat_turn/prompt_mentions.py",
         "dashboard/chat_turn/queue_drain.py",
         "dashboard/chat_turn/recipient.py",
         "dashboard/chat_turn/session_events.py",
@@ -961,6 +966,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/tool_results.py",
         "dashboard/chat_turn/tool_rows.py",
         "dashboard/chat_turn/turn_admission.py",
+        "dashboard/chat_turn/turn_channel_pin.py",
         "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
         "dashboard/chat_turn/turn_ledgers.py",
@@ -1046,6 +1052,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_directory.py",
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
+        # The fabric's sliced pass reads the redaction stamp only to rebuild rows.
+        "fabric_slots_push.py",
         "dashboard/state_parts/transcript_rows.py",
         # Owners extracted from dashboard/handlers/source_providers.py, which keeps
         # the HTTP handlers. They redact provider data before it is cached or
@@ -1205,6 +1213,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # RESULTS and agent-authored names before they are persisted or returned,
         # but the egress boundary itself is the transport the result crosses, not
         # these modules.
+        "dispatch_batch_tool_fabric.py",
         "mcp_dashboard_folder_runs.py",
         "mcp_dashboard_references.py",
         "mcp_dashboard_session_runs.py",
@@ -1277,6 +1286,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "workflows/agent_exec.py",
         "workflows/agent_pool.py",
         "workflows/runner.py",
+        "workflows/runner_errors.py",
         "workflows/store.py",
         "apps/event_bus.py",
         "suggestions.py",
@@ -1581,6 +1591,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # is redacted here and nothing leaves; the sink that honours the switch is
         # `dashboard/handlers/files.py`, already registered.
         "config/loader_locations.py",
+        # Cleans the titles and first messages of a started batch before they are written
+        # to its file in the data home; what a person or an agent reads of it goes out
+        # through the ledger and the chats, whose sinks redact it.
+        "dashboard/work_dispatch_batch.py",
+        # A one-item dispatch is stored as a batch of one, through that module's redactor.
+        "dashboard/dispatch_handover_fabric.py",
         # Owner-gated GET/PUT for the credential-redaction switch. The identifiers
         # (`api_credential_redaction_*`, `redaction_switch.set_enabled`) match the
         # scan, but the handler redacts nothing: it reads and writes a boolean on

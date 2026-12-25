@@ -8,7 +8,8 @@ bookkeeping, deferred resets, eager spawn and the MCP report.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_app``, ``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_runtime_origin``,
-``_created_by``, ``_created_by_sid``, ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
+``_created_by``, ``_created_by_sid``, ``_crew_log_fresh``, ``_crew_log_fresh_answered``,
+``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
 ``_crew_log_previous_from_mapping``, ``_crew_log_previous_sid``,
 ``_crew_log_previous_undecided``, ``_detail_render_lock``, ``_eager_spawn_failures``,
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
@@ -21,7 +22,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_
 ``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
 ``_pending_memory_mode``, ``_pending_model_pick``,
 ``_pending_reset_history_key``, ``_prefetch_ttl_task``, ``_project_hook_files_notice_shown``,
-``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
+``_recovery_notes``, ``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
 ``_session_requested_model``,
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
 ``_summary_pass_owed``, ``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
@@ -202,6 +203,17 @@ def init_session_fields(self: _ChatSlot) -> None:
     # are written by a background writer that may not have run yet. "" = this
     # process has not opened a crew log for this slot.
     self._crew_log_opened_sid = ""
+    # Whether this process minted the slot's key new (a new chat, or a session
+    # created by an agent or a work dispatch) and no claim has read its
+    # predecessor yet: its first read takes the store's empty answer without
+    # listing the store (``crew_log_attribution._slot_predecessor_store``).
+    self._crew_log_fresh = False
+    # Whether that first read was answered from the mark. Never cleared: every
+    # later read that finds the latch decided (first, the turn after the eager
+    # prefetch) lists nothing, as the write-once latch would discard what it found.
+    self._crew_log_fresh_answered = False
+    # What the worker recovery remembers of this chat (``worker_recovery.notes``).
+    self._recovery_notes = None
     # Whether the crew-log class recorder has recorded this slot as published to
     # a channel. `chat_runner._crew_log_class` folds it into the class (the name is
     # `chat_runner.PENDING_CHANNEL_ATTR`), so a log opened after the link is gone

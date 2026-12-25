@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.env import pinned_gateway_spec_path
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import control_proof, folder_scope, launch_approval, socketsec
@@ -73,12 +74,13 @@ def _pong_payload() -> dict[str, Any]:
     ``owner_port_unverifiable`` that the daemon binds pooled control-plane backends
     from its environment and refuses the announce; ``start_time`` is the
     identity a pinned kill must match; ``gateway_path`` is the gateway ``PATH``
-    part this daemon folds launch approvals against. Every field is
+    part this daemon folds launch approvals against; ``runtime_fabric`` (present only
+    when on) the fabric value it was started with. Every field is
     additive: an older manager reads ``type`` and ``targets`` and ignores the
     rest, and an older daemon omits the new ones, which the manager treats as
     unverifiable rather than as a match.
     """
-    return {
+    pong: dict[str, Any] = {
         "type": "pong",
         "targets": resolvable_target_stems(),
         "fingerprint": code_fingerprint(),
@@ -105,6 +107,22 @@ def _pong_payload() -> dict[str, Any]:
         # gateway that decided the other form replaces it instead of adopting it.
         "opt2_launch": opt2_pycache.launch_decision(),
     }
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.http_rule import FRONT_RULE_VERSION
+
+        # The Runtime Fabric value frozen into this daemon's start environment, so a
+        # gateway started with the other value replaces it instead of adopting it.
+        # Absent reads off, so a daemon with the fabric off answers main's pong.
+        pong["runtime_fabric"] = True
+        # Its HTTP front holds the organization rule's gate (``http_rule``): a gateway
+        # with the switch on replaces a daemon that does not name it.
+        pong["front_rule"] = FRONT_RULE_VERSION
+        from kiro_crew.mcp_gateway import gatewayd_fabric
+
+        if gatewayd_fabric.front_missing():
+            # It was handed no listener: the gateway sends it one (``http_listener`` frame).
+            pong["front_missing"] = True
+    return pong
 
 
 def _session_mounts_reply(frame: dict[str, Any]) -> dict[str, Any]:
@@ -175,6 +193,9 @@ def _apply_stand_down(frame: dict[str, Any], stop_event: Optional[asyncio.Event]
     # would fold differently here, so this daemon yields as for other code.
     caller_part = frame.get("caller_gateway_path")
     stale_part = isinstance(caller_part, str) and caller_part != pinned_gateway_spec_path()
+    # Same code, started with the other Runtime Fabric value: its topology is not the
+    # caller's, so it yields as for other code. A caller that names none reads off.
+    stale_fabric = (frame.get("caller_runtime_fabric") is True) != runtime_fabric_on()
     # Third ground: this daemon's own gateway has exited. The caller may CLAIM
     # it (``orphaned``), but the daemon decides from its own record -- a live
     # owner means the claim is false and nothing here yields. An orphan is
@@ -185,7 +206,7 @@ def _apply_stand_down(frame: dict[str, Any], stop_event: Optional[asyncio.Event]
         and facade._OWNER_PID > 0
         and not facade._pid_exists(facade._OWNER_PID)
     )
-    yield_regardless = stale_code or stale_part or orphaned
+    yield_regardless = stale_code or stale_part or stale_fabric or orphaned
     need = frame.get("need")
     if need is None and yield_regardless:
         need = []
@@ -218,6 +239,8 @@ def _apply_stand_down(frame: dict[str, Any], stop_event: Optional[asyncio.Event]
         grounds.append(f"runs code {code_fingerprint()} while the caller runs {caller_fp}")
     if stale_part:
         grounds.append("folds launch approvals against another gateway PATH part")
+    if stale_fabric:
+        grounds.append("was started with the other Runtime Fabric value")
     if orphaned:
         grounds.append(f"is owned by gateway pid {facade._OWNER_PID}, which has exited")
     logger.warning(
@@ -293,7 +316,12 @@ async def _apply_claim(
     # (*folder_trusted*, ``_owner_sender_refusal``): any process at this uid
     # can send a claim.
     if folder_trusted:
-        folder_scope.record_session_folder(updated_caller.session_key, frame.get("work_dir"))
+        if runtime_fabric_on():  # the claiming runtime keys the folder's gone-only bound
+            folder_scope.record_session_folder(
+                updated_caller.session_key, frame.get("work_dir"), pid=pid, pid_start_id=claim_token
+            )
+        else:
+            folder_scope.record_session_folder(updated_caller.session_key, frame.get("work_dir"))
     # Does this runtime host more than one ACP session RIGHT NOW? The claiming
     # session is unioned in because its own stubs may not have registered yet --
     # a claim is pushed before they launch -- so the live index alone would miss
@@ -518,9 +546,19 @@ def _claimed_for(token: str, pid: int) -> bool:
     return entry is not None and entry[1] == pid
 
 
+def _granted_for(conn: Any, pid: int) -> bool:
+    """With the runtime fabric on, whether *conn*'s grant names *pid* as its engine."""
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew.mcp_gateway.connection_fabric import granted_for  # noqa: PLC0415 -- on only
+
+    return granted_for(conn, pid)
+
+
 async def _apply_abort(frame: dict[str, Any], pool: "BackendPool") -> dict[str, Any]:
-    """Apply an ``abort`` frame: cancel in-flight requests for all stubs under
-    the named PIDs.
+    """Apply an ``abort`` frame: cancel in-flight requests for the stubs under
+    the named PIDs, only the named session's when the frame carries its
+    ``stub_session_token`` (a process serves every session that shares it).
 
     ``stub_session_tokens`` on the frame narrow the abort to those sessions (the
     stopped one and its sub-agents), as a token narrows a claim: a connection
@@ -560,10 +598,17 @@ async def _apply_abort(frame: dict[str, Any], pool: "BackendPool") -> dict[str, 
                 session_tokens
                 and conn.stub_session_token
                 and conn.stub_session_token not in session_tokens
-                and _claimed_for(conn.stub_session_token, pid)
+                and (_claimed_for(conn.stub_session_token, pid) or _granted_for(conn, pid))
             ):
                 continue  # another session on this runtime: its calls are not ours to stop
             affected_stubs.add(conn.stub_uuid)
+    if runtime_fabric_on() and session_tokens:
+        # A chat's per-chat copy serves several sessions over one connection.
+        from kiro_crew.mcp_gateway import http_front, http_per_chat  # noqa: PLC0415 -- on only
+
+        for token in sorted(session_tokens):
+            total_cancelled += http_front.withdraw_arriving(token)
+            total_cancelled += await http_per_chat.abort_session_calls(token, affected_stubs)
     # Find backends attached to the affected stubs and cancel their in-flight work
     for backend in pool.all_backends():
         for stub_uuid in affected_stubs:
@@ -641,6 +686,52 @@ async def _owner_sender_refusal(writer: asyncio.StreamWriter) -> tuple[Optional[
     ):
         return peer_pid, f"pid {peer_pid} is neither owner pid {owner} nor its exec successor"
     return peer_pid, ""
+
+
+#: Re-grants taken since the last end of a re-grant pass (``http-regrant-done``).
+_REGRANTED = [0]
+
+
+def _audit_http_grant(frame: dict[str, Any], peer_pid: Optional[int], answer: Any) -> None:
+    """The SEL row of an ``http_grant`` / ``http_revoke`` frame's answer (``http_front``).
+
+    A grant kept names its session and servers; a refusal its reason, coalesced per
+    window. A refusal from a sender that is not the owner names its pid alone, whatever
+    the reason: the session key in its frame is its own choice (an answer such as
+    ``no listener`` comes before the owner check). A grant's end is written where it
+    ends (``_drop``).
+    """
+    kind = answer.get("type") if isinstance(answer, dict) else None
+    caller = frame.get("caller")
+    key = str(caller.get("session_key") or "")[:256] if isinstance(caller, dict) else ""
+    if kind == "http-refused":
+        reason = str(answer.get("reason") or "")[:128]
+        owner = facade._OWNER_PID > 0 and peer_pid == facade._OWNER_PID
+        who = key if owner else f"pid:{peer_pid}"
+        op = (
+            "mcp-gateway.http-grant"
+            if frame.get("type") == "http_grant"
+            else "mcp-gateway.http-revoke"
+        )
+        facade._audit_front(op, "denied", who, reason.split(":")[0])
+    elif kind == "http-regrant-done":
+        # The restart's re-grant pass ends: one row naming how many it re-granted,
+        # since a row each would hold the pass up (about 0.15 ms a row on this loop).
+        count, _REGRANTED[0] = _REGRANTED[0], 0
+        facade._audit_front(
+            "mcp-gateway.http-grant", "allowed", "gatewayd", resources=f"regrant pass={count}"
+        )
+    elif kind == "http-granted" and answer.get("served") and frame.get("regrant") is True:
+        _REGRANTED[0] += 1
+    elif kind == "http-granted" and answer.get("served"):
+        served = ",".join(answer["served"])[:256]
+        per_chat = ",".join(answer.get("per_chat") or [])[:256]
+        facade._audit_front(
+            "mcp-gateway.http-grant",
+            "allowed",
+            key,
+            resources=f"servers={served} per_chat={per_chat or '-'} pid={frame.get('pid')}",
+        )
 
 
 async def _control_sender_refusal(
@@ -1139,6 +1230,38 @@ async def _serve_control_frame(
     # ``_apply_agent_binding``.
     if register.get("type") == "agent-binding":
         await _write_json_line(writer, await _apply_agent_binding(register, writer))
+        return True
+
+    # HTTP MCP grants (``mcp_gateway.http_front``) and a session's verdict under the
+    # organization's sandbox rule (``mcp_gateway.http_rule``): accepted only from the
+    # process the kernel names as this daemon's owner, the gateway that minted
+    # the token, not from any same-uid peer the socket admits. A runtime fabric
+    # frame: off, none is a control frame, as on main.
+    fabric_frames = ("http_grant", "http_revoke", "http_rule", "http_listener")
+    if register.get("type") in fabric_frames and runtime_fabric_on():
+        from kiro_crew.mcp_gateway import gatewayd_fabric, http_front, http_rule, socketsec
+
+        peer_pid = socketsec.get_peer_pid(writer)
+        if register["type"] == "http_listener":
+            # The front's listener, when the hand-over at the spawn failed.
+            taken = await gatewayd_fabric.take_listener(register, peer_pid, facade._OWNER_PID)
+            decision = "denied" if taken["type"] == "http-refused" else "allowed"
+            who, why = f"pid:{peer_pid}", str(taken.get("reason") or "")
+            facade._audit_front("mcp-gateway.http-listener", decision, who, why)
+            await _write_json_line(writer, taken)
+            return True
+        if register["type"] == "http_rule":
+            # It grants nothing, so no grant row is audited.
+            ruled = http_rule.apply_rule(register, peer_pid, facade._OWNER_PID)
+            await _write_json_line(writer, ruled)
+            return True
+        if register["type"] == "http_grant":
+            prepared = await http_front.prepare_per_chat(register, peer_pid, facade._OWNER_PID)
+            answer = http_front.apply_grant(register, peer_pid, facade._OWNER_PID, prepared)
+        else:
+            answer = http_front.apply_revoke(register, peer_pid, facade._OWNER_PID)
+        _audit_http_grant(register, peer_pid, answer)
+        await _write_json_line(writer, answer)
         return True
 
     # Abort-push short-circuit (one-shot control connection from the main

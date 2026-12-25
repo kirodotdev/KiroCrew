@@ -13,8 +13,8 @@ import type { NoticeTone } from './NoticeCard'
  * cancelled recovery replay, the end-of-turn checks, the queue and agent-switch
  * notices, a Bot chat that keeps its agent after the Bot was set to another, the
  * permission mode a harness's session moved to, a harness's background task that
- * ended, Claude Code retrying a failed request, and where a harness can write on
- * Windows).
+ * ended, Claude Code retrying a failed request, a restart that left a chat's batch
+ * work items unstarted, and where a harness can write on Windows).
  *
  * Each such row carries a structured wire token in `meta.notice`
  * (`TRANSIENT_NOTICE_*` in `src/kiro_crew/dashboard/chat_utils.py` and
@@ -61,6 +61,7 @@ const NOTICE_FAMILIES = {
   tool_stalled_give_up: { role: 'error', card: 'error' },
   session_stuck: { role: 'error', card: 'error' },
   shared_runtime_restarting: { role: 'error', card: 'error' },
+  shared_runtime_retrying: { role: 'error', card: 'error' },
   empty_turn_give_up: { role: 'notice', card: 'notice', tone: 'info' },
   empty_turn_after_recovery: { role: 'notice', card: 'notice', tone: 'info' },
   empty_turn_after_work: { role: 'notice', card: 'notice', tone: 'info' },
@@ -120,6 +121,11 @@ const NOTICE_FAMILIES = {
   mcp_client_credentials_secret_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
   mcp_organization_sign_in_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
   mcp_organization_sign_in_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_sign_in_elsewhere: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_sign_in_in_line: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_sign_in_queued: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_sign_in_unnamed: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_sign_in_worker: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_mode_changed: { role: 'notice', card: 'notice', tone: 'info' },
   harness_task_completed: { role: 'notice', card: 'notice', tone: 'info' },
   harness_task_failed: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -156,6 +162,7 @@ const NOTICE_FAMILIES = {
   credentials_refused: { role: 'error', card: 'error' },
   credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
+  batch_restart_unstarted: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_not_queued_full: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -183,6 +190,7 @@ const COPY_KEY = {
   tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_give_up',
   session_stuck: 'pages.chat.gatewayNotice.session_stuck',
   shared_runtime_restarting: 'pages.chat.gatewayNotice.shared_runtime_restarting',
+  shared_runtime_retrying: 'pages.chat.gatewayNotice.shared_runtime_retrying',
   empty_turn_give_up: 'pages.chat.gatewayNotice.empty_turn_give_up',
   empty_turn_after_recovery: 'pages.chat.gatewayNotice.empty_turn_after_recovery',
   empty_turn_after_work: 'pages.chat.gatewayNotice.empty_turn_after_work',
@@ -242,6 +250,11 @@ const COPY_KEY = {
   mcp_client_credentials_secret_needed_several: 'pages.chat.gatewayNotice.mcp_client_credentials_secret_needed_several',
   mcp_organization_sign_in_needed_single: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_single',
   mcp_organization_sign_in_needed_several: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several',
+  mcp_sign_in_elsewhere: 'pages.chat.gatewayNotice.mcp_sign_in_elsewhere',
+  mcp_sign_in_in_line: 'pages.chat.gatewayNotice.mcp_sign_in_in_line',
+  mcp_sign_in_queued: 'pages.chat.gatewayNotice.mcp_sign_in_queued',
+  mcp_sign_in_unnamed: 'pages.chat.gatewayNotice.mcp_sign_in_unnamed',
+  mcp_sign_in_worker: 'pages.chat.gatewayNotice.mcp_sign_in_worker',
   harness_mode_changed: 'pages.chat.gatewayNotice.harness_mode_changed',
   harness_task_completed: 'pages.chat.gatewayNotice.harness_task_completed',
   harness_task_failed: 'pages.chat.gatewayNotice.harness_task_failed',
@@ -278,6 +291,7 @@ const COPY_KEY = {
   credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
   credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
+  batch_restart_unstarted: 'pages.chat.gatewayNotice.batch_restart_unstarted',
   terminal_output_not_queued_full: 'pages.chat.gatewayNotice.terminal_output_not_queued_full',
   terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
   terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
@@ -365,6 +379,40 @@ const RETRY_REASON_KEY: Readonly<Record<string, string>> = {
   cloud_credential_error: 'pages.chat.gatewayNotice.harness_api_retry_cloud_credential_error',
 }
 const RETRY_STATUS_KEY = 'pages.chat.gatewayNotice.harness_api_retry_status'
+/**
+ * Why a restart left a chat's batch items unstarted: the closed set the gateway sends
+ * (`gateway_notice.BATCH_RESTART_UNSTARTED_REASONS`), each worded here. A reason this
+ * build does not know reads as `other`.
+ */
+const BATCH_RESTART_REASON_KEY = {
+  needs_person: 'pages.chat.gatewayNotice.batch_restart_reason_needs_person',
+  hook: 'pages.chat.gatewayNotice.batch_restart_reason_hook',
+  denied: 'pages.chat.gatewayNotice.batch_restart_reason_denied',
+  held: 'pages.chat.gatewayNotice.batch_restart_reason_held',
+  gate_error: 'pages.chat.gatewayNotice.batch_restart_reason_gate_error',
+  close_only: 'pages.chat.gatewayNotice.batch_restart_reason_close_only',
+  other: 'pages.chat.gatewayNotice.batch_restart_reason_other',
+} as const
+/** The reasons the chat's own new start meets too, so the card names closing alone
+ *  (`gateway_notice.BATCH_RESTART_CLOSE_ONLY_REASONS`). */
+const BATCH_RESTART_CLOSE_ONLY: ReadonlySet<string> = new Set(['denied', 'close_only'])
+const BATCH_RESTART_CLOSE_ONLY_KEY = 'pages.chat.gatewayNotice.batch_restart_close_only'
+
+/** The restart notice's reason, worded; `other` for a reason this build does not know. */
+function batchRestartReason(args: Args): string {
+  const reason = typeof args.reason === 'string' && Object.hasOwn(BATCH_RESTART_REASON_KEY, args.reason) ? args.reason : 'other'
+  return i18nT(BATCH_RESTART_REASON_KEY[reason as keyof typeof BATCH_RESTART_REASON_KEY])
+}
+
+/** The restart notice: its count picks the plural form, and a close-only reason has no start remedy. */
+function batchRestartCopy(args: Args, vars: Record<string, string>): string {
+  const n = typeof args.count === 'number' ? args.count : Number(vars.count)
+  const closeOnly = typeof args.reason === 'string' && BATCH_RESTART_CLOSE_ONLY.has(args.reason)
+  return i18nT(closeOnly ? BATCH_RESTART_CLOSE_ONLY_KEY : COPY_KEY.batch_restart_unstarted, {
+    ...vars,
+    count: Number.isFinite(n) ? n : 0,
+  })
+}
 
 /** A retry's reason: its category localized, an unknown one as its token, else its HTTP status. */
 function retryReason(args: Args): string {
@@ -403,6 +451,7 @@ function composedCardVars(token: GatewayNoticeToken, args: Args, vars: Record<st
     const detail = typeof args.detail === 'string' ? args.detail : ''
     return { ...vars, detail: detail ? ` — ${detail}` : '' }
   }
+  if (token === 'batch_restart_unstarted') return { ...vars, reason: batchRestartReason(args) }
   if (token === 'harness_api_retry') {
     // The frame abuts `{{reason}}` ("…request{{reason}}, attempt…").
     const reason = retryReason(args)
@@ -464,6 +513,7 @@ const LEGACY: readonly Legacy[] = [
     re: /^The agent process this chat shares kept restarting(?<detail> \(exit -?\d+\))? — please retry\.$/u,
     token: 'shared_runtime_restarting',
   },
+  { re: /^⟳ The agent process this chat shares restarted — retrying…$/u, token: 'shared_runtime_retrying' },
   { re: /^ℹ\uFE0F? The model returned nothing this turn\. Just send your message again to continue\.$/u, token: 'empty_turn_give_up' },
   {
     re: /^ℹ\uFE0F? The model returned nothing this turn \(automatic recovery was attempted\)\. Just send your message again to continue\.$/u,
@@ -867,6 +917,7 @@ function copyOf({ token, args }: Shape): string {
     if (Number.isFinite(n)) return i18nT(COPY_KEY[token], { ...vars, count: n })
   }
   if (token === 'kas_signed_out') return withKasRoute(args, i18nT(COPY_KEY[token], vars))
+  if (token === 'batch_restart_unstarted') return batchRestartCopy(args, vars)
   // Another session's message: its sender is told on its own transcript, so
   // this chat's notice names no resend step.
   if (token === 'queued_message_dropped' && args.from_session === 1) {

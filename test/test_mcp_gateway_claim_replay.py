@@ -385,7 +385,7 @@ async def test_a_spawned_daemon_gets_the_claims_before_the_agent_bindings(
 
     replayed: list[tuple[str, str]] = []
 
-    async def _claims(socket_path: str) -> int:
+    async def _claims(socket_path: str, tokens: object = None) -> int:
         replayed.append(("claims", socket_path))
         return 1
 
@@ -398,6 +398,7 @@ async def test_a_spawned_daemon_gets_the_claims_before_the_agent_bindings(
 
     monkeypatch.setattr(claim_mod, "replay_claims", _claims)
     monkeypatch.setattr(claim_mod, "replay_agent_bindings", _bindings)
+    monkeypatch.setattr(claim_mod, "_SENT_CLAIMS", {TOKEN_A: {}})
     mgr = manager_mod.GatewayManager.__new__(manager_mod.GatewayManager)
     mgr._spec = SimpleNamespace(socket_path=Path("/s"))
     monkeypatch.setattr(mgr, "_wait_for_socket", _socket_is_up)

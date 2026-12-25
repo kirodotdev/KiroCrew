@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import quote
 
 from kiro_crew import mcp_core
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.catalog.workflows import (  # noqa: F401
@@ -271,6 +272,15 @@ def workflow_author(name: str, args: dict[str, Any]) -> str:
     )
 
 
+def _step_receipt(d: dict[str, Any]) -> str:
+    """The run's MCP receipt line with the Runtime Fabric on; ``""`` off, as on main."""
+    if runtime_fabric_on():
+        from kiro_crew.worker_mcp_selection import step_receipt_line  # noqa: PLC0415
+
+        return step_receipt_line(d, "ctx.agent(mcp_servers=[...])")
+    return ""
+
+
 def workflow_run(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     args = validate_tool_args(args, WORKFLOW_RUN_SCHEMA)
     source = args.get("source") or ""
@@ -349,7 +359,7 @@ def workflow_run(name: str, args: dict[str, Any]) -> "str | DeferredTool":
                 "from your request now (watch the Authoring phase in the Workflows tab / "
                 "chat activity), then runs in the background. Its result will be injected "
                 "here on completion — or check progress with "
-                f"workflow_status('{d.get('run_id')}').",
+                f"workflow_status('{d.get('run_id')}')." + _step_receipt(d),
                 "success",
             )
 
@@ -366,7 +376,7 @@ def workflow_run(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             f"Started workflow run `{d.get('run_id')}` (name: {d.get('name') or '—'}). "
             "It runs in the background — monitor with workflow_status, and its result "
             "will be injected here on completion. You can keep working; check back with "
-            f"workflow_status('{d.get('run_id')}').",
+            f"workflow_status('{d.get('run_id')}')." + _step_receipt(d),
             "success",
         )
 

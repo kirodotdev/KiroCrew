@@ -61,7 +61,7 @@ from kiro_crew.acp.client_permissions import (
 )
 from kiro_crew.acp.kas_engine_features import engine_shell_loads_no_profile
 from kiro_crew.acp.kas_spec_denies import with_kas_verdict
-from kiro_crew.acp.session_handle_native_children import kas_requesting_subagent
+from kiro_crew.acp.session_handle_native_children import kas_asking_subagent
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
@@ -88,6 +88,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_UNREADABLE_IDENTITY,
 )
 from kiro_crew.deny_notice import host_reject_kwargs, unreadable_identity_clause
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED, emit_counter
 from kiro_crew.platform.guest_paths import runs_in_session_shell
 from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant, as_spec_denied_grant
@@ -1168,9 +1169,16 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     # for a call another process runs (an MCP server's, a remote workspace's).
     if runs_in_session_shell(event.is_shell, event.mcp_server_name, event.raw_tool_params):
         event.scratch_binding = str(getattr(self._runtime, "work_scratch_dir", None) or "")
+        if runtime_fabric_on():
+            # The chat's own folder inside that directory, where it has one.
+            from kiro_crew.session_scratch_fabric import binding  # noqa: PLC0415
+
+            event.scratch_binding = binding(self._session_key or "", event.scratch_binding)
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
         # Display only: the card names the sub-agent that asked, when the engine says so.
-        event.requesting_subagent = kas_requesting_subagent(_perm_params)
+        event.requesting_subagent = kas_asking_subagent(
+            self, _perm_params, getattr(event, "tool_call_id", "") or ""
+        )
         # The engine's own shell tool only: an MCP server's command runs elsewhere.
         event.shell_loads_no_profile = not event.mcp_server_name and engine_shell_loads_no_profile(
             getattr(self, "kas_bundle_engine_version", "")

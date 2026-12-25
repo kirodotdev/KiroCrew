@@ -195,12 +195,15 @@ def test_the_facade_keeps_the_turn_loop_and_its_re_exports() -> None:
         "drive_turn",
         "_given",
         "_TransientCompactionRetryGuard",
-        "hook_auto_reply",
         "build_directive_consumer",
         "_ChannelDirectiveState",
     }
     assert sorted(defined_here - set(vars(dispatch))) == []
     assert sorted(n for n in defined_here if getattr(dispatch, n).__module__ != FACADE) == []
+    # The hook auto-reply lives in an owner: the turn loop's own read of it sees a facade patch.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dispatch, "hook_auto_reply", stub := object())
+        assert vars(dispatch)["hook_auto_reply"] is stub
     re_exported = {
         "consume_reinjection",
         "driver_reinjection_landed",

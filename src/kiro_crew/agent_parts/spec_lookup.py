@@ -49,6 +49,14 @@ def _read_spec_capped(path: Path) -> dict | None:
     return _read_agent_spec(path, operation="agent_spec_lookup", source="unknown")
 
 
+#: The declared names :func:`_scanned_name` read, by path and file identity, kept
+#: across session starts with the runtime fabric on: every start of every chat
+#: scanned the same folder again (2.6% of the gateway's held GIL at 100 chats).
+#: Bounded; a full table starts over. Off it stays empty, as on main.
+_SCANNED_NAMES: dict[tuple[str, tuple[int, ...]], tuple[str | None]] = {}
+_SCANNED_NAMES_MAX = 4096
+
+
 def _scanned_name(path: Path) -> tuple[str | None] | None:
     """The ``name`` *path*'s spec declares, for the scan of :func:`_resolve_spec_path`.
 
@@ -61,6 +69,7 @@ def _scanned_name(path: Path) -> tuple[str | None] | None:
     included, is read again.
     """
     from kiro_crew.build_reuse import reuse
+    from kiro_crew.edition_locks import runtime_fabric_on
 
     def read() -> tuple[str | None] | None:
         data = _read_spec_capped(path)
@@ -69,6 +78,10 @@ def _scanned_name(path: Path) -> tuple[str | None] | None:
         declared = data.get("name")
         return (declared if isinstance(declared, str) else None,)
 
+    if runtime_fabric_on():
+        from kiro_crew.spec_lookup_fabric import scanned_name  # noqa: PLC0415 -- on only
+
+        return scanned_name(path, read, _SCANNED_NAMES, _SCANNED_NAMES_MAX)
     st = path.lstat()
     identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     return reuse(

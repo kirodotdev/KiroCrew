@@ -11,8 +11,9 @@ names from :mod:`kiro_crew.messaging.dispatch`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, cast
 
 from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
 from kiro_crew.messaging.dispatch_contract import ChannelTurn
@@ -255,3 +256,44 @@ def delivery_is_muted(sessions: Any, session_key: str, channel_type: str) -> boo
 def conversation_is_muted(sessions: Any, turn: ChannelTurn) -> bool:
     """:func:`delivery_is_muted` for a turn on the shared pipeline."""
     return delivery_is_muted(sessions, turn.session_key, turn.channel_type)
+
+
+def person_window(person: bool) -> "contextlib.AbstractContextManager[object]":
+    """``cpu_lane.person_turn()`` for a person's message with the runtime fabric on: its
+    builds go first and background builds narrow until its prompt is built. Off, nothing."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not (person and runtime_fabric_on()):
+        return contextlib.nullcontext()
+    from kiro_crew import cpu_lane
+
+    return cpu_lane.person_turn()
+
+
+def person_turn_kwargs(asker: Any, replaying: bool, text_injected: bool) -> "dict[str, Any]":
+    """``build_message``'s extra keyword for a channel turn, moved verbatim out of
+    ``ChannelTurns._run`` (dispatch.py's line cap). Off, nothing."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.start_priority import StartPriority
+
+    return cast(  # with the runtime fabric on, a person's message builds as their turn
+        "dict[str, Any]",
+        (
+            {
+                "person_turn": asker.start_priority is StartPriority.FOREGROUND
+                and not (replaying or text_injected)
+            }
+            if runtime_fabric_on()
+            else {}
+        ),
+    )
+
+
+def end_person_window() -> None:
+    """End :func:`person_window`'s count once the prompt is built (fabric on only)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane
+
+        cpu_lane.end_person_window()

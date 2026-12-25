@@ -765,6 +765,16 @@ class LLMProvider(ABC):
         client = getattr(self, "_client", None)
         if client is None:
             return None
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if (
+            getattr(client, "_shared_runtime", False) is True
+            and not getattr(client, "session_identity_token", "")
+            and runtime_fabric_on()
+        ):
+            # A frame naming no session cancels every call of the process, the other
+            # chats' too, and a session with no token has none of its own there.
+            return None
         return RuntimeAbortTarget.build(
             getattr(client, "_pid", None),
             getattr(client, "_mcp_gateway_socket", None),

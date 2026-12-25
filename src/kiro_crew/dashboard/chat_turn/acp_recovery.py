@@ -41,6 +41,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS, retry_wait
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
     acp_error_is_connection_failure,
@@ -341,7 +342,8 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             _death_attempts,
         )
     if _stopped:
-        pass
+        if runtime_fabric_on() and not _own_fault:  # no hard Stop killed it: a death
+            turn.died_notice = "chat_stopped_error"
     elif (
         _prompt_depth == 0
         # A turn the agent started has no prompt to replay: it gives up below.
@@ -354,15 +356,20 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
         # _broadcast_chat_message in ws_mode) AND persists the card — do NOT
         # also broadcast_ws("chat_message") or the UI renders a duplicate card
         # until the post-turn history refresh reconciles it.
-        slot.append(
-            "error",
-            gn.GATEWAY_CONNECTION_LOST_RETRYING_TEXT,
-            "msg msg-err",
-            meta={
-                "kind": TRANSIENT_RETRY_KIND,
-                **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING),
-            },
-        )
+        if runtime_fabric_on() and not _own_fault:
+            from kiro_crew import runtime_recovery_fabric  # noqa: PLC0415
+
+            runtime_recovery_fabric.append_retry_row(slot, client)
+        else:
+            slot.append(
+                "error",
+                gn.GATEWAY_CONNECTION_LOST_RETRYING_TEXT,
+                "msg msg-err",
+                meta={
+                    "kind": TRANSIENT_RETRY_KIND,
+                    **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING),
+                },
+            )
         _requeue_text, _requeue_payload = build_recovery_requeue(
             _message_without_merge_cards,
             _turn_emitted,
@@ -373,6 +380,10 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             # would run its tools twice. Resume from restored state instead.
             ambiguous_delivery=getattr(exc, "ambiguous_delivery", False),
         )
+        if runtime_fabric_on():
+            from kiro_crew import runtime_recovery_fabric  # noqa: PLC0415
+
+            _requeue_text = runtime_recovery_fabric.recovery_text(client, _requeue_text)
         _queue_recovery(
             turn,
             0,
@@ -491,7 +502,8 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
         turn._status = _status
         _retry_notice = gn.GATEWAY_NOTICE_SESSION_BUSY_RETRYING
     if _stopped:
-        pass
+        if runtime_fabric_on() and not _own_fault:  # no hard Stop killed it: a death
+            turn.died_notice = "chat_stopped_error"
     elif _exhausted:
         logger.info("Retry budget exhausted for slot %s (own_fault=%s)", slot.key, _own_fault)
         # Same two verdicts as the sibling arms: telling a user whose
@@ -530,12 +542,17 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
                 else slot._prompt_busy_retries
             ),
         )
-        slot.append(
-            "error",
-            turn._status,
-            "msg msg-err",
-            meta={"kind": TRANSIENT_RETRY_KIND, **gn.gateway_notice_meta(_retry_notice)},
-        )
+        if runtime_fabric_on() and not _own_fault:
+            from kiro_crew import runtime_recovery_fabric  # noqa: PLC0415
+
+            runtime_recovery_fabric.append_retry_row(slot, client)
+        else:
+            slot.append(
+                "error",
+                turn._status,
+                "msg msg-err",
+                meta={"kind": TRANSIENT_RETRY_KIND, **gn.gateway_notice_meta(_retry_notice)},
+            )
         _requeue_text, _requeue_payload = build_recovery_requeue(
             _message_without_merge_cards,
             _turn_emitted,
@@ -586,6 +603,14 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     # retry per landed turn: a backend that loses it again ends here.
     # A credential failure rides the same path, worded for its cause.
     _creds = acp_error_needs_fresh_credentials(exc)
+    _leaves = False
+    if runtime_fabric_on():
+        from kiro_crew.fabric_session_verdict import ENGINE_NATIVE_LEAVE  # noqa: PLC0415
+
+        # A chat leaving its shared engine for one of its own
+        # (``acp.engine_native_leave``): nothing was lost, so the turn keeps its one
+        # retry. It cannot repeat, because the next engine is not shared.
+        _leaves = getattr(exc, "session_lost_reason", "") == ENGINE_NATIVE_LEAVE
     logger.warning(
         "Backend %s for slot %s — re-loading on a fresh runtime",
         "could not load its cloud credentials" if _creds else "lost the session",
@@ -609,8 +634,9 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     # the stop machine gains a kill-only counter.
     if _should_suppress_requeue(slot) or _stop_pressed(turn):
         pass
-    elif _prompt_depth == 0 and not slot._session_not_found_retry_used:
-        slot._session_not_found_retry_used = True
+    elif _prompt_depth == 0 and (_leaves or not slot._session_not_found_retry_used):
+        if not _leaves:
+            slot._session_not_found_retry_used = True
         slot.append(
             "error",
             CREDENTIAL_RELOAD_RETRY_NOTICE if _creds else SESSION_NOT_FOUND_RETRY_TEXT,
@@ -894,7 +920,20 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # Local curve, floored by the dependency coordinator's shared
     # cooldown for this provider scope (one schedule per scope, RFC
     # §4.4); a typed throttle is reported to the adaptive controller.
-    _delay = _shared_dependency_delay(exc, _base_delay, slot_key=slot.key)
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        # The agent budget's key and the turn's sign-in (``chat_recovery_fabric``).
+        from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
+
+        _delay = chat_recovery_fabric.shared_dependency_delay(
+            exc,
+            _base_delay,
+            slot_key=turn.session_key,
+            account=chat_recovery_fabric.turn_account(turn),
+        )
+    else:
+        _delay = _shared_dependency_delay(exc, _base_delay, slot_key=slot.key)
     logger.info(
         "Transient backend error in slot %s (attempt %d/%d%s) — re-prompting "
         "live session in %.1fs: %s",
@@ -964,8 +1003,16 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                     TRANSIENT_NOTICE_META_KEY: _notice,
                 },
             )
-        with retry_wait(slot, _delay):
-            await _recovery_delay(_delay)
+        if runtime_fabric_on():
+            # A dispatched worker waits OUTSIDE the turn (``chat_recovery_fabric``).
+            from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
+
+            if not await chat_recovery_fabric.hold_retry(turn, _delay, _throttled):
+                with retry_wait(slot, _delay):
+                    await _recovery_delay(_delay)
+        else:
+            with retry_wait(slot, _delay):
+                await _recovery_delay(_delay)
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
@@ -1351,6 +1398,16 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # and the drop-after-backoff arm inside the helper — neither can carry
     # this attempt's credits, so the seam is the only place that bills them.
     await _persist_partial_reply(turn, "error: transient attempt")
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        # A throttle after output teaches the agent budget too: most agent turns that
+        # meet one have already streamed something.
+        from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
+
+        chat_recovery_fabric.report_throttle_after_output(
+            exc, slot_key=turn.session_key, account=chat_recovery_fabric.turn_account(turn)
+        )
     if _fb_candidate:
         # The partial is already on screen, so the notice reads below the text it
         # interrupts. The allowance re-arms for the candidate and is spent again only
@@ -1377,6 +1434,9 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         retry_delay=_retry_delay,
         throttled=_throttled,
     )
+    if runtime_fabric_on() and not slot._posttoken_retry_used and _stop_pressed(turn):
+        # On, the item of a bound worker hears that a Stop ended the retry; else silent.
+        turn.died_notice = "chat_stopped_error"
     if _fb_candidate and not slot._posttoken_retry_used:
         # The candidate's continue was dropped (Stop, a follow-up or a steer during the
         # backoff), so this cycle ends here: refresh the walk state as the other

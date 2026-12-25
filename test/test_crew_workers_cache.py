@@ -49,7 +49,7 @@ class _Tree:
     def nodes(self) -> dict[str, TreeNode]:
         return self._nodes
 
-    def created(self) -> dict[str, tuple[str, int]]:
+    def created(self, *, copy: bool = True) -> dict[str, tuple[str, int]]:
         return {
             slot: (str(node.parent_slot), self.born[slot])
             for slot, node in self._nodes.items()

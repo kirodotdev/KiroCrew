@@ -24,12 +24,14 @@ from kiro_crew.acp.runtime import (
     AcpRuntime,
     AcpRuntimeError,
 )
+from kiro_crew.acp.runtime_session_registry import _CLOSE_TIMEOUT
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     METHOD_KAS_SESSION_DELETE,
     METHOD_SESSION_CLOSE,
     METHOD_SESSION_TERMINATE,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.testing.wait import await_until, finished
 
 
@@ -115,17 +117,31 @@ def _readiness_subject(tmp_path, monkeypatch, wait_mcp_ready):
     monkeypatch.setattr(runtime_mod, "required_managed_servers", lambda *_a, **_k: {"core"})
     monkeypatch.setattr(runtime_mod, "active_custom_agent", lambda *_a, **_k: None)
     handle = SimpleNamespace(
-        session_id="failed", wait_mcp_ready=wait_mcp_ready, settle_kas_model_select=AsyncMock()
+        session_id="failed",
+        _session_key="dashboard:a",
+        wait_mcp_ready=wait_mcp_ready,
+        settle_kas_model_select=AsyncMock(),
     )
     return runtime, handle, send, sibling_queue
 
 
+def _set_fabric(monkeypatch, fabric: str) -> None:
+    """Run the case with the runtime fabric off (main's answer) or on, in every run."""
+    if fabric == "on":
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    assert runtime_fabric_on() is (fabric == "on")
+
+
 def _assert_readiness_cleanup(runtime, send, sibling_queue, *, resumed):
     assert runtime._session_queues == {"sibling": sibling_queue}
+    # The fabric gives a close longer: other chats keep the engine that owes the answer.
+    on = resumed and runtime_fabric_on()
     send.assert_awaited_once_with(
         METHOD_SESSION_CLOSE if resumed else METHOD_KAS_SESSION_DELETE,
         {"sessionId": "failed"},
-        timeout=_TERMINATE_TIMEOUT,
+        timeout=_CLOSE_TIMEOUT if on else _TERMINATE_TIMEOUT,
     )
 
 
@@ -133,6 +149,7 @@ class TestReadinessFailureLifetime:
     """Both are freed on the host; only a resumed session keeps its record."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("fabric", ["off", "on"])
     @pytest.mark.parametrize("resumed", [False, True], ids=["new", "load"])
     @pytest.mark.parametrize(
         "failure_type",
@@ -140,8 +157,9 @@ class TestReadinessFailureLifetime:
         ids=["readiness-error", "timeout"],
     )
     async def test_failure_cleans_up_for_the_session_lifetime(
-        self, tmp_path, monkeypatch, resumed, failure_type
+        self, tmp_path, monkeypatch, resumed, failure_type, fabric
     ):
+        _set_fabric(monkeypatch, fabric)
         failure = failure_type("managed MCP startup failed")
         runtime, handle, send, sibling_queue = _readiness_subject(
             tmp_path,
@@ -157,10 +175,12 @@ class TestReadinessFailureLifetime:
         _assert_readiness_cleanup(runtime, send, sibling_queue, resumed=resumed)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("fabric", ["off", "on"])
     @pytest.mark.parametrize("resumed", [False, True], ids=["new", "load"])
     async def test_cancellation_cleans_up_for_the_session_lifetime(
-        self, tmp_path, monkeypatch, resumed
+        self, tmp_path, monkeypatch, resumed, fabric
     ):
+        _set_fabric(monkeypatch, fabric)
         entered = asyncio.Event()
 
         async def wait_mcp_ready(*_a, **_k):

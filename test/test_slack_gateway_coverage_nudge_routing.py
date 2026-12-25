@@ -419,6 +419,31 @@ class TestAutonudgeRouterAndObserver:
         orch._notify_nudge_expired.assert_called_once_with(loop)
 
     @pytest.mark.asyncio
+    async def test_observer_backing_off_event_tells_the_person_the_patrol_is_still_on(self):
+        from kiro_crew.notifications.bus import MONITOR_CHANNEL
+
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        orch._notify_nudge_expired = MagicMock()
+        _on_fire, observer, _inst = await self._wire(orch)
+
+        observer("backing_off", _loop("chat-1-1721"))
+
+        orch._notify_nudge_expired.assert_not_called()
+        (kind, title, body), kwargs = orch.dashboard_state.notify.call_args
+        assert kind == "agent" and kwargs["channel"] == MONITOR_CHANNEL
+        assert kwargs["i18n"] == {"id": "patrol_backing_off"}
+        assert "stopped" not in title + body
+        # The English matches the dashboard catalog the bell renders it from.
+        from pathlib import Path
+
+        locales = Path(__file__).resolve().parents[1] / "website/src/i18n/locales"
+        catalog = json.loads((locales / "en.manual.json").read_text(encoding="utf-8"))
+        copy = catalog["components"]["notifications"]["systemNote"]
+        assert title == copy["patrol_backing_off_title"]
+        assert body == copy["patrol_backing_off_body"]
+
+    @pytest.mark.asyncio
     async def test_observer_notifies_one_structured_terminal_transition(self):
         orch = _make_orchestrator()
         orch.dashboard_state = _mock_dashboard_state()

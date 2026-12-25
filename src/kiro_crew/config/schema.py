@@ -448,7 +448,7 @@ def config_entry_to_dict(entry: ConfigEntry) -> dict:
         "sensitive": entry.sensitive,
         "tags": entry.tags,
         "label": entry.label,
-        "help": entry.help,
+        "help": _served_help(entry),
         "hasChildren": entry.has_children,
         "enumValues": entry.enum_values,
         "defaultValue": entry.default_value,
@@ -484,3 +484,51 @@ def requires_restart(path: str) -> bool:
             return True
         p = p.rpartition(".")[0]
     return False
+
+
+def served(path: str) -> bool:
+    """Whether the settings key *path* is served: always with the runtime fabric on;
+    off, every key but the fabric's own settings (``resolution._FABRIC_FIELDS``),
+    which main does not have. A stored value of a hidden key stays stored."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        return True
+    from kiro_crew.config.resolution import _FABRIC_FIELDS
+
+    return path not in {f"{section}.{key}" for section, key in _FABRIC_FIELDS}
+
+
+def served_entries(entries: list[ConfigEntry]) -> list[ConfigEntry]:
+    """*entries* (:data:`SCHEMA_REGISTRY`'s) as the settings schema serves them
+    (:func:`served`)."""
+    return [entry for entry in entries if served(entry.path)]
+
+
+def _served_help(entry: ConfigEntry) -> str | None:
+    """*entry*'s help; with the runtime fabric on, the fabric's text where its
+    section's ``HELP`` table has one."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        # Each section's ``config/<module>_fabric.py`` holds a ``HELP`` table.
+        from kiro_crew.config import (  # noqa: PLC0415
+            integration_sections_fabric,
+            sections_agent_fabric,
+            sections_dashboard_fabric,
+            sections_limits_fabric,
+            sections_session_fabric,
+            service_sections_fabric,
+        )
+
+        for module in (
+            integration_sections_fabric,
+            sections_agent_fabric,
+            sections_dashboard_fabric,
+            sections_limits_fabric,
+            sections_session_fabric,
+            service_sections_fabric,
+        ):
+            if entry.path in module.HELP:
+                return module.HELP[entry.path]
+    return entry.help

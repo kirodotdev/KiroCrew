@@ -233,12 +233,12 @@ class TestAcpSessionProviderLifecycle:
         provider = AcpSessionProvider(handle, runtime, owns_runtime=True)
         try:
             await provider.acquire_runtime_lease()
-            assert ro.RUNTIME_OWNERSHIP.leases_on_runtime(runtime) == 1
+            assert ro.table().leases_on_runtime(runtime) == 1
 
             await provider.shutdown()
             # The owner gives up its lease before it kills, so the kill gate lets it through.
             assert provider._runtime_lease is None
-            assert ro.RUNTIME_OWNERSHIP.leases_on_runtime(runtime) == 0
+            assert ro.table().leases_on_runtime(runtime) == 0
         finally:
             ro._reset_for_tests()
         assert runtime.kill.await_args_list == [call(expected=True, reason="provider shutdown")]
@@ -746,11 +746,12 @@ class TestAcpSessionProviderClientCompat:
         its conversation for failing to be somewhere it never was.
         """
         handle = _make_handle()
-        handle._bound_cwd = "/workspaces/b"
+        # A folder as the host spells it: the cwd a session was opened on.
+        handle._bound_cwd = str(Path("/workspaces/b"))
         runtime = _make_runtime()
         runtime._work_dir = Path("/workspaces/a")
         provider = AcpSessionProvider(handle, runtime)
-        assert provider.cwd == "/workspaces/b", (
+        assert provider.cwd == handle._bound_cwd, (
             "the session bound to B must report B; reporting the runtime's A evicts it "
             f"on every project-scoped claim; got {provider.cwd!r}"
         )

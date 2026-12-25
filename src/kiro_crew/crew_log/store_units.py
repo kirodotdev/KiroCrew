@@ -336,6 +336,12 @@ _PROVED_ROWS: (
 #: that miss the cache together share one listing. The O(1) cache hit never takes it.
 _SLOT_INDEX_BUILD = threading.Lock()
 
+#: The runtime fabric's shared listings (``fabric_store_units.shared_listing``): how
+#: many started and finished, whether one is running, and the latest one's outcome.
+#: Guarded by :data:`_SLOT_SCAN_DONE`. Unused with the fabric off.
+_SLOT_SCAN_STATE: "dict[str, Any]" = {"started": 0, "done": 0, "running": False, "outcome": None}
+_SLOT_SCAN_DONE = threading.Condition()
+
 #: ``[0]`` counts the times this process added a unit to a kind root or took one out of
 #: it (:func:`_note_local_unit_change`). A create can leave the root's stat equal inside
 #: one timestamp tick, so an unverified map whose listing began before this process's own
@@ -538,6 +544,15 @@ def session_units_by_slot(
         if strict:
             _refuse_unprovable_unit(root, found[0][2], omit_disproved=omit_disproved)
         return found[0][1]
+    # Imported here, not at module level: the store facade serves every name an owner
+    # binds, and the switch is not one of its names.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.crew_log.fabric_store_units import shared_listing
+
+        lagging = found[0][1] if found is not None else None
+        return shared_listing(root, strict=strict, omit_disproved=omit_disproved, lagging=lagging)
     # An unverified map this read may take. If the lock is free, this read lists, which
     # confirms the map once the racy window has passed. If another caller holds it, this
     # read takes the map rather than queueing: it can differ from the root only by units

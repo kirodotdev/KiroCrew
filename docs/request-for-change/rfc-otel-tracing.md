@@ -160,7 +160,7 @@ with `kirocrew.channel`.
 ### 5.2 Two layers
 
 **Layer 1: the ACP turn (universal).**
-- `invoke_agent` opens in `AcpSessionProvider.stream` (`src/kiro_crew/acp/session_provider.py`) for kiro and
+- `invoke_agent` opens in `AcpSessionProvider.stream` (`src/kiro_crew/acp/session_provider_stream.py`) for kiro and
   Kiro Agent, and in the `AcpClient` stream path for Claude and direct clients.
 - Both hold the Crew session key as `_session_key` (`src/kiro_crew/acp/session_provider.py`,
   `src/kiro_crew/acp/client_class.py`).

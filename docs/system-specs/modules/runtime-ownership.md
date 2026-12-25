@@ -54,7 +54,7 @@ reads the name. New work goes to the owner of its responsibility:
 
 | Mechanism | Where it lives |
 |---|---|
-| The lease table, and a lease taken where a chat session joins the registry | `runtime_ownership.RuntimeOwnership`, `acquire_session_lease` |
+| The lease table, and a lease taken where a chat session joins the registry | `runtime_ownership.RuntimeOwnership` (main's table, defined in `runtime_ownership_leases.py` and served through the `runtime_ownership` mirror facade), `runtime_ownership.table()` (the table in use), `acquire_session_lease`; the runtime fabric's placement, spares and reaping are `runtime_ownership_leases_fabric.FabricRuntimeOwnership`, a subclass |
 | The tenancy table, so a party that cannot hold a lease is still defended | `runtime_ownership.RuntimeTenancy`, `claim_runtime_tenancy` |
 | The one gate, and the release-before-signal rule every kill path obeys | `runtime_ownership.authorize_runtime_kill`, `process_identity.release_teardown_lease` |
 | One death classified once, read by every tenant of the process | `runtime_death.announce`, `caused_by_this_session` |
@@ -62,6 +62,7 @@ reads the name. New work goes to the owner of its responsibility:
 | One client-side identity ladder, and a pid mapping that records its tenants | `mcp_caller.resolve_own_identity`, `session_pid_sig.read_session_pid_mapping` |
 | Liveness attributed per probe rather than claimed per module | `acp.liveness.LivenessOracle` |
 | A cgroup scope named after the runtime that holds it | `sandbox.scope_unit_name`, `name_scope_unit` |
+| A per-chat MCP copy's own scope, named at its start and stopped when it ends | `per_chat_copy.wrap_argv_for_copy`, `scope_unit_of`, `stop_scope` |
 | Two counts of the pattern being removed, each allowed to fall only | `test/test_kill_chokepoint_ratchet.py`, `test/test_pid_reader_ratchet.py` |
 
 ## The model
@@ -70,12 +71,216 @@ reads the name. New work goes to the owner of its responsibility:
 
 `RuntimeOwnership.acquire(key, session_key, spawn, cap=...)` returns an
 `Acquisition`. Placement prefers the runtime this session key last landed on while
-it is alive and has room, then any compatible runtime with room, then `spawn()`.
+it is alive, of the start's class (a person's or a background engine) and has room, then any compatible runtime with room, then `spawn()`. The runtime it last landed on also needs fewer than `START_BURST` starts in flight, as any other does: chats that hibernated on one engine and come back together spread over engines instead of queueing on its one node thread (`_pick`).
 Room means an entry not closed to joins (`RuntimeOwnership.close_to_joins` by pid,
 or `close_runtimes_to_joins` for each runtime object a test accepts) with fewer than `cap` leases, AND that no lease on that runtime is this
 session key's own (`_Entry.admits`). A runtime lives while at least one lease is
 outstanding; the **last** release hands it back for teardown and every earlier
 release only drops a reference.
+
+**A shared process is recycled by draining, never by a kill that takes its
+co-tenants down.** It is closed to joins, keeps its holders, and dies with the last
+of them. The one exception is an engine that answers nobody ("A stuck engine" below). With the switch off that happens in one case, as on main: its tree is over the scaled RSS
+ceiling (`session_cleanup_spare.rss_limit_for`). With the runtime fabric on there are six cases:
+a join's session start failed MCP init there
+(`chat_share_fabric._close_poisoned`: one failed init left an engine failing every later
+join, 213 and 192 in the 1000-worker run), unless the same server also failed on an
+engine its own start founded within the last 10 minutes, which is a broken MCP
+config, so the error goes to the chat and the engine stays open rather than every
+next chat founding one that fails; a session start there timed out (an
+`AcpRequestTimeout` marked `session_start_failed`, joiner or founder, no memo: a
+SIGSTOPped engine took the timed-out session straight back on its resume, by its
+sticky placement, and timed it out again); the RSS case above (`rss_limit_for`;
+see *An engine over its RSS ceiling* below); it is past its
+`max_age_secs` (`FabricRuntimeOwnership._drained_for_age`, checked at placement, cheap
+and without I/O); a co-tenant's `session/close` went unconfirmed
+(`session_provider_shared.close_after_unconfirmed_close`), because that session may
+still be resident and its returned lease frees no real room; or a mid-session MCP
+sign-in whose link a live session was shown ended without success
+(`kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in`, see acp-client.md), because
+that engine keeps the client the authorization server may have forgotten and only a
+new engine registers again. Each case counts once in `kirocrew.chat_runtime_share.reclaimed`
+under its own `reason` ([metrics](metrics.md)); with the switch off only `rss` does. The subagent arm reads
+the same fact with the fabric on only: a host with a close that ENDED unanswered takes no new shared
+subagent (`_should_use_session_sharing_impl` reads
+`runtime_session_registry.settled_unconfirmed_teardowns`). A close still on the wire
+does not count: its session is leaving, and when 64 sub-agents leave one process at
+once their closes queue. `session/close` is bounded by `_CLOSE_TIMEOUT` (30 s), not
+the 5 s terminate bound, because KAS disposes the session's MCP servers before it
+answers and answers one process's closes in turn. That bound holds only with the runtime
+fabric on (`runtime_fabric_on()`, read when the close is sent); off, as on main, the close
+waits the 5 s `_TERMINATE_TIMEOUT` (or a lower `_CLOSE_TIMEOUT`). A KAS host is exempt from the
+subagent-arm rule: under load a close outlives that bound while KAS still ends the
+session, and the rule sent every later sub-agent to a process of its own.
+
+**An engine over its RSS ceiling.** With the switch off, as on main, a judged reading
+closes a shared process and each tick recycles one idle co-tenant: resetting all of them
+would cost every chat a restart for a process that lives on while one tenant remains. With
+the fabric on the engine is emptied (`session_rss_drain_fabric`), because no chat it moves
+comes back to it (but for an unconfirmed close, below) and only its exit returns its heap:
+
+- The first reading over the ceiling closes it to joins, one the settle rule leaves for the
+  next tick and one of an engine with a single or only busy chats included
+  (`note_reading`).
+- A pass resets every idle chat that passes the tick's guards, and the last one's reset
+  ends the engine. A chat with a background job or workflow running (the idle holds) stays
+  until that ends, while the engine is at most twice the ceiling it was first read over:
+  the ceiling falls with each chat moved and the heap does not, so by the current ceiling
+  the last chat's job was stopped for memory the others had used. Past that size, and for a
+  chat that had its engine to itself, the rules of the switched-off tick apply. A job
+  that goes with its chat is named in the chat's notice (`jobs_cut`): the engine ends it as
+  it closes the session, before the exit whose notice names running jobs. A pass
+  starts no further such reset after `DRAIN_PASS_SECS` (120 s).
+- A shared engine over its ceiling at two readings in a row is judged although a chat on it
+  was just used (`settled_quiet`).
+- Until the engine is gone or under its ceiling, the whole RSS tick runs at every wake of
+  the cleanup loop (`POLICY_REFRESH_SECS`, 60 s) instead of every 300 s (`drain_pass`). An
+  engine whose footprint is unsettled or held adds no such look.
+
+So the idle chats of a full engine leave at the first look, or 60 s later when one was just
+used, plus one reset each; one in use leaves at the first look that finds it between two
+turns. A chat mid-turn at every look keeps the engine: nothing here ends a turn. The holds
+of `session_rss_rebound` still apply to each chat, and the ceiling still scales by leases,
+so the default 4096 MiB is 256 GiB for an engine of 64 chats.
+
+**A session whose close went unconfirmed goes back to its engine.** The engine may still
+hold it, and KAS refuses a prompt for a session another engine process holds ("loaded in
+another program"), so a wake placed elsewhere would fail every turn until the old engine's
+last lease went. `close_after_unconfirmed_close` records the session key and id on the
+engine's entry (`FabricRuntimeOwnership.note_unconfirmed_close`), and `_pick` sends that
+key's next start back there first, whatever closed the engine to joins, its start burst, its
+age or its class, a new conversation included. The cap and the pool key still hold, a second
+start of the session never shares its process, and the record lapses with the engine's end or
+a later close the host answers (`_unconfirmed_teardowns`); then the chat is placed as any
+other. No other chat joins that engine. A start that failed after its placement
+(`ChatSharePlacement.abandon`) is judged the same way on every harness: a teardown returns
+whether or not it was answered, so `teardown_confirmed` decides. A `session/load` its chat
+gave up (`acp/abandoned_load_fabric.py`) counts the same until it settled and was closed: the
+engine finishes it and then owns the session. It closes the engine to no other chat.
+
+**A returning session's last engine is kept for 4,096 keys** (`MAX_LAST_ENGINES`). An engine
+serves chats, steps and sub-agents for hours, each under a key of its own. Past the bound the
+sessions longest off theirs are forgotten and placed as new ones, never one still on it.
+
+**A stuck engine is ended, and all its chats go on elsewhere** (fabric on,
+`acp/engine_stuck_fabric.py`). A frozen or deadlocked process never exits: the rule above
+kept sending a chat back to one stopped with SIGSTOP, whose other chats kept it leased, and
+11 minutes of Stop and send again brought no answer. So the runtime watches its engine
+while it owes an answer (`runtime_wire` names every request and every cancelled prompt),
+looking once a second. It judges the engine and never one chat: a line read for ANY session
+starts it over, so a single cancel or close left unanswered beside 63 working chats ends
+nothing. It looks once nothing was read for `QUIET_SECS` (5 s), or `PROMPT_QUIET_SECS`
+(60 s) while all it owes are prompts nobody cancelled, sends KAS a request it refuses at
+once (`PROBE_METHOD`), and has two verdicts:
+
+| Verdict | Evidence, all of it without one line read | After an ask nobody answers |
+|---|---|---|
+| stopped | the engine's process reads suspended (`platform_compat_stopped`) at 4 looks in a row; every harness | about 9 s; about 64 s with only prompts owed |
+| silent | the probe unanswered for `SILENT_SECS` (120 s), or for `FLAT_SECS` (30 s) in which its process tree used no CPU; KAS only | about 125 s or 35 s; 60 s more with only prompts owed |
+
+- **What a busy engine shows.** It is not suspended, it uses CPU, and it has 120 s to send
+  one line, the time a busy engine has to read its stdin (`_BUSY_READER_BOUND_SECS`). An
+  engine whose one thread runs without a break for longer than that is ended: that is the
+  worst case, and it cannot be told from an endless loop. The tree's CPU counts its MCP
+  servers and commands, so one of them at work only delays the verdict. macOS has no
+  reading of a tree's CPU, so there the silent verdict takes the 120 s.
+- **A pause of the gateway or of the host is not silence.** A look counts at most two
+  seconds, on the clock that stops while the host sleeps.
+- **A model that thinks is not silence** either: the probe is answered meanwhile. While
+  only prompts are owed the silent verdict needs an engine that answered a probe before,
+  and a harness never measured to answer an unknown request (any but KAS) is judged by the
+  state of its process alone.
+- **What the verdict does.** It declares the runtime dead (`_mark_dead`), so each chat takes
+  the recovery of a killed engine ("A death is a process event"): a running turn is queued
+  again, a start in flight starts again, a stopped turn stays stopped.
+  Its process tree, MCP servers included, is ended in the same step (next point), and
+  `FabricRuntimeOwnership.end_stuck` drops the entry. A chat waits for the process's end
+  before it is placed ("A dead runtime whose process still runs"), so no two engines hold
+  one session, which is what the return to the old engine protects; that record lapses with
+  the engine.
+- **No command in the tree reaches its next step** (`platform_compat_tree_end`). KAS runs a
+  command as `bash -c` in a session of its own, which no signal to the engine's group
+  reaches, and a chat's teardown ends what is left one pid at a time, the innermost first
+  (`_kill_escaped_children`): the `sleep` of `test; publish` ended, and the shell was
+  already on `publish` when its own turn came (60 of 60 with one busy thread in the gateway,
+  none of 60 without). So there is no SIGTERM and no grace here. The whole tree is stopped
+  from the outside in, whatever group or session a process is in, with what a shell left in
+  the runtime's session; then the death is declared, the kill gate is asked, and SIGKILL
+  goes out from the inside out, all in one step of the loop, before any chat hears of the
+  death. A stopped shell cannot act on its child's end. One group SIGKILL each would not do:
+  a command may hold groups of its own, and an engine that ends first makes the kernel
+  continue the stopped groups it orphans. Each signal is bound to a pid and its start id,
+  through a pidfd where the host has one; without it (Linux before 5.3, macOS) the id is
+  read again right before the signal, and the frozen parent keeps the pid from being used
+  again. On Windows the tree is suspended and the runtime's own drain ends it. An ordinary
+  shutdown keeps its grace and its order.
+- **The retried turn is told.** Its prompt adds that a command without a result was stopped
+  partway (`runtime_recovery_fabric.recovery_text`), to check which steps took effect before a rerun,
+  and to ask first where the person wanted one run or a second could do harm. An incognito
+  chat's too: its death withholds the reason, except this one (`name_stuck`).
+- **Every way back to an engine is covered by the ask it makes**: a return after an
+  unconfirmed close, the sticky placement, a new chat, a warm spare, a wake from
+  hibernation, a watchdog's reset, and an MCP change that reloads the session each send it a
+  request, and the first of them left unanswered starts the watch.
+
+Pinned by `test_engine_stuck_fabric.py` and `test_engine_stuck_kill.py`.
+
+**Long turns spread by count.** A session that runs one long turn, a workflow step (`wf-pool:`, `wf:`, `wf-unpooled:`) or a spawn_run sub-agent (`subagent:`), counts against its engine for as long as it holds its lease (`runtime_spread`): an engine takes `BUSY_PER_ENGINE` (2) of them before the next founds another, up to `cpus // 4` engines of a key, and past that each joins the engine holding the fewest. 100 workers dispatched one after another otherwise landed 64 to an engine, whose node thread then left the next workers' MCP servers unconnected past the 180-270 s readiness bound.
+
+**A busy engine takes no new person's chat.** A person's start that is not returning to its last engine skips an engine running `BUSY_TURNS` (4) or more turns and takes the next one with room, or founds one, because every turn of an engine runs on its one node thread (60 chats with 2,000-turn histories on one engine: first token p50 +0.7 s with 4 sending at once, +4.0 s with 8, +42 s with 60, against a process each). Idle chats do not count, so chats opened one by one still fill one engine to its cap. When no engine may be opened for it (`FabricRuntimeOwnership._person_may_found`: the engine ceiling, the processes a burst spreads over, or less than `ENGINE_COST_MB` of the agent budget's room), it joins the engine with the fewest running turns, then the fewest leases: this rule never refuses a start or makes it wait for a place. The return rules above and the start burst come first, a chat already on an engine is never moved, and workers, steps and background starts keep packing. The count is the runtime's own `_turn_active_sessions` (`mark_turn_active`), read in the same step as the choice (`_Entry.running_turns`): it includes a background task's turn and a turn waiting for an approval, and misses a turn still being prepared and work the engine runs outside a prompt. `join_place_free()` applies the same rule.
+
+**An engine's JavaScript heap.** The chats of one engine share one V8 heap, which can fill while the host has memory to spare, and then all of them end at once: chats that each carried 100 screenshots ended an engine at the 56th of them, three runs of three. So a start passes over an engine whose heap could not hold one more session with every session on it running (`engine_heap_fabric.EngineHeap.admits`, asked wherever `_pick` asks for room: the return to its last engine, the first engine with room, a launch it waited on, `_joinable`, `join_place_free`), and takes the next or founds one. The estimate is `BASE_MIB` (230) + sessions x (`SESSION_MIB` 2.4 + `TURN_MIB` 12) + the history each carries, measured on KAS 0.66.179; it stopped every measured mix that ended an engine and lets 64 text chats fill one, so the cap of leases is as it was. A history is the part of the engine's own `messages.jsonl` after its last compaction, two bytes a character in a string that holds one outside ASCII; a file up to 1 MiB counts whole at twice its size, unread. The sessions counted are the ones the runtime holds (`_session_queues`, sub-agents included, and `_unconfirmed_teardowns`) and the starts placed there that have none yet (`_Entry.minted_at`; one whose session just opened counts twice until its start ends). The limit is what node gives itself: half the memory it may use (its own cgroup's `memory.max`/`memory.high` where lower than the host), at most 2 GiB, or 4 GiB from 15 GiB of memory on. No heap flag is added: the default holds 64 text chats ten times over, and an 8 GiB limit left up to 1.3 GiB more resident after a burst. `acquire(loads=...)` names the session a start resumes; `measure` reads the files in a worker thread before each placement (those of sessions already on an engine at most every 5 s), so the choice reads memory only, and a file it cannot read counts as no history. A new engine's limit is read before the engine is published (`note_engine`), so the starts that waited on its launch are asked too. An engine nobody is on always takes a chat. A session that goes back to the engine still holding it is not asked. An engine that ends this way has its own reason (`process exited (...): the engine's JavaScript heap was full`) and one `outcome=engine_heap_full` line; `note_stderr` looks at each stderr line as it comes, because V8's native frames push the line that says so out of the 20 kept. Off, as on main, the reason is the exit status.
+
+**An engine ceiling by host memory.** The start burst founds an engine for every `START_BURST` starts in flight, but not past `engine_ceiling()` engines of one key and class, launches included: `ENGINE_MEMORY_SHARE` (0.48) of host memory over an engine's one price (`agent_budget_price.ENGINE_COST_MB`, 384 MB), at least four (40 on 32 GiB, about 300 on 247 GiB). An engine with few sessions holds less, about 200 MB, so a full set of them takes about a quarter of the host. At the ceiling a person's start joins the engine, or the launch, holding the fewest sessions; a step or sub-agent that spreads by count joins the engine with the fewest that is not mid-burst; any other start (a worker, a pre-warm), and a step with no such engine, waits for a place, never refused. The ceiling counts engines open to joins (`FabricRuntimeOwnership._engines`): an engine closed to joins (any of the drain cases above) drains outside it, and its close wakes the starts waiting for a place, so while draining engines keep their last leases the live total can be past the ceiling. A 32 GiB Linux host at 2000 chats had founded 115 engines (23.8 GB) and the agents slice's `MemoryMax` killed 33 of them. On a host whose free memory is never read (macOS, `AgentBudget.unread_host`) no founding is charged to a room, so there the ceiling counts the engines of every key and class of the gateway together (`_at_ceiling`); at it a person's start is still never held, and a background start whose key has no engine it could join founds one at the budget's pace below, one a reading, since parked it could wait for good on engines whose holders wait for it (`_floor_past_ceiling`). `founding_room_mb` takes a due reading there too, although it finds no memory: with no claim or wake to take it, the held starts would look at one old reading for good.
+
+**A founding priced on the agent budget's room.** Beside the ceiling, a worker's start founds an engine only while `ENGINE_COST_MB` (384 MB, the price of an engine wherever one is charged: a founding, a session on an engine of its own, the ceiling above; an 8 GB host's respawn founded KAS engines of 347-578 MiB, most near 510 within 15 s, with about two sessions on each that pay 128 MB of their own) fits the agent budget's live room (`AgentBudget.founding_room_mb`: the width less what is held), one room that session claims draw on too, across every key and class. A founding narrows the width (`note_founding`, below the floor if need be) and stays charged for `WARM_SECS`; one that publishes nothing gives its charge back. Past the room a start waits where it waits at the ceiling (the lease table refuses nothing), joining the engine with the fewest when it is a step or sub-agent that spreads by count, and looks again at any place event, an engine's end, or once the next budget reading is due (`reading_due_in`). A person's start is never held and is still charged; while the room is short a key and class with no engine a start could join (none launching, none with a lease free: `_joinable`) founds one, so held starts have an engine to join and starts that already hold slots behind full engines do not keep the room short themselves, but at most one such floor founding host-wide per budget reading, and none while the host is at or below main's danger line (`AgentBudget.floor_lost`, `fabric_engine_capacity.EngineCapacity`: main's own `resource_status.resolve_memory_lines`, so a figure set by hand counts as written and the shipped 2.0 GB follows the host's size; the room reads as none there too; Linux and Windows only, since macOS takes no available reading and keeps its floor) (keys grow with agents, workspaces, models and unique-key starts, so K of them wait about K x 30 s); a message cron run's start (`cron_wake_fabric.running`) may be that one floor founding also when its key has an engine with room, since main starts it at once; a floor founding that fails still spends that reading's; a start of a key with no engine to join, held by that one-floor pacing, founds anyway once held for `RuntimeOwnership.FLOOR_HOLD_READINGS` (40) readings, 40 x `LIMIT_TTL_SECS` = 1,200 s, which the ~31 s reading cadence makes about 1,209-1,240 s (a key that has an engine with room still waits on the room), at most `OVERDUE_FOUNDINGS` (4) of them at one budget reading. The reason is the 1,800 s start-queue cap, not the startup deadline: the held wait is paused queue time (below), and without the bound the 59th no-engine key would pass the cap and be ended. So with more than 40 no-engine keys and the room short, the keys past the fortieth found from about 1,200-1,240 s on, four a reading: founding all at once took the memory whose shortage had held them. About 19 readings remain before the start-queue cap, so some 70 such keys go in time, and the lease table refuses nobody. Every wait in `acquire` for a place (past the room, at the ceiling, on an engine mid-burst, `_wait_for_a_place`) is start-queue time: all three park in `_park`, which notes the wait for the chat's row ([session](session.md), *What a start waits for*) and counts each wait once, on every way out (woken, at its bound, cancelled, raised) and with or without a clock, in the turn's `start_place_wait_ms` (`turn_timing_fabric.place_wait`). A place event on any key wakes every parked start, so the log takes a start's waits summed, once, as it leaves `acquire` (placed, cancelled or raised): from `START_QUEUE_LOG_MIN_MS` (100 ms), one `session_cold_start stage=queue_wait queue=start_place wait_ms=... waits=<parks>` INFO line a start, as main's start permit logs one (`_log_place_waits`); a pre-warm's `wait_for_place_change()`, which no start is queued on, counts nothing. `acquire(clock=...)` takes the start's `on_gate_queued` / `on_gate_acquired` (chat sharing passes the provider's) and pauses the sub-agent start clock across each wait, so a held start is not reaped as `startup_timeout`; a start queued for start permits more than 1,800 s in all (`_START_QUEUE_MAX_SECS`) is still ended by the reaper as `start_queue_saturated` ("Never started: start queues saturated"), and its parent gets that failure. Waiting on a launch in flight is not paused: it is the founder's spawn, bounded by its own handshakes; each founding decision logs one INFO line `founding=<floor|priced|person|held|joined|released_floor|released_priced|released_bound> key=<digest> class=... room_mb=... after_mb=...`, the key only as a sha256 digest of its repr, never a field; a registration lease (keyed by its running runtime) founds nothing; with no free reading or the budget off nothing is held and no founding is recorded. A grant leaves `_held` only through `AgentBudget._pop_held`, which takes its warm charge with it (a top-up placeholder's moves to the claim that took its slot). On an 8 GB host about 20 reset sessions had founded 10 engines (4.7-5.3 GB) against 2,813 MB free above the reserve.
+
+**People and background on their own engines.** A start a person waits on (`cpu_lane.PRIORITY` FOREGROUND, set by the session claim) is placed only on a shared process founded for a person's start, and a background start (a spawn_run worker, a workflow step, a pre-warm) only on one founded for background work (`_Entry.person`, `_Founding.person`, `join_place_free` too). One KAS engine answers every session's start and turn on one node thread, so a person's chat beside 100 starting workers waited 14 s for `session/new` and 13 s for its first event, against 3 s alone. People share their engines as before. The class is the chat's, not the turn's: a chat a person opened in the dashboard (`person_chats_fabric.is_person_chat`: USER origin, no creator, no app) takes a person's engine whatever turn starts it, at that turn's queue order, so a cron notification or a sub-agent completion that wakes a person's hibernated chat does not leave it on a background engine. The lease table asks by session key (`FabricRuntimeOwnership.is_person_chat`, bound to the dashboard's tabs at start), and the claim puts the answer in `cpu_lane.PERSON_PLACEMENT`, which the launch (`launch_fabric.no_person_waits`: the CPU weight and the park hook) and the pre-warm's prediction read too. A cron's own session, a worker an agent opened and an app's tab keep the class of the turn that starts them. A start for the dashboard owner about to type also takes a person's engine while its queue order, budget class and overdraft stay BACKGROUND: their return to a saved chat (`focus_resume`) and the respawn after their own `/clear` (`cpu_lane.PERSON_PLACEMENT`, set by the claim). On a chat no person opened, only the owner's focus and a person's typed `/clear` set it, one start per chat each; an agent's `/clear`, a bulk Resume and a restored queue entry do not. Every claim sets the flag, True or False, as it sets `PRIORITY`, so a task made inside a reopen's claim does not carry it to a later start. A pre-warm predicts its place (`join_place_free`, read before its claim) in the class its claim will place it in: `_eager_spawn` sets its own task's `PRIORITY` and `PERSON_PLACEMENT` from its start priority and `focus_resume` before it asks, so a person's reopen is never admitted as a join it will not make, nor waits for a founding permit it does not need. With the runtime fabric off (`edition_locks.runtime_fabric_on`) chats share only under main's ACP runtime sharing preview, and neither class nor founding acts, every engine takes the one `CPUWeight`, and a person's `/clear` respawn is scheduled as before (no `focus_resume`, `slash_commands._answer_slash_for_harness`); the owner's return to a saved chat keeps the `focus_resume` it always had.
+
+**The table in use.** `runtime_ownership.table()` returns the lease table callers use,
+chosen per call. With the runtime fabric off it is `RUNTIME_OWNERSHIP`, main's instance
+of main's `RuntimeOwnership`, built at import as on main (pinned by
+`test_runtime_ownership_table.py`). With it on it is one
+`FabricRuntimeOwnership` per gateway, built on the first call; the switch is frozen at
+gateway start, so a gateway uses one of the two for its whole life. Main's table
+forgets a dead entry; only the fabric's reaps a dead runtime whose process still runs
+and makes the next acquire wait for that reap, that of a session whose close the engine
+never answered included.
+
+**Warm spares.** With the runtime fabric on only (main's table has no spare, and with
+the switch off `release` takes no `keep_spare`, `close_all` kills none and the kill gate
+asks about none). When the last chat leaves a shared KAS process through the
+provider's ordinary shutdown (`RuntimeOwnership.release(..., keep_spare=True)`), the
+table may keep that process, started and signed in, with no lease
+(`runtime_spare.keep`): the next chat with the same key joins it at once. Up to
+`runtime_spread.spread_processes()` (`cpus // 4`, at least two, whether or not the start-place
+budget is on) are kept, so the next burst of chats joins that many started engines
+instead of starting each again; one closed to joins (a process placed alone is), past its age, dead, not placed by sharing or
+not KAS never is, and on Windows neither is one whose key names its folder
+(`runtime_spare._holds_folder`): Windows refuses to delete a running process's current
+directory, so a spare would lock the folder of a chat already closed. It is
+killed after `runtime_spare.SPARE_IDLE_SECS` (600 s) with nobody on it, so cold idle
+still reaches no agent process, and `close_all` kills the spares and keeps no new one
+(`runtime_spare.kill_spares`): all at once, waiting for the kill of a spare whose timer
+already fired too, and after the session map's last write and the session-end records, so
+a caller's shutdown deadline spent on them loses neither. A spare is memory nobody uses, so
+while the host is at or below main's danger line (`resource_status.resolve_memory_lines`, as
+`fabric_engine_capacity.EngineCapacity.below_line` reads it; never on macOS, which takes no
+reading) every spare ends: the host is read as the first spare is kept and then
+every `PRESSURE_CHECK_SECS` (5 s) while one is, on a thread, one reading at a time
+(`runtime_spare._look_at_memory`), so a last release never waits for it. Above the line they
+stay their 600 s. Only a close keeps a spare. A reset whose session is
+the last holder of its engine wants a fresh process (an RSS recycle, the circuit
+breaker, a slot Reload, an idle-sweep hibernation), so it closes the engine to joins
+before its shutdown (`close_to_joins`, when `lease_keys_on_pid` is exactly its own
+key): `keep` refuses it, and the release ends it by `runtime.kill`, SIGTERM and then
+the grace, before the reset's survivor check runs. Only those table paths, or a joiner
+claiming it, end a live spare: the reset's `_pid_is_still_held` and
+`authorize_runtime_kill` count it as held (`runtime_spare.spares_on_pid`). That covers
+a spare kept by a close, and a reset that saw another holder which then left during
+its shutdown. A SIGKILL of an engine still releasing a session's lease left an empty
+lease lock, and the next engine refused that session for 30 s ("This session is loaded
+in another program").
 
 **One session key per process.** The allocator starts one session twice at once on
 purpose — it carries a race budget, and a person's FOREGROUND claim deliberately
@@ -95,20 +300,95 @@ no entry holding a lease has room, so every acquisition spawns and every release
 is a last release — byte-for-byte the unshared behaviour, with the claim recorded.
 
 A chat start may pass a larger cap, and that is the one path that does: chat
-runtime sharing, behind the `chat_runtime_sharing` feature preview
-(`dashboard.feature_previews`), off by default. `acp.chat_runtime_sharing`
+runtime sharing, on when the `runtime_fabric` feature preview is
+(`edition_locks.runtime_fabric_on`, read once at gateway start and frozen for the
+process; an LTS build keeps it off), or, with it off, when main's `chat_runtime_sharing`
+preview (ACP runtime sharing) is (`chat_runtime_sharing_enabled`). With Runtime Fabric on, that
+preview is not read, and a KAS chat shares on
+Crew's own engine, the one route every KAS spawn takes (`kas_route.OWN_ENGINE`). `acp.chat_runtime_sharing`
 supplies what this module deliberately does not decide. `chat_sharing_ineligible_reason`
-says WHICH sessions may share: the preview on, a backend in
+says WHICH sessions may share: the preview not turned off, a backend in
 `ACP_BACKENDS_CHAT_RUNTIME_SHARING` (asked separately from the subagent
 `ACP_BACKENDS_SESSION_SHARING`, because it is the chat teardown this membership
 asserts is safe), on KAS an engine `kas_chat_sharing_ready` accepts, no session
-environment, persistent memory mode, a dashboard chat origin, and for a Bot (crew
-member) session a tree root that is the same member on the same memory store.
-`ChatRuntimeKey` is the compatibility key they share ON. It carries the session
-tree's root (`share_tree_root_of`, the top of the creator chain the slot list nests
-on, read once at the start) and the session's member and store, so sessions share
-only inside one tree and two Bots never share. On KAS it leaves out the agent, its
-spec generation, the model and the effort, which KAS takes per session. On claude it
+environment, no working directory of its own (`session_mounts.confined`: a Crew API
+conversation run in its own folder is refused `session_workspace`, with the fabric on as
+off, because a shared process was spawned in another folder), persistent memory mode, an
+origin in `SHAREABLE_ORIGINS` that the harness was recorded sharing (below; a dashboard
+chat, a Bot's chat, a conductor and its workers, a cron run, whose forced end kills only
+what the kill gate grants, an app's agent turn, a consolidation lane, or a workflow
+step), and for a Bot (crew member) session a member record that can be read.
+`ChatRuntimeKey` is the compatibility key they share ON. It carries the session's
+trust scope, `(pool, Bot, memory store)`: the pool is the gateway's one sharing pool
+(`share_principal_of` answers `POOL_PRINCIPAL` for every session, read once at the
+start), the same for the owner and for every teammate Shared Crew admits, so a
+teammate's chats share engines the way one person's chats do. A process-level spawn
+input that differs still splits the pool (every other field of the key). A session its
+edition hides or seals a directory for (`SandboxPolicy.session_masks`, either list) also
+carries its session tree (`mask_tree`, main's `share_tree_root_of`): the masks are the
+process's, resolved once for its founder, so it shares only inside its own tree, as on
+main. That holds for every way onto a process: a live one, a launch in flight and a warm
+spare, which the table matches by the same key. The public edition masks nothing, so the
+field is empty there. The Bot and
+store come from the session's execution record (`member_scope_of`), read for every
+session: a chat that is no Bot's still names its store, so off KAS chats on two stores
+never share, and an unreadable record is a store no other session names. Every session
+on one process can read the process's environment and scratch, so co-tenants can present
+one another's stub tokens. On KAS
+(`BOT_SHARING_BACKENDS`, `trust_scope_for`) the Bot and store slots are left empty, so
+Bots and stores share a process: each `session/new` carries that
+session's own agent, MCP array and stub token (its memory stub, App tools and member
+dispatch resolve as that session), its own member projection, and its permission
+requests route back by `sessionId`; the sandbox was never a boundary between one
+operator's Bots (`memory_stores` is a readable leaf, `sandbox_leaves.py`). A
+process-level input that differs between Bots (Tool Search, a bound profile's env, a
+harness pin) is still keyed and splits the process. Every other harness keeps the Bot
+and store in the key, because a mirrored host confirms a member projection against the
+process's own member flag. Background work done for one chat (a one-liner or
+`background_turn` naming it as `crew_log_session_key`: a title, a summary, its memory
+consolidation and the skill candidates that turn extracts) runs on that chat's own
+process (`acp.person_background`): `RuntimeOwnership.join_holder_runtime` leases the
+runtime the chat holds a lease on, only when the runtime's trust scope is in the pool
+`share_principal_of` names for the chat, and only when main's background backend for
+the turn is KAS. The task gets one fresh background-agent session with an empty MCP array, which
+is destroyed with its record when the task ends, and the lease goes back (the last
+holder's release ends the process). The lease counts toward the engine's cap while it is
+held, but it is no start in flight and leaves the cap of the engine's last placement: a
+background session has no MCP server to connect, which is what `START_BURST` guards. A `background_turn` there first runs the `_bg`
+path's after-start tool-free read and rewrite gate, judged for the background agent
+(`agent_specs.session_spec_declares_zero_tools`), and destroys the session when it is
+not confirmed. Any other case, and any failed start or check, takes the
+gateway-wide `_bg` runtime as before; work for no one chat (tips, skill dedupe) stays
+there. The fabric table's `FabricRuntimeOwnership.lease_keys_on_runtime` names the
+key of each live entry that holds a lease on one runtime object; a mid-session MCP
+sign-in reads it to tell an engine every lease of which is in one pool
+(`acp.kas_mcp_lazy_sign_in_fabric`, see acp-client.md). On KAS it leaves out the agent, its
+spec generation, the model and the effort, which KAS takes per session. On Linux a KAS
+key also leaves out the work directory: each session sends its own folder as
+`session/new`'s `cwd`, and with the runtime fabric preview on its payload (spec, spec
+gates, steering, hooks consent, project MCP holds, sub-agent targets) is built from that
+folder (`AcpRuntime._kas_custom_agents`), and its provider reports that folder as
+`_work_dir` and `cwd`, so a restart, a new conversation or a run-directory reclaim acts
+on it. With the preview off, as on main, a session on a runtime started in another
+folder (a sub-agent sharing its parent's process, `agent.session_sharing`) takes its
+sub-agent targets, skills, spec gates and the scheduled batch's stale check
+(`person_turn_reprojects`) from the runtime's folder, and `_work_dir` is the runtime's;
+its `cwd`, and the folder its hooks fire from (`kas_hook_checkout`), stay its own. The
+OS sandbox hides the same credential paths whatever the folder, so the pool's
+sessions in different folders share one process; the one per-folder OS rule, the
+read-only seal on the folder's existing project MCP files, is made once at spawn, so the
+key carries those files as `project_seal` and a folder holding one shares only with
+folders whose sealed files are the same. KAS also takes kiro-cli's
+`chat.enableCodeIntelligence` once, at `initialize`, from the founder's folder, so the
+key carries the session's own folder's value as `kas_code_intelligence` and a folder
+that turns it off shares only with folders that do too. Known limit: the founder's
+spawn reads its folder's value again instead of taking the keyed one, so a `cli.json`
+edited between placement and spawn starts the process on the other value, and later
+sessions whose folders match the key join it. macOS keys the folder: a delegated runtime is
+bound to one folder by descriptor, and Seatbelt seals absent names too. Windows keys it as well: an engine shared across
+folders ran in its founder's folder and kept it from being deleted, or its Bot from
+being removed, until the last chat of every other folder closed. Two folders are two
+engines there, and an engine ends with the last chat of its folder. On claude it
 leaves out the same fields (`CLAUDE_PER_SESSION_FIELDS`): the spawn reads none of them,
 and each session writes its own settings seed and envelope from its own agent and
 model, after the spec freshness gate for its own agent (`ClaudeHarness.prepare_session`).
@@ -116,22 +396,316 @@ Only a harness whose founder's spec decides the process's tool surface keys the 
 for it (`keys_tool_surface`, KAS). A Bot worker pinned there takes a process of its
 own, because the Bot's own file, merged into its spec per session, is not a key field.
 `chat_runtime_cap`
-reads `agent.chat_runtime_sharing_max_sessions`, forced back to `CHAT_RUNTIME_CAP`
-whenever the preview is off. With the preview off the paragraph above is the
-shipped behaviour exactly.
+reads `agent.chat_runtime_sharing_max_sessions` (0 is no cap; clamped to 0..512),
+forced back to `CHAT_RUNTIME_CAP` whenever sharing is off. With sharing off the
+paragraph above is the shipped behaviour exactly. With the runtime fabric on and no
+number stored the cap is `FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS` (64), through
+`limits_off.unless_unshared`; main's default is 10, read only under main's ACP runtime
+sharing preview, and 1 (`CHAT_RUNTIME_CAP`) without it. That cap is how far one engine's
+death reaches. Each chat on the engine with a turn in flight recovers as on a process of
+its own, through `acp_recovery._on_process_died`, as on main: the prompt again, verbatim,
+when the turn showed no token and no tool call, else the check-first connection-lost
+continuation. A session still being built
+on the engine when it died sent nothing: the claim starts it once more, on another engine
+(`claims_fabric.get_or_create`, on the mark `ChatSharePlacement.abandon` sets), and a
+second death reaches the caller as on main. So one death re-sends up to 64 steps at once, where a death
+on main without its preview re-sends one. The `spawn_run` sub-agents of those chats run
+on the same process (`limits_off.PARENT_PLACES` lifts main's bound of 8 a parent), and so
+do the workflow steps a chat places there (up to 8 a chat, `workflows.shared_nodes`); they
+hold no lease, so 64 counts leases only, and they die with it too. A person's start and a background start take engines of separate classes
+("People and background on their own engines", above), so a worker engine's death does
+not reach a person's chat. An engine founded for people's starts still holds up to 64
+chats of the gateway's one pool, the owner's and every teammate's alike, so its death
+interrupts each of them that has a turn in flight, and each recovers as above. Each
+chat has its own connection to a remote MCP server, and so its own `Mcp-Session-Id`
+([acp-client](acp-client.md), "A remote server that keeps a session keeps one per
+chat"), and the OAuth client that connection registered. When the server has forgotten
+that client, a mid-session re-sign-in over that connection reuses it and is refused
+(seen against a stand-in sign-in server; the link's routing is acp-client.md's
+mid-session sign-in), while a chat that joins the engine later registers again, as on
+an engine of its own (run on the same stand-in). Chats share the connection and its
+client only to a server that keeps no session. With the fabric off a chat whose own
+engine outlived the server's memory meets the same refusal (read, not run).
+
+Who shares: every caller of the gateway takes the one pool (`share_principal_of`
+answers `POOL_PRINCIPAL`), with Shared Crew on or off, and app turns, consolidation
+lanes and workflow steps are shareable origins as chats are (`SHAREABLE_ORIGINS`) on a
+harness in `ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS`.
+Nothing splits the pool by person or by app. A stored
+`agent.chat_runtime_sharing_isolate_people` is an unknown key: it loads without an
+error, is kept on save as main keeps any unknown key, and nothing reads it.
+
+With Shared Crew's fair admission a start runs in its person's cgroup slice. An engine
+other chats may join is launched in the gateway's instance slice instead, whoever founds
+it (`chat_share_fabric._in_instance_slice`), so one person's memory ceiling never ends a
+neighbour's turn. An engine under a key nothing can match (`_place_alone`) and one started
+after a refusal serve one session and keep the person's slice, as on main
+([shared-crew](shared-crew.md), "Containment").
+
+**The session verdict.** `fabric_session_verdict` (fabric-only)
+holds one placement's facts in `SessionFacts` and answers three questions from them:
+`join_refusal` (why the session keeps an engine of its own), `http_replace_scope` (which
+MCP entries the HTTP front may replace) and `may_hibernate_early`. It adds to the checks
+the callers already make and replaces none of them. The share placement
+(`providers.chat_share_fabric`) asks `join_refusal`, and a sub-agent or a workflow step
+asks the same question through `child_may_ride` (below). The idle sweep
+(`session_hibernate`) asks `may_hibernate_early` and the HTTP front's session setup
+(`fabric_runtime_session_setup`) asks `http_replace_scope`.
+The share placement reads the facts off the event loop, since an edition's masks may read the
+filesystem, keeps them on the provider for that one placement, and reads them again after
+the acquisition with the other keyed inputs. Each fact has one owner. The share
+placement owns `masks` and `engine_native`, which decide joining; the HTTP front's
+session setup owns `registry_declared` and `org_rule_start`, which decide the HTTP
+scope; the idle sweep owns `resumable` (`session_hibernate.resumable`), which
+decides early hibernation. An owner that
+does not fill its slot leaves it `None`, and no answer changes on it. Today
+`facts_at_placement` fills `remote_workspace` and `bound_work_dir`, main's
+`session_environment` and `session_workspace` refusals, `hard_limits`
+(`dashboard.shared_crew.hard_limits`, read fresh as a launch reads it, an unreadable
+config counting as on: `shared_crew_hard_limits`, because hard mode promises each turn
+its person's slice and a shared engine runs in the instance slice), and `masks`: masks that cannot be
+read refuse (`session_masks_unreadable`: the session starts its own process, where the
+spawn's own resolution refuses it as on main), and masks that were read key the tree
+(`mask_tree`, above). It fills `engine_native` too: whether the engine starts MCP servers
+itself for the session, which refuses (`session_engine_native`). A remote workspace also holds a session to the ordinary idle timeout. The HTTP scope is
+`none` under a declared MCP registry, `control_plane` for a chat whose other servers were
+handed back to the engine, and `all` otherwise. No fact names a person. Every join refusal code is a metric reason
+(`metrics.chat_runtime_share.FABRIC_REFUSAL_REASONS`); `test_fabric_session_verdict.py`
+reads the codes from the source, so a code missing there fails.
+
+**Chats whose agent names no `tool_search` share by the settings their engine is sent**
+(`acp/kas_deferral_share_fabric.py`). KAS reads `toolSearch` once per process: a second
+`initialize` and a session's own settings change nothing (run on 0.66.179). Its never-defer
+list decides only which granted tools are described up front; a session's catalogue holds
+its own agent's tools whatever the list says. So one engine serves several such agents when
+its list *fits* each: it holds every tool the agent's own engine would be sent, and no other
+tool the agent reaches. Reach is the spec's `tools` read by the engine's own matcher, never
+a server's name, and takes in every agent the spec's sub-agent tool may start there. An
+agent file that cannot be read, or a `*`, reaches everything, so only its own list fits.
+
+- **Groups.** The user's installed agents are split by that rule into groups whose joined
+  list fits every member (`groups`), in a fixed order that names no agent. An agent that
+  fits nobody keeps its own list. Agents that defer behind the engine's loader
+  (`acp/kas_engine_loader.py`) and agents whose tools are all up front are never in one
+  group: an engine that defers hosts no sub-agent. The groups are made again when a
+  starting agent's own list or reach is not the one they were made from. That pass
+  reads each agent file once and asks what every agent shares (the gate's host rows, the
+  settings files, the sub-agent preview) once, and an agent whose inputs did not change
+  keeps its last answer. The gateway makes them for dashboard chats in the background once
+  it has started (`kas_engine_native.warm_tool_lists`), so the first chat finds them; a
+  failure there leaves the pass to that chat. The last four passes are kept, one per
+  setting and kind of chat.
+- **The key.** Its agent field is empty and its spec field holds the settings the engine is
+  sent. A start takes its group's list when an engine with room has it, then the list of
+  another running engine with room that fits, then its group's list again, under which the
+  lease table founds an engine or has the start wait. Room is the table's own rule
+  (`FabricRuntimeOwnership.keys_with_room`), the bound on servers still connecting
+  included, so chats of one group opened together spread over engines, and once those have
+  connected a later chat goes back to the first. An agent that is installed, edited or
+  removed makes another joined list, and engines on the earlier one serve on.
+- **Checked where it is used.** The fit is asked on the spec as it stands before the
+  placement, after it, and at the handshake. A founder whose spec moved in between sends its
+  own list. An engine sent anything but its key, in either direction, is closed to joins.
+- **Children.** A sub-agent or workflow step rides its chat's engine only when the list
+  shows it no tool up front that neither its own engine nor its chat's own would
+  (`child_outgrows`); a deferring engine still takes none.
+
+Pinned by `test_kas_deferral_share.py` and `test_kas_deferral_groups.py`.
+
+**An engine that starts MCP servers itself.** Crew scopes the servers it sends per chat
+(`acp/kas_mcp_session_scope.py`). A server KAS starts from an `mcp.json` file, or from
+its mandatory list, carries no scope, and KAS runs one process for every session of an
+engine that asks for the same server in the same folder, so two chats on one engine
+would drive one browser. `acp.kas_engine_native.engine_native` answers YES when
+`ASBX_KIRO_MANDATORY_MCPS` names a server; when the session's agent opts in to
+`mcp.json` or its file keeps the earlier behaviour (the `optedIn` and `legacy` fields of
+its settings stamp) and Crew cannot declare the servers it reaches there itself (next
+paragraph); or when an agent its native sub-agent tool can start does. A target
+Crew registers is judged by its own stamp fields. With no `availableAgents` list the
+engine's own roster answers: an agent it loads from disk carries no stamp, and the engine
+starts the `mcp.json` servers for it whatever its file states, so one such agent on disk
+is enough. A listed target Crew would refuse to register counts too. An input that cannot
+be read counts as YES; an agent no file defines counts as NO, since its start is refused.
+Only KAS is asked: every other harness answers NO and keeps main's seam for its own
+servers. A registry-class `mcp.json` entry is no condition of its own, because the engine
+does not start it while the opt-in is off. None of the agents Crew ships answers YES.
+The spec is read at the admission and again after the acquisition; the agent budget
+charges such a session one slot, not an engine's weight, because the claim is granted
+before the agent file is read.
+
+**Crew declares an agent's `mcp.json` servers** (`acp/kas_file_servers_fabric.py`). For an
+opted-in or legacy agent the projection puts each file server the agent's `tools` reach in
+the agent's own block, through Crew's launcher, and the entry then reads as not opted in.
+Each server so gets its session's scope as any declared one does, one process per chat, and
+the engine starts none. The tools are the ones the engine's own start gives (compared on
+0.66.179): a file server the `tools` do not reach gave the agent none, and a file's
+`disabledTools` go into `excludedTools`. An agent that reaches no file server shares with
+nothing declared. It is all or nothing: when one reached server is not Crew's to declare the
+entry stays as it is and the verdict is YES. Those are a server with a `cwd` or with a
+reference in `command`, `args` or `url`; a remote one the header bridge would not carry the
+same way, one that signs in among them; a registry entry; one of Crew's app servers; one the
+chat's own folder states, which is held until the person approves it there; and any server
+when a settings file cannot be read or declares `powers`. The verdict and the projection ask
+one rule. An edit of the file reaches the chat at its next session or MCP re-injection.
+The declaration is also what keeps the engine from starting the server, so the one load that
+drops an agent's declarations, the one that parks a re-opened session in the start agent
+(`kas_start_agent.parking_load`), excludes each name it drops (`parked_without_files`).
+Pinned by `test_kas_file_servers.py`.
+
+A sub-agent and a workflow step take their parent chat's engine without a placement of
+their own. When other chats may be on that engine, `child_may_ride` refuses it when
+`engine_native` is YES for the parent or for the child, and the child starts on an engine
+of its own, as main's does for every child of a chat on a shared process. On an engine
+that serves the parent's chat alone every child rides, as on main. The run reads the
+child's agent file off the event loop before it plans its start
+(`turn_session.start_kwargs`, `shared_nodes`); a spawn that is only being priced has not
+read it and is priced as sharing, and the start then takes a dedicated start's weight
+(`_ensure_dedicated_start_priced`). `spawn_continue` needs no question: a continued run is
+a kept run, which never shares. Pinned by `test_kas_engine_native.py`.
+
+**A chat on a shared engine whose agent turns to such servers.** A config change is
+applied at the session's next turn ([acp-client](acp-client.md), the MCP re-injection).
+On a shared KAS engine that turn first reads `engine_native` again, and only it, off the
+event loop and before anything is closed (`acp.engine_native_leave.settle_engine_native`).
+NO goes on as main. On YES or an unreadable answer:
+
+- **No live work: the chat leaves.** The session is closed with its record kept and the
+  turn raises `EngineNativeLeave`, an `AcpError` marked `session_unknown` whose
+  `session_lost_reason` is `engine_native_leave`. The lost-session recovery
+  ([session](session.md)) resets the provider, which returns the lease, and runs the
+  turn again; that start reads the same agent file, is refused `session_engine_native`,
+  opens an engine of its own and loads the same session id. Nothing swaps the runtime
+  inside the provider, so its lease, its shared mark and its hibernation limit are the
+  ones a normal start sets. On the dashboard the leave does not spend the turn's one
+  lost-session retry.
+- **Live work: the change applies in place.** Live work is attached sub-agents,
+  background work its harness launched, an armed monitor loop, a remote workspace or an
+  injection on its way (`session_hibernate.holds_live_work`, bound to the lease table by
+  the dashboard; nobody to ask counts as live work). An MCP server that may keep state is
+  not, though it holds a session through the idle sweep: the re-injection's own close and
+  load start it again on either engine. Nothing is queued and no turn runs on the old set: main's
+  close and load run on the same engine, so a server the change removed or muted is gone
+  in that turn, and the servers the engine would start itself are held back
+  (`engine_native_deferred`, kept on the engine's harness by session key). While it is
+  set `kas_projection.project` stamps the agent and every registered sub-agent
+  `optedIn: false` and `legacy: false`, drops the shadows Crew declared for those
+  servers, and denies the sub-agent tool each agent the engine loads from disk itself
+  (`kas_engine_native.without_engine_servers`). They start at the session's next
+  placement, on its own engine. A session whose surface does not re-run a lost turn (a
+  workflow step, a consolidation) takes this arm too.
+- **The close goes unanswered.** The engine may still hold the session, and KAS refuses
+  its prompts from any other engine, so nothing is loaded elsewhere:
+  `close_after_unconfirmed_close` closes the engine to joins and records the session, the
+  turn is refused with the change still pending, as main refuses one it could not
+  compose. A later turn asks for the close again. A new start (a restart whose own close
+  went unanswered too) goes back to the same engine although `session_engine_native`
+  refuses a shared one: `resolve_chat_share` passes that one refusal when the lease table
+  sends the start to an engine that may still hold the session
+  (`FabricRuntimeOwnership.resident_engines`, `goes_back`), and the placement reads both
+  again before it confirms. The engine's own servers are held back there from before the
+  load is projected (`engine_native_leave.hold_back`, the mark above), so the session's
+  `engine_native` fact is NO for its sub-agents. A change such a chat meets there while the
+  close is still unanswered (its first turn may bring one, `http_rule`'s hand-back) is
+  applied in place, so its turns are not refused over and over. Once a close is answered,
+  the next start opens an engine of its own. An engine that ended, is full or has another pool key takes
+  nobody back, and the refusal stands.
+
+Pinned by `test_engine_native_leave.py`.
+
+`limits_off` names the memory and concurrency limits the fabric lifts:
+`memory_gate` (no sub-agent memory floor, lane share or memory-pressure hold),
+`task_steps` (no memory-sized cap on a task run's parallel steps; an explicit
+`taskrunner.max_parallel_steps` stays), `ledger_items` (a conductor's open-item cap),
+`sessions_per_creator` (no `session.max_per_creator` cap on one creator's live
+sessions), `live_slots` (the 500 live-session ceiling), `parent_places` (main's bound of
+8 sub-agents on their parent's process), `start_places` (below) and `host_memory`
+(what a memory reading refuses, defers or sizes: the critical-posture admission,
+the pre-warm allowance, the agent budget's macOS reading, whose width there is the
+machine's, the recall child) only keep a
+host's memory and sharing made them redundant, so they are lifted by default
+(`limits_off.OFF_BY_DEFAULT`; the owner's decision, 2026-11-27: one conductor runs 1000 workers
+and more, none refused) and
+a gateway whose chats do not share keeps them; the agent budget, the cgroup memory
+and task ceilings and the host memory guard keep a host up and stay on. Windows keeps
+`host_memory` in force (`limits_off.HOST_MEMORY_LIFTS`): past the commit limit any
+process's next allocation fails there, the gateway's included. Who may share a process
+is not one of them. The start-place budget (`limits_off.START_PLACES`) is
+off by default (the owner's decision, 2026-11-26): no chat start waits for a place, and a new
+process is still bounded where it is made, by the runtime spawn admission.
+With the runtime fabric off, `limits_off`
+lifts nothing, as on main, and `unless_unshared` returns the number main reads. What the
+fabric adds (the agent budget, the CPU lane, the start burst, the start pause) is no
+limit here: it runs only with the fabric on, and nothing lifts it. Main's code asks
+whether a limit is lifted in one place, `edition_locks.limit_lifted`, and each limit is
+in `DELETED_AT_GRADUATION` or `KEPT_AT_GRADUATION`: whether main's code for it goes once
+the fabric is the only path. The default lifts apply only on a gateway whose chats share processes, by positive identity (`limits_off._backend_shares`: `agent.acp_backend` in `chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT`, and the placement, `chat_sharing_ineligible_reason`, lets a default worker share: a persistent local dashboard chat with no Bot, on the engine the last KAS start found, none yet counting as sharing; so sharing or the harness switched off, or a cap of one session per process, keeps main's limits, and a structural refusal, `limits_off.STRUCTURAL_REFUSALS`: `agent.mcp_registry_mode` or an engine below the sharing floor, keeps only the count lifts, `limits_off.COUNT_LIFTS`: sessions per creator, live slots, open items, task steps, with the memory guards on, the agent budget pricing each session as an engine of its own; where chats share nothing, `limits_off.unless_unshared` also puts back the counts set before sharing: `session.max_per_creator` 50 and 32 open items per conductor, a number the owner stored winning); a gateway on Kiro CLI, Claude, Codex or any other process-per-session backend keeps main's limits, and so does a session on such a backend that arrives on a gateway whose chats share (a Bot pinned to Claude, `spawn_run backend=codex`, a crewmate pin): each guard it passes judges its own backend (`limits_off.arriving`, set by the session create, fork and revive verbs, the batch dispatch's seat check, the sub-agent spawn gate and its pressure hold, a chat's per-process cap and an engine launch's scope and xdist cap), the lift stays only for a backend in `SHARING_ON_BY_DEFAULT`, and an arrival never adds a lift the gateway does not make. A session the placement refused (`fabric_session_verdict.join_refusal`) keeps main's limits on a sharing backend too, because it runs one engine alone: the start hands its refusal to the process it spawns (`chat_share_fabric.carry_refusal`), so that engine's scope gets main's automatic `MemoryHigh` and its children main's xdist cap, and `turn_class.own_scope` prices a session with a working directory of its own or a remote workspace as an engine. Under Shared Crew's `hard_limits` that is every session, so the gateway itself reads as one whose chats do not share (`_backend_refusal` answers `shared_crew_hard_limits`, from the adopted config): no default lift applies. Main's bound of 8 sub-agents a parent stays lifted for it (`PARENT_PLACES`): they run on the engine it already has, and the ninth would start another. Every such block is synchronous or awaits only a thread hop, and the arrival empties when it ends, so a task, timer or thread copy started inside reads the gateway's answer; with the runtime fabric off it sets nothing. Main's slot counts, read for a Claude Code or Codex arrival on such a gateway, count only the sessions that are main-capped themselves, judged where the create runs them (their own pick, else their Bot's backend or the gateway's: `worker_mcp_selection.counts_against_main`, a lookup that raises counting the session), so a Claude worker is refused at main's 500 live slots and 50 per creator beside any number of KAS sessions; the per-creator count is gated on its own cap's lift, so an owner's stored `session.max_per_creator` counts every session as main does, and lifting `live_slots` alone does not change it. A KAS arrival counts every session and meets neither lifted cap. A limit sized for the whole gateway (the agent budget's width, the pre-warm allowance, the cached critical-posture verdict) reads `limits_off.gateway_lifted`. A default lift of a limit with a setting of its own yields to a value the owner set that differs from today's default: `session.max_per_creator` to one written in `config.json` or `config.local.json` (`limits_off.lifted_unless_set`), and `agent.spawn_min_memory_gb` to the floor the spawn gate prices from (`KiroCrewConfig.load()`, judged by `gate_execution.floor_lifted`; an unreadable config keeps the floor). Every home holds the whole default set it was written with, so a stored default is not a choice. An earlier default a home holds (`session.max_per_creator` 50, `agent.spawn_min_memory_gb` 4.0, `agent.chat_runtime_sharing_max_sessions` 10; a home main wrote stores 50, and it refused a conductor's 51st worker) is retired once at load by its `config.superseded_defaults` row, 10 and 50 at the first load whatever the harness (a broken `config.local.json` or a data home that cannot be written defers it), so on a gateway whose chats share what `config get` shows is what is in effect (where they do not, 64 and 256 are shown while one process a chat and 50 a creator run, as on a fresh home). A number written back afterwards means itself; on a home that never held 10 or 50, a hand edit or approved pending edit of exactly that value is removed at the next load, while `config set` and a Settings save keep it ([config](config.md#auto-adoption-and-the-line-it-does-not-cross)). With the Runtime Fabric off, the default, every default lift is off and main's limits hold; chats share processes only if main's ACP runtime sharing preview is on (`chat_runtime_sharing_enabled` reads both switches), and otherwise run one process per session. `START_BURST` stays on: it makes no
+start wait either, it sends the next start to a new engine once 4 are starting on
+one. With it off, 100 chats started about 25 at a time on each of 4 engines, one
+node thread took 50 s to connect their MCP servers (first token p50 83 s against
+69 s), and engines that busy were the ones a stdin stall declared dead.
+
+A dashboard pre-warm (`dashboard/chat_turn/eager_spawn._eager_start_place`) follows
+the same rule. `RuntimeOwnership.join_place_free()` answers whether a live shared
+process, or a launch in flight, has room at the cap its placement used (where the key holds
+the folder, macOS and Windows, only one in the pre-warm's own folder, and everywhere only
+one on its own harness); when it does, the pre-warm takes no `_eager_spawn_sem` permit and no place in the pre-warm
+population cap (a session on a shared runtime costs no process of its own). A
+pre-warm that would found a process waits for one of the two permits at its start
+priority instead of being skipped, and goes without one as soon as
+`wait_for_place_change()` reports a shared place. A person's own message never
+waits there: their turn starts the session, and the queued pre-warm stands down.
+The answer is not per key (the dashboard cannot build a runtime key), so a pre-warm
+predicted to join that founds after all is bounded only by the spawn admission.
 
 An **eligible sharing** chat start takes its lease in
-`providers.chat_share.ChatSharePlacement.place`, before the provider exists,
+`providers.chat_share.ChatSharePlacement.place` (with the runtime fabric on,
+`providers.chat_share_fabric.ChatSharePlacement.place`, a class that inherits nothing
+from main's, so main's class and its resolve step can go without touching it; the
+fabric's own sharing names are in `acp.chat_runtime_sharing_fabric`), before the provider exists,
 because there the placement decision and the spawn are one act — a decision taken
 after the spawn could only register a process that already exists. It hands the
 lease to `AcpSessionProvider` as `runtime_lease`, so `acquire_session_lease`
-finds one held and returns. Four inputs a running process cannot shed (the agent
-spec generation, the account era, the governed sandbox tier and the
-SSH_AUTH_SOCK-forwarding consent) are keyed before the acquisition and re-read
+finds one held and returns. Five inputs a running process cannot shed (the agent
+spec generation, the account era, the governed sandbox tier, the
+SSH_AUTH_SOCK-forwarding consent and, with the runtime fabric on, whether the session has
+masks) are keyed before the acquisition and re-read
 after it; a mismatch releases and retries on the fresh key, and a joiner also
 passes the fork-governance admission the founder passed inside `spawn()`. On codex the key
 also holds `agent.codex_external_sandbox`, read and re-read the same way, because Codex is
-told at spawn whether to offer the mode. The key
+told at spawn whether to offer the mode. At most
+`START_BURST` (4) starts are in flight on one process, a founding included: a KAS
+engine opens every session on one node thread, so a burst of chats on one process
+waits for each other's starts (16 chats on one engine: first token at 55 s against
+29 s with a process each). A start counts from its lease until the provider's
+session is up (`RuntimeOwnership.mark_started`, called by the cold start once
+`create_session` returns), or `START_BURST_WINDOW_SECS` (600 s) at most, and a
+release drops it too. A burst is spread across processes up to `burst_processes()`
+(`max(2, cpus // 4)`) of one key and class; past that an arrival waits, up to the window, for
+a place to free on one of them (`_wait_for_a_place`: woken by `mark_started`, a
+release or a founding's end; it counts only its own class's processes, so a person's
+start never waits on background starts) instead of founding one more process per four
+arrivals. A later arrival fills them up to the cap.
+A start also waits behind few enough MCP servers (`engine_start_load_fabric`): it goes to
+an engine where at most `SERVERS_AHEAD` (36) are still connecting.
+KAS rebuilds a session's tool list, context estimate and search index on that one
+thread each time one of its servers connects, and nothing merges those rebuilds: a
+chat with 28 servers of 15 tools kept the thread busy 4 to 5 s, so seven such chats
+opened together waited for each other. At about 0.14 s a server, 36 are about 5 s.
+So chats with up to 12 servers are placed by the start burst alone, as before, and two
+chats with about 30 start on one engine. The count is the session's: the servers of its
+projected spec and the `mcp.json` ones its agent gets beside them
+(`kas_file_servers_fabric.count_reached`), read before the placement. A start's servers count
+from its lease until its session's MCP report (`McpSessionReport.still_starting`)
+names none of them as starting (the `mcp.json` ones, which that report does not declare,
+are named to it), which for a person's chat is after its session is up
+(`mark_started`); its last one wakes the starts waiting for a place, and a release
+or the engine's end drops them. A server that hangs counts as the one it is, for at most 120 s from its start. An engine
+that connects none takes a chat with any number of servers. Starts of other harnesses,
+and one whose servers cannot be read, are bounded by the start burst alone. A KAS
+key carries no spec, so the spec-decided admission (native sub-agents, a pinned
+tool surface) is read again after the acquisition by the same rule as before it
+(`_refuses_native_subagents`): on an engine that routes native sub-agent frames a
+chat whose agent starts them still joins. The key
 carries the raw `agent.sandbox` value the spawn starts with beside the governed
 tier, so a chat recycled for a stricter value founds its own process rather than
 rejoining one spawned at a looser raw value with the same governed tier. A field
@@ -164,9 +738,9 @@ synchronous stretch in which `spawn()` returns, so no cancellation point lies
 between a spawned runtime and its entry.
 
 **A chat's scratch tree is not part of the sharing key.** A resumed chat binds the
-scratch tree it was recorded in, and sessions of one tree recorded one directory
+scratch tree it was recorded in, and sessions of one scope recorded one directory
 per process they ran on, so keying the directory split a tree again after every
-restart. Sessions of one tree share by `tree_root` alone; a joiner runs in the
+restart. Sessions of one trust scope share by `trust_scope` alone; a joiner runs in the
 directory the process it joins mounts, and that directory is what it records for
 its next restart. A joiner's earlier recorded directory is not mounted. `ChatSharePlacement.place`
 holds it for the sweep's grace window before the acquisition, and right after a join adds the
@@ -198,7 +772,7 @@ its own lease, so `outstanding_leases` reads the number of chats resident on it,
 and a sub-agent mid-turn on that process adds a tenancy on top. Both are holders
 the gate refuses a kill for, which is why the reset path's "is this process still
 in use" question (`session_lifecycle_parts.teardown._pid_is_still_held`) reads both
-tables for a shared chat session, and why the RSS watchdog scales its ceiling by the
+tables and the live warm spares for a shared chat session, and why the RSS watchdog scales its ceiling by the
 leases on a pid (`session_cleanup_spare.rss_limit_for`). A reset of any other chat
 asks the same question of the tenancy table alone: a session-sharing sub-agent
 bound to or mid-turn on that chat's process keeps it, and its children, alive past the reset's
@@ -227,7 +801,13 @@ the engine's single model slot. Older engines (0.66.91 in kiro-cli 3.1.0, 0.66.1
 in kiro-cli 3.2.1) make every Crew custom-agent turn wait in that slot, so shared
 chats there would answer one at a time. `kas_chat_sharing_ready` therefore admits a
 KAS start only when the engine its route will run is at or above
-`KAS_CHAT_SHARING_MIN_ENGINE` (0.66.104): on the bundle route the installed pinned
+`KAS_CHAT_SHARING_MIN_ENGINE` (0.66.117, the engine verified end to end on a
+test host, since sharing is on by default; 0.66.104 is the first that
+does not queue). That is the default floor with the runtime fabric on; off it is
+main's 0.66.104 (`_chat_floor`), which is also what sub-agent sharing reads
+through `engine_shares_chats`. A caller that names a floor, such as
+`KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE`, keeps it in both positions. On the
+bundle route the floor is read against the installed pinned
 bundle's install record, on the relay the `@kiro/agent` manifest in kiro-cli's
 own extract for the kiro-cli version Crew spawns (`kas/<version>-<sha256>/` through
 kiro-cli 3.9, `runtime/<version>-<sha256>/kas/` from 3.10; the oldest of several
@@ -239,12 +819,70 @@ kiro-cli version alone does not count, and an engine version that cannot be read
 **Each harness has its own switch under the preview.** The table is
 `agent_sdk.backends_sessions.CHAT_RUNTIME_SHARING_HARNESSES`: one row per harness
 that may share chats, with the default of its switch (KAS: on). The switch is
-`agent.chat_runtime_sharing_harnesses.<harness>`, shown under the preview's row in
-Settings > Developer > Feature previews only while the preview is on. A chat may
-share only when the preview is on AND its harness's switch is on AND every rule
+`agent.chat_runtime_sharing_harnesses.<harness>`, shown in Settings > Developer > Feature previews only while a sharing preview is on:
+under the ACP runtime sharing row when that preview is on, else under the Runtime Fabric
+row when Runtime Fabric is on. A chat may share only when Runtime Fabric is on, or with it
+off the ACP runtime sharing preview is on, AND its harness's switch is on AND every rule
 above holds; a harness switched off keeps one process per chat
 (`harness_switched_off`, checked before the KAS engine is read). Letting another
-harness share chats is one row in that table.
+harness share chats is one row in that table. Both harness refusals
+(`backend_not_chat_shareable`, `harness_switched_off`) are logged at INFO while the
+preview is unset, since every chat on such a harness meets one, and at WARNING when
+the preview was turned on by hand; every other refusal is a WARNING.
+
+**With Runtime Fabric on a harness shares only what was recorded for it.** The recordings
+are named sets and one table in `agent_sdk.backends_sessions`, each with what was measured
+and on which release; with the fabric off nothing reads them.
+
+- `ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION`: one process keeps two sessions' MCP servers of
+  the same name apart. Crew mounts its servers under the same names in every session, each
+  with that session's own token. A harness outside it keeps an engine per session,
+  `same_name_mcp_unrecorded`. Measured for all five by the Real Adapter Contract lane
+  (`test_real_adapter_harness_probe.py`) and, on KAS, `test_kas_subagent_sharing_real.py`.
+- `CHAT_SHARING_MIN_VERSIONS`: the oldest release recorded. A harness with no row is
+  refused `harness_version_unrecorded`. The release a process runs is known only once it
+  answered `initialize`, so it is read then, before the lease table publishes the engine
+  (`HarnessAdapter.chat_sharing_version`: `agentInfo.version`, or for DeepSeek Harness,
+  whose handshake says 0.0.1 on every release, the version its launch read off disk). An
+  engine below the floor, or one that states no release, stays with the session that
+  started it and is closed to joins (`harness_below_recorded_floor`, `chat_joinable`), in
+  the instance slice it started in. For the next `BELOW_FLOOR_SECS` (10 minutes) that
+  harness's starts are refused before they spawn, so they start as main's do; after that
+  one start asks again, which is how an upgraded adapter begins to share without a restart.
+  KAS has no row: its floor is `KAS_CHAT_SHARING_MIN_ENGINE`, above.
+- `ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS`: cron runs, app turns, consolidation lanes and
+  workflow steps may share too. A harness outside it shares dashboard chats only, as main
+  does, and refuses the others with main's code (`origin_not_dashboard`).
+
+Each code is worked out from what is missing (`unrecorded_reason`), so there is no list of
+exceptions: a harness added to `CHAT_RUNTIME_SHARING_HARNESSES` alone shares with the
+fabric off and keeps an engine per session with it on until its recordings are added. Off
+KAS the sharing key carries the work directory, so two cron jobs share an engine only when
+they run in one project folder, and a job in its own folder has an engine of its own.
+Pinned by `test_shared_engine_recordings.py`.
+
+codex-acp 2.15.0 starts a session's servers again for each session, but while a neighbour
+calls one of them, a start that declares the very same launch waits for it up to the
+30-second `mcpStartupAwaitTimeoutMs` cap. With the fabric on each codex request makes its
+launches its own (`acp/codex_session_fabric.py`, one more env entry on each stdio server
+without a session token), so a start never waits for a neighbour's call; with it off the
+array is main's.
+
+A shared goose session's permission request reads which servers that session placed. Main's
+marker for such a session cannot answer, so with the fabric off the first tool call that
+asks ends the turn with an error; with it on the session is a `FabricGooseSession`
+(`acp/goose_session_fabric.py`), which answers as a goose session on its own process does.
+It also takes the agent spec's `toolsSettings` shell and write allowlists from the spec its
+array was projected from and stamps them on the session's handle, so the gate's
+`spec-shell-allowlist` and `spec-write-allowlist` rows refuse the same calls there,
+`AUTO_APPROVE` runs included. Those rows judge only a call goose asks about, so with the
+fabric on the shared process runs on a goose home Crew builds in its private-state
+directory (`build_shared_goose_home`), the one a per-chat goose process gets: no
+`permission.yaml`, `summon` (`delegate`) and `extensionmanager` off, the operator's session
+store linked in. A process that cannot be given one does not start (no private directory, an
+unreadable `config.yaml`, Windows), as a per-chat goose session does not. With the fabric
+off the shared process keeps the operator's home, as main's preview does. Pinned by
+`test_goose_shared_spec_gate.py`.
 
 The preview also moves KAS onto Crew's own pinned engine by itself
 (`kas_route.REASON_SHARING_PREVIEW`), so it works from the Feature previews row
@@ -353,7 +991,8 @@ handle — keeps that escalation and asks the gate once, at the top. Folding the
 together would mean re-resolving a process group from a pid at signal time, which
 is the identity defect.
 
-False means REFUSED, on either of two grounds:
+False means REFUSED, on either of two grounds, and with the runtime fabric on also for
+a live warm spare, which only the table's own paths end (see Warm spares):
 
 - **Leases outstanding.** The caller holds a pid it does not own. A caller that
   legitimately ends this runtime releases its lease first and is then authorized;
@@ -386,6 +1025,7 @@ than blurred:
 | `cron_service.service.run_kill._sigkill_session` (bound as `CronService._sigkill_session`; it passes `caller="cron._sigkill_session"`) | convention |
 | `session_cleanup._kill_authorized` | convention |
 | `session_scope_reap._stop_and_signal_members` | convention |
+| `per_chat_copy.stop_scope` (gatewayd; a per-chat copy's own scope, not a runtime) | convention |
 | `subagent_manager.monitoring._reconcile_orphans_impl` | convention |
 | `subagent_manager.terminal._sigkill_session_impl` | convention |
 | `runtime_reconcile._default_authorize` | convention |
@@ -474,6 +1114,18 @@ counts its holders: when two kill paths commit one pid, it stays committed until
 last of them releases, so each granted commit is paired with exactly one release and a
 refused commit with none
 (`test_runtime_ownership.py::test_overlapping_kill_paths_keep_the_pid_barred_until_the_last_one_is_done`).
+
+### A dead runtime whose process still runs
+
+A stalled stdin write marks a shared runtime dead with its process unreaped. So
+does the verdict on a stuck engine.
+`RuntimeOwnership._drop_dead` forgets the entry, so no last release hands it back,
+and the live engine kept owning its sessions: the next engine asked to load one
+refused it ("This session is loaded in another program"). So the drop starts a reap
+(`_reap_dead`): `runtime.kill` through the kill gate, asked again each second while a
+tenant refuses it, for at most `REAP_BOUND_SECS` (15 s). Every session key that was on
+the runtime waits for that reap, and for each other one when two of its runtimes died
+together, at the top of its next `acquire` (`_await_reap`), after the dead entry is dropped and before any placement.
 
 ### Kill paths outside the runtime gate
 
@@ -623,12 +1275,45 @@ Its contract:
 - **Keys.** A session's own key; a cron job's streak is keyed `cron:<job.id>`.
 - **Table bounds.** At most `_SHARED_STREAK_MAX_KEYS` (512) keys, evicting the
   least recently touched; a key longer than 256 characters is stored as a
-  `sha256:` digest, never truncated.
+  `sha256:` digest, never truncated. With the runtime fabric on one engine's death counts
+  up to 64 sessions, so a row past the 512th is evicted only an hour after its last death
+  (`runtime_recovery_fabric.STREAK_KEEP_SECS`), when no retry ladder still reads it.
 - **User-facing strings.** When the shared ceiling is reached the dashboard says
-  "The agent process this chat shares kept restarting — please retry."
+  "The agent process this chat shares kept restarting — please retry." With the fabric on
+  the retry row before it says "The agent process this chat shares restarted — retrying…";
+  a chat alone on its engine keeps main's "Connection lost" row. A failed sub-agent's
+  error names the shared engine to its parent (`subagent_shared_death_fabric`).
 - **Sub-agent guard.** A sub-agent whose provider died resets its parent only
   when `caused_by_this_session` is true; on a shared runtime's death the parent
   and its co-tenants are left alone.
+
+**When a shared engine dies, its chats come back on few engines** (fabric on,
+`runtime_recovery_fabric`). Every tenant re-queues its turn at once, and placed one by one
+each start found the open engines busy with the others' turns: 40 chats came back on 10
+engines (4.0 GiB) instead of 3 (1.8 GiB), with the last answer at 60 s either way. So the
+chats of one death are one wave:
+
+- The wave opens at most one engine for each `CHATS_PER_ENGINE` (16) of its chats, four for
+  a full engine. A chat takes the engine with a free start place that runs the fewest turns,
+  past `BUSY_TURNS` too; with none free and the wave's engines open, it waits for a place.
+  An engine whose heap has no room for it ("An engine's JavaScript heap") is passed over and
+  not counted as one of the wave's.
+- A chat leaves the wave when it is placed; one whose start failed is still in it. After `WAVE_SECS` (120 s) a chat still in it is
+  placed as any other start. A chat an unconfirmed close sends back to its engine goes there
+  first.
+- A chat that loses its turn to `ALONE_AFTER` (2) shared deaths in a row may be what ends
+  them, so its next start gets an engine nothing joins (`starts_alone`), while
+  `ENGINE_COST_MB` fits the agent budget's room. The turn that lands clears its streak, and
+  so this too.
+- A start that waits on another start's launch leaves it after `LAUNCH_WAIT_SECS` (20 s; a
+  background start `BACKGROUND_LAUNCH_WAIT_SECS`, 120 s) and opens an engine; the launch goes
+  on for its own session and no other start joins it.
+- A chat whose Kiro workflow run another chat's new engine claimed is placed on that engine
+  ([kas-workflows](kas-workflows.md), "The dashboard").
+
+Every engine death still interrupts all of its up to 64 sessions, and each turn is re-queued
+once as described above. Pinned by `test_runtime_recovery_fabric.py` and
+`test_shared_engine_texts_fabric.py`.
 
 Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_a_shared_runtimes_death_is_nobodys_single_failure`,
@@ -638,6 +1323,20 @@ Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_runtime_death_subscribe.py` (`test_a_subscriber_hears_each_death_once`,
 `test_a_failing_subscriber_breaks_nothing`,
 `test_an_unsubscribed_listener_hears_nothing`).
+
+**A root the kernel killed stops nothing on its exit.** Agent scopes run with
+`OOMPolicy=continue` once the probe has answered yes
+([resource-protection](../../architecture/resource-protection.md)), so a kernel kill of one
+tool leaves the engine and its sessions running, and a kill of the root leaves its tree
+running too. With the runtime fabric preview on or off, as on main, the root's exit stops
+no scope (pinned by `test_scope_oom_earlier_kill.py`). While a session's pid line names a member, the scope reaper does not stop the
+scope and `kirocrew doctor` does not list it. Once none does, the reaper judges the scope by its usual
+rules ([session.md](session.md#reaping-abandoned-agent-scopes)). Among them, every member
+must be this install's, and a member must still be an agent runtime
+(`_is_agent_runtime_anchor`) or every member a marked credential helper. `kirocrew doctor`
+lists one older than ten minutes that the reaper keeps because no agent runtime is left in
+it or a member is not this install's, for the operator to stop
+([decision 2026-11-10](../../decisions/2026-11-10-a-runtime-scope-with-no-agent-runtime-left-is-the-operators-to-stop.md)).
 
 ## Reconciliation: the kernel against the registry
 
@@ -841,6 +1540,69 @@ drop to DEBUG; the `kirocrew.session.runtime_reconcile` counter still counts eve
 pass, with each reading field as a nonzero flag rather than its raw count, because a
 raw count as an attribute value opens a new series on nearly every pass.
 
+### A per-chat copy's scope
+
+A server gatewayd keeps one copy per chat runs in a transient scope of its own in
+its engine's parent slice (`mcp-gateway-daemon-lifecycle.md`). That scope is not a
+runtime's: no lease or tenancy covers it, the runtime gate is not asked, and it is
+named `kirocrew-pc-<random>.scope` so no runtime-scope reader (`kirocrew-rt-`)
+counts it. gatewayd names the unit when it builds the copy's argv
+(`per_chat_copy.wrap_argv_for_copy`), whenever the scope wrap was really added
+(an unscoped launch on a host that scopes included); with no scope wrap an argv's
+`--scope` and `--` are a server's arguments and the wrap's, reads that name back off the same argv
+(`scope_unit_of`), and once the copy's process has exited, however the copy ended
+(its chat released it, its engine died, it was idle, gatewayd replaced it), stops
+exactly that unit with `systemctl --user stop` (`stop_scope`, the scope
+reaper's command and 15 s bound, run as a child process the event loop waits on
+rather than on a worker thread, so many copies ending in one sweep hold none of
+gatewayd's default executor): everything left in it ends, a browser the
+server started in a session of its own included, and the scope is gone. Never a
+pid lookup, a name pattern or any other unit. `test_per_chat_copy.py` pins the
+naming and the stop.
+
+When gatewayd itself is gone (SIGKILL, a crash, a kernel kill, a restart by the
+gateway), the copy's process may be gone too while its browser keeps the scope.
+That scope is ended by the reap that already ends a dead generation's backends
+(`mcp_gateway/backend_record.py`, "A dead generation's pooled backends are reaped
+by whoever finds its record" in `mcp-gateway-daemon-lifecycle.md`): the copy's row
+in `<socket>.backends` carries its unit name as a third field, written before
+systemd-run makes the scope (`- - <unit>` until the process exists), and the next
+gatewayd at boot, holding the socket's singleton lock, or the manager after it
+SIGKILLs a wedged daemon, stops each named unit with `stop_scope`. A gatewayd with
+the runtime fabric switch off that meets such a record (an on daemon died) stops
+the same units with the scope reaper's own `session_scope_reap._systemctl_stop`,
+so off loads no fabric module; a unit systemd already collected then shows as not
+stopped in the log line. A record with no unit, every record main writes, makes no
+stop call and loads no scope module. The unit is the
+dead owner's identity: a random name only that gatewayd gave a scope, recorded under
+its own socket, so pid reuse cannot redirect it, and for a record nobody else
+changed the reap stops no live gatewayd's copy, no engine's scope (`kirocrew-rt-`)
+and nothing of another home. A row whose third field is not
+`kirocrew-pc-<16 hex>.scope` is skipped and logged; the reap checks the name's shape
+only. The record sits in the data home, which a chat's sandbox can write, so a
+rewritten row can name any copy-shaped unit of the same user, another home's live
+copy included. That gives the writer nothing new: a same-user process can already
+stop that user's units and signal those processes itself.
+A unit systemd no longer knows counts as stopped: a scope whose last process
+ended is collected on its own, so `systemctl --user stop` answers "not loaded"
+(exit 5), and `stop_scope` then asks `systemctl --user show -p LoadState` and takes
+`not-found` as gone (shown on real systemd for a copy that exits, one SIGKILLed,
+one leaving an orphan child, and a name never created). A stop that fails while
+the unit is still loaded, or hangs past its bound, keeps its unit on the record for
+the next gatewayd's boot reap. Known limit: a live gatewayd does not retry such a
+stop, and a unit whose stop fails at a boot reap is logged by name at warning and
+not tried again (the reap removes the record). A clean stop (SIGTERM, a restart by the gateway, the sharing switch, an
+upgrade) ends the copies' processes in `pool.shutdown_all`, then waits up to
+`shutdown_budget.COPY_SCOPE_STOPS_SECS` (5 s, counted in
+`TOTAL_SHUTDOWN_BUDGET_SECS`, so the supervisor's grace covers it) in all for their scope stops
+(`per_chat_copy.finish_scope_stops`); a unit still live after that is written to
+the record as `- - <unit>` instead of the record being removed, so the next
+gatewayd's boot reap stops it (`test_per_chat_scope_clean_stop.py` runs the real
+`run_gatewayd` ending). Stated limit: when gatewayd dies and no new gatewayd starts and the manager's reap
+does not run (the gateway is gone too), the scope lives until the next start of a
+gatewayd on that socket. `test_per_chat_scope_reap.py` pins the record and the
+reap.
+
 ### Platform scope
 
 The kernel side of the unowned direction is Linux-only. It reads
@@ -926,6 +1688,105 @@ The one reading acted on at once, the model-wait DEAD, is gated on a declared
 `liveness.EVIDENCE_SHARED_TREE`. Where attribution is impossible the verdict
 degrades to UNKNOWN, never to a kill.
 
+### A per-chat MCP copy ends with its chat, through gatewayd's reap
+
+A server gatewayd keeps one copy per chat runs, once the chat has called it, as a connection-private backend of gatewayd started from the chat engine's launch ([mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md), "A per-chat copy starts as the chat's engine starts its children"). It is not a runtime, so no lease, tenancy or `authorize_runtime_kill` call covers it. Its kill path is gatewayd's own:
+
+| Trigger | Path |
+|---|---|
+| the gateway revokes the session's grant (`http_session.revoke_http_session`) | `http_front_stop.apply_revoke` -> `_drop` -> `http_per_chat.release` |
+| the session's engine is gone or its pid recycled (every 30 s) | `http_front_stop.sweep_gone` -> `_drop` -> `http_per_chat.release` |
+
+`release` ends the copy only when no live grant holds its key (a chat and the sub-agents on its process share one copy), and `PerChatCopy.close` closes its daemon connection; `connection._teardown_connection` then hands the backend to the pool's tracked reap (`pool.spawn_shutdown`), the path every connection-private backend takes. A gatewayd restart ends every copy with the daemon (`pool.shutdown_all`, and the next daemon's reap of the backend record for one that died without it): the person loses that copy's state, a browser server's open page included, and the chat's next call after the re-grant starts a fresh copy. `test_http_per_chat_grant.py` pins the release on revoke, on the sweep, and the copy kept while a sub-agent's grant still holds it.
+
+## Sharing: harnesses, sign-in and extension points
+
+These hold with the runtime fabric on. The rules are spelled out above; this section says
+what a new harness, server kind, workspace or loading rule has to answer, and what sharing
+an engine opens between its sessions.
+
+### Harness parity table
+
+Which harness does what on a shared engine. A cell is membership in the set or table named
+beside it (`agent_sdk/backends_sessions.py`, `agent_sdk/backends_mcp.py`), never the
+absence of another harness ([harness-parity](harness-parity.md), H6). "Main's" means the
+harness keeps what main does there.
+
+| | KAS | codex | claude | goose | deepseek |
+|---|---|---|---|---|---|
+| Shares chats (`CHAT_RUNTIME_SHARING_HARNESSES`) | default on | switch, off | switch, off | switch, off | switch, off |
+| Oldest engine that shares | 0.66.117 (`KAS_CHAT_SHARING_MIN_ENGINE`) | 2.3.0 (`CHAT_SHARING_MIN_VERSIONS`) | 0.94.0 | 1.57.0 | 0.2.0 |
+| Two sessions' servers of one name stay apart (`ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION`) | recorded | recorded | recorded | recorded | recorded |
+| Cron runs, app turns and workflow steps share too (`ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS`) | yes | yes | yes | yes | yes |
+| Crew's servers over the HTTP front (`ACP_BACKENDS_HTTP_CREW_MCP`) | yes | main's | main's | main's | main's |
+| Stdio servers named per session, started at first use (`ACP_BACKENDS_SCOPED_LAZY_MCP`) | yes | main's | main's | main's | main's |
+| Leaves its engine while idle (`ACP_BACKENDS_IDLE_HIBERNATION`) | yes | main's | main's | main's | main's |
+| Emptied engine kept as a spare (`ACP_BACKENDS_WARM_SPARE`) | yes | no | no | no | no |
+| Bots share one engine (`ACP_BACKENDS_BOT_SHARED_RUNTIME`) | yes | no | no | no | no |
+| Default limit lifts (`SHARING_ON_BY_DEFAULT`) | yes | main's | main's | main's | main's |
+
+Every other harness runs one process per session, as on main. A codex engine takes no new
+session once one has left it (`chat_closes_on_departure`).
+
+### Sign-in on a shared engine
+
+- **One store per gateway.** MCP sign-ins live in one vault for the whole gateway
+  (`acp/kas_secret_storage.py`), keyed by the server's URL, headers and OAuth config and by
+  no person, with the fabric on or off. The last sign-in to a server is the one every
+  session uses, a teammate's on a Shared Crew gateway included.
+- **One sign-in at a time per engine.** A second one waits for the first and then starts by
+  itself; the waiting chat is told which chat holds the card.
+- **The card goes to the chat that called.** A remote server that keeps a session has one
+  connection per chat, so each chat meets its own 401. Where the engine names no caller (a
+  sub-agent called), a chat of the same pool that can draw the card gets it, a teammate's
+  possibly ([acp-client](acp-client.md), "KAS MCP OAuth sign-in").
+- **A failed sign-in closes the engine to new sessions**, when a live chat was shown its
+  link: the engine keeps the client the server may have forgotten, and only a new engine
+  registers again. The chats on it stay.
+
+### Extension points
+
+A new kind of thing plugs in where one question is asked, and the answer for a kind nobody
+registered is the conservative one.
+
+| Adding | Answer here | With no answer |
+|---|---|---|
+| an MCP server kind | Is it safe to share: the shareability rule and its per-server switch ([mcp-shareability](mcp-shareability.md)). May the HTTP front replace its entry: `fabric_session_verdict.http_replace_scope` | a person's stdio server follows main's sharing rule; one that is not shared runs once per chat (`acp/kas_mcp_session_scope.py`) |
+| a remote workspace | `SessionFacts.remote_workspace`, read by `join_refusal` and `may_hibernate_early` | its session keeps an engine of its own, at a whole engine's price, and is not hibernated early |
+| a loading rule (when a server starts, which servers a session gets) | The start: `kas_mcp_lazy.py` behind `ACP_BACKENDS_SCOPED_LAZY_MCP`. The set: `worker_mcp_selection` and its grants, kept on the execution record | the servers the agent's spec gives, started as the harness starts them |
+| a harness | A row in `CHAT_RUNTIME_SHARING_HARNESSES`, then its recordings in the sets above | one process per session, with a refusal code that names the missing recording (`unrecorded_reason`) |
+| a reason to stay off a shared engine | A field of `SessionFacts` with one owner, and its code in `metrics.chat_runtime_share.FABRIC_REFUSAL_REASONS` | the fact is `None` and changes no answer |
+
+### What bounds automatic work
+
+Where chats share engines the count limits are lifted, so what holds a conductor's workers,
+cron runs and workflow steps back is the agent budget: memory, priced per turn and per
+engine ([adaptive-concurrency](adaptive-concurrency.md)). A create waits on the create-rate
+window and a Bot on its own worker limit; no count cap stands behind them. A conductor that
+dispatches 1,000 items gets 1,000 sessions, of which as many run at once as the budget
+holds.
+
+### What sessions of one engine can reach
+
+The gateway runs one pool, so these reach across every session it admits, the owner's and a
+teammate's alike. On main the same holds inside one session tree. The tool gate is not
+among them: it judges each call by its own session's policy and profile.
+
+- **Tokens.** A stub the HTTP front did not take over carries its session token in the
+  process environment, which any shell on that engine can read. A session that presents a
+  neighbour's token calls gateway routes as that neighbour, with the neighbour's profile,
+  its Bot's memory store and the rights of a turn the owner has running.
+- **Files.** Each chat has a scratch folder of its own on KAS, so equal names do not
+  collide, but the folders, `TMPDIR` and the engine's log are readable by the engine's
+  other sessions, and a file on disk is not redacted.
+- **Remote sign-ins**, as above.
+- **An engine's death, its heap and its one node thread** reach every session on it
+  (above). An engine that asks for the sandbox has it for all of them: the others' entries
+  go back to the engine once before their next turn
+  ([mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md)).
+- **No AWS access for a shared chat.** A process has one bearer and a record could not say
+  which chat asked, so the vend is refused, as main refuses it for a shared chat.
+
 ## Guards
 
 ### Two ratchets
@@ -988,6 +1849,15 @@ recover.
 
 ## Known gaps
 
+- **A process a force-ended session detached stays until its engine ends.** On a shared
+  engine a force end stops the process tree of the command the session has running
+  ([learn-cron-dashboard](learn-cron-dashboard.md)). A process that left that tree on purpose
+  (`nohup … &` after its shell exited, a daemon) is under no session Kiro Crew can name, so
+  it waits for the engine's last tenant; the engine takes no new session from the force end
+  on. There is no process group or cgroup per chat, because the engine starts the tool
+  processes itself. On macOS and Windows the command tree is not signalled either: neither
+  can pin a process against pid reuse. The run then says so: its kill failure reads that the
+  command could not be read and may still be running.
 - **Some of a Windows tree whose root exited is kept, not ended.** The next gateway ends
   the descendants an `AcpRuntime` recorded, by exact identity, but not an `AcpClient` tree,
   a descendant created after the last recorded pass, a token-less row, or a process the
@@ -1010,14 +1880,18 @@ recover.
   them: it takes the opaque `RuntimeAbortTarget` from `runtime_abort_target()`. The remaining members are the bulk of what the pid
   reader ratchet still counts; each needs classifying as a session-level question,
   a runtime handle, or a reading whose owner is the module that holds the pid.
-- **Chat sharing is a preview.** The `chat_runtime_sharing` feature preview is off
-  by default, so a default install still serves one chat per runtime. The members
+- **Chat sharing follows the runtime fabric, or main's preview with it off.** With the `runtime_fabric`
+  preview on, a gateway shares chats of one trust scope on a harness whose switch is on
+  (KAS on an engine at the floor). With it off, the `chat_runtime_sharing` preview (ACP runtime sharing)
+  works as on main, and with only Runtime Fabric on the per-harness switches sit
+  under the Runtime Fabric row. The members
   are KAS (its switch on by default), codex (off by default), claude (off by
-  default, dashboard chats only), goose (off by default, dashboard chats only; a
+  default), goose (off by default; a
   goose Side Chat never shares, because its goose home is the process-wide
-  `GOOSE_PATH_ROOT`) and deepseek (off by default, dashboard chats only; a
+  `GOOSE_PATH_ROOT`) and deepseek (off by default; a
   deepseek Side Chat never shares, because its READ_ONLY proof is recorded per
-  process); kiro-cli is not,
+  process). Off KAS only dashboard chats share with the runtime fabric off; with it on,
+  cron runs, app turns and workflow steps do too ("Harness parity table", above). kiro-cli is not a member,
   because some of its session-control frames name no session. A shared codex
   process takes no new chat once any chat leaves it and dies with its last chat
   (`chat_closes_on_departure`, read by `RuntimeOwnership.release`): codex's

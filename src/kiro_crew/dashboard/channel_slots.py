@@ -81,6 +81,7 @@ from kiro_crew.dashboard.state import (
     _normalize_slot_key,
     durable_row_count,
     note_crew_log_class,
+    push_slots_reading_failure,
     row_mid,
 )
 from kiro_crew.dashboard.tab_marks import CHANNEL_MARK_READERS, seed_tab_marks
@@ -1120,10 +1121,9 @@ async def _reconcile_with_status(state: "DashboardState", window_minutes: int) -
             except _IncompleteChannelReconcile:
                 _hold_every_channel_key(state)
                 result = (0, False)
-            # Checked after an incomplete pass too: a flip comes from the tabs'
-            # turn leases, not from the session listing.
+            # After an incomplete pass too: a flip comes from the tabs' turn leases alone.
             if _linked_running_flipped(state):
-                state.push_slots_update()
+                push_slots_reading_failure(state)
             return result
     except Exception:
         _hold_every_channel_key(state)

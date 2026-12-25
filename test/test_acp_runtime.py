@@ -449,10 +449,13 @@ async def test_derived_worker_identity_keeps_freshness_and_readiness(
         assert extras.custom_agents[0]["mcpServers"][server]["env"]["KIROCREW_SESSION_KEY"] == key
     wire = kas_readiness_wire
     monkeypatch.setattr(wire.runtime, "_kas_custom_agents", AsyncMock(return_value=extras))
-    # As the real one does in its ``finally``: drop the id from the unclaimed set.
-    terminate = AsyncMock(
-        side_effect=lambda sid, **_k: wire.runtime._unclaimed_new_sessions.discard(sid)
-    )
+
+    # As the real one does in its ``finally``: nothing of the session is left here.
+    def ended(sid, **_k):
+        wire.runtime._unclaimed_new_sessions.discard(sid)
+        wire.runtime.unregister_session(sid)
+
+    terminate = AsyncMock(side_effect=ended)
     monkeypatch.setattr(wire.runtime, "terminate_session", terminate)
     if revoked:
         # The host will receive the old payload. Ready MCP reports must not
@@ -744,6 +747,7 @@ async def test_kas_readiness_delays_prompt_until_active_managed_tools(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fabric", ["off", "on"])
 @pytest.mark.parametrize("resume", [False, True], ids=["new", "load"])
 @pytest.mark.parametrize(
     "state",
@@ -759,12 +763,19 @@ async def test_kas_readiness_delays_prompt_until_active_managed_tools(
     ],
 )
 async def test_kas_readiness_refuses_failure_or_missing_report(
-    kas_readiness_wire, monkeypatch, resume, state
+    kas_readiness_wire, monkeypatch, resume, state, fabric
 ):
     import kiro_crew.acp.runtime_session_load as load_mod
     from kiro_crew.acp.session_handle import AcpRequestTimeout
+    from kiro_crew.edition_locks import runtime_fabric_on
 
     monkeypatch.setattr(load_mod, "_declared_governed", lambda: False)
+    # Both answers in every run: off is main's (nothing sent), on closes the load.
+    if fabric == "on":
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    assert runtime_fabric_on() is (fabric == "on")
     wire = kas_readiness_wire
     reader_task = await _start_reader(wire.runtime)
     start = None
@@ -814,7 +825,7 @@ async def test_kas_readiness_refuses_failure_or_missing_report(
         if state == "legacy-provenance":
             assert "connected without provenance" in str(raised.value)
             assert "reports no MCP server origin" in str(raised.value)
-        assert wire.sent.empty(), "A failed startup must not prompt or delete a retained session"
+        assert wire.sent.empty(), "A failed startup must not prompt or send a second teardown"
         assert "ready-session" not in wire.runtime._session_queues
     finally:
         if start is not None and not start.done():

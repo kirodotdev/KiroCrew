@@ -73,7 +73,12 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, Iterable
 
-from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG, NOT_UTF8_NOTICE, ConfigNotUtf8Error
+from kiro_crew.config.resolution import (
+    DEGRADED_WHOLE_CONFIG,
+    NOT_UTF8_NOTICE,
+    ConfigNotUtf8Error,
+    drop_unserved_fabric_keys,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle with the loader at runtime
     from kiro_crew.config.loader import KiroCrewConfig
@@ -159,6 +164,7 @@ def watch_document(cfg: Any) -> dict[str, Any]:
     )
 
     doc = cfg.to_dict()
+    drop_unserved_fabric_keys(doc, main_kept=False)  # off, main's loader dropped these
     agent = doc.get("agent")
     loaded = getattr(cfg, "agent", None)
     inherited = getattr(loaded, MEMBER_BACKEND_INHERITED_ATTR, None)
@@ -1612,6 +1618,22 @@ def snapshot() -> "KiroCrewConfig | None":
     """The last applied config on the process watcher, or ``None`` if unstarted."""
     w = _WATCH
     return w.snapshot() if w is not None else None
+
+
+def adopted() -> "KiroCrewConfig":
+    """The config the gateway runs on, for a hot read-only path.
+
+    With the runtime fabric on, the watcher's snapshot when it is armed (every
+    in-process write wakes it, a hand edit reaches it within one poll); else, and
+    always with the fabric off (main's read), ``KiroCrewConfig.load()``. The
+    snapshot is shared, so a caller reads it and never changes it. Raises what the
+    load raises.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    snap = snapshot() if runtime_fabric_on() else None
+    return snap if snap is not None else KiroCrewConfig.load()
 
 
 def current(fallback: "KiroCrewConfig", *, log_prefix: str) -> "KiroCrewConfig":

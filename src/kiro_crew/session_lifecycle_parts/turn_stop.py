@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.session_lifecycle_parts.parked_queue import _park_queue, allocation_identity
 from kiro_crew.session_lifecycle_parts.stop_decline import StopOutcome, _compaction_waits_for_turn
@@ -184,6 +185,18 @@ def retire_turn_permit(self: SessionLifecycleService, key: str, session: Any) ->
     it again would over-release the semaphore.
     """
     if self._orphan_turn_holder(key, session):
+        if runtime_fabric_on():
+            # The holder's agent-budget claim dies with its permit: its late release is
+            # absorbed (``absorb_orphaned_release``) and ends no claim, and a claim it
+            # makes on the successor is a claim of its own. A holder that took no count
+            # (a compaction or recycle task) ends none.
+            holder = getattr(session, "turn_owner", None)
+            session.turn_owner = None
+            self._wake_turn_waiters(session)
+            from kiro_crew.claims_fabric import end_turn_claim  # noqa: PLC0415 -- on only
+
+            end_turn_claim(holder, key)
+            return
         session.turn_owner = None
         self._wake_turn_waiters(session)
 
@@ -585,7 +598,8 @@ def _shared_child_tokens(service: SessionLifecycleService, key: str) -> "tuple[s
     """The stub tokens of *key*'s running sub-agents that share a process, or ``None``.
 
     ``None`` when the runs cannot be listed or one has no token to name: the
-    abort then covers the whole process, so no child's call is left running."""
+    abort then covers the whole process, so no child's call is left running. With the
+    runtime fabric on it never does: the process serves other people's chats too."""
     runs: Any = service._child_teardown
     if runs is None or not key:
         return ()
@@ -598,12 +612,14 @@ def _shared_child_tokens(service: SessionLifecycleService, key: str) -> "tuple[s
         ]
     except Exception:
         service._deps.logger.debug("Listing the shared sub-agents of %s failed", key, exc_info=True)
-        return None
+        return () if runtime_fabric_on() else None
     tokens: list[str] = []
     for info in children:
         handle = getattr(getattr(info, "_shared_provider", None), "_handle", None)
         token = getattr(handle, "stub_session_token", "")
         if not isinstance(token, str) or not token:
+            if runtime_fabric_on():
+                continue  # its engine serves many chats: a process-wide abort stops theirs
             return None
         tokens.append(token)
     return tuple(tokens)

@@ -60,7 +60,9 @@ from kiro_crew.messaging import owner_grants, turn_ceiling
 from kiro_crew.messaging.dispatch_admission import (
     conversation_is_muted,
     delivery_is_muted,
+    end_person_window,
     inbound_permitted,
+    person_turn_kwargs,
 )
 from kiro_crew.messaging.dispatch_contract import (
     Approvals,
@@ -89,8 +91,10 @@ from kiro_crew.messaging.dispatch_recovery import (
     _set_replay_gap,
     await_replay_gap,
     charge_turn_failure,
+    conv_gen_at_claim,
     session_conversation_generation,
     session_stop_generation,
+    turn_still_due,
 )
 from kiro_crew.messaging.dispatch_tools import (
     TOOLLESS_TURN_AGENT,
@@ -835,6 +839,7 @@ class ChannelTurns:
         turn_is_new: bool | None = None
         memory_store: Any = None
         claimed = False
+        conv_gen_at_entry: int | None = None
         # Whether a re-projection left this turn holding the replay gap.
         _reprojected = False
         # The claim token (session entry + Stop count) captured at the FIRST
@@ -878,6 +883,7 @@ class ChannelTurns:
                 logger.exception("%s monitor session claim failed", channel)
                 return self._outcome(Verdict.FAILED, monitor)
             _acquired = claimed = True
+            conv_gen_at_entry = conv_gen_at_claim(sessions, session_key)
             bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
             _fence_token = _claim_token
             _turn_provider = provider
@@ -984,11 +990,6 @@ class ChannelTurns:
             # had no live session at all (between the reset and the reacquire), where
             # nothing else could have cancelled it. ``None`` until the first acquire.
             stop_gen_at_entry: int | None = None
-            # The conversation's persisted generation at the same moment: a ``/new``
-            # issued since -- again including inside the reset gap -- retires this
-            # key, and a replay would run the retired prompt and post its reply after
-            # the fresh-conversation acknowledgement.
-            conv_gen_at_entry: int | None = None
             cancelled_preamble: str | None = None
             replaying = False
             # One per inbound message, so a replay below does not run
@@ -1027,6 +1028,7 @@ class ChannelTurns:
                         **extra,
                     )
                     _acquired = True
+                    conv_gen_at_entry = conv_gen_at_claim(sessions, session_key, conv_gen_at_entry)
                     # The claim consumed a one-shot resume: owe its re-sent
                     # lessons and steering before any await a Stop can cut.
                     bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
@@ -1260,6 +1262,7 @@ class ChannelTurns:
                     minimal_context=minimal_context,
                     blocks_reads=blocks_reads,
                     runtime_source=channel,
+                    **person_turn_kwargs(asker, replaying, text_injected),
                     context_provider=provider,
                     user_display_name=asker.display_name,
                     skill_trigger_text=skill_trigger_text,
@@ -1269,6 +1272,7 @@ class ChannelTurns:
                     # A wake has nobody waiting on it, and a refused one stops its monitor.
                     _admission_timeout=None if monitor else TURN_BUILD_ADMISSION_TIMEOUT_SECS,
                 )
+                end_person_window()  # the person waited on the claim and build only
                 if text_injected:
                     from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
@@ -1296,6 +1300,7 @@ class ChannelTurns:
                     # for a generated turn is ``turn_ceiling.generated_turn``, set by
                     # the nudge dispatcher, and is not what this branch decides.
                     closing_gate: Callable[[], None] = _begin_monitor_turn
+                    resend_due: Callable[[], bool] | None = None  # a wake is not re-sent
                     driver_extra: dict[str, Any] = {"monitor_completion": monitor.hook}
                 else:
 
@@ -1308,6 +1313,9 @@ class ChannelTurns:
                         sessions.begin_turn(session_key)
 
                     closing_gate = turn_ceiling.gate(session_key, _begin_turn)
+                    resend_due = turn_still_due(
+                        sessions, session_key, stop_gen_at_entry, conv_gen_at_entry, _begin_turn
+                    )
                     # Asked again by the provider after its own pre-prompt awaits.
                     driver_extra = (
                         {} if asker.still_admitted is None else {"prompt_gate": _require_admitted}
@@ -1340,6 +1348,7 @@ class ChannelTurns:
                     != stop_gen_at_entry,
                     **driver_extra,
                 )
+                setattr(driver, "still_due", None if replaying else resend_due)  # not on a replay
                 if replaying and retry_guard is not None:
                     # The take-back may await the network, so it goes first: nothing
                     # this pipeline awaits then sits between the look below and
@@ -1867,6 +1876,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         admit_inbound_callback,
         hold_inbound_callback,
         is_pure_cancel,
+        person_window,
     )
     from kiro_crew.messaging.dispatch_contract import (  # noqa: F401
         DISCORD_DRIFT,
@@ -1877,9 +1887,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         predecessor_edge,
         predecessor_sid,
     )
-    from kiro_crew.messaging.dispatch_recovery import (  # noqa: F401
-        _breaker_threshold,
-    )
+    from kiro_crew.messaging.dispatch_recovery import _breaker_threshold, resent  # noqa: F401
     from kiro_crew.messaging.dispatch_tools import (  # noqa: F401
         _guest_resets_failed,
         _guest_spec_repair_tasks,
@@ -1895,22 +1903,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
-    from kiro_crew import (  # noqa: F401
-        runtime_death,
-    )
+    from kiro_crew import runtime_death  # noqa: F401
     from kiro_crew.agent_sdk.backends import (  # noqa: F401
         Routing,
         routing_for,
     )
     from kiro_crew.agent_sdk.drivers.acp_vocab import (  # noqa: F401
+        continue_timed_out_calls,
         is_runtime_death,
     )
-    from kiro_crew.embeddings_shared import (  # noqa: F401
-        warm_embedder_for_person_soon,
-    )
-    from kiro_crew.history import (  # noqa: F401
-        transcript_stem,
-    )
+    from kiro_crew.embeddings_shared import warm_embedder_for_person_soon  # noqa: F401
+    from kiro_crew.history import transcript_stem  # noqa: F401
     from kiro_crew.hooks import (  # noqa: F401
         TOOL_AUTO_APPROVE,
         TOOL_DENY,
@@ -1918,9 +1921,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         hook_gate_kwargs,
         unattended_turn,
     )
-    from kiro_crew.messaging.identity import (  # noqa: F401
-        channel_inbound_permitted,
-    )
+    from kiro_crew.messaging.identity import channel_inbound_permitted  # noqa: F401
     from kiro_crew.messaging.inbound_spool import (  # noqa: F401
         InboundRoute,
         spool_refused_turn_sync,
@@ -1931,21 +1932,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         is_channel_session_key,
         split_dm_session_key,
     )
-    from kiro_crew.monitoring.completion import (  # noqa: F401
-        MonitorCompletionHook,
-    )
-    from kiro_crew.monitoring.models import (  # noqa: F401
-        MonitorDispatchResult,
-    )
-    from kiro_crew.quiescence import (  # noqa: F401
-        note_user_input,
-    )
-    from kiro_crew.safety_override import (  # noqa: F401
-        safety_override,
-    )
-    from kiro_crew.start_priority import (  # noqa: F401
-        StartPriority,
-    )
+    from kiro_crew.monitoring.completion import MonitorCompletionHook  # noqa: F401
+    from kiro_crew.monitoring.models import MonitorDispatchResult  # noqa: F401
+    from kiro_crew.quiescence import note_user_input  # noqa: F401
+    from kiro_crew.safety_override import safety_override  # noqa: F401
+    from kiro_crew.start_priority import StartPriority  # noqa: F401
 
 # This module is the facade of the shared channel turn pipeline, and every name is reached
 # through it as ``kiro_crew.messaging.dispatch.<name>``: a read is served by the module that

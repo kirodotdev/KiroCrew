@@ -340,11 +340,31 @@ def spawn(
     _root_session_key: str | None = None,
     _live_place: "list[str] | None" = None,
     _card_turn: bool = False,
+    _person_child: bool | None = None,
     _first_run_key: str | None = None,
     _guard_consent: "tuple | None" = None,
     _owner_grants_withheld: bool = False,
 ) -> SubagentInfo | None:
-    result = self._admission.spawn_impl(
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    admission: Any = self._admission
+    if runtime_fabric_on():
+        from kiro_crew.agent_budget import admitting, person_child  # noqa: PLC0415
+
+        if _person_child is None:
+            # The agent budget's line class (``agent_budget.person_child``), read on the
+            # FIRST entry only, inside the parent's turn. Every re-entry (a queue drain,
+            # the store's accept, a claim, a memory read, a restart survivor) carries it
+            # in its params, so the parent's turn is never read again, and a row queued
+            # before the field existed reads False.
+            again = _from_queue or _store_accepted or _recovering_row or _claimed is not None
+            _person_child = _memory_reading is None and not again
+            _person_child = _person_child and person_child(parent_session_key, self._sessions)
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        latch, impl = _person_child, admission.spawn_impl
+        admission = SimpleNamespace(spawn_impl=lambda *a, **k: admitting(latch, impl, *a, **k))
+    result = admission.spawn_impl(
         task,
         parent_session_key,
         agent,
@@ -399,6 +419,7 @@ def spawn(
         _root_session_key=_root_session_key,
         _live_place=_live_place,
         _card_turn=_card_turn,
+        _person_child=_person_child,
         _first_run_key=_first_run_key,
         _guard_consent=_guard_consent,
         _owner_grants_withheld=_owner_grants_withheld,
@@ -440,6 +461,13 @@ async def _spawn_after_memory_read(
     if not isinstance(first, MemoryReadPoint):
         return first
     reading = await _host_memory_reading_off_loop(first.min_gb)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        # The re-entry asks the agent budget whether the floor is lifted.
+        from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
+
+        await AGENT_BUDGET.fresh_reading()
     if proceed is not None and not proceed():
         return None
     return self.spawn(**{**first.params, **reentry}, _memory_reading=reading)
@@ -455,7 +483,19 @@ def prepare_spawn(
     here, and with ``_stop_before_memory_read`` stops at its memory read."""
     kwargs.pop("_from_queue", None)
     kwargs.pop("_store_accepted", None)
-    prepared = self._admission.spawn_impl(task, _prepare_only=True, **kwargs)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        prepared = self._admission.spawn_impl(task, _prepare_only=True, **kwargs)
+        assert not isinstance(prepared, ClaimPoint)  # never requested here
+        return prepared
+    from kiro_crew.agent_budget import admitting, person_child  # noqa: PLC0415 -- on only
+
+    if kwargs.get("_person_child") is None:  # a first entry: latched as ``spawn`` does
+        kwargs["_person_child"] = person_child(kwargs.get("parent_session_key", ""), self._sessions)
+    # Every record this pass builds, a run it starts at once included, carries the latch.
+    latch = bool(kwargs["_person_child"])
+    prepared = admitting(latch, self._admission.spawn_impl, task, _prepare_only=True, **kwargs)
     assert not isinstance(prepared, ClaimPoint)  # never requested here
     return prepared
 

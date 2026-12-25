@@ -45,9 +45,14 @@ from kiro_crew.config.sections_agent_fields import (
     coerce_refusal_fallback_model,
     coerce_role_efforts,
     coerce_role_models,
-    normalize_agent_model,
+    resolve_effort,
+    resolve_model,
 )
-from kiro_crew.config.sections_defaults import DEFAULT_MODEL
+from kiro_crew.config.sections_defaults import (
+    DEFAULT_CHAT_RUNTIME_SHARING_MAX_SESSIONS,
+    DEFAULT_MODEL,
+    DEFAULT_SUBAGENT_AUTO_MAX,
+)
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB as _DEFAULT_SPAWN_MIN_MEMORY_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_COST_GB as _DEFAULT_SUBAGENT_COST_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_CREDITS as _DEFAULT_SUBAGENT_MAX_CREDITS
@@ -958,20 +963,21 @@ class AgentConfig:
         metadata=CAPACITY_META["session_sharing"],
     )
     chat_runtime_sharing_max_sessions: int = field(
-        default=10,
+        default=DEFAULT_CHAT_RUNTIME_SHARING_MAX_SESSIONS,
         metadata=CAPACITY_META["chat_runtime_sharing_max_sessions"],
     )
     chat_runtime_sharing_harnesses: dict = field(
         default_factory=_chat_runtime_sharing_harness_defaults,
         metadata=_meta(
             "Chat Runtime Sharing: harnesses",
-            "Which harnesses may share one agent process between dashboard chats "
-            "while the chat_runtime_sharing feature preview is on, by harness name, "
-            "each true or false. A harness switched off keeps one process per chat. "
-            "A harness that is absent takes its default "
-            "(KAS: on, codex: off, claude: off, goose: off, deepseek: off). "
-            "Has no effect "
-            "while the preview is off. Applies to chats started after the change.",
+            (
+                "Which harnesses may share one agent process between dashboard chats "
+                "while the chat_runtime_sharing feature preview is on, by harness name,"
+                " each true or false. A harness switched off keeps one process per "
+                "chat. A harness that is absent takes its default (KAS: on, codex: off,"
+                " claude: off, goose: off, deepseek: off). Has no effect while the "
+                "preview is off. Applies to chats started after the change."
+            ),
             properties={
                 name: {"type": "boolean", "default": default}
                 for name, default in _chat_runtime_sharing_harness_defaults().items()
@@ -1133,6 +1139,18 @@ class AgentConfig:
             "turn's own ceiling. Neither ever answers the prompt itself. Read "
             "when a session handle is created and on config hot-apply.",
             enum=["cancel", "wait"],
+        ),
+    )
+    workflow_default_width: int = field(
+        default=16,
+        metadata=_meta(
+            "Workflow default width",
+            "With the runtime_fabric feature preview on: how many agents a workflow "
+            "run with no concurrency of its own runs at once; the rest wait in line. "
+            "Bounded by the gateway's agent budget. Clamped to 1..256. With it off, "
+            "this setting is not read.",
+            min=1,
+            max=256,
         ),
     )
     workflow_run_timeout_secs: int = field(
@@ -1348,7 +1366,7 @@ class AgentConfig:
         metadata=CAPACITY_META["subagent_cost_gb"],
     )
     subagent_auto_max: int = field(
-        default=32,
+        default=DEFAULT_SUBAGENT_AUTO_MAX,
         metadata=CAPACITY_META["subagent_auto_max"],
     )
     subagent_spawn_stagger_secs: float = field(
@@ -1528,74 +1546,13 @@ class AgentConfig:
         # collapses to "" (off) rather than "auto".
         self.refusal_fallback_model = coerce_refusal_fallback_model(self.refusal_fallback_model)
 
-    def resolve_model(self, role: str) -> str:
-        """Effective model id for a task ``role`` — INDEPENDENT of the chat model.
-
-        Returns the role's own pin (``role_models[role]``) or :data:`DEFAULT_MODEL`
-        (``"auto"``). It deliberately does NOT inherit ``agent.model``: background
-        workers (lite / heartbeat) run unattended, so riding the interactive chat
-        flagship on every cycle would be a silent cost regression. ``"auto"`` lets
-        the provider pick a served model, entitlement-safe on every tier. Callers
-        that write a kiro agent spec / cc_model store this verbatim.
-        """
-        return normalize_agent_model(self.role_models.get(role, "")) or DEFAULT_MODEL
-
-    def resolve_effort(self, role: str) -> str:
-        """Effective reasoning effort for a task ``role`` — INDEPENDENT of the chat
-        default.
-
-        Returns ``role_efforts[role]`` or ``""`` (the provider/model default). It
-        does not inherit ``agent.reasoning_effort``, for the same reason
-        :meth:`resolve_model` does not inherit ``agent.model``. Effort only takes
-        effect on reasoning-capable models; on others it is ignored downstream.
-        """
-        return self.role_efforts.get(role, "")
+    # config/sections_agent_fields.py
+    resolve_model = resolve_model
+    resolve_effort = resolve_effort
 
 
 # The field's default label, read once for ``yolo_duration_to_secs``'s unknown label.
 _YOLO_DURATION_DEFAULT = field_default(AgentConfig, "yolo_duration")
-
-
-def _read_skip_permissions(agent_data: dict) -> bool:
-    """Read the standing auto-approve declaration, honouring older spellings.
-
-    The key was renamed from ``yolo`` so the config itself warns about what it
-    does. Canonical spelling is ``dangerously_skip_permissions`` — snake_case
-    like every other key in this file, which is also what ``save()`` writes, so
-    a save/load round-trip preserves it.
-
-    Two other spellings are accepted on read, most-specific first:
-    ``dangerouslySkipPermissions`` (the camelCase form used by other agent tools,
-    so a config copied from one still works) and the legacy ``yolo`` (so no
-    existing config silently loses auto-approve on upgrade).
-
-    Requires a REAL ``bool``, not Python truthiness: a stringly-typed value
-    from a templated/generated config — ``"false"``, ``"0"``, ``"no"``, or any
-    other non-empty string a hand-edit or a config generator might write — is
-    truthy in Python, so a bare ``bool(...)`` here would silently turn
-    "explicitly disabled" into the standing, unattended tool-auto-approve
-    grant this key controls. A non-bool value is never treated as an
-    affirmative grant; it falls through to check the next spelling, then to
-    ``False``. With no spelling present at all it reads the field's default.
-    """
-    malformed = False
-    for key in ("dangerously_skip_permissions", "dangerouslySkipPermissions", "yolo"):
-        if key in agent_data:
-            value = agent_data[key]
-            if isinstance(value, bool):
-                return value
-            # Once per disk read of the config files: ``load()`` runs this on every call.
-            from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
-
-            _warn_agent_field_once(
-                "agent.%s must be a real boolean, got %r — treating as unset",
-                key,
-                value,
-            )
-            malformed = True
-    if malformed:
-        return False
-    return field_default(AgentConfig, "dangerously_skip_permissions")
 
 
 def yolo_duration_to_secs(label: str) -> int:

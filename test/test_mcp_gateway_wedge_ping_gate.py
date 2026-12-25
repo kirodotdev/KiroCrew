@@ -302,8 +302,19 @@ async def test_warned_ids_pruned_on_completion() -> None:
 # --- Fix B: notifications/cancelled tests -----------------------------------
 
 
+def _stdin_always_readable(fabric: bool):
+    """The loop's stdin wait says "readable": off it is ``select.select``, as on main, and
+    on ``platform_compat_fdwait.wait_readable``."""
+    if fabric:
+        wait = "kiro_crew.platform_compat_fdwait.wait_readable"
+        return patch(wait, lambda waits, timeout: list(waits))
+    return patch("select.select", lambda rlist, wlist, xlist, timeout=None: (rlist, [], []))
+
+
 @pytest.mark.parametrize("cancelled_by_raise", [True, False], ids=["raises", "returns"])
-def test_tool_cancelled_exception_suppresses_response(cancelled_by_raise: bool) -> None:
+def test_tool_cancelled_exception_suppresses_response(
+    cancelled_by_raise: bool, fabric_off_and_on
+) -> None:
     """A notifications/cancelled for the in-flight request must suppress the
     JSON-RPC response, whether the tool then raises ToolCancelled or returns
     normally: respond() is never called with that request id.
@@ -391,9 +402,6 @@ def test_tool_cancelled_exception_suppresses_response(cancelled_by_raise: bool) 
         if str(rid) == "3":
             follow_up_answered.set()
 
-    def fake_select(rlist, wlist, xlist, timeout=None):
-        return (rlist, [], [])
-
     seen = _CancelSeen(level=logging.INFO)
     saved_level = mod.logger.level
     mod.logger.addHandler(seen)
@@ -402,7 +410,7 @@ def test_tool_cancelled_exception_suppresses_response(cancelled_by_raise: bool) 
         with (
             patch.object(mod, "_read_message", fake_read_message),
             patch.object(mod, "respond", capturing_respond),
-            patch("select.select", fake_select),
+            _stdin_always_readable(fabric_off_and_on),
         ):
             loop_thread = threading.Thread(
                 target=run_mcp_stdio_loop,
@@ -549,7 +557,7 @@ def test_constants_relationships() -> None:
         "deterministic; that is the same treatment the hanging hypothesis test gets."
     ),
 )
-def test_ping_answered_while_tool_in_flight() -> None:
+def test_ping_answered_while_tool_in_flight(fabric_off_and_on) -> None:
     """When a tool is executing, an incoming 'ping' request must still be
     answered with an empty-object response so the gateway's wedge detector
     sees the backend as responsive."""
@@ -601,14 +609,10 @@ def test_ping_answered_while_tool_in_flight() -> None:
         if rid == 99:
             ping_responded.set()
 
-    # select.select must say "readable" whenever we have a message to deliver
-    def fake_select(rlist, wlist, xlist, timeout=None):
-        return (rlist, [], [])
-
     with (
         patch.object(mod, "_read_message", fake_read_message),
         patch.object(mod, "respond", capturing_respond),
-        patch("select.select", fake_select),
+        _stdin_always_readable(fabric_off_and_on),
     ):
         loop_thread = threading.Thread(
             target=run_mcp_stdio_loop,

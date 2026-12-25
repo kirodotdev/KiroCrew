@@ -920,6 +920,8 @@ class McpSessionReport:
     #: :meth:`restart_to_load`: the next turn may bring them up. Set by the
     #: session handle through :meth:`set_reattempting`.
     _reattempting: frozenset[str] = frozenset()
+    #: Whether a connect of the named failed server is under way (``reattempt_front_now``).
+    reconnecting: Callable[[str], bool] | None = None
     #: Servers whose latest failure was a start that ran out of time
     #: (:func:`~kiro_crew.acp.mcp_reattempt.is_start_timeout_failure`). Kept
     #: while the host starts one again, when ``_failures`` holds no reason for it,

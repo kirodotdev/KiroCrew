@@ -379,6 +379,11 @@ OPERATOR_LINES: Tuple[_LineSpec, ...] = (
 #: DEFECT rather than an absent feature, and a card that listed defect classes in
 #: front of someone choosing a harness would be worse than one line shorter.
 OFF_CARD_SETS: Mapping[str, str] = {
+    "ACP_BACKENDS_HTTP_CREW_MCP": (
+        "how Kiro Crew's own MCP servers reach the harness: over loopback HTTP, or "
+        "through a stub process per server. Both serve the same tools, so a card line "
+        "would name a transport the person never picks a harness by"
+    ),
     "ACP_BACKENDS_CREW_OAUTH_BRIDGE": (
         "which harness reaches a Crew-held Connection through the gateway bridge. It is "
         "behind the crew_oauth preview, and the Connections page states which sign-in "
@@ -778,6 +783,12 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "a harness added without the end-of-turn marker holds its slot until the "
         "stale-turn gate or the prompt timeout, so either wrong membership is a defect"
     ),
+    "ACP_BACKENDS_REQUEST_STARTED_TURNS": (
+        "whether a permission request that arrives while no turn reads opens a turn "
+        "with the chat's approval policy, or is refused between turns. A member "
+        "missing from it refuses a workflow step's request after the parent's turn "
+        "ends, which is a defect, not a feature a reader picks a harness by"
+    ),
     "ACP_BACKENDS_SEED_LOCAL_SETTINGS": (
         "whether a settings file is re-seeded on a model switch. Invisible when "
         "right, a stale model when wrong"
@@ -843,6 +854,11 @@ OFF_CARD_SETS: Mapping[str, str] = {
     "ACP_BACKENDS_STRUCTURED_REFUSAL": (
         "whether a refusal card gains a category line. Visible, and nothing a "
         "reader can act on or would pick a harness for"
+    ),
+    "ACP_BACKENDS_LEARNED_THROTTLE_CAP": (
+        "whose throttle teaches the agent budget's learned cap. Every harness's turns "
+        "meet the same budget, and a throttle elsewhere holds new agent turns instead; a "
+        "wrong membership is a defect"
     ),
     "ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR": (
         "how a harness that writes a turn's provider failure as message text is "
@@ -996,7 +1012,7 @@ OFF_CARD_SETS: Mapping[str, str] = {
     ),
     "ACP_BACKENDS_CHAT_RUNTIME_SHARING": (
         "whether a top-level dashboard chat slot may share one process with other "
-        "chat slots, behind the off-by-default chat_runtime_sharing feature preview. "
+        "chat slots, behind the off-by-default runtime_fabric feature preview. "
         "A reader choosing a harness loses nothing when it is out: their chat gets "
         "its own process, which is exactly what happens with the preview off, and "
         "its resume record is kept either way -- the gate exists so a backend whose "
@@ -1011,6 +1027,32 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "shares, keeping their own process for every other session. A transport "
         "choice made per start, invisible to a reader choosing a harness: the chat "
         "behaves the same on either process"
+    ),
+    "ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION": (
+        "whether one process keeps two sessions' same-named MCP servers apart, a "
+        "condition of sharing one with the runtime fabric on. A harness out of it runs "
+        "one process per session, where every session reaches its own servers anyway"
+    ),
+    "ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS": (
+        "whether cron runs, app turns and workflow steps share a process with the "
+        "runtime fabric on. It decides how many processes run, never what a run can do"
+    ),
+    "ACP_BACKENDS_SCOPED_LAZY_MCP": (
+        "whether the runtime fabric names a session's stdio MCP servers for it and "
+        "starts each at its first use. The tools are the same either way"
+    ),
+    "ACP_BACKENDS_IDLE_HIBERNATION": (
+        "whether an idle session leaves its process early with the runtime fabric on "
+        "and is loaded back by its next turn. The conversation is the same either way"
+    ),
+    "ACP_BACKENDS_WARM_SPARE": (
+        "whether the runtime fabric keeps an emptied shared process for the next chat. "
+        "It changes how soon that chat starts, not what it can do"
+    ),
+    "ACP_BACKENDS_BOT_SHARED_RUNTIME": (
+        "whether Bots share a process with the runtime fabric on. A Bot's tools, memory "
+        "and approvals are its own either way; a wrong membership is a defect, not an "
+        "absent feature"
     ),
 }
 

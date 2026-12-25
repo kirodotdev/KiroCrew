@@ -855,6 +855,32 @@ async def stop_slot_turn(
             # belong to the work the person stops.
             _reject_pending_approvals(slot, open_cards_only=True)
             _info = "not running"
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+            if runtime_fabric_on():
+                from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
+
+                stopped = await worker_recovery.stop_held(state, slot)
+                if stopped is False:  # as a cron pause that did not save: not on disk
+                    state.push_slots_update()
+                    return {
+                        "ok": False,
+                        "error": worker_recovery.STOP_NOT_SAVED,
+                        "code": "stop_not_saved",
+                        "retryable": False,
+                    }
+                if stopped:  # a worker's throttle retry, held off the turn: this Stop ended it
+                    state.push_slots_update()
+                    sel().log_tool_invocation(
+                        session_key=_history_key_for(name),
+                        agent=getattr(slot, "agent", "") or "kirocrew",
+                        source="dashboard",
+                        tool_name="dashboard_stop",
+                        tool_kind="command",
+                        outcome="held_retry_dropped",
+                        metadata={"slot": name, "via": source},
+                    )
+                    return {"ok": True, "info": worker_recovery.RETRY_DROPPED}
         else:
             _info = "stop already in progress"
         _meta: dict[str, Any] = {"slot": name, "via": source, "reason": _info}

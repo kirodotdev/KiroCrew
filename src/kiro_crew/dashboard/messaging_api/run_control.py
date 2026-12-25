@@ -779,7 +779,15 @@ def _flag_collected_inline(
         # would only delay the completion.
         provider = getattr(state.sessions, "get_provider", lambda _key: None)(parent_session)
         scope = getattr(provider, "session_id", "")
-        if (
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            # Every chat's kirocrew-core is a shared stub: more harnesses are read.
+            from kiro_crew.spawn_receipts_fabric import reports_replies
+
+            if not reports_replies(provider, scope):
+                return flagged
+        elif (
             capabilities_of(provider).reports_spawn_call_receipts is not True
             or not isinstance(scope, str)
             or not scope
@@ -1040,6 +1048,8 @@ async def _retry_failed_run(
                 _root_session_key=getattr(old, "root_session_key", None),
                 # And what a person approved for that backend (``subagent_backend_guards``).
                 _guard_consent=getattr(old, "guard_consent", None),
+                # And its line class: a retry of a person's own sub-agent is still theirs.
+                _person_child=bool(getattr(old, "person_child", False)),
                 **({"_preassigned_id": run_id} if run_id else {}),
             )
         import contextlib

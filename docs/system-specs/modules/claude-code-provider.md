@@ -532,6 +532,15 @@ settings hold that carries a held file's rules into a request with no `settingSo
 (`claude_aux_settings._apply`) reads the same option the same way. The shared transport
 reads no Claude state for either.
 
+**A worker with an MCP selection runs its selected servers only.** With the runtime fabric
+on, a worker whose execution record names its servers (`_mcp_ref_scope`, a selection that
+is not bare) gets `strictMcpConfig: true` in its envelope (`acp/claude_strict_fabric.py`),
+so Claude Code starts none of the servers in the person's own `~/.claude.json` or the
+project's `.mcp.json` for it. That is intended: the selection is the worker's whole server
+list, on its own process and on a shared one. A selection that cannot be read refuses the
+start (`mcp_selection_unreadable`), as the server array does. A chat, and a worker that names no servers,
+keeps them as with the fabric off.
+
 In the flag:
 
 - Settings past `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without the key: one argument
@@ -2979,8 +2988,17 @@ own chat (its conductor agent, `kirocrew-mate-conductor`) is started with
 So is a chat on a conductor whose spec Crew rebuilds to its own servers
 (`template_mcp_additions.INSTALLER_MERGED_TEMPLATES`: the conductor, the pipeline and
 security conductors and the ledger alias). Both key on the agent alone, so a
-warm-pool child of such an agent is strict from its start. Ordinary chats, the team
-lead's, and member chats on another agent keep the adapter's default.
+warm-pool child of such an agent is strict from its start. With the Runtime Fabric
+on, a worker whose execution record carries an MCP selection
+(`worker_mcp_selection`, a dispatched `kirocrew-worker` with or without
+`mcp_servers`, and after a grant) is strict as well. The envelope reads the selection
+the array was composed under: `_mcp_ref_scope`, written by the per-session client's
+compose and, on a shared process, by the mirror's projection hop on the session's own
+state. Without it a lean worker also started every server in Claude Code's own user
+scope (`$CLAUDE_CONFIG_DIR/.claude.json`), which the conductor's `[WORKER MCP]` never
+lists. A workflow step's bare selection, and every session with the switch off, keep
+the adapter's default. Ordinary chats, the team lead's, and member chats on another
+agent keep the adapter's default.
 
 ### An incognito or temporary chat
 

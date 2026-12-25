@@ -64,6 +64,8 @@ class _Chat:
         self.handle = AcpSessionHandle("s1", queue, self.runtime)
         self.handle._mcp_network_urls = {"docs": _URL}
         self.handle._mcp_report.begin_session([])
+        # The runtime reads the same report, as for a session it opened.
+        self.runtime._session_mcp_reports["s1"] = self.handle._mcp_report
         self.handle._turn_done.clear()  # a turn is reading
 
         rows = [mcp_discovery.McpServerInfo(name="docs", url=_URL)]

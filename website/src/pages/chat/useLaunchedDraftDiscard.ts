@@ -27,7 +27,7 @@ const SERVER_STATE = new Set<string>([
   'pending_approval', 'pending_approval_info', 'waiting_for_input', 'needs_input',
   'interrupted', 'wake_starting', 'compacting', 'preparing', 'preparing_text',
   'preparing_lang', 'wait_state', 'has_options', 'options', 'options_ts',
-  'prompt_preview', 'admission_queued', 'last_ts', 'last_turn_ts', 'last_message',
+  'prompt_preview', 'admission_queued', 'start_wait', 'last_ts', 'last_turn_ts', 'last_message',
   'last_activity_ts', 'last_agent_ts', 'effective_agent', 'served_model',
   'engine_promoted_model',
   'model_withheld', 'mcp_report', 'process', 'row_identity', 'incarnation',

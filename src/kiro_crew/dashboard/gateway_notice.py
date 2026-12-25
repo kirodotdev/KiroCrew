@@ -42,6 +42,8 @@ GATEWAY_NOTICE_TOOL_STALLED_RECOVERING = "tool_stalled_recovering"
 GATEWAY_NOTICE_TOOL_STALLED_GIVE_UP = "tool_stalled_give_up"
 GATEWAY_NOTICE_SESSION_STUCK = "session_stuck"
 GATEWAY_NOTICE_SHARED_RUNTIME_RESTARTING = "shared_runtime_restarting"
+# Only the runtime fabric writes it (``runtime_recovery_fabric.append_retry_row``).
+GATEWAY_NOTICE_SHARED_RUNTIME_RETRYING = "shared_runtime_retrying"
 
 # Empty-response ``notice`` rows. Their English text is
 # ``messaging.empty_turn_copy``, shared with the channel driver.
@@ -145,6 +147,16 @@ GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SEVERAL = (
 )
 GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SINGLE = "mcp_organization_sign_in_needed_single"
 GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SEVERAL = "mcp_organization_sign_in_needed_several"
+# An MCP sign-in that waits in another chat of the same engine
+# (``mcp_sign_in_elsewhere_fabric``, runtime fabric on). ``notice_args``:
+# ``server``, ``chat`` (the title of the chat to go to, or "") and ``other`` (the server
+# whose sign-in runs first, or "").
+GATEWAY_NOTICE_MCP_SIGN_IN_ELSEWHERE = "mcp_sign_in_elsewhere"
+GATEWAY_NOTICE_MCP_SIGN_IN_IN_LINE = "mcp_sign_in_in_line"
+GATEWAY_NOTICE_MCP_SIGN_IN_QUEUED = "mcp_sign_in_queued"
+# As the first one, where an app that reads this chat may not read the other one.
+GATEWAY_NOTICE_MCP_SIGN_IN_UNNAMED = "mcp_sign_in_unnamed"
+GATEWAY_NOTICE_MCP_SIGN_IN_WORKER = "mcp_sign_in_worker"
 
 # Rows whose text is COMPOSED outside the dashboard: the token localizes only
 # the fixed frame, and the variable part the gateway interpolated (a reason, a
@@ -249,6 +261,22 @@ GATEWAY_NOTICE_WORKFLOW_NO_REPLY = "workflow_no_reply"
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"
 
+# A restart pass that left a conductor chat's batch items unstarted
+# (``work_dispatch_batch._tell_unstarted``; only the runtime fabric writes it).
+# ``notice_args``: ``count`` (int) and ``reason``, one of the closed set below; a
+# reason in the close-only set has no start remedy, so its card names closing alone.
+GATEWAY_NOTICE_BATCH_RESTART_UNSTARTED = "batch_restart_unstarted"
+BATCH_RESTART_UNSTARTED_REASONS = (
+    "needs_person",
+    "hook",
+    "denied",
+    "held",
+    "gate_error",
+    "close_only",
+    "other",
+)
+BATCH_RESTART_CLOSE_ONLY_REASONS = frozenset({"denied", "close_only"})
+
 # A Run in terminal's output the chat's next-turn queue refused
 # (``dashboard/terminal_run_output``): full, or still credential-shaped. No args.
 GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL = "terminal_output_not_queued_full"
@@ -282,6 +310,7 @@ GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT = (
 GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT = (
     "Paste the output yourself if the agent needs it. It looked like a password or key."
 )
+GATEWAY_SHARED_RUNTIME_RETRYING_TEXT = "⟳ The agent process this chat shares restarted — retrying…"
 GATEWAY_TERMINAL_OUTPUT_NOT_READ_TEXT = (
     "The agent can't see this command's output. Paste it into your message if the agent needs it."
 )

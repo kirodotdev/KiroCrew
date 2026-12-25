@@ -952,7 +952,7 @@ class TestStartApiServerResidualPaths:
         served: list[Any] = []
 
         class _Recorded(startup._FakeSockSite):
-            def __init__(self, runner: Any, sock: Any) -> None:
+            def __init__(self, runner: Any, sock: Any, **_listen: Any) -> None:
                 super().__init__(runner, sock)
                 served.append(sock)
 

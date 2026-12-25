@@ -189,15 +189,21 @@ def _dashboard_table():
     return TABLE
 
 
-def test_every_dashboard_tool_is_validated() -> None:
+def test_every_dashboard_tool_is_validated(fabric_off_and_on) -> None:
     """A row whose name is missing from the dashboard registry runs on raw args.
 
     ``ToolTable.validate`` passes an unregistered tool's arguments through as
-    sent, so the registry and the table must name the same tools.
+    sent, so the registry and the table must name the same tools. With the runtime
+    fabric on, its own tools' schemas come from ``fabric_fields.schema_of``.
     """
+    from kiro_crew.fabric_fields import schema_of, table_served
     from kiro_crew.validation import MCP_DASHBOARD_SCHEMAS
 
-    assert set(_dashboard_table().names()) == set(MCP_DASHBOARD_SCHEMAS)
+    table = _dashboard_table()
+    names = set((table_served(table) or table).names())
+    own = {n for n in names if schema_of(n) is not None}
+    assert bool(own) is fabric_off_and_on
+    assert names == set(MCP_DASHBOARD_SCHEMAS) | own
 
 
 def test_the_session_control_rows_are_the_strict_rows() -> None:
@@ -229,7 +235,7 @@ def test_every_dashboard_row_is_well_formed() -> None:
             assert path.startswith("/api/") and "?" not in path, (tool.name, route)
 
 
-def test_the_dashboard_advertises_its_rows_in_order(monkeypatch) -> None:
+def test_the_dashboard_advertises_its_rows_in_order(monkeypatch, fabric_off_and_on) -> None:
     """``tools/list`` is the rows in order, titled; ``_tool_definitions`` is untitled."""
     from kiro_crew import mcp_dashboard
     from kiro_crew.mcp_tool_titles import with_titles
@@ -242,14 +248,23 @@ def test_the_dashboard_advertises_its_rows_in_order(monkeypatch) -> None:
     # Held off, the default: `crew_list` is then the one row not listed.
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: False)
 
-    table = _dashboard_table()
+    from kiro_crew.fabric_fields import table_served
+
+    table = (
+        table_served(mcp_dashboard.TABLE) or mcp_dashboard.TABLE
+    )  # on: the fabric's, with work_grant_mcp
     names = [n for n in table.names() if n != "crew_list"]
     assert [t["name"] for t in mcp_dashboard._list_tools()] == names
     assert all("title" not in d for d in mcp_dashboard._tool_definitions())
-    assert mcp_dashboard._list_tools() == with_titles(
+    titled = with_titles(
         mcp_dashboard.SERVER_NAME,
         [d for d in mcp_dashboard._tool_definitions() if d["name"] != "crew_list"],
     )
+    if fabric_off_and_on:  # the fabric's part is the one transform past the titles
+        from kiro_crew.fabric_fields_on import listed
+
+        titled = listed(titled, server=mcp_dashboard.SERVER_NAME)
+    assert mcp_dashboard._list_tools() == titled
 
 
 @pytest.mark.parametrize("domain", DOMAIN_MODULES)

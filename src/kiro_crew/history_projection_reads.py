@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
 from kiro_crew.context_assembly.replay import is_steered_wake
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
@@ -1179,6 +1180,10 @@ class TranscriptReadProjection:
 
     def _rebuild_tab_id_index(self) -> None:
         """Rebuild the tab-id chain index while the owner lock is held."""
+        if runtime_fabric_on():
+            from kiro_crew.history_projection_reads_fabric import rebuild_tab_id_index
+
+            return rebuild_tab_id_index(self)
         index: dict[str, list[str]] = {}
         for path in sorted(self._log._dir.glob(_history_facade()._TAB_ID_INDEX_GLOB)):
             key = _history_facade()._index_key_for_stem(path.stem)
@@ -1227,6 +1232,11 @@ class TranscriptReadProjection:
                 return
             keys = index.get(tab_id)
             if not keys:
+                if runtime_fabric_on():
+                    from kiro_crew.history_projection_reads_fabric import joins_as_only_new_file
+
+                    if joins_as_only_new_file(self, index, key, tab_id):
+                        return
                 self._log.invalidate_tab_id_cache()
                 return
             chained = _history_facade()._index_key_for_stem(_history_facade().transcript_stem(key))

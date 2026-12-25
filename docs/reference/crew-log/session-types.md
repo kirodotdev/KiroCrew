@@ -437,6 +437,7 @@ child's first turn opens its log.
 |---|---|---|---|---|
 | `child` | object | required | The session this one created. | |
 | `child.slot` | string | required inside `child` | The new session's slot key, minted by the gateway in the same call. The tree's own key. | |
+| `withdrawn` | bool | optional | True on a second entry for a child whose create or fork failed after its first one was written: that child never became a session. Absent otherwise. | |
 
 **Invariants** — The creator is not named in the entry: it is the session whose log
 holds it. Written because the child has no log until its first turn, so before this

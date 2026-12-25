@@ -311,6 +311,13 @@ async def run_gateway(
     all services (chat, cron, subagents, task runner) are available via
     the web dashboard, but Slack connectivity is disabled.
     """
+    # ── Runtime fabric, frozen for the process ──
+    # Read once, before the executor below or any child, so every reader in this
+    # process and every process it starts sees the same answer until a restart.
+    from kiro_crew.edition_locks import freeze_runtime_fabric
+
+    freeze_runtime_fabric(cfg)
+
     # ── Name the default executor ──
     # asyncio.to_thread and run_in_executor(None, ...) route onto the loop's
     # default executor, which Python names threads anonymously.  This names
@@ -496,8 +503,15 @@ async def run_gateway(
                     logging.getLogger(__name__).debug(
                         "held conductor spec retry failed", exc_info=True
                     )
+                from kiro_crew.edition_locks import runtime_fabric_on
+
                 try:
-                    await asyncio.to_thread(agent_scratch.sweep_dead_scratch)
+                    if runtime_fabric_on():
+                        from kiro_crew.session_scratch_fabric import sweep_scratch
+
+                        await sweep_scratch(getattr(orchestrator, "sessions", None))
+                    else:
+                        await asyncio.to_thread(agent_scratch.sweep_dead_scratch)
                 except Exception:
                     logging.getLogger(__name__).warning("agent-scratch sweep failed", exc_info=True)
                 # The cross-process work root rides the SAME hourly wake rather

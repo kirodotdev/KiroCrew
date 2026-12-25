@@ -64,6 +64,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     StructuredStatus,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 
 if TYPE_CHECKING:
@@ -198,6 +199,25 @@ def _warn_if_above_chat_ceiling(key: str, value: float, chat_ceiling: float) -> 
         )
 
 
+async def start_watchdog_settings(
+    load: Callable[..., WatchdogSettings], crew_agent: str
+) -> WatchdogSettings:
+    """*load*'s snapshot for a session the engine has just answered for.
+
+    On a worker thread, since it may read files. With the runtime fabric on it comes from
+    the adopted config with no thread hop: the session's servers on the HTTP front are
+    refused once they wait 20 s for the verdict its start names next
+    (``mcp_gateway.http_rule``), and the default pool can be busier than that.
+    """
+    # circular import: config.loader -> dashboard -> session -> acp
+    from kiro_crew.config import live
+
+    cfg = live.snapshot() if runtime_fabric_on() else None
+    if cfg is None:
+        return await asyncio.to_thread(load, crew_agent)
+    return load(crew_agent, cfg)
+
+
 def _load_watchdog_settings(crew_agent: str = "", cfg: Any = None) -> WatchdogSettings:
     """Snapshot ``watchdog.*`` from config. Function-level import (mirrors
     ``_sync_effort_levels``) avoids the config -> dashboard -> acp import
@@ -220,10 +240,10 @@ def _load_watchdog_settings(crew_agent: str = "", cfg: Any = None) -> WatchdogSe
     """
     try:
         # circular import: config.loader -> dashboard -> session -> acp
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
         if cfg is None:
-            cfg = KiroCrewConfig.load()
+            cfg = live.adopted()
         w = cfg.watchdog
         raw = {key: float(getattr(w, key)) for key in _TURN_BOUNDED_WINDOWS}
         overridden = False
@@ -781,9 +801,23 @@ async def _end_stalled_tool(
         except AcpError:
             pass  # an error answer ends the stalled prompt too
         finally:
+            if runtime_fabric_on():
+                # Read before the terminal is exposed, so no later turn starts at one.
+                from kiro_crew.acp.fabric_session_handle_watchdog import (  # noqa: PLC0415
+                    note_stalled_left,
+                )
+
+                note_stalled_left(self._queue, read)
             if host_checks_sessions(self._runtime):
                 backend = str(getattr(self._runtime, "acp_backend", "") or "")
                 _drop_stalled_activity(self._queue, read, backend)
+    elif runtime_fabric_on():
+        # No answer is awaited: what its cancel queued is this turn's own.
+        from kiro_crew.acp.fabric_session_handle_watchdog import (  # noqa: PLC0415
+            note_stalled_left,
+        )
+
+        note_stalled_left(self._queue, None)
 
     self._turn_done.set()
     yield AcpEvent(

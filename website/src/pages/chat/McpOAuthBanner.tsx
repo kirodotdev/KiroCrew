@@ -52,6 +52,7 @@ export function renderMcpOAuthMessage(m: ChatMessage, hideCardOwned = false, han
   const expired = !!m.meta?.expired
   const timedOut = expired && m.meta?.expired_reason === 'attempt_ended'
   const error = (m.meta?.error as string) || ''
+  const newChat = m.meta?.new_chat === true
   // `superseded` and `expired` carry no `oauth_url` (the backend pops it), so both
   // have to be named here or the banner would silently vanish instead of telling
   // the user the flow is over and what to do next — the whole point of the states.
@@ -68,6 +69,7 @@ export function renderMcpOAuthMessage(m: ChatMessage, hideCardOwned = false, han
       expired={expired}
       timedOut={timedOut}
       error={error}
+      newChat={newChat}
       askAgent={handOff}
     />
   )
@@ -93,6 +95,7 @@ export default function McpOAuthBanner({
   expired,
   timedOut,
   error,
+  newChat,
   askAgent = true,
 }: {
   serverName: string
@@ -104,6 +107,8 @@ export default function McpOAuthBanner({
   /** With `expired`: the sign-in attempt ended unconnected, not the process. */
   timedOut?: boolean
   error?: string
+  /** With `failed`: only a new chat can sign in again, so the card says that. */
+  newChat?: boolean
   /** Offer the "Ask the agent" hand-off on the failed state. */
   askAgent?: boolean
 }) {
@@ -130,9 +135,13 @@ export default function McpOAuthBanner({
     return (
       <ErrorNotice
         title={label}
-        message={`${i18nT('pages.chat.mcpOAuthBanner.authentication_failed')}${error ? `: ${error}` : '.'}`}
+        message={
+          newChat
+            ? i18nT('pages.chat.mcpOAuthBanner.failed_new_chat')
+            : `${i18nT('pages.chat.mcpOAuthBanner.authentication_failed')}${error ? `: ${error}` : '.'}`
+        }
         askAgent={askAgent}
-        footer={askAgent ? undefined : i18nT('pages.chat.mcpOAuthBanner.failed_next_step')}
+        footer={askAgent || newChat ? undefined : i18nT('pages.chat.mcpOAuthBanner.failed_next_step')}
       />
     )
   }

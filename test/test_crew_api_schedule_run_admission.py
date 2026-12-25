@@ -269,3 +269,38 @@ async def test_a_one_shot_waiting_for_admission_reads_as_never_started(
     # Still unstarted through the preparation after admission, cleared at dispatch.
     assert seen == [True] and audited and all(audited)
     assert job.run_never_started is False
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_every_session_place_taken_counts_no_failure(
+    client, monkeypatch  # noqa: F811
+) -> None:
+    """Off, as main: the run is refused at ``MAX_LIVE_SLOTS`` and nothing ran."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    _, created = await _create(client)
+    job_id = created["id"].removeprefix("sch_")
+    monkeypatch.setattr(runs, "MAX_LIVE_SLOTS", client.state.live_slot_count())
+
+    assert await client.state.crons.run_job(job_id)
+
+    job = client.state.crons.get_job(job_id)
+    assert (job.last_status, job.consecutive_failures) == ("error", 0)
+    assert "too many sessions are live" in job.last_error
+    assert client.turn.entered == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_with_the_fabric_on_a_run_past_the_session_ceiling_still_runs(
+    client, monkeypatch  # noqa: F811
+) -> None:
+    """The live-session ceiling only guards memory, so it is lifted where chats share
+    (``live_slot_cap``), as it is for a ``POST /v1/responses`` turn."""
+    _, created = await _create(client)
+    job_id = created["id"].removeprefix("sch_")
+    monkeypatch.setattr(runs, "MAX_LIVE_SLOTS", client.state.live_slot_count())
+
+    assert await client.state.crons.run_job(job_id)
+
+    assert client.state.crons.get_job(job_id).last_status == "ok"
+    assert len(client.turn.entered) == 1

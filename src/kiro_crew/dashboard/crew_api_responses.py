@@ -185,6 +185,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     MAX_LIVE_SLOTS,
     DashboardState,
     is_stop_event_row,
+    live_slot_cap,
     parse_cls_meta,
 )
 from kiro_crew.dashboard.turn_dispatch import (  # noqa: F401
@@ -606,8 +607,7 @@ async def _record(
 
 
 def _no_conversation() -> Refusal:
-    # One answer for an id that never existed, one of another shape and one whose
-    # time is up.
+    # One answer for an id that never existed, one of another shape and one whose time is up.
     return Refusal(404, "not_found", "no such conversation, or it is no longer kept")
 
 
@@ -1275,7 +1275,7 @@ async def _run(
     state: DashboardState = request.app["state"]
     store: ResponseStore = request.app[STORE_KEY]
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
-    if state.live_slot_count() >= MAX_LIVE_SLOTS:
+    if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
         raise Refusal(
             429, "concurrency_limit", "too many sessions are live", extra={"limit": "turns"}
         )

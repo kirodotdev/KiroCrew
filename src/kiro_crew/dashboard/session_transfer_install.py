@@ -62,7 +62,7 @@ from kiro_crew.dashboard.session_transfer_staging import (
     _SUPPORTED_BUNDLE_VERSIONS,
     _VISIBLE_ROLES,
 )
-from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, DashboardState
+from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, DashboardState, live_slot_cap
 from kiro_crew.dashboard.token_auth import effective_request_app
 from kiro_crew.history import mint_row_mid, monotonic_transcript_ts
 from kiro_crew.history_schema import (
@@ -604,7 +604,7 @@ async def _install_arrived_bundle(
     # After the key lookup, not before the body read: a retry may be retrying an
     # import that already landed and filled the last slot, and its answer is that
     # session. A key can arrive in the body, so the body is read first.
-    if state.live_slot_count() >= MAX_LIVE_SLOTS:
+    if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
         sel().log_api_access(
             caller=caller,
             operation="chat.slot_import",
@@ -617,7 +617,7 @@ async def _install_arrived_bundle(
         # cannot win.
         return web.json_response(
             {
-                "error": f"slot cap reached ({MAX_LIVE_SLOTS})",
+                "error": f"slot cap reached ({live_slot_cap(MAX_LIVE_SLOTS)})",
                 "code": "transfer_slot_cap",
             },
             status=409,
@@ -702,7 +702,7 @@ async def _install_arrived_bundle(
     # Distinct from the construction accounting the materialiser opens: that keeps
     # a RETRACTED slot counted, which is a different window (after creation). Both
     # are needed.
-    if state.live_slot_count() >= MAX_LIVE_SLOTS:
+    if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
         sel().log_api_access(
             caller=caller,
             operation="chat.slot_import",
@@ -713,7 +713,7 @@ async def _install_arrived_bundle(
         )
         return web.json_response(
             {
-                "error": f"slot cap reached ({MAX_LIVE_SLOTS})",
+                "error": f"slot cap reached ({live_slot_cap(MAX_LIVE_SLOTS)})",
                 "code": "transfer_slot_cap",
             },
             status=409,

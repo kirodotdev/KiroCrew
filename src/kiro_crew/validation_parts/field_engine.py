@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.validation_parts.text_sanitizer import sanitize_string
 
 # ── Exceptions ──
@@ -472,6 +473,10 @@ def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, An
     """Validate all tool arguments against a schema. Returns cleaned args dict."""
     if not isinstance(args, dict):
         raise ValidationError("args", "must be a JSON object")
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import widened  # noqa: PLC0415 -- on only
+
+        schema = widened(schema)
 
     cleaned: dict[str, Any] = {}
     known_fields = {s.name for s in schema.fields}

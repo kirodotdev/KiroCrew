@@ -19,6 +19,7 @@ from session_control_helpers import (  # noqa: F401 -- autouse fixtures apply by
     _slot,
 )
 
+from kiro_crew import fabric_session_create as fab
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_managers
 
@@ -173,6 +174,8 @@ def test_a_handoff_moves_the_target_under_the_new_manager_in_the_tree(tmp_path, 
     monkeypatch.setattr(emit, "on_session_adopted", _adopted)
     monkeypatch.setattr(sc, "_live_sid_of", lambda _state, key: f"sid-{key}")
     monkeypatch.setattr(sc, "_slot_tree_parent", lambda key: (True, lead.key, {}))
+    # With the fabric on the handoff reads the tree through its own reader.
+    monkeypatch.setattr(fab, "slot_tree_parent", lambda key, *_: (True, lead.key, {}))
     monkeypatch.setattr(sc, "_recorded_sid_of", _sid)
 
     result = _hand(state, lead, worker, conductor)
@@ -591,6 +594,7 @@ def test_crossing_handoffs_cannot_both_pass_and_save_a_loop(tmp_path, monkeypatc
 
 def test_a_handoff_to_a_receiver_at_the_slot_cap_is_refused(tmp_path, monkeypatch):
 
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _make_state(tmp_path)
     lead, conductor, worker = _team(state)
     own = _slot(state, "chat-own")
@@ -603,6 +607,43 @@ def test_a_handoff_to_a_receiver_at_the_slot_cap_is_refused(tmp_path, monkeypatc
     assert err.value.code == "creator_slot_cap_reached"
     assert err.value.status == 409
     assert session_managers.holder(worker) == lead.key
+
+
+def test_a_handoff_judges_the_cap_for_the_backend_the_session_runs_on(
+    tmp_path, monkeypatch, runtime_fabric_on
+):
+    """Shared engines lift the receiver's cap for what they carry, not for the rest."""
+    from kiro_crew import fabric_slot_directory, limits_off
+
+    state = _make_state(tmp_path)
+    lead, conductor, worker = _team(state)
+    own = _slot(state, "chat-own")
+    own._created_by = conductor.key
+    monkeypatch.setattr("kiro_crew.dashboard.state.max_slots_per_creator", lambda: 1)
+    judged: list[str] = []
+
+    def arriving(backend):
+        import contextlib
+
+        @contextlib.contextmanager
+        def scope():
+            judged.append(backend)
+            yield
+            judged.append("")
+
+        return scope()
+
+    monkeypatch.setattr(limits_off, "arriving", arriving)
+    monkeypatch.setattr(
+        fabric_slot_directory, "creator_cap_lifted", lambda: (judged or [""])[-1] != "claude"
+    )
+    worker.backend = "claude"
+    with pytest.raises(sc.SessionControlError) as err:
+        _hand(state, lead, worker, conductor)
+    assert err.value.code == "creator_slot_cap_reached"
+    worker.backend = "kas"
+    _hand(state, lead, worker, conductor)
+    assert session_managers.holder(worker) == conductor.key
 
 
 def test_a_conductors_default_broadcast_audience_includes_the_workers_handed_to_it(tmp_path):

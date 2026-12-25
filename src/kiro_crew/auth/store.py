@@ -269,12 +269,19 @@ class TokenStore:
         make_owner_only_dir(self._kas_dir)
         return self._kas_dir / "signout.lock"
 
-    def with_signout_lock(self, action: Callable[[], None]) -> None:
+    def with_signout_lock(self, action: Callable[[], None], *, shared: bool = False) -> None:
         """Run ``action`` while holding the store-wide sign-out lock.
 
         Same flock discipline as :meth:`_with_refresh_lock`; lock failures are
         ``TokenStoreError``. ``action`` may take identity refresh locks inside
         (``save`` and ``delete`` do), never the other way round.
+
+        *shared* is for a reader: readers hold the lock together and a writer (a
+        sign-in or sign-out, which hold it exclusively) excludes them all, so a read
+        still never pairs one sign-in's token with another's marker. Every chat
+        start reads the identity once, and taken exclusively for that read the lock
+        queued a burst of starts behind each other's vault reads. On Windows the
+        lock is exclusive either way.
         """
         try:
             from kiro_crew.platform_compat import open_create_or_existing
@@ -284,7 +291,7 @@ class TokenStore:
             raise TokenStoreError("could not take the sign-out lock") from err
         try:
             try:
-                acquire_lock(fd, exclusive=True)
+                acquire_lock(fd, exclusive=not shared)
             except OSError as err:
                 raise TokenStoreError("could not take the sign-out lock") from err
             try:

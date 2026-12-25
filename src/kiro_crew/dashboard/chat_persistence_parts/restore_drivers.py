@@ -461,6 +461,14 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     # stay in history, out of the reopen seed.
     keys, looped = _open_slot_restore_plan(state.conversation_log, keys, transcripts)
     skipped = 0
+    work = None
+    # Imported here: this module's functions run in ``chat_persistence``'s namespace.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # open-work worker tabs do not use the budget
+        from kiro_crew.dashboard.restore_budget_fabric import WorkKept
+
+        work = WorkKept()
     # Which key the loop is on, so an abort can name the ones it never read. A
     # generator is ABANDONED by a GeneratorExit thrown AT its yield rather than by
     # returning, so this driver reaches the same half-done state the async one does
@@ -474,7 +482,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
             # Past the budget only a pinned or crew-bound tab is still built. The
             # rest stay in history, out of the reopen seed: they were not shown to
             # be unreadable.
-            if _over_restore_budget(state, key, looped):
+            if work.over(state, key, looped) if work else _over_restore_budget(state, key, looped):
                 try:
                     pinned = _kept_past_budget(state.conversation_log, key, transcripts)
                 except Exception:
@@ -783,6 +791,13 @@ async def restore_open_slots_async(
         # means none, which is what the model-map await below needs it to mean.
         reached = 0
         skipped = 0
+        work = None
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():  # open-work worker tabs do not use the budget
+            from kiro_crew.dashboard.restore_budget_fabric import WorkKept
+
+            work = WorkKept()
         try:
             # Read once per restore (see _transcripts_may_be_remote_only).
             preserve_remote_only = _transcripts_may_be_remote_only()
@@ -802,7 +817,11 @@ async def restore_open_slots_async(
                 if key is None or key in state._slots:
                     continue
                 # Same budget as the inline driver, with the pin read off the loop.
-                if _over_restore_budget(state, key, looped):
+                if (
+                    await work.over_async(state, key, looped)
+                    if work
+                    else _over_restore_budget(state, key, looped)
+                ):
                     try:
                         pinned = await asyncio.to_thread(
                             _kept_past_budget, conv_log, key, transcripts
@@ -925,6 +944,10 @@ async def restore_open_slots_async(
         # list. Either way the writers stay in merge mode, where they cannot prune --
         # see DashboardState._persist_open_slots.
         state.open_slots_restored = enumerated and bool(getattr(state, "open_slots_knowable", True))
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.quiet_workers import note_shown_are_open  # noqa: PLC0415
+
+        note_shown_are_open(state)
     return restored
 
 

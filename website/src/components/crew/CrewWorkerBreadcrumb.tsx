@@ -7,6 +7,8 @@ import { crewSubDispatcher, crewWorkerGroup, crewWorkerGroupOfRow, type CrewWork
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { memberThreadTitle } from '../../lib/memberThreadTitle'
 import { openCrewSession, reopenCrewWorker } from '../../pages/chat/command-center/CrewWorkerList'
+import { ownStartWait } from '../../pages/chat/sessionLane'
+import { startWaitText } from '../../pages/chat/startWait'
 import { useCrewRoot } from './useCrewRoot'
 import { useCrewBack } from './useCrewBack'
 import { useIsMobile } from '../../hooks/useIsMobile'
@@ -62,7 +64,12 @@ export function CrewWorkerBreadcrumb({ root, worker, mate = false }: { root: str
   const lastGroup = useRef<{ root: string; key: string; group: CrewWorkerGroup } | null>(null)
   if (lastGroup.current?.root !== root || lastGroup.current?.key !== worker.key) lastGroup.current = null
   if (listed) lastGroup.current = { root, key: worker.key, group: crewWorkerGroup(listed) }
-  const group = lastGroup.current?.group ?? crewWorkerGroupOfRow(worker)
+  // A turn that has not started says what it waits for, as the chat below does. The
+  // server groups it as working, and a crewmate's worker has no live row in that list.
+  const ownGroup = crewWorkerGroupOfRow(worker)
+  const ownWait = ownGroup === 'waiting' ? ownStartWait(worker) : ''
+  const group = ownWait ? ownGroup : lastGroup.current?.group ?? ownGroup
+  const waitText = ownWait ? startWaitText(ownWait) : null
   // The direct dispatcher when it is a sub-conductor, from the same list.
   const via = listed ? crewSubDispatcher(listed, root) : ''
   const viaRow = via ? workers?.find(w => w.key === via) : undefined
@@ -93,7 +100,7 @@ export function CrewWorkerBreadcrumb({ root, worker, mate = false }: { root: str
         {/* Every name can shrink, even on a wide screen with a narrow chat pane.
             The status word and Back label give way to their dot and arrow first. */}
         <span className="font-semibold text-text truncate min-w-[3rem] shrink max-w-[65%]" aria-current="page" title={worker.title || undefined} data-testid="crew-breadcrumb-worker">{worker.title || i18nT('commandCenter.worker_untitled')}</span>
-        <CrewStatusDot group={group} withLabel={!isMobile} className="[&>span:last-child]:sr-only @[40rem]/crumb:[&>span:last-child]:not-sr-only" />
+        <CrewStatusDot group={group} text={waitText} withLabel={!isMobile} className="[&>span:last-child]:sr-only @[40rem]/crumb:[&>span:last-child]:not-sr-only" />
       </nav>
       {/* A failed worker-list read is said on its own line under the row, beside
           nothing else, so no action button joins the header row. The composer

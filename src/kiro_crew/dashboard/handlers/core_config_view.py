@@ -191,6 +191,10 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
     # Preserving it for save() is the point of the capture; showing it to the
     # browser is not.
     _resolution.drop_extra_section_keys(masked, getattr(cfg, "_extra_keys", {}))
+    # Off, the runtime fabric's stored settings are modelled fields, so the drop
+    # above keeps them; main's view held none of them.
+    _resolution.drop_unserved_fabric_keys(masked, main_kept=True)
+    _resolution.drop_unserved_fabric_keys(masked, main_kept=False)
 
     # Walks the document alongside the schema, so a secret field inside a
     # map-shaped section (``additionalProperties``, e.g.

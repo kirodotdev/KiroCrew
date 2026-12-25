@@ -46,6 +46,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     format_approval_timeout_card,
 )
 from kiro_crew.deny_notice import host_reject_kwargs
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input, reads_unfamiliar_share
 from kiro_crew.safety_override import yolo_policy_permits
 from kiro_crew.security.deny_scope import applies_under_yolo
@@ -530,6 +531,7 @@ async def _on_permission_prompt(
     # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
     # is not mirrored, relayed or waited on, and the decline is named below.
     _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
+    _stop_overtook = runtime_fabric_on() and slot._stopping  # an open card would hold its cancel
     if _defer_key and not deferred_approvals.outlives_wait(slot, turn, event):
         # A channel's message joined the turn while the card was prepared: the yes kept for
         # the call stays for a turn of the owner's, and this card keeps the plain window.
@@ -537,14 +539,17 @@ async def _on_permission_prompt(
         perm_meta.pop("outlives_turn", None)
     _late_answer = (
         None
-        if _desktop_declined or _wake_unasked or _session_stopped(turn)
+        if _desktop_declined or _wake_unasked or _stop_overtook or _session_stopped(turn)
         else deferred_approvals.take_late_answer(slot, _defer_key)
     )
     if _late_answer is not None:
         # The person answered this call after its first turn went on: no new card.
         perm_meta["resolved"] = _late_answer.resolved or "approved"
     elif (
-        (tool_approval_timeout_secs() <= 0 and not _defer_key) or _desktop_declined or _wake_unasked
+        (tool_approval_timeout_secs() <= 0 and not _defer_key)
+        or _desktop_declined
+        or _wake_unasked
+        or _stop_overtook
     ):
         perm_meta["resolved"] = "rejected"
     else:
@@ -625,6 +630,9 @@ async def _on_permission_prompt(
 
             _host_deny_cause = DENY_CAUSE_DESKTOP_RUN_ENDED
             _host_deny_reason = "the desktop request had already ended"
+    elif _stop_overtook or (runtime_fabric_on() and slot._stopping):  # landed on an await above
+        slot._approval_stopped.add(str(event.request_id))
+        fut.set_result(perm_meta.setdefault("resolved", "rejected"))
     from kiro_crew.tracing import steps as trace_steps
 
     # Answerable from here: its trace span starts now, though it opens below beside

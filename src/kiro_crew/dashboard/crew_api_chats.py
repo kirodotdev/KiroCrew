@@ -47,6 +47,7 @@ from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +253,13 @@ async def _list_chats(request: web.Request) -> web.Response:
     )
     headers = {"ETag": etag, "Cache-Control": _CACHE_CONTROL}
     # Before the 304: an unchanged list means the client holds this very page.
-    _remember(data)
+    if not runtime_fabric_on():
+        _remember(data)
+    else:
+        # The live-chat cap is lifted on, so the places kept follow the list's length.
+        from kiro_crew.dashboard import crew_api_chats_fabric  # noqa: PLC0415 -- on only
+
+        crew_api_chats_fabric.remember(_served_places, data, len(rows))
     if is_not_modified(request, etag):
         return web.Response(status=304, headers=headers)
     body = {

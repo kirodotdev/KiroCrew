@@ -641,6 +641,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         WORK_EVENT_TEXT_LIMIT,
         WORK_ITEM_LIMIT,
         WORK_PARKED_LIMIT,
+        _item_limit,
         _work_add_event,
         _work_apply,
         _work_apply_event,

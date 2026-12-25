@@ -784,8 +784,8 @@ class TurnDriver:
         # Bound here, not at module scope: ``kiro_crew.acp`` imports this package
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
-        from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
         from kiro_crew.llm_helpers import retry_refused_model
+        from kiro_crew.messaging.dispatch import continue_timed_out_calls, resent
 
         accumulated = ""
         self.empty_turn_notice = ""
@@ -1170,7 +1170,7 @@ class TurnDriver:
             return stream if opened == 1 else drop_echo(stream)
 
         async for event in retry_refused_model(
-            lambda prompt: continue_timed_out_calls(open_prompt, prompt),
+            lambda prompt: resent(self, prompt) or continue_timed_out_calls(open_prompt, prompt),
             self.provider,
             message,
             session_key=self.audit_session_key,

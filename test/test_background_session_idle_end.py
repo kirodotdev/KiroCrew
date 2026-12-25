@@ -22,6 +22,14 @@ from kiro_crew.session import BACKGROUND_KEY, HEARTBEAT_KEY, SessionManager
 
 pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
+
+@pytest.fixture(autouse=True, params=["off", "fabric-on"])
+def _both_sweeps(request):
+    """Main's sweep, and the one ``idle_sweep_fabric`` runs with the runtime fabric on."""
+    if request.param == "fabric-on":
+        request.getfixturevalue("runtime_fabric_on")
+
+
 _TIMEOUT = 60
 _HANG_SECS = 30  # a regression fails by name instead of hanging the worker
 

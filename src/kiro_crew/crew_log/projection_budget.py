@@ -177,6 +177,13 @@ def slot_fold_cell_bytes(name: str, state: "Mapping[str, Any] | None" = None) ->
     if state is not None and fold is not None:
         if fold.count_rows is not None:
             rows = max(0, fold.count_rows(state))
+        # Imported here: a projection module's top-level names are the facade's.
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if name == "work" and runtime_fabric_on():
+            from kiro_crew.crew_log.work_fold_charge_fabric import work_opaque_bytes
+
+            return (rows + 1) * slot_fold_row_bytes(name) + work_opaque_bytes(state)
         if fold.count_opaque is not None:
             opaque = max(0, fold.count_opaque(state))
     return (rows + 1) * slot_fold_row_bytes(name) + opaque * MAX_ENTRY_BYTES

@@ -22,6 +22,7 @@ floors, so local config cannot lower the sandbox.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Mapping
 from types import SimpleNamespace
@@ -267,6 +268,93 @@ def preview_gate(name: str, cfg: Any, log: logging.Logger) -> bool:
         if missing:
             log.info("feature preview %s is on but needs %s; not started", name, ", ".join(missing))
     return False
+
+
+#: The Feature Preview that turns on the runtime fabric: many automated sessions on a
+#: few shared engines, and every limit and default that goes with it. Off is main.
+RUNTIME_FABRIC = "runtime_fabric"
+#: How the gateway hands its frozen answer to the processes it starts with its own
+#: environment (the MCP gateway daemon and its backends, a stub, an engine, a cron or
+#: task-runner child): ``"1"`` on, anything else off. A harness that starts Crew's
+#: servers with a cleared environment (codex) gets it on the session element
+#: (``providers.mirrors.identity.control_plane_instance_env`` and the member mounts).
+#: An app backend's children get an allowlisted environment, so they read off.
+RUNTIME_FABRIC_ENV = "KIROCREW_RUNTIME_FABRIC"
+
+
+def freeze_runtime_fabric(cfg: Any) -> bool:
+    """Read :data:`RUNTIME_FABRIC` from *cfg* once, at gateway start, and freeze it.
+
+    The answer goes into this process's environment, so it holds for the life of the
+    process whatever a later config edit says, and every child inherits it at its
+    start instead of reading the config itself. With the fabric off, a stored
+    ``chat_runtime_sharing: true`` keeps main's meaning.
+    """
+    on = preview_on(RUNTIME_FABRIC, cfg)
+    os.environ[RUNTIME_FABRIC_ENV] = "1" if on else "0"
+    return on
+
+
+#: What every element a gateway composes for a Crew server puts in its environment: the
+#: port it serves on, its session key, its session token (``mcp_gateway.claim``).
+_GATEWAY_LAUNCH_MARKS = (
+    "KIROCREW_BOUND_PORT",
+    "KIROCREW_SESSION_KEY",
+    "KIROCREW_STUB_SESSION_TOKEN",
+)
+
+
+def adopt_stored_runtime_fabric() -> None:
+    """Read the stored switch once in an MCP server no gateway started, from the raw
+    files and silently, so the process and its children give one answer. A value already
+    in the environment stands; an unreadable file leaves it unset (off). ``cli.main``
+    takes the same step for every other command.
+
+    A server a gateway launched through a launcher that clears the environment carries
+    one of :data:`_GATEWAY_LAUNCH_MARKS`, and the switch only when that gateway runs with
+    it on. Without the switch it reads its gateway's off, whatever is stored since."""
+    if os.environ.get(RUNTIME_FABRIC_ENV) is not None:
+        return
+    if any(os.environ.get(mark) for mark in _GATEWAY_LAUNCH_MARKS):
+        os.environ[RUNTIME_FABRIC_ENV] = "0"
+        return
+    from kiro_crew.config import loader_locations as loc
+
+    try:
+        stored = loc.read_merged_config_files(loc.config_path(), loc.config_local_path())
+        if runtime_fabric_on(stored):
+            os.environ[RUNTIME_FABRIC_ENV] = "1"
+    except Exception:  # noqa: BLE001 - unreadable reads off, silently
+        pass
+
+
+def runtime_fabric_on(document: Any = None) -> bool:
+    """Whether the runtime fabric is on in this process: the value frozen at gateway
+    start (:func:`freeze_runtime_fabric`), or the one a parent passed in the start
+    environment. A process neither started nor told reads off, unless a config-load
+    site that runs before any config object exists passes the raw *document* it is
+    building from: then that document's stored switch. An LTS build reads off."""
+    if local_enable_locked("feature_previews"):
+        return False
+    frozen = os.environ.get(RUNTIME_FABRIC_ENV)
+    if frozen is not None or not isinstance(document, Mapping):
+        return frozen == "1"
+    dashboard = document.get("dashboard")
+    previews = dashboard.get("feature_previews") if isinstance(dashboard, Mapping) else None
+    return isinstance(previews, Mapping) and previews.get(RUNTIME_FABRIC) is True
+
+
+def limit_lifted(name: str, *, gateway: bool = False) -> bool:
+    """Whether the runtime fabric lifts main's limit *name* (``limits_off``) for the session
+    arriving here, or with *gateway* for the whole gateway. The one place main's code asks.
+
+    Off, False, with none of our modules loaded. What becomes of each limit once the fabric
+    is the only path: ``limits_off.DELETED_AT_GRADUATION`` and ``KEPT_AT_GRADUATION``."""
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew import limits_off  # noqa: PLC0415 - off loads none of our modules
+
+    return limits_off.gateway_lifted(name) if gateway else limits_off.lifted(name)
 
 
 def reset_logged() -> None:

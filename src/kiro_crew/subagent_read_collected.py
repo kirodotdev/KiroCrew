@@ -18,6 +18,7 @@ import logging
 from typing import Any
 
 from kiro_crew import mcp_core
+from kiro_crew.install_liveness import is_pooled_backend
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.platform import redact_log_via_context as redact_log
 from kiro_crew.spawn_call_receipts import reply_digest
@@ -107,4 +108,10 @@ def answer_full_read(text: str, agent_id: str) -> "str | DeferredTool":
     parent_session = mcp_core._resolve_session_key() or ""
     if not parent_session:
         return text
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on() and is_pooled_backend():
+        from kiro_crew.subagent_read_collected_fabric import RelayedStatusRead
+
+        return RelayedStatusRead(text, agent_id, parent_session)
     return StatusReadAnswer(text, agent_id, parent_session)

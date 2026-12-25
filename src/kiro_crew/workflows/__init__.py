@@ -151,11 +151,15 @@ class WorkflowContext(Protocol):
         session: Optional[str] = None,
         nudge: Optional[dict] = None,
         backend: Optional[str] = None,
+        mcp_servers: Optional[list[str]] = None,
         memory: bool = False,
     ) -> AgentResult:
         """Run one agent. Subagent by default; ``session=`` for in-session.
 
         ``backend=`` names the harness the step runs on (default: the gateway's).
+        With the Runtime Fabric feature preview on, ``mcp_servers=`` names the MCP
+        servers the step calls; on the default agent a step carries none it was not
+        named, Kiro Crew's own included. Off, a list is a ``TypeError``, as on main.
         ``memory=True`` always gives the step the user's memory (preferences,
         facts, history); without it ``agent.subagent_memory`` decides.
         With ``schema`` returns a validated dict (else free text). Returns

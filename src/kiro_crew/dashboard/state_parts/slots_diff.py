@@ -6,17 +6,22 @@ coalesced slot list as one of two frames:
 - ``{"type": "slots", "data": [...], <envelope>, "slotsSeq": N}``: the full list,
   exactly the frame a legacy socket of the same audience gets plus its sequence
   number. Sent when the socket holds no base (just connected, or asked to
-  resync), when the list gained or reordered a row, when an envelope field
-  appeared or went away, and when the delta would be over half the full frame.
+  resync), when the list gained or reordered a row (for a ``slot_diff.1``-only
+  socket; see ``added`` below), when an envelope field appeared or went away, and
+  when the delta would be over half the full frame.
 - ``{"type": "slots_diff", "data": {"base", "rows", "removed", "envelope",
   "seq"}}``: what changed since list ``base``. A ``rows`` entry is
   ``{"key", "row": {...}}``, the whole changed row. ``removed`` names rows that
-  left, ``envelope`` the envelope fields whose value moved. A list where nothing
+  left, ``envelope`` the envelope fields whose value moved. A socket that also
+  declares ``slot_diff.2`` (``SLOT_DIFF_ADDS_WS_FLAG``) gets ``added``: rows that
+  joined the end of the list, in order (a new slot is appended to ``_slots``; a row
+  taken out and put back is in ``removed`` and in ``added``). Any other reorder
+  is a full frame. A list where nothing
   changed is still sent, as an empty delta, because the client runs its per-list
   reconciles on every list it receives.
 
 The client rebuilds the list from the last one it received: unchanged rows as they
-were, a changed row as given. That is the list the full frame would have carried,
+were, a changed row as given, then the added rows. That is the list the full frame would have carried,
 value for value, so it goes through the same list handler. A delta whose ``base``
 is not the list the client holds asks for a resync (the ``slots_resync`` message,
 answered by :func:`answer_resync`), and the client ignores deltas until the
@@ -48,7 +53,12 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_SEQ_KEY, SLOT_DIFF_WS_FLAG
+from kiro_crew.dashboard.websocket_hub import (
+    SLOT_DIFF_ADDS_WS_FLAG,
+    SLOT_DIFF_SEQ_KEY,
+    SLOT_DIFF_WS_FLAG,
+)
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
@@ -232,7 +242,19 @@ def send_slot_diffs(
     base = bases.get(view)
     diff_msg: str | None = None
     reason = "no_base"
-    if base is not None:
+    # Added rows in a delta (``slot_diff.2``) are Runtime Fabric behaviour; with the
+    # fabric off no socket carries that flag and a list that gained a row is a full frame.
+    adds: tuple[str | None, str] | None = None
+    if runtime_fabric_on():
+        from kiro_crew.fabric_slots_diff import (  # noqa: PLC0415 -- on only
+            delta_messages,
+            pick_adds,
+        )
+
+        diff_msg, reason, adds = delta_messages(
+            base, seq, keys, texts, envelope_texts, full_len, _MAX_DIFF_SHARE
+        )
+    elif base is not None:
         delta = _delta(base, keys, texts, envelope_texts)
         if isinstance(delta, str):
             reason = delta
@@ -247,7 +269,9 @@ def send_slot_diffs(
         if not _allowed(state, ws, view, rows):
             continue
         held = ws.get(SLOT_DIFF_SEQ_KEY)
-        if diff_msg is not None and base is not None and held == (view, base.seq):
+        if adds is not None and ws.get(SLOT_DIFF_ADDS_WS_FLAG) is True:  # on only
+            msg = pick_adds(adds, base, view, held, full_msg)
+        elif diff_msg is not None and base is not None and held == (view, base.seq):
             msg = diff_msg
         else:
             msg = full_msg

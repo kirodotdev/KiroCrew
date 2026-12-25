@@ -79,10 +79,13 @@ from kiro_crew.acp.session_handle import (
     _load_watchdog_settings,
     advertised_models_from_session,
 )
-from kiro_crew.acp.session_handle_agent_turns import frame_queue_for
+from kiro_crew.acp.session_handle_agent_turns import frame_queue_for, new_session_queue
 from kiro_crew.acp.session_handle_model_selection import START_WAIT_END
 from kiro_crew.acp.session_handle_runtime_contract import host_refused
+from kiro_crew.acp.session_handle_watchdog import start_watchdog_settings
+from kiro_crew.acp.session_late_probe import _close_late_probe
 from kiro_crew.acp.session_mcp import session_mcp_server_is_disabled
+from kiro_crew.acp.session_mode_refusal import _known_mode_refusal
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
@@ -96,7 +99,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
-from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS, ACP_BACKENDS_SCOPED_LAZY_MCP
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
 from kiro_crew.bot_chat_ending_fence import (
     abandoned_start,
@@ -105,8 +108,10 @@ from kiro_crew.bot_chat_ending_fence import (
     runtime_session_start,
 )
 from kiro_crew.config import live
-from kiro_crew.dashboard.side_readonly_spec import kas_offered, unavailable_mode_explanation
+from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.mcp_gateway.manager_http_regrant import note_http_start, revoked_on_failed_start
 from kiro_crew.mcp_gateway.session_servers import attach_stub_start_priority
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import START_QUEUE_SESSION_NEW, StartPriority, notify_start_queue
@@ -171,6 +176,9 @@ def _add_start_phase(phases: dict[str, float] | None, name: str, started: float)
     *phases* is the provider start's map, one ``kirocrew.session.startup.duration``
     point per entry, or a step map merged into it later; ``None`` times nothing.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
+    turn_timing.fabric_start_step(name, started)
     if phases is not None:
         phases[name] = phases.get(name, 0.0) + (time.monotonic() - started) * 1000.0
 
@@ -280,6 +288,7 @@ def _close_abandoned_new(
 
 @runtime_session_start
 @retried_over_loopback
+@revoked_on_failed_start
 async def create_session(
     self: AcpRuntime,
     cwd: str | Path | None = None,
@@ -381,6 +390,8 @@ async def create_session(
     documents its context records;
     ``.agents`` and ``.steering`` are near zero on Kiro CLI, which does that work at spawn.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     if memory_mode not in {"persistent", "incognito", "temporary"}:
         raise ValueError("Invalid session memory mode")
     if self._harness.per_session_state and harness_state is None:
@@ -409,6 +420,7 @@ async def create_session(
             phases=phases,
         )
     compose_t0 = time.monotonic()
+    _prep_window = turn_timing.prep_window_open()
     agent = await self._source_agent(agent)
     if memory_mode != "persistent":
         # A mixed runtime cannot attribute every raw diagnostic frame to a
@@ -449,6 +461,7 @@ async def create_session(
     spec_dropped: tuple[PrunedServer, ...] = ()
     # A KAS session's stub names, set beside its one overlay lookup.
     worker_stubs: frozenset[str] | None = None
+    spec_side: frozenset[str] = frozenset()
     member_withheld = False
     compose_steps: dict[str, float] = {}
     compose_mcp_t0 = time.monotonic()
@@ -523,11 +536,17 @@ async def create_session(
             # of exactly the session token; stamp them when the priority can
             # reach the stub without a second env pair.
             pooled = attach_stub_start_priority(pooled, start_priority)
+            if runtime_fabric_on():
+                from kiro_crew.acp import fabric_runtime_session_create as fabric  # noqa: PLC0415
+
+                spec_side, pooled = await fabric.placed_pooled_servers(
+                    self, pooled, agent or self._agent, start_priority, session_key or ""
+                )
             mcp_servers = await self._unpooled_control_planes(
                 pooled, agent or self._agent, session_work_dir
             )
             worker_stubs = _kas_worker_stub_names(
-                self.acp_backend, pool_agent, session_key or "", pooled
+                self.acp_backend, pool_agent, session_key or "", pooled, spec_side
             )
             mcp_servers, stub_token = await self._own_stub_session(
                 mcp_servers, session_key, session_work_dir
@@ -676,6 +695,10 @@ async def create_session(
         user_servers=kas_extras.hoist_user_servers,
         registry_pointers=kas_extras.hoist_registry_pointers,
     )
+    if self.acp_backend in ACP_BACKENDS_SCOPED_LAZY_MCP and runtime_fabric_on():
+        from kiro_crew.acp import fabric_runtime_session_create as fabric  # noqa: PLC0415
+
+        kas_agents, mcp_servers = await fabric.scoped_kas(kas_agents, mcp_servers, session_key)
     # The host's last word on its own tool surface. A host that reads an
     # agent spec passes the list straight back; one that has nothing else
     # describing its tools narrows it to the transports it advertised at
@@ -798,6 +821,10 @@ async def create_session(
         from kiro_crew.agent_sdk.project_mcp_holds import hold_session_params
 
         params = await hold_session_params(self.acp_backend, active_agent, params)
+    if runtime_fabric_on():
+        from kiro_crew.session_scratch_fabric import with_session_scratch  # noqa: PLC0415
+
+        params = await with_session_scratch(self, params, session_key)
     # The policy the session was actually asked for, which KAS must acknowledge.
     kas_memory_mode = kas_memory.sent_memory_mode(params)
 
@@ -832,6 +859,7 @@ async def create_session(
         _add_start_phase(compose_steps, "session_new.compose.steering", compose_steering_t0)
 
     budget = await self._session_start_budget()
+    turn_timing.prep_window_close(_prep_window)
     # KAS itself holds session/new while a server the array asks it to wait for
     # connects; only that request's own timeout grows by it.
     session_new_budget = budget + waited_start_secs(params)
@@ -851,11 +879,12 @@ async def create_session(
         # right after the answer (the rest of session setup is not what the
         # gate protects), on a timeout by the collector that now owns the
         # request, on any other failure here.
-        gate = await (
-            runtime_start.bg_runtime_session_start_gate()
-            if bg_runtime_start
-            else runtime_start.session_start_gate()
-        )
+        if bg_runtime_start:
+            gate = await runtime_start.bg_runtime_session_start_gate()
+        elif runtime_fabric_on():
+            gate = runtime_start.runtime_session_start_gate(self)
+        else:
+            gate = await runtime_start.session_start_gate()
         notify_start_queue(logger, on_gate_queued, START_QUEUE_SESSION_NEW)
         permit = await gate.acquire(start_priority)
         try:
@@ -993,6 +1022,7 @@ async def create_session(
             consumed_spec=consumed_spec,
             mirror_used=mirror_used,
             ref_spec=ref_spec,
+            scope=getattr(mirrored, "ref_scope", (None, False)),
             mcp_json=mcp_json,
             pruned=pruned,
             spec_dropped=spec_dropped,
@@ -1077,6 +1107,7 @@ async def create_session(
             consumed_spec=consumed_spec,
             mirror_used=mirror_used,
             ref_spec=ref_spec,
+            scope=getattr(mirrored, "ref_scope", (None, False)),
             mcp_json=mcp_json,
             pruned=pruned,
             spec_dropped=spec_dropped,
@@ -1186,6 +1217,7 @@ def _collect_late_start(
     consumed_spec: Any = None,
     mirror_used: bool = False,
     ref_spec: Any,
+    scope: tuple[tuple[str, ...] | None, bool] = (None, False),
     mcp_json: tuple[str, ...] = (),
     pruned: PruneResult | None = None,
     spec_dropped: tuple[PrunedServer, ...] = (),
@@ -1294,6 +1326,7 @@ def _collect_late_start(
                 consumed_spec=consumed_spec,
                 mirror_used=mirror_used,
                 ref_spec=ref_spec,
+                scope=scope,
                 mcp_json=mcp_json,
                 pruned=pruned,
                 spec_dropped=spec_dropped,
@@ -1375,6 +1408,7 @@ async def _finish_create_session(
     consumed_spec: Any = None,
     mirror_used: bool = False,
     ref_spec: Any,
+    scope: tuple[tuple[str, ...] | None, bool] = (None, False),
     mcp_json: tuple[str, ...] = (),
     pruned: PruneResult | None = None,
     spec_dropped: tuple[PrunedServer, ...] = (),
@@ -1412,6 +1446,9 @@ async def _finish_create_session(
     ``session_new.mode`` and ``.mcp_ready`` steps (:func:`create_session`); an
     adoption passes none.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
+    _t_register = time.monotonic()
     # Register the session's queue, and its MCP report with it: no await in
     # between, so a frame that reaches the queue has reached the report.
     report = self._open_mcp_report(session_id, mcp_servers)
@@ -1436,6 +1473,7 @@ async def _finish_create_session(
     queue: asyncio.Queue[JsonRpcMessage | None] = frame_queue_for(
         self._harness.per_session_state, kas_jobs
     )
+    queue = new_session_queue(self, kas_jobs, queue)
     self._session_queues[session_id] = queue
     self._session_cwds[session_id] = str(session_work_dir)
     for msg in buffered_init:
@@ -1451,7 +1489,7 @@ async def _finish_create_session(
     # identity is canonical (a cfg.agents key) — the kiro ``agent`` name
     # is a different namespace and is not stored on the handle.
     _crew = crew_agent if crew_agent is not None else self._crew_agent
-    _wd = await asyncio.to_thread(_load_watchdog_settings, _crew)
+    _wd = await start_watchdog_settings(_load_watchdog_settings, _crew)
     handle = AcpSessionHandle(
         session_id=session_id,
         queue=queue,
@@ -1468,6 +1506,7 @@ async def _finish_create_session(
     # The token this session's stubs carry, so a later claim (warm-pool
     # rekey) can name THIS session instead of every session on the runtime.
     handle.stub_session_token = stub_token
+    note_http_start(self, handle, stub_token, request_sent_at)
     # The set the request carried, for a live MCP re-inject; "" on an adoption.
     handle.mcp_projection_fingerprint = mcp_fingerprint
     # A later load of this session then replaces its loopback record, not adds one.
@@ -1541,7 +1580,13 @@ async def _finish_create_session(
     except Exception:
         await self.terminate_session(session_id)
         raise
-    self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, mcp_servers, mcp_json)
+    if not runtime_fabric_on():
+        self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, mcp_servers, mcp_json)
+    else:
+        # A worker's MCP selection narrows what its refs are judged against.
+        self._guard_unresolved_mcp_refs(
+            handle, ref_spec, active_agent, mcp_servers, mcp_json, ref_scope=scope
+        )
     # How the session's stdio servers were launched, from the spec and array
     # already in hand: the watchdog's remote_flat scan finds the in-flight
     # tool's own server process by it. In-memory, so no scheduling point.
@@ -1571,6 +1616,7 @@ async def _finish_create_session(
     # Guard (A2) runs FIRST: the guard below never sees the agent `--agent`
     # selected, which on kiro-cli is every ordinary session's agent. See
     # _verify_spawn_agent_active.
+    turn_timing.fabric_phase("session_register", (time.monotonic() - _t_register) * 1000.0)
     await self._verify_spawn_agent_active(session_id, resp, override=agent)
     # The agent to ACTIVATE. An explicit request always applies. When a KAS
     # custom agent was injected (``kas_agents`` non-empty) the runtime
@@ -1778,65 +1824,6 @@ async def _finish_create_session(
     self._unclaimed_new_sessions.discard(session_id)
     logger.info("Created session %s on runtime PID %d", session_id, self._pid or 0)
     return handle
-
-
-def _known_mode_refusal(
-    runtime: AcpRuntime, agent: str, kas_agents: list[dict[str, Any]] | None
-) -> tuple[str, str] | None:
-    """``(cause, remedy)`` when Kiro Crew itself knows why *agent* is not a mode, else ``None``.
-
-    Two causes are known without reading the agent file again:
-
-    * Crew sent *agent*'s definition with this session (KAS), so the engine did
-      not read any file. It leaves out a definition its schema rejects, and says
-      nothing about which field.
-    * The kiro-cli skill view refused the agent (``NativeSkillProjection.errors``),
-      for example because it maps skills and withholds ``skill_search``. That
-      sentence is the reason, and the file itself parses.
-
-    ``None`` sends the caller to :func:`unavailable_mode_explanation`. Blocking
-    (the KAS-offered read): run it off the event loop.
-    """
-    if kas_agents and any(isinstance(a, dict) and a.get("id") == agent for a in kas_agents):
-        return (
-            "Kiro Crew sent its definition with this session, but the engine did not "
-            "register it: the engine leaves out a definition whose fields do not match "
-            "its agent format, without naming the field.",
-            "Check that each field of the agent file has the type the agent format "
-            "documents (for example, excludedTools is a list of names), then start a "
-            "new session.",
-        )
-    projection = getattr(runtime, "_native_skill_projection", None)
-    errors = getattr(projection, "errors", None)
-    if projection is None or not isinstance(errors, dict) or agent not in errors:
-        return None
-    try:
-        projection.agent(agent)
-    except ValueError as exc:
-        return (
-            f"Kiro Crew's skill view refused it: {exc}.",
-            (
-                "Drop the agent's skill:// resources, or spawn it with backend 'kas'."
-                if kas_offered()
-                else "Drop the agent's skill:// resources."
-            ),
-        )
-    return None
-
-
-async def _close_late_probe(runtime: AcpRuntime, answer: asyncio.Future[Any]) -> None:
-    """Tear down the session an abandoned entitlement probe's ``session/new`` created.
-
-    No handle, collector or record holds the probe's id, so nothing else closes it.
-    The id is checked here, with no await before the teardown, so a session
-    registered after the answer landed is never closed.
-    """
-    if answer.cancelled() or answer.exception() is not None:
-        return  # no answer, or the host refused: no session was created
-    resp = answer.result()
-    session_id = str(resp.get("sessionId") or "") if isinstance(resp, dict) else ""
-    if session_id and session_id not in runtime._session_queues:
-        await runtime._teardown_late_session(session_id)
 
 
 async def _probe_answer(runtime: AcpRuntime, sending: Awaitable[dict[str, Any]]) -> dict[str, Any]:

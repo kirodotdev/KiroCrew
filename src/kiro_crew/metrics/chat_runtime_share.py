@@ -4,7 +4,8 @@ The ``chat_runtime_sharing`` feature preview places several dashboard chats on o
 agent process. Before it can be on by default, a week of numbers has to answer four
 questions: how many gateways turned it on, how many processes and how much memory
 it saved, whether a chat's turn starts later when it shares a process, and how many
-chats one crash takes down. These instruments answer them and nothing else.
+chats one crash takes down. These instruments answer them and nothing else. With the
+runtime fabric on, sharing follows the fabric's switch, frozen at gateway start, instead.
 
 =================================================  =======  ======================================
 name                                               kind     attributes
@@ -31,8 +32,9 @@ way every other switch reports adoption.
 **Every attribute value is closed.** Each set is a tuple below, and every input
 outside it maps to :data:`OTHER`. No session key, pid, path, model id, prompt or
 config value reaches an attribute. ``tenants`` is the chat lease count on the
-process, bucketed to ``0`` / ``1`` / ``2`` / ``3`` / ``4-7`` / ``8-10`` / ``11+``:
-``0`` is a turn whose
+process, bucketed to ``0`` / ``1`` / ``2`` / ``3`` / ``4-7`` / ``8-10`` / ``11+`` (with
+the runtime fabric on, :data:`FABRIC_TENANT_BUCKETS`: ``11-32`` / ``33-64`` / ``65+`` in
+place of ``11+``): ``0`` is a turn whose
 session holds no chat lease on its process (a subagent on its host chat's process, or
 a background runtime), ``1`` is a chat
 alone on its process (unshared, or a shared process with one tenant left), and
@@ -58,9 +60,10 @@ import logging
 import math
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.events import emit_counter
 from kiro_crew.metrics.harness import ATTR_HARNESS, harness_for_backend
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, outstanding_leases
+from kiro_crew.runtime_ownership import outstanding_leases, table
 
 if TYPE_CHECKING:
     from opentelemetry.metrics import CallbackOptions, Meter, Observation
@@ -131,13 +134,45 @@ REFUSAL_REASONS: tuple[str, ...] = (
     "auto_permission_mode",
 )
 
+#: The same with the runtime fabric on: plus the refusals only the fabric gives
+#: (``test_fabric_session_verdict.py`` reads the codes from the source and fails on one
+#: missing here).
+FABRIC_REFUSAL_REASONS: tuple[str, ...] = REFUSAL_REASONS + (
+    "same_name_mcp_unrecorded",
+    "harness_version_unrecorded",
+    "harness_below_recorded_floor",
+    "session_masks_unreadable",
+    "shared_crew_hard_limits",
+    "session_engine_native",
+)
+
 #: ``8-10`` holds the default per-process cap
 #: (``agent.chat_runtime_sharing_max_sessions``, 10), so a full process reads apart
 #: from a half-full one; ``11+`` is only reachable with a raised cap.
 TENANT_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4-7", "8-10", "11+")
 
 #: ``(upper edge INCLUSIVE, name)`` for every tenant bucket above ``3``.
-_TENANT_RANGES: tuple[tuple[int, str], ...] = ((7, "4-7"), (10, "8-10"))
+_MAIN_TENANT_RANGES: tuple[tuple[int, str], ...] = ((7, "4-7"), (10, "8-10"))
+
+#: The buckets a gateway with the runtime fabric on reports: its caps reach 64 and more.
+FABRIC_TENANT_BUCKETS: tuple[str, ...] = (
+    "0",
+    "1",
+    "2",
+    "3",
+    "4-7",
+    "8-10",
+    "11-32",
+    "33-64",
+    "65+",
+)
+
+_TENANT_RANGES: tuple[tuple[int, str], ...] = (
+    (7, "4-7"),
+    (10, "8-10"),
+    (32, "11-32"),
+    (64, "33-64"),
+)
 
 #: The kind of session tree a placed chat's process serves: a Bot's tree (every
 #: session a Bot opened, under its member identity) or any other chat tree.
@@ -165,7 +200,14 @@ RSS_BUCKET_EDGE_MB: tuple[tuple[int, str], ...] = (
 )
 RSS_BUCKETS: tuple[str, ...] = tuple(n for _, n in RSS_BUCKET_EDGE_MB) + ("gt_8g",)
 
-RECLAIM_REASONS: tuple[str, ...] = ("rss",)
+RECLAIM_REASONS: tuple[str, ...] = (
+    "rss",
+    "age",
+    "unconfirmed_close",
+    "mcp_init",
+    "start_timeout",
+    "sign_in",
+)
 
 BOOL_VALUES: tuple[str, ...] = ("true", "false")
 
@@ -194,16 +236,18 @@ def _number(value: Any) -> float | None:
 
 
 def tenants_bucket(count: Any) -> str:
-    """A chat lease count as a member of :data:`TENANT_BUCKETS`, else ``other``."""
+    """A chat lease count as a member of :data:`TENANT_BUCKETS` (with the runtime fabric
+    on, :data:`FABRIC_TENANT_BUCKETS`), else ``other``."""
     n = _number(count)
     if n is None or n < 0:
         return OTHER
     if n < 4:
         return str(int(n))
-    for edge, name in _TENANT_RANGES:
+    fabric = runtime_fabric_on()
+    for edge, name in _TENANT_RANGES if fabric else _MAIN_TENANT_RANGES:
         if n <= edge:
             return name
-    return "11+"
+    return "65+" if fabric else "11+"
 
 
 def delay_bucket(seconds: Any) -> str:
@@ -262,7 +306,7 @@ def chat_leases_on(runtime: Any, session_key: Any = "") -> int:
         if not isinstance(session_key, str) or not session_key:
             return 0
         pid = getattr(runtime, "pid", None)
-        if not isinstance(pid, int) or session_key not in RUNTIME_OWNERSHIP.lease_keys_on_pid(pid):
+        if not isinstance(pid, int) or session_key not in table().lease_keys_on_pid(pid):
             return 0
         return int(outstanding_leases(runtime))
     except Exception:  # noqa: BLE001 -- a read for telemetry never breaks a turn
@@ -278,7 +322,7 @@ def on_shared_process(runtime: Any) -> bool:
     only its own session's registration lease names.
     """
     try:
-        return RUNTIME_OWNERSHIP.placed_by_sharing(runtime)
+        return table().placed_by_sharing(runtime)
     except Exception:  # noqa: BLE001 -- a read for telemetry never breaks a turn
         logger.debug("shared process read failed", exc_info=True)
         return False
@@ -300,7 +344,11 @@ def record_refused(reason: Any, *, backend: Any = None) -> None:
         PLACED,
         {
             "outcome": "refused",
-            "reason": _closed(reason, REFUSAL_REASONS),
+            "reason": (
+                _closed(reason, FABRIC_REFUSAL_REASONS)
+                if runtime_fabric_on()
+                else _closed(reason, REFUSAL_REASONS)
+            ),
             "tenants": NONE,
             "tree": NONE,
             ATTR_HARNESS: harness_for_backend(backend),
@@ -332,7 +380,13 @@ def record_rss_sample(*, tenants: Any, rss_mb: Any) -> None:
 
 
 def record_reclaimed(reason: str) -> None:
-    """A shared process was closed to new chats so it drains (over its RSS ceiling)."""
+    """A shared process was closed to new chats so it drains.
+
+    *reason*: over its RSS ceiling (``rss``), past its age ceiling (``age``), a
+    co-tenant's close the host did not confirm (``unconfirmed_close``), a join's session
+    start that failed MCP init (``mcp_init``) or timed out (``start_timeout``) there, or a
+    mid-session MCP sign-in the engine opened that did not finish (``sign_in``).
+    """
     emit_counter(RECLAIMED, {"reason": _closed(reason, RECLAIM_REASONS)})
 
 
@@ -418,7 +472,7 @@ def read_census(
     if not _in_use:
         return None
     if entries is None:
-        entries = RUNTIME_OWNERSHIP.keyed_lease_counts
+        entries = table().keyed_lease_counts
     counts = [int(n) for n in entries() if n > 0]
     return len(counts), sum(counts)
 

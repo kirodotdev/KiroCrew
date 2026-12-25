@@ -25,6 +25,17 @@ from mcp_launch_approval_helpers import (  # noqa: F401 -- the fixture is reques
 from kiro_crew.config.integration_sections import _resolve_stub_servers
 from kiro_crew.mcp_gateway import rewriter
 
+
+def _resolve_unshared(data):
+    """The resolver with sharing off unless *data* says otherwise.
+
+    With sharing on (the default) the control plane and its followers join the
+    set; these tests are about the roster and the operator's decisions, so they
+    state sharing off and the control-plane rule is tested on its own.
+    """
+    return _resolve_stub_servers({"enabled": False, **data} if isinstance(data, dict) else data)
+
+
 #: Opts this module out of the conftest fixture that approves every gatewayd launch.
 ENFORCE_LAUNCH_APPROVAL = True
 
@@ -99,7 +110,7 @@ def _boot_rewrite(tmp_path, agents):
     ],
 )
 def test_a_server_that_uses_the_folder_is_never_in_the_routed_set(section, expected):
-    assert _resolve_stub_servers(section) == expected
+    assert _resolve_unshared(section) == expected
 
 
 @pytest.mark.asyncio

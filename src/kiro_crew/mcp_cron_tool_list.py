@@ -652,5 +652,7 @@ SERVER = StdioServer(
     advertise_caller_identity=True,
     error_prefix_is_error=True,
     instructions=_INSTRUCTIONS,
+    # One backend serves every session: each call runs off the tool thread.
+    offload_calls=True,
     before_first_request=_redeem_pickup,
 )

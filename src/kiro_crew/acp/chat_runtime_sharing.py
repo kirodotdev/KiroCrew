@@ -55,6 +55,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CHAT_RUNTIME_SHARING,
     CHAT_RUNTIME_SHARING_HARNESSES,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP
 
@@ -92,6 +93,8 @@ def chat_runtime_sharing_enabled(cfg: Any) -> bool:
     preview switch: an LTS build reads every preview as off, so a stored ``true``
     carried over from another build never shares a process there.
     """
+    if runtime_fabric_on():
+        return True
     from kiro_crew.edition_locks import feature_previews
 
     previews = feature_previews(getattr(getattr(cfg, "dashboard", None), "feature_previews", None))
@@ -118,6 +121,12 @@ def engine_shares_chats(version: str | None) -> bool:
     True only for a readable version at or above :data:`KAS_CHAT_SHARING_MIN_ENGINE`.
     An unknown version is False: absence of evidence keeps one process per chat.
     """
+    if runtime_fabric_on():
+        from kiro_crew.acp.chat_runtime_sharing_fabric import (  # noqa: PLC0415 -- on only
+            engine_shares_chats as on,
+        )
+
+        return on(version)
     from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
 
     parsed = parse_kiro_cli_version(version) if version else None

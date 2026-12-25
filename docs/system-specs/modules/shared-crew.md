@@ -75,6 +75,10 @@ else is 400 `invalid_body`. Each PUT is written to the SEL
 Connected computers are off while Shared Crew is on, because ownership checks do
 not yet prevent a teammate's chat from reaching another person's computer.
 
+With the runtime fabric on, chat runtime sharing puts the owner's and every
+admitted teammate's chats in one pool of agent processes, as one person's chats
+share, unless `hard_limits` is on ([runtime-ownership](runtime-ownership.md), "Who shares").
+
 `GET /api/shared-crew/capabilities` reports the gate as `shared_crew_preview` (true or false).
 Each field's help in the Settings schema says it needs Shared Crew turned on in Feature Previews.
 
@@ -127,7 +131,7 @@ Evidence, strongest first (`identity.derive_principal`):
 | Tailnet peer on the direct tailnet listener, admitted by daemon `whois` of its own TCP `ip:port` (`tailnet_direct.DirectGate`) | `human` keyed by tailnet login (the stable user id is an alias); `machine` keyed by node for a tagged node | `tailscale_listener` |
 | Tailnet peer reaching a widened bind on its tailnet address, no forwarding header, resolved by daemon `whois` of the socket address (`tailnet.resolve_direct_peer`) | `human` keyed by tailnet login; `machine` keyed by node | `tailscale_direct` |
 | A request on the SSM listener's loopback port, admitted by a Crew invite (`dashboard.ssm_gate`) | `human` keyed by the invite id | `ssm_invite` |
-| Loopback socket with no forwarding header at all | `human`, the local operator, keyed by the token subject; labelled `owner.owner_name` when the subject is one of the owner's (see Owner label) | `local_operator` |
+| Loopback socket with no forwarding header at all, or the gateway's `AF_UNIX` socket from a peer the kernel confirms runs as this user (`kirocrew chat`; `identity._unix_peer_is_self`) | `human`, the local operator, keyed by the token subject; labelled `owner.owner_name` when the subject is one of the owner's (see Owner label) | `local_operator` |
 | Anything else auth admitted | `Principal.unknown()` | `none` |
 
 A relayed principal's email and name are display only. Its display `login` is always
@@ -1139,7 +1143,12 @@ values stay Unattributed instead (`attribution._owner_fallback_for_slot`,
 channel-origin session (a `channel_origin` flag, a live channel session key, its
 persisted filename-stem spelling, the pre-migration bare Slack `thread_ts` stem, or
 a `linked_session_key` in any of those shapes), which a teammate may have started
-on Slack or Discord. The session
+on Slack or Discord. With the runtime fabric on, so does a session another session
+opened (`created_by` names one: `session_create`, `work_dispatch`), so a worker reads
+the same before and after a restart, in the history list and once reopened from it. A
+reopen does not take `created_by` back as ownership; its label, and the trigger it
+names, then come from the claim on `_saved_created_by` (`attribution._creator_claim`),
+which no gate reads. The session
 list's `mine` filter includes legacy sessions for the owner (under any of the
 owner's ids, `owner.viewer_ids`), `unattributed` excludes them, and People counts
 them to the owner.
@@ -1855,6 +1864,14 @@ racing the release lands in the instance slice. A shared session's runtime is on
 stays in the slice of the initiator whose turn started it; later turns by others are
 bounded by admission counts, not that slice.
 
+With the runtime fabric on, an engine several chats may join starts in the instance
+slice instead, whoever opens it first (`providers.chat_share_fabric`, `principal_scope(None)`
+around its launch): one person's `principal_memory_max_mb` must not end the turns of
+everyone else on it. A process sits in one cgroup, so a person's slice then bounds only
+the engines that serve their chats alone; the instance slice keeps every ceiling it has,
+and admission still counts turns per person. The work record still names the person's
+slice as `containment_unit`.
+
 The guarantee is `best_effort` and is reported that way: the kernel enforces the
 CPU, memory and pids ceilings for cooperative or buggy work, but every runtime runs as
 the gateway's uid, which can reach the user bus and the delegated subtree, so
@@ -1881,6 +1898,12 @@ gate). With it off the gate admits and the capacity answer says what holds.
 `admission_enabled` off and `hard_limits` on, nothing would apply them, so the
 gateway fails closed with `admission_disabled` (every admission and every runtime
 start refused, logged at ERROR at start) rather than running unlimited.
+
+With the runtime fabric on, `hard_limits` also keeps every session off shared engines,
+since a shared engine runs in the instance slice: the placement refuses it
+(`shared_crew_hard_limits`), and each start gets an engine of its own in its person's
+slice, under main's limits. An engine already shared when `hard_limits` is turned on
+keeps the chats it has until they end.
 
 ### Defaults and API
 
@@ -2858,6 +2881,8 @@ Principal slices are runtime-only systemd units and disappear with the user sess
 
 Known limits. Containment is `best_effort`: runtimes share the gateway's uid. IO is not
 limited, and disk is accounting of accepted request bytes, not a filesystem quota. A
-shared session's runtime stays in its first initiator's slice. Channel senders are
+shared session's runtime stays in its first initiator's slice; with the runtime fabric on,
+a person's CPU, memory and task ceilings do not reach turns on a shared engine, which
+runs in the instance slice (Containment, above). Channel senders are
 Unknown. The internal one-shot helpers and the CLI's own processes in the table in
 section 1 bypass fair admission.

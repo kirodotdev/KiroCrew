@@ -35,6 +35,7 @@ in the **same commit** when you change what it documents.
 | If you are touching… | Read first |
 |---|---|
 | `platform/`, editions, CPP seam, governance | [platform-context](docs/system-specs/modules/platform-context.md) + [governance](docs/system-specs/modules/governance.md) |
+| the Runtime Fabric switch: a `*_fabric.py` module (`*/*_fabric.py`, `*/*/*_fabric.py` in a package), its guards `scripts/rf_switch_guards*.py`, their data and tests `test/runtime_fabric_*` | [platform-context § Runtime Fabric switch](docs/system-specs/modules/platform-context.md#runtime-fabric-switch) |
 | `security/`, `hooks.py`, `hook_runtime/`, denied commands, sensitive paths | [security](docs/system-specs/modules/security.md) + [sel](docs/system-specs/modules/sel.md) |
 | `config/` — the live watcher, `restart=True` marks, appliers, `config.json` writes | [config](docs/system-specs/modules/config.md) |
 | the security model as a whole, threat boundaries | [security-deep-dive](docs/architecture/security-deep-dive.md) |
@@ -49,7 +50,7 @@ in the **same commit** when you change what it documents.
 | sessions, slots, session keys, PIDs | [session](docs/system-specs/modules/session.md) + [history](docs/system-specs/modules/history.md) |
 | the crew log: `crew_log/`, a fold, a carry, a savepoint, any code that reads a unit's entries | [crew-log-projection](docs/system-specs/modules/crew-log-projection.md) (the [delta-only rule](docs/system-specs/modules/crew-log-projection.md#41-read-budget)) + [Crew log reads](#crew-log-reads-continue-from-the-watermark) |
 | `shared_crew/`, attributing work to a person, per-person fair admission, presence, shared approvals | [shared-crew](docs/system-specs/modules/shared-crew.md) |
-| killing a runtime, leases and tenancies, sweeps and reapers, `runtime_ownership.py`, `runtime_reconcile.py`, the kill paths of `session_pid.py` and its `session_pid_*.py` owners | [runtime-ownership](docs/system-specs/modules/runtime-ownership.md) |
+| killing a runtime, leases and tenancies, sweeps and reapers, `runtime_ownership.py` and its `runtime_ownership_*.py` owners, `runtime_reconcile.py`, the kill paths of `session_pid.py` and its `session_pid_*.py` owners | [runtime-ownership](docs/system-specs/modules/runtime-ownership.md) |
 | session summaries, the chat summary panel, intent extraction | [session-summary](docs/system-specs/modules/session-summary.md) |
 | memory, embeddings, vectors, lessons, skills, hooks | [memory-skills-hooks](docs/system-specs/modules/memory-skills-hooks.md) |
 | `context.py`, `context_blocks.py`, `context_assembly/`, what reaches the model's context | [context-management](docs/architecture/context-management.md) + [memory-skills-hooks: Context Builder](docs/system-specs/modules/memory-skills-hooks.md#context-builder-contextpy) (module ownership) |

@@ -17,6 +17,7 @@ import asyncio
 import functools
 from typing import TYPE_CHECKING, Any, Collection
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kas_record_retirement import never_prompted_session, retire_never_prompted
 from kiro_crew.metrics.sessions import (
     END_REASON_RETIRED,
@@ -548,6 +549,18 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         # cancellation reaches, so that would turn one orderly close into a
         # burst of sessions the next boot reports as crashed.
         await record_sessions_ended(sessions, end_reason=END_REASON_SHUTDOWN)
+
+    if runtime_fabric_on():  # after the records above, which a caller's deadline must not cut
+        from kiro_crew import runtime_spare  # noqa: PLC0415 -- on only
+        from kiro_crew.runtime_ownership import table  # noqa: PLC0415
+
+        try:
+            await runtime_spare.kill_spares(table())  # type: ignore[arg-type]  # on: the fabric's table
+        except Exception:
+            logger.debug("close_all: warm spare kill failed", exc_info=True)
+        from kiro_crew.sandbox_slice_fabric import give_back_at_stop  # noqa: PLC0415
+
+        await give_back_at_stop()
 
     # Provider shutdown can enqueue multiple blocking process-maintenance
     # jobs, so the fan-out stays bounded.

@@ -111,6 +111,7 @@ from kiro_crew.agent_sdk.tool_search import (  # noqa: F401
 from kiro_crew.atomic_write import atomic_write  # noqa: F401
 from kiro_crew.config.paths import kiro_sessions_dir  # noqa: F401
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS  # noqa: F401
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.effort import (  # noqa: F401
     EFFORT_LEVELS,
     effort_settings_key,
@@ -934,6 +935,23 @@ class AcpProvider(LLMProvider):
         if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
             from kiro_crew.acp.kas_subagent_sharing import runtime_hosts_subagents
 
+            if runtime_fabric_on():
+                # Deliberate difference from main: a process that serves several chats
+                # (``chat_runtime_sharing``) hosts its chats' sub-agents too. Main
+                # refuses it (``chat_shared``) because there a chat's process is
+                # normally its own; on this line chats share one by default, keyed to
+                # one trust scope (``ChatRuntimeKey``), so the refusal would give every
+                # sub-agent of a pooled chat a process of its own. Every other refusal
+                # of ``runtime_hosts_subagents`` applies unchanged. The module
+                # docstrings of ``kas_subagent_sharing`` and ``workflows.shared_nodes``
+                # are main's and still list "serves no other chat" as a condition:
+                # this is the one condition left out here, so a sub-agent or a step
+                # takes a process its chat shares. The condition still holds for one the
+                # engine would start MCP servers for itself, asked where its agent is
+                # known (``fabric_session_verdict.child_may_ride``). Its user servers still join its
+                # chat's by the engine's dedupe that docstring describes, because it
+                # takes its chat's scope (``kas_mcp_session_scope.share_parent_scope``).
+                return runtime_hosts_subagents(getattr(self._client, "_runtime", None))
             return runtime_hosts_subagents(
                 getattr(self._client, "_runtime", None),
                 chat_shared=getattr(self._client, "_shared_runtime", False) is True,
@@ -947,6 +965,11 @@ class AcpProvider(LLMProvider):
         if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
             from kiro_crew.acp.kas_subagent_sharing import subagent_host_refusal
 
+            if runtime_fabric_on():
+                # The same deliberate difference as ``is_session_sharing_eligible``: a
+                # process that serves several chats hosts their sub-agents, so the reason
+                # is asked without ``chat_shared`` and says "" exactly when that says True.
+                return subagent_host_refusal(getattr(self._client, "_runtime", None))
             return subagent_host_refusal(
                 getattr(self._client, "_runtime", None),
                 chat_shared=getattr(self._client, "_shared_runtime", False) is True,
@@ -1488,8 +1511,12 @@ class AcpProvider(LLMProvider):
             return None
         return await call(method, params, timeout)
 
-    async def new_conversation(self) -> None:
+    async def new_conversation(self, *, end_old_in_background: bool = False) -> None:
         """Clean-slate reset on the SAME warm process (no cold start).
+
+        ``end_old_in_background`` reaches the shared-runtime arm only
+        (``AcpSessionProvider.new_conversation``): the replaced session is ended in a
+        task instead of before this returns.
 
         Delegates to the backing client, which issues a fresh ``session/new`` on the
         already-running process, skipping subprocess spawn + the ``initialize``
@@ -1534,6 +1561,7 @@ class AcpProvider(LLMProvider):
                     else ""
                 ),
                 channel_id=self._owning_channel_id() or "",
+                end_old_in_background=end_old_in_background,
             )
             self.essential_delivery.invalidate()
             await self._bind_unbound_effort()

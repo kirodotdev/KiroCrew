@@ -5,7 +5,7 @@
   "MemoryReadPoint",
   "PreparedSpawn"
  ],
- "note": "gate.py keeps spawn_impl; _GateMixin binds its other members by name from gate_execution, gate_pressure and gate_reporting. It defines no public name of its own, so its surface is the four project names it imports.",
+ "note": "gate.py keeps spawn_impl; _GateMixin binds its other members by name from gate_execution, gate_memory_read, gate_pressure and gate_reporting. It defines no public name of its own, so its surface is the four project names it imports.",
  "rebound": {
   "ClaimPoint": "kiro_crew.subagent_manager.admission.types",
   "ManagerComponent": "kiro_crew.subagent_manager._component",

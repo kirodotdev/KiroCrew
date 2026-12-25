@@ -128,8 +128,12 @@ def resolve_limits(
     already bounds the reservation and a second bound on the same estimate would
     double-count it.
     """
+    from kiro_crew.edition_locks import limit_lifted  # noqa: PLC0415
+
     procs = max_procs
-    if procs == 0:
+    # Lifted, an automatic ceiling stays 0, unbounded: the descriptor ceiling below keeps
+    # the daemon from EMFILE.
+    if procs == 0 and not limit_lifted("host_memory"):
         if memory_mb is not None and memory_mb > 0:
             procs = int(memory_mb // DEFAULT_BACKEND_RSS_MB)
         procs = max(procs, _AUTO_PROCS_FLOOR, max_backends)

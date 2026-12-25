@@ -1156,7 +1156,9 @@ class TestResourceStatusTool:
             if cap == "raise"
             else (lambda _c: cap)
         )
-        with patch("kiro_crew.resource_status.probe", return_value=rstatus):
+        # No gateway answers here, so the tool falls back to its own probe.
+        no_gateway = patch("kiro_crew.mcp_tools.spawn._gateway_spawn_reading", return_value=None)
+        with patch("kiro_crew.resource_status.probe", return_value=rstatus), no_gateway:
             with patch("kiro_crew.mcp_tools.spawn.KiroCrewConfig", cfg):
                 with patch("kiro_crew.mcp_tools.spawn.resolve_max_subagents", resolver):
                     # A tool server owns no controller, so the live cap is an

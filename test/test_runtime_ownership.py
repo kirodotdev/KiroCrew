@@ -171,7 +171,7 @@ class _FakeLeaseHolder:
         async def _already_spawned() -> object:
             return runtime
 
-        acquisition = await ro.RUNTIME_OWNERSHIP.acquire(
+        acquisition = await ro.table().acquire(
             runtime, "sess", _already_spawned, cap=ro.CHAT_RUNTIME_CAP
         )
         self._runtime_lease = acquisition.lease
@@ -182,7 +182,7 @@ class _FakeLeaseHolder:
         if lease is None:
             return
         self._runtime_lease = None
-        await ro.RUNTIME_OWNERSHIP.release(lease)
+        await ro.table().release(lease)
 
 
 class _Wrapper:
@@ -325,7 +325,7 @@ async def test_a_last_release_leaves_nothing_behind_in_the_registry() -> None:
     runtime = _FakeRuntime(pid=5160)
     holder = _FakeLeaseHolder(runtime)
     await holder.acquire_runtime_lease()
-    reg = ro.RUNTIME_OWNERSHIP
+    reg = ro.table()
     assert reg._entries and reg._by_lease
     await holder.release_runtime_lease()
     assert not reg._entries, "the entry is still registered after its last lease left"
@@ -341,7 +341,7 @@ async def test_a_last_release_leaves_nothing_behind_in_the_registry() -> None:
 async def test_many_sessions_releasing_leaves_the_registry_empty() -> None:
     """The leak is per session key, so one key cannot show it growing."""
     ro._reset_for_tests()
-    reg = ro.RUNTIME_OWNERSHIP
+    reg = ro.table()
     for n in range(6):
         holder = _FakeLeaseHolder(_FakeRuntime(pid=5200 + n))
         holder_key = f"slack:{n}"
@@ -418,7 +418,7 @@ async def test_a_tenancy_survives_the_principals_last_lease_release() -> None:
     await principal.acquire_runtime_lease()
     claim = ro.claim_runtime_tenancy(runtime, holder="subagent:sub-1")
     await principal.release_runtime_lease()
-    assert not ro.RUNTIME_OWNERSHIP._entries, "the principal's entry is gone, as designed"
+    assert not ro.table()._entries, "the principal's entry is gone, as designed"
     assert (
         ro.authorize_runtime_kill(runtime, reason="provider shutdown", caller="t") is False
     ), "the principal left but its subagent is still running on the process"

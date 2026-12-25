@@ -86,6 +86,9 @@ class _ChatSlot:
         "_crew_log_previous_undecided",
         "_crew_log_previous_from_mapping",
         "_crew_log_opened_sid",
+        "_crew_log_fresh",
+        "_crew_log_fresh_answered",
+        "_recovery_notes",
         "_crew_log_pending_channel",
         "mode",
         "_memory_assignment_from_history",
@@ -524,6 +527,9 @@ class _ChatSlot:
     _crew_log_previous_undecided: bool | None
     _crew_log_previous_from_mapping: bool
     _crew_log_opened_sid: str
+    _crew_log_fresh: bool
+    _crew_log_fresh_answered: bool
+    _recovery_notes: Any
     _crew_log_pending_channel: bool
     served_model: str
     _engine_promoted_model: str

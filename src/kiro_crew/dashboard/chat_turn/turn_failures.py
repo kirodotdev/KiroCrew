@@ -177,7 +177,7 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
     needs_session_reset = True
     turn.needs_session_reset = needs_session_reset
     # Raised after output streamed only as the translation of a runtime
-    # death (``session_provider._translate_dead``), so the post-login retry
+    # death (``session_provider_lifecycle._translate_dead``), so the post-login retry
     # ``session/load``s a log without this prompt and replays the message
     # without its card frames: the reset returns the drained cards to the
     # queue (``_native_session_lacks_the_prompt``).
@@ -194,6 +194,14 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
     slot.append("error", _auth_msg, "msg msg-err", meta=_terminal_error_meta(exc))
     _mark_kiro_signed_out(state)
     turn.died_notice = "chat_stopped_signed_out"
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        # After ``died_notice``: a bound worker whose start met the sign-out is parked by
+        # the worker recovery, or reported ``blocked`` at once with automatic resume off.
+        from kiro_crew.dashboard.setup_failure_report import note_turn_failure  # noqa: PLC0415
+
+        await note_turn_failure(turn, redact(_auth_msg))
     await _deliver_linked_slack_message(state, slot, sessions, session_key, _auth_msg)
 
 
@@ -524,6 +532,18 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             if (_unentitled_meta or {}).get("kind") in (AUTH_REQUIRED_KIND, KIRO_CLI_SIGN_IN_KIND)
             else "chat_stopped_error"
         )
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if runtime_fabric_on():
+            # A throttle or a provider 5xx an unbound chat resumes by itself on.
+            from kiro_crew.dashboard import transient_resume  # noqa: PLC0415 -- on only
+
+            # A Stop ended it on purpose: the wait's own Stop check only sees a later one.
+            turn.ended_on_transient = (
+                ""
+                if _stop_pressed(turn)
+                else transient_resume.ended_on_transient(turn, exc, _unentitled_meta)
+            )
         # Record a STRUCTURAL terminal outcome for this slot's last turn,
         # but ONLY for a self-driven nudge fire (``_directive_self_wake``).
         # A malformed-request rejection is deterministic in the payload's
@@ -609,6 +629,14 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         slot._fallback_walked = []
         slot._fallback_walk_refused = False
         slot._fallback_walk_server_error = False
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        # Last, once ``died_notice`` is decided: it tells the worker recovery whether a
+        # failed start is one a retry can cure.
+        from kiro_crew.dashboard.setup_failure_report import note_turn_failure  # noqa: PLC0415
+
+        await note_turn_failure(turn, redact(str(exc)))
 
 
 async def _on_session_closing(turn: _ChatTurn) -> None:
@@ -976,6 +1004,13 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
         or inbox.enabled()
     ):
         turn.died_notice = "chat_stopped_error"
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        # After ``died_notice``: the worker recovery retries only a start it rang for.
+        from kiro_crew.dashboard.setup_failure_report import note_turn_failure  # noqa: PLC0415
+
+        await note_turn_failure(turn, redact(str(exc)))
     # The SIBLING of the tagged-start report in the AcpError branch (_on_acp_error_card).
     # A session start on the SHARED runtime raises AcpRequestTimeout /
     # AcpSessionStartTimeout, which descend from AcpRuntimeError and not from

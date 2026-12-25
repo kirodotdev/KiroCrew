@@ -125,8 +125,14 @@ def _prestarts_on() -> bool:
     """Whether a new session is started ahead of its first message at all.
 
     The two switches ``schedule_eager_spawn`` reads. With either off a ready worker
-    would start nothing early, so none is opened.
+    would start nothing early, so none is opened. None with the runtime fabric on either:
+    there a worker's session starts with its item's server selection, which a session
+    opened before the item cannot carry.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        return False
     cfg = live.snapshot()
     return cfg is not None and bool(cfg.session.eager_spawn) and not admission_active()
 
@@ -296,7 +302,16 @@ async def take(
                     return None
                 # Now it is the conductor's worker: the edge and the audit row a create
                 # writes at birth.
-                recorded = await sc._record_spawn(caller_key, slot)
+                from kiro_crew.edition_locks import runtime_fabric_on
+
+                if runtime_fabric_on():
+                    from kiro_crew import (  # noqa: PLC0415 -- on only
+                        fabric_session_create as session_create_fabric,
+                    )
+
+                    recorded = await session_create_fabric.record_spawn(caller_key, slot)
+                else:
+                    recorded = await sc._record_spawn(caller_key, slot)
                 sc._audit(
                     caller_session_key=caller_key,
                     operation="create",

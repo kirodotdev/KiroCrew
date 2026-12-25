@@ -1396,8 +1396,18 @@ async def test_no_inflight_tool_answer_is_not_masked_by_the_guard():
     )
 
 
+@pytest.fixture
+def consult_pool(fabric_off_and_on) -> str:
+    """The pool binding a consult submits through: main's off, the consults' own on."""
+    return (
+        "kiro_crew.executors.liveness_executor"
+        if fabric_off_and_on
+        else "kiro_crew.acp.session_handle.subprocess_executor"
+    )
+
+
 @pytest.mark.asyncio
-async def test_a_real_submission_is_recorded_and_gates_the_next_tick():
+async def test_a_real_submission_is_recorded_and_gates_the_next_tick(consult_pool):
     """Injecting the future by hand proves nothing about the submission path.
 
     If the assignment were dropped, every timed-out walk would leave the field
@@ -1413,7 +1423,7 @@ async def test_a_real_submission_is_recorded_and_gates_the_next_tick():
         return await _real_wait_for(awaitable, timeout=0.01)
 
     with (
-        patch("kiro_crew.acp.session_handle.subprocess_executor", return_value=pool),
+        patch(consult_pool, return_value=pool),
         patch("kiro_crew.acp.session_handle.asyncio.wait_for", _fast_timeout),
     ):
         assert await handle._consult_oracle_offloaded(model_wait=False) == (
@@ -1434,7 +1444,7 @@ async def test_a_real_submission_is_recorded_and_gates_the_next_tick():
 
 
 @pytest.mark.asyncio
-async def test_failed_submission_reports_unknown_without_latching_the_gate():
+async def test_failed_submission_reports_unknown_without_latching_the_gate(consult_pool):
     """A refused executor job must degrade to UNKNOWN and leave the gate open.
 
     Submission fails for ordinary reasons — a pool shut down during teardown,
@@ -1445,7 +1455,7 @@ async def test_failed_submission_reports_unknown_without_latching_the_gate():
     handle._oracle = MagicMock()
 
     with patch(
-        "kiro_crew.acp.session_handle.subprocess_executor",
+        consult_pool,
         side_effect=RuntimeError("cannot schedule new futures after shutdown"),
     ):
         assert await handle._consult_oracle_offloaded(model_wait=False) == (
@@ -1457,7 +1467,7 @@ async def test_failed_submission_reports_unknown_without_latching_the_gate():
 
 
 @pytest.mark.asyncio
-async def test_pending_walk_exception_is_consumed_without_any_boundary():
+async def test_pending_walk_exception_is_consumed_without_any_boundary(consult_pool):
     """The retrieval callback must be attached at SUBMISSION.
 
     A tool-stall turn can return mid-walk and the handle go idle; a later failure
@@ -1476,7 +1486,7 @@ async def test_pending_walk_exception_is_consumed_without_any_boundary():
         return await _real_wait_for(awaitable, timeout=0.01)
 
     with (
-        patch("kiro_crew.acp.session_handle.subprocess_executor", return_value=pool),
+        patch(consult_pool, return_value=pool),
         patch("kiro_crew.acp.session_handle.asyncio.wait_for", _fast_timeout),
     ):
         await handle._consult_oracle_offloaded(model_wait=False)
@@ -1494,7 +1504,7 @@ async def test_pending_walk_exception_is_consumed_without_any_boundary():
 
 
 @pytest.mark.asyncio
-async def test_cancelled_consult_still_consumes_a_later_failure():
+async def test_cancelled_consult_still_consumes_a_later_failure(consult_pool):
     """Cancellation is what proves the callback is not in the ``except`` arm.
 
     Attaching it in ``except Exception`` would cover the timeout path and look
@@ -1505,7 +1515,7 @@ async def test_cancelled_consult_still_consumes_a_later_failure():
     handle._oracle = MagicMock()
     pool, thread_future = _stub_pool()
 
-    with patch("kiro_crew.acp.session_handle.subprocess_executor", return_value=pool):
+    with patch(consult_pool, return_value=pool):
         task = asyncio.ensure_future(handle._consult_oracle_offloaded(model_wait=False))
         while handle._consult_future is None:
             await asyncio.sleep(0)
@@ -1601,7 +1611,7 @@ async def test_retired_oracle_keeps_the_sessions_sampling_config():
 
 
 @pytest.mark.asyncio
-async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled():
+async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled(consult_pool):
     """Retirement isolates a late writer only if the job captured its oracle.
 
     Handing the executor something that resolved ``self._oracle`` at execution
@@ -1618,7 +1628,7 @@ async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled():
         return await _real_wait_for(awaitable, timeout=0.01)
 
     with (
-        patch("kiro_crew.acp.session_handle.subprocess_executor", return_value=pool),
+        patch(consult_pool, return_value=pool),
         patch("kiro_crew.acp.session_handle.asyncio.wait_for", _fast_timeout),
     ):
         await handle._consult_oracle_offloaded(model_wait=False)

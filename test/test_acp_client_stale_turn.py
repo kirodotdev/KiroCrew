@@ -155,6 +155,16 @@ async def test_watchdog_completion_carries_idle_time_only_for_its_turn(tmp_path,
     assert client._turn_done.is_set()
 
 
+@pytest.fixture
+def consult_pool(fabric_off_and_on) -> str:
+    """The pool binding a consult submits through: main's off, the consults' own on."""
+    return (
+        "kiro_crew.executors.liveness_executor"
+        if fabric_off_and_on
+        else "kiro_crew.acp.client.subprocess_executor"
+    )
+
+
 class TestAcpClientStaleTurnOracleGate:
     """The 90s stale-turn cutoff is oracle-gated.
 
@@ -370,7 +380,9 @@ class TestAcpClientStaleTurnOracleGate:
         assert prior._log_traceback is False
 
     @pytest.mark.asyncio
-    async def test_consult_reports_unknown_when_the_submission_itself_fails(self, tmp_path):
+    async def test_consult_reports_unknown_when_the_submission_itself_fails(
+        self, tmp_path, consult_pool
+    ):
         """A failed executor submission must degrade to UNKNOWN, not raise.
 
         An exception here would abort the live turn in ``_prompt_loop``, and
@@ -381,7 +393,7 @@ class TestAcpClientStaleTurnOracleGate:
         client._liveness_oracle = MagicMock()
 
         with patch(
-            "kiro_crew.acp.client.subprocess_executor",
+            consult_pool,
             side_effect=RuntimeError("cannot schedule new futures after shutdown"),
         ):
             assert await client._consult_liveness_model_wait() == (
@@ -548,7 +560,9 @@ class TestAcpClientStaleTurnOracleGate:
         assert client._liveness_oracle is not turn_a_oracle
 
     @pytest.mark.asyncio
-    async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled(self, tmp_path):
+    async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled(
+        self, tmp_path, consult_pool
+    ):
         """The walk must capture its oracle, not resolve one when it finally runs.
 
         Resolving ``self._liveness_oracle`` at execution time would write into the live
@@ -571,7 +585,7 @@ class TestAcpClientStaleTurnOracleGate:
             return await _real_wait_for(awaitable, timeout=0.01)
 
         with (
-            patch("kiro_crew.acp.client.subprocess_executor", return_value=pool),
+            patch(consult_pool, return_value=pool),
             patch("kiro_crew.acp.client.asyncio.wait_for", _fast_timeout),
         ):
             await client._consult_liveness_model_wait()
@@ -590,7 +604,9 @@ class TestAcpClientStaleTurnOracleGate:
             await asyncio.sleep(0)
 
     @pytest.mark.asyncio
-    async def test_a_real_submission_is_recorded_and_gates_the_next_poll(self, tmp_path):
+    async def test_a_real_submission_is_recorded_and_gates_the_next_poll(
+        self, tmp_path, consult_pool
+    ):
         """The guard is only worth anything if a real submission is tracked.
 
         Injecting ``_consult_future`` by hand proves nothing about submission; without
@@ -613,7 +629,7 @@ class TestAcpClientStaleTurnOracleGate:
             return await _real_wait_for(awaitable, timeout=0.01)
 
         with (
-            patch("kiro_crew.acp.client.subprocess_executor", return_value=pool),
+            patch(consult_pool, return_value=pool),
             patch("kiro_crew.acp.client.asyncio.wait_for", _fast_timeout),
         ):
             assert await client._consult_liveness_model_wait() == (
@@ -668,7 +684,9 @@ class TestAcpClientStaleTurnOracleGate:
         assert client._liveness_oracle._now is sentinel_clock
 
     @pytest.mark.asyncio
-    async def test_pending_consult_exception_is_consumed_without_a_reset(self, tmp_path):
+    async def test_pending_consult_exception_is_consumed_without_a_reset(
+        self, tmp_path, consult_pool
+    ):
         """A stale turn can return with a consult still pending and never reset.
 
         So the retrieval callback is attached at submission; otherwise a walk failing
@@ -694,7 +712,7 @@ class TestAcpClientStaleTurnOracleGate:
 
         _real_wait_for = asyncio.wait_for
         with (
-            patch("kiro_crew.acp.client.subprocess_executor", return_value=pool),
+            patch(consult_pool, return_value=pool),
             patch("kiro_crew.acp.client.asyncio.wait_for", _always_times_out),
         ):
             assert await client._consult_liveness_model_wait() == (
@@ -714,7 +732,7 @@ class TestAcpClientStaleTurnOracleGate:
         assert tracked._log_traceback is False
 
     @pytest.mark.asyncio
-    async def test_cancelled_consult_still_consumes_a_later_failure(self, tmp_path):
+    async def test_cancelled_consult_still_consumes_a_later_failure(self, tmp_path, consult_pool):
         """Cancellation is what proves the callback is attached at SUBMISSION.
 
         ``CancelledError`` is a ``BaseException``, so an ``except Exception`` arm
@@ -731,7 +749,7 @@ class TestAcpClientStaleTurnOracleGate:
         pool = MagicMock()
         pool.submit.return_value = thread_future
 
-        with patch("kiro_crew.acp.client.subprocess_executor", return_value=pool):
+        with patch(consult_pool, return_value=pool):
             task = asyncio.ensure_future(client._consult_liveness_model_wait())
             while client._consult_future is None:
                 await asyncio.sleep(0)

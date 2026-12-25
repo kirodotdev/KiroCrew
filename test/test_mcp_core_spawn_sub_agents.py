@@ -45,6 +45,7 @@ class TestDeferredSubmission:
         assert audit.log_tool_invocation.call_args.kwargs["outcome"] == "attempt"
 
     def test_each_step_posts_one_member_and_retains_all_outcomes(self, monkeypatch, manual_clock):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         manual_clock.install(monkeypatch, mcp_core)
         responses = iter([{"id": "a1"}, {"id": "a2", "status": "queued"},
                           {"error": "capacity reached"}, {}])

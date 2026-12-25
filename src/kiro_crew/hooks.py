@@ -1675,7 +1675,14 @@ def _tier_spec_parent_limits(facts: GateFacts, tier: GateTier) -> ToolHookResult
     no record refuses and one cannot decide loses the run's own spec grants for the
     rows below (``spec_parent_gate.withhold_undecided``), so it asks as the parent's does.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 - off the listing path
+
     if not facts.call.spec_parent_limits:
+        if runtime_fabric_on():
+            # The fabric's ``mcp-not-given`` refusal runs right after this row (on only).
+            from kiro_crew.hooks_fabric import mcp_not_given  # noqa: PLC0415
+
+            return mcp_not_given(facts)
         return None
     from kiro_crew.platform import spec_parent_gate  # noqa: PLC0415 - rare path
 
@@ -1688,6 +1695,10 @@ def _tier_spec_parent_limits(facts: GateFacts, tier: GateTier) -> ToolHookResult
     verdict = spec_parent_gate.refusal(facts, tier, rows)
     if verdict is None:
         spec_parent_gate.withhold_undecided(facts, _spec_builtin_names(facts.call))
+        if runtime_fabric_on():
+            from kiro_crew.hooks_fabric import mcp_not_given  # noqa: PLC0415
+
+            return mcp_not_given(facts)
     return verdict
 
 

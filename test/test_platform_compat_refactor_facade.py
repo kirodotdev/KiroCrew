@@ -179,6 +179,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         ProcStat _linux_proc_root read_proc_stat _LINUX_EXITED_STATES linux_pgroup_members
         linux_session_members _linux_stat_members linux_session_snapshot
         _PROC_READ_CHUNK _read_proc_file
+        linux_process_environ
         read_proc_status_int proc_child_map proc_cpu_jiffies_for_pids _proc_children
         _parse_cpu_jiffies _proc_cpu_jiffies
         """.split()),
@@ -320,7 +321,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_winproc": tuple("""
         _open_process_termination_handle open_process_termination_handle
-        duplicate_asyncio_process_handle _windows_lineage_matches_lifetimes
+        duplicate_asyncio_process_handle leave_own_console _windows_lineage_matches_lifetimes
         _windows_process_query_diagnostic _windows_descendant_failure_details
         _windows_process_query_creation _windows_foreign_descendant_pids _windows_is_older_orphan
         descendant_termination_handles close_process_handle descendant_termination_handles_async

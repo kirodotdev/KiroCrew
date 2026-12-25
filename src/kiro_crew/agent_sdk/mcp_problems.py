@@ -36,6 +36,24 @@ MCP_STATUS_CAP = 256
 #: in these runs, so they wait longer. Bounded, so a server that never answers
 #: costs a run this much and no more.
 UNATTENDED_MCP_WAIT_SECS = 30.0
+#: The same hold for a run whose session opened on a SHARED process. One engine
+#: starts every co-tenant's servers on one node thread, so a wave of runs on one
+#: process takes longer to come up than one run on its own (a test host,
+#: 32 sub-agents at once on one engine: 36 of 64 runs prompted past 30 s with
+#: servers still starting, 8 of them without Kiro Crew's own). Still bounded: a
+#: server that never comes up costs a run this long, not forever.
+SHARED_RUNTIME_MCP_WAIT_SECS = 120.0
+
+
+def unattended_mcp_wait(*, shared_runtime: bool) -> float:
+    """The first-prompt hold for an unattended run, by where its session opened. With
+    the runtime fabric off every run holds main's :data:`UNATTENDED_MCP_WAIT_SECS`."""
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on() and shared_runtime:
+        return SHARED_RUNTIME_MCP_WAIT_SECS
+    return UNATTENDED_MCP_WAIT_SECS
+
 
 #: How long the turn that starts an app chat's session holds its first prompt for
 #: the app agent's MCP servers. The eager spawn skips an app-bound slot, so the
@@ -75,6 +93,8 @@ def session_mcp_states(provider: Any) -> dict[str, tuple[str, ...]] | None:
     """
     if provider is None:
         return None
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
     try:
         report = provider.mcp_session_report()
         if report is None:
@@ -82,6 +102,8 @@ def session_mcp_states(provider: Any) -> dict[str, tuple[str, ...]] | None:
         states = _split_secret_withheld(
             dict(report.not_ready()), getattr(report, "secret_withheld", ())
         )
+        if runtime_fabric_on():
+            states = _reconnecting_as_connecting(states, report.reconnecting)
         unusable = {name for names in states.values() for name in names}
         ready = (report.payload() or {}).get("ready") or ()
         connected = tuple(n for n in ready if isinstance(n, str) and n not in unusable)
@@ -91,6 +113,25 @@ def session_mcp_states(provider: Any) -> dict[str, tuple[str, ...]] | None:
     except Exception:
         logger.debug("MCP session report unreadable", exc_info=True)
         return None
+
+
+def _reconnecting_as_connecting(
+    states: dict[str, tuple[str, ...]], reconnecting: Callable[[str], bool] | None
+) -> dict[str, tuple[str, ...]]:
+    """*states* with each ``failed`` server being connected again moved to ``connecting``.
+
+    A gatewayd restart cut its connect and the session asked for another at once
+    (``acp.mcp_reattempt.reattempt_front_now``). Until the engine acts on that it still
+    lists the old failure, and a chat told of it would give up on a server that is coming.
+    """
+    if reconnecting is None:
+        return states
+    back = tuple(name for name in states.get("failed", ()) if reconnecting(name))
+    if not back:
+        return states
+    moved = dict(states, connecting=(*states.get("connecting", ()), *back))
+    moved["failed"] = tuple(name for name in states["failed"] if name not in back)
+    return {state: names for state, names in moved.items() if names}
 
 
 def session_mcp_report_blank(provider: Any) -> bool:

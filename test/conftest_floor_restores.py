@@ -207,6 +207,11 @@ def _forget_crew_log_slot_index() -> None:
     store_units._SLOT_INDEX_TRUST[0] = None
     store_units._PROVED_ROWS[0] = None
     store_units._SLOT_INDEX_LISTED[0] = None
+    # A test that left a listing marked running would make every later miss wait for
+    # ever; the counters stay, so a later caller's generation is still ahead of them.
+    with store_units._SLOT_SCAN_DONE:
+        store_units._SLOT_SCAN_STATE["running"] = False
+        store_units._SLOT_SCAN_DONE.notify_all()
 
 
 #: How long the executor join waits before giving up on a wedged job. Long enough for
@@ -733,6 +738,72 @@ def _restore_boot_wired_globals():
         module = sys.modules.get(entry[0])
         if module is not None:
             setattr(module, entry[1], before.get(entry))
+
+
+#: What the agent budget is told the host has free unless a test says otherwise, in GB.
+_BUDGET_FREE_GB = 64.0
+
+
+@floor_guard
+def _reset_agent_budget():
+    """Give each test the gateway's one agent budget empty, on a host with memory to spare.
+
+    A test that claims a session and never releases it would otherwise hand the next
+    test a budget with a slot already held, or a line someone is still waiting in.
+
+    The budget admits by the free memory of the machine the suite runs on, and a claim
+    waits while it is short. A loaded CI runner had under 1 GB free, so every test that
+    started a session with the fabric on waited there until its timeout. A test about
+    memory patches the reading (``subagent._available_memory_gb`` or
+    ``check_memory_available``) or the budget's own reader, and that answer is used;
+    ``healthy_host_memory``, which only says the host has room, keeps the fixed one.
+    Imported here, once per worker: the first test to claim is pinned too. So is
+    ``claims_fabric``, which binds the budget by name: first imported while a test stands
+    a fake budget in, it would keep that fake for the worker's life.
+    """
+    from kiro_crew import agent_budget, claims_fabric, fabric_engine_capacity  # noqa: F401
+
+    budget = agent_budget.AGENT_BUDGET
+    capacity = budget.capacity
+
+    def patched() -> bool:
+        from kiro_crew import subagent
+        from kiro_crew.subagent_parts import host_memory
+
+        check = subagent.check_memory_available
+        return subagent._available_memory_gb is not host_memory._available_memory_gb or (
+            check is not host_memory.check_memory_available
+            and not getattr(check, "host_is_healthy", False)
+        )
+
+    def read_free() -> int:
+        return (
+            agent_budget._read_free() if patched() else agent_budget.free_slots_for(_BUDGET_FREE_GB)
+        )
+
+    def read_available_mb() -> float | None:
+        return fabric_engine_capacity._read_available_mb() if patched() else _BUDGET_FREE_GB * 1024
+
+    readers = budget._read_free, capacity._read_available_mb
+    budget._read_free, capacity._read_available_mb = read_free, read_available_mb
+    try:
+        yield
+    finally:
+        budget._read_free, capacity._read_available_mb = readers
+        budget._reset_for_tests()
+
+
+@floor_guard
+def _reset_start_pause():
+    """Lift the paging start pause (``kiro_crew.start_pause``) after every test.
+
+    A test that drives the loop watchdog's paging path pauses new starts for 30 s, so
+    the next test on that worker to claim a session would wait that long.
+    """
+    yield
+    module = sys.modules.get("kiro_crew.start_pause")
+    if module is not None:
+        module.reset_for_tests()
 
 
 # ── the adoption pin table's caches are re-filled after a test changes them ──

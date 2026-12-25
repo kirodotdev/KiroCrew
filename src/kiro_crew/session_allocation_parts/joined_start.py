@@ -57,6 +57,12 @@ async def _wait_for_joined_start(
     if not (start_priority is StartPriority.FOREGROUND and priority is StartPriority.BACKGROUND):
         await started.wait()
         return
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.cpu_lane import person_waits_on  # noqa: PLC0415 -- on only
+
+        person_waits_on(task)
     budget = float(self._owner._cfg.agent.session_start_timeout_secs)
     waited_from = time.monotonic()
     try:

@@ -38,6 +38,13 @@ EVIDENCE_ESTABLISHED_FLAT = "established_flat"
 # only shortens a non-lethal cancel, never skips straight to one.
 EVIDENCE_SHELL_CHILD_ABSENT = "shell_child_absent"
 
+# Evidence for a shell tool in flight whose command matches no process the
+# oracle can see, read from an existence scan with no movement sample: a live
+# descendant may be running it unrecognized, or the tree cannot be read. UNKNOWN
+# with the full window; the dispatch loop asks again once per check_after_secs
+# after two in a row, like a tracked child.
+EVIDENCE_SHELL_CHILD_UNMATCHED = "no matching shell child"
+
 # Evidence prefix for a verdict the oracle declined to sharpen into DEAD because
 # the runtime hosts MORE THAN ONE session, so the evidence for it is not
 # attributable to the session that asked.

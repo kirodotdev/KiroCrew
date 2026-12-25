@@ -41,6 +41,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_ACP_RUNTIME,
     can_restore_session,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until
 
@@ -168,13 +169,14 @@ def test_the_spawn_composes_the_gate_and_proves_it_in_the_runtimes_environment(
     assert probe._spawn_work_dir == str(tmp_path)
     assert launch_seams["argv"] == [*_ARGV, "--patch", _PATCH]
     # One nonce for the process, the one the read-back was handed, carried to the
-    # child with the pinned mode; the harness itself keeps nothing.
+    # child with the pinned mode; the harness itself keeps nothing but, with the runtime
+    # fabric on, the release the launch read (``chat_sharing_version``).
     assert launch_seams["nonce"]
     assert plan.child_env == {
         "DSH_PERMISSION_MODE": deepseek_mod.DEEPSEEK_PERMISSION_MODE,
         "KIROCREW_DSH_GATE_SESSION": launch_seams["nonce"],
     }
-    assert vars(harness) == {}
+    assert vars(harness) == ({"_installed_version": ""} if runtime_fabric_on() else {})
 
 
 def test_a_read_back_that_did_not_see_the_gate_refuses_the_spawn(launch_seams, tmp_path):

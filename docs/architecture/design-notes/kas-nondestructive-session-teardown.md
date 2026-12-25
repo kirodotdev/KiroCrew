@@ -342,5 +342,11 @@ close answers `{}`, and a `session/load` of the same id replays the earlier turn
 Crew uses it to keep a finished task-runner or workflow session's record for
 `session.kas_delete_delay_secs` before deleting it
 ([session.md](../../system-specs/modules/session.md#released-kas-session-records)), and to
-reload a live session with a changed MCP projection (`AcpRuntime.evict_session`). The five
-changes listed above, which would let KAS subagents share a process, are still open.
+reload a live session with a changed MCP projection (`AcpRuntime.evict_session`).
+
+KAS subagents now share their parent's process. Change 1 landed; changes 2, 3 and 5
+were not needed, because the subagent teardown sends `session/close` through the
+runtime's `keep_record_on_teardown` scope (`AcpSessionProvider.shutdown`)
+instead of changing `KasHarness.teardown`, so the delete stays the verb for a record
+meant to go. Change 4 was not needed either: KAS runs on `AcpRuntime`, whose resume
+is decided by the load, not on `AcpClient`'s kiro-transcript arm.

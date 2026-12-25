@@ -236,7 +236,17 @@ def managed_tool_names_for_policy(name: str) -> list[str] | None:
         if callable(definitions):
             tools = definitions()
             if isinstance(tools, list):
-                return [n for t in tools if isinstance(t, dict) and (n := t.get("name"))]
+                names = [n for t in tools if isinstance(t, dict) and (n := t.get("name"))]
+                from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- on only
+
+                if runtime_fabric_on():
+                    live = _managed_tools_in_process(name)
+                    if live is None:  # unreadable: keep the one name only the live listing adds
+                        from kiro_crew.fabric_fields import FABRIC_TOOLS  # noqa: PLC0415 -- on only
+
+                        live = sorted(FABRIC_TOOLS) if name == "kirocrew-dashboard" else []
+                    names += [n for n in live if n not in names]
+                return names
             return None
     except Exception:
         logger.debug("unconditional tool read failed for %s", name, exc_info=True)

@@ -192,6 +192,8 @@ def _append_calls() -> Counter[tuple[str, str, str]]:
         ("build_message", builders / "turn_message.py", "build_message"),
         # build_message hands its parts to this helper for the triggered skills.
         ("build_message", builders / "turn_message_skills.py", "append_triggered_skills"),
+        # ... and to this one for the notes on the turn's surroundings.
+        ("build_message", builders / "turn_message_rails.py", "append_rail_blocks"),
     )
     calls: Counter[tuple[str, str, str]] = Counter()
     for owner, path, name in owners:
@@ -309,6 +311,7 @@ _APPEND_CLASSIFICATIONS = {
         ("parts.append", "_followup_block", 1),
         ("parts.append", "_markers._neutralize_context_payload(ch_ctx)", 1),
         ("parts.append", "_mcp_block", 1),
+        ("parts.append", "_note", 1),
         ("parts.append", "_pinned", 1),
         ("parts.append", "_prefs", 1),
         ("parts.append", "_rules_block", 1),

@@ -14,6 +14,7 @@ import pytest
 from mcp_dashboard_folders_helpers import _CALLER, _call
 
 from kiro_crew import mcp_session_once
+from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV, runtime_fabric_on
 from kiro_crew.mcp_session_once import LOST_REPLY_ATTEMPTS
 from kiro_crew.mcp_tools.dashboard_client import DashboardRequest
 
@@ -92,7 +93,8 @@ def test_the_happy_path_returns_the_ids_the_routes_returned() -> None:
     # ``request_id`` lets the gateway answer a resent seed from the first reply.
     assert re.fullmatch(r"[0-9a-f]{32}", seed.body.pop("request_id"))
     assert seed.body.pop("request_attempt") == 0
-    assert seed.body == {"target": _WORKER, "message": _ARGS["seed"], "steer": False}
+    own = {"ledger_item_id": _ITEM} if runtime_fabric_on() else {}
+    assert seed.body == {"target": _WORKER, "message": _ARGS["seed"], "steer": False, **own}
     (create,) = dash.sent(_CREATE)
     assert create.body["agent"] == "kirocrew-worker"
     assert create.body["agent_kind"] == "template"
@@ -209,6 +211,16 @@ def test_a_refused_bind_closes_the_session_then_the_item_and_sends_nothing() -> 
     assert dash.sent(_CLOSE)[0].body == {"target": _WORKER}
     assert "step=bind outcome=refused code=worker_not_owned" in out
     assert "seed: not sent" in out
+
+
+def test_a_bind_the_gateways_hand_over_made_first_closes_nothing(monkeypatch) -> None:
+    """Only the hand-over can have bound the session this call opened: it is at work."""
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
+    taken = {"error": "still bound to an open item", "code": "worker_already_dispatched"}
+    out, dash = _call("work_dispatch", dict(_ARGS), _routes(**{_RECORD: _ledger(bind=taken)}))
+    assert _sent(dash) == [f"{_RECORD} create", _CREATE, f"{_RECORD} bind", _SEND]
+    assert dash.sent(_SEND)[0].body["ledger_item_id"] == _ITEM  # so a seed sent is not sent again
+    assert f"item_id={_ITEM} worker_session_key={_WORKER}" in out and "Error" not in out
 
 
 def test_a_refused_cleanup_is_reported_with_the_surviving_id() -> None:

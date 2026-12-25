@@ -373,6 +373,7 @@ async def start_background(
     execution_context: ExecutionContext | None = None,
     input_content: str | None = None,
     task_id: str = "",
+    mcp_servers: list[str] | None = None,
     include_memory: bool = True,
     memory_default: bool = False,
 ) -> str:
@@ -387,6 +388,9 @@ async def start_background(
     *task_id*, from :func:`mint_task_id`, is the id a caller recorded before
     the start (fair admission links it first); one already in use is refused.
 
+    *mcp_servers* are the MCP servers every step carries; on the default agent a
+    step carries nothing else (``automated_mcp_scope.step_execution``). The run's
+    record holds the result, so a restored run keeps it.
     *include_memory* (default on) gives every step the memory group; off, steps
     get lessons and project context only. *memory_default* marks a run the
     model's ``task_run`` started without naming it: agent.subagent_memory decides.
@@ -406,6 +410,19 @@ async def start_background(
     # lock so a bad/sensitive path fails without blocking other starts.
     picked = _resolve_workspace_dir(workspace_dir)
     origin_project = await start_folder(session_key, picked)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # a run's step MCP scope is the fabric's
+        from kiro_crew.automated_mcp_scope import run_dir, scopes_task_run, step_execution
+
+        if scopes_task_run(source, mcp_servers):
+            sized = await self._live_config_with_cap()  # the workspace as ``run`` reads it
+            if sized is not None:
+                self._refresh_from_config(*sized)
+            cwd = run_dir(self, picked, spec_path)
+            execution = await asyncio.to_thread(
+                step_execution, execution, mcp_servers, agent=agent, cwd=cwd
+            )
     try:
         from kiro_crew.hooks import validate_file_path
 

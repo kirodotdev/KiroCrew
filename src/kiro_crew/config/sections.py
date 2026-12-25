@@ -107,7 +107,6 @@ from kiro_crew.config.sections_agent import (  # noqa: F401
     _CREW_MODE_AGENT_DEFAULT,
     _YOLO_DURATION_DEFAULT,
     AgentConfig,
-    _read_skip_permissions,
     coerce_fallback_model,
     yolo_duration_to_secs,
 )
@@ -221,11 +220,14 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     coerce_role_models,
     normalize_acp_failover,
     normalize_agent_model,
+    resolve_effort,
+    resolve_model,
     safe_imported,
     task_kind_role,
     validate_acp_failover,
     worker_session_defaults,
 )
+from kiro_crew.config.sections_agent_permissions import _read_skip_permissions  # noqa: F401
 from kiro_crew.config.sections_app_hosts import (  # noqa: F401
     DEFAULT_LIFETIME_HOURS,
     DEFAULT_MAX_LIVE_PER_APP,
@@ -339,6 +341,7 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
     PREFERRED_LANGUAGES,
     REMOTE_EDITOR_HOST_PATTERN,
     REMOTE_EDITOR_IDS,
+    RUNTIME_FABRIC_PREVIEW,
     VERBOSITY_LEVELS,
     DashboardConfig,
     JiraAuthEntry,
@@ -407,6 +410,7 @@ from kiro_crew.config.sections_defaults import (  # noqa: F401
     COMPACTION_METHODS,
     CONTEXT_WARN_MARGIN_PCT,
     DEFAULT_AUTOCOMPACT_PCT,
+    DEFAULT_CHAT_RUNTIME_SHARING_MAX_SESSIONS,
     DEFAULT_COMPACTION_METHOD,
     DEFAULT_HARNESS_BACKGROUND_HOLD_SECS,
     DEFAULT_MAX_PER_CREATOR,
@@ -415,7 +419,11 @@ from kiro_crew.config.sections_defaults import (  # noqa: F401
     DEFAULT_RECONCILE_MAX_KILLS,
     DEFAULT_SEARCH_SCAN_WINDOW,
     DEFAULT_SESSION_TIMEOUT,
+    DEFAULT_SUBAGENT_AUTO_MAX,
     DEFAULT_WATCHDOG_RSS_MAX_MB,
+    FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS,
+    FABRIC_MAX_PER_CREATOR,
+    FABRIC_SUBAGENT_AUTO_MAX,
     SectionReader,
     _report_clamp,
 )
@@ -699,6 +707,7 @@ _OWNERS = (
     "kiro_crew.config.sections_agent_env",
     "kiro_crew.config.sections_agent_fields",
     "kiro_crew.config.sections_agent",
+    "kiro_crew.config.sections_agent_permissions",
     "kiro_crew.config.sections_session",
     "kiro_crew.config.sections_limits",
     "kiro_crew.config.sections_tailnet",

@@ -209,6 +209,32 @@ def authored_spec_is_toolless(agent: str, work_dir: Any = None) -> bool:
     return client_mcp_array.authored_agent_spec_is_toolless(agent, work_dir)
 
 
+def session_spec_declares_zero_tools(
+    agent: str, runtime: Any, *, authored_before_spawn: bool
+) -> bool:
+    """Whether a session opened as *agent* on *runtime* runs a spec that mounts nothing.
+
+    ``acp.client_mcp_array.effective_spec_declares_zero_tools``, the post-start
+    read a client takes of its own agent, taken for *agent* in *runtime*'s work
+    directory and projection: a shared process runs other agents' sessions too.
+    Blocking; fails closed.
+    """
+    from types import SimpleNamespace
+
+    from kiro_crew.acp import client_mcp_array
+
+    served = SimpleNamespace(
+        _agent=agent,
+        _work_dir=getattr(runtime, "_work_dir", None),
+        _native_skill_projection=getattr(runtime, "_native_skill_projection", None),
+        _acp_backend=getattr(runtime, "acp_backend", ""),
+    )
+    return client_mcp_array.effective_spec_declares_zero_tools(
+        served,  # type: ignore[arg-type]
+        authored_before_spawn=authored_before_spawn,
+    )
+
+
 def authored_spec_toolless_verdict(
     agent: str, work_dir: Any = None, *, backend: str | None = None
 ) -> bool | None:

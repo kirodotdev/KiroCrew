@@ -127,7 +127,7 @@ async def _end_started_provider(owner: Any, provider: Any) -> None:
     """End a provider whose start returned but which will not be registered.
 
     An unshared provider is hard-killed. A provider on a SHARED chat
-    runtime (``chat_runtime_sharing`` preview) is ended through its own shutdown:
+    runtime (``runtime_fabric`` preview) is ended through its own shutdown:
     co-tenants may be mid-turn on that process, so it evicts this session and
     kills only when it held the last lease. A Bot chat whose start already
     recorded app servers is ended through its shutdown too, so the teardown's
@@ -348,18 +348,23 @@ async def _held_start_permit(
     *,
     on_queued: Callable[..., None] | None,
     on_acquired: Callable[..., None] | None,
+    backend: object = None,
 ) -> AsyncIterator[None]:
-    """Hold a ``_start_sem`` permit at *priority* for one cold start.
+    """Hold a ``_start_sem`` permit at *priority* for one cold start on *backend*
+    (``cold_start_sizing.unshared_permit``).
 
     ``on_queued`` / ``on_acquired`` are a subagent run's start-clock callbacks
     (``on_gate_queued`` / ``on_gate_acquired``), fired with
     :data:`START_QUEUE_COLD_START` so its watchdog clock pauses while it waits
     here, as it does at the provider's admission and ``session/new`` queues.
     """
+    from kiro_crew import cold_start_sizing  # noqa: PLC0415 -- not at import
+
     sem = self._start_sem
     notify_start_queue(self._deps.logger, on_queued, START_QUEUE_COLD_START)
     started = time.monotonic()
-    async with sem.held(priority):
+    # The second permit first: a start queued on it holds nothing ``sem.drain`` waits for.
+    async with cold_start_sizing.unshared_permit(sem, backend, priority), sem.held(priority):
         wait_ms = (time.monotonic() - started) * 1000.0
         notify_start_queue(self._deps.logger, on_acquired, wait_ms, START_QUEUE_COLD_START)
         if wait_ms >= START_QUEUE_LOG_MIN_MS:
@@ -1452,6 +1457,7 @@ async def _get_or_create_impl(
             start_priority,
             on_queued=extra_factory_kwargs.get("on_gate_queued"),
             on_acquired=extra_factory_kwargs.get("on_gate_acquired"),
+            backend=getattr(getattr(provider, "capabilities", None), "backend", None),
         ):
             try:
                 for attempt in range(2):

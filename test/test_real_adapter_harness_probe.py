@@ -615,3 +615,44 @@ def test_the_harness_passes_the_smoke_scenario(backend, scenario, tmp_path_facto
         f"{backend} {run.get('agent_version')}: {scenario} failed: {result['detail']}\n"
         f"model requests: {run.get('model_requests')}"
     )
+
+
+#: The harnesses that share a process with the runtime fabric on, off Crew's own engine.
+_SHARED_PROCESS_BACKENDS = ("claude", "codex", "deepseek", "goose")
+
+
+@pytest.mark.real_adapter
+@pytest.mark.parametrize("backend", _SHARED_PROCESS_BACKENDS)
+def test_two_sessions_on_one_process_keep_their_same_named_servers_apart(backend, tmp_path_factory):
+    """The recording behind ``ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION``.
+
+    Each step names how many calls the two ``note`` servers had answered by its end, so a
+    call that reached the other session's server moves the wrong count.
+    """
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION,
+        CHAT_SHARING_MIN_VERSIONS,
+    )
+    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version
+
+    run = _run(backend, tmp_path_factory, script="shared_sessions.py")
+    seen = [(row["step"], row["a"], row["b"]) for row in run["seen"]]
+    assert seen == [
+        ("a calls", 1, 0),
+        ("b calls", 1, 1),
+        ("both call", 2, 2),
+        ("a calls after b closed", 3, 2),
+        ("b calls after its restore", 3, 3),
+    ], f"{backend}: a call did not reach its own session's server: {run}"
+    stops = [row["stop"] for row in run["seen"]]
+    assert stops == ["end_turn", "end_turn", ["end_turn", "end_turn"], "end_turn", "end_turn"], run
+    assert run["restored_same_id"] is True, run
+    # A start never waits for a neighbour's call to a server both declare alike
+    # (at least one: dsh starts each server twice).
+    assert run["held_when_answered"] is True and run["held_stop"] == "end_turn", run
+    assert run["twins_started_by_the_answer"] >= 1, f"{backend}: the third session waited: {run}"
+    assert backend in ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION
+    # The release measured is one the floor admits.
+    assert (parse_kiro_cli_version(run["agent_version"]) or ()) >= CHAT_SHARING_MIN_VERSIONS[
+        backend
+    ], run["agent_version"]

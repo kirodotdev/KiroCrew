@@ -26,6 +26,8 @@ from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeVar
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 # The helpers read the modules they probe with (``platform_compat``, ``sys``, ``Path``,
 # ``subprocess``, ``os``, ``time``) through the facade their code came from, imported
 # inside the function: a test that replaces one of those bindings on
@@ -283,6 +285,15 @@ def _read_basename(pid: int) -> bytes | None:
     if platform_compat.IS_WINDOWS:
         return None
     try:
+        if runtime_fabric_on() and sys.platform == "linux":
+            import pathlib  # noqa: PLC0415 -- on only
+
+            if Path is pathlib.Path:
+                from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
+                    _lean_basename,
+                )
+
+                return _lean_basename(pid)
         if sys.platform == "linux":
             cmdline_path = Path(f"/proc/{pid}/cmdline")
             if not cmdline_path.exists():
@@ -333,6 +344,12 @@ def _capture_child_records(pids: list[int]) -> dict[int, ChildRecord]:
     """
     from kiro_crew.acp.client import platform_compat
 
+    if runtime_fabric_on():
+        from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
+            capture_child_records_on,
+        )
+
+        return capture_child_records_on(pids, platform_compat.get_process_start_id)
     return {p: (platform_compat.get_process_start_id(p), _read_basename(p)) for p in pids}
 
 
@@ -434,6 +451,22 @@ async def guarded_tree_pass(
     caller owns logging and its own failure policy, and a cancellation must
     reach it.
     """
+    if runtime_fabric_on():
+        # Start-id reads ride the walks' executor calls (``fabric_runtime_process_tree``).
+        from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
+            guarded_tree_pass_on,
+        )
+
+        return await guarded_tree_pass_on(
+            pid,
+            recorded,
+            probes=probes,
+            executor=executor,
+            root_holds=root_holds,
+            replace=replace,
+            keep_unwalked=keep_unwalked,
+            still_owner=still_owner,
+        )
     loop = asyncio.get_running_loop()
     if not root_holds():
         return TreePass("refused")

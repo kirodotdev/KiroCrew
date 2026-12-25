@@ -75,7 +75,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "session/unrestored": "8e9b3dfe651250654e3a55429d30c595",
     "session/adopted": "525b48ab9bf5d674f4398dcf207417b1",
     "session/released": "f1a9ee739bac4c27677df8d0170d2feb",
-    "session/spawned": "7386772d486639f42c99e15c5e0b2a48",
+    "session/spawned": "69bc841c8721844b8c3e3588346ea96a",
     "turn/started": "5c73cbe26718dbfb3f7b05d394a87005",
     "turn/refused": "ca0956bd4860ef29a9d758a69d510525",
     "turn/completed": "111392f95544c1173c3bc341bd4db8e0",
@@ -142,6 +142,23 @@ def test_each_declaration_keeps_its_recorded_wire_schema() -> None:
     assert changed == [], f"these declarations changed their wire schema: {changed}"
     assert sorted(declared.keys() - _SCHEMA_DIGESTS.keys()) == [], "record each new type's digest"
     assert sorted(_SCHEMA_DIGESTS.keys() - declared.keys()) == [], "a recorded type is gone"
+
+
+def test_session_spawned_is_mains_declaration_plus_one_optional_field() -> None:
+    """``withdrawn`` is the one key the runtime fabric adds to a persisted declaration.
+
+    Its writer runs with the switch on only (``fabric_session_create.take_back_edge``),
+    and the declaration stands in both states: a gateway switched off still holds the
+    entries an earlier run wrote. Without the field the declaration is main's.
+    """
+    spec = entry_types.ENTRY_TYPES["session"]["session/spawned"]
+    added = [field for field in spec.fields if field.name == "withdrawn"]
+    assert [(f.json_type, f.required, f.enum) for f in added] == [
+        (entry_types.JSON_BOOL, False, ())
+    ]
+    rest = tuple(field for field in spec.fields if field.name != "withdrawn")
+    mains = dataclasses.replace(spec, fields=rest)
+    assert _schema_digest(mains) == "7386772d486639f42c99e15c5e0b2a48"
 
 
 def _documented_types(kind: str) -> list[str]:

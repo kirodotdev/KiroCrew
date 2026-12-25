@@ -1320,3 +1320,19 @@ def code_channel_root(state: "DashboardState | Any", slot: Any) -> str:
             return parent
         parent = str(getattr(creator, "_created_by", "") or "")
     return ""
+
+
+def _refuse_if_crew_paused(caller_key: str, caller_slot: Any) -> None:
+    """Raise 409 ``crew_paused`` when a conductor mode "Pause all" holds the caller's crew.
+
+    Every verb that opens a session (create, fork) asks it: a paused crew starts
+    no new member until Resume all, from its root or from any member of its crew.
+    """
+    from kiro_crew import bot_pause, crew_pause
+
+    if crew_pause.blocks_create(caller_key, lambda: crew_pause.slot_is_pause_root(caller_slot)):
+        raise SessionControlError(
+            bot_pause.paused_text(caller_slot, "create"),
+            code="crew_paused",
+            status=409,
+        )

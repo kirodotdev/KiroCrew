@@ -160,6 +160,43 @@ async def test_a_failed_start_names_the_missing_cwd(tmp_path: Path) -> None:
     assert f"the session cwd {gone} does not exist" in str(err.value)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_joining_sessions_derived_folder_is_made(workspace: Path) -> None:
+    """A cron joining a process founded in another folder gets its own folder made."""
+    own = workspace / "cron_ae54b0d8"
+    runtime = SimpleNamespace(_bound_workspace_fd=None, _work_dir=str(workspace / "founder"))
+
+    resolved = asyncio.run(runtime_session_setup._session_work_dir(runtime, str(own)))
+
+    assert resolved == str(own)
+    assert own.is_dir()
+
+
+def test_with_the_fabric_off_a_joining_sessions_folder_is_not_made(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off, as on main: the missing folder is not made and the path comes back unchanged."""
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
+    own = workspace / "cron_ae54b0d8"
+    runtime = SimpleNamespace(_bound_workspace_fd=None, _work_dir=str(workspace / "founder"))
+
+    resolved = asyncio.run(runtime_session_setup._session_work_dir(runtime, str(own)))
+
+    assert resolved == str(own)
+    assert not own.exists()
+
+
+def test_a_joining_sessions_own_missing_project_is_not_made(workspace: Path, tmp_path) -> None:
+    project = tmp_path / "gone" / "project"
+    runtime = SimpleNamespace(_bound_workspace_fd=None, _work_dir=str(workspace / "founder"))
+
+    asyncio.run(runtime_session_setup._session_work_dir(runtime, str(project)))
+
+    assert not project.exists()
+
+
 def test_a_spawn_ebadf_failure_gets_a_way_forward_and_others_do_not() -> None:
     from kiro_crew.acp.session_handle_mcp import _spawn_ebadf_hint
 

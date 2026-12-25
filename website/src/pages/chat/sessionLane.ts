@@ -34,6 +34,8 @@ export interface LaneSlotFields {
   running?: boolean
   /** The turn `running` names still waits in fair admission: in flight, not started. */
   admission_queued?: boolean
+  /** What its start waits for, from a gateway with shared engines ({@link ownStartWait}). */
+  start_wait?: string
   subagents_running?: boolean
   /** `subagents_running`, or a child the Subagents panel draws here: a cron
    *  run's (`cron:<job>:<run>`) or a nested one. Read only through
@@ -85,11 +87,23 @@ export interface LaneExtras {
   crewApproval?: boolean
 }
 
+/** The `start_wait` kinds a chat's own turn waits on before it starts. Not `seat`: those
+ *  are the starts a conductor dispatched, waiting while its own turn works. */
+const OWN_START_WAITS: ReadonlySet<string> = new Set(['slot', 'memory', 'rate_limit', 'engine'])
+
+/** What a session's own turn waits for before it starts, or '' when it waits for
+ *  nothing. The server keeps `running` true meanwhile. A gateway without shared
+ *  engines never sends the field, and a kind this build does not know is no wait. */
+export function ownStartWait(slot: { running?: boolean; start_wait?: string } | null | undefined): string {
+  return slot?.running && slot.start_wait && OWN_START_WAITS.has(slot.start_wait) ? slot.start_wait : ''
+}
+
 /** Whether a session's own turn is running now. The server keeps `running` true
- *  for a turn that waits in fair admission (`admission_queued`); that turn has not
- *  started, so every place that SHOWS running reads this, never `running` alone. */
-export function turnRunning(slot: { running?: boolean; admission_queued?: boolean } | undefined): boolean {
-  return !!slot?.running && !slot.admission_queued
+ *  for a turn that waits in fair admission (`admission_queued`) or for its start's
+ *  resources (`ownStartWait`); that turn has not started, so every place that SHOWS
+ *  running reads this, never `running` alone. */
+export function turnRunning(slot: { running?: boolean; admission_queued?: boolean; start_wait?: string } | undefined): boolean {
+  return !!slot?.running && !slot.admission_queued && !ownStartWait(slot)
 }
 
 /** Current execution that makes an older `interrupted` flag stale. Shared by
@@ -117,12 +131,12 @@ export function showsSubagentWork(slot: Pick<LaneSlotFields, 'subagents_running'
   return !!(slot?.subagents_running_routed ?? slot?.subagents_running)
 }
 
-/** In flight only because its turn waits in fair admission: a reader of the
+/** In flight only because its turn waits in fair admission or to start: a reader of the
  *  sidebar's wider running set (which keeps such a row active, In progress and
  *  out of the stale fold) does not SHOW it as running. shortcut: a workflow or
  *  loop on that same row is not known here, so it is not shown then either. */
 export function onlyWaitsForAdmission(slot: LaneSlotFields): boolean {
-  return !!slot.running && !!slot.admission_queued && !hasOtherLiveWork(slot, {})
+  return !!slot.running && !turnRunning(slot) && !hasOtherLiveWork(slot, {})
 }
 
 function hasOtherLiveWork(slot: LaneSlotFields, extras: LaneExtras): boolean {

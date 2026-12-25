@@ -33,9 +33,9 @@ def agent_env_overlay() -> dict[str, str]:
     for a dropped name carries the key only, never the value.
     """
     try:
-        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.config import live
 
-        configured = dict(KiroCrewConfig.load().agent.env)
+        configured = dict(live.adopted().agent.env)
     except Exception:
         logger.debug("agent.env: config unavailable, applying none", exc_info=True)
         return {}

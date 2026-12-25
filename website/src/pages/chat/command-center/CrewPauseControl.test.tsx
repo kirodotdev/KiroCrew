@@ -9,6 +9,7 @@ import type { ReactElement } from 'react'
 import { api } from '../../../api/client'
 import { CrewMemberContinue, CrewPauseRow } from './CrewPauseControl'
 import { leadTurnRunning } from './ConductorModeCrewPanel'
+import { ownStartWait } from '../sessionLane'
 import { CrewRowAttention } from '../../../components/crew/CrewRowCounts'
 
 const answer = vi.hoisted(() => ({ value: true }))
@@ -70,6 +71,14 @@ describe('CrewPauseRow', () => {
     expect(leadTurnRunning([{ key: 'r', running: true }], 'r')).toBe(true)
     expect(leadTurnRunning([{ key: 'r', running: true, admission_queued: true }], 'r')).toBe(false)
     expect(leadTurnRunning([], 'r')).toBe(false)
+  })
+
+  it('offers Pause all while the lead alone waits for an engine, and says it waits', async () => {
+    const wait = ownStartWait({ running: true, start_wait: 'engine' })
+    show(<CrewPauseRow root="r" paused={undefined} running={0} needsYou={0} leadWait={wait} />)
+    expect(screen.getByTestId('crew-pause-summary').textContent).toBe('Waiting for an agent process')
+    fireEvent.click(screen.getByTestId('crew-pause-all'))
+    await waitFor(() => expect(api.crewPause).toHaveBeenCalledWith('r'))
   })
 
   it('is not drawn when nothing runs and nothing is paused', () => {

@@ -34,6 +34,7 @@ from kiro_crew.dashboard.slack_session_list import slack_row_stamper
 from kiro_crew.dashboard.slot_read_state import read_state_of
 from kiro_crew.dashboard.slot_row_memo import ROW_MEMO, RowMemoContext
 from kiro_crew.dashboard.state_parts.slot_directory import _is_genuine_slack_link
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
     ChannelLink,
@@ -1258,6 +1259,10 @@ def _finish_rows(
     dashboard_user: bool,
 ) -> list:
     """The whole-list steps after every row is built: parents, stamps, badges."""
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import start_waits_push_fabric  # noqa: PLC0415 -- on only
+
+        start_waits_push_fabric.put_on_rows(self, out)
     # The slot-key/session-key correspondence the lineage join needs, read the same
     # way ``/api/sessions/memory`` reads it for the Sessions table. Handed over
     # UNCALLED: resolving it is pure dict work over the live registry, but it belongs
@@ -1342,6 +1347,13 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
 def serialize_slot_views(
     self: DashboardState, *, owner: bool, user: bool = True
 ) -> tuple[list[dict], list[dict], list[dict] | None]:
+    """One serialization pass, three audience views of the slot list (:func:`slot_views`)."""
+    return slot_views(self, owner=owner, user=user)
+
+
+def slot_views(
+    self: DashboardState, *, owner: bool, user: bool = True, bare: list[dict] | None = None
+) -> tuple[list[dict], list[dict], list[dict] | None]:
     """One serialization pass, three audience views of the slot list.
 
     Returns ``(bare, dashboard_user, owner)``; ``owner`` is ``None`` when
@@ -1367,7 +1379,8 @@ def serialize_slot_views(
     A payload whose key has no live slot (a patched ``serialize_slots`` in
     tests, or a slot closed between the two loops) is carried over unchanged.
     """
-    bare = self.serialize_slots()
+    # *bare* is this list already built in slices (``fabric_slots_push._sliced_rows``).
+    bare = self.serialize_slots() if bare is None else bare
     from kiro_crew.slack.code_channels.dashboard_view import (
         code_channel_views,
         with_code_channels,

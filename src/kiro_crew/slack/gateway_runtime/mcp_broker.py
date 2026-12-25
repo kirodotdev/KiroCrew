@@ -1033,6 +1033,23 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
             logger.exception("mcp-gateway: broker shutdown failed")
 
 
+async def _keep_mcp_handshakes(self: GatewayOrchestrator, *, restarting: bool) -> None:
+    """Before a stop the broker is started again after: keep each engine's handshake.
+
+    The re-grant to the next daemon carries it (``http_session.keep_handshakes``).
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    # Only the HTTP front holds handshakes, and it runs only with the Runtime Fabric on.
+    if not runtime_fabric_on():
+        return
+    mgr = self._mcp_gateway_manager
+    if restarting and mgr is not None:
+        from kiro_crew.mcp_gateway.http_session import keep_handshakes
+
+        await keep_handshakes(str(mgr.socket_path))
+
+
 async def _stop_mcp_broker_for_exit(self: GatewayOrchestrator) -> None:
     """Stop the broker for good: the gateway exits or execs a successor.
 
@@ -1076,8 +1093,12 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     gateway start, so consuming it here would apply it early as a side effect
     of an unrelated sharing edit -- the operator was told that change is
     waiting, and the broker cycle that carried it would also cancel the
-    in-flight tool calls of every session attached to the old daemon.
+    in-flight tool calls of every session attached to the old daemon. The one
+    exception, with the Runtime Fabric on, is Kiro Crew's own control plane, which
+    the sharing switch itself stubs: it joins or leaves the served set with this restart
+    (``kiro_crew.slack.mcp_broker_fabric``).
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.mcp_gateway.launch_approval import target_stem
     from kiro_crew.mcp_gateway.live_manager import adopted_target_stems
     from kiro_crew.mcp_utils import mcp_server_alias
@@ -1096,6 +1117,15 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
         self._cfg = live.load_last_valid(self._cfg)
         serving = self._mcp_stub_servers_started
         configured = frozenset(self._cfg.mcp_gateway.stub_servers)
+        fabric = runtime_fabric_on()
+        if fabric:
+            from kiro_crew.slack import mcp_broker_fabric  # noqa: PLC0415 -- on only
+
+            started = serving
+            serving = mcp_broker_fabric.serving_after_switch(started, configured)
+            # Nothing serves what an open chat runs of these any more.
+            ended = started - serving
+            stopped = self._mcp_gateway_manager is not None or self._mcp_gateway_pending is not None
         restart_required = bool(configured - serving)
         # A start still being retried counts as a broker here: left running, it
         # would drive the old manager against the socket the new one starts on.
@@ -1104,7 +1134,11 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
                 "mcp-gateway: stopping the gateway daemon: sharing was turned %s",
                 "on" if enabled else "off",
             )
+            await self._keep_mcp_handshakes(restarting=bool(serving))
             await self._stop_mcp_broker()
+        if fabric and not serving:
+            # Nothing is served now, as the stub apply records when it stops.
+            self._mcp_stub_servers_started = serving
         if serving:
             await self._init_mcp_gateway(stub_servers=serving)
         # Judged before the lock is let go: the next writer (a stub apply from the
@@ -1149,8 +1183,17 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     # pending change taking effect early on an unrelated sharing edit. When
     # the two agree the refresh is a no-op for the overlay, so the guard only
     # ever suppresses the disagreeing case.
+    if fabric and configured and serving and configured != serving:
+        # The switch may have started the broker with this very call, and both sets
+        # give the factory an overlay, which holds the served servers only.
+        if self.sessions is not None:
+            await self.sessions.refresh_defaults()
     if self.sessions is not None and configured == serving:
         await self.sessions.refresh_defaults()
+    if fabric and (ended or (stopped and not serving)):
+        mcp_broker_fabric.mark_open_chats(self.sessions)
+    if fabric and ended:
+        await mcp_broker_fabric.leave_ended_stubs(self.sessions)
     return {
         "enabled": enabled,
         "running": running,
@@ -1210,6 +1253,7 @@ async def _apply_mcp_stub(self: GatewayOrchestrator, *, launch_approved: bool = 
                     "open chats are reset",
                     "; ".join(parts) or "the launch of a routed server was approved or changed",
                 )
+                await self._keep_mcp_handshakes(restarting=bool(configured))
                 await self._stop_mcp_broker()
             self._mcp_stub_servers_started = frozenset()
             if configured:

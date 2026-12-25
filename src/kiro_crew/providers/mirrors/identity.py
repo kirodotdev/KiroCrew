@@ -105,12 +105,16 @@ def control_plane_identity_env(
 
 
 def control_plane_instance_env(*, label: str) -> dict[str, str]:
-    """The env that names WHICH gateway a Kiro Crew server belongs to, and nothing else.
+    """The env that names WHICH gateway a Kiro Crew server belongs to, and what it runs by.
 
     The managed data home (only under an override, exactly as
-    :func:`control_plane_identity_env` emits it) and ``KIROCREW_BOUND_PORT``. No
-    session key and no token: this is the instance half of the identity, for an
-    element that carries its session some other way.
+    :func:`control_plane_identity_env` emits it), ``KIROCREW_BOUND_PORT``, and with
+    the Runtime Fabric on that gateway's frozen switch (``KIROCREW_RUNTIME_FABRIC=1``,
+    ``edition_locks.freeze_runtime_fabric``), so a server whose launcher clears the
+    environment reads the value its gateway runs by; off, nothing is written and the
+    server reads off, as it would anyway. No session key and no token: this is the
+    instance half of the identity, for an element that carries its session some other
+    way.
 
     A pooled broker stub is that element. On a backend whose launcher clears the
     environment (codex starts every stdio MCP server from an allowlist plus the
@@ -128,6 +132,7 @@ def control_plane_instance_env(*, label: str) -> dict[str, str]:
     """
     # circular import: see control_plane_identity_env.
     from kiro_crew.agent import _managed_mcp_env
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV, runtime_fabric_on
     from kiro_crew.port_resolution import resolve_serving_port
 
     env: dict[str, str] = {}
@@ -139,6 +144,8 @@ def control_plane_instance_env(*, label: str) -> dict[str, str]:
         env["KIROCREW_BOUND_PORT"] = str(resolve_serving_port())
     except Exception:  # pragma: no cover - defensive
         logger.warning("%s session MCP: could not resolve the serving port", label, exc_info=True)
+    if runtime_fabric_on():
+        env[RUNTIME_FABRIC_ENV] = "1"
     return env
 
 

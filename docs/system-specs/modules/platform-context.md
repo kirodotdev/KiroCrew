@@ -256,7 +256,8 @@ first SDK call composed until the app restarts. A context anything else installe
 never recomposed.
 
 The MCP gateway daemon, which runs no boot and no policy refresh, installs no context
-at all. Before each shared-backend wrap (`backend._sandboxed_backend_argv`) it calls
+at all. Before each shared-backend wrap (`backend._sandboxed_backend_argv`) and each
+per-chat copy's wrap (`per_chat_copy.wrap_argv_for_copy`) it calls
 `compose_policy_context_unbooted()`, which composes the same policy-only context and
 returns it without installing it, and the wrap runs inside `scoped_context(policy)` on
 the worker thread that builds it: `current_context()` answers that context there and
@@ -270,7 +271,7 @@ snapshot included, is served outside it, and a profiles directory that cannot be
 enumerated keeps the same last-known-good profiles inside the scope as outside. Nothing
 process-wide moves: no generation, no install or invalidation hook. Composed afresh for every wrap, so a
 ceiling tightened since (keystone edit, central-policy cache) binds the next shared
-backend; a refused composition refuses the share. Where the process's own context
+backend or copy; a refused composition refuses the share, or the copy's start. Where the process's own context
 already answers (booted, installed or the standalone default) it returns `None` and the
 wrap runs unscoped, on the process's own state, profile store included.
 
@@ -682,7 +683,7 @@ Runtime code reads only the module constant, never the build variable or a confi
 | `tunnel` | `tunnel.enabled`, `tunnel.relay_enabled`, `slack.use_tunnel_url` | `dashboard/server_runtime/tunnel.py::_start_aea_tunnel` (the edition's own `TunnelProvider` is not a local source); `dashboard/server.py::start_dashboard`, which builds the app's `RelayIngress` off there; `platform/bootstrap.py::_public_tunnel_provider`, which never selects or imports the relay client there; all three read the relay switch through `edition_locks.py::relay_selected`; `dashboard/urls.py::slack_tunnel_opt_in`, read by `tunnel_origin_if_opted_in` and by `send_dashboard_link` before its on-demand `ensure_available()` door, so Slack links stay on the local origin | `GET /api/config/schema` marks all three paths `lockedByPolicy` |
 | `telemetry.otlp_hosts` | `telemetry.otlp_endpoint`, `telemetry.otlp_endpoints` | `metrics/provider.py::_edition_locked_view`, read by `_otlp_destinations` and `otlp_egress_active` before any provider sees the config (an edition provider's own destinations stay) | `GET /api/config/schema` marks the path `lockedByPolicy` |
 | `developer_mode` | `KIROCREW_DEV_MODE` (and the `-dev` home suffix for the update simulator) | `session_environment.py::session_environments_enabled` (remote placement stays off) and `dashboard/routes/system.py` (`POST /api/update/simulate` is not registered) | none; an environment variable has no setting API. The flag's on-loop persistence strictness only raises more, so it is left as is |
-| `feature_previews` | `dashboard.feature_previews` and every path under it (RFC D12) | `edition_locks.py::feature_previews`, read by `connections/crew_oauth.py::enabled`; the same lock (`local_enable_locked("feature_previews")`) keeps the out-of-date Dashboard field mark and its wake off (`dashboard_agentic.py::stale_fields_enabled`), which every other build runs with no switch; `dashboard/handlers/core_config_view.py::_config_body` reports them `{}` on `GET /api/config/kirocrew` and every PATCH reply; the dashboard reads every `mc-preview-*` flag off and refuses to set one (`website/src/utils/previewFlags.ts`), and keeps conductor mode off, as it was while a preview, including before the lock is known on an uncached browser (`website/src/lib/crewMode.ts::crewModeEnabled`, `website/src/utils/editionLocks.ts::featurePreviewLockKnown`) | `GET /api/config/schema` marks every preview path `lockedByPolicy`; the dashboard takes its preview lock from that (`hooks/usePreviewFlagServerSync.ts::applyConfigLocks`) |
+| `feature_previews` | `dashboard.feature_previews` and every path under it (RFC D12) | `edition_locks.py::feature_previews`, read by `edition_locks.py::freeze_runtime_fabric` (through `preview_on`) and, for the frozen value, `edition_locks.py::runtime_fabric_on`, which also reads off on LTS whatever a parent passed; read by `connections/crew_oauth.py::enabled`; the same lock (`local_enable_locked("feature_previews")`) keeps the out-of-date Dashboard field mark and its wake off (`dashboard_agentic.py::stale_fields_enabled`), which every other build runs with no switch; `dashboard/handlers/core_config_view.py::_config_body` reports them `{}` on `GET /api/config/kirocrew` and every PATCH reply; the dashboard reads every `mc-preview-*` flag off and refuses to set one (`website/src/utils/previewFlags.ts`), and keeps conductor mode off, as it was while a preview, including before the lock is known on an uncached browser (`website/src/lib/crewMode.ts::crewModeEnabled`, `website/src/utils/editionLocks.ts::featurePreviewLockKnown`) | `GET /api/config/schema` marks every preview path `lockedByPolicy`; the dashboard takes its preview lock from that (`hooks/usePreviewFlagServerSync.ts::applyConfigLocks`) |
 | `debug_tools` | Settings > Developer > Debug tools and its `mc-scroll-inspector` and `mc-slow-frame-log` keys (RFC D12) | dashboard only: `pages/settings/DeveloperPanel.tsx` drops the page, `pages/DeveloperPage.tsx` sends the old link to the first page, `dev/scrollInspector.ts` and `dev/slowFrameLog.ts` read off. No gateway route | `locked_controls: ["debug_tools"]` on `GET /api/config/kirocrew` and every PATCH reply, a field only an LTS build sends |
 
 The update channel left this table when it gained its key, `updates.channel` (see governance.md, "Update pins"): an LTS build follows `lts`, its own channel, whatever the policy pins (RFC crew-lts-edition D11), and still ignores `$KIROCREW_HOME/channel`.
@@ -718,6 +719,122 @@ The LTS edition RFC ([rfc-crew-lts-edition](../../request-for-change/rfc-crew-lt
 | Minimum sandbox level (Green since RFC D7; this local lock stays) | a requested `off` tier is clamped to the shipped default before the governance floor, and a declared `sandbox_allow_unsandboxed_exec: true` reads as the platform default; tighter values still apply | `edition_locks.py::sandbox_mode_floor`, read by `sandbox_tiers.py::_clamp_sandbox_mode_to_floor` (the clamp every spawn path shares); `edition_locks.py::unsandboxed_exec_floor`, read by `sandbox_unavailable.py::_allow_unsandboxed_exec` (the one unsandboxed-exec gate) |
 
 RFC D7 moved "Minimum sandbox level" to Green: the organisation's `crew_sandbox_min_level` can now raise the floor (`enterprise_policy_translate.sandbox_floor`, see `governance.md`), and the local lock above still keeps a local `off` from going below Crew's default. Session runtimes, KAS spend cap, boot requirements and image share/copy have no code here: the RFC records that Crew cannot handle them. Tests: `test/test_edition_red_controls.py`.
+
+## Runtime Fabric switch
+
+`edition_locks.runtime_fabric_on()` is the Runtime Fabric switch. The gateway freezes it once at start (`freeze_runtime_fabric`, see config.md, `dashboard.feature_previews.runtime_fabric`), and an LTS build reads it off. The contract is that **with the switch off, Kiro Crew is main**: the same code paths, served settings, texts and test results as the main commit the branch was cut from. The switch-on code lives beside main's code and is reached only through a read of the switch. This section names the parts of that contract and the guards that hold it. The guards are `scripts/rf_switch_guards.py` and its siblings (`rf_switch_guards_g3.py`, `rf_switch_guards_g4.py`, `rf_switch_guards_merge.py`, `rf_switch_guards_repin.py`, `rf_switch_guards_rows.py`, `rf_switch_guards_settings.py`, `rf_switch_guards_twins.py`, `rf_switch_guards_ungated.py`), their data is `test/runtime_fabric_guard_data.py`, and their tests are the `test/test_runtime_fabric_*` files. Every guard failure message names this section. A static pin prints it in the failing test's captured output, because the caller's assert fails after the pin returns.
+
+### Seams and twins
+
+- **A seam** is a main function that reads the switch: `SWITCH_SEAMS` in the guard data lists each one with its lane. A seam does main's work when the switch is off and calls the switch-on code when it is on. A function that reads a stored copy of the switch (`SWITCH_COPIES`) or that a ruling pins (`OFF_PINNED`) counts as a seam for Guard 4.
+- **A fabric-only module** (`FABRIC_ONLY`, mostly `*_fabric.py`) holds switch-on code only. Main's code imports one only inside the on branch of a switch read, or of a call to a switch proxy (`SWITCH_PROXIES`: a function that is False or None off, such as `edition_locks.limit_lifted`).
+- **A twin** is a function in a fabric-only module written from another function: the switch-on copy of its logic. `test/runtime_fabric_twin_sources.tsv` lists each main function a twin was written from, and `test/runtime_fabric_twin_own_sources.tsv` each function of the branch's own that one was written from (see "Twin pins").
+- **Moved code** is main's code in a new module, so that a switch-on copy or a line cap could stand beside it. It runs with the switch off too. `test/runtime_fabric_moved_names.tsv` lists each private name that is no longer importable from its old module, with its new home; every other moved name is still served there. A merge of main puts main's later edit of such a function in the old file, so whoever merges carries it to the new home; the `ungated` and `shaped` rows of Guard 4 go red until they do.
+
+The twins stay on purpose: with the switch off the code that runs must be main's, so a shared body would change what runs off. When the preview graduates or is dropped, one side of each pair is deleted.
+
+### The guards and what each proves
+
+| Guard | Command or test | What it proves |
+|---|---|---|
+| Guard 1, `switch-reads` | `test_runtime_fabric_switch_guards.py` | The switch is read only in a fabric-only module, in `edition_locks`, or in a listed seam, never at import time, under a cache decorator or into a global. So switch-off behaviour can differ from main only inside a seam. |
+| Guard 2, `fabric-imports` | same file | A fabric-only module is imported only in the on branch of a switch read or under `TYPE_CHECKING`, and no module-level table names one. |
+| Guard 2, `off-start` | same file | A fresh interpreter with the switch off imports `OFF_START_ENTRIES` and loads no fabric-only module; with `--against-base`, nothing main does not load beyond `OFF_LOAD_ALLOWED`. |
+| `off-settings` | `rf_switch_guards_settings.py` | The settings served with the switch off are main's, beyond `OFF_SETTINGS_EXTRA`. |
+| Guard 3, `main-tests` | the guard script, on a heavy box | Main's own copy of each test file the branch changed runs against the tree with the switch off. Each failing id is in `GUARD3_KNOWN` with a class, and the classes `OFF-BEHAVIOUR` and `UNKNOWN` hold no id. A listed id of a file that ran and passed fails the run too (`main_tests_red`): its row is dropped, so a later red under the same id is new. A row whose id ends in `[*]` holds whichever parametrize index of its test fails, and it passes now only when no index fails: the census test fails in the part that deals the head's own file, and that part moves when a test file changes size. Each copy is `<name>__on_main.py` beside the head's file in a private checkout of the tree (`rf_switch_guards_g3.private_tree`: a detached git worktree at HEAD with the checkout's index, its tracked and untracked files as they stand, each file a copy, removed after the run), never in the checkout itself: a copy there was read by every other run in it while it existed (a `rglob` of `test/` ignores `.gitignore`). `.gitignore` lists the pattern, so a `git ls-files --others --exclude-standard` scan run by a copy in the private checkout does not read one. A green also needs a complete run (`judge_completeness`): pytest exits 0 or 1 with a junit report, an exit 1 names a failing id, a collection error (junit's testcase with no classname, the module's dotted path as its name) is the failing id of its file, each file runs at least one test unless `GUARD3_ALL_SKIP` lists it with a reason, and pytest gets no argument after `--`; a listed file that runs a test is red until its row is dropped. Under xdist a collection error exits 1, the exit of an ordinary red, so the per-file count is what catches it. The count says each file ran a test, not that each test ran, so a run given pytest arguments is `incomplete`: one can narrow it (`-k`, `-m`, `-x`, a node id) and the junit report holds no trace of what it left out. Those arguments are for debugging a red. The run prints the main it compared with and why (`main_in_tree()`) before pytest starts, and leaves `build/rf-guard3/<UTC time>-<main>/` (`junit.xml`, and `run.json` with the main, the head, whether its files, untracked ones too, differed from it, the files, pytest's exit and arguments, and the verdict). A SIGTERM (`timeout`, a cancelled job) removes the private checkout as a normal end does. |
+| Guard 4, `off-projection` | `test_every_seam_keeps_its_pinned_off_projection` and its neighbours | Each seam folded off (the switch read replaced by `False`) has the digest pinned in `test/runtime_fabric_guard4_rows.tsv`. A `main` row equals main's function, a `shaped` row names why it is not, and an `ungated` row is a main function the branch edits without a switch read, with a reason too (`G4-no-reason` while either reads `TODO`). A seam with no row is `G4-unpinned`, a row that names no seam is `G4-stale`, and a fold the guard cannot do exactly is `G4-inexact`. |
+| Docstring rows | `test_every_main_docstring_the_branch_rewords_is_a_row` | Each docstring of main's (a module's, a class's, a function's) that the tree words otherwise than the main it holds is a row of `test/runtime_fabric_main_docstrings.tsv`, and each row is one. The rows only shrink: a note on what the switch changes goes on the fabric side (a twin, a seam's on branch, a fabric module's docstring), so a new note in main's prose is red, and a docstring put back to main's drops its row. |
+| Twin pins | `test_fabric_copies_follow_main.py` | Main's own function a twin was written from still has the digest it had at the main commit the twin was last reconciled with. So an edit of main's reaches the person who must port it, at every clone shape, and the branch's own edit of that function does not count. |
+| Static pins | `runtime_fabric_main_parent.static_pin` and its callers | A value of main's (a text, a list, a digest) that a switch-off test compares with is main's. |
+
+### The row a finding asks for
+
+A guard that finds something no table lists prints, under the finding, the file and the row to add (`rf_switch_guards_rows.py`):
+
+| Finding | Row and file |
+|---|---|
+| `G1-not-a-seam`, a caller of a switch-valued function | the `SWITCH_SEAMS` entry of `test/runtime_fabric_guard_data.py`; then `off-projection` prints the function's Guard 4 row |
+| `G4-unpinned`, a main function edited without a switch read | the whole line of `test/runtime_fabric_guard4_rows.tsv` that `pin` writes. A clone without `MAIN_BASE` cannot know main's columns, so it prints the command instead |
+| `pin-twins` of a function no row lists | the line of `test/runtime_fabric_twin_sources.tsv`, or of `test/runtime_fabric_twin_own_sources.tsv` where main has no such function. No guard finds a twin nobody listed: name the function when you write the twin |
+| `G2-new-off`, `off-settings`, a longer `__all__` off, a name gone from its old module | the entry of `OFF_BOOT_EXCEPTIONS`, `OFF_SETTINGS_EXTRA` or `OFF_ALL_ADDED` or the line of `test/runtime_fabric_moved_names.tsv`; for the first two, the next line of `test/runtime_fabric_off_exceptions.tsv` too |
+| Guard 3 `new` | the line of `test/runtime_fabric_guard3_ids.tsv` |
+| the ON lane's unexplained red | the line of `test/runtime_fabric_on_differs.tsv` |
+
+The row is a form, not a permission. A part only a person knows is a `TODO` reason or `<...>`, and the check that reads it stays red until it is written: a `shaped` or `ungated` row its reason, a ledger line its row. A finding that is a defect whatever a table says (a drifted digest, a setting main serves and the tree does not, a `NEVER_LEDGER` red) prints no row.
+
+### MAIN_BASE, the main the tree holds, and S16
+
+`MAIN_BASE` in the guard data is the main commit the rows were last pinned against. A check of a pin reads it. A check of the tree against main reads `rf_switch_guards_merge.main_in_tree()` instead: the main commit the tree holds. In CI's merge of the PR into main that is the first parent. Elsewhere it is the newest of the merge-base with a main ref, the main that a merge of main brought in, and `MAIN_BASE`. So a merge of main past `MAIN_BASE` does not count main's own edits as the branch's. On such a tree, Guard 4 judges a row whose digest fails again, against main's function there. If main's function is unchanged since `MAIN_BASE`, the change is the branch's (red). If the ordered `-`/`+` lines are the ones stored at `MAIN_BASE` (the row's `delta`), the change is main's edit merged (green).
+
+Written exception S16: at a depth-1 checkout of a merge, the first parent is not in the clone, so main's side cannot be read. There the G4-drift of a row that stores a `main_digest` and a static pin that does not match are set aside and named in the skip. The depth-2 jobs judge them on the same PR.
+
+### Twin pins
+
+A row of `test/runtime_fabric_twin_sources.tsv` holds a main function (`main`), the digest of main's own function at `reconciled` (`main_digest`), the main commit the twins were last reconciled with (`reconciled`), an optional `span` and the twins. The test reads main's function at `main_in_tree()`: the first parent of CI's merge, or the main that a merge of main brought in. So CI's merge is red once main edits the function after `reconciled`, and the branch's own edit of that function (a switch read, a shaped off path) never counts. Where `main_in_tree()` names no main, a main row skips naming why. A row of `test/runtime_fabric_twin_own_sources.tsv` holds a function of the branch's own and its switch-off digest, and the test reads it on the tree.
+
+A `span` is a JSON list of `[anchor, count]` pairs: the statement whose first line holds `anchor`, and `count` statements from it in its block. Only that part of the function is digested, for a twin that copied a few lines of a long function. The three pairs with the most main edits are span-pinned: `TurnDriver._drive` to `resend_events`, `create_session._persist_birth` to `birth_refusals`, and `spawn_backend` to `spawn_copy`.
+
+A red row names the twin, prints `git log -L` of main's function since `reconciled` (only the command where the clone lacks that commit), and asks for the re-pin after the merge of main:
+
+```bash
+python3 scripts/rf_switch_guards.py pin-twins kiro_crew.messaging.driver:TurnDriver._drive
+python3 scripts/rf_switch_guards.py pin-twins all
+```
+
+Carry main's change into each twin first, or note why it does not apply. `pin-twins` writes main's digest at `main_in_tree()` and sets `reconciled` to that commit. An own row is pinned to the tree.
+
+### Re-pinning after a merge of main
+
+After the branch merges main, the main the tree holds is newer than `MAIN_BASE`, and `pin` refuses until the two agree. One command does the re-pin:
+
+```bash
+python3 scripts/rf_switch_guards.py repin -n 8
+python3 scripts/rf_switch_guards.py repin --no-guard3
+```
+
+`repin` takes `main_in_tree()` as `MAIN_BASE`, re-pins every Guard 4 row against it and recomputes the `ungated` rows. It writes `MAIN_BASE` only once Guard 3 ran on the test files due and needs no person: a run that was stopped, skipped Guard 3 (`--no-guard3`) or found a red leaves the old value, so the next `repin` runs the same files again. A `shaped` or `ungated` row whose main function changed gets `TODO` back in its reason, so `G4-no-reason` asks a person to read it again. A row that stores no `main_digest` keeps its reason. The command prints only what a person reads: a new or dropped row, a changed kind or `delta`, a reason set back to `TODO`, and a reason that still reads `TODO` from an earlier run. It only counts a row whose digest moved with main's edit merged. It then lists each twin row whose main function main changed. Last, it runs Guard 3 on the test files that both the branch and main changed since the old `MAIN_BASE` (`--no-guard3` prints that command instead). It exits 1 while something needs a person, 2 where the main the tree holds is not named, and 0 once this PR has landed.
+
+Then a person does the rest:
+
+1. Read each printed row and write its reason.
+2. Port each listed twin, then run `pin-twins` for its row.
+3. Clear each printed Guard 3 line by its key:
+   - `new`: add the printed row, with the id's class and reason, to `GUARD3_KNOWN`'s file;
+   - `now_pass`: drop the row;
+   - `must_be_zero`: an `OFF-BEHAVIOUR` or `UNKNOWN` id failed, so switch off differs from main: fix the code, never re-class the id;
+   - `not_run`: the file ran no test. Fix a collection error (its id is under `new` too). Where main's copy skips every test on this host by design, add a `GUARD3_ALL_SKIP` row that says why;
+   - `skip_runs`: the file of a `GUARD3_ALL_SKIP` row ran a test, so drop the row;
+   - `incomplete`: the run did not finish, wrote no junit report, exited 1 with no failing id in it, or got pytest arguments after `--`. Run Guard 3 again on the same files with no argument after `--`.
+4. Run the `test_runtime_fabric_*` tests. A static pin whose value main moved fails there with the value to pin.
+
+The re-pin goes in a commit of its own.
+
+### Landed mode
+
+Once the PR lands, main holds `test/runtime_fabric_guard4_rows.tsv`, and `main_in_tree()` says so: its reason starts `landed:` (`rf_switch_guards_merge.LANDED`). It reads that from the merge-base with a main ref, or from GitHub's own test merge into a main that holds the file. That merge is read before any merge of main, because a later PR branched before the landing has a head without the file, as main had. From then on switch off equals main by construction, so a drift check finds no bug and only fires on a legal edit:
+
+- every G4-drift is set aside (`drift_aside`), and `off-projection` skips the `main` row check against `MAIN_BASE`;
+- the checks of the pins at `MAIN_BASE` skip (`G4-not-main`, the stored `main_digest`);
+- the checks of the tree against main skip: a row's `delta`, the ungated rows, Guard 3, `off-settings`, `off-start --against-base` and the line target. Each skip names the landing. A guard's CLI arm prints it and exits 0;
+- a static pin that does not match skips naming the landing;
+- the twin pins are diff-scoped. A row is judged only when the change edits its function, and the change must re-pin it. The test measures the change from the merge-base with a main ref. On a push to main and on GitHub's merge of a later PR, it measures it from HEAD's first parent.
+
+Guard 4's structural findings (`G4-inexact`, `G4-stale`, `G4-unpinned`, `G4-no-reason`), Guard 1, Guard 2 and `off-start` stay. They are the contract after the landing. After the landing Guard 3 skips and no comparison with a fixed main is kept: main then holds the seams and the twins, so there is no second side to compare. Each later change carries its own proof instead: the diff-scoped twin pins make a change that edits a twin's main function re-pin it, and Guard 4's structural findings hold every seam. The `build/rf-guard3/` evidence a run leaves is the record of the comparison with a fixed main while the branch is open.
+
+A clone can also hold a main that cannot be named at all: no main ref and no merge of main. There the drift checks skip with that reason too. That is the G4-drift that needs main's side, as under S16, and a static pin that does not match. CI's merge names main by its first parent, so no CI job runs in that shape.
+
+`test_runtime_fabric_main_in_tree.py` pins this on synthetic repositories. The landing squash is green when the pins lag main by one pinned-function edit and one unrelated main commit. After the landing, an edit of a seam is green, on a push to main and on GitHub's merge of a later PR. An edit of a twin source with no re-pin is red, and with its re-pin it is green. Before the landing, CI's merge is red once main edits a twin source. The branch's own merge of that main and a commit on it are red too, until the re-pin.
+
+### The ON ledger and the ON lane
+
+The guards prove the switch-off half. Main's tests with the switch on are the other half. A test runs with the switch off by default, because the floor `test/conftest_limits_on._runtime_fabric_off` clears it. The plugin `scripts.ci_runtime_fabric_on` sets `KIROCREW_RUNTIME_FABRIC=1` on the floor's own `_floor_monkeypatch` after that floor. Load it with `python -m pytest -p scripts.ci_runtime_fabric_on`, and main's tests run with the switch truly on.
+
+- `test/runtime_fabric_on_differs.tsv` is the ON ledger (`test_id`, `row`, `class`, `reason`): each main test id that is red with the switch on by design. `class` is `intended_row_ok` or `intended_needs_row`, and `row` names a row of `test/runtime_fabric_on_rows.tsv`.
+- `test/runtime_fabric_on_rows.tsv` (`row`, `title`, `differs_on`, `who`, `why`) lists what the switch changes on purpose.
+- `test/runtime_fabric_off_exceptions.tsv` (`row`, `differs_off`, `who`, `pinned_by`) lists the written switch-off exceptions, S16 among them.
+- No id of a `NEVER_LEDGER` file can be in the ledger: the sandbox and app ceilings, the denied commands, what a scheduled or worker run may do unasked, the harness-parity pins and the MCP-statelessness pin. A file split out of one of them and named for it (`test_denied_commands_security_cost.py`) is held the same way (`never_ledger`). A red there is a defect. The property test `test/test_runtime_fabric_on_ledger.py` checks the tables with no switch-on run.
+
+The ON lane is the workflow "Runtime Fabric On (advisory)", job "Main's tests with the switch on". It runs on a pull request whose diff touches the fabric, its guards or the test floor, and nightly. Its CLI, `scripts.ci_runtime_fabric_on_lane`, picks the test files (`files`) and compares the red set with the ledger (`compare`). The lane is advisory: `pr-readiness.yml` does not list it, and a red nightly run files one issue through the scheduled-failure watch. docs/ci/ci-and-reviews.md documents the lane, in the section "Main's tests run with the runtime fabric on in their own advisory lane". docs/system-specs/common/testing-conventions.md documents the plugin, in the section "Running main's tests with the runtime fabric on".
 
 ## Gateway restart launcher
 
@@ -1165,12 +1282,14 @@ Wired sites:
   Slack handler's `completion_usage`, and the `TurnDriver.completion_usage` the
   channel, Telegram and Slack transport sites read); a sub-agent reports each prompt
   as it ends, so its live stats are that prompt's own;
-  the two background channels pass the usage they accounted. A turn with no
-  listed id, and every other backend (kiro-cli, Claude), carries neither field, so its
-  payload is unchanged. Core never invents an id: a model request the engine names no
-  id for (one that failed before its response opened, an engine-internal retry, a call
-  outside the owned turn) is not in `request_ids`, and an edition provider that wants
-  a row for it mints its own.
+  the two background channels pass the usage they accounted, as does the Runtime
+  Fabric's background turn on the KAS process its chat is on
+  (`fabric_person_background_turns`). A turn with no listed id, and every other
+  backend (kiro-cli, Claude), carries neither field, so its payload is unchanged.
+  Core never invents an id: a model request the engine names no id for (one that
+  failed before its response opened, an engine-internal retry, a call outside the
+  owned turn) is not in `request_ids`, and an edition provider that wants a row for
+  it mints its own.
 - Preflight checks (`IdentityProvider.preflight_checks()`) —
   `kiro_crew.preflight.run_preflight_checks()` runs seam-supplied pre-launch
   checks at exactly two sites: the `gateway` dispatch in `cli.py` (before

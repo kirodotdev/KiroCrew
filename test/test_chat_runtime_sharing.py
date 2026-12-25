@@ -18,11 +18,12 @@ import pytest
 from chat_runtime_sharing_helpers import confirming, make_placement
 
 import kiro_crew.runtime_ownership as ro
-from kiro_crew.acp.chat_runtime_sharing import (
+from kiro_crew.acp import chat_runtime_sharing as sharing
+from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
+from kiro_crew.acp.chat_runtime_sharing_fabric import (
     ChatRuntimeKey,
     chat_runtime_cap,
     chat_sharing_ineligible_reason,
-    eligible_for_chat_sharing,
 )
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
@@ -33,11 +34,25 @@ from kiro_crew.acp_backends import (
     ACP_BACKENDS_CHAT_RUNTIME_SHARING,
     ACP_BACKENDS_SESSION_SHARING,
 )
-from kiro_crew.runtime_ownership import RuntimeOwnership, authorize_runtime_kill
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
+
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 #: The arguments that make a start shareable on the backend axis: KAS with its own
 #: switch on, on an engine ``kas_chat_sharing_ready`` accepts.
 _SHAREABLE = {"backend": ACP_BACKEND_KAS, "kas_engine_ready": True, "harness_enabled": True}
+
+
+@pytest.fixture
+def rules(fabric_off_and_on):
+    """The module whose sharing rules are in force: main's off, the fabric's on."""
+    return sharing_fabric if fabric_off_and_on else sharing
+
+
+def eligible_for_chat_sharing(**args) -> bool:
+    return not chat_sharing_ineligible_reason(**args)
 
 
 class FakeRuntime:
@@ -342,7 +357,7 @@ class TestChatSharingEligibility:
             member_context=False,
         )
 
-    def test_a_codex_chat_shares_with_no_engine_gate(self):
+    def test_a_codex_chat_shares_with_no_engine_gate(self, rules):
         """codex is a member on its own measurement, not through subagent sharing.
 
         Its chat teardown is ``session/close``, which keeps the rollout ``session/load``
@@ -359,26 +374,38 @@ class TestChatSharingEligibility:
             member_context=False,
             harness_enabled=True,
         )
-        assert chat_sharing_ineligible_reason(**args) == ""
-        assert eligible_for_chat_sharing(**args)
+        assert rules.chat_sharing_ineligible_reason(**args) == ""
+        assert not rules.chat_sharing_ineligible_reason(**args)
         # Its own switch off (the default) refuses it.
-        assert chat_sharing_ineligible_reason(**{**args, "harness_enabled": False}) == (
+        assert rules.chat_sharing_ineligible_reason(**{**args, "harness_enabled": False}) == (
             "harness_switched_off"
         )
         # Every other rule still applies to it.
-        assert chat_sharing_ineligible_reason(**{**args, "memory_mode": "incognito"}) == (
+        assert rules.chat_sharing_ineligible_reason(**{**args, "memory_mode": "incognito"}) == (
             "memory_mode_not_shareable"
         )
-        assert chat_sharing_ineligible_reason(**{**args, "session_key": "cron:nightly"}) == (
+        origin = "taskrunner:nightly" if rules is sharing_fabric else "cron:nightly"
+        assert rules.chat_sharing_ineligible_reason(**{**args, "session_key": origin}) == (
             "origin_not_dashboard"
+        )
+
+    @pytest.mark.parametrize("key", ["cron:nightly-digest", "cron:nightly-digest:3f9a1c2e"])
+    def test_a_cron_run_may_share(self, key):
+        """A cron run joins with its own teardown audited (``SHAREABLE_ORIGINS``)."""
+        assert eligible_for_chat_sharing(
+            session_key=key,
+            memory_mode="persistent",
+            sharing_enabled=True,
+            **_SHAREABLE,
+            member_context=False,
         )
 
     @pytest.mark.parametrize(
         "key",
         [
-            "cron:nightly-digest",
-            "hook:pre-commit",
-            "task:runner-7",
+            "taskrunner:runner-7",
+            "side:chat-12-1790000000",
+            "thread:chat-12-1790000000:m1",
             "subagent:abc123",
             "telegram:kirocrew:direct:8743158320",
             None,
@@ -401,7 +428,11 @@ class TestPerHarnessSwitches:
     def _cfg(self, stored):
         from types import SimpleNamespace
 
-        return SimpleNamespace(agent=SimpleNamespace(chat_runtime_sharing_harnesses=stored))
+        # The preview turned on by hand: the switches of every harness then apply.
+        return SimpleNamespace(
+            agent=SimpleNamespace(chat_runtime_sharing_harnesses=stored),
+            dashboard=SimpleNamespace(feature_previews={"chat_runtime_sharing": True}),
+        )
 
     def test_the_table_is_the_chat_sharing_set_and_kas_defaults_on(self):
         from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
@@ -563,7 +594,7 @@ class TestTheRefusalNamesItsBranch:
             ({"backend": ACP_BACKEND_KIRO}, "backend_not_chat_shareable"),
             ({"harness_enabled": False}, "harness_switched_off"),
             ({"memory_mode": "incognito"}, "memory_mode_not_shareable"),
-            ({"session_key": "cron:nightly-digest"}, "origin_not_dashboard"),
+            ({"session_key": "taskrunner:runner-7"}, "origin_not_dashboard"),
         ],
     )
     def test_each_refusal_names_its_own_branch(self, overrides, reason):
@@ -577,7 +608,6 @@ class TestTheRefusalNamesItsBranch:
 
         params = inspect.signature(chat_sharing_ineligible_reason).parameters
         assert "member_context" in params
-        assert "member_context" in inspect.signature(eligible_for_chat_sharing).parameters
         assert (
             chat_sharing_ineligible_reason(
                 session_key="dashboard:chat-12-1790000000",
@@ -588,21 +618,6 @@ class TestTheRefusalNamesItsBranch:
             )
             == "member_session"
         )
-
-    @pytest.mark.parametrize("enabled", [True, False])
-    @pytest.mark.parametrize("mode", ["persistent", "incognito"])
-    @pytest.mark.parametrize("backend", [ACP_BACKEND_KAS, ACP_BACKEND_KIRO, ACP_BACKEND_CODEX])
-    def test_the_boolean_and_the_reason_never_disagree(self, enabled, mode, backend):
-        """One decision, two spellings: a reason means refused, and no reason means
-        eligible. A branch added to one and not the other would split them."""
-        args = dict(
-            session_key="dashboard:chat-12-1790000000",
-            memory_mode=mode,
-            sharing_enabled=enabled,
-            backend=backend,
-            member_context=False,
-        )
-        assert eligible_for_chat_sharing(**args) == (chat_sharing_ineligible_reason(**args) == "")
 
 
 class TestTheCapIsGovernedByTheSwitch:
@@ -616,41 +631,50 @@ class TestTheCapIsGovernedByTheSwitch:
         assert chat_runtime_cap(sharing_enabled=True, configured=25) == 25
         assert chat_runtime_cap(sharing_enabled=True, configured=2) == 2
 
-    @pytest.mark.parametrize("nonsense", [0, -1, -100])
-    def test_a_cap_below_one_reads_as_one_rather_than_zero(self, nonsense):
-        """A zero cap would make every acquisition spawn AND refuse to serve.
-
-        The loader clamps this already; the floor here is the second line of the
+    @pytest.mark.parametrize("nonsense", [-1, -100])
+    def test_a_negative_cap_reads_as_one(self, rules, nonsense):
+        """The loader clamps this already; the floor here is the second line of the
         same defence, and it lands on the behaviour that shipped before sharing.
         """
-        assert chat_runtime_cap(sharing_enabled=True, configured=nonsense) == 1
+        assert rules.chat_runtime_cap(sharing_enabled=True, configured=nonsense) == 1
 
-    def test_the_default_config_ships_sharing_off(self):
+    def test_off_a_zero_cap_reads_as_one_rather_than_zero(self, runtime_fabric_off):
+        """A zero cap would make every acquisition spawn AND refuse to serve."""
+        assert sharing.chat_runtime_cap(sharing_enabled=True, configured=0) == 1
+
+    def test_the_default_config_ships_sharing_on_with_the_fabric(self, fabric_off_and_on, rules):
         from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
         from kiro_crew.config.loader import KiroCrewConfig
 
         cfg = KiroCrewConfig()
-        assert chat_runtime_sharing_enabled(cfg) is False
+        assert chat_runtime_sharing_enabled(cfg) is fabric_off_and_on
         assert cfg.agent.chat_runtime_sharing_max_sessions == 10
-        assert (
-            chat_runtime_cap(
-                sharing_enabled=chat_runtime_sharing_enabled(cfg),
-                configured=cfg.agent.chat_runtime_sharing_max_sessions,
-            )
-            == 1
-        )
+        assert rules.chat_runtime_cap(
+            sharing_enabled=chat_runtime_sharing_enabled(cfg),
+            configured=cfg.agent.chat_runtime_sharing_max_sessions,
+        ) == (64 if fabric_off_and_on else 1)
 
+    @pytest.mark.parametrize("fabric", ["1", "0"])
     @pytest.mark.parametrize(
-        "previews,on",
+        "previews, stored",
+        # MAIN_BASE value: chat_runtime_sharing.chat_runtime_sharing_enabled(cfg) per row
         [
             ({}, False),
             ({"chat_runtime_sharing": False}, False),
             ({"chat_runtime_sharing": "true"}, False),
             ({"chat_runtime_sharing": 1}, False),
             ({"chat_runtime_sharing": True}, True),
+            (None, False),
         ],
     )
-    def test_only_a_true_preview_turns_sharing_on(self, previews, on):
+    def test_sharing_follows_the_fabric_not_the_preview(
+        self, monkeypatch, previews, stored, fabric
+    ):
+        """On, sharing follows the fabric and no preview moves the route; off, main's
+        stored preview decides both, as on main."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+        on = fabric == "1"
+        on = on or stored
         from types import SimpleNamespace
 
         from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
@@ -658,7 +682,7 @@ class TestTheCapIsGovernedByTheSwitch:
         cfg = SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
         assert chat_runtime_sharing_enabled(cfg) is on
 
-    def test_an_lts_build_reads_a_stored_true_as_off(self, monkeypatch):
+    def test_an_lts_build_reads_a_stored_true_as_off(self, fabric_off_and_on, monkeypatch):
         # An LTS build locks every preview off; a true carried over from another
         # build must not share a process there. Reading the raw mapping fails this.
         from types import SimpleNamespace
@@ -743,7 +767,7 @@ class TestChatRuntimeKey:
         """
         ro._reset_for_tests()
         try:
-            table = ro.RUNTIME_OWNERSHIP
+            table = ro.table()
             spawn = spawner(*[FakeRuntime(pid=9400 + n) for n in range(4)])
             for n in range(4):
                 session = f"dashboard:chat-{n}-1790000000"
@@ -1075,7 +1099,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9300)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             stale = a_key(spec_generation="gen-1")
             acq = asyncio.run(live.acquire(stale, "dashboard:chat-1-1", spawner(rt), cap=10))
             assert live.leases_on_runtime(rt) == 1
@@ -1109,7 +1133,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9310)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             stale = a_key(spawn_identity="acct-A")
             acq = asyncio.run(live.acquire(stale, "dashboard:chat-1-1", spawner(rt), cap=10))
             assert live.leases_on_runtime(rt) == 1
@@ -1145,7 +1169,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9320)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             stale = a_key(forward_ssh_auth_sock=True)
             acq = asyncio.run(live.acquire(stale, "dashboard:chat-1-1", spawner(rt), cap=10))
             assert live.leases_on_runtime(rt) == 1
@@ -1174,7 +1198,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         """
         ro._reset_for_tests()
         try:
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             fresh_rt, stale_rt = KillableRuntime(pid=9302), KillableRuntime(pid=9303)
             asyncio.run(
                 live.acquire(
@@ -1205,9 +1229,13 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         spawn = spawner(rt)
 
         async def scenario():
+            from unittest.mock import patch
+
             import kiro_crew.providers.chat_share as share_mod
 
-            share_mod.RUNTIME_OWNERSHIP = RuntimeOwnership()
+            fresh = share_mod.RUNTIME_OWNERSHIP = FabricRuntimeOwnership()
+            on_table = patch("kiro_crew.runtime_ownership.table", return_value=fresh)
+            on_table.start()
             try:
                 # Two CHATS of one tree, so the second one joins: two starts of ONE
                 # chat go on separate processes (``_Entry.admits``), and two trees
@@ -1215,12 +1243,13 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
                 for n in (1, 2):
                     p = make_placement(
                         session_key=f"dashboard:chat-{n}-1790000000",
-                        tree_root="dashboard:chat-1-1790000000",
+                        principal="owner-1",
                     )
                     p._read_confirmation = confirming(("gen-1", "acct-A", "auto", False, True))
                     await p.place(spawn)
             finally:
                 share_mod.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+                on_table.stop()
 
         with self._caplog_at_warning() as records:
             asyncio.run(scenario())
@@ -1335,9 +1364,9 @@ class TestNoPlacementReadsWhenIneligible:
     def _start_source(self):
         import inspect
 
-        import kiro_crew.providers.chat_share as share_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
-        return inspect.getsource(share_mod.resolve_chat_share)
+        return inspect.getsource(share_fabric.resolve_chat_share)
 
     def test_the_placement_reads_sit_after_the_eligibility_gate(self):
         src = self._start_source()
@@ -1375,10 +1404,8 @@ class TestNoPlacementReadsWhenIneligible:
             ), f"{symbol} is read before the eligibility gate; only config may be"
 
     def test_a_refusal_returns_before_the_placement_reads(self):
-        # The refusal branch (``if refusal:``) and the preview-off branch both
-        # return before the first placement read, so neither reaches one.
+        # The refusal branch (``if refusal:``) returns before the first placement read.
         src = self._start_source()
-        off = src.index("if not enabled:")
         refused = src.index("if refusal:")
         first_read = min(
             src.index(s)
@@ -1388,8 +1415,7 @@ class TestNoPlacementReadsWhenIneligible:
                 "_forward_ssh_auth_sock(",
             )
         )
-        assert off < refused < first_read
-        assert "return None" in src[off:refused]
+        assert refused < first_read
         assert "return None" in src[refused:first_read]
 
 
@@ -1525,7 +1551,7 @@ class TestAJoinerPassesForkGovernance:
             ro._reset_for_tests()
             try:
                 rt = KillableRuntime(pid=9500)
-                live = ro.RUNTIME_OWNERSHIP
+                live = ro.table()
                 # A founder holds the runtime alive; the joiner lands on it.
                 founder = asyncio.run(
                     live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=10)
@@ -1735,146 +1761,6 @@ class TestAnUnkeyedSpawnRereadsTheForwardingConsent:
         ), "the runtime no longer threads its frozen forwarding consent into the launch request"
         assert AcpRuntime()._forward_ssh_auth_sock_override is None
         assert AcpRuntime(forward_ssh_auth_sock=True)._forward_ssh_auth_sock_override is True
-
-
-# ── Two sessions on one process ──
-
-
-class TestTwoSessionsShareOneProcess:
-    """The behaviour the cap exists for, and the one it must not break.
-
-    A cap of 2 is enough to prove both directions, and small enough that the
-    third session's spawn is part of the assertion rather than a detail: what
-    goes wrong with a cap is either that nobody joins, or that the joiner's
-    arrival lets one session's close kill the other's process.
-    """
-
-    def test_a_second_eligible_session_lands_on_the_first_process(self):
-        reg = RuntimeOwnership()
-        rt = FakeRuntime(pid=9001)
-        spawn = spawner(rt)
-
-        first = asyncio.run(reg.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=2))
-        second = asyncio.run(reg.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=2))
-
-        assert first.joined is False, "the first session founds the process"
-        assert second.joined is True, "the second session must JOIN, not spawn"
-        assert second.runtime is rt
-        assert second.leases_on_runtime == 2
-        assert len(spawn.calls) == 1, "one process served both sessions"
-
-    def test_closing_one_session_leaves_the_other_running(self):
-        reg = RuntimeOwnership()
-        rt = FakeRuntime(pid=9002)
-        spawn = spawner(rt)
-        first = asyncio.run(reg.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=2))
-        second = asyncio.run(reg.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=2))
-
-        # The first session closes: its release must hand back NOTHING, because
-        # handing the runtime back is what tells the caller to kill it.
-        assert asyncio.run(reg.release(first.lease)) is None
-        assert reg.leases_on_runtime(rt) == 1
-        assert rt.is_alive(), "the surviving session's process must still be up"
-
-        # And the last one out does get it back, so the process is not leaked.
-        assert asyncio.run(reg.release(second.lease)) is rt
-        assert reg.leases_on_runtime(rt) == 0
-
-    def test_the_cap_is_a_ceiling_the_third_session_spawns_past(self):
-        reg = RuntimeOwnership()
-        first_rt, second_rt = FakeRuntime(pid=9003), FakeRuntime(pid=9004)
-        spawn = spawner(first_rt, second_rt)
-
-        a = asyncio.run(reg.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=2))
-        b = asyncio.run(reg.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=2))
-        c = asyncio.run(reg.acquire(a_key(), "dashboard:chat-3-1", spawn, cap=2))
-
-        assert (a.runtime, b.runtime) == (first_rt, first_rt)
-        assert c.runtime is second_rt, "a full process must not take a third session"
-        assert c.joined is False
-        assert len(spawn.calls) == 2
-
-    def test_a_session_with_a_different_key_does_not_join(self):
-        reg = RuntimeOwnership()
-        mine, theirs = FakeRuntime(pid=9005), FakeRuntime(pid=9006)
-        spawn = spawner(mine, theirs)
-
-        asyncio.run(reg.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=25))
-        other = asyncio.run(
-            reg.acquire(a_key(agent="kirocrew-lite"), "dashboard:chat-2-1", spawn, cap=25)
-        )
-
-        assert other.runtime is theirs, "an incompatible key must not share a process"
-        assert len(spawn.calls) == 2
-
-    def test_the_kill_gate_refuses_a_co_tenants_process(self):
-        """The guard that makes the close above safe, read at the gate itself.
-
-        A caller that signals without releasing is refusing its own teardown, and
-        that is deliberate: with two sessions on one process, a kill that skipped
-        the release would end the other session mid-turn.
-        """
-        reg = RuntimeOwnership()
-        rt = FakeRuntime(pid=9007)
-        spawn = spawner(rt)
-        first = asyncio.run(reg.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=2))
-        asyncio.run(reg.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=2))
-
-        # The real gate reads the module singleton, so the entries have to be
-        # there rather than in a private registry.
-        ro._reset_for_tests()
-        try:
-            live = ro.RUNTIME_OWNERSHIP
-            held_a = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=2))
-            asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=2))
-
-            assert (
-                authorize_runtime_kill(rt, reason="close", caller="test") is False
-            ), "a process two sessions hold must not be killable"
-
-            asyncio.run(live.release(held_a.lease))
-            assert (
-                authorize_runtime_kill(rt, reason="close", caller="test") is False
-            ), "one release of two is still a co-tenant's live process"
-        finally:
-            ro._reset_for_tests()
-        assert first.lease  # the private registry above is untouched by the reset
-
-    def test_the_last_release_makes_the_process_killable(self):
-        ro._reset_for_tests()
-        try:
-            rt = FakeRuntime(pid=9008)
-            live = ro.RUNTIME_OWNERSHIP
-            a = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=2))
-            b = asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=2))
-
-            asyncio.run(live.release(a.lease))
-            assert asyncio.run(live.release(b.lease)) is rt
-            assert authorize_runtime_kill(rt, reason="close", caller="test") is True
-        finally:
-            ro._reset_for_tests()
-
-    def test_at_cap_one_nobody_ever_joins(self):
-        """G1 stated as a test: the default cap is the unshared behaviour.
-
-        Same keys, same sessions, same table -- only the cap differs, and at 1
-        every acquisition founds its own process and every release is a last
-        release.
-        """
-        reg = RuntimeOwnership()
-        runtimes = [FakeRuntime(pid=9100 + i) for i in range(3)]
-        spawn = spawner(*runtimes)
-
-        acquisitions = [
-            asyncio.run(reg.acquire(a_key(), f"dashboard:chat-{i}-1", spawn, cap=1))
-            for i in range(3)
-        ]
-
-        assert [a.joined for a in acquisitions] == [False, False, False]
-        assert [a.leases_on_runtime for a in acquisitions] == [1, 1, 1]
-        assert len(spawn.calls) == 3, "one process per session, as before the cap existed"
-        for acq, rt in zip(acquisitions, runtimes):
-            assert asyncio.run(reg.release(acq.lease)) is rt
 
 
 # ── What codex adds to the child's env at spawn ──

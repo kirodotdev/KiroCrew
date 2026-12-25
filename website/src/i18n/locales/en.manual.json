@@ -1689,6 +1689,7 @@
       "stop_failed_signed_out": "You're signed out, so nothing was stopped. Sign in again, then press Stop.",
       "stop_failed_network": "Couldn't reach the server to stop this turn. Press Stop again.",
       "stop_failed_owner_only": "Only the dashboard owner can stop this run. Ask them to stop it.",
+      "stop_not_saved": "Stopped, but the stop isn't saved yet. If the gateway restarts first, this worker may run again.",
       "earlier_conversation_show": "Fresh start at {{time}} · Show earlier messages ({{count}})",
       "earlier_conversation_hide": "Fresh start at {{time}} · Hide earlier messages (no longer remembered)"
     },
@@ -2726,6 +2727,8 @@
         "kas_telemetry_unconfirmed_body": "Your kiro-cli telemetry is off, so {{productName}} asked the KAS engine to turn its telemetry off too. KAS does not confirm this, so {{productName}} cannot check that it took effect.",
         "bots_follow_settings_harness_title": "Bots now use {{harness}}",
         "bots_follow_settings_harness_body": "Bots now use the agent picked in Settings → Agent Harness ({{harness}}), not Kiro Agent, unless a bot has its own agent set. A bot's next message starts a new conversation. To keep a bot on Kiro Agent, set Agent harness in its Profile → Settings on the Bots page.",
+        "patrol_backing_off_title": "Patrol keeps trying, less often — its cycles keep failing",
+        "patrol_backing_off_body": "Its board has open tasks. The next try is one patrol interval away, each failure doubles the wait up to an hour, and a cycle that completes ends it.",
         "terminal_exited_title": "Terminal exited abnormally",
         "terminal_exited_code_body": "The shell exited with code {{code}}.",
         "terminal_exited_signal_body": "The shell was killed by {{signal}}.",
@@ -6016,7 +6019,8 @@
       },
       "mcpOAuthBanner": {
         "mcp_server": "MCP server",
-        "failed_next_step": "To sign in again, open MCP Servers."
+        "failed_next_step": "To sign in again, open MCP Servers.",
+        "failed_new_chat": "Start a new chat to sign in again. This sign-in did not finish."
       },
       "notificationItem": {
         "acknowledged": "Acknowledged"
@@ -7424,6 +7428,10 @@
       "remove_merged_cr_chips_progress": "Removing chip {{done}} of {{n}}",
       "remove_merged_cr_chips_failed": "Stopped — some chips were not removed.",
       "remove_merged_cr_chips_owner_only": "Only the owner can remove merged PR chips.",
+      "start_wait_slot": "Waiting for other agents to finish",
+      "start_wait_rate_limit": "Waiting for the model's rate limit",
+      "start_wait_engine": "Waiting for an agent process",
+      "start_wait_seat": "Waiting for a session to close",
       "waiting_for_memory": "Waiting for free RAM",
       "waiting_for_turn": "Others go first",
       "muted": "Muted: no chime, toast or badge",
@@ -11773,6 +11781,9 @@
         "chat_runtime_sharing_harness_load_failed": "Couldn't load these switches.",
         "kas_subagents": "Kiro Agent sub-agents",
         "kas_subagents_desc": "In Kiro Agent chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
+        "runtime_fabric": "Runtime Fabric",
+        "runtime_fabric_desc": "On: automated sessions (a conductor's workers, cron runs, sub-agents) and dashboard chats share a few agent engines, with limits and defaults sized for that. Off: chats run as they do without it. Takes effect after you restart {{productName}}.",
+        "runtime_fabric_desc_summary": "Takes effect after a restart.",
         "pod_host_sign_in": "Let Dev Fleet test machines use this computer's sign-in",
         "pod_host_sign_in_desc": "Your long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own sign-in keep signing in on their own. Dev Fleet never uses a company sign-in.",
         "pod_host_sign_in_desc_summary": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",

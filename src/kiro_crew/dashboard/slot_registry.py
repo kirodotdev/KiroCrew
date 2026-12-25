@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew import chat_names
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -1325,6 +1326,11 @@ class SlotRegistry:
         ``_slots`` (a reservation taken before registration, if one ever exists).
         """
         under = getattr(owner, "_slots_under_construction", None) or set()
+        if runtime_fabric_on():  # a worker that holds no main slot is not counted
+            from kiro_crew.worker_mcp_selection import slots_counted_by_main  # noqa: PLC0415
+
+            # A reservation is judged by its key as a published slot is, each key once.
+            return len(slots_counted_by_main({**dict.fromkeys(under), **owner._slots}))
         return len(owner._slots) + len(under - owner._slots.keys())
 
     @staticmethod
@@ -1347,9 +1353,15 @@ class SlotRegistry:
         # Only a known ready key is exempt. While its create runs, unlisted()
         # can also include concurrent creates by the same caller.
         ready = getattr(owner, "_ready_workers", {}).get(creator_key)
+        slots = owner._slots
+        if runtime_fabric_on():  # a worker that holds no main slot is not counted
+            from kiro_crew.dashboard.state import MAX_PER_CREATOR_SETTING  # noqa: PLC0415
+            from kiro_crew.worker_mcp_selection import slots_counted_by_main  # noqa: PLC0415
+
+            slots = slots_counted_by_main(slots, MAX_PER_CREATOR_SETTING)
         return sum(
             1
-            for key, slot in owner._slots.items()
+            for key, slot in slots.items()
             if not (ready and key == ready.key)
             and (
                 getattr(slot, "_created_by", "") == creator_key

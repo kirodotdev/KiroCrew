@@ -522,6 +522,9 @@ export interface ChatSlot extends TurnIdentityFields {
   /** Shared Crew: the turn is accepted but still waits in fair admission, so it
    *  has not started. Only ever true while `running`; absent from an older gateway. */
   admission_queued?: boolean
+  /** What the chat's start waits for (`startWaitText`), or `seat` on a conductor whose
+   *  dispatched starts wait for a free session while its own turn may run. Absent while nothing waits. */
+  start_wait?: string
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */
@@ -1144,6 +1147,9 @@ export interface CrewWorker {
    *  display name (else its instance id). Its `key` names no local session, so
    *  the row offers no open, steer or approval. Absent on a local worker. */
   remote_crew?: string
+  /** What its turn waits for before it starts (`ownStartWait`), read from the live slot
+   *  row (`mergeCrewWorkers`), never sent by the route. Absent on a started or idle one. */
+  start_wait?: string
   /** Set on a turn an app woke the Bot in: the app's name. The row opens a
    *  read-only view: the session belongs to the app, and an ended one is gone. */
   woken_by?: string

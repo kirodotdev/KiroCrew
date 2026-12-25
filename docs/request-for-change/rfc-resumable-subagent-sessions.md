@@ -137,7 +137,7 @@ Keeping the kiro session files means touching **four** unlink sites:
 | Unlink site | Reached by |
 |---|---|
 | `AcpSessionHandle._cleanup_transcript`, via `AcpSessionHandle.destroy()` | the session-sharing arm — the default — through `AcpSessionProvider.shutdown` (`acp/session_provider.py`) from `subagent_manager/run_lifecycle.py`'s `_teardown_run_session_impl` |
-| `AcpSessionProvider.cleanup_session` (`acp/session_provider.py::AcpSessionProvider.cleanup_session`) | `SessionManager._safe_cleanup` |
+| `AcpSessionProvider.cleanup_session` (`acp/session_provider_lifecycle.py::cleanup_session`, bound on the class) | `SessionManager._safe_cleanup` |
 | `AcpProvider.cleanup_session` (`providers/acp_lifecycle.py`) | `SessionManager._safe_cleanup` |
 | `_cleanup_session_files_sync` (`subagent_persistence.py`) | tombstone prune (`prune_stale_tombstones`) and orphan reconcile (`_reconcile_orphans_impl`) |
 

@@ -241,10 +241,10 @@ from kiro_crew.dashboard.chat_turn.native_cards import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.permission_prompt import _on_permission_prompt
 from kiro_crew.dashboard.chat_turn.prompt_assembly import (  # noqa: F401
-    _expand_prompt_mention,
     _turn_build_prompt,
     _turn_settle_debts,
 )
+from kiro_crew.dashboard.chat_turn.prompt_mentions import _expand_prompt_mention  # noqa: F401
 from kiro_crew.dashboard.chat_turn.queue_cycle import (
     TURN_FAILED_META,
     _arm_synthesis_recheck,
@@ -288,6 +288,7 @@ from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
     _answer_text_only,
     _current_turn_carries_image_ref,
+    _session_stop_generation_for,
     _should_suppress_requeue,
 )
 from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401
@@ -369,11 +370,11 @@ from kiro_crew.dashboard.chat_turn.tool_rows import (
     _tool_meta,
 )
 from kiro_crew.dashboard.chat_turn.turn_admission import _chat_binding  # noqa: F401
-from kiro_crew.dashboard.chat_turn.turn_admission import (
+from kiro_crew.dashboard.chat_turn.turn_admission import _turn_admit
+from kiro_crew.dashboard.chat_turn.turn_channel_pin import (
     _channels_judging_turn,
     _refuse_channel_turn,
     _source_channel_mismatch,
-    _turn_admit,
 )
 from kiro_crew.dashboard.chat_turn.turn_context import hand_merge_cards_to_open_twin  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_dispatch_gates import (
@@ -403,7 +404,11 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     register_turn_observer,
     unanswered_turn_opener,
 )
-from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
+from kiro_crew.dashboard.chat_turn.turn_reply_seams import (  # noqa: F401
+    _flush_thinking_stream,
+    _notify_turn_died,
+    _ring_turn_died,
+)
 from kiro_crew.dashboard.chat_turn.turn_settle import _turn_settle_answer
 from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (  # noqa: F401
     _PROJECT_HOOK_ROWS,
@@ -514,6 +519,7 @@ from kiro_crew.deny_guidance import (  # noqa: F401
     DENY_CLASS_AWS_CREDENTIAL,
     DENY_CLASS_SSO_CREDENTIAL,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.execution_context import (  # noqa: F401
     read_session_execution,
     tighten_live_session_execution,
@@ -763,6 +769,7 @@ _name_grant_refusal_off_loop = refusal_for_command_off_loop
 # when many slots fire signals at once (bulk restore, slot surfing); a
 # speculative spawn that cannot get a permit skips and the first message
 # cold-starts. The focus prefetch and FOREGROUND starts wait for a permit.
+# With the runtime fabric on the permits are ``chat_eager_spawn_fabric``'s.
 _EAGER_SPAWN_MAX_CONCURRENT = 2
 _eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 
@@ -1263,6 +1270,7 @@ async def _run_chat(
     )
     if _recorded:
         turn_timing.ensure(slot.key, "monitor" if monitor_completion is not None else "runner")
+        turn_timing.note_attended(_directive_user_origin)
     _flow = await _turn_open(turn)
     if _flow is _Flow.END:
         if _recorded:
@@ -1340,6 +1348,11 @@ async def _run_chat(
         message = turn.message
         if _recorded:
             turn_timing.mark("prompt_built")
+        if runtime_fabric_on():
+            # Background work yields only while a person waits on the claim and the build.
+            from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+            cpu_lane.person_turn_end(turn)
 
         # No await from here to the stream loop: begin_turn (in _turn_dispatch_gates) and the
         # stream's turn registration stay one yield-free span.
@@ -1417,6 +1430,7 @@ async def _run_chat(
             # stream opening ends the outer turn's preparation as well.
             turn_timing.mark_hidden(_timing_hidden, "stream_open")
         if _timed:
+            turn_timing.note_runtime(client)
             # The stream's own wait: stream open to its first event of any kind,
             # stored beside ``ttft_ms``, whose clock starts before admission.
             turn._first_event = _FirstVisibleClock(time.monotonic())
@@ -1431,7 +1445,13 @@ async def _run_chat(
         async for event in event_stream:
             if _recorded:
                 turn_timing.mark("first_event")
+                turn_timing.note_first_event()
+                turn_timing.tool_event(event)
             turn._first_event.mark("event")
+            if runtime_fabric_on():
+                from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+                cpu_lane.person_frame_close(turn)
             if is_visible_output(event):
                 # Thinking excluded: the first text or tool call ends the wait
                 # the person sees (``first_visible_ms`` beside ``ttft_ms``).
@@ -1774,6 +1794,11 @@ async def _run_chat(
         if _agent_started:
             # Before the queue hand-off below, which can skip chat_done; never raises.
             _wake_turn_ended(state, slot.key)
+        if runtime_fabric_on():
+            from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+            cpu_lane.person_turn_end(turn)
+            cpu_lane.person_frame_close(turn)
         _disarm_first_event_notice(turn)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
@@ -1816,13 +1841,25 @@ async def _run_chat(
         # The step-limit arm runs before the Stop hook, so its note rings unless the
         # person took the chat back after it (_step_limit_still_owed). A Stop or a close
         # while a give-up arm or the cleanup above awaits settles the error note too.
+        _bound_error = False
+        if turn.died_notice and runtime_fabric_on():
+            from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
+
+            await worker_recovery.read_bound(turn)  # holds a cancel, re-raised below
+            # A bound worker's item hears of a stopped death too: its conductor waits on it.
+            _bound_error = turn.died_notice == "chat_stopped_error" and (
+                getattr(turn, "worker_bound", False) or getattr(turn, "bound_unread", False)
+            )
         if turn.died_notice and (
             turn.died_notice not in ("chat_stopped_step_limit", "chat_stopped_error")
             or _step_limit_still_owed(turn)
+            or _bound_error
         ):
             _notify_turn_died(turn, turn.died_notice)
         await _turn_release_handles(turn)
         _held_flush_cancel = await _turn_flush_file_changes(turn)
+        if runtime_fabric_on():
+            _held_flush_cancel = _held_flush_cancel or getattr(turn, "bound_read_cancel", None)
         await _turn_settle_debts(turn)
         await _turn_release_session(turn)
         # Retire the in-flight marker once every transcript mutation is complete

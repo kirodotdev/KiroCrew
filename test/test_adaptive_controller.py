@@ -401,6 +401,7 @@ class TestTick:
         Config and the learned-cost store are sizing inputs, not live signals,
         so the worker thread must not touch either.
         """
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         monkeypatch.setattr(
             KiroCrewConfig,
             "load",
@@ -416,6 +417,17 @@ class TestTick:
             "cpu_clock",
             "observed_at",
         }
+
+    def test_off_probe_host_reads_memory_and_asks_no_lift(self, monkeypatch) -> None:
+        """With the runtime fabric off the memory reading is main's: always taken."""
+        from kiro_crew import limits_off, resource_status
+
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        monkeypatch.setattr(resource_status, "_read_available_gb", lambda: 2.0)
+        monkeypatch.setattr(
+            limits_off, "gateway_lifted", lambda *_a: pytest.fail("off reads no lift")
+        )
+        assert ctl_mod.probe_host().free_mem_mb == 2048.0
 
     @pytest.mark.asyncio
     async def test_hooks_feed_the_sample(self) -> None:

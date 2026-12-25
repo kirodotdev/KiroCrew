@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 
+import pytest
 from mcp_shared_helpers import _framing_undetected  # noqa: F401 - autouse fixture
 from mcp_shared_helpers import _LoopHarness, _tools_call
 
@@ -131,6 +132,7 @@ def test_a_cancelled_call_is_settled_once_and_live_ones_keep_their_order(monkeyp
 
 
 def test_a_queue_of_live_calls_at_its_cap_is_still_refused_busy(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 2)
     call_tool, started, release = _slow_then_echo()
     harness = _LoopHarness(monkeypatch, call_tool)
@@ -151,6 +153,42 @@ def test_a_queue_of_live_calls_at_its_cap_is_still_refused_busy(monkeypatch):
         release.set()
         harness.wait_for(lambda: {1, 2, 3} <= {r[0] for r in harness.responses})
         assert _audited(harness, "cancelled") == []
+    finally:
+        release.set()
+        harness.close()
+
+
+def _buffered_times(harness) -> dict:
+    """The loop's own ``id(request) -> buffered at`` table, read off its running frame."""
+    import sys
+
+    for frame in sys._current_frames().values():
+        while frame is not None:
+            if frame.f_code.co_name == "_run_stdio_dispatch_loop":
+                return frame.f_locals["fabric"].pending_since
+            frame = frame.f_back
+    raise AssertionError("the dispatch loop is not running")
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_cancelled_call_settled_at_the_cap_leaves_no_wait_entry(monkeypatch):
+    """The settle takes the cancelled call out of the queue and out of the wait table
+    (the fabric's, ``mcp_shared_dispatch_fabric``), so the table holds exactly the calls
+    still queued."""
+    from kiro_crew import mcp_shared_dispatch_fabric
+
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "FABRIC_PENDING_CALLS_MAX", 3)
+    call_tool, started, release = _slow_then_echo()
+    harness = _LoopHarness(monkeypatch, call_tool)
+    try:
+        harness.send(_tools_call(1, "slow"))
+        assert started.wait(30.0), "the slow call never started"
+        for rid in (2, 3, 4):
+            harness.send(_tools_call(rid, "echo"))
+        harness.send(_cancel(3))
+        harness.send(_tools_call(5, "echo"))  # at the cap: the settle drops 3
+        _barrier(harness, "barrier")
+        assert len(_buffered_times(harness)) == 3  # 2, 4 and 5
     finally:
         release.set()
         harness.close()

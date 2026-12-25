@@ -14,6 +14,10 @@ piece's wording does not. Masking names a piece by the constant it is bound to, 
 cannot see two constants trade their text or a role lose its core instruction:
 :data:`_CHARTERS` pins those as a contract, the sentences that say what each agent is for.
 
+With the runtime fabric on, the same goldens judge each spec with the fabric's part taken
+out (:mod:`runtime_fabric_spec_bytes`), so a main change moves both states' expectation
+and nothing is pinned twice; every lane runs that check, with the fabric on by fixture.
+
 The goldens carry POSIX paths and exec bits, so these run off Windows.
 """
 
@@ -36,9 +40,10 @@ from hook_root_helpers import (  # noqa: F401
     hook_plant_root_fixture,
     no_git_bash_fixture,
 )
+from runtime_fabric_spec_bytes import mains_bytes
 
 import kiro_crew.config.paths as paths_mod
-from kiro_crew import agent, agent_state, crewmate_prompts
+from kiro_crew import agent, agent_state, crewmate_prompts, edition_locks
 from kiro_crew.agent_spec_format import parse_markdown_spec
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
 
@@ -69,11 +74,13 @@ def _prompt_pieces() -> tuple[tuple[str, str], ...]:
 
     Read from the source itself: module-level strings, ``(name, text)`` section tuples,
     ``{name: text}`` tables and shipped ``.md`` specs of the spec-writer packages and
-    :mod:`kiro_crew.agent`, plus every :mod:`kiro_crew.crewmate_prompts` piece. A template
-    contributes each literal run between its fields, since the writer fills them. Pieces
-    are stripped so two adjacent pieces cannot claim the same blank line. Longest first,
-    so a prompt joined from sections is replaced by the one name it is bound to: adding,
-    editing or removing one of its sections is an edit to that prompt's wording.
+    :mod:`kiro_crew.agent`, plus every :mod:`kiro_crew.crewmate_prompts` piece as its file
+    holds it, whatever the runtime fabric switch says, so the table is the same whichever
+    test built it first. A template contributes each literal run between its fields,
+    since the writer fills them. Pieces are stripped so two adjacent pieces cannot claim
+    the same blank line. Longest first, so a prompt joined from sections is replaced by
+    the one name it is bound to: adding, editing or removing one of its sections is an
+    edit to that prompt's wording.
     """
     modules = [agent]
     for package_name in _PROMPT_PACKAGES:
@@ -109,7 +116,7 @@ def _prompt_pieces() -> tuple[tuple[str, str], ...]:
             elif isinstance(value, Path) and value.suffix == ".md" and value.is_file():
                 add(value.name, parse_markdown_spec(value.read_text(encoding="utf-8"))["prompt"])
     for key in sorted(crewmate_prompts.keys()):
-        add(key, crewmate_prompts.text(key))
+        add(key, crewmate_prompts._table()[key])
     assert names, "no prompt pieces were found in the spec-writer packages"
     return tuple(
         (piece, min(labels))
@@ -520,6 +527,13 @@ def materialize(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str) 
     return rig.snapshot()
 
 
+def _less_the_fabrics_part(got: _Materialized) -> _Materialized:
+    """*got*, written with the runtime fabric on, with the fabric's part of each spec
+    taken out (:func:`runtime_fabric_spec_bytes.mains_bytes`): the bytes main writes."""
+    files = {name: mains_bytes(name, text) for name, text in got.files.items()}
+    return _Materialized(files, got.events, got.state, got.unrefreshed)
+
+
 #: Digests of each scenario's normalized output, prompts masked. See the module docstring.
 GOLDEN: dict[str, dict[str, Any]] = {
     "clean_over_customized": {
@@ -724,6 +738,8 @@ def test_every_written_spec_matches_the_pre_split_bytes(
     scenario: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     got = materialize(tmp_path, monkeypatch, scenario)
+    if edition_locks.runtime_fabric_on():
+        got = _less_the_fabrics_part(got)
     expected = GOLDEN[scenario]
     digests = got.digests()
     assert sorted(digests["files"]) == sorted(expected["files"]), "a spec file appeared or vanished"
@@ -747,6 +763,14 @@ def test_every_written_spec_matches_the_pre_split_bytes(
         digests["state"] == expected["state"]
     ), f"{scenario}: the agent-state sidecar changed:\n{got.state}\n{regen}"
     assert digests["unrefreshed"] == expected["unrefreshed"], "the fork refresh verdict changed"
+
+
+@pytest.mark.parametrize("scenario", sorted(SCENARIOS))
+def test_with_the_fabric_on_each_spec_is_mains_less_the_fabrics_part(
+    scenario: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_fabric_on: None
+) -> None:
+    """The check above with the runtime fabric on, so every lane runs it on too."""
+    test_every_written_spec_matches_the_pre_split_bytes(scenario, tmp_path, monkeypatch)
 
 
 #: Contract: the sentences that say what each built-in agent is for, and the specs that carry

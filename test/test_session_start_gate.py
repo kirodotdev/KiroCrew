@@ -13,6 +13,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from acp_runtime_helpers import one_session_start_gate_for_every_runtime
 from test_start_priority import settle_tasks, until
 
 import kiro_crew.acp.runtime as runtime_mod
@@ -48,8 +49,20 @@ def _fast_paths(monkeypatch):
     # Fresh gate per test, sized by the test (never by the host's config file).
     runtime_mod._session_start_gates.clear()
     monkeypatch.setattr(runtime_mod, "_resolve_session_start_concurrency", lambda: 2)
+    # These tests drive the gate's mechanics (permits, collectors, priority) on
+    # one gate sized 2; every runtime here takes that one gate.
+    monkeypatch.setattr(
+        runtime_mod, "runtime_session_start_gate", one_session_start_gate_for_every_runtime
+    )
     yield
     runtime_mod._session_start_gates.clear()
+
+
+def _start_gate_is(gate: object, fabric: bool):
+    """Every start takes *gate*: on it is asked for per runtime, off per loop as on main."""
+    if fabric:
+        return patch.object(runtime_mod, "runtime_session_start_gate", lambda _runtime: gate)
+    return patch.object(runtime_mod, "session_start_gate", AsyncMock(return_value=gate))
 
 
 def _make_runtime(
@@ -193,8 +206,7 @@ async def test_gate_is_acquired_before_session_new_and_bounds_concurrency(monkey
 
     monkeypatch.setattr(rt, "_send_and_await", _fake_send)
     tasks = [asyncio.create_task(rt.create_session(cwd="/w", mcp_servers=[])) for _ in range(3)]
-    for _ in range(20):
-        await asyncio.sleep(0)
+    await until(lambda: gate.queued == 1 and len(entered) == 2, "two on the wire, one queued")
     assert len(entered) == 2, "third session/new must wait behind the gate"
     assert gate.queued == 1
     assert max(entered) <= 2
@@ -289,8 +301,7 @@ async def test_gate_exit_callback_reports_queue_wait_not_start_time(monkeypatch)
             cwd="/w", mcp_servers=[], on_gate_acquired=lambda ms, _queue: waits.append(ms)
         )
     )
-    for _ in range(10):
-        await asyncio.sleep(0)
+    await until(lambda: gate.queued == 1, "the start queued on the gate")
     assert waits == [], "callback must not fire while queued"
     runtime_mod.time.advance(0.02)  # the start sits queued for 20ms
     for p in permits:
@@ -329,8 +340,7 @@ async def test_gate_entry_callback_fires_before_the_wait_and_exit_after(monkeypa
             on_gate_acquired=lambda _ms, _queue: order.append("acquired"),
         )
     )
-    for _ in range(10):
-        await asyncio.sleep(0)
+    await until(lambda: gate.queued == 1, "the start queued on the gate")
     assert order == ["queued"], "entry fires while queued, exit does not"
     for p in permits:
         p.release()
@@ -837,7 +847,7 @@ async def test_run_start_timeout_continues_on_adopted_late_session():
 
 
 @pytest.mark.asyncio
-async def test_a_gate_queued_claim_already_counts_as_initializing():
+async def test_a_gate_queued_claim_already_counts_as_initializing(fabric_off_and_on):
     """A claim still queued behind the admission gate reads as initializing.
 
     Recycle passes kill runtimes ``has_active_or_initializing_sessions`` reads as idle,
@@ -855,10 +865,7 @@ async def test_a_gate_queued_claim_already_counts_as_initializing():
             await admitted.wait()
             raise RuntimeError("not admitted in this test")
 
-    async def _fake_gate():
-        return _BlockingGate()
-
-    with patch.object(runtime_mod, "session_start_gate", _fake_gate):
+    with _start_gate_is(_BlockingGate(), fabric_off_and_on):
         start = asyncio.create_task(rt.create_session(cwd="/w"))
         # Wait for the claim to be QUEUED -- the gate's own ``acquire`` entry --
         # not for a fixed number of loop turns. Everything before the gate
@@ -887,7 +894,7 @@ async def test_a_gate_queued_claim_already_counts_as_initializing():
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_gate_wait_closes_the_init_scope():
+async def test_a_cancelled_gate_wait_closes_the_init_scope(fabric_off_and_on):
     """A cancellation landing in the gate queue must not leak the init scope.
 
     The scope opens before the gate, so the cancellation path through the
@@ -902,10 +909,7 @@ async def test_a_cancelled_gate_wait_closes_the_init_scope():
             entered.set()
             await asyncio.Event().wait()
 
-    async def _fake_gate():
-        return _HangingGate()
-
-    with patch.object(runtime_mod, "session_start_gate", _fake_gate):
+    with _start_gate_is(_HangingGate(), fabric_off_and_on):
         start = asyncio.create_task(rt.create_session(cwd="/w"))
         # Wait for the task to reach gate.acquire() -- not a fixed number of loop
         # turns. Two asyncio.to_thread hops (roster resolution and the control-plane

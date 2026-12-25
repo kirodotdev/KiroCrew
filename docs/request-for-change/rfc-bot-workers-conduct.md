@@ -102,7 +102,7 @@ member-created worker can itself dispatch — the nested-conductor design")
 records nested dispatch from a member-created worker as INTENDED ("the conductor
 model is recursive by design ... depth is bounded elsewhere"). The ledger's
 depth machinery is also already there: a session bound to an item that opens its
-own ledger gets `depth = parent.depth + 1` (`work_ledger_conductor._bootstrap`),
+own ledger gets `depth = parent.depth + 1` (`work_ledger_store_route._bootstrap`),
 refused past `work_ledger.max_depth` (default 2, bounds 2–10,
 `work_vocab.WORK_MAX_DEPTH_DEFAULT`; `service_sections.WorkLedgerConfig`), and
 conductor mode already dispatches a second-level conductor this way
@@ -377,7 +377,7 @@ the legacy shape only; a `member_id` is assigned when member memory is created.
 
 **Depth.** The Bot's thread holds the depth-0 ledger. A conducting worker bound
 to one of its items opens its own ledger at depth 1
-(`work_ledger_conductor._bootstrap`: a bound session's depth is its parent's
+(`work_ledger_store_route._bootstrap`: a bound session's depth is its parent's
 plus one), allowed under the default cap (`work_ledger.may_conduct`, cap 2). Its
 children would open at depth 2 and are refused `depth_exceeded`, but they never
 try: they are not marked and carry no ledger grants. Raising
@@ -385,7 +385,7 @@ try: they are not marked and carry no ledger grants. Raising
 holds the tree at one conducting level, and the ledger's cap stays a second,
 independent bound. The ledger already bounds one population this way: a code
 channel's workers may not conduct at any cap, because, as
-`work_ledger_conductor._bootstrap` puts it, "their lineage is" what keeps them
+`work_ledger_store_route._bootstrap` puts it, "their lineage is" what keeps them
 from conducting, not the depth. A conducting worker learns its level from the
 ledger's refusal (`work_ledger.depth_cap_hint`), and `work_ledger_read` reports
 `max_depth` and each item's `depth`.

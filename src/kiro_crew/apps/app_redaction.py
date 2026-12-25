@@ -303,6 +303,8 @@ _NOT_CARRIED = {
     "start_sample": "session-start state, caught inside the session code",
     "launch_snapshots": "the MCP launch state, caught inside the session code",
     "prereg_clients": "the MCP launch state, caught inside the session code",
+    "done": "a running process walk, caught inside the liveness consult",
+    "joinable": "a running process walk, caught inside the liveness consult",
     "refusal": "an error object: its text is already in args",
     "upstream": "a dict of the upstream body: its message is already in args",
     "cmd": "a child's command line, a list: args names the failure",

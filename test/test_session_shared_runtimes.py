@@ -956,10 +956,11 @@ class TestRetireStaleBackendBgRuntime:
         await mgr.close_all()
 
 
-#: A relay engine one patch below the KAS sharing floor.
-_BELOW_FLOOR = "{}.{}.{}".format(
-    *KAS_CHAT_SHARING_MIN_ENGINE[:2], KAS_CHAT_SHARING_MIN_ENGINE[2] - 1
-)
+#: A relay engine below the KAS sharing floor in both switch positions: one patch below
+#: main's 0.66.104, the floor with the runtime fabric off, and so below
+#: ``KAS_CHAT_SHARING_MIN_ENGINE`` too.
+_BELOW_FLOOR = "0.66.103"
+assert (0, 66, 103) < KAS_CHAT_SHARING_MIN_ENGINE
 
 
 def _run_runtime_factory(created_runtimes: list):

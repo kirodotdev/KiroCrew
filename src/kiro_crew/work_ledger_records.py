@@ -146,8 +146,19 @@ CONDUCTOR_ACTIONS: frozenset[str] = frozenset(
 #: one item per ticket would exhaust the cap on its own history. Enforced by
 #: :func:`_create_item`. Lifetime creates are unbounded: the crew log's ``work`` fold
 #: forgets a closed item once ``work_vocab.WORK_CLOSED_WINDOW`` newer closed items sit
-#: behind it. This cache keeps every record.
+#: behind it. This cache keeps every record. Main's bound, in force while the runtime
+#: fabric is off; :func:`max_items_per_conductor` gives the one in force now.
 MAX_ITEMS_PER_CONDUCTOR = 32
+#: The open-item cap with the runtime fabric on, and its goal default. Not a
+#: store-format bound: each item is a file of its own (``work_ledger_store.items_dir``).
+#: Where chats share processes the open cap is lifted (``limits_off.LEDGER_ITEMS``) and
+#: where they do not the unshared 32 applies, so no create is refused at 256 today; it
+#: stays as the default a goal header written on stores, which the lifted admission
+#: reads to tell a default from a cap the user set.
+FABRIC_MAX_ITEMS_PER_CONDUCTOR = 256
+#: The open-item cap where chats share nothing (``limits_off.unless_unshared``); it also
+#: bounds a goal left at its default there, as on a gateway with no shared engines.
+UNSHARED_MAX_ITEMS_PER_CONDUCTOR = 32
 #: How many OPEN items one GOAL may hold at once when the user set no bound: the
 #: store's own open bound, so no fixed number sits below it. Host resources size
 #: each wave instead (the conductors' ``resource_status`` rule). A bound the user
@@ -156,9 +167,43 @@ MAX_ITEMS_PER_CONDUCTOR = 32
 #: board that recorded a goal; queue boards that never write one (the pipeline and
 #: security conductors) keep only the store's open bound. Closed items do not count.
 DEFAULT_GOAL_CONCURRENCY_CAP = MAX_ITEMS_PER_CONDUCTOR
-#: The highest ``concurrency_cap`` a goal write accepts: a cap past the store's open
-#: bound could never be reached.
+#: The default with the runtime fabric on (:func:`default_goal_concurrency_cap`).
+FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP = FABRIC_MAX_ITEMS_PER_CONDUCTOR
+#: Every other shipped default a goal header may still store (main's 32). A goal
+#: header always stores its cap, so one written then still holds that default.
+PAST_DEFAULTS_GOAL_CONCURRENCY_CAP: tuple[int, ...] = (32,)
+#: The highest ``concurrency_cap`` a goal write accepts with the runtime fabric off:
+#: a cap past the store's open bound could never be reached.
 MAX_GOAL_CONCURRENCY_CAP = MAX_ITEMS_PER_CONDUCTOR
+#: The same with the fabric on: ``limits_off.UNLIMITED``, because the store's open
+#: bound is lifted by default there (``limits_off.LEDGER_ITEMS``) and a user may
+#: bound a goal at any width the host can run.
+FABRIC_MAX_GOAL_CONCURRENCY_CAP = 1_000_000
+
+
+def max_items_per_conductor() -> int:
+    """The open-item cap in force now: the fabric's with the runtime fabric on."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return FABRIC_MAX_ITEMS_PER_CONDUCTOR if runtime_fabric_on() else MAX_ITEMS_PER_CONDUCTOR
+
+
+def default_goal_concurrency_cap() -> int:
+    """A goal's default ``concurrency_cap`` now, by the same rule."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        return FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP
+    return DEFAULT_GOAL_CONCURRENCY_CAP
+
+
+def max_goal_concurrency_cap() -> int:
+    """The highest ``concurrency_cap`` a goal write accepts now, by the same rule."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return FABRIC_MAX_GOAL_CONCURRENCY_CAP if runtime_fabric_on() else MAX_GOAL_CONCURRENCY_CAP
+
+
 MAX_EVENTS_PER_ITEM = 200
 #: How many levels may CONDUCT: the root at depth 0 and the conductors below it, up
 #: to but not including depth :data:`MAX_DEPTH`. Depth ``MAX_DEPTH`` itself is the
@@ -295,7 +340,13 @@ class ConductorRecord:
     #: How many items the current goal may hold OPEN at once --
     #: :data:`DEFAULT_GOAL_CONCURRENCY_CAP` unless a ``goal`` write set it. The
     #: bound :func:`_create_item` refuses on, once the board has recorded a goal.
-    concurrency_cap: int = DEFAULT_GOAL_CONCURRENCY_CAP
+    concurrency_cap: int = field(default_factory=default_goal_concurrency_cap)
+    #: Whether a ``goal`` write gave :attr:`concurrency_cap` explicitly, set only with
+    #: the runtime fabric on: lifted limits then still enforce it, whatever its number.
+    #: Stored only when true, so a header without it reads and writes as on main.
+    concurrency_cap_set: bool = False
+    #: Off, a marked cap above main's range an on write stored: re-stored, never shown.
+    kept_cap: int | None = field(default=None, repr=False, compare=False)
     #: :attr:`created_total` when the current goal started, so the goal's own
     #: creates are the difference. Only a goal write with ``new_goal=True`` moves
     #: it: a reworded goal text, a round bump or a cap raise keeps the count.
@@ -326,6 +377,17 @@ class ConductorRecord:
         return max(0, self.created_total - self.goal_items_base)
 
     def to_dict(self) -> dict[str, Any]:
+        """The record as a reader gets it: the cap mark only with the runtime fabric on."""
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        return self._as_dict(runtime_fabric_on())
+
+    def to_stored_dict(self) -> dict[str, Any]:
+        """The record as the store writes it: the cap mark whenever it is set, so a
+        mark an on write stored survives an off write and binds again once on."""
+        return self._as_dict(True)
+
+    def _as_dict(self, with_mark: bool) -> dict[str, Any]:
         return {
             "schema": self.schema,
             "slot_key": self.slot_key,
@@ -338,12 +400,21 @@ class ConductorRecord:
             "goal_version": self.goal_version,
             "recorded_at": self.recorded_at,
             "created_total": self.created_total,
-            "concurrency_cap": self.concurrency_cap,
+            "concurrency_cap": (with_mark and self.kept_cap) or self.concurrency_cap,
+            **({"concurrency_cap_set": True} if with_mark and self.concurrency_cap_set else {}),
             "goal_items_base": self.goal_items_base,
             "goal_id": self.goal_id,
             "round_started_at": self.round_started_at,
             **({"worker_guidance": dict(self.worker_guidance)} if self.worker_guidance else {}),
         }
+
+    @staticmethod
+    def _kept_cap(raw: dict[str, Any]) -> int | None:
+        number = _finite_int(raw.get("concurrency_cap"))
+        if raw.get("concurrency_cap_set") is not True or number is None:
+            return None
+        on_range = 1 <= number <= FABRIC_MAX_GOAL_CONCURRENCY_CAP
+        return number if on_range and number != _stored_concurrency_cap(number) else None
 
     @classmethod
     def from_dict(cls, raw: Any) -> ConductorRecord:
@@ -368,6 +439,8 @@ class ConductorRecord:
             recorded_at=_as_str(raw.get("recorded_at")),
             created_total=max(0, _as_int(raw.get("created_total"), 0)),
             concurrency_cap=_stored_concurrency_cap(raw.get("concurrency_cap")),
+            concurrency_cap_set=raw.get("concurrency_cap_set") is True,
+            kept_cap=cls._kept_cap(raw),
             goal_items_base=(
                 max(0, _as_int(raw.get("goal_items_base"), 0))
                 if "goal_items_base" in raw
@@ -406,8 +479,8 @@ def _stored_concurrency_cap(value: Any) -> int:
     fan-out is bounded the same way a new one's is.
     """
     number = _finite_int(value)
-    if number is None or not 1 <= number <= MAX_GOAL_CONCURRENCY_CAP:
-        return DEFAULT_GOAL_CONCURRENCY_CAP
+    if number is None or not 1 <= number <= max_goal_concurrency_cap():
+        return default_goal_concurrency_cap()
     return number
 
 

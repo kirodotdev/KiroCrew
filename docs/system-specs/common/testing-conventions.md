@@ -1004,7 +1004,11 @@ A module first imported while a patch is active binds the patched object by name
 (`from x import f` copies the object), so the patch outlives itself in that
 module. For `kiro_agents_dir` and `kiro_sessions_dir`, redirect through
 `config.paths._agents_dir_override` / `_sessions_dir_override`, which every
-binding reads inside the function body.
+binding reads inside the function body. A Runtime Fabric module is always imported this
+late, on the first call with the switch on, so one that a test's patch can reach reads
+the name on its owner per call (`fabric_session_create.record_spawn`) and never compares
+a binding with a copy it kept at import (`fabric_runtime_process_tree._defined_as` reads
+the function's own module and name instead).
 
 The opposite mistake is a patch WIDER than the caller under test. A patch on a
 module global is seen by every thread in the process, so a stub with a side effect
@@ -2257,6 +2261,12 @@ measures, never above.
      too — `ensure_agent_materialized` targets that directory, and only its
      ephemeral-instance refusal ("This instance will use the existing specs instead")
      keeps tests out of the operator's live `~/.kiro/agents/`.
+
+     One path has a fence besides: a write, move or removal under the operator's
+     `~/.kiro/settings` is refused before it happens and fails the test by name
+     (`conftest_floor_determinism._refuse_real_settings_write`, on the same audit hook as
+     the network and process-kill floors). It sees the test's own process, not a child it
+     starts. Point `KIRO_HOME` at a folder under `tmp_path` instead.
 
      The floor pins neither `Path.home()` nor `$HOME` either, so a path built from
      either without going through a resolver is also yours.
@@ -3663,6 +3673,57 @@ limit can skip artifact upload and a machine loss can lose the files entirely.
 The Actions log then retains only the sampled summaries, not a complete trace.
 Diagnostic file I/O failures disable that stream without changing the test verdict.
 Linux child-process tests verify these mechanics, not native Windows performance.
+
+### Running main's tests with the runtime fabric on
+
+Every test starts with the switch off. The rootdir `conftest.py` pops
+`KIROCREW_RUNTIME_FABRIC` before it imports `kiro_crew`, and the autouse
+`_runtime_fabric_off` (`test/conftest_limits_on.py`) clears it again on
+`_floor_monkeypatch` before each test, so exporting `KIROCREW_RUNTIME_FABRIC=1` still
+runs the suite off. A test that pins behaviour with the switch on asks for the
+`runtime_fabric_on` fixture.
+
+To run tests as a gateway started on would, load the plugin with `-p`:
+`python -m pytest -p scripts.ci_runtime_fabric_on <files>`. Its autouse fixture sets the
+variable on `_floor_monkeypatch` after `_runtime_fabric_off` has run, and the floor's undo
+removes it before the next test. It never asks for the test's `monkeypatch`. A `-p`
+plugin's autouse fixture is set up before the rootdir floors, so a `monkeypatch` it asked
+for would be built before them and undone after them. `_clear_adoption_pin_caches` fills
+the adoption-pin caches again at its teardown; in that order it fills them from the
+test's patched pin table, and the later tests on the worker lose the deleted-copy
+built-ins' masks. The plugin skips the floor's own pins (`FLOOR_PINS`, in
+`test_runtime_fabric_switch.py`), because it overrides that floor on purpose.
+`--rf-on-report-dir DIR` makes every process write `probe-<worker>.json` (how many tests
+read the switch on, and off, at setup) and the controller write `outcomes.tsv` (each node
+id and its outcome; a module that fails to import, or skips as a whole, under the file's
+own id). Nothing loads the plugin without `-p`.
+`test/test_ci_runtime_fabric_on.py` runs the same tests in a child pytest, with and
+without `-p`, both with `=1` in the environment, and pins both sides: without `-p` the
+floor still clears the switch; with it every other function fixture keeps its setup and
+teardown order.
+
+A test that fails with the switch on because the behaviour it pins differs on by design
+has one line in `test/runtime_fabric_on_differs.tsv`: its node id, the row of
+`test/runtime_fabric_on_rows.tsv` that says what differs and why, a class and a reason.
+A line holds only a red every run gives: one that depends on the length of `TMPDIR`, the
+order of the tests or the speed of the machine fails the lane as "Ledgered, but passed on"
+on another runner. A test whose stand-in daemon is fit to adopt adds
+`mcp_pong_helpers.pong_mode_fields()` to its pong, and one that sets a clock on a module
+sets it on that module's fabric half too.
+`test/runtime_fabric_off_exceptions.tsv` lists what differs with the switch off, each with
+what pins it. No line may name a `NEVER_LEDGER` file (`scripts/ci_runtime_fabric_on_lane.py`):
+the sandbox and app ceiling pins, `test_denied_commands_security.py` and
+`test_security_denied_commands.py`, the pins of what a scheduled or worker run may do unasked
+(`test_browser_card_cron_trust.py`, `test_subagent_follows_its_chats_mode.py` and
+`test_trust_yolo_rule_table_children.py`), the harness-parity pins
+(`test_cron_mirror_backend_model_pin.py` among them) and
+`test_mcp_tool_modules_stateless.py`, and each file split out of one of them and named
+for it (`test_denied_commands_security_cost.py`). A red in one of them is a defect to fix,
+never a line. `test/test_runtime_fabric_on_ledger.py` checks the three files' shape and
+needs no run with the switch on; whether each ledgered test still runs, and still fails
+on, is the check of the
+[Runtime Fabric On lane](../../ci/ci-and-reviews.md#mains-tests-run-with-the-runtime-fabric-on-in-their-own-advisory-lane),
+so a test main renames does not turn a pull request red.
 
 ### Running on a machine with little RAM
 

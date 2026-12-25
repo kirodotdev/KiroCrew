@@ -495,9 +495,12 @@ def non_default_settings() -> list[dict[str, Any]]:
     """
     from kiro_crew import pinned_memory
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.resolution import drop_unserved_fabric_keys
 
     cfg = KiroCrewConfig.load()
     live = _jsonable(cfg.to_dict(live=True))
+    # Off, a stored fabric setting main's loader dropped is not listed, as on main.
+    drop_unserved_fabric_keys(live, main_kept=False)
     if isinstance(live.get("memory"), dict):
         # The runtime's reading, so a half-read config is not listed as the default.
         live["memory"]["pinned_memory"] = pinned_memory.effective_mode(cfg)

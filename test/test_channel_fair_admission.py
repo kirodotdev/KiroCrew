@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -57,6 +58,39 @@ async def test_an_admitted_turn_runs(monkeypatch):
     turns = _turns()
     asker = SimpleNamespace(session_key="telegram:1", owner="")
     assert await cfa.run_admitted(turns, asker, "hi", _Renderer()) == "ran"
+
+
+@pytest.mark.asyncio
+async def test_a_person_s_window_opens_at_admission_and_is_whole(runtime_fabric_on, monkeypatch):
+    """The wait at the gate, however long, is outside the window; the turn is inside it."""
+    from kiro_crew import cpu_lane
+    from kiro_crew.start_priority import StartPriority
+
+    seen: list[tuple[str, int]] = []
+
+    def note(where: str) -> None:
+        seen.append((where, cpu_lane._background_gate().people))
+
+    async def run_channel_turn(*, session_key, text, automation, run, refused, owner):
+        note("queued")
+        await asyncio.sleep(0)  # the gate's wait: background work goes on through it
+        assert await cpu_lane._background_gate().enter() is True
+        cpu_lane._background_gate().leave()
+        return await run()
+
+    async def _run(*_a, **_k):
+        note("running")
+        return "ran"
+
+    monkeypatch.setattr(turn_gate, "run_channel_turn", run_channel_turn)
+    turns = _turns()
+    turns._run = _run
+    asker = SimpleNamespace(
+        session_key="telegram:1", owner="", start_priority=StartPriority.FOREGROUND
+    )
+    assert await cfa.run_admitted(turns, asker, "hi", _Renderer()) == "ran"
+    note("over")
+    assert seen == [("queued", 0), ("running", 1), ("over", 0)]
 
 
 @pytest.mark.asyncio

@@ -288,13 +288,13 @@ so) and re-exported by `kiro_crew.subagent`, which stays the place to read and p
 
 | Constant | Value | Purpose |
 |----------|-------|---------|
-| `_MAX_CONCURRENT` | 3 | The `SubagentManager` constructor's `max_concurrent` default. The resolved cap's fallback and floor is `_LEGACY_DEFAULT_MAX` (also 3), and a pinned cap's floor is `config.sections.MAX_SUBAGENTS_FIXED_FLOOR` (3). `agent.max_subagents` defaults to `0` = auto: the cap is `agent.subagent_auto_max` (default 32) as written, a high count ceiling standing in for provider concurrency and fd / PID limits; memory bounds starts beneath it through the spawn floor (*Memory guard*), never the count. 3 applies when host memory cannot be read. A positive value pins a fixed cap (floored at 3). The cap is re-derived on every config reload, not only at boot — see [`reconfigure`](#reconfigurecfg--apply_limitscfg--max_concurrentnone--live-config). |
+| `_MAX_CONCURRENT` | 3 | The `SubagentManager` constructor's `max_concurrent` default. The resolved cap's fallback and floor is `_LEGACY_DEFAULT_MAX` (also 3), and a pinned cap's floor is `config.sections.MAX_SUBAGENTS_FIXED_FLOOR` (3). `agent.max_subagents` defaults to `0` = auto: the cap is `agent.subagent_auto_max` (default 64; where chats do not share an engine, a stored 3 to 63 applies and 64 or more gives 32; a KAS gateway whose engine cannot share keeps 64), a fixed runaway bound standing in for provider concurrency and fd / PID limits; memory bounds starts beneath it through the agent budget (and, where chats do not share, the spawn floor, *Memory guard*), never the count. 3 applies when host memory cannot be read. A positive value pins a fixed cap (floored at 3). The cap is re-derived on every config reload, not only at boot — see [`reconfigure`](#reconfigurecfg--apply_limitscfg--max_concurrentnone--live-config). |
 | `_TIMEOUT_SECS` | 0 | The run deadline when `agent.subagent_timeout_secs` is 0 or config is unavailable, from `constants.DEFAULT_SUBAGENT_TIMEOUT_SECS`: 0 is **no deadline**, and a positive value is the operator's own deadline. Each run captures its deadline on `SubagentInfo.timeout_secs` when execution first starts and marks it captured (`_deadline_captured`), so a captured 0 stays no deadline across a recovery's second start and in the reaper and follow-up watcher, and only a run that has not captured yet reads the live default in the reaper. The follow-up watcher starts its expiry clock only once the run has captured (the mark, or a nonzero deadline), whatever the default is, so a deadline set while the run waited for approval is timed from the run's start; with a positive value `asyncio.timeout` and the reaper both enforce it, and the reaper measures it from `_exec_started` while the run executes, so a spawn-approval wait before the first start never spends it (see *Reaper Loop* for a run that is not executing). With 0, `asyncio.timeout(None)` bounds nothing, the reaper skips the deadline check, and the follow-up watcher waits for the run for as long as it lives. A config reload changes the deadline of future runs only. The run also resolves one explicit ACP prompt budget at execution start, never below the live configured transport budget (and, with a positive deadline, at least 60 s past it), and reuses it for every original, retry, fallback, and recovery prompt on the shared and dedicated ACP providers (both declare `prompt_timeout_for_deadline`; an undeclared legacy provider keeps its one-argument `stream(message)` call), so a config cut cannot shorten the transport under an in-flight run. With a positive deadline one prompt is bounded by that transport budget (`agent.chat_turn_timeout_secs`, with a 4-hour floor, or the deadline plus its margin when longer). With no deadline the run passes `limit_bail.NO_DEADLINE_SECS` (a year) as its deadline, so no prompt is cut by the transport either: a wedged prompt is surfaced by the stall flag and, outside a tool call, the health notice, and ended by the tool-stall watchdog (a hung tool call), the parent, the user or the credit budget; `constants.SUBAGENT_TIMEOUT_SECS` (10800) survives only as that floor and as the base of the MCP gateway's hard-wedge ceiling. |
 | `DEFAULT_SPAWN_MIN_MEMORY_GB` | 2.0 | Default of `agent.spawn_min_memory_gb`, from `constants.DEFAULT_SPAWN_MIN_MEMORY_GB`: GiB that must remain available AFTER an admitted start. The one source for the dataclass default, the loader fallback, the gate's fallback and `check_memory_available`'s default |
 | `_UNLEARNED_DEDICATED_START_GB` | 1.0 | Dedicated start price for a cost bucket with no learned settled figure yet: the default `kirocrew` agent's measured first-session tree (kiro-cli 2.26.1, USS, its MCP roster included), rounded up. See *Memory guard* |
 | `_SETTLED_PROJECTION_CEILING_GB` | 2.0 | The most a learned settled figure may raise a dedicated start's price |
 | `_SETTLE_AFTER_SECS` | 120 | A row whose own session answered this long ago counts as settled where no sweep can measure it (macOS) |
-| `_SHARED_START_SAVING_GB` | 0.35 | What a start that shares its parent's runtime does not launch (the kiro-cli process and its first-session warm-up, measured); a shared start is priced at the dedicated projection less this, never below `_SHARED_START_MIN_GB` (0.05). See *Memory guard* |
+| `_SHARED_START_SAVING_GB` | 0.35 | What a start that shares its parent's runtime does not launch (the kiro-cli process and its first-session warm-up, measured); a shared start is priced at the dedicated projection less this, never below `_SHARED_START_MIN_GB` (0.05). On a KAS parent, with the runtime fabric on, it is priced at one more session on a live engine instead, `agent_budget.SESSION_COST_MB`, the agent budget's own figure; with it off, main's price. See *Memory guard* |
 | `_RSS_SAMPLES_TO_SETTLE` | 2 | Sweeps before a dedicated worker counts as settled and owes nothing (on macOS settled dedicated runtimes and shared sessions keep owing their own prices; see *What each outstanding start owes*) |
 | `_DEDICATED_TOPUP_WAIT_SECS` | 60 | Longest a start admitted at the shared price waits for the floor before launching a dedicated process anyway (polls every `_DEDICATED_TOPUP_POLL_SECS`, 2 s) |
 | `_ON_DONE_TIMEOUT` | 1200 | Outer cap (`subagent._ON_DONE_TIMEOUT`): max total seconds for semaphore wait + injection (20 minutes), enforced by `asyncio.wait_for` around `_on_done` in `subagent_manager/terminal.py`. Inside it, a channel or no-tab parent gets up to `_MAX_INJECT_ATTEMPTS` (2, `slack/gateway_runtime/subagent_injection.py`) injection attempts, the second only after a timeout, before the failure is queued. On expiry the parent session is reset unless a turn holds its lease (`sessions.turn_holder`): the cancelled route has released its own claim by then, so a turn still holding it is the parent's own, which keeps running. A permit that release handed to a queued delivery names no holder until that delivery runs, so the reset still clears the stuck provider for it |
@@ -411,10 +411,77 @@ state with `spawn_status` instead. Nothing is stopped by a notice.
 ### Memory, not a count cap, bounds concurrency
 
 When `agent.max_subagents == 0`, `compute_max_subagents()` answers
-`agent.subagent_auto_max` (never below 3). It is not sized from host memory: the
-spawn floor (*Memory guard*, below) prices every start at what it will settle at
-and queues the ones that would not leave `spawn_min_memory_gb` free, so on any
-16-32 GB host memory is reached long before 32 starts. A count sized from the
+`agent.subagent_auto_max` (never below 3): 64 by default where chats share an
+engine; where they do not, `limits_off.unless_unshared` returns 32
+(`DEFAULT_SUBAGENT_AUTO_MAX`) unless the owner stored 3 to 63; the loader clamps
+a stored 64 or more to 64, which reads as the default and gives 32, so the route to
+more is an `agent.max_subagents` pin. A KAS gateway whose chats cannot share by
+structure (`limits_off.STRUCTURAL_REFUSALS`: `kas_engine_not_shareable`, an engine
+below the sharing floor or KAS machine mode, and `mcp_registry_governed`) keeps 64:
+`unless_unshared` keeps count limits lifted there, and the agent budget prices each
+own-engine start (pinned by `test_subagent_auto_cap_bound.py::
+test_a_kas_engine_that_cannot_share_keeps_64`). A start, root or nested, on a backend outside
+`chat_runtime_sharing_fabric.SHARING_ON_BY_DEFAULT` (a `spawn_run backend=claude`, a crewmate
+pin) on such a gateway also waits (`fairness.root_start_ok`; the child reserve stays the roots' alone), at the gate and in the pump's pick, at main's cap for its own backend
+(`admission/start_backend.main_cap`: 32, or the owner's number), against which only running sub-agents that
+are main-capped themselves count (`fairness_fabric.waits_for_main_cap`: a KAS run, and a run that yielded
+its slot, do not). A run's backend is the one it starts on, read once and kept
+(`SubagentInfo.start_backend`; a failover hop drops it, so a run moved off KAS counts where it now
+runs); a queued row's is kept on the row (`_start_backend`, process-local like `_lane`: popped
+before `spawn` and left out of the stored row). The gate keeps it on a start that shares its
+parent's process (`fairness_fabric.keep_start_backend`), and any other row, a refill or a
+re-queued one, is resolved once at its first pick. A resident run's resume asks the same cap as a nested start
+(`fairness.resume_ready`): a held one stays queued in its place, the pump's resume phase goes on
+to the next ready one and then the pick, and it is granted once a main-capped run ends or yields.
+Where the gateway keeps main's auto cap (`unless_unshared`: the fabric off, a claude or codex
+gateway) none of this reads anything, since the gateway's own cap is main's. A KAS start meets only
+the gateway's own cap, as before. On macOS the pressure hold is
+not read for a start whose floor is lifted (a KAS one), so it leaves the gateway-wide episode and the
+held claude rows alone. The gateway's own read (the chat pre-warm's, `memory_pressure_hold_active`)
+is lifted too, and it also leaves a held row's label, the hold and its episode as they are
+(`gate_pressure._memory_pressure_hold_impl`); the read for that row's own backend ends them. A
+start that shares its parent's process is judged for that process's backend, not the gateway's
+default, at the gate, the pump's pick and the release alike (`fairness_fabric._judged_backend`):
+on a KAS gateway, a sub-agent sharing a Kiro CLI parent's process keeps the spawn floor
+(`fairness_fabric.floor_lifted_for`) and the pressure hold (`fairness_fabric.pressure_for`), and
+the pick passes over it while held without re-entering the gate. No start's floor is lifted
+while the host is at or below main's danger line (`AgentBudget.below_danger_line`,
+which on the event loop answers "below" while the last reading is missing or over 60 s old: the
+gate then stops for a reading on a worker, as on main, and `_spawn_after_memory_read` waits for
+the budget's too before the gate is asked again; Linux and Windows): a KAS start waits on the spawn floor there, as on main. A shared row refilled from the
+store carries no kept backend: its first pick reads its own, and the gate's re-entry keeps its
+parent's. With the runtime fabric on, the manager also watches
+`agent.acp_backend`, `agent.chat_runtime_sharing_harnesses` and `dashboard.feature_previews`
+and re-resolves the cap on a live switch of them; off it watches main's `LIVE_CONFIG_PATHS`, and
+`SIZING_CONFIG_PATHS` is main's six keys.
+
+With the runtime fabric off, admission, the run and the turn take main's path. The
+`_FairnessMixin` seams (`resume_ready`, `root_start_ok`, `keep_start_backend`, `floor_lifted_for`, `pressure_for`)
+answer main's value without importing the fabric, and their fabric half lives in
+`subagent_manager/admission/fairness_fabric.py`. A run's agent-budget slot is
+`admission/start_backend.run_held`, which `run_lifecycle._run_impl` enters only with the fabric on;
+a start that turns dedicated on KAS raises it to a KAS engine's three slots before it launches
+(`start_backend.dedicated_on_own_engine`, [session.md](session.md), *Agent budget*).
+The turn body's park, retry sleep, shared-slot check and throttle lesson go through `turn_session`
+seams that load `turn_off_cap` only with the fabric on. Off, `run_start` shares a sub-agent on a
+process holding an unconfirmed close, takes no budget weigh before a dedicated start and writes no
+parent MCP scope, as on main. A home storing the old default 32 adopts 64 once
+(`config.superseded_defaults`, `auto_adopt`); a 32 stored after that wins. It is
+a fixed runaway bound, not sized from host memory: memory is the agent budget's
+job (`agent_budget`, every start priced at grant), and where chats do not share
+the spawn floor (*Memory guard*, below) also queues starts that would not leave
+`spawn_min_memory_gb` free. `subagent_count_ceiling`, the boot path's reader,
+gives the same figure from config alone. In the agent budget's line a run waits
+as its parent's child; one a person's own turn spawned (depth 1,
+`SubagentInfo.person_child`, latched at the spawn's first entry from the class of
+the turn holding the parent's permit, written by the field's default inside the
+admission call, and carried by every re-entry) waits ahead of every other child, and any other
+whose parent holds a slot waits next, both ahead of aged background work
+([session.md](session.md), *Agent budget*). `agent.subagent_queue_max_wait_secs` bounds that line as
+main bounds its own: main never ends a start that waits for a slot, so only the time a run waits for
+memory (the host at or below main's danger line) counts (`start_waits_fabric.bounded`), and its
+parent reads `QUEUED_WAIT_EXPIRED_TEXT`. A claim its account's throttle or learned cap holds waits
+on, with a whole wait for memory left once the hold ends. A count sized from the
 same memory on top of the floor -- and an adaptive execution cap that started
 at 4 and halved on loop lag or low memory -- is what throttled a second chat's
 subagents behind the first chat's wave while memory was still free. The ceiling
@@ -606,7 +673,9 @@ floor line compare the rounded figure it returns, so they all decide alike; a
 reading within 0.005 GB of the bar counts as the figure it rounds to.
 Below that a spawn waits in the queue (`low_memory`), durable or not; a capacity
 verdict never fails it, but the wait is bounded by `agent.subagent_queue_max_wait_secs`
-(§ Durable task queue, "A memory deferral has a max wait"). The governance, cwd and memory-identity checks that run
+(§ Durable task queue, "A memory deferral has a max wait"). With the runtime fabric on the
+agent budget's line is that wait and `agent_budget.hold` applies the same bound to it; a claim
+its account's throttle or learned cap holds is not waiting for memory, so it waits on. The governance, cwd and memory-identity checks that run
 earlier in the same gate are refusals and stay refusals. A non-durable
 `low_memory` wait (an incognito or temporary start, or any start with no store)
 lives only in the in-memory window, so a gateway restart drops it like any other
@@ -762,7 +831,11 @@ so every later admission charges a row at the price it was admitted at:
   starts a fresh copy of every declared server for each session, shared or not.
   So it is priced at the dedicated projection less `_SHARED_START_SAVING_GB`, the
   process it skips, never below `_SHARED_START_MIN_GB`
-  (`_shared_start_price_gb`), and flagged `_start_priced_shared`. Whether it will
+  (`_shared_start_price_gb`), and flagged `_start_priced_shared`. With the runtime
+  fabric on, on a KAS parent
+  (`_get_parent_runtime`'s `acp_backend`) it is one more session on a live engine,
+  `agent_budget.SESSION_COST_MB`: the engine is paid for and dedupes what it may, and
+  the dedicated-minus-saving price deferred every shared start at 16 GiB or less. Whether it will
   share is the run's own decision, `_sharing_plan`: template execution, not
   `keep`, `_should_use_session_sharing`, no per-spawn or `agent.role_efforts`
   effort pin for `subagent`, a model (per-spawn, `agent.role_models['subagent']`
@@ -781,7 +854,7 @@ so every later admission charges a row at the price it was admitted at:
   requires no `_force_dedicated` (a recovery respawn), no member execution context
   (`execution_context.member_id`, whose capability and prompt documents are
   prepared at launch), `agent.session_sharing` on, no per-spawn
-  `allowed_tools` / `bare` / `backend`, a parent session key, and, as its last term, the
+  `backend`, a parent session key, and, as its last term, the
   backend's opt-in `is_session_sharing_eligible`. `_run_inner` takes the shared arm from
   the same plan, so the price cannot follow a copy of the rule. The plan names
   why a dedicated start does not share (`_SharingPlan.reason`, the predicate's own
@@ -1306,7 +1379,7 @@ ALL of them from the new config, whichever writer produced it (dashboard,
 
 | Config path | Manager field | Normalization (same as the constructor) |
 |---|---|---|
-| `agent.max_subagents`, `agent.subagent_auto_max`, `agent.spawn_min_memory_gb`, `agent.subagent_mem_buffer_pct`, `agent.subagent_cost_gb`, `session.pool_size` (`SIZING_CONFIG_PATHS`) | `_user_max_concurrent` (and `_max_concurrent` re-clamped) | `resolve_max_subagents(cfg)` — explicit pin (floored at 3) or the `subagent_auto_max` auto ceiling. The last four size the cap only while `spawn_min_memory_gb <= 0` disables the floor (the auto cap is then `compute_memory_sized_parallel_cap`), but all six are watched so a reload that turns the floor off or on, or moves a memory term under a disabled floor, re-resolves the cap; a reload that moves none of them keeps the cap without a memory probe |
+| `agent.max_subagents`, `agent.subagent_auto_max`, `agent.spawn_min_memory_gb`, `agent.subagent_mem_buffer_pct`, `agent.subagent_cost_gb`, `session.pool_size`, and the three paths the sharing decision reads (`agent.acp_backend`, `agent.chat_runtime_sharing_harnesses`, `dashboard.feature_previews`) (`SIZING_CONFIG_PATHS`) | `_user_max_concurrent` (and `_max_concurrent` re-clamped) | `resolve_max_subagents(cfg)` — explicit pin (floored at 3) or the `subagent_auto_max` auto ceiling; `_sizing_fields` carries the sharing verdict (`limits_off.unless_unshared`), so a live switch to or from a gateway whose chats share moves the cap (64 and 32) with no restart. `subagent_mem_buffer_pct`, `subagent_cost_gb` and `pool_size` size the cap only while `spawn_min_memory_gb <= 0` disables the floor (the auto cap is then `compute_memory_sized_parallel_cap`), but all are watched so a reload that turns the floor off or on, or moves a memory term under a disabled floor, re-resolves the cap; a reload that moves none of them keeps the cap without a memory probe |
 | `agent.subagent_timeout_secs` | `_default_timeout` | `0` is no deadline (`_TIMEOUT_SECS`) |
 | `agent.subagent_max_credits` | `_default_max_credits` | floored at `0.0`; 0 is off |
 | `agent.subagent_stall_idle_secs` | `_stall_idle_secs` | `0` keeps `_STALL_IDLE_SECS` |
@@ -1555,9 +1628,12 @@ Spawns a background agent. Accepted running or queued work returns a stable
 originating session for completion injection.
 
 The spawn gate is `_GateMixin` in `subagent_manager/admission/gate.py`, which holds
-`spawn_impl` and binds its other members by name from three sibling owners:
+`spawn_impl` and binds its other members by name from four sibling owners:
 `gate_execution.py` (`resolve_spawn_execution`, the execution a spawn runs under),
-`gate_pressure.py` (the macOS kernel memory-pressure hold) and `gate_reporting.py`
+`gate_memory_read.py` (`floor_verdict`: whether the floor is off for a start, the
+per-lane memory share, and the host reading, or the `MemoryReadPoint` that takes it
+off the loop), `gate_pressure.py` (the macOS kernel memory-pressure hold) and
+`gate_reporting.py`
 (the done-callback announce, the crew-log pin and entries of a dispatch, a start
 and a spawn approval prompt, and a first-pass spawn's origin pins). Each owner's member is a module-level function taking
 `self`, so its `__qualname__` is the bare function name and its `__module__` the
@@ -1868,6 +1944,97 @@ made; no gate reads it back. Two consumers:
   `concurrency_limit` wait keeps `status: "spawned"`: it is the ordinary wave
   shape and clears within seconds. Neither the admission verdicts nor the memory
   pricing (`_startup_memory_reserve_gb`) are touched by the label.
+
+### A run's MCP servers (`mcp_servers`)
+
+`spawn_run` and `spawn_sub_agents` take a call-wide `mcp_servers` list (both MCP
+schemas, `SPAWN_RUN_SCHEMA` and `SPAWN_SUB_AGENTS_SCHEMA`). `POST /api/spawn` reads
+it in `dashboard/spawn_mcp_scope.spawn_mcp_scope`, after the run's
+execution record is derived and before the manager counts the submission:
+
+- A run on the default agent or the worker mirror
+  (`automated_mcp_scope.narrowed_templates`) with nothing named keeps
+  `kirocrew-core` only (`worker_mcp_selection.CONDUCTOR_CHANNEL_SERVERS`; the
+  default agent carries no `kirocrew-work`) when the run starts on KAS. On claude,
+  codex and pi, whose harness mounts servers from its own config that the gate cannot
+  tell from Kiro Crew's, it keeps every server, as with the preview off, and the
+  receipt's note says so (`automated_mcp_scope.child_selection`, on the run's own
+  backend, `mate_worker.subagent_start_backend`). A named server is kept beside it.
+- A run on any other agent, and a Bot's run (its record names the Bot: its
+  `member_id`, or for an older Bot with no persisted id its member selection,
+  `automated_mcp_scope.run_member`), keep that agent's own servers when nothing is
+  named; a list narrows them.
+- A person's own typed turn in their own dashboard chat on the default agent, not
+  narrowed, keeps every server for a run that names nothing, as with the preview off
+  (`dashboard/messaging_api/spawn.py`: the call's session is the chat's, under the
+  chat's live turn token, a person typed the turn from the dashboard with no channel
+  text in it, `spawn_mcp_scope.turn_is_a_persons_own`, and
+  `kas_engine_subagents.own_agents_keep_their_servers` holds). The owner's turn and a
+  Shared Crew teammate's are alike: while roles are off every admitted person holds
+  the owner's rights. A run started from any other turn of that chat (a sub-agent
+  completion, an auto-nudge, a cron or loop wake) takes the default above.
+- The `mcp_servers` text both tools list says the same: on kas a default-agent child
+  gets only `kirocrew-core` (a worker's also `kirocrew-work`) unless a person typed
+  the turn or it is a Bot's run, and any other child keeps its agent's servers
+  (`fabric_fields_on._CHILD_MCP_SERVERS_PROPERTY`).
+- The names are checked against the run's spec narrowed by the parent's own
+  selection, so a run never has more than its parent (`unknown_mcp_server`).
+- Off `worker_mcp_selection.SELECTION_BACKENDS` (kas, claude, codex, pi) a list is
+  refused `mcp_selection_unsupported`; with none, every server is kept and the
+  receipt's `mcp_note` says so.
+- A refusal is a 400 before the submission is counted, so it carries no `counted`.
+- The receipt carries `mcp_servers_left_out` (the left-out names that may be shown,
+  `worker_mcp_selection.shown_names`), `mcp_servers_left_out_more` (the rest,
+  counted) and an `mcp_note` line, which both tools print once. The run's first prompt carries the `[WORKER MCP]` "not given"
+  block (`context_assembly/worker_mcp.turn_block`, which for a `subagent:` key
+  renders only that block), and Crew's gate refuses a withheld server's call with
+  `mcp_server_not_given`, telling the run to say so in its reply. The servers a run in a
+  remote workspace reaches it by are never withheld
+  (`worker_mcp_selection._serves_remote_workspace`).
+- The selection is on the run's own record (`subagent:<id>`), so every projection
+  of that session reads it, and a continuation re-binds the same record.
+- **Adding one later.** `spawn_continue(mcp_servers=...)` is the way to add a server
+  a run reported missing (`dashboard/continue_mcp_grant`). The fence
+  and the write are `mcp_grant_record.grant`, the one `work_grant_mcp` uses, with the
+  continuing parent as the granter: only the run's recorded parent (`parent_session`
+  in its `state.json`) may name servers, any other caller is refused
+  `not_the_runs_parent` (403); a name must be one the run's own spec gives, narrowed
+  by the parent's own selection without its grants (`starter_scope`), on a backend
+  that narrows a session. A continue that names no servers is unchanged. The grant
+  is written inside the continuation's own claim (`continue_conversation_async`'s
+  `_grant`, `ContinueGrant.around`), after the wait for the run's close and the busy
+  checks, and is taken back before the claim ends, so any other continuation of the
+  run meanwhile is `conversation_busy`. Every refusal writes nothing; what a run
+  gained, a refusal and a take-back are each audited (`spawn.continue.grant_mcp`). A
+  dispatch that fails, raises or is stopped before its claim after the write puts
+  the record back. A stale mirror with a named list is a 400 `worker_spec_stale`
+  (on `spawn_run` too); a compare-and-set miss inside the grant, or a record that
+  cannot be put back because another write landed first, is a 503
+  `outcome_unknown`; the admitted child is abandoned
+  on every refusal of a run known not to have started, after the undo
+  (`continue_mcp_grant.abandon`). A dispatch that raises
+  is different: its run may have started, so the grant is put back, the admitted
+  child is left as the new-run route leaves it on a raise (not abandoned), and the
+  answer is 503 `outcome_unknown` (`continue_mcp_grant.dispatch_raised`). A
+  cancel there (gateway stop) puts the grant back the same way, under main's
+  `_drain_before_cancelling` so a second cancel cannot cut it, and re-raises; the
+  dispatch itself is not shielded. Known
+  limit: a raise after the run started (`spawn_async`'s awaits after
+  `claim_and_start`: `taskq_child_registered_async`, `await_pending_defer`,
+  `_drain_queue`) takes the servers this call added off a live run's record. A run
+  that loaded after the grant keeps them until it next loads; a kept KAS session
+  marked by the grant re-projects at its next turn from the record without them; a
+  later load reads the record without them. Its "not given" block lists them again,
+  and its parent names them again on its next `spawn_continue`. A run with no selection
+  (a named agent's) is left as it is and the reply says the list was not applied.
+  The names go to `mcp_granted` and last for the conversation; a run reloaded from
+  disk reads them at `session/load`, a kept KAS session still loaded is marked for
+  wire re-injection, and the run's "not given" block reads the new set. A kept session
+  still loaded on any other backend keeps the servers it loaded with until it next
+  loads: no reload is built for it, and the reply's `mcp_note`
+  (`continue_mcp_grant.NEXT_LOAD`) says this run continues without them. A child the
+  run opens takes its `mcp_selection` without them (`automated_mcp_scope.child_selection`).
+  A continue with no list is unchanged, and `spawn_steer` takes none.
 
 ### Parent agent spec allowlist (`toolsSettings.subagent.availableAgents`)
 
@@ -2939,6 +3106,25 @@ tombstone pruner keeps a `parent_end` tombstone past its window while the row is
 terminal (`_refusal_tombstone_unsettled`, as for a refusal or queued-stop tombstone), so
 the record lasts as long as the row it stands for (`test_taskq_parent_end_tombstone.py`).
 
+### `close_live_shared_sessions(agent_ids) -> closed`
+The parent end's backstop on a process several chats hold. After its bounded wait
+on `cancel_for_teardown` (`_CHILD_CANCEL_TIMEOUT_SECS`, 20 s), the parent end
+(`session_lifecycle_parts/parent_end.py`) runs this in the background with the
+same snapshot ids. It closes the session of each named run that is still live
+(not `done`, not `_ending_claimed`, and not already being reaped, `_reap_started`, whose reap owns the close) and sits on a shared process
+(`_session_sharing` with a `_shared_provider`): the same close the reaper's
+session-sharing arm does. The process, its other sessions and their runs are
+not touched. After a clean cancel every named run is done, so it closes
+nothing. It exists because the runtime release that backs the cancel up is
+refused while another chat still holds the process, and a run whose cancel
+raised or hung would otherwise keep its session, its copy of the user servers
+and its seat until the run ends, its parent or a person stops it, its credit
+budget (`agent.subagent_max_credits`) stops it, or `agent.subagent_timeout_secs`
+when one is set. The rule: on a process
+several chats hold, a leaving chat's children are ended by session, never by
+process. Tests: `test/test_pooled_chat_subagents.py` (a cancel that raises,
+a cancel past the bound).
+
 ### Dashboard Stop and subagent UI
 
 Stop ends the parent turn but leaves its subagents running: Stop is a
@@ -3580,7 +3766,7 @@ those concerns goes to its owner.
 1. `spawn()` increments `_running_count`, creates asyncio task
 2. `_spawn_with_approval()` (no auto rung matched): requests approval through `on_spawn_approval`, whose callback sets the wait
 3. `_run()` captures the effective deadline on `SubagentInfo.timeout_secs` only while the record still carries the zero sentinel (unexpected-cancel recovery respawns the same record and keeps its nonzero captured deadline), and wraps `_run_inner()` with `asyncio.wait_for(timeout_secs)`
-4. `_run_inner()` resolves `parent_policy` (the chain under the tool approval ladder), creates session `subagent:{id}` via `SessionManager.get_or_create(approval_policy=parent_policy)` — policy is persisted on the new session. That dedicated claim, on the dedicated arm and on the shared arm's fallback to a dedicated process, runs the whole ACP start (spawn, `session/new`, the agent's `session/set_mode`). When a control-plane timeout ends it before any prompt, the claim runs once more after `transient_retry_delay(1)`, with a `subagent_retrying` event, unless the run is stopping (`turn_session._claim_with_one_retry`). The re-claim `reproject_claimed_session` makes for a stale session goes through the same wrapper, so the run gets one retry across both claims. The timeout is the one the dashboard chat retries at its claim (`_is_start_request_timeout`): a transient `AcpRequestTimeout` with neither `session_start_failed` (a `session/new` or `session/load` stall, which the adaptive controller counts) nor `mcp_readiness_timeout`; `AcpRuntimeOverloaded` is not transient. The failed claim dispatches a kill of its process before it raises (`_end_started_provider`), and the retry waits before it starts the replacement. A second such timeout ends the run with `start_timeout: the session start timed out again after one retry: …`. The shared arm's own `session/new` timeout keeps its late-start collector and is not retried. A new session (either arm) then holds its first prompt until each MCP server its agent spec declares has reported, at most `UNATTENDED_MCP_WAIT_SECS` (`agent_sdk.mcp_problems.wait_for_declared_mcp`, the wait cron, task and workflow runs take): a spawn prompts as soon as its session opens, so the start's 5 s brief wait (`MOUNTED_MCP_WAIT_SECS`) left a slow server, such as a routed one on KAS, out of its first turn. A server the parent's live session holds as failed, or as still starting more than `MCP_SERVER_WAIT_SECS` after that session began (`SessionMcpReport.given_up`), is not waited for (`seen_by=` the parent's provider): it would only run the wait to its bound. One the host is re-attempting is waited for, unless its last failure was a start that ran out of time (`is_start_timeout_failure`), whose second start takes as long as the first. A spawn with no parent (a CLI spawn) waits for every declared server
+4. `_run_inner()` resolves `parent_policy` (the chain under the tool approval ladder), creates session `subagent:{id}` via `SessionManager.get_or_create(approval_policy=parent_policy)` — policy is persisted on the new session. That dedicated claim, on the dedicated arm and on the shared arm's fallback to a dedicated process, runs the whole ACP start (spawn, `session/new`, the agent's `session/set_mode`). When a control-plane timeout ends it before any prompt, the claim runs once more after `transient_retry_delay(1)`, with a `subagent_retrying` event, unless the run is stopping (`turn_session._claim_with_one_retry`). The re-claim `reproject_claimed_session` makes for a stale session goes through the same wrapper, so the run gets one retry across both claims. The timeout is the one the dashboard chat retries at its claim (`_is_start_request_timeout`): a transient `AcpRequestTimeout` with neither `session_start_failed` (a `session/new` or `session/load` stall, which the adaptive controller counts) nor `mcp_readiness_timeout`; `AcpRuntimeOverloaded` is not transient. The failed claim dispatches a kill of its process before it raises (`_end_started_provider`), and the retry waits before it starts the replacement. A second such timeout ends the run with `start_timeout: the session start timed out again after one retry: …`. The shared arm's own `session/new` timeout keeps its late-start collector and is not retried. A new session (either arm) then holds its first prompt until each MCP server its agent spec declares has reported, at most `UNATTENDED_MCP_WAIT_SECS` (`agent_sdk.mcp_problems.wait_for_declared_mcp`, the wait cron, task and workflow runs take), or `SHARED_RUNTIME_MCP_WAIT_SECS` (120 s) on a shared process, whose one engine starts every co-tenant's servers (32 sub-agents at once on one engine: 36 of 64 runs prompted past 30 s with servers still starting; `mcp_problems.unattended_mcp_wait`): a spawn prompts as soon as its session opens, so the start's 5 s brief wait (`MOUNTED_MCP_WAIT_SECS`) left a slow server, such as a routed one on KAS, out of its first turn. A server the parent's live session holds as failed, or as still starting more than `MCP_SERVER_WAIT_SECS` after that session began (`SessionMcpReport.given_up`), is not waited for (`seen_by=` the parent's provider): it would only run the wait to its bound. One the host is re-attempting is waited for, unless its last failure was a start that ran out of time (`is_start_timeout_failure`), whose second start takes as long as the first. A spawn with no parent (a CLI spawn) waits for every declared server
 5. Streams through ACP with context injection, tool approval cascade, and turn counting
 6. On completion (in `_run` finally block): spawn a shielded report that fires `subagent_done` with terminal `elapsed` and cumulative `credits`, then calls `on_done`. Session release/reset and concurrency-slot release proceed independently of the report; successful delivery waits for teardown before marking the result delivered and stores both usage values in that delivery tombstone.
 7. On timeout (only a run with a positive deadline has one): `error = "Timed out after {N} minutes"`, where N is the run's captured deadline, unless the run already claimed its completed ending (the ending claim below), which the deadline only cuts short. The text the run streamed before the deadline is its result, kept as a limit's is (`limit_bail.keep_streamed_partial`): stripped, redacted whole, flagged `partial` and held to the completion keep, so the parent's completion quotes it under the failed ending; the reaper's deadline reap, a cancel that fails the run (step 9; a user Stop keeps its neutral record) and the overflow and session-not-found give-ups keep a run's streamed text the same way, and a run that streamed nothing but whitespace reads as the error alone
@@ -4527,7 +4713,10 @@ Specified in [taskq.md](taskq.md); this section is the manager's side of it.
   row's included), and again when the pump drains a stored row (the re-check
   before dispatch). Only the `_store_accepted` row's first pass skips them,
   straight after `prepare_spawn` ran them: it never starts the run itself, it
-  stops at the memory read or leaves the row queued. The claim await
+  stops at the memory read or leaves the row queued. With the runtime fabric on,
+  a floor lifted by default still stops it at the read
+  (`gate_memory_read.floor_verdict`), so its re-entry vets it again; the lift
+  only leaves the reading unjudged. The claim await
   (`store.run(self.taskq_claim)`) is NOT re-vetted: its second half re-enters
   with `_claimed` set, and the gates do not run again. A refusal of a row that
   already exists -- a committed `_store_accepted` row not yet claimed, or a
@@ -5309,7 +5498,11 @@ the row (`DEFERRED_QUEUED_REASONS`); a row waiting only for a slot or the stagge
 keeps `spawned`. Optional keys are `effort_dropped` / `effort_applied` / `effort_pending` for a
 `reasoning_effort` request, `backend` and `failover_from` for a named backend,
 `runtime_note` when a pin takes the shared runtime away, `light` and `warning` for a
-`light` spawn, and `conversation` for a `keep` spawn. Refusals carry a
+`light` spawn, `conversation` for a `keep` spawn, and `forecast` (the agent budget's
+`AgentBudget.forecast` for that many lean starts, a forecast and not a grant) only on a
+request that sent `forecast_n`, with the runtime fabric on: `spawn_run` and `spawn_sub_agents` send it, the wave's
+size, on a wave of two or more's first request only, and print the forecast once in
+their reply, so the route keeps no state between requests. Refusals carry a
 `code`: `400 invalid_target_member` (conflicting `target_member` and `crew`),
 `400 spawn_rejected` (an app token that names no `agent`; a named agent that is not the
 app's own is the manager's rejection below, because the route hands it the app),
@@ -5510,7 +5703,34 @@ when the parent's own call already returned every member it carries:
   lost relay left open (`_emit_error_frames`; the model may then go on and the
   turn land), and a reply reported in another session confirm nothing, and their completions are delivered. A parked cron
   completion is counted for the cron cleanup unless every child it carries was
-  confirmed there. `spawn_status` sends no relayed mark.
+  confirmed there. With the runtime fabric off, `spawn_status` sends no relayed mark.
+  With the runtime fabric on, `kirocrew-core` is a shared stub for every chat, so
+  every such reply is a relayed one, and the chat would be woken once per child its
+  own call returned. The gateway then also holds a relayed mark for a parent on a
+  harness in `spawn_receipts_fabric.REPORTING_BACKENDS` (every selectable harness
+  but Antigravity, whose terminal frame carries no result), and the session handle
+  notes each `completed` result of the parent's own session that names its run
+  (`note_result`). It matches the digest alone, not the tool's name, which half of
+  these harnesses leave off the frame: the reply holds each child's random run id,
+  so only a session that received the whole reply can report it. A `spawn_status`
+  read that would settle its run on a direct server sends the relayed mark too
+  (`subagent_read_collected_fabric`); its reply ends with `[sub-agent run <id>]`,
+  so its digest names one run. The harnesses above confirm that read the same way,
+  and so would kiro-cli (no stored choice selects it: `"kiro"` reads as KAS): the
+  shared parser notes only its `spawn_sub_agents` calls, so `note_result` notes its
+  `completed` results that end with that tag. Antigravity
+  confirms neither reply, so its chat is woken once more for each child it already
+  read. KAS cuts each string of a tool result on the ACP wire from 30,000 UTF-16 units
+  on, to its first 500, `...[truncated N chars]...` and its last 500 (an MCP result's own
+  text is `rawOutput.response`; `message` and `content` then hold the notice the model
+  gets), so with the fabric
+  on `reply_digest` hashes a reply that long in that form on both ends
+  (`spawn_reply_cut_fabric.cut_as_kas`), whether the harness reports it cut or whole. The
+  form still names one call: the head holds the first child's run id, the tail a status
+  read's run tag. Whether a harness other than KAS cuts a long result is not known; one
+  that does confirms nothing for it. A reply the broker spilled (`response_spill_threshold_bytes`,
+  256 KiB a line) confirms nothing either. An unreported reply still delivers every
+  completion.
 - **Only the caller's own children are marked.** `mark-collected` sets
   `SubagentInfo._collected_inline` on each named record whose
   `parent_session_key` is the authorised claim; an unknown id, another parent's
@@ -6584,6 +6804,13 @@ fresh process each. One process multiplexes the parent session plus all of its
 subagents. Startup drops from ~3–5 s to ~200 ms and per-subagent memory from
 about 0.55 GB to near-zero.
 
+A KAS parent shares only when the engine its process was spawned on is at or
+above `KAS_CHAT_SHARING_MIN_ENGINE` (`acp/kas_subagent_sharing.runtime_hosts_subagents`,
+read off the process's harness: the bundle version, else the relay's). An older
+engine pools one MCP server set per process by name, so a joining subagent would
+answer the parent's Crew tool calls as itself (#17545); an unknown version also
+keeps a process per run.
+
 Decision + lifecycle:
 
 - Whether a run shares is one decision, `_sharing_plan`, which `_run_inner` and
@@ -6738,17 +6965,34 @@ Decision + lifecycle:
   (`AcpRuntime.can_release`), the engine recorded at its spawn
   (`bundle_engine_version`) is at or above
   `KAS_CHAT_SHARING_MIN_ENGINE`, it was not spawned in KAS machine mode nor under
-  a looser `agent.sandbox` tier than a fresh start gets (`sandbox_tier_tightened`), and the
-  parent's provider holds no chat-sharing lease on it. Each term reads fields
+  a looser `agent.sandbox` tier than a fresh start gets (`sandbox_tier_tightened`). Main
+  also refuses a process the parent holds a chat-sharing lease on; this line does not
+  (`providers/acp.py`, `is_session_sharing_eligible`): chats share a process by
+  default here, keyed to one trust scope (`ChatRuntimeKey`), and the refusal would
+  give every sub-agent of a pooled chat a process of its own. One kind of child is still
+  refused there, by `_should_use_session_sharing_impl`: one for which the engine would
+  start MCP servers itself (`fabric_session_verdict.child_may_ride`,
+  [runtime-ownership](runtime-ownership.md)). Each term reads fields
   set at spawn, so the answer is safe on the event loop; anything unreadable is
   dedicated. `_run_inner` then caps a KAS parent at
   `KAS_SHARED_CHILDREN_PER_PARENT` (8) children (`_kas_shared_slot_taken`): the
   count and the reservation (`_shared_slot_reserved`) happen with no await
   between them, so racing starts cannot both take the last place; the next
-  takes the dedicated path, and a dedicated fallback gives its place back. The engine dedupes user MCP servers across sessions by config
-  and resolved cwd, so a child in the pool cwd (`info.cwd or _pool_cwd`) joins the
-  parent's servers when the parent runs in the pool cwd; parallel children share
-  that working folder. Pinned by `test_kas_subagent_sharing.py`.
+  takes the dedicated path, and a dedicated fallback gives its place back. The
+  bound applies only while `limits_off.PARENT_PLACES` is not lifted
+  (`kas_subagent_sharing.parent_places_capped`, read by the plan and by
+  `_run_inner`); it is lifted by default where chats share processes, because
+  there a ninth child has no shared process to go to and would start an engine of
+  its own (`test_parent_places_lift.py`). Workflow steps keep main's
+  `shared_nodes` bound; a ninth step takes the dedicated path, which on this line is
+  pooled and may place it on any process of the pool, the chat's own included
+  ([workflows](workflows.md)). The engine dedupes user MCP servers
+  across sessions by config and resolved cwd. On a process several chats share,
+  each session's user servers, stdio and remote, carry a scope (`acp/kas_mcp_session_scope.py`),
+  and a child placed on its parent's process takes its root chat's scope
+  (`share_parent_scope`, called before its `session/new`), so in the same folder it
+  joins its parent chat's servers as on main and never another chat's. Pinned by
+  `test_kas_subagent_sharing.py` and `test_kas_mcp_session_scope.py`.
 - **A shared child's teardown keeps a record the host would delete.** The
   non-owning branch of `AcpSessionProvider.shutdown` destroys the handle inside
   `AcpRuntime.keep_record_on_teardown` when the transcript is kept and the
@@ -6839,6 +7083,79 @@ The mechanism is one extra window plus one env value, applied at three seams:
   spawns with the replacement's own directory — the sessions lose their staged
   files to the tampering, the tree stays on disk unowned for a human, and the
   `_bg` slot is never locked out of a runtime.
+- **With the runtime fabric on, one folder per chat inside that directory.** A
+  shared engine is one process with one environment, so with one value for all its
+  chats two that picked one name (`run.log`, a clone) would overwrite each other.
+  `session_scratch_fabric.with_session_scratch` gives a Kiro engine session
+  `chat-<digest of its key>` inside `work_scratch_dir` and sends it as
+  `_meta.kiro.shellEnvironment` on `session/new` and `session/load`, which the
+  engine applies to that session's shell commands and to its native sub-agents'.
+  Everything else on this page stays per process: the mounted window (no new window,
+  mask or refusal), `.owner`, the tree index, the sweep, `TMPDIR` and the engine
+  log. So `work_scratch_dir` still names the window, a file a reply attaches is
+  still looked for under it, and chats on one engine can still read each other's
+  folders. A `spawn_run` child uses its parent chat's folder on either kind of
+  process (`follow_parent`, called by `turn_session.acquire_session`), and so does a
+  workflow step on its chat's process. The sessions of one Task Runner run (planner,
+  steps, reviewer, lesson) share the run's folder, so a step reads what an earlier one
+  left, and two runs stay apart; `open_task_session` calls `follow_parent` for both. A
+  run process started without the run's key has no such folder, and then all its
+  sessions work on the window. A session with no key (the `_bg` runtime's, the
+  knowledge pool's, a sign-in mint's) stays on the window too.
+  A process launched for one session gets the value in its environment
+  (`launch_fabric.session_scratch`), a child of another harness included. The digest
+  is of the chat's key, so a resume that is handed its recorded directory finds the
+  folder again. A chat recorded on a directory it has no folder in (it worked there with
+  the fabric off) keeps the directory itself, so its files stay where it left them:
+  `open_folder(recorded=True)`, asked by its own process's launch or its join of one on
+  that directory, puts a plain file at the
+  folder's name, and every later start reads that. It also records the files at the top of
+  the directory as the chat's, before another chat can join the process; they move only
+  once no session is on that process, whose temporary files are there too. A session that stays on the directory is
+  sent it by name too, since the process's own environment holds the folder of the chat that
+  started it (the ownership check below still hands back no directory two chats'
+  trees recorded). A chat placed on a process that does not mount the directory it was
+  recorded in brings its files with it, before its first command (`_bring_files`): its own
+  `chat-<digest>` folder is renamed into the new window, and a directory its session tree
+  had alone (the fabric was off) gives its entries, less `.owner`, the engine log and the
+  AWS helper's folder. So a gateway restart, which hands a shared engine's directory back to
+  none of its chats, does not empty their folders. The resume says which directory it was
+  (`note_earlier`, from `_recorded_tree_of_own_session_tree`); loose files in a directory
+  several chats recorded go to nobody. A chat that works in the new window itself (the plain
+  file at its folder's name) gets the files at the top of that window. Each entry moves by a
+  rename that follows no link, into a directory made for it: the chat's folder, or, when that
+  has files already, `earlier-<directory>` inside it, so no file is replaced. One durable
+  record says where a chat's files are: `scratch-files.json` in the data home's `run` folder (session key
+  to the directories that hold its files, `agent_scratch_trees_fabric.Place`), in a folder no
+  sandbox can write and no file tool can open. It is a file of its own, so an index write,
+  with the fabric off too, never drops it, and it never fills the index. It is written for
+  every owner with a folder before a shared directory's bindings are retired (`note_owners`;
+  while that cannot be written they stay, and the resume starts in a fresh directory),
+  so the first chat to resume does not hide the others' folders, and before the first rename
+  of a move, with the move as owed; when that write fails nothing moves. The entry goes only
+  once every file has moved, or when the host says the directory does not exist, so a move
+  that was interrupted or refused (a file held open on Windows) is finished by the chat's next
+  start. Only names of directories in the scratch root are read from it. The gateway
+  rewrites none of git's files: a linked worktree of a repository elsewhere keeps working, and
+  git renews that repository's way back itself, but a repository that moved with its
+  worktrees, or away from them, needs `git worktree repair <worktree>` run in it.
+  A directory a session of the chat, a
+  second start of it or a sub-agent it started may be using now (`_in_use`: the live
+  processes its owner marker names) is left as it is and recorded the same way; a
+  sub-agent whose process has ended holds nothing back, but on Linux a program that outlived
+  its engine and still works in the folder does (`agent_scratch_users`). Before each scratch sweep
+  `sweep_scratch` marks in use the directories of hibernated chats, until their idle
+  timeout passes, and those a move is still owed from, for seven days; when they cannot be
+  told, that pass sweeps nothing. A record that cannot be read is never taken for an empty
+  one: what a chat's start wants recorded waits in the process and is laid over the file
+  by the next write that lands. No entry is dropped for size. An absolute path into the old directory, written down before the move, no
+  longer resolves; `$KIROCREW_SCRATCH` does. A folder that cannot be made (a link at its name, a window that
+  is gone) leaves the session on the window. Limits: only the Kiro engine takes a
+  value per session, so chats sharing a process of another harness still share one
+  folder; and that engine does not hand the value to a command its separate process
+  tool (`control_bash_process`, in the sessions that have it) starts, which sees the
+  value the process was launched with. A command the shell tool puts in the
+  background has the session's own value. With the fabric off nothing here runs.
 - **A resumed conversation rejoins its tree.** A key whose process ended (a
   gateway restart, a transient backend exit) resumes on the tree it had, not on a
   fresh allocation whose old tree an hour's sweep would take with the work in it. The index lives in `agent_scratch_trees`. `get_or_create` awaits

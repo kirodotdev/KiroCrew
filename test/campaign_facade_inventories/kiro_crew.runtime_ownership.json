@@ -1,0 +1,30 @@
+{
+ "base_public_names": [
+  "Acquisition",
+  "CHAT_RUNTIME_CAP",
+  "OwnedRuntime",
+  "PidRefcount",
+  "RUNTIME_OWNERSHIP",
+  "RUNTIME_TENANCY",
+  "RuntimeOwnership",
+  "RuntimeTeardownCommitted",
+  "RuntimeTenancy",
+  "acquire_session_lease",
+  "authorize_runtime_kill",
+  "claim_runtime_tenancy",
+  "commit_runtime_teardown",
+  "holds_runtime_lease",
+  "is_shared_chat_runtime",
+  "logger",
+  "note_runtime_kill",
+  "outstanding_leases",
+  "release_runtime_teardown",
+  "release_runtime_tenancy",
+  "release_session_lease",
+  "session_keys_bound_to_pid",
+  "tenancy_epoch"
+ ],
+ "rebound": {
+  "RUNTIME_OWNERSHIP": "kiro_crew.runtime_ownership_leases"
+ }
+}

@@ -607,6 +607,10 @@ how many chats one crash takes down. Adoption is
 the chat lease count on the process (`0` / `1` / `2` / `3` / `4-7` / `8-10` /
 `11+`; `8-10` holds the default per-process cap of 10); `2` and up is a shared
 process. Releases before this split reported every count from 4 up as `4+`.
+With Runtime Fabric on, sharing follows that switch, frozen at gateway start: such a
+gateway counts no `toggled` flip, whichever preview is edited, and its `tenants`
+above 10 read `11-32` / `33-64` / `65+` in place of `11+` (`33-64` holds its default
+cap of 64).
 
 | Metric | Attributes |
 |---|---|
@@ -614,7 +618,7 @@ process. Releases before this split reported every count from 4 up as `4+`.
 | `kirocrew.chat_runtime_share.placed` | `outcome` (`spawned` / `joined` / `refused`), `reason` (a refusal branch name or `none`), `tenants` (after the placement, or `none` on a refusal), `tree` (`chat` / `bot`, or `none` on a refusal), `harness` (the chat's harness; `reason=harness_switched_off` is that harness's own switch off; `reason=auto_permission_mode` is a claude chat in Auto permission mode, kept on its own process) |
 | `kirocrew.chat_runtime_share.processes`, `.tenants` | none; gauges over live processes placed by sharing, so `tenants - processes` is processes saved |
 | `kirocrew.chat_runtime_share.rss_sampled` | `tenants`, `rss` (`le_512m` … `gt_8g`); one per shared process per RSS watchdog tick |
-| `kirocrew.chat_runtime_share.reclaimed` | `reason` (`rss`) |
+| `kirocrew.chat_runtime_share.reclaimed` | `reason` (`rss`, `age`, `unconfirmed_close`, `mcp_init`, `start_timeout`, `sign_in`) |
 | `kirocrew.chat_runtime_share.process_died` | `expected` (`true` / `false`), `tenants` |
 | `kirocrew.chat_runtime_share.turn_started` | `tenants`, `delay` (`le_1s` … `gt_60s`, prompt written to first event), `shared` (`true` / `false`: whether the process was placed by sharing; every unshared turn, preview off included, reads `false`), `harness` |
 | `kirocrew.chat_runtime_share.turn_ended` | `tenants`, `outcome` (the `kirocrew.turn.completed` outcome set), `harness` |

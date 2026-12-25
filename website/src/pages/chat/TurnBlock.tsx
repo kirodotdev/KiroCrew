@@ -135,7 +135,9 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * cannot work on this harness. It is the only sign that the server never
  * connects, so it is never folded away either. mcp_client_secret_needed and
  * mcp_organization_sign_in_needed (`mcp_auth_blocked_notice.py`) say the same of
- * a server that waits for a client secret or the organization sign-in.
+ * a server that waits for a client secret or the organization sign-in, and
+ * mcp_sign_in_elsewhere (`mcp_sign_in_elsewhere_fabric.py`) names the chat that
+ * holds the sign-in this one waits for.
  * tools_withheld: the session-start notice that a tool, or a setting a tool
  * server needs, was refused or withheld from the agent, or that Kiro Crew's own
  * servers are missing. The gateway tags the row only then; a session-start notice
@@ -154,6 +156,7 @@ const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.meta?.kind === 'agent_welcome' || it.msg.meta?.kind === 'agent_no_tools' ||
   it.msg.meta?.kind === 'mcp_sign_in_unsupported' || it.msg.meta?.kind === 'mcp_servers_left_out' ||
   it.msg.meta?.kind === 'mcp_client_secret_needed' || it.msg.meta?.kind === 'mcp_organization_sign_in_needed' ||
+  it.msg.meta?.kind === 'mcp_sign_in_elsewhere' ||
   it.msg.meta?.kind === 'tools_withheld' ||
   isProjectHooksNotice(it.msg) ||
   (it.msg.role === 'inject' && it.msg.meta?.injectKind === 'mcp_app')

@@ -230,3 +230,35 @@ class TestRecordSuccess:
         runtime_death.note_shared_death("k")
         dispatch._record_success(SimpleNamespace(record_success=_Raises()), "k", "weixin")
         assert runtime_death.shared_deaths("k") == 1
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_waiting_resend_reads_the_generation_past_a_held_map_lock(tmp_path, monkeypatch):
+    """A worker thread's ``batched_save`` holds the map's lock through its disk write; the
+    loop's claim-time and due reads answer meanwhile, and a later ``/new`` is still seen."""
+    import threading
+
+    from kiro_crew import session_map as sm
+    from kiro_crew.messaging import dispatch_recovery as dr
+
+    monkeypatch.setattr(sm, "config_dir", lambda: tmp_path)
+    live = sm.SessionMap()
+    key = "telegram:kirocrew:direct:U"
+    sessions = SimpleNamespace(_session_map=live, max_generation=live.max_generation)
+    answers: list[object] = []
+
+    def reads() -> None:
+        claimed = dr.conv_gen_at_claim(sessions, key)
+        due = dr.turn_still_due(sessions, key, 0, claimed, gate=lambda: None)
+        answers.extend((claimed, due()))
+
+    reader = threading.Thread(target=reads, daemon=True)
+    with live.batched_save():  # the lock is per thread, so the reader would wait for it
+        reader.start()
+        reader.join(30)
+        assert answers, "the read waited for the map's lock"
+    claimed = dr.session_conversation_generation(sessions, key)
+    assert answers == [claimed, True]
+    due = dr.turn_still_due(sessions, key, 0, claimed, gate=lambda: None)
+    live.reserve_generation(f"{key}:gen2")
+    assert due() is False

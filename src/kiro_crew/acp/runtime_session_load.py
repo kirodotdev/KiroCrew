@@ -90,13 +90,14 @@ from kiro_crew.acp.session_handle import (
     AcpSessionHandle,
     _load_watchdog_settings,
 )
-from kiro_crew.acp.session_handle_agent_turns import frame_queue_for
+from kiro_crew.acp.session_handle_agent_turns import frame_queue_for, new_session_queue
 from kiro_crew.acp.session_handle_mcp import (
     MOUNTED_MCP_WAIT_SECS,
     KasGovernanceOffError,
     wait_own_app_servers,
 )
 from kiro_crew.acp.session_handle_runtime_contract import AcpResumeNotRestored, host_refused
+from kiro_crew.acp.session_handle_watchdog import start_watchdog_settings
 from kiro_crew.acp.session_mcp import session_mcp_server_is_disabled
 from kiro_crew.acp.transport_errors import AcpAuthRequired
 from kiro_crew.acp.types import (
@@ -109,6 +110,7 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP,
     ACP_BACKENDS_RESUME_WITHOUT_LOAD,
     ACP_BACKENDS_SEED_LOCAL_SETTINGS,
+    ACP_BACKENDS_SESSION_EVICTION,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_RESUME,
     METHOD_SET_MODE,
@@ -117,6 +119,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.acp.workflow_sink import routes_runs
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk import host_auth
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SCOPED_LAZY_MCP
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
 from kiro_crew.bot_chat_ending_fence import (
     abandoned_start,
@@ -126,6 +129,8 @@ from kiro_crew.bot_chat_ending_fence import (
     runtime_session_start,
 )
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
+from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.mcp_gateway.manager_http_regrant import note_http_start, revoked_on_failed_start
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import StartPriority
 
@@ -138,6 +143,7 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 
 @runtime_session_start
 @retried_over_loopback
+@revoked_on_failed_start
 async def load_session(
     self: AcpRuntime,
     session_file: str,
@@ -281,6 +287,10 @@ async def load_session(
         raise AcpRuntimeError("Runtime not initialized — call spawn() first")
     if not self._can_load_session:
         raise AcpRuntimeError("Backend does not advertise session/load support")
+    if runtime_fabric_on():
+        from kiro_crew.acp import abandoned_load_fabric  # noqa: PLC0415
+
+        await abandoned_load_fabric.wait_closed(self, resume_sid)
     # A Bot chat's load (``current_start_key``) first waits out a close of an
     # abandoned load of this id still in flight, so its teardown cannot end the
     # session this load restores; any other load runs as it does without them.
@@ -344,6 +354,7 @@ async def load_session(
     mirrored = None
     # A KAS session's stub names, set beside its one overlay lookup.
     worker_stubs: frozenset[str] | None = None
+    spec_side: frozenset[str] = frozenset()
     member_withheld = False
     compose_steps: dict[str, float] = {}
     compose_mcp_t0 = time.monotonic()
@@ -403,9 +414,19 @@ async def load_session(
             launch_spec,
             session_key or "",
         )
+        # As create: one answer for both halves of the array, and the start's priority
+        # and origin (``call_origin``). Off, a load stamps nothing, as on main.
+        if runtime_fabric_on():
+            from kiro_crew.acp.fabric_runtime_session_create import (  # noqa: PLC0415
+                placed_pooled_servers,
+            )
+
+            spec_side, pooled = await placed_pooled_servers(
+                self, pooled, active_agent, start_priority, session_key or ""
+            )
         mcp_servers = await self._unpooled_control_planes(pooled, active_agent, session_work_dir)
         worker_stubs = _kas_worker_stub_names(
-            self.acp_backend, pool_agent, session_key or "", pooled
+            self.acp_backend, pool_agent, session_key or "", pooled, spec_side
         )
         mcp_servers, stub_token = await self._own_stub_session(
             mcp_servers, session_key, session_work_dir
@@ -598,6 +619,12 @@ async def load_session(
             user_servers=kas_extras.hoist_user_servers,
             registry_pointers=kas_extras.hoist_registry_pointers,
         )
+        if self.acp_backend in ACP_BACKENDS_SCOPED_LAZY_MCP and runtime_fabric_on():
+            # The scope create_session gave this session (``kas_mcp_session_scope``), with
+            # each server's lists now (``kas_mcp_list_ask``).
+            from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415
+
+            kas_agents, mcp_servers = await scoped_current(kas_agents, mcp_servers, session_key)
         # REBIND, not just re-assign the param: the hoist changes the array, and
         # wire_servers is what the stall diagnostic and the session report read.
         # Setting only load_params would leave both describing the pre-hoist roster
@@ -735,6 +762,10 @@ async def load_session(
         )
         if before_send is not None and not await before_send(mcp_fingerprint):
             raise McpProjectionUnchanged([*launch_snapshots, *crew_bridged], prereg_clients)
+    if runtime_fabric_on():
+        from kiro_crew.session_scratch_fabric import with_session_scratch  # noqa: PLC0415
+
+        load_params = await with_session_scratch(self, load_params, session_key or "")
     budget = await self._session_start_budget()
     _add_start_phase(phases, "session_load.compose", compose_t0)
     _merge_start_phases(phases, compose_steps)
@@ -787,7 +818,15 @@ async def load_session(
         # triggers MCP re-initialization") — so it gets the same budget.
         capture_start_snapshot(session_key)  # this load's own app snapshot
         request_sent_at = time.time()
-        if harness_state is None and not current_start_key():
+        if (
+            runtime_fabric_on()
+            and self.acp_backend in ACP_BACKENDS_SESSION_EVICTION
+            and harness_state is None
+            and not current_start_key()
+        ):
+            sent = self._send_and_await(restore_method, load_params, timeout=budget)
+            resp = await abandoned_load_fabric.load_or_close(self, resume_sid, session_key, sent)
+        elif harness_state is None and not current_start_key():
             resp = await self._send_and_await(restore_method, load_params, timeout=budget)
         else:
             # A per-session host's load, and a Bot chat's, is kept to its end: a load
@@ -886,6 +925,7 @@ async def load_session(
         self._harness.per_session_state,
         kas_jobs,
     )
+    queue = new_session_queue(self, kas_jobs, queue)
     self._session_queues[resume_sid] = queue
     self._session_cwds[resume_sid] = str(session_work_dir)
     for msg in buffered_init:
@@ -912,7 +952,7 @@ async def load_session(
     # Mirrors create_session: a resumed session gets the same
     # canonical-crew watchdog snapshot, resolved off-loop.
     _crew = crew_agent if crew_agent is not None else self._crew_agent
-    _wd = await asyncio.to_thread(_load_watchdog_settings, _crew)
+    _wd = await start_watchdog_settings(_load_watchdog_settings, _crew)
     handle = AcpSessionHandle(
         session_id=resume_sid,
         queue=queue,
@@ -925,6 +965,7 @@ async def load_session(
     )
     # Mirrors create_session: the resumed session's own stub token.
     handle.stub_session_token = stub_token
+    note_http_start(self, handle, stub_token, request_sent_at)
     handle.mcp_projection_fingerprint = mcp_fingerprint
     handle.kas_memory_mode = sent_kas_memory_mode
     # A load that replayed turns restored a conversation the engine holds.
@@ -986,7 +1027,14 @@ async def load_session(
     except Exception:
         await self.terminate_session(resume_sid)
         raise
-    self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json)
+    if not runtime_fabric_on():
+        self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json)
+    else:
+        # A worker's MCP selection narrows what its refs are judged against.
+        scope = getattr(mirrored, "ref_scope", (None, False))
+        self._guard_unresolved_mcp_refs(
+            handle, ref_spec, active_agent, wire_servers, mcp_json, ref_scope=scope
+        )
     # Mirrors create_session: load re-declares the servers, so re-record them.
     handle.record_mcp_launches(ref_spec, wire_servers)
     self._start_mount_check(handle, wire_servers, resume_sid, session_key, request_sent_at)
@@ -1297,9 +1345,12 @@ async def _wait_managed_mcp(
     *,
     focus_resume: bool = False,
 ) -> None:
+    from kiro_crew import platform_compat, turn_timing  # noqa: PLC0415 -- not at import
+
     # *params* carries the batch as sent, so its entry is keyed by the wire id.
     wire_agent = kas_wire_agent_id(agent)
     required = required_managed_servers(params, wire_agent)
+    t_own = platform_compat.awake_now() if turn_timing.ENABLED else 0.0
     try:
         # Read off the loop: the declaration is config I/O.
         governed = bool(required) and await asyncio.to_thread(_declared_governed)
@@ -1325,6 +1376,9 @@ async def _wait_managed_mcp(
                     # did name keeps the full budget and every readiness guard.
                     governed=governed,
                     policy_hidden=policy_hidden,
+                )
+                turn_timing.fabric_phase(
+                    "mcp_own_ready", (platform_compat.awake_now() - t_own) * 1000.0
                 )
             except KasGovernanceOffError as exc:
                 # A governance read Kiro refused because Crew's sign-in is dead
@@ -1361,6 +1415,10 @@ async def _wait_managed_mcp(
                 and self._host_sends_mcp_init
                 and not self._mcp_switched_off
             )
+            if expects_report and runtime_fabric_on():
+                from kiro_crew.acp import fabric_runtime_session_setup  # noqa: PLC0415
+
+                expects_report = fabric_runtime_session_setup.starts_a_server(params, wire_agent)
             await handle.drain_init(
                 stale_report_frames=stale_report_frames,
                 no_report_ceiling=None if expects_report else 0.0,
@@ -1412,7 +1470,12 @@ async def _wait_managed_mcp(
         # is sent again, and the engine takes a new array only for a session it
         # does not hold. Shielded, so a second cancel cannot cut the close.
         if "sessionId" in params:
-            await asyncio.shield(self.evict_session(handle.session_id))
+            if self.acp_backend in ACP_BACKENDS_SESSION_EVICTION and runtime_fabric_on():
+                from kiro_crew.acp.abandoned_load_fabric import close_left  # noqa: PLC0415
+
+                await asyncio.shield(close_left(self, handle.session_id, handle._session_key))
+            else:
+                await asyncio.shield(self.evict_session(handle.session_id))
         else:
             await self.terminate_session(handle.session_id)
         raise

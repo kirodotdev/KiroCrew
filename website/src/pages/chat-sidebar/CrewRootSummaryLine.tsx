@@ -4,16 +4,19 @@
  *  title-only card mounts this line `failedOnly`, so a failed crew read shows the
  *  same notice and hand-off at rest as on the full card. */
 import type { ReactNode } from 'react'
+import { Hourglass } from 'lucide-react'
 import type { CrewWorkFacts } from '../../types'
 import { CrewRowAttention } from '../../components/crew/CrewRowCounts'
 import { useCrewRootAttention } from '../../components/crew/useCrewRootAttention'
 import { CrewStateWord, type CrewRowOwnState } from './CrewRowState'
+import { startWaitText } from '../chat/startWait'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 
 /** A conductor mode root's status line: "N needs you", "N stalled" (plus who
  *  stalled longest), "N running", or "Done" -- only what applies. With no crew
- *  and nothing owed it shows *fallback*, the row's usual line. *failedOnly*
+ *  and nothing owed it shows *fallback*, the row's usual line, or what the crew
+ *  waits for when nothing runs and a worker's turn waits to start. *failedOnly*
  *  renders the line only while the crew read has failed, nothing otherwise. */
 export function CrewRootSummaryLine({ root, fallback, own = null, work, rootOwes = 0, dot = null, lineCls, failedOnly = false }: {
   root: string; lineCls: string; fallback: ReactNode; own?: CrewRowOwnState | null; /** The row's unread dot, kept in front of the status. */ dot?: ReactNode
@@ -28,14 +31,23 @@ export function CrewRootSummaryLine({ root, fallback, own = null, work, rootOwes
   // breadcrumb and the reply's status row agree (`useCrewRootAttention`). Only
   // what needs attention is drawn (CrewRowAttention); the full counts live in
   // the tooltip. A failed poll says so in the status line.
-  const { failed, paused, total, done, running, needsYou, stalled, stalledName, stalledForMs, title } = useCrewRootAttention(root, work, rootOwes)
+  const { failed, paused, total, done, running, needsYou, stalled, stalledName, stalledForMs, startWait, title } = useCrewRootAttention(root, work, rootOwes)
   if (failedOnly && !failed) return null
   // Finished only when the main chat is settled too, and, with a ledger, the gateway's run verdict says done.
   const allDone = (work?.run ? work.run.settled === 'done' : total > 0 && done === total) && !own
   // An interrupted turn or a stalled goal loop of the main chat is said first.
   const ownFirst = !paused && own && (own.kind === 'paused' || own.kind === 'stalled') ? own : null
   // Nothing needs attention and the crew is not finished (or paused): the row's usual line.
-  if (!failed && !paused && !ownFirst && !allDone && needsYou === 0 && stalled === 0 && running === 0) return <>{fallback}</>
+  if (!failed && !paused && !ownFirst && !allDone && needsYou === 0 && stalled === 0 && running === 0) {
+    const waitText = own && own.kind !== 'waiting' ? null : startWaitText(startWait)
+    if (!waitText) return <>{fallback}</>
+    return (
+      <div className={`${lineCls} text-muted`} title={title} data-testid="crew-root-start-wait">{dot}
+        <Hourglass size={11} className="shrink-0" aria-hidden />
+        <span className="truncate">{waitText}</span>
+      </div>
+    )
+  }
   return (
     <div className={lineCls} data-testid="crew-root-summary">{dot}
       {/* The row's own state outranks a failed crew read: it is said first. */}
