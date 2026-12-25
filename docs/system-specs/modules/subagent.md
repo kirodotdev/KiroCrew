@@ -5178,7 +5178,11 @@ are not worth its memory per run. Its first message carries its own AWS line
 In place of those routes it renders the `{{AGENT_READER_BEGIN}}` span, which no session
 a person reads gets: name a missing MCP server, setting or hook in the result, never
 hand-edit Kiro Crew's own config files, read a read-only error on them as the
-sandbox's limit, and wait with `wait` inside the turn.
+sandbox's limit, and wait with `wait` inside the turn. A child whose session states
+background jobs on (a `spawn_run` run that reads its own jobs) watches an outside
+system with a job started with `start_in_background: true` that loops its check, and
+keeps `wait` for a state no command can check
+(`sections.JOBS_RUN_AGENT_READER_WAIT_SENTENCE`); the run waits for the job.
 
 The Slack thread-visibility bullet goes too
 (`sections.slack_section`): only a dashboard tab that shows a `subagent:` key can be

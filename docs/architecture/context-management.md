@@ -979,7 +979,10 @@ self-contained. Its `[AGENT SYSTEM PROMPT]` leaves out the person-chat spans:
 In their place it gets the `{{AGENT_READER_BEGIN}}` span, two bullets no other
 session renders. A missing MCP server, setting or hook is named in the result, Kiro
 Crew's own config files are never hand-edited, and a read-only error on them is the
-sandbox. Waiting is `wait` inside the turn. The destructive-AWS ban, every
+sandbox. Waiting is `wait` inside the turn; a run whose session states background
+jobs on watches an outside system with a job started with `start_in_background: true`
+that loops its check, which the run waits for
+(`sections.JOBS_RUN_AGENT_READER_WAIT_SENTENCE`). The destructive-AWS ban, every
 untrusted-data rule and the turn-end contract stay. It does inherit a
 member parent's captured member id and memory store, so a crew's silo survives
 delegation.

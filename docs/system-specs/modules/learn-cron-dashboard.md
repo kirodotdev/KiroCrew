@@ -5486,7 +5486,10 @@ Contract:
   `Process <pid> exited after <time>. Resuming: …`, or at the deadline
   `Waited <time>; process <pid> is still running. …`; the exit code is not
   read, so the agent reads the command's log (`mcp_tools/control.py`
-  `_WaitStep`).
+  `_WaitStep`). The tool's description gives no `cmd &` recipe for it and says not
+  to wait on a background job of the session's own or a sub-agent, whose results
+  arrive by themselves; only the contract of a session without jobs shows the recipe
+  (`context_assembly/sections.WAIT_UNTIL_PID_SENTENCE`).
 - **`mcp_server_wait`** asks on the same ping what is true of one of the
   calling session's MCP servers. Request `{"mcp_server": "<name>"}` (trimmed, cut
   to 128 characters; an empty or non-string value is ignored). The reply adds

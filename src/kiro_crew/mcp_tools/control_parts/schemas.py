@@ -199,15 +199,18 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         },
         {
             "name": "wait",
+            # No ``cmd &`` example: a session whose long commands move to background
+            # jobs must not hold its turn on its own command. A session without jobs
+            # is shown the ``until_pid`` recipe by ``config/prompt.md``.
             "description": (
-                "Pause 60-1800s keeping full session context, e.g. for CI, a code review "
-                "or a deployment; check the results yourself afterwards. It can end early "
-                "(the user's End-wait button, a mid-turn steer or a message queued for "
-                "this session): read the returned end reason instead of assuming the full "
-                "duration elapsed, and do not re-issue a wait that was ended deliberately. "
-                "until_pid ends it within 5s of that process exiting "
-                "(`cmd > log 2>&1 & echo $!`); its exit code is not reported, so "
-                "read its log."
+                "Pause 60-1800s in this turn, keeping full session context, for an outside "
+                "system such as CI, a review or a deployment; check it yourself afterwards. "
+                "Not for a background job of your own or a sub-agent: each one's result "
+                "reaches you by itself, so go on working or end your turn. It can end early "
+                "(the user's End-wait button, a mid-turn steer or a message queued for this "
+                "session): read the returned end reason, and do not re-issue a wait that "
+                "was ended deliberately. until_pid ends it within 5s of that process "
+                "exiting; read its log."
             ),
             "inputSchema": {
                 "type": "object",
