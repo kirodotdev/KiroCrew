@@ -579,6 +579,40 @@ export function callsChat(paths: string[]): boolean {
 }
 
 /**
+ * Whether a listed host path names the attached-host endpoints (`/api/hosts/attached`
+ * or a path below it, plain or `=` exact), so the box can say in plain words that
+ * the app may attach a machine the owner already has and run pods there.
+ */
+export function callsHostsAttach(paths: string[]): boolean {
+  // A POST to `/api/hosts/attached` attaches a machine; the paths below it act on one
+  // already attached.
+  return paths.some(entry => admitsApiPath(entry, '/api/hosts/attached'))
+}
+
+/** Whether host-API *entry* admits *path*, read as the gateway reads it
+ *  (`token_auth_app_scope._api_pattern_matches`): `=` exact; a `*` part before the last
+ *  one is one segment; a trailing `/*` or `*` is a prefix; else the path or one below it. */
+function admitsApiPath(entry: string, path: string): boolean {
+  let pattern = entry.trim()
+  if (!pattern) return false
+  if (pattern.startsWith('=')) return pattern.length > 1 && path === pattern.slice(1)
+  const parts = pattern.split('/')
+  const segments = path.split('/')
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i] !== '*') continue
+    if (i >= segments.length || !segments[i]) return false
+    parts[i] = segments[i]
+  }
+  pattern = parts.join('/')
+  if (pattern.endsWith('/*')) {
+    const base = pattern.slice(0, -2)
+    return path === base || path.startsWith(`${base}/`)
+  }
+  if (pattern.endsWith('*')) return path.startsWith(pattern.slice(0, -1))
+  return path === pattern || path.startsWith(`${pattern}/`)
+}
+
+/**
  * Whether a listed host path has a `*` part before its last one, which the gateway
  * reads as exactly one segment of the path there (never inside an `=` exact entry),
  * so the box can say in plain words what that `*` stands for.
@@ -1145,6 +1179,9 @@ export default function TrustAppModal({
               </div>
               {callsChat(hostApi) && (
                 <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_chat')}</p>
+              )}
+              {callsHostsAttach(hostApi) && (
+                <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_hosts_attach')}</p>
               )}
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_paths')}</p>
               <ul className="flex flex-wrap gap-1">

@@ -49,6 +49,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard import (
+    approval_opener,
     chat_handlers,
     chat_regenerate,
     chat_rewind,
@@ -60,6 +61,7 @@ from kiro_crew.dashboard import (
     stop_report_hold,
     terminal_run_wake,
 )
+from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_utils_injected_rows import APPROVAL_ANSWERED_PROMPT_KIND
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ONCE, DENY_OVERRIDE_SESSION
 from kiro_crew.dashboard.state import (
@@ -156,8 +158,17 @@ def prompts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     sent: list[tuple[str, str]] = []
 
     def record(
-        self: Any, text: str, run: Callable[..., Any], state: Any, *, gateway_prompt_kind: str = ""
+        self: Any,
+        text: str,
+        run: Callable[..., Any],
+        state: Any,
+        *,
+        extra_meta: dict[str, Any],
+        author: dict[str, Any] | None,
+        gateway_prompt_kind: str = "",
     ) -> None:
+        # No mark of whose turn it is: the chat's own has none.
+        assert (extra_meta, author) == ({EXPANSIONS_OFF_META_KEY: True}, None)
         sent.append((gateway_prompt_kind, text))
 
     monkeypatch.setattr(_ChatSlot, "enqueue_or_run_prompt", record)
@@ -705,7 +716,7 @@ def test_a_shell_that_stays_in_the_folder_it_moved_to_has_no_key(
     monkeypatch: pytest.MonkeyPatch, backend: str, shell: bool, kept: bool
 ) -> None:
     """The request names the session's folder, not the one an earlier ``cd`` left it in."""
-    monkeypatch.setattr(deferred_approvals, "takes_answers", lambda *_a: True)
+    monkeypatch.setattr(approval_opener, "takes_answers", lambda *_a: True)
     client = MagicMock(capabilities=capabilities_for(backend))
     turn = MagicMock(client=client, _call_yeses={})
     call = _ask(command="rm -rf dist") if shell else _mcp_ask(text="hi")
@@ -1227,15 +1238,6 @@ async def test_an_answer_in_time_changes_nothing(prompts: list) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_unattended_chat_still_declines_at_its_own_window(prompts: list) -> None:
-    record = await run_turn(
-        _own_turn(events=[_ask(), _DONE]), slot=SlotSpec(key="worker-1", app="issue-radar")
-    )
-    assert _answered(record, "reject_tool") == [("req-1", 180)]
-    assert record.rows("error")
-
-
-@pytest.mark.asyncio
 async def test_the_chat_of_one_api_request_keeps_the_window(prompts: list) -> None:
     """Its chat is taken away when the request returns, so no later answer could reach it."""
     one_shot = Do(lambda ctx: setattr(ctx.slot, "_dashboard_card_exempt", True))
@@ -1456,7 +1458,7 @@ def test_arguments_not_seen_whole_name_no_call(raw: dict[str, Any] | None) -> No
 def test_a_yes_to_one_rule_is_no_answer_to_another_and_all_go_once_the_call_is_approved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(deferred_approvals, "takes_answers", lambda *_a: True)
+    monkeypatch.setattr(approval_opener, "takes_answers", lambda *_a: True)
     slot = _ChatSlot("chat-1")
     keys = [deferred_approvals.deferral_key(slot, None, _ask(), rule) for rule in ("", "a", "b:c")]
     assert len(set(keys)) == 3

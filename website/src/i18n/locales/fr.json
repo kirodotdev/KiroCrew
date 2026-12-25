@@ -2656,6 +2656,7 @@
         "browser_preview_off": "L’accès des apps au navigateur est désactivé sur ce gateway, donc cela n’a encore aucun effet. Active-le dans Paramètres > Développeur > Aperçus de fonctionnalités.",
         "host_api_heading": "L’application peut aussi utiliser des parties de {{productName}} hors de l’application",
         "host_api_chat": "Elle peut ouvrir ses propres discussions avec l’agent et y envoyer des messages.",
+        "host_api_hosts_attach": "Elle peut te demander de rattacher en SSH une machine que tu as déjà, et y exécuter des pods en tant qu’utilisateur de cette machine.",
         "host_api_paths": "Chemins qu’elle appelle",
         "host_api_one_segment": "Un * au milieu d’un chemin désigne une seule partie de celui-ci, par exemple l’ID d’une tâche.",
         "webhook_source_heading": "Cette app accepte aussi des requêtes de services extérieurs",

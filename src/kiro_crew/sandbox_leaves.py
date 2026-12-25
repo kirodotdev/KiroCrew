@@ -307,6 +307,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # and in ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` because it is created on the
     # first connect, i.e. absent at the first spawn.
     "browser-harness-ipc",
+    # The attach lane's shared ssh connections (``cloud.ssh_pod_transport.CONTROL_LEAF``).
+    # Whoever can connect to one of these sockets runs commands on the owner's attached
+    # machine as its SSH user, so no sandboxed process may see it; only the gateway's
+    # own ssh children use it. Precreated like ``browser-harness-ipc``.
+    "ssh-attach",
     # Kiro's Chromium profile (``browser_harness.supervisor.PROFILE_LEAF``). A
     # takeover login leaves its cookies here, and the agent must not read them as
     # a file: the only path to a logged-in page is the live browser, where the

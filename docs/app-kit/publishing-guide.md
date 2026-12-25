@@ -264,8 +264,8 @@ Resolved dependencies are recorded in a reference-counting ledger at
 classified as removable (this app is its only recorded owner), shared (another
 app also owns it), or user-installed (absent from the ledger). Only removable
 entries are cleaned, and the uninstall request can override that:
-`keep_dependencies: true` skips cleanup entirely, `keep_specific: [...]` spares
-named entries.
+`keep_dependencies: true` keeps them all, `keep_specific: [...]` spares named entries.
+Once no app owns it, a kept dependency is the person's, even if they reinstall your app.
 
 ## 7. Platform and install mode
 
