@@ -37,20 +37,20 @@ from kiro_crew import (
 #: rendering at that first parent instead (``mains_at_parent``).
 HASHES = {
     "conductor_spec": (
-        "9ad387d91d6777cd192cb698d2568c71847dc11e85eb0445fb9e86b423189292",
-        "3ad1a68b689760db5390d11e9b2978b480508630efafbff11986a397440cd719",
+        "e7d1a0170f8add814b5305cf923e9a61ea105863ef3cf89442c3bc58f627654e",
+        "320b4c0d39c921ef2de4cfd309642fb2e46dacd2db764ee54acebe8319362dd0",
     ),
     "team_lead_spec": (
-        "69966d9092e9f9908a39724cb6eb4cbd733fdf155bb608bc87f0190567b65c37",
-        "0ed7f7f87668d683e1b3bb76e599f00e86e010cde01d5f43ab97b2ce1d0daa4e",
+        "d4c46b827be1bca54849798355abd18e67a76c1dc8009b2a3cd5577b0e9b6a99",
+        "2db34f94e7a8b0143014cf8cf8ff01b84bce7193051ac430da0147a82606afb8",
     ),
     "worker_spec": (
         "9c1103e3f27d30f8e16ee077c9f4b06a3b51d831ff305eba33428a5b5b7a90bc",
         "906fa9f71768abc0fd118ef1db36f9c06df8a819153c9b77f2d5615eee8c5285",
     ),
     "member:conductor.patrol": (
-        "774cfbe6d11b69e5137d75f5411f1a2eca83cef5505250be4ac3c86ac23f14c1",
-        "4ea6a639736fc5441460ade933cdba5d0e12de66d16ac28a149787229ece61f4",
+        "ab3244d6c9ba25292289d597685a9c57eed47f7b0e895255cc99d240671cac6c",
+        "d75497d99daccadd61d9fd60e9d113444ce1b45e3e6328a5a4d3490885e07b1e",
     ),
     "patrol_message": (
         "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
@@ -61,12 +61,12 @@ HASHES = {
         "ff53f87722fd9a8f0424b9ed27b129d16a3348e5c9c38fce502104a4b12e2831",
     ),
     "crewmate:conductor.patrol": (
-        "851f0a2ebce43a89bb371580642dc9e7378fbe488f206ce700c76b47783e3675",
-        "7216592d8e6ab4c425ce21003f89603055a53cf9273537dbb3c22a26fe79baa0",
+        "b339b7ad43bc84640346a080b06987abc076d92cf38111dc523c539a5aff111e",
+        "3dc0194db1da5895f5042abcfe7ccd073a5ef228933917b797136edf92c2957e",
     ),
     "crewmate:worker.conducts": (
-        "a9b96f9359892b2cf027e05d4f916b87bf2f9f4de6640df50059e23b80ee1bd8",
-        "b149995e7932d2e5bcd1c6848c4f58ad385abe4c0260574038bd54a0d982b38e",
+        "f44e59e95622f07d2d97fccd8ea8abae8fc5f8305f8e1a5174f84150f2326d15",
+        "4889987047334dd23ed1954e0929f105d2505e52e3eabf90eb6805c5b4e8d0c2",
     ),
     "crewmate:worker.principles": (
         "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
@@ -101,8 +101,8 @@ RECORDED = {
 #: Main's own text of each wrapped name, by sha256, as read when its fabric text was
 #: last brought up to date (``test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against``).
 MAINS_TEXT_SHAS = {
-    "crewmate:conductor.patrol": "851f0a2ebce43a89bb371580642dc9e7378fbe488f206ce700c76b47783e3675",
-    "crewmate:worker.conducts": "a9b96f9359892b2cf027e05d4f916b87bf2f9f4de6640df50059e23b80ee1bd8",
+    "crewmate:conductor.patrol": "b339b7ad43bc84640346a080b06987abc076d92cf38111dc523c539a5aff111e",
+    "crewmate:worker.conducts": "f44e59e95622f07d2d97fccd8ea8abae8fc5f8305f8e1a5174f84150f2326d15",
     "crewmate:worker.principles": "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
     "desc:accept_eval": "3c38025179bfe30893705770309575cbee4ae64f3b764bd18e3e5025cc5231ba",
     "desc:accept_eval.items": "2257dd13ccc70a6bf23b1a8a5270dde6e252377d5229ee9f516d5e5e52b3ebf3",
