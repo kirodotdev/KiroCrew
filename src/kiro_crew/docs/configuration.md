@@ -58,10 +58,12 @@ for its Apply command. A file that names a key twice (a section pasted in twice)
 loads, but only the last copy of each repeated key is read: for a file up to
 256 KiB the load log warns, naming each repeated key by its dotted path (up to
 ten), never its value. A larger file is not checked for repeats: the log says
-only, at INFO, that it was not checked. On Windows, a `kirocrew config` command whose
-file another program holds open says the file could not be read or written
-because another program may have it open, or you may not have permission, rather
-than calling the file corrupt.
+only, at INFO, that it was not checked. On Windows, `kirocrew config set`, `config edit`
+and `config defaults --keep` on a file another program holds open say the file
+could not be read or written because another program may have it open, or you
+may not have permission, rather than calling the file corrupt. `kirocrew config
+get` does not stop there: an unreadable file is left out with a log warning, and
+it prints the settings resolved without it.
 
 The dashboard port is **not** a config key: set `KIROCREW_PORT` instead.
 
@@ -1418,7 +1420,7 @@ OS resource limits applied to processes the gateway spawns. Each is unset by def
 | `resource_limits.max_processes` | Per-scope TASK budget: the cgroup TasksMax on Linux, which counts TASKS (threads), and the Job object ActiveProcessLimit on Windows. 0 is rejected by systemd, so 0 or unset means the module default. It sets no POSIX rlimit; the per-user process cap is the separate `max_user_processes`. Accepted up to 4294967295 (the Windows field's width); a larger value uses the module default. | unset |
 | `resource_limits.max_memory_mb` | Per-scope memory ceiling. On Linux it is the cgroup MemoryMax, which counts resident memory. On Windows it is the Job object JobMemoryLimit, which counts COMMITTED memory, so an allocation is refused once commitments pass the limit even when little of it is in RAM. 0 is rejected by systemd, so 0 or unset means the host-proportional module default. It sets no POSIX rlimit; the virtual address-space cap is the separate `max_address_space_mb`. Accepted up to 17592186044415 (2^44 - 1, the Windows field's width in MB); a larger value uses the module default. | unset |
 | `resource_limits.max_total_memory_mb` | cgroup MemoryMax for the whole agents SLICE: how much every agent tree may claim together, independent of the per-scope ceiling. 0 or unset uses the host-proportional module default; it is set only when cgroup-v2 scopes work and the slice update succeeds (see above); not enforced on Windows/macOS. | unset |
-| `resource_limits.max_total_processes` | cgroup TasksMax for the whole agents SLICE, counting tasks (threads) across every agent tree. 0 or unset sizes it from the host: 512 tasks for each agent runtime the slice's memory ceiling can hold, plus 8,192 tasks (the default per-scope ceiling, whatever `max_processes` says), so legitimate load reaches `max_total_memory_mb` first. Capped at half the tightest of `kernel.pid_max`, `kernel.threads-max` and the user slice's TasksMax, but never below 32768 unless that tightest limit is itself lower; `kirocrew doctor` shows the value and its inputs. Not enforced on Windows/macOS. | unset |
+| `resource_limits.max_total_processes` | cgroup TasksMax for the whole agents SLICE, counting tasks (threads) across every agent tree. 0 or unset sizes it from the host: 512 tasks for each agent runtime the slice's memory ceiling can hold, plus 8,192 tasks (the default per-scope ceiling, whatever `max_processes` says), so legitimate load reaches `max_total_memory_mb` first. Capped at half the tightest of `kernel.pid_max`, `kernel.threads-max` and the user slice's TasksMax, but never below 32768 unless that tightest limit is itself lower; `kirocrew doctor` shows the value and its inputs: its `slice:` line is worked out from the merged settings, `config.local.json` included, and its `live:` line is the ceiling in force. Not enforced on Windows/macOS. | unset |
 | `resource_limits.cpu_weight` | cgroup CPUWeight for the agent scope: relative CPU share under contention, not a cap. Accepted range 1-10000; unset or out of range uses the module default. Emitted only when the cpu controller is delegated to the user manager. | unset |
 | `resource_limits.max_cpu_percent` | cgroup CPUQuota: a HARD CPU cap, opt-in. Unset or 0 emits no CPUQuota property at all, because a hard cap slows legitimate builds. May exceed 100 on a multi-core host (150 = 1.5 cores). | unset |
 | `resource_limits.scope_memory_high_pct` | cgroup MemoryHigh for EACH agent runtime scope, as a percent of that scope's own MemoryMax. A runtime that grows past it reclaims its own page cache and is throttled alone, before the shared slice ceiling slows every runtime. Unset or out of range (1-100) uses the default (90); 0 emits no MemoryHigh at all. Linux only. | unset (90) |
