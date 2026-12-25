@@ -11,11 +11,15 @@ and its audit row names the target and the caller; a host of a third app is
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from kiro_crew import change_card_owner_action as card
+from kiro_crew.apps.hosts_attach import UNINSTALLED
 from kiro_crew.owner_actions import callers, executor, grants, kinds_hosts, request_kinds
 from kiro_crew.owner_actions import requests as flow
 
@@ -28,6 +32,11 @@ LABELS = {CALLER: "Fleet", TARGET: "Builder"}
 
 def _run(coro: Any) -> Any:
     return asyncio.run(coro)
+
+
+def _install(app: str) -> str:
+    """An install as ``hosts_attach.current_install`` names it: 32 hex digits."""
+    return hashlib.sha256(f"attached-host:{app}".encode()).hexdigest()[:32]
 
 
 class _Carrier:
@@ -65,6 +74,11 @@ def env(monkeypatch) -> SimpleNamespace:
         lambda app, path: env.holds and app == CALLER and path == "/api/hosts/attached",
     )
     monkeypatch.setattr(kinds_hosts, "app_refusal", lambda app: env.refused.get(app, ("", "")))
+    env.installs = {}
+    monkeypatch.setattr(
+        "kiro_crew.apps.hosts_attach.current_install",
+        lambda app: env.installs.get(app, _install(app)),
+    )
 
     async def destination(dest: str, port: int) -> dict:
         return {
@@ -138,6 +152,47 @@ def test_the_line_names_both_and_the_attach_runs_for_the_target(env) -> None:
     assert actor.app == CALLER and f"app={CALLER}" in actor.audit()
 
 
+def test_the_question_names_the_targets_install(env) -> None:
+    """A late yes after the target was installed anew reads other facts, so it is refused."""
+    _ask("host.attach", ATTACH)
+    (req,) = env.carrier.asked
+    assert req.facts["install"] == _install(TARGET)
+    assert req.facts["asking_install"] == _install(CALLER)
+    out: dict[str, Any] = {}
+    params = {"request_id": req.id, "kind": req.kind, "app": CALLER, "app_label": "Fleet"}
+    card.build_preview({**params, "facts": req.facts, "args": req.args}, {}, out)
+    assert "b@box" in json.dumps(out) and _install(TARGET) not in json.dumps([out, req.line])
+    spec = request_kinds.REQUEST_KINDS["host.attach"]
+    now = _run(spec.resolve(None, dict(req.args), CALLER))
+    assert now == req.facts
+    assert spec.perform_args(req.args, req.facts, CALLER)["install"] == _install(TARGET)
+    for app in (TARGET, CALLER):
+        env.installs[app] = "two"
+        assert _run(spec.resolve(None, dict(req.args), CALLER)) != req.facts
+        env.installs[app] = ""
+        assert _ask("host.attach", ATTACH)["code"] == "install_unreadable"
+        del env.installs[app]
+
+
+@pytest.mark.parametrize("anew", [TARGET, CALLER])
+def test_a_yes_after_either_app_was_installed_anew_attaches_nothing(env, monkeypatch, anew) -> None:
+    from kiro_crew.owner_actions import cards
+    from kiro_crew.owner_actions.model import Answerer
+
+    async def no_new_card(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(cards, "_ask_again", no_new_card)
+    _ask("host.attach", ATTACH)
+    (req,) = env.carrier.asked
+    env.installs[anew] = "two"
+    pressed = {"kind": card.KIND_OWNER_ACTION, "params": cards.card_params(req)}
+    by = Answerer(caller="owner", host_owner=True)
+    status, body = _run(cards.perform_card(SimpleNamespace(), pressed, by=by))
+    assert status == 409 and body["code"] == flow.FACTS_CHANGED
+    assert env.performed == []
+
+
 def test_the_attach_audit_row_names_the_target_and_the_caller(monkeypatch) -> None:
     from kiro_crew.owner_actions.model import Actor
 
@@ -173,6 +228,9 @@ def test_a_host_of_a_third_app_is_not_this_app(env, monkeypatch) -> None:
     env.jobs = [_job("third-app")]
     out = _ask("host.check", {"job_id": "abc123def456", "for_app": TARGET})
     assert out["state"] == flow.REFUSED and out["code"] == request_kinds.NOT_THIS_APP
+    env.jobs = [_job(TARGET + UNINSTALLED)]
+    out = _ask("host.check", {"job_id": "abc123def456", "for_app": TARGET})
+    assert out["state"] == flow.REFUSED and out["code"] == request_kinds.UNKNOWN_HOST
     env.jobs = [_job(TARGET)]
     out = _ask("host.check", {"job_id": "abc123def456", "for_app": TARGET})
     assert out["state"] == flow.DONE
@@ -244,7 +302,12 @@ def _attached(job_id: str, target: str, asked_by: str, removed_at: float = 0.0) 
         profile=f"b@{job_id}",
         label="",
         app_pods=[],
-        attach={"asked_by": asked_by, "port": 0, "page_app": CALLER},
+        attach={
+            "asked_by": asked_by,
+            "asked_install": _install(asked_by),
+            "port": 0,
+            "page_app": CALLER,
+        },
     )
 
 
@@ -263,7 +326,13 @@ def test_the_read_lists_only_the_hosts_the_caller_asked_for(env, monkeypatch) ->
         # The caller's own host: ctx.hosts lists it.
         _attached("j5", CALLER, CALLER),
         SimpleNamespace(**{**vars(_attached("j6", TARGET, CALLER)), "provider_id": "aws_ec2"}),
+        # The caller's own, of an earlier install that was uninstalled.
+        _attached("j7", CALLER + UNINSTALLED, CALLER),
+        _attached("j8", TARGET + UNINSTALLED, CALLER),
+        _attached("j9", TARGET, CALLER),
     ]
+    # An earlier install under the caller's name asked for this one.
+    env.jobs[-1].attach["asked_install"] = "an-earlier-one"
     status, body = _run(
         kinds_hosts.attached_for_others(None, {"app": CALLER}, Actor(via="tool", app=CALLER))
     )
@@ -284,6 +353,14 @@ def test_the_read_lists_only_the_hosts_the_caller_asked_for(env, monkeypatch) ->
             "label": "b@j2",
             "state": "detached",
             "detached_at": 5.0,
+        },
+        {
+            "job_id": "j8",
+            "for_app": TARGET,
+            "destination": "b@j8",
+            "label": "b@j8",
+            "state": "attached",
+            "detached_at": None,
         },
     ]
 
@@ -315,7 +392,7 @@ def test_an_attach_a_tool_asked_for_records_the_asking_app(monkeypatch) -> None:
         return {"ok": True}
 
     async def update_facts(state: Any, job_id: str, facts: dict) -> Any:
-        return SimpleNamespace(id=job_id)
+        return SimpleNamespace(id=job_id, removed_at=0, removal_requested_at=0)
 
     monkeypatch.setattr(kinds_hosts, "app_refusal", lambda app: ("", ""))
     # The attach lane is offered only where ssh pods run; this test is about the record.
