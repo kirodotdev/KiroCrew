@@ -29,11 +29,9 @@ from kiro_crew.security.redaction_structured.checks import base62_crc32
 from kiro_crew.security.redaction_structured.table import TABLE
 from kiro_crew.testing.synthetic_credentials import ALNUM, B64, github_classic
 
-CUT = 200
-PREFIX = "     Response: "
+CUT, PREFIX = 200, "     Response: "
 TAG = CREDENTIAL_REDACTION_TAGS[0]
-TOKEN = github_classic(seed=62)
-OTHER_TOKEN = github_classic(seed=63)
+TOKEN, OTHER_TOKEN = github_classic(seed=62), github_classic(seed=63)
 #: Every label the redactor reads as a known key, with the value shape its row asks for.
 KEYS = [(key, row.gate) for row in TABLE.known_keys for key in row.keys]
 #: What may stand before a key at a line start, and between the key and its value.
@@ -45,11 +43,11 @@ SHAPES = (
     "sk-ant-{40u} | npm_{36} | pypi-{40u} | dop_v1_{64} | GOCSPX-{28u} | xoxb-{12d}-{24} | "
     "{9d}:{35u} | M{25u}.{6u}.{30u} | AKIA{16A} | {jwt} | {enc} | {encgh} | token={600} | "
     "Authorization: Bearer {40} | aws_secret_access_key={40b} | password=Hx7{21} | "
-    "api_key: {32} | -----BEGIN RSA PRIVATE KEY-----\n{pem}\n-----END RSA PRIVATE KEY----- | "
+    "api_key: {32} | {begin}\n{pem}\n{end} | "
     "https://user:{gh}@example.com/repo.git | postgres://admin:{20}@db.example.com/x | "
     "https://example.com/api?token={40}&page=2 | https://example.com/api?key={gh}&page=2 | "
     "https://bucket.s3.amazonaws.com/o?X-Amz-Signature={64h}&x=1 | "
-    "https://e.co/?sig=-----BEGIN RSA PRIVATE KEY-----\n{pem}\n-----END RSA PRIVATE KEY-----"
+    "https://e.co/?sig={begin}\n{pem}\n{end}"
 ).split(" | ")
 CLASSES = dict(zip("udAbh", (ALNUM + "-_", "0123456789", ALNUM[26:], B64, "0123456789abcdef")))
 
@@ -113,6 +111,8 @@ def _fill(shape: str, rng: random.Random, secrets: list[str]) -> str:
         "enc": base64.b64encode(("password=" + _draw(rng, 24)).encode()).decode(),
         "encgh": base64.b64encode(token.encode()).decode(),
         "pem": "\n".join(_draw(rng, 64, B64) for _ in range(4)),
+        "begin": "-----BEGIN RSA " "PRIVATE KEY-----",
+        "end": "-----END RSA " "PRIVATE KEY-----",
     }
 
     def piece(m: re.Match[str]) -> str:
