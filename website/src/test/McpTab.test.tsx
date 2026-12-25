@@ -1228,9 +1228,11 @@ describe('McpTab failed-probe row', () => {
       { ...server('local-http'), status: 'error', error: 'Cannot connect to host', tools: ['a', 'b', 'c'], probeFailures: 3, probeFailing: true },
     ])
     renderTab()
-    const row = (await screen.findByText('local-http', { selector: 'code' })).closest('tr')!
+    const row = (await screen.findByText('local-http', { selector: 'code' })).closest('tbody')!
     expect(within(row).getByTestId('mcp-probe-error')).toHaveTextContent('Cannot connect to host')
     const toggle = within(row).getByRole('button', { name: /3 tools/ })
+    // No "no tools" dash beside the count.
+    expect(toggle.closest('td')).not.toHaveTextContent('—')
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
   })
@@ -1266,7 +1268,7 @@ describe('McpTab failed-probe row', () => {
       { ...server('slow'), status: 'error', error: 'timeout', tools, probeFailures: 3, probeFailing: true },
     ])
     renderTab()
-    const row = (await screen.findByText('slow', { selector: 'code' })).closest('tr')!
+    const row = (await screen.findByText('slow', { selector: 'code' })).closest('tbody')!
     expect(within(row).getByTestId('mcp-probe-error')).toHaveTextContent('timeout')
     expect(within(row).queryAllByRole('button', { name: /^1 tool\b/ })).toHaveLength(tools.length)
   })

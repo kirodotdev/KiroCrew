@@ -114,6 +114,7 @@ from kiro_crew.mcp_gateway.backend import INTERNAL_STUB_PREFIXES  # noqa: F401
 from kiro_crew.mcp_gateway.backend import BackendGone  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.backend import Backend, BackendSandboxRefused, spawn_backend
 from kiro_crew.mcp_gateway.backend_tmp import sweep_all_backend_tmp  # noqa: F401
+from kiro_crew.mcp_gateway.backend_wire import _compose_call_meta_provider
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 
 # Every name an owner defines is bound here to the object the owner holds.
@@ -922,6 +923,9 @@ async def run_gatewayd(
     # that read is offloaded, because a slow ledger store would otherwise delay
     # socket readiness and every task already on this loop.
     await asyncio.to_thread(hazards.install_sink, records_dir(socket_path))
+    # The edition's ``mcp_call_meta`` provider, composed before any stub is
+    # served, so the per-call lookup runs on the loop with nothing to await.
+    await asyncio.to_thread(_compose_call_meta_provider)
 
     async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
@@ -1491,6 +1495,10 @@ async def _acquire_backend(
                 approval_snapshot,
             )
         )
+        # The spawned launch's env identity for ``mcp_call_meta``: the approval's
+        # fingerprint of the declared env this spawn applies, taken from the same
+        # read, before the ``PATH`` and temp handling below.
+        launch_env_hash = launch_approval.env_fingerprint(declared)
         declared_path_key = spec_path_key(declared)
         if declared_path_key is not None:
             declared_path = await asyncio.to_thread(
@@ -1704,6 +1712,7 @@ async def _acquire_backend(
         # gateway answers them (``backend_caller_scope``).
         _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
+        backend.launch_env_hash = launch_env_hash
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().

@@ -336,6 +336,23 @@ def register_external_app(
         return AppResult(
             ok=False, name=name, error=f"could not read the approved permissions of {name!r}: {exc}"
         )
+    if admission_manifest is not None:
+        # The same wide-entry rule an install applies, to entries this registration adds:
+        # a re-registration keeps what the sealed approval record already holds (never
+        # the app-writable app.json), and one still awaiting its first manifest has none.
+        # It reuses the store reads above, so no extra blocking read is added.
+        from kiro_crew.apps.manifest import api_entry_errors  # noqa: PLC0415
+
+        sealed = prior_grants if prior_grants_text != _AWAITING_MANIFEST_TEXT else {}
+        if existing and sealed is None:
+            # A record that never stored a set approves what its manifest declares.
+            sealed = {"api": list(prior_manifest.permissions.api) if prior_manifest else []}
+        recorded_api = set((sealed or {}).get("api") or [])
+        added_api = [e for e in admission_manifest.permissions.api if e not in recorded_api]
+        if api_errors := api_entry_errors(name, added_api):
+            return AppResult(
+                ok=False, name=name, error=f"invalid manifest: {'; '.join(api_errors)}"
+            )
     prior_owner_disabled = protected_app_state.owner_disabled(name)
     approved_grants: dict[str, list[str]] | None
     if not manifest_data:

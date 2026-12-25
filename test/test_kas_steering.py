@@ -98,6 +98,65 @@ class TestSteeringResources:
         _write(covered, "b.md", f"inclusion: auto\n# {big}")
         assert kas_steering_resources([GLOB], str(covered)) == [GLOB]
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "---\ninclusion: manual\n---\nThis rule runs automatically.\n",
+            "---\ninclusion: fileMatch\ndescription: automation rules\n---\nbody\n",
+            '---\n{"inclusion":"manual","description":"automation rules"}\n---\nbody\n',
+            "---\ninclusion: manual\ndescription: inclusion rules, applied automatically\n---\n",
+            "---\ninclusion: # on demand, never auto\n  manual\n---\nbody\n",
+            "---\ninclusion: manual\ndescription: |\n  e.g.\n  inclusion: auto\n---\nbody\n",
+            "# Notes\ninclusion: auto is a mode\n",
+            "---\ninclusion: manual\nmetadata: [automation]\n---\nbody\n",
+        ],
+    )
+    def test_an_auto_word_outside_the_inclusion_value_drops_the_entry(self, covered, text):
+        (covered / ".kiro" / "steering" / "words.md").write_text(text)
+        assert kas_steering_resources([GLOB], str(covered)) == []
+
+    @pytest.mark.parametrize(
+        "front",
+        [
+            "inclusion:\n  auto",
+            '{"inclusion":\n"auto"}',
+            '{\n"inclusion"\n:\n"auto"\n}',
+            "x: &m auto\ninclusion: *m",
+            "inclusion: |\n  auto",
+            "inclusion: &mode\n  auto",
+            "inclusion: !!str\n  auto",
+            "&field inclusion: auto",
+            "!!str inclusion: auto",
+            "? inclusion\n: auto",
+            "inclusion: # on every match\n  auto",
+            "inclusion: auto\nfileMatchPattern: *.py",
+            "inclusion: [auto]",
+            # An int too long for `str()`, which raises ValueError on it.
+            pytest.param(f"inclusion: 0x{'f' * 4000} # auto", id="oversized-int"),
+        ],
+    )
+    def test_an_inclusion_value_below_its_key_or_an_alias_counts(self, covered, front):
+        _write(covered, "sub/later.md", front)
+        assert kas_steering_resources([GLOB], str(covered)) == [f"{STEERING}/sub/later.md"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            '---json\n{"inclusion":"auto","Inclusion":"manual"}\n---\nbody\n',
+            "---\ninclusion: Auto\nmetadata: [x]\n---\nbody\n",
+        ],
+    )
+    def test_an_auto_beside_a_key_in_another_case_or_a_non_skill_field_counts(self, covered, text):
+        (covered / ".kiro" / "steering" / "own.md").write_text(text)
+        assert kas_steering_resources([GLOB], str(covered)) == [f"{STEERING}/own.md"]
+
+    def test_inclusion_quoted_in_another_value_past_the_budget_drops_the_entry(self, covered):
+        for i in range(kas_steering._MAX_RESOURCE_FILES + 1):
+            _write(
+                covered, f"many/{i}.md", 'inclusion: manual\ndescription: "inclusion: automation"'
+            )
+        assert kas_steering_resources([GLOB], str(covered)) == []
+
     def test_a_backslash_in_the_body_only_still_drops_the_entry(self, covered):
         (covered / ".kiro" / "steering" / "code.md").write_text(
             "---\ninclusion: manual\n---\na\\b\n"

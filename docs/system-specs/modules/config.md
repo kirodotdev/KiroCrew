@@ -65,7 +65,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_stt.py`, `config/sections_decisions.py`, `config/sections_telemetry.py` | Speech-to-text and its degradation rules; `decisions`; `telemetry` and `wakatime`. |
 | `config/sections_computer_use.py` | `computer_use`: `ComputerUseConfig`, the accessibility-walk and screenshot limits and the cursor overlay switch. The enable is not a field here (see [Computer use: no `enabled` field here](#computer-use-no-enabled-field-here)). |
 | `config/sections_pods.py` | `pods`: `PodsConfig`, `pods.sign_in` (`host` or `api_key`), how the pods `kirocrew pod up` starts sign in (see [Pod sign-in](#pod-sign-in-podssign_in)). |
-| `config/sections_app_hosts.py` | `app_hosts`: the owner's limits on the remote hosts an app launches through `ctx.hosts` (`max_live_per_app`, `lifetime_hours`, `sizes`), read by `apps/hosts_sdk.py` at each launch; `fail_closed_app_hosts`, called by `loader_pipeline` before schema validation, reads a malformed value as its tightest one; see [cloud.md](cloud.md#hosts-an-app-launches). |
+| `config/sections_app_hosts.py` | `app_hosts`: the owner's limits on the remote hosts an app launches through `ctx.hosts` (`max_live_per_app`, `lifetime_hours`, `max_attached_per_app`, `sizes`), read by `apps/hosts_sdk.py` at each launch; `fail_closed_app_hosts`, called by `loader_pipeline` before schema validation, reads a malformed value as its tightest one; see [cloud.md](cloud.md#hosts-an-app-launches). |
 | `config/sections_files.py` | `files`: the file viewer's on-disk budgets (`files.diff_cache_max_bytes`, read by `dashboard/file_diff/cache.py` at each store; see [file-diff.md](file-diff.md)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
 | `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
@@ -257,10 +257,24 @@ a pod gateway too old to read the copy loads) and the copy carry the floor. A re
 first), so a deleted file whose endorsed copy is in force reads as that copy everywhere. A
 reader whose answer is written into an agent spec (the user's `agent.kiro_hooks` and
 autoimported scripts in `build_agent_config` and `_refresh_dynamic_fields`, the operator's
-OAuth client in `default_spec_commit`) reads through `spec_build._load_crew_config`: a file
-that is there and cannot be read, with no endorsed copy standing in, raises
-`CrewConfigUnreadable` instead of reading as absent, so the build fails and the spec on disk
-is kept. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
+OAuth client in `default_spec_commit`, and the operator's `agent.json` overrides in
+`build_agent_config`) reads through `spec_build._load_crew_config`: a file that is there and
+cannot be read (with no endorsed copy standing in), is not UTF-8, does not parse or is not a
+JSON object raises `CrewConfigUnreadable` instead of reading as absent or empty, so the build
+fails and the spec on disk is kept. The model a spec is written with
+(`_background_agent_model`, `knowledge_agent_model`) is read through
+`live.load_last_valid(live.snapshot())`, so a torn `config.json` keeps the saved
+`agent.role_models.background` and `knowledge.extraction_model` pins rather than `auto`;
+while a config file cannot be read or does not parse (`_config_settings_unknown`; a
+`config.local.json` link whose target is gone is not unknown, since the watcher adopts that
+load), the
+heartbeat, lite, knowledge, guest and dashboard-manager specs, their `cc_model` sidecars and
+the knowledge pool's model
+keep what the spec already carries (`_model_kept_while_torn`), which covers a process that
+started on such a file and has no earlier settings. `_load_existing_config` reads
+`agent.json` first, so a rebuild whose main spec is current still holds, and re-filters the
+kept specs, while `agent.json` cannot be read; a FIFO or folder in its place, or a link whose
+target is gone, raises rather than blocking or reading as absent. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
 read (`_skip_unreadable_main_spec`): the sibling installs and the fork pass still run, every
 spec Kiro Crew owns that an installer could not rebuild is kept and re-filtered through the
 current ceiling in place (`_refilter_kept_owned_specs`), and a fork refresh records each fork
@@ -2071,6 +2085,20 @@ extended attributes, is skipped and not counted the same way, so a backup someon
 unzipped and compressed again with Finder imports like the original. Both rules
 are `portability._skipped_on_import`, which the size check, the manifest lookup
 and the extraction share.
+
+**Preview counts.** The preview's `contents.workspace_files`, `skill_count`,
+`plan_memory_files` and `session_count` are counted from the archive's members, never
+read from its manifest, so a hand-built or edited archive previews what it holds
+(`portability_vetting._count_import_members`). Each count applies the rule a Merge into
+an empty home writes by: `_skipped_on_import`, the memory scope of a memory bundle, the
+agent config Merge holds back from `workspace/`, `skills/auto/`, and the dashboard chats
+`_merge_sessions` accepts. An SQLite database's `-wal` or hot `-journal` in the memory
+trees, and the `-shm` of a WAL-mode one, is not counted either: the import's own
+database check folds and deletes it. The preview reads only STORED and DEFLATE members,
+whose output `zipfile` bounds; a chat in another codec, or one that cannot be read, is
+not counted and does not refuse the archive. A memory
+bundle carries `workspace_files` only, and `session_count` stays absent when the archive
+has no chat and its manifest claims none.
 
 The dashboard export (`portability.create_export_zip`) carries every document a
 Settings choice is persisted in: `config.json`, `config.local.json`,
@@ -4173,7 +4201,17 @@ derived worker, conductor and service-agent specs and the read-only side spec al
 that refusal, so the worker's stale mirror raises `DerivedSpecStale` rather than
 re-deriving, and the dashboard spec editor and the MCP toggle, per-tool toggle, remove,
 sync and apply handlers answer HTTP 409 `agent_home_not_owned` (listed in learn-cron-dashboard.md)
-instead of recording a change the file never took. Every admitted or refused shared-home
+instead of recording a change the file never took. The app MCP registry writer
+(`apps/bridges_mcp_config.py` `_write_mcp_json_unlocked`, the other writer of
+`kirocrew.json`) asks the ownership-only
+`_declined_foreign_spec_removal` question for every write and removal. It returns
+without writing on settled foreign ownership, while unreadable provenance, an
+unresolvable first-write owner pin raise `OSError`.
+The lifecycle path records those raised cases as unlanded and retries them. A first
+shared-directory write from a relocated home includes the existing `kirocrew-core`
+entry, whose `KIROCREW_HOME` pin proves ownership on later app writes. The app agent
+spec and launch-copy removals delete nothing in a foreign-owned directory and report
+nothing removed (app-kit-platform.md section 1). Every admitted or refused shared-home
 write is audited as the SEL `agent_home_write` operation, allowed or denied.
 The provider applier only schedules the switch: `reload_provider_factory` clears
 the session registry and then shuts the retired providers down concurrently,
@@ -4498,6 +4536,7 @@ class MemoryConfig:
     persistence_enabled: bool = True # global switch: off = no automatic memory writes (lessons, consolidation, task-runner) AND no stored memory/lessons injected
     writes_enabled: bool = True      # off = the same automatic writers persistence_enabled stops, while injection and memory_recall continue (read-only memory)
     lesson_extraction_enabled: bool = True  # off = consolidation (default and member stores) and the task runner save no extracted lessons; other writes and learn_add continue
+    show_lesson_sweep_notice: bool = False  # on = the saving chat shows a line naming a lesson the contradiction sweep removed; the sweep and the agent's learn_add / learn_list notice run either way
     kind_routing: str = "enforce"    # off | enforce (default enforce since 2026-11-20): whether consolidation tags each project.* write with a kind (fact/event/state) in one separate label call and what it does with it; the consolidation prompt is the same under every mode; off makes no label call and writes every item, enforce labels them before the writes and skips state items; unknown values, including the removed shadow, read as enforce (memory_kind_routing.py)
     pref_kind_routing: str = "off"  # off | shadow | enforce: whether consolidation's pref.* / user.* creates and updates get kind routing's state label (same label call and rules, memory_pref_kind_routing.PREF_KIND_RULES swaps only the "always facts" line); enforce adds PROMPT_RULE to the consolidation prompt and drops a state item before the writes, shadow keeps off's prompt and writes and labels after the writes into a capped log (memory_pref_kind_log:); deletes, user_explicit writes and the preferences file are never routed; unknown values read as off (memory_pref_kind_routing.py)
     extraction_instructions: str = ""  # free text the consolidation prompt carries as one fenced block after the fixed rules (what to keep, what never to store); empty keeps today's prompt byte for byte; non-text reads as empty, a Unicode space separator (Zs) reads as a space and a line or paragraph separator (Zl, Zp) as a newline, every other character str.isprintable() refuses except newline and tab is dropped (control and format characters among them), text past 2000 characters is cut (memory_sections.extraction_instructions_from, history_consolidation_span._extraction_guidance_block)
@@ -4601,6 +4640,7 @@ class BrowserConfig:               # config/sections_browser.py; Settings -> Bro
 @dataclass
 class AppHostsConfig:              # config/sections_app_hosts.py; load-only (no Settings control)
     max_live_per_app: int = 2      # DEFAULT_MAX_LIVE_PER_APP; clamped to [0, 20]; 0 refuses every app launch
+    max_attached_per_app: int = 3  # DEFAULT_MAX_ATTACHED_PER_APP; clamped to [0, 20]; 0 refuses every attach
     lifetime_hours: int = 4        # DEFAULT_LIFETIME_HOURS; clamped to [1, 72]; stamped on each app launch as expires_at
     sizes: list[str] = ["light", "light-x86"]  # DEFAULT_SIZES, the two cheapest EC2 tiers; unique non-empty keys, at most 32; one list for every lane, so the owner adds another lane's keys (that lane's own size keys) to it
 
@@ -5682,7 +5722,8 @@ chunk separately (`CATALOG_CHUNK_BUDGETS`).
 `context_assembly/output_contract.py::_build_ui_language_section` injects the configured tag — after the
 catalog-membership gate described above — into session
 context as a `[UI LANGUAGE] <tag>` block (next to `[CURRENT AGENT]`/`[RUNTIME]`,
-and in `minimal_context` mode as well). It exists for one string: the tool-call
+in `minimal_context` mode as well, and on the first turn after a compaction). It
+exists for one string: the tool-call
 purpose, which the dashboard paints as the tool-call pill label and the
 messaging renderers reuse as the task title. Which field carries that string
 depends on the harness — the Kiro backend's reserved `__tool_use_purpose`
@@ -5870,8 +5911,12 @@ languages, switch only when the user asks in the conversation, keep code and
 identifiers verbatim, and leave text written for other readers (commits, PR
 text, code comments, public posts) in the project's own language. The section
 says it outranks the levels' "user's language" line, which is written for the
-auto case. The frame renders `""` only when the level is `default` AND no
-language rule applies.
+auto case. A frame carries one language rule: Answer Only's own "Reply in the
+user's language." (`_ANSWER_ONLY_LANGUAGE_LINE`) closes its rules only when no
+`## Reply language` section renders, a set code or a stored Auto language
+being the more specific rule. Concise keeps its "Preserve the user's language"
+bullet, which is about content too. The frame renders `""` only when the level
+is `default` AND no language rule applies.
 
 Under Auto (no code set) a chat judges its language once, from the first real
 request its person typed that holds enough words (`reply_language.detect`,
@@ -5908,8 +5953,14 @@ Every follow-up turn that is not a post-compaction re-injection also carries a
 short frame (`sections.py::reply_language_refresh`): a one-line reminder of a
 non-default `dashboard.verbosity` level (`_REPLY_STYLE_REMINDERS`, headed
 `## Reply style: <level> (still on)`; none for `default`, none for a Bot whose
-Soul sets its voice) and `## Reply language`: `_reply_language_rule` when a
-language is set, the Auto line above otherwise. Without the style line a Bot's
+Soul sets its voice) and `## Reply language`: when a language is set, the
+rule's short form (`_reply_language_reminder`), the Auto line above otherwise.
+The short form keeps each instruction of `_reply_language_rule` (that language
+whatever messages, tool output or files use, another one only when the user
+asks, precedence over the `[UI LANGUAGE]` reply sentence, payload kept as
+written, the project's language for other readers) and leaves out its reason
+and its "rule above" referent; the session frame, re-sent at resume and after
+compaction, keeps the whole rule. Without the style line a Bot's
 Slack turns and worker reports after the first carried no style rule and ran
 long. Either body keeps the "only when the user
 asks" exception: a user who asks for another language mid-conversation is not
@@ -5922,11 +5973,15 @@ place every follow-up turn is built; the templates and tool output themselves
 are never translated. A worker reads the same line, and its prompt tells it to
 write `work_report` `summary` (shown on the goal board) in that language.
 
-A `subagent:` session is the one kind that does NOT receive the frame
-(`_response_preferences_apply`, resolved through the same runtime-source seam
-as `[RUNTIME]`): its final message is read by its parent agent, which needs the
-caveats and edge cases the `answer_only` level tells the writer to
-drop.
+A `subagent:` session and a workflow run's own (`wf:` and its siblings) are the
+kinds that do NOT receive the frame (`_response_preferences_apply` over
+`sections.AGENT_READ_SOURCES`, resolved through the same runtime-source seam
+as `[RUNTIME]`): the final message goes to a parent agent or to the run's script,
+which needs the caveats and edge cases the `answer_only` level tells the writer to
+drop. A workflow's result is also shown to the person who started the run, so its
+sessions get the reply language as one line outside the frame
+(`workflow_language_line`): the set language, or "Reply in the user's language."
+under Auto. It is sent at session start and with each later step of a named session.
 
 Session-start context is what compaction drops, so `build_message` re-injects
 the block on a continuing turn with `needs_reinjection` set, beside the skills
@@ -5962,6 +6017,19 @@ section stays while `browser_harness.ops.browsing_available()` holds, cannot be
 read, or finds an install an update broke (the first op repairs it), and becomes
 a short pointer otherwise, read at session start; see
 [browser.md](browser.md#capability-model).
+
+`{{SLACK_BEGIN}}` and `{{SLACK_END}}`, and each `{{PERSON_CHAT_BEGIN}}` and
+`{{PERSON_CHAT_END}}` pair, mark spans that follow who reads the session. Both go for
+a session no person reads (`sections.no_person_reads`): a sub-agent's, whose reader is
+its parent, and a workflow run's own, whose reader is its script. Slack's Resume can
+bind any other listed session to a thread ([slack-gateway](slack-gateway.md)). A key
+that a dashboard tab shows keeps the spans: the result tab of a workflow such a session
+started runs a person's turns on that key; see
+[context management § 3](../../architecture/context-management.md#3-sub-agent-sessions-spawn_run).
+The `{{AGENT_READER_BEGIN}}` and `{{AGENT_READER_END}}` pair marks the other reading,
+which a session renders exactly where it loses the person-chat spans.
+A kept span reads as if the file had no markers, and a marker without its partner
+is dropped with its text kept.
 
 The process-lifetime rule of `config/prompt.md` names a one-shot `command` cron
 job, which native Windows refuses at create

@@ -305,6 +305,8 @@ export function imageAnchorOf(alt: string | undefined, src: string): string {
 
 /** The one slot a file's box draft is kept in (see `composerDraftStoreFor`). */
 export const IMAGE_BOX_DRAFT_SLOT = 'image-box'
+/** The draft store a file's box draft is kept in. */
+export const imageBoxDraftStoreKey = (filePath: string): string => `mc-image-box-draft:${filePath}`
 
 /** A box being commented on, as the panel keeps it across a teardown. */
 export interface SavedImageBoxDraft extends ImageBoxRect, Partial<ImageUse> {

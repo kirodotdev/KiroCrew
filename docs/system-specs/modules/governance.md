@@ -185,7 +185,10 @@ can reorder strictness or redefine matching):
   `\\MYHOST\C$\x`), opens `C:\x` too, and a deny meets it as that path:
   `_match_path` folds it before and again after anchoring the item
   (before, because Win32 `abspath` re-roots `\??\UNC\...` under the CWD's
-  drive; after, so a relative item under a loopback-share CWD counts). The
+  drive; after, so a relative item under a loopback-share CWD counts). This
+  machine's `ADMIN$` share, named the same ways (`\\localhost\ADMIN$\x`), opens
+  `%SystemRoot%\x` and is folded to that path while `%SystemRoot%` reads as a
+  folder on a drive, so a deny naming `C:\Windows\x` meets it. The
   pattern is matched as written. The anchored item is also
   matched as written, which is the comparison made without the loopback fold, so
   a rule naming the share (`\\localhost\C$\x\**`, `\\*\C$\x\**`,
@@ -1593,7 +1596,21 @@ refresh, the hook repair) still run, so a moved ceiling still re-filters the for
 conductor specs, and a fork refresh that cannot finish still records the failure the fork gate
 refuses on. Only a missing file (`FileNotFoundError`) or a read that returns invalid UTF-8 or
 JSON (`ValueError`) rebuilds from defaults, and a clean rebuild is the explicit reset that
-writes over an unreadable file. The skip returns `wrote=False`, reports a hold and sets
+writes over an unreadable file. A file that was read but is not used as it stands is copied
+to `kirocrew.json.damaged` (owner-only, `_set_aside_damaged_main_spec`) before anything is
+written over it: one that does not parse or is not a JSON object, and one whose refresh
+raises (a wrongly typed `model` or `mcpServers`). When no copy can be made (a spec that is
+not a plain file in the agents directory, one the hardened reader refuses, or a copy that
+cannot be written) the read raises
+`_AgentSpecUnreadable` and the cycle ends as for an unreadable file; `kirocrew setup --clean`
+is the reset then. For a refresh that
+raises, each top-level field the file has whose type differs from the one
+`build_agent_config` gives it (for `tools` and `allowedTools`, a list whatever the default holds, with items that are not names dropped; for `tools` also the scalar `"*"`, kept as `["*"]`) takes the default, every other field is kept and a field the
+file leaves out stays out; only when that still cannot be refreshed (a malformed always-on
+Kiro Crew server entry, which `managed_mcp` leaves to this fallback on purpose) is the spec
+rebuilt from defaults. When the file changes between that copy and the write (a save
+or a fix that finished meanwhile), `_carry_concurrent_spec_edits` raises
+`_AgentSpecUnreadable` and the rebuild holds rather than writing over it. The skip returns `wrote=False`, reports a hold and sets
 `_conductor_spec_held`, so the memo stays pending, the boot baseline stays unseeded, the hourly
 maintenance wake retries, the default-model applier reports the change as not landed, and
 `kirocrew setup` says the config was left unchanged. It warns once per path and errno, since
@@ -1756,7 +1773,7 @@ app, which counts no `app` bind, so the projection answers for the gate only whe
 `owning_app` is the app the gate judges the session's calls under: a caller that hands its
 gate an app names the same app at allocation. A dashboard app slot passes it as `app_name`; a
 subagent spawn and an in-process app runner that hands its gate its own app (an app's
-`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the auto-improvement
+`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the Auto-Improvement app's
 `MemberSessionRunner`) pass it as `owning_app`.
 Any other session on that process (a subagent on its parent's runtime, a session a pooled
 process starts after its claim) and every session of a runtime no provider built (the
@@ -2022,8 +2039,10 @@ They are listed as **concrete names, not a `KIROCREW_POLICY_` prefix**, because 
 list has consumers with different matching rules: the spawn scrubs use `startswith`,
 and `cron_script._clean_cron_env` drops the exact `_CRON_ENV_DENY` names plus any name
 that starts with a trailing-underscore entry (`JIRA_TOKEN_`, the per-host Jira tokens),
-but the other readers of `_CRON_ENV_DENY` test exact membership and `mcp_cron` builds
-`\b`-anchored regexes from it — so a prefix entry silently matches nothing there. A
+but the other readers of `_CRON_ENV_DENY` test exact membership (the script cron's MCP
+spec `env` overlay in any case on Windows, through `platform_compat.env_key_allowed`)
+and `mcp_cron` builds `\b`-anchored regexes from it — so a prefix entry silently
+matches nothing there. A
 test pins the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and
 separately drives `_clean_cron_env` to prove the cron scrub really drops them.
 
@@ -5195,9 +5214,16 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   an empty `credential.helper` reset; the isolated default env forwards none, also on
   Windows, where it still reads the system config. A killed fetch keeps none of its
   download, so the check's deadline (`updates_check._GIT_FETCH_TIMEOUT_S`, 300s) must
-  cover the whole transfer of a far-behind checkout; after every fetch, timed-out ones
-  included, it reaps stale `tmp_pack_*` from the checkout's object store through
-  `git_tmp_packs`. The
+  cover the whole transfer of a far-behind checkout. In a partial clone the fetch asks
+  for the clone's own filter (`blob:none` or `tree:0`, read from any of its remotes):
+  without it the server sends new files as changes to files the clone lacks, and the fetch
+  fails. The clone then holds the commit without its files, so a caller names the files it
+  reads next (`paths=`; the check names the version file and `CHANGELOG.md`) and the
+  missing ones (first the folders above them, in a treeless clone) are fetched by id from
+  the same URL, with no commit offered as already present, since the server leaves out the
+  files of an offered commit; a failure there leaves the commit as the answer. After every
+  fetch, timed-out ones included, it reaps stale `tmp_pack_*` from the checkout's object
+  store through `git_tmp_packs`. The
   throwaway dir carries no scratch owner record and no allocator name, so the scratch sweep
   leaves it:
   it is removed on every path, including an error while it is built and a cancel that

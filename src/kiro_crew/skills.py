@@ -27,6 +27,7 @@ import stat
 import sys as _sys
 import threading
 from collections import OrderedDict
+from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable, Iterator, Literal, NamedTuple
@@ -57,7 +58,11 @@ from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig, config_dir  # noqa: F401
 from kiro_crew.cron import referenced_skill_names  # noqa: F401
 from kiro_crew.dep_sync import normalize as normalize_distribution_name  # noqa: F401
-from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.frontmatter import (  # noqa: F401
+    SKILL_LOADER,
+    invocation_disabled,
+    parse_frontmatter,
+)
 from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     safe_read_file,
@@ -96,6 +101,7 @@ from kiro_crew.skill_runtime import listing as _listing
 from kiro_crew.skill_runtime import read_credit as _read_credit
 from kiro_crew.skill_runtime import scoped_memo as _scoped_memo
 from kiro_crew.skill_runtime import search as _search
+from kiro_crew.skill_runtime import served as _served  # noqa: F401
 from kiro_crew.skill_runtime import shared_walk as _shared_walk  # noqa: F401
 from kiro_crew.skill_runtime import versions as _versions
 from kiro_crew.skill_runtime.authoring import SkillHasNestedSkills
@@ -483,11 +489,18 @@ class SkillsLoader:
         #: ``(deadline, apps root as spelled, (resolved apps root, resolved builtins
         #: root))``; see ``skill_runtime.catalog._owner_roots``.
         self._owner_roots_cache: tuple[float, str, tuple[Path, Path]] | None = None
-        #: ``id(catalog list) -> (that list, (disabled apps, released apps), visible
-        #: rows)``; see ``skill_runtime.catalog._iter_visible``.
+        #: ``id(catalog list) -> (that list, (disabled apps, released apps), all
+        #: first-per-key rows, visible rows, all first-row ``SKILL.md`` identities)``;
+        #: see ``skill_runtime.catalog._iter_visible``.
         self._visible_memo: dict[
             int,
-            tuple[list[tuple[str, Path, str | None]], tuple[frozenset[str], frozenset[str]], list],
+            tuple[
+                list[tuple[str, Path, str | None]],
+                tuple[frozenset[str], frozenset[str]],
+                list[tuple[str, Path, str | None]],
+                list[tuple[str, Path, str | None]],
+                tuple[tuple[int, int, int] | tuple[()] | None, ...],
+            ],
         ] = {}
         #: ``id(catalog list) -> what skill scoping keeps for it``; see
         #: ``skill_runtime.scoped_memo``.
@@ -526,6 +539,10 @@ class SkillsLoader:
             _discovery._read_edition_paths(self._extra_paths) or []
         )
         self._extra_paths.extend(self._edition_extra_paths)
+        # The edition roots an installed agent owns, read on first use and at each
+        # edition refresh (``skills_discovery._agent_owned_keys``).
+        self._agent_owned_roots: list[Path] | None = None
+        self._agent_owned_keys_memo: tuple[object, list[Path], set[str]] | None = None
 
         # Persistent usage ledger for hotness-ranked lazy skill injection.
         # Co-located with the skills root's parent (the KiroCrew home) so it
@@ -608,6 +625,8 @@ class SkillsLoader:
     _screen_extra_paths = staticmethod(_discovery._screen_extra_paths)
     _adopt_extra_paths = _discovery._adopt_extra_paths
     _refresh_edition_paths = _discovery._refresh_edition_paths
+    _agent_owned_keys = _discovery._agent_owned_keys
+    _agent_owned_path = _discovery._agent_owned_path
     # ── Skill body reads: ``kiro_crew.skills_body_reads`` ──
     _trusted_project_key = _body_reads._trusted_project_key
     _audit_project_skill_enforcement = _body_reads._audit_project_skill_enforcement
@@ -1232,6 +1251,7 @@ class SkillsLoader:
         version: int,
         pinned: bool = False,
         pointer_only: bool = False,
+        user_only: bool = False,
     ) -> str:
         """Rebuild an update candidate's body as the new live SKILL.md."""
         return _versions._rewrite_update_frontmatter(
@@ -1241,6 +1261,7 @@ class SkillsLoader:
             version=version,
             pinned=pinned,
             pointer_only=pointer_only,
+            user_only=user_only,
         )
 
     def _versions_root(self, target_slug: str) -> Path:
@@ -1338,6 +1359,7 @@ class SkillsLoader:
         discovery_only: bool = False,
         required_parts_out: list[str] | None = None,
         index_counts_out: dict[str, int] | None = None,
+        unlisted: Collection[str] = (),
     ) -> str:
         """Build a bounded directory over the agent's resolved available set.
 
@@ -1355,6 +1377,7 @@ class SkillsLoader:
             discovery_only=discovery_only,
             required_parts_out=required_parts_out,
             index_counts_out=index_counts_out,
+            unlisted=unlisted,
         )
 
     def _legacy_context(

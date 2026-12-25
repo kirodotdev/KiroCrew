@@ -3888,6 +3888,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Ask the agent in a chat to pin a memory. The agent then sees that memory for the whole chat."
   },
   {
+    "id": "memory.show-removed-lesson-notice-in-chat",
+    "label": "Show removed-lesson notice in chat",
+    "labelKey": "pages.overview.memoryTab.lesson_sweep_notice_label",
+    "hint": "Your agent still learns about each removal.",
+    "tab": "memory",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "focus": "settings"
+    },
+    "configKey": "memory.show_lesson_sweep_notice"
+  },
+  {
     "id": "memory.weekly-note-in-the-bell",
     "label": "Weekly note in the bell",
     "labelKey": "pages.overview.memoryFailuresCard.notice_label",
@@ -4115,6 +4128,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "label": "Skills",
     "description": "New skill candidates awaiting your approval"
+  },
+  {
+    "id": "notifications.smart-notification",
+    "label": "Smart notification",
+    "labelKey": "pages.settings.notificationsPanel.smart_notification",
+    "description": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
+    "hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sources"
+    },
+    "configKey": "dashboard.smart_notification"
   },
   {
     "id": "notifications.sources",

@@ -42,8 +42,9 @@ _DESKTOP_APP_REASON = (
 
 
 #: What :func:`facts` keeps of one check: (its manager, or ``None`` when manual; its
-#: status; whether the desktop app supervises the gateway).
-_Verdict = tuple[str | None, str, bool]
+#: status; whether the desktop app supervises the gateway; whether the manual command
+#: would restart another gateway).
+_Verdict = tuple[str | None, str, bool, bool]
 
 # The last finished verdict: (time.monotonic() when it finished, the verdict).
 _VERDICT: tuple[float, _Verdict] | None = None
@@ -59,11 +60,14 @@ async def facts() -> dict[str, object]:
     string of digits, or ``None``. *reason* is ``None`` while *active*, else the
     cutover's remedy for what the check found. A start identity that is not a plain
     number is dropped, so no other probe output reaches the answer, and the command is
-    the generic one, which names no file.
+    the generic one, naming no file, or ``None`` if it would restart another gateway.
     """
     reason: str | None
+    command: str | None = plan._manual_restart_command()
     try:
-        manager, status, desktop_app = await _cached_verdict()
+        manager, status, desktop_app, restarts_other = await _cached_verdict()
+        if restarts_other:
+            command = None
         if manager is not None:
             reason = None
         elif desktop_app:
@@ -88,7 +92,7 @@ async def facts() -> dict[str, object]:
         "active": manager is not None,
         "start_id": start_id,
         "reason": reason,
-        "manual_restart_command": plan._manual_restart_command(),
+        "manual_restart_command": command,
     }
 
 
@@ -117,6 +121,7 @@ async def _verdict_read() -> _Verdict:
         foreground_eligible=service._foreground_eligible,
         foreground_backend=service._foreground_backend,
     )
-    verdict = (check.manager, status, check.desktop_app)
+    restarts_other = await service._manual_restart_hits_another_gateway(status)
+    verdict = (check.manager, status, check.desktop_app, restarts_other)
     _VERDICT = (time.monotonic(), verdict)
     return verdict

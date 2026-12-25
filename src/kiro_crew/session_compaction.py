@@ -1453,6 +1453,9 @@ class CompactionCoordinator:
             await owner.get_or_create(
                 key,
                 **allocation_identity(owner, key, session),
+                # The same run goes on in this successor, so it is started as that run's.
+                # Any other successor serves the key's next user.
+                **({"subagent_run": session.subagent_run} if session.subagent_run else {}),
                 speculative=True,
             )
             started = True

@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react'
-import { selectPersonSlots } from '../store/dashboardSlice'
+import { selectPersonSlots, selectSlotListComplete } from '../store/dashboardSlice'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Plus, MessagesSquare } from 'lucide-react'
@@ -61,7 +61,7 @@ export default function SessionsPage() {
   const dispatch = useAppDispatch()
   // The person's list: a Crew Mode root's workers are its side panel's to show.
   const slots = useAppSelector(selectPersonSlots)
-  const slotsLoaded = useAppSelector(s => s.dashboard.slotsLoaded)
+  const slotsLoaded = useAppSelector(selectSlotListComplete)
   const unreadSlots = useAppSelector(s => s.dashboard.unreadSlots)
   const [query, setQuery] = useState('')
   const [chip, setChip] = useState<ChipFilter>('all')

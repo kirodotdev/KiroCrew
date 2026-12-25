@@ -233,6 +233,11 @@ GATEWAY_NOTICE_HARNESS_TASK_STOPPED = "harness_task_stopped"
 # ``status``, the HTTP status (int), absent for a request that got no response.
 GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
 
+# A harness behind the Windows harness mask asks to run something that can write, once
+# per chat (``harness_notice_rows.note_write_limit``). ``notice_args["harness"]`` is
+# the harness's name.
+GATEWAY_NOTICE_HARNESS_WRITE_LIMIT = "harness_write_limit"
+
 # A turn whose stream sent no event for the first minute after the prompt went
 # out (``chat_turn/first_event_wait``). ``notice_args`` holds ``seconds`` (int).
 GATEWAY_NOTICE_FIRST_EVENT_WAIT = "first_event_wait"
@@ -252,6 +257,10 @@ GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_SECRET = "terminal_output_not_queued_s
 GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_READ = "terminal_output_not_read"
 # The output is queued and no turn starts for it (``dashboard/terminal_run_wake``).
 GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING = "terminal_output_waiting"
+
+# A wake from the owner's own program (``dashboard/crew_api_owner_bot_wake``) whose retry or
+# continuation was dropped because its turn failed. Args: ``ref``, the program's own refs, shortened.
+GATEWAY_NOTICE_PROGRAM_WAKE_FAILED = "program_wake_failed"
 
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
@@ -279,6 +288,7 @@ GATEWAY_TERMINAL_OUTPUT_NOT_READ_TEXT = (
 GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
     "The agent gets this command's output with your next message."
 )
+GATEWAY_PROGRAM_WAKE_FAILED_TEXT = "This bot failed your program's request (ref: {ref}) and won't retry. Check what it already did, then have your program send it again."
 
 
 def gateway_notice_meta(token: str, **args: str | int | float) -> dict[str, object]:

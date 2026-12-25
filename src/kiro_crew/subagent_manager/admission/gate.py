@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from ...subagent import (
         _MAX_SPAWN_DEPTH,
         AGENT_NOT_AVAILABLE_CODE,
+        LANE_SHARE_DETAIL,
         MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
         MEMORY_CAUSE_READ_UNANSWERED,
         MEMORY_PRESSURE_DETAIL,
@@ -24,7 +25,6 @@ if TYPE_CHECKING:
         QUEUED_REASON_CONCURRENCY_LIMIT,
         QUEUED_REASON_LOW_MEMORY,
         QUEUED_REASON_MEMORY_PRESSURE,
-        QUEUED_WAIT_EXPIRED_TEXT,
         AgentCheck,
         KiroCrewConfig,
         ParentSpawnPolicy,
@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         parent_spawn_policy,
         platform_compat,
         pop_memory_check_cause,
+        queued_wait_expired_text,
         redact_credentials,
         redact_exfiltration_urls,
         sel,
@@ -602,12 +603,13 @@ class _GateMixin(ManagerComponent):
         if cwd and _gate:
             try:
                 from kiro_crew.config import load_memo
+                from kiro_crew.subagent_backend_guards import allowed_cwd_roots
 
                 allowed_roots = list(
                     load_memo.memoized(
                         "agent.subagent_cwd_allowed_roots",
                         KiroCrewConfig.load,
-                        lambda c: tuple(c.agent.subagent_cwd_allowed_roots),
+                        lambda c: tuple(allowed_cwd_roots(c)),
                     )
                 )
             except Exception:
@@ -1275,13 +1277,8 @@ class _GateMixin(ManagerComponent):
                     "memory headroom unknown: the host memory reading did not answer in time"
                 ),
                 # No reading was taken, so the words name the share, never a
-                # shortage: the host may have plenty free while it holds. They
-                # say lane, not chat: one person's chats share a lane under
-                # Shared Crew, and every background job shares the system lane.
-                self.MEMORY_CAUSE_LANE_SHARE: (
-                    "waiting for its turn: subagents in another lane are waiting to start "
-                    "and this lane already runs its share (agent.lane_weights)"
-                ),
+                # shortage (``LANE_SHARE_DETAIL``).
+                self.MEMORY_CAUSE_LANE_SHARE: LANE_SHARE_DETAIL,
             }.get(memory_cause, "")
             unknown_usage = bool(unknown_note)
             if lane_held:
@@ -1353,15 +1350,15 @@ class _GateMixin(ManagerComponent):
                 # either. Both name their cause, so the chip says free memory is
                 # unknown, or that the reading did not answer, instead of naming
                 # a shortage nothing measured. A start the lane share holds
-                # names no bar either: the bar is not what holds it, so the UI
-                # says "waiting for memory" figure-less.
+                # names no bar either, since the bar is not what holds it; it
+                # names its cause, so the chip says it waits for its turn.
                 **(
                     {"available_gb": round(float(avail_gb), 2)}
                     if avail_gb >= 0 and not headroom_unknown
                     else {}
                 ),
                 **({} if lane_held else {"required_gb": round(float(min_mem), 2)}),
-                **({"cause": memory_cause} if headroom_unknown else {}),
+                **({"cause": memory_cause} if headroom_unknown or lane_held else {}),
             }
             if _durable:
                 # Built ahead of the deferral, not after it: a durable defer the
@@ -1407,11 +1404,15 @@ class _GateMixin(ManagerComponent):
             floor_parked += max(0, min(park_end, floor_now) - park_from)
             bound = self._manager._admission.taskq_memory_wait_bound_secs()
             if bound > 0 and floor_parked >= round(bound * 1e9):
+                # Named for the hold this re-check decided on: the share, or a
+                # reading that still finds the host short. The WARNING names no
+                # cause: the terminal it quotes does.
+                expired = queued_wait_expired_text(memory_detail)
                 logger.warning(
-                    "Subagent %s waited for memory longer than %.0fs; ending it (%s)",
+                    "Subagent %s reached the maximum queue wait of %.0fs; ending it (%s)",
                     agent_id,
                     bound,
-                    QUEUED_WAIT_EXPIRED_TEXT,
+                    expired,
                 )
                 self._manager._forget_pending_start(agent_id)
                 ended = SubagentInfo(
@@ -1422,7 +1423,7 @@ class _GateMixin(ManagerComponent):
                     parent_session_key=parent_session_key,
                     app=app,
                     done=True,
-                    error=QUEUED_WAIT_EXPIRED_TEXT,
+                    error=expired,
                     batch_id=batch_id,
                     batch_total=max(0, int(batch_total)),
                 )

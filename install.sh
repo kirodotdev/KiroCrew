@@ -12,7 +12,7 @@
 #   curl -fsSL https://download.crew.kiro.dev/cli.sh | sh
 #
 # Usage (from a local clone):
-#   git clone https://github.com/kirodotdev/KiroCrew.git
+#   git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 #   cd KiroCrew  # brand-ok: the directory git clone creates
 #   bash install.sh
 #
@@ -252,7 +252,7 @@ echo ""
 
 if [ ! -f "$KIROCREW_APP_DIR/pyproject.toml" ]; then
     die "Run this from inside a KiroCrew clone (pyproject.toml not found in $KIROCREW_APP_DIR).
-     git clone https://github.com/kirodotdev/KiroCrew.git && cd KiroCrew && bash install.sh"  # brand-ok: the directory git clone creates
+     git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git && cd KiroCrew && bash install.sh"  # brand-ok: the directory git clone creates
 fi
 
 source_lane_notice

@@ -402,6 +402,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     _MAX_CONCURRENT,
     _MAX_CREDITS,
     _MAX_SPAWN_DEPTH,
+    _NEXT_TASK_NOTE,
     _ON_DONE_TIMEOUT,
     _PRESSURE_EPISODE_MAX_GAP_SECS,
     _PRESSURE_HOLD_PRUNE_FACTOR,
@@ -550,6 +551,7 @@ from kiro_crew.subagent_persistence import (  # noqa: F401 - read_tombstone reso
 )
 from kiro_crew.subagent_wait_reasons import (  # noqa: F401 - re-exported: the gate and handlers read them from this namespace
     DEFERRED_QUEUED_REASONS,
+    LANE_SHARE_DETAIL,
     MEMORY_PRESSURE_DETAIL,
     MEMORY_PRESSURE_NEVER_STARTED,
     MEMORY_PRESSURE_RECHECK_SECS,
@@ -557,6 +559,7 @@ from kiro_crew.subagent_wait_reasons import (  # noqa: F401 - re-exported: the g
     QUEUED_REASON_LOW_MEMORY,
     QUEUED_REASON_MEMORY_PRESSURE,
     QUEUED_WAIT_EXPIRED_TEXT,
+    queued_wait_expired_text,
 )
 from kiro_crew.unscoped_agents import unscoped_agent_running  # noqa: F401 - read by host_memory
 from kiro_crew.validation import _AGENT_NAME_RE, is_registered_agent_name

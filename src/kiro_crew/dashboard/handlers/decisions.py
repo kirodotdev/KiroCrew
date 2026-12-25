@@ -30,7 +30,8 @@ agent tool gate. The same shape as ``handlers/aws_consent.py``, for the same
 class of decision: consent to send the operator's data to a paid external
 service.
 
-**Dashboard OWNER only**, on the read as well as the write, and on all four
+**The dashboard owner or an admitted Shared Crew teammate only** (the owner gate,
+``is_owner_dashboard_request``), on the read as well as the write, and on all four
 routes. An app token would otherwise let an agent that can author an app manifest
 mint a token and flip the switch it cannot write as a file; a Slack allow-listed
 non-owner authenticates with ``app == ""`` and would otherwise consent on the

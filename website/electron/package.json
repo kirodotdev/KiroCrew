@@ -67,7 +67,12 @@
       "extendInfo": {
         "CFBundleDisplayName": "Kiro Crew",
         "NSMicrophoneUsageDescription": "Kiro Crew uses the microphone for voice input and dictation in chat. Audio is captured only while you hold or toggle the mic button or the Ask Kiro Crew shortcut.",
-        "NSLocalNetworkUsageDescription": "Kiro Crew connects to devices on your local network so agent commands can reach your own servers, NAS, containers, and dev machines. Only the addresses a command names are contacted."
+        "NSLocalNetworkUsageDescription": "Kiro Crew connects to devices on your local network so agent commands can reach your own servers, NAS, containers, and dev machines. Only the addresses a command names are contacted.",
+        "NSAppleMusicUsageDescription": "Kiro Crew asks for this when you open, browse or search files in your music or media library, or when a command an agent runs in one of your sessions reads or writes them. If you choose Don't Allow, Kiro Crew keeps running but cannot read or save files in your music or media library until you allow it in System Settings > Privacy & Security.",
+        "NSFileProviderDomainUsageDescription": "Kiro Crew asks for this when you open, browse or search files in iCloud Drive or another cloud drive, or when a command an agent runs in one of your sessions reads or writes them. If you choose Don't Allow, Kiro Crew keeps running but cannot read or save files in those drives until you allow it in System Settings > Privacy & Security.",
+        "NSDesktopFolderUsageDescription": "Kiro Crew asks for this when you open, browse or search files in your Desktop folder, or when a command an agent runs in one of your sessions reads or writes them. If you choose Don't Allow, Kiro Crew keeps running but cannot read or save files in this folder until you allow it in System Settings > Privacy & Security.",
+        "NSDocumentsFolderUsageDescription": "Kiro Crew asks for this when you open, browse or search files in your Documents folder, or when a command an agent runs in one of your sessions reads or writes them. If you choose Don't Allow, Kiro Crew keeps running but cannot read or save files in this folder until you allow it in System Settings > Privacy & Security.",
+        "NSDownloadsFolderUsageDescription": "Kiro Crew asks for this when it saves a download or export you started, when you open, browse or search files in your Downloads folder, or when a command an agent runs in one of your sessions reads or writes them. If you choose Don't Allow, Kiro Crew keeps running but cannot read or save files in this folder, so downloads and exports from Kiro Crew fail too, until you allow it in System Settings > Privacy & Security."
       }
     },
     "afterPack": "scripts/after-pack.js",
@@ -322,6 +327,7 @@
       "disable-gpu.js",
       "gpu-crash-fallback.js",
       "relaunch-intent.js",
+      "quit-hold.js",
       "early-boot-guard.js",
       "memory-watch-log.js",
       "launch-log.js",

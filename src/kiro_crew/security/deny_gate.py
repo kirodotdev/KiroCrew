@@ -453,11 +453,14 @@ _INTERP_ROW_NEEDS = "crew"  # every alternative of every row needs it: without i
 # ``"<name> %s" % "<verb>"`` -- printf-style formatting is the same evasion as adjacent
 # literal concatenation, one operator along.  The tuple spelling
 # (``"%s %s" % ("<name>", "<verb>")``) is covered by consuming the arguments in order.
+# The space after ``(`` is read only with the ``(``, so a run of spaces has one reading.
 _PERCENT_FORMAT_RE = re.compile(
-    r"""(['"])([^'"]*)\1\s*%\s*\(?\s*((?:['"][^'"]*['"]\s*,?\s*)+)\)?"""
+    r"""(['"])([^'"]*)\1\s*%\s*(?:\(\s*)?((?:['"][^'"]*['"]\s*,?\s*)+)\)?"""
 )
 _QUOTED_FRAGMENT_RE = re.compile(r"""['"]([^'"]*)['"]""")
-_FORMAT_SPEC_RE = re.compile(r"%[-+ #0]*\d*(?:\.\d+)?[sridfge]")
+# An ASCII zero is a flag, so the width starts at any other digit: each zero then has
+# one reading, and a long run of them is read in linear time.
+_FORMAT_SPEC_RE = re.compile(r"%[-+ #0]*(?:(?!0)\d+)?(?:\.\d+)?[sridfge]")
 
 
 def _collapse_percent_format(text: str) -> str:
@@ -1087,7 +1090,9 @@ def is_denied(
     if publish_sources:
         floor_tags: frozenset[str] = frozenset()
         for publish_source in publish_sources:
-            floor_tags |= _argv._git_publish_floor_tags(publish_source, posix_shell)
+            floor_tags |= _argv._git_publish_floor_tags(
+                publish_source, posix_shell, posix_shell_only
+            )
         # The ungated tag denies regardless of opt-out: it marks a command whose
         # target could not be verified at all, which is what keeps the gated
         # rules below non-bypassable. Report it under the brace-expansion rule,

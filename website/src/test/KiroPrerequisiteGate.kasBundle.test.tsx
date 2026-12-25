@@ -4,7 +4,7 @@
  * real reason KAS cannot start -- sandbox, agent specs, the engine download --
  * and the same status without `kas_bundle_route` keeps today's Kiro CLI screens.
  */
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import KiroPrerequisiteGate, { kiroPrerequisiteIsBlocking } from '../components/KiroPrerequisiteGate'
 import { renderWithProviders } from './helpers'
@@ -432,6 +432,37 @@ describe('KiroPrerequisiteGate: an oss first run where nothing runs kiro-cli', (
     expect(api.updateKiroPrerequisiteCli).not.toHaveBeenCalled()
     // Not an LTS build: nothing records one.
     expect(localStorage.getItem('kirocrew:lts-edition')).toBeNull()
+  })
+
+  const PROFILE = '/mnt/kc/kirocrew sandbox install-profile --path /opt/KiroCrew.AppImage'
+
+  it.each([
+    { label: 'an AppArmor denial', over: { sandbox_remedy: 'apparmor_userns' }, commands: ['kirocrew service install', 'kirocrew doctor'] },
+    { label: 'an AppArmor denial on an AppImage', over: { sandbox_remedy: 'apparmor_userns', sandbox_fix_command: PROFILE }, commands: [PROFILE] },
+    { label: 'another sandbox failure on an AppImage', over: { sandbox_remedy: 'userns_cap_zero', sandbox_fix_command: '/mnt/kc/kirocrew doctor' }, commands: ['/mnt/kc/kirocrew doctor'] },
+  ])('leads the first run with the sandbox and runnable commands on $label', async ({ over, commands }) => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      ...noSandbox, initial_setup_complete: false, ...OSS_ENGINE_ONLY, ...over,
+    }))
+    render()
+
+    await screen.findByTestId('kas-setup-reason', {}, WAIT)
+    const card = screen.getByTestId('kas-setup')
+    expect(within(card).getByRole('heading', { name: 'Sandbox unavailable' })).toBeInTheDocument()
+    expect(screen.getByText(/isolates the agent in an OS-level sandbox/)).toBeInTheDocument()
+    expect(screen.queryByText('Your crew is almost ready')).not.toBeInTheDocument()
+    expect(within(card).getAllByText(/kirocrew /, { selector: 'code' }).map(c => c.textContent)).toEqual(commands)
+    expect(document.body).not.toHaveTextContent(/Kiro CLI/)
+  })
+
+  it('keeps the Kiro Agent heading on a team pod, whose hint names the setting', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      ...noSandbox, initial_setup_complete: false, ...OSS_ENGINE_ONLY, container_boundary_hint: true,
+    }))
+    render()
+
+    await screen.findByTestId('workload-pod-no-sandbox', {}, WAIT)
+    expect(within(screen.getByTestId('kas-setup')).getByRole('heading', { name: 'Kiro Agent' })).toBeInTheDocument()
   })
 
   it('shows another harness its own setup, never a Kiro CLI card', async () => {

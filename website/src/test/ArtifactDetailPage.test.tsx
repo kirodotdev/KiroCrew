@@ -5,7 +5,7 @@ import { confirmAction } from './confirmAction'
 import { Routes, Route, useNavigate } from 'react-router-dom'
 import { chooseMore, commentsShown, findMoreItem, hasMoreItem } from './artifactMoreMenu'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
-import { renderWithProviders } from './helpers'
+import { createHttpOnlyTestStore, renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import type { Artifact } from '../types'
 import { waitForMenuFocusRestore } from './focusRestore'
@@ -47,7 +47,7 @@ function renderRoute() {
       <Route path="/artifacts/:slug" element={<ArtifactDetailPage />} />
       <Route path="/artifacts" element={<div>library page</div>} />
     </Routes>,
-    { route: '/artifacts/cr-queue' },
+    { route: '/artifacts/cr-queue', store: createHttpOnlyTestStore() },
   )
 }
 

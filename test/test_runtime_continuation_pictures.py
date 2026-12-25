@@ -851,6 +851,12 @@ SITES = {
         "_steer_policy_notice -> build_refusal_steer_notice",
         "_steer_policy_notice -> marker REFUSAL_INBAND_RECOVERY_PREFIX",
     ],
+    # A steer; the turn queued in its place is enqueued as injected text.
+    "dashboard/chat_turn/approval_defer.py": [
+        "_answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
+        "_answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
+        "_pass_on_answer -> steer_notice_into_refused_turn",
+    ],
     "deny_notice.py": [
         "build_refused_turn_resume_prompt -> build_refusal_steer_notice",
         "steer_refusal_notice -> build_refusal_steer_notice",

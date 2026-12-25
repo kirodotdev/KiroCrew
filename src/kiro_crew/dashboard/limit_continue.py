@@ -410,17 +410,27 @@ async def api_chat_slot_limit_continue(request: web.Request) -> web.Response:
     slot = state._slots.get(request.match_info["slot"])
     if slot is None:
         return slot_not_found()
-    from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+    from kiro_crew.dashboard import archived_prefix
+    from kiro_crew.dashboard.crew_api_app_turn import (
+        app_replay_response,
+        app_request_replay_refused,
+        app_row_replay_refused,
+    )
 
-    latest_user = next((row for row in reversed(slot.messages) if row.get("role") == "user"), None)
-    for row in [latest_user, *slot._queue]:
-        refusal = app_row_replay_refusal(slot, row)
-        if refusal is not None:
-            return refusal
+    # Read first: from the check of the slot down to ``arm`` there is no await.
+    sent, dropped = await _sent_reset_at(request)
+    marks, _unread = await archived_prefix.continued_request_marks(
+        getattr(state, "conversation_log", None), slot, str(getattr(state, "owner_id", "") or "")
+    )
+    if state._slots.get(slot.key) is not slot:
+        return slot_not_found()  # closed or replaced during the read
+    if app_request_replay_refused(slot, marks) or any(
+        app_row_replay_refused(slot, item) for item in slot._queue
+    ):
+        return app_replay_response()
     reset_at = limit_reset_of(slot.messages)
     if reset_at is None:
         return _declined("this chat does not end on a usage limit that names a reset time")
-    sent, dropped = await _sent_reset_at(request)
     if sent is not None and abs(sent - reset_at) >= _SAME_INSTANT_SECS:
         return _declined("the reset time sent is not the one this chat's limit names")
     if reset_at <= time.time():

@@ -304,11 +304,15 @@ def next_fallback_candidate(
     advertised: Sequence[str] | None,
     *,
     backend: str = "",
+    own_model: str | None = None,
 ) -> str | None:
     """First usable fallback candidate from *chain*, or ``None``.
 
     Skips empties, the currently-active (failing) model, and, when an
-    advertised list is known, any id the backend did not advertise.
+    advertised list is known, any id the backend did not advertise. Once a
+    named entry is skipped as the failing model and it is also the chat's own
+    model (*own_model*, by default *active_model*), ``"auto"`` is skipped too:
+    a fallback set to the chat's own model means that model only.
     ``"auto"`` is a real candidate (the backend's availability-aware routing)
     and passes the same check, so a partition without it skips it instead of
     sending a no-op swap. An EMPTY advertised list fails OPEN: entitlement
@@ -329,11 +333,23 @@ def next_fallback_candidate(
     adv = [a for a in (advertised or []) if isinstance(a, str) and a.strip()]
     listed = {a.strip().lower() for a in adv}
     act = (active_model or "").strip().lower()
+    own = act if own_model is None else own_model.strip().lower()
+    # A named fallback that is the failing model and the chat's own asks for
+    # that model only, so "auto" is skipped once such an entry is.
+    named_active = False
+    alias_id = ""
     for cand in chain:
         if not isinstance(cand, str):
             continue
         low = cand.strip().lower()
-        if not low or low == act:
+        if not low or (low == "auto" and named_active):
+            continue
+        if low == act or (named_active and low == alias_id):
+            if low != "auto" and (low == own or low == alias_id):
+                named_active = True
+                if cand.strip() in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+                    # The kiro id that follows the alias in the chain is that same model.
+                    alias_id = (model_registry.to_provider_id(cand.strip(), "acp") or "").lower()
             continue
         if cand.strip() in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES and low not in listed:
             continue
@@ -345,6 +361,7 @@ def next_fallback_candidate(
             if served.strip().lower() == act:
                 # Post-fold active skip: a qualified entry that resolves to
                 # the currently-failing model cannot help.
+                named_active = named_active or act == own
                 continue
         return cand
     return None
@@ -386,13 +403,18 @@ class FallbackState:
     attempts: int = 0
     primary: str = ""
     walked: list[str] = dataclass_field(default_factory=list)
+    #: The chat's own model when the walk's primary is not it (a content-filter
+    #: replay runs on another model); ``""`` means the primary is.
+    own: str = ""
 
     def next_candidate(
         self, active_model: str, advertised: Sequence[str] | None, *, backend: str = ""
     ) -> str | None:
         """Advance to and return the next usable candidate, or ``None``."""
         remaining = self.chain[self.pos :]
-        cand = next_fallback_candidate(remaining, active_model, advertised, backend=backend)
+        cand = next_fallback_candidate(
+            remaining, active_model, advertised, backend=backend, own_model=self.own or None
+        )
         if cand is None:
             self.pos = len(self.chain)
             return None
@@ -1080,9 +1102,12 @@ def configured_fallback_chain() -> tuple[str, ...]:
     ``""`` disables the feature (``()``, so Case 2.75 stays inert); ``"auto"``
     (the default) yields ``("auto",)``, the backend's availability-aware
     routing; a concrete id yields ``(id, "auto")``, the pin first and
-    ``"auto"`` as the final fallthrough. A Claude Code family alias, which
-    ``coerce_fallback_model`` keeps as written, is followed by its kiro id, which
-    the walk then judges like any other entry.
+    ``"auto"`` as the final fallthrough, except for a chat whose own model
+    (the walk's primary) is that id, which :func:`next_fallback_candidate`
+    keeps on it. A chat already moved to the id from another model can still
+    reach ``"auto"``. A Claude Code family
+    alias, which ``coerce_fallback_model`` keeps as written, is followed by its
+    kiro id, which the walk then judges like any other entry.
 
     The field is read through ``load_memo``, so with the config files unchanged
     the steady-state cost is the files' stat fingerprint and no section

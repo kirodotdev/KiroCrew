@@ -134,7 +134,7 @@ is supported through a native source install; follow the
 
 ```bash
 # 1. Clone and build Kiro Crew
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 make build
 source .venv/bin/activate

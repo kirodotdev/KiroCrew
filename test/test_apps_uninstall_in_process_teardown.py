@@ -23,6 +23,7 @@ from dashboard_owner_helpers import owner_claims
 
 import kiro_crew.apps.hooks_integration as hooks_integration
 import kiro_crew.apps.teardown as teardown
+from kiro_crew.apps.bridges import RegistrationResult
 from kiro_crew.apps.route_registry import RouteRegistry
 
 APP = "probe-routes"
@@ -132,7 +133,7 @@ async def _uninstall(manifest: dict[str, Any]) -> web.Response:
             return_value=MagicMock(ok=True, to_dict=lambda: {"ok": True}),
         ),
         patch("kiro_crew.apps.routes.stop_app_backend", return_value=None),
-        patch("kiro_crew.apps.routes.deregister_app", return_value=None),
+        patch("kiro_crew.apps.routes.deregister_app", return_value=RegistrationResult()),
         patch("kiro_crew.apps.routes.sel", return_value=MagicMock()),
         patch(
             "kiro_crew.apps.routes.classify_and_clean_for_uninstall",
