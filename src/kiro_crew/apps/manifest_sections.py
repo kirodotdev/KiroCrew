@@ -907,6 +907,11 @@ class Permissions:
     #: it launched and inside the owner's ``app_hosts`` limits, through ``ctx.hosts``
     #: (``apps/hosts_sdk.py``). A staged grant family like ``pods`` (``apps/hosts_grant.py``).
     hosts: bool = False
+    #: May make webhook connections to its own Bots and chats, and list, rotate and remove
+    #: only those, through ``ctx.webhook_connections`` (``apps/webhook_connections_sdk.py``).
+    #: Not ``webhookSource``, which is a route of its own. A staged grant family like
+    #: ``pods`` (``apps/webhook_connections_grant.py``).
+    webhookConnections: bool = False  # noqa: N815
     #: The gateway's own records the app reads or edits, each an entry of the frozen
     #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
     #: library). An explicit-only staged family; read on every call; shown at the trust
@@ -1003,6 +1008,8 @@ class Permissions:
             d["pullRequests"] = True
         if self.hosts:
             d["hosts"] = True
+        if self.webhookConnections:
+            d["webhookConnections"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
         if self.harnessRequirements:
@@ -1097,6 +1104,7 @@ class Permissions:
             pods=data.get("pods") is True,
             pullRequests=data.get("pullRequests") is True,  # noqa: N815
             hosts=data.get("hosts") is True,
+            webhookConnections=data.get("webhookConnections") is True,  # noqa: N815
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
             harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815

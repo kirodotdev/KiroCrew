@@ -490,8 +490,8 @@ class WindowsBackend(ComputerUseBackend):
         """Whether UI Automation can be reached here, and why no call runs if none can.
 
         Supported whenever the client loads. A session with no desktop is a setup
-        state, as on the upstream driver, so it stays supported and ``reason`` names
-        what :meth:`session_refusal` refuses every call with.
+        state, so it stays supported and ``reason`` names what :meth:`session_refusal`
+        refuses every call with.
         """
         if self._available is None:
             self._available = windows_ffi.available()

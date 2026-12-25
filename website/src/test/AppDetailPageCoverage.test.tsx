@@ -875,6 +875,22 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.queryByText(/using them by disabling it/)).not.toBeInTheDocument()
   })
 
+  it('says in plain words that held-back attach entries let the app attach a machine', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: {
+        displayName: 'Ledger Lens',
+        permissions: { api: ['=/api/hosts/attached', '/api/hosts/attached/*/detach'], events: [] },
+      },
+      approvedGrants: { api: [], events: [] },
+    }))
+    renderDetail()
+    await loaded()
+
+    const notice = screen.getByText(/asks for new permissions\. They stay off until you approve them\./).closest('[role="status"]') as HTMLElement
+    expect(within(notice).getByText('=/api/hosts/attached')).toBeInTheDocument()
+    expect(within(notice).getByText(/attach a machine you already have over SSH/)).toBeInTheDocument()
+  })
+
   it('lists held-back permissions and approves them on click', async () => {
     getApp.mockResolvedValue(installedApp({
       manifest: {
@@ -908,7 +924,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, {
       api: ['/api/memory'], events: ['log'], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], linkOpenHosts: [], linkOpenFullUrl: [],
-      api: ['/api/memory'], events: ['log'], bots: [], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], composerActions: [], selectionActions: [], workerAutoApprove: [], members: [], unattended: [], slack: [], pods: [], pullRequests: [], hosts: [], reachableByUserSessions: [], desktopCapabilities: [], frameSources: [], browserSites: [], kiroOperations: [], browserRecipes: [], browser: [],
+      api: ['/api/memory'], events: ['log'], bots: [], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], composerActions: [], selectionActions: [], workerAutoApprove: [], members: [], unattended: [], slack: [], pods: [], pullRequests: [], hosts: [], webhookConnections: [], reachableByUserSessions: [], desktopCapabilities: [], frameSources: [], browserSites: [], kiroOperations: [], browserRecipes: [], browser: [],
     }))
     expect(await screen.findByText('Approved: /api/memory, log. The app can use them now.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve new permissions' })).not.toBeInTheDocument()

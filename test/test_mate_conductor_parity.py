@@ -601,7 +601,10 @@ def test_a_patrol_wake_gets_one_line_in_conductor_mode_and_none_on_a_bot(specs) 
     assert root_rule not in mate_text
     mate_words = _words(mate_text)
     assert "on a patrol wake, speak only for news." in mate_words
-    assert "a finished task is always reported in full" in mate_words
+    assert "on their behalf that they need to know" in mate_words
+    assert "a finished task is always reported in that same turn" in mate_words
+    assert "report it with its evidence" in mate_words
+    assert "reported in full" not in mate_words
     assert "then write no text at all and end with nothing_to_do." in mate_words
     assert "its wakes are the one exception" not in _words(
         crewmate_prompts.text("conductor.how_you_work")
@@ -613,7 +616,9 @@ def test_a_patrol_wake_gets_one_line_in_conductor_mode_and_none_on_a_bot(specs) 
     )
     assert "as your prompt's patrol-reply rule says" in _skill_text("goal-conductor")
     words = _words(root_rule)
-    assert "a task starting, finishing or getting stuck is reported in full" in words
+    assert "on their behalf that they need to know" in words
+    assert "a task starting, finishing or getting stuck is reported with its evidence" in words
+    assert "reported in full" not in words
     assert "a heartbeat or [worker report] turn keeps its own quiet end" in words
     talking = dict(agent._CONDUCTOR_PROMPT_SECTIONS)["talking_to_the_person"]
     assert "patrol wake with no milestone" in _words(talking)

@@ -799,8 +799,9 @@ async def _route_backend_message(
                 await self._deliver_to_stub(*listen_frame)
                 return
             targets = self._resource_update_targets(msg)
+            fanned = _routed_update(msg, self.supports_caller_identity, len(targets))
             for target_uuid in targets:
-                await self._deliver_to_stub(target_uuid, msg)
+                await self._deliver_to_stub(target_uuid, fanned)
             if not targets:
                 _params = msg.get("params")
                 _uri = _params.get("uri") if isinstance(_params, dict) else None
@@ -1136,3 +1137,34 @@ async def _fail_oversize_request(self: Backend, head: bytes, tail: bytes = b"") 
     )
     self._dead_reason = self._dead_reason or reason
     await self._broadcast_backend_gone(reason)
+
+
+def _without_update_text(msg: dict[str, Any]) -> dict[str, Any]:
+    """*msg* without the ``kirocrew/text`` and ``kirofiles/delta`` keys of its ``_meta``."""
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return msg
+    meta = params.get("_meta")
+    if not isinstance(meta, dict) or not ({"kirocrew/text", "kirofiles/delta"} & meta.keys()):
+        return msg
+    kept = {k: v for k, v in meta.items() if k not in ("kirocrew/text", "kirofiles/delta")}
+    return {**msg, "params": {**params, "_meta": kept}}
+
+
+def _routed_update(msg: dict[str, Any], caller_identity: bool, targets: int) -> dict[str, Any]:
+    """The update each of *targets* stubs routed by URI receives.
+
+    A server's update text may be for one caller only (a reconnect replay). Routed
+    by URI it is attributable only on a server without caller identity, where every
+    subscriber is the one principal, only to a single stub, and only when no listen
+    tag names some other recipient (a frame for a listen that is gone falls back to
+    URI routing); otherwise the text is stripped and each target gets the URI-only
+    notification.
+    """
+    params = msg.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    # A listen tag that matched no live listen names another recipient.
+    tagged = isinstance(meta, dict) and meta.get(_SUBSCRIPTION_ID_META_KEY) is not None
+    if caller_identity or targets > 1 or tagged:
+        return _without_update_text(msg)
+    return msg

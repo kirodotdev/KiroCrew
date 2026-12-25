@@ -337,7 +337,8 @@ async def test_browsing_does_not_hand_over_a_projects_body(monkeypatch, query, w
         matches=[{**row, "user_only": True}, {**row, "key": "open"}], incomplete=False
     )
     skills = SimpleNamespace(
-        search_skills_report=lambda *_a, **_k: report, load_skill=lambda *_a, **_k: "BODY"
+        search_skills_report=lambda *_a, **_k: report,
+        load_selected_skill=lambda *_a, **_k: "BODY",
     )
     monkeypatch.setattr(prompts, "_read_session_key", lambda _request: "dashboard:scoped")
     monkeypatch.setattr(prompts, "_deny_foreign_app_skill_slot", lambda *_a, **_k: None)

@@ -3298,18 +3298,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.webhooks",
-    "label": "Webhooks",
-    "labelKey": "pages.developer.featurePreviewsTab.webhooks",
-    "hint": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.which-judge-answers",
     "label": "Who decides whether to wake",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_judge_provider",
@@ -4845,5 +4833,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 2
+  },
+  {
+    "id": "webhooks.accept-webhooks",
+    "label": "Accept webhooks",
+    "labelKey": "pages.settings.webhooksPanel.accept_webhooks",
+    "hint": "When off, every webhook is refused. Connections and tokens are kept.",
+    "tab": "webhooks",
+    "type": "toggle",
+    "occurrence": 1
   }
 ]

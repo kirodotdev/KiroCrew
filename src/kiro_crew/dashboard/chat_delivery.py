@@ -769,6 +769,7 @@ async def steer_into_running_turn(
     # turn": its tool prompts go back to the owner alone. It also ends "this is
     # the Bot's own check-in" (``slot._turn_goal_checkin``). Before the RPC, as below.
     forget_turn_requester(slot)
+    slot._turn_steered = True
     if channel_origin:
         # NARROW the running turn's directive provenance, at admission. The turn's
         # ``_directive_channel_origin`` is its opener's -- False for a
@@ -1945,9 +1946,9 @@ def queue_entry_view(item: dict[str, Any]) -> dict[str, Any]:
     # The display label the producer stamped beside the containment snapshot
     # rides with the kind — without it a reloaded queue card renders the
     # generic "app" attribution instead of the app's own name.
-    label = (item.get("meta") or {}).get("appLabel")
-    if isinstance(label, str) and label:
-        view.setdefault("meta", {})["appLabel"] = label
+    for key in ("appLabel", "webhookLabel"):
+        if isinstance(label := (item.get("meta") or {}).get(key), str) and label:
+            view.setdefault("meta", {})[key] = label
     if isinstance((item.get("meta") or {}).get(AUTOMATION_STEER_META), dict):
         view.setdefault("meta", {})[AUTOMATION_STEER_WIRE_KEY] = True
     # Entries loaded from disk on restart carry RESTORED_QUEUE_KEY=True.

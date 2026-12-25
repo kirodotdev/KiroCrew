@@ -26,13 +26,11 @@ def _fresh_computer_use_warning(_floor_monkeypatch):
 
 
 @per_test_guard
-def _fresh_computer_use_driver_runtime():
-    """Start and end every test with no driver or live view state left by another.
+def _fresh_computer_use_process_state():
+    """Start and end every test with no setup or live view state left by another.
 
-    The shared supervisor keeps the data home it was first built for (and a child),
-    ``install.PROGRESS`` the last install's outcome, ``setup._install_thread`` and
-    the setup handler's ``_inflight`` the last action, ``setup._macos_check`` a macOS
-    desktop check that may still wait on macOS, and ``stuck_windows._held`` the calls
+    The setup handler's ``_inflight`` keeps the last action, ``setup._macos_check`` a
+    macOS desktop check that may still wait on macOS, and ``stuck_windows._held`` the calls
     into each window that have not returned, all process-wide. So do the live view's
     two: ``computer_use_live_hub._hub``, the gateway's one live hub, which building
     the dashboard app binds to that app's senders and event loop and a watcher gives a
@@ -47,15 +45,8 @@ def _fresh_computer_use_driver_runtime():
     """
 
     def clear():
-        supervisor = sys.modules.get("kiro_crew.computer_use.driver_runtime.supervisor")
-        if supervisor is not None:
-            supervisor.reset_shared()
-        install = sys.modules.get("kiro_crew.computer_use.driver_runtime.install")
-        if install is not None:
-            install.PROGRESS = install.InstallProgress()
         setup = sys.modules.get("kiro_crew.computer_use.setup")
         if setup is not None:
-            setup._install_thread = None
             setup._macos_check = None
         handler = sys.modules.get("kiro_crew.dashboard.handlers.computer_use_setup")
         if handler is not None:

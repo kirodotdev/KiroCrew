@@ -818,6 +818,40 @@ carries untrusted text, and a `card` row's state belongs to the card store. They
 costs no model call: a history pass marks it consolidated, while a
 skill-detection pass leaves the offset alone.
 
+#### Outside messages leave nothing in memory
+
+A webhook connection's message is written by a program outside the chat, so nothing it
+says, and nothing its turn writes, becomes something Crew remembers
+([decision](../../decisions/2026-12-25-webhook-messages-follow-the-chats-trust-and-yolo-stay-out-of-memory-and-have-their-own-settings-item.md)).
+
+- **The row mark.** `external_message_contract.py`: `meta.outOfMemory` on the message row
+  and on every row its turn writes. It is saved with the row, so a pass that runs days
+  later or after a restart still skips it. No caller can set or clear it (a reserved row
+  meta key).
+- **What the mark covers.** The turn itself, its retries and recovery replays, a Resume or
+  agent-started turn that goes on with it, the turn a late answer to its approval card
+  starts (`external_turns.turn_saves_nothing`), the synthesis turn after its sub-agents,
+  and their reports. A sub-agent, workflow or project the turn starts runs `incognito`
+  (`spawned_memory_mode`; `ContextBuilder.child_memory_mode_for_session` for the last two).
+  The mode is fixed when it starts, so a report, or a late approval answer, that lands after
+  the person wrote again is still marked, with the turn that reads it. The agent's own turn
+  after a background job or a Kiro Agent workflow ends cannot tell which turn started that
+  work, so it saves nothing in a chat whose loaded rows hold a marked one.
+- **Later passes.** Consolidation (V1 and V2) and skill detection drop marked rows with the
+  display-only ones (`history_consolidation_span._never_prompted`). They stay in the snapshot
+  and the offset passes them.
+- **Writes during the turn.** The routes that write lessons, memories, memory ratings, pinned
+  memory, a Bot's own notes and Library documents answer 403 `external_message_turn` while the
+  slot's `_turn_out_of_memory` is set (`external_turns.external_turn_active`). Memory reads
+  work as usual.
+- **Not covered.** `kirocrew learn add` run in the agent's own shell, a direct file edit, and
+  the text quoted in a later message of the person's own, and a background job's end that
+  the agent reads inside a turn of the person's. A message the turn sends to
+  another chat and a scheduled job it creates follow that session's own rules.
+
+A one-shot `/api/hooks/agent` run carries no mark: its agent may save a memory under its own
+session's rules.
+
 The following file-oriented flow and independent writes describe V1.
 
 How a user message becomes durable memory:
@@ -7159,8 +7193,9 @@ whose `repo_scope` is present but unusable counts as neither.
 - Topic-overlap dedup: "use light mode" replaces "use dark mode" (shared keywords ≥ 50% of the LARGER keyword set → newer wins)
 - Neither lexical rule deletes a stored row that outranks the write (`user_explicit` over
   another source, or strictly higher stored confidence). A submission that contains such a
-  row or reaches the 50% keyword rule against it is declined instead (`deduped` /
-  `higher_authority_overlap`, the row named as the winner), so a consolidation rewording of
+  row as whole words or reaches the 50% keyword rule against it is declined instead (`deduped` /
+  `higher_authority_overlap`, the row named as the winner; a row that sits only inside a word,
+  "use uv" in "reuse uvicorn", is not contained, and the keyword and cosine rules decide it), so a consolidation rewording of
   a user rule is not stored beside it: a consolidation "use light mode" over a
   `user_explicit` "use dark mode" leaves only the user's rule in effect until a
   `user_explicit` write or a delete replaces it. Two cases are still stored beside the row: a
@@ -7937,7 +7972,7 @@ start would not give.
 | A `pref.*` fact contradicts `preferences.md` | The file wins: it is injected as rules, the fact as DATA. The migration copy of a bullet is not updated when the file is edited, so it can disagree with the file | `MemoryStore.get_context`, `get_preferences_context` |
 | Two semantic writes to one key in V1 | User-explicit writes win; automated writes cannot replace a user-explicit fact, and otherwise use the existing confidence precedence | `vector_memory._write_semantic()` |
 | Two semantic writes to one key in V2 | Owner correction or verified transcript correction with matching revision replaces the fact; other changed automated assertions remain reviewable proposals | `vector_memory._write_semantic()` |
-| Duplicate lessons in V1 | Substring dedup (contained-in-stored declines; contains-a-stored-one deletes it, longer wins), then topic-overlap dedup (shared keywords cover at least 50% of the LARGER keyword set; newer replaces older), then embedding dedup (cosine > 0.85; newer replaces older unless a stored near-duplicate outranks the write: `user_explicit` over a lower-authority source, or strictly higher stored confidence). No branch deletes a row that outranks the write by that same rule: a submission that contains such a row or reaches the 50% keyword rule against it is declined (`deduped` / `higher_authority_overlap`, naming the row), so a consolidation rewording neither retires the user's own lesson nor is stored beside it; a standing submission over an `on_topic` row and a legacy `lessons.jsonl` import (`source="migration"`) are the lexical matches still stored beside it. A `user_explicit` submission with no NOT-clause that reaches the 50% keyword rule against a `user_explicit` row with one, or contains its rule and adds no significant word, is declined (`deduped` / `stored_clause_kept`, naming the row) rather than retiring it; the two tier cases are outside this: an `on_topic` submission over a standing or unstated row is stored beside it, and a standing submission over an `on_topic` row retires it (newest wins). A non-mutating authority pre-pass decides semantic-match refusals before the scan; it skips the rows the earlier substring/topic branches claim. Every branch's deletions are deferred and execute only after the semantic write commits, so a call that stores nothing deletes nothing: a `deduped` verdict from any branch and a `refused` from the semantic write each preserve every live lesson row and report empty `superseded` (a lazy embedding backfill for a row the call read may still have flushed, which changes a vector and no lesson). `delete_semantic` takes an optional `expect_value_json`, carrying the comparison inside its own UPDATE, so a queued row is tombstoned only while its stored body is still the version the scan read and one a competing writer changed is skipped -- the same compare-and-write contract the lazy embedding backfill applies, atomic against another process, and what covers the write's own key once `set_semantic` has committed under it. A drain that stops partway (raised error, killed process) keeps the submission and leaves the rows it had not reached: the residue is a duplicate, never a lost lesson, and the next write matching those rows retires them. Every completed deletion is named in `LessonWriteResult.superseded` | `vector_memory.write_lesson()` |
+| Duplicate lessons in V1 | Substring dedup (contained-in-stored declines; contains-a-stored-one deletes it, longer wins), then topic-overlap dedup (shared keywords cover at least 50% of the LARGER keyword set; newer replaces older), then embedding dedup (cosine > 0.85; newer replaces older unless a stored near-duplicate outranks the write: `user_explicit` over a lower-authority source, or strictly higher stored confidence). No branch deletes a row that outranks the write by that same rule: a submission that contains such a row as whole words or reaches the 50% keyword rule against it is declined (`deduped` / `higher_authority_overlap`, naming the row), so a consolidation rewording neither retires the user's own lesson nor is stored beside it; a standing submission over an `on_topic` row and a legacy `lessons.jsonl` import (`source="migration"`) are the lexical matches still stored beside it. A `user_explicit` submission with no NOT-clause that reaches the 50% keyword rule against a `user_explicit` row with one, or contains its rule and adds no significant word, is declined (`deduped` / `stored_clause_kept`, naming the row) rather than retiring it; the two tier cases are outside this: an `on_topic` submission over a standing or unstated row is stored beside it, and a standing submission over an `on_topic` row retires it (newest wins). A non-mutating authority pre-pass decides semantic-match refusals before the scan; it skips the rows the earlier substring/topic branches claim. Every branch's deletions are deferred and execute only after the semantic write commits, so a call that stores nothing deletes nothing: a `deduped` verdict from any branch and a `refused` from the semantic write each preserve every live lesson row and report empty `superseded` (a lazy embedding backfill for a row the call read may still have flushed, which changes a vector and no lesson). `delete_semantic` takes an optional `expect_value_json`, carrying the comparison inside its own UPDATE, so a queued row is tombstoned only while its stored body is still the version the scan read and one a competing writer changed is skipped -- the same compare-and-write contract the lazy embedding backfill applies, atomic against another process, and what covers the write's own key once `set_semantic` has committed under it. A drain that stops partway (raised error, killed process) keeps the submission and leaves the rows it had not reached: the residue is a duplicate, never a lost lesson, and the next write matching those rows retires them. Every completed deletion is named in `LessonWriteResult.superseded` | `vector_memory.write_lesson()` |
 | Distinct lessons in V2 | Different rule text coexists without substring, topic or embedding deduplication. Exact-rule enrichment remains; key-targeted corrections use the owner/revision machinery | `vector_memory.write_lesson()` |
 | Contradicting episodic fragments | No explicit resolution: time decay plus MMR surfaces the newer/more relevant fragment | `VectorMemoryStore.search_episodic()` (`vector_memory_runtime/episodic_search.py`) |
 | A semantic value is superseded | `_retire_stale_episodic()` tombstones episodic rows that quote the old value | the publication tail of `vector_memory._write_semantic()` (`vector_memory_runtime/semantic.py`), after the write commits |
@@ -8994,6 +9029,19 @@ project skills with a scoped exact-read pointer, and only required project bodie
 are read at startup. Explicit reads and trigger delivery retain the descriptor-pinned
 reader and project byte cap. This prevents a checkout from replacing an enumerated
 file with an escaping link and persuading the agent to reopen that path directly.
+
+A reader that has already chosen a catalog row reads that row's own file, not the
+key: `load_skill` looks the key up again, global copy first, so a project row whose
+key also names a global link the walk refused would get that link's body. Project
+bodies appended to the context, the `/api/skills` search route's project bodies, the
+exact read of a scoped entry (`_read_exact_key`) and the search body fallback call
+`load_selected_skill` with the row; trigger delivery, the always-on bodies of the
+legacy renderer and the `skills.select` size estimate call `load_visible_skill`,
+which takes the key's row from `_iter_visible`, the list those readers select from. `load_selected_skill` reads
+a project row only while its project is still trusted, through the confined reader;
+a mapped row under its mapping root; and any other row under the admitted root that
+holds its target, fenced on the opened descriptor, so a link re-pointed out of every
+admitted root after selection is refused.
 
 The mutable trust-store reader likewise refuses a non-object grant row instead of
 filtering it: grant and revoke must never rewrite a partially unknown store and silently
@@ -11518,7 +11566,9 @@ register persistent hooks: the tool refuses before writing the summary, lock or
 session record. A persistent delivery captures the registration before queueing,
 then passes that immutable context to its worker and prompt. Closing the parent
 or editing the member's template does not reinterpret an existing registration.
-Malformed identity refuses instead of falling back to Global. Existing ordinary
+Malformed identity refuses instead of falling back to Global. A webhook connection
+(`webhook_connection`) needs no registration: it sends into the chat that made it,
+which still has its whole conversation. Existing ordinary
 Global hooks retain their behavior, and webhook token, signature, owner/app and
 governance checks remain independent of memory routing.
 

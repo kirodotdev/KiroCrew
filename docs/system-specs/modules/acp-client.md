@@ -299,7 +299,7 @@ row names its responsibility, and a new request shape or turn-metadata parser to
 | `acp/_dispatch_parts/tool_call_provenance.py` | the per-turn tool-call provenance caches: their scoped key, caps, overflow record and admission, the release at a terminal status, and the liveness keys (`liveness_key`, `InFlightIdSet`) |
 | `acp/_dispatch_parts/adapter_signals.py` | claude-agent-acp and codex-acp signals that ride ordinary frames: compaction notices, adapter-written errors, background-launch records and codex compaction updates |
 | `acp/_dispatch_parts/tool_result_events.py` | a `tool_call_update`'s output as `EVENT_TOOL_RESULT`, and whether a `tool_call` is its call's result too (`settles_on_arrival`, `ACP_BACKENDS_SETTLED_TOOL_CALL`): content and `rawOutput` text, the unrenderable-content diagnostic, the output measure, the `todo_list` snapshot and the `kirocrew-core` `spawn_sub_agents` report (`note_spawn_call_receipt`, the sub-agent spec's inline-collection section) |
-| `acp/_dispatch_parts/permission_requests.py` | a `session/request_permission` as `EVENT_PERMISSION_REQUEST`: option kinds and the least-destructive reject, the gate-extension envelope and the Strands owner classification (`strands_envelope_identity`), MCP identity and approval, KAS consent and `build_permission_event` |
+| `acp/_dispatch_parts/permission_requests.py` | a `session/request_permission` as `EVENT_PERMISSION_REQUEST`: option kinds and the least-destructive reject, the gate-extension envelope and the Strands owner classification (`strands_envelope_identity`), MCP identity and approval, the Tool Search envelope read (`_workspace_call_arguments`, unwrapped only when `tool_id` is one of `session_directive.deferred_tool_ids` for the identified call), KAS consent and `build_permission_event` |
 | `acp/_dispatch_parts/session_update_parser.py` | the `session/update` parser: chunk text and message ids, the `tool_call` and refinement builders, and `parse_session_update` (`spawn_receipts`: True only for a kiro-cli session's own routed frames; a settled `tool_call` yields its start and its result) |
 
 `acp/liveness.py`, the per-session liveness oracle, keeps `LivenessOracle`, the
@@ -7398,7 +7398,9 @@ carries `host_auth=False` and `machine_auth`, and the engine reads the token fil
 itself; Crew only checks the path with `access(2)` and `stat(2)`. The engine's
 environment loses Crew's API key and every name in `agent.kas_machine_env_drop`.
 A missing cell or token file refuses the spawn before any install
-(`machine_cell_missing`, `machine_token_missing`). The dashboard's KAS sign-in
+(`machine_cell_missing`, `machine_token_missing`). The token refusal's text, which
+a 503 body carries to HTTP callers, names the `agent.kas_token_path` setting, never
+the path; the gateway log names the path once per path. The dashboard's KAS sign-in
 prompts (`chat_needs_sign_in`, the Agent Harness line's `bots_need_sign_in`) are not
 raised in machine mode (`kas_route.bundle_route_lacks_sign_in`, `crew_sign_in_lapsed`).
 The other is `agent.kas_api_key_sign_in` (on by default) with machine mode off, an empty

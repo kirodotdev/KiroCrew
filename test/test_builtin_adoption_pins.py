@@ -731,6 +731,17 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ({"permissions": {"hosts": True}}, {}, {"app.json permissions.hosts": 105}),
         ({"permissions": {"hosts": "true"}}, {}, {}),
         (
+            {"permissions": {"webhookConnections": True}},
+            {},
+            {"app.json permissions.webhookConnections": 112},
+        ),
+        ({"permissions": {"webhookConnections": "true"}}, {}, {}),
+        (
+            {},
+            {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_connections.list()\n"},
+            {"ctx.webhook_connections": 112},
+        ),
+        (
             {},
             {
                 "backend/_host.py": "async def f(ctx, url):\n    return await ctx.source.pull_request(url)\n"

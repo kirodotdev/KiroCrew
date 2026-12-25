@@ -1136,8 +1136,12 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # opener. ``_directive_user_origin`` alone is not enough: it is a flag a
     # dispatcher passes, so the turn's structural actor must also be ``user`` (as
     # the attended-turn checks above require), whoever set the flag.
+    # And a late approval passed on (``_approval_opener``) is no new message.
     _persons_message = (
-        _new_turn and turn._directive_user_origin is True and turn._crew_log_actor == "user"
+        _new_turn
+        and turn._directive_user_origin is True
+        and turn._crew_log_actor == "user"
+        and not turn._approval_opener
     )
     if not turn._agent_cancel_owed:
         # A stopped agent-started turn opens only to send its cancel: not a turn.

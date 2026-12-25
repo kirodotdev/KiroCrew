@@ -206,7 +206,6 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
     "visual_refresh",
-    "webhooks",
     # Has server behavior: kiro_crew.channel_host.app_previews starts the WeCom
     # channel servers (channel_servers.servers) at gateway start only while it and
     # mcp_events are on.
