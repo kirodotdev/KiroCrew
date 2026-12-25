@@ -144,8 +144,8 @@ export function useBotHome(bot: string): BotHome {
   const q = useQuery({ queryKey: keys.home(bot), queryFn: () => botMessagingApi.openHome(bot), enabled: on && !!bot, staleTime: Infinity, retry: false })
   const failed = on && !!bot && q.isError && !q.data
   // No home channel can open until a restart: a gateway without the route
-  // (404), or bot messaging not running (the channels policy refuses it, or a
-  // preview turned on since the start). Either keeps the Bot's chat, as with the
+  // (404), or bot messaging not running (a preview turned on since the
+  // start). Either keeps the Bot's chat, as with the
   // preview off; only a failure that can pass (still starting) offers Retry.
   const unsupported = failed && q.error instanceof ApiError && (q.error.status === 404 || isBotMessagingNotRunning(q.error))
   return {
