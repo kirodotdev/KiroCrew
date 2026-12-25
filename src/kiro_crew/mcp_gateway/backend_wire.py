@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -28,6 +29,8 @@ from kiro_crew.mcp_caller import (
 )
 from kiro_crew.security import redact
 from kiro_crew.security.pem_scan import HEADER_PREFIX as _PEM_HEADER_PREFIX
+
+logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 #: Stub-uuid prefix for a gateway-internal ``tools/list`` asked on a backend's
 #: own behalf (see :meth:`Backend.probe_tool_surface`).
@@ -220,56 +223,115 @@ def _strip_caller_meta(msg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _edition_call_meta(server: str, session_key: str) -> dict[str, Optional[str]]:
+#: The edition's MCP tooling provider for ``mcp_call_meta``, composed once per process
+#: off the event loop (:func:`_call_meta_provider`); ``None`` until then.
+_CALL_META_PROVIDER: Any = None
+_CALL_META_LOCK: Optional[asyncio.Lock] = None
+#: A lookup that could not run (composition failed, the hook raised or answered a
+#: malformed value) is said once per process at WARNING.
+_CALL_META_FAILED_SAID = False
+
+
+def _compose_call_meta_provider() -> Any:
+    """This process's own provider when it has a context, else the edition's, composed.
+
+    gatewayd boots no platform, so on a non-standalone profile ``current_context()``
+    raises; the edition's provider is then composed alone
+    (``bootstrap.compose_mcp_tooling_provider``), installing no context. Blocking.
+    """
+    from kiro_crew.platform.context import PlatformCompositionError, current_context
+
+    try:
+        return current_context().mcp_tooling
+    except PlatformCompositionError:
+        pass
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.platform.bootstrap import compose_mcp_tooling_provider
+
+    return compose_mcp_tooling_provider(KiroCrewConfig.load())
+
+
+async def _call_meta_provider() -> Any:
+    """The provider (composed off the loop on first use and kept); raises when it cannot be."""
+    global _CALL_META_PROVIDER, _CALL_META_LOCK
+    if _CALL_META_PROVIDER is not None:
+        return _CALL_META_PROVIDER
+    if _CALL_META_LOCK is None:
+        _CALL_META_LOCK = asyncio.Lock()
+    async with _CALL_META_LOCK:
+        if _CALL_META_PROVIDER is None:
+            _CALL_META_PROVIDER = await asyncio.to_thread(_compose_call_meta_provider)
+    return _CALL_META_PROVIDER
+
+
+_NO_LOOKUP = object()
+
+
+async def _edition_call_meta(server: str, session_key: str) -> Any:
     """The edition's ``params._meta`` keys for a ``tools/call`` to *server* (``mcp_call_meta``).
 
-    ``{}`` from an edition without the hook, or one that fails or answers something
-    other than a mapping of non-empty string keys to a string or ``None``. Blocking
-    only as long as the hook is.
+    ``{}`` from a provider without the hook (it names no key). ``_NO_LOOKUP`` when the
+    lookup could not be made: the provider could not be composed, or the hook raised
+    or answered something other than a mapping of non-empty string keys to a string
+    or ``None``. The hook runs off the loop.
     """
-    from kiro_crew.platform.context import current_context, safe_context_call
-
-    def _read() -> dict[str, Optional[str]]:
-        hook = getattr(current_context().mcp_tooling, "mcp_call_meta", None)
-        answer = hook(server, session_key) if callable(hook) else {}
-        if not isinstance(answer, dict):
+    global _CALL_META_FAILED_SAID
+    try:
+        provider = await _call_meta_provider()
+        hook = getattr(provider, "mcp_call_meta", None)
+        if not callable(hook):
             return {}
-        return {
-            k: v
+        answer = await asyncio.to_thread(hook, server, session_key)
+        if not isinstance(answer, dict) or not all(
+            isinstance(k, str) and k and (v is None or isinstance(v, str))
             for k, v in answer.items()
-            if isinstance(k, str) and k and (v is None or isinstance(v, str))
-        }
+        ):
+            raise TypeError("mcp_call_meta answered a malformed value")
+        return answer
+    except Exception as exc:  # noqa: BLE001 -- the caller fails closed on it
+        if not _CALL_META_FAILED_SAID:
+            _CALL_META_FAILED_SAID = True
+            logger.warning(
+                "mcp-gateway: mcp_call_meta lookup failed (%s); namespaced _meta keys "
+                "are dropped from tools/call until it works",
+                type(exc).__name__,
+            )
+        return _NO_LOOKUP
 
-    return safe_context_call(
-        _read,
-        fallback_factory=dict,
-        log_message="mcp_call_meta lookup failed; adding no call meta",
-    )
+
+def _without_namespaced_meta(meta: dict[str, Any]) -> dict[str, Any]:
+    """*meta* without its ``prefix/name`` keys: the shape every edition key has."""
+    return {k: v for k, v in meta.items() if not (isinstance(k, str) and "/" in k)}
 
 
-def _apply_edition_call_meta(
+async def _apply_edition_call_meta(
     msg: dict[str, Any], server: str, session_key: str
 ) -> dict[str, Any]:
     """*msg* with the edition's call meta: each key it names is the gateway's alone.
 
     Every key the hook returns is first removed from the stub's ``params._meta``,
     so a value a stub forged never reaches the server; a key whose value is a
-    non-empty string is then set to it. ``tools/call`` only.
+    non-empty string is then set to it. When the lookup cannot be made the gateway
+    cannot tell which keys are its own, so it fails closed: every namespaced
+    (``prefix/name``) key the stub sent is dropped and none is set. ``tools/call`` only.
     """
     if msg.get("method") != "tools/call":
         return msg
     params = msg.get("params")
     if not isinstance(params, dict):
         return msg
-    owned = _edition_call_meta(server, session_key)
-    if not owned:
-        return msg
+    owned = await _edition_call_meta(server, session_key)
     meta_raw = params.get("_meta")
     meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
-    for key, value in owned.items():
-        meta.pop(key, None)
-        if value:
-            meta[key] = value
+    if owned is _NO_LOOKUP:
+        meta = _without_namespaced_meta(meta)
+    elif not owned:
+        return msg
+    else:
+        for key, value in owned.items():
+            meta.pop(key, None)
+            if value:
+                meta[key] = value
     params = dict(params)
     if meta:
         params["_meta"] = meta
