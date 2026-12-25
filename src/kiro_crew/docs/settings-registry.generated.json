@@ -2196,7 +2196,7 @@
       "label": "Three starter cards on a new chat",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
-      "hint": "A click on a card sends its text at once.",
+      "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
       "guidable": true
     },
     {

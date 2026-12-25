@@ -5201,6 +5201,16 @@
       "your_role": "Tu rol",
       "translucent_panels_short_desc": "Deja que el contenido se vea a través de la barra superior y el cuadro de mensaje, como vidrio esmerilado."
     },
+    "pageIntro": {
+      "schedule_title": "¿Es tu primera vez aquí? Qué es una programación",
+      "schedule_body": "Una programación ejecuta una tarea a las horas que elijas y te informa del resultado, aunque esta ventana esté cerrada. Ejemplo: un resumen de tus pull requests cada día laborable a las 8:45.",
+      "schedule_body_while_running": "Una programación ejecuta una tarea a las horas que elijas y te informa del resultado mientras Crew está en marcha. Ejemplo: un resumen de tus pull requests cada día laborable a las 8:45.",
+      "schedule_example_prompt": "Cada día laborable a las 8:45, hazme un resumen de mis pull requests abiertas",
+      "set_up_in_chat": "Crear una en el chat",
+      "turn_off": "Desactivar las guías de página",
+      "close": "Cerrar esta guía",
+      "save_failed": "No se pudo guardar tu elección. Cierra la guía de página otra vez en tu próxima visita."
+    },
     "pastedChip": {
       "collapse_paste": "Contraer el texto pegado",
       "expand_paste": "Expandir el texto pegado",
@@ -13846,7 +13856,7 @@
         "crew_reply_status": "Estado de los trabajadores bajo la respuesta",
         "crew_reply_status_desc": "Una línea bajo la última respuesta de un conductor dice qué hacen sus trabajadores. Haz clic para abrir Trabajadores.",
         "first_run_cards": "Tres tarjetas de inicio en un chat nuevo",
-        "first_run_cards_desc": "Un clic en una tarjeta envía su texto al instante.",
+        "first_run_cards_desc": "Un clic en una tarjeta envía su texto al instante. También muestra guías de página, que dicen para qué sirve una página.",
         "crew_api_data": "Artefactos mediante la Crew API",
         "crew_api_data_desc": "Incluye: la lista de artefactos, la lista de versiones de un artefacto y sus comentarios. Desactívalo si una de estas páginas no carga.",
         "kas_subagents_permissions": "Un subagente ejecuta sin aprobación solo lo que su chat ejecuta sin aprobación. Una lista denyByDefault sigue aplicándose aunque la shell esté aprobada de antemano.",
