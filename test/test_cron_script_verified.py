@@ -158,9 +158,8 @@ def test_an_intact_pinned_file_the_resolver_refuses_keeps_the_resolvers_error(
 ) -> None:
     """A refusal over bytes that still match (a stalled filesystem, say) is not a
     changed script: no changed-script alert for a file nobody touched."""
-    path = _script(_GOOD)
-    named = path.with_name(f"probe_{_digest(_GOOD)}.py")
-    path.rename(named)
+    named = _script(_GOOD).with_name(f"probe_{_digest(_GOOD)}.py")
+    named.write_text(_GOOD, encoding="utf-8")
 
     def refuse(_spec: str, **_kw: object) -> tuple[str, str]:
         raise PermissionError("Script path could not be verified")
