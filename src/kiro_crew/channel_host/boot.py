@@ -313,6 +313,7 @@ async def _start_channel_host(
         listed_message,
         owner_message,
         person_message,
+        sender_meta,
         stop_session,
     )
     from kiro_crew.channel_host.grouping import clear_stale, restart_names
@@ -715,6 +716,15 @@ async def _start_channel_host(
             # An untrusted turn may not start a workflow run under a grant; a turn
             # that follows the grant itself is not held (``deliver_to_session``).
             hold_under_grants=workflows_on(orch),
+            # A listed person's proven post names its sender to the turn: the
+            # ``[CURRENT USER]`` line and the ``[SLACK SENDER]`` block.
+            row_meta=sender_meta(
+                event,
+                owner=owner,
+                trusted=trusted,
+                member=member,
+                entry_owner=entry_owner,
+            ),
         )
         # Counted once the turn started: a held message is tried again. Any event of
         # such a bot counts; only a person's plain message starts the count again (a
