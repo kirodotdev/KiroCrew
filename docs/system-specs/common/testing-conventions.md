@@ -3987,6 +3987,24 @@ the per-test resets of `turn_gate._UNADMITTED_RUNNING` and `taskq.dependency._cu
 8-vCPU host at `-n 8` peaked at 13,511 MiB in 1,416 s, against 14,881 MiB in 1,595 s
 before.
 
+**6. Pin a module that grows every worker it runs on to one worker.** A worker rarely
+gives memory back to the host, so a module whose tests parse a tree or build a large
+state grows each worker that runs part of it, and `--dist loadgroup` spreads an unmarked
+module over all of them. A module-level mark sends its tests to one worker, so the run
+pays the growth once:
+
+```python
+pytestmark = pytest.mark.xdist_group(name="memory_once_<module>")
+```
+
+Do this only when the growth is the module's own work. A first use of a library or a
+model that other modules also reach (an embedding index, a dictionary) moves to the
+next module on each worker instead of going away. Measured on Windows shard 5
+(`-n 8`, summed over the workers): `test/metrics/test_metrics_schema.py` grew them by
+212 MiB unmarked and 71 MiB marked; marking `test_history_cjk_words.py` and
+`test_memory_dream.py` saved nothing, because their first-use cost moved to
+`test_memory_graph_slots.py` and `test_memory_graph_progress.py`.
+
 ### Where the temp root points, and what else is running
 
 Two things about the HOST decided the outcome of a full run before any test did:
