@@ -10,7 +10,7 @@
  * that used to assume Changes is always first.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, renderHook, act } from '@testing-library/react'
+import { render, screen, fireEvent, renderHook, act, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { motionValue } from 'framer-motion'
@@ -57,6 +57,7 @@ import {
 } from '../pages/chat/pinnedViewOrder'
 import { usePinnedViews } from '../pages/chat/usePinnedViews'
 import { useDrawerSwipe } from '../hooks/useDrawerSwipe'
+import { registerPanelTabs } from '../hooks/panelTabRegistry'
 import { LONG_PRESS_MS } from '../hooks/useLongPressReorder'
 
 function touch(type: 'touchstart' | 'touchmove', clientX: number, timeStamp: number): TouchEvent {
@@ -158,6 +159,17 @@ describe('the side panel strip follows the pinned order', () => {
     expect(chipNames()).toEqual([LABEL.changes, LABEL.artifacts, LABEL.files])
     act(() => writePinnedViewOrder(['artifacts', 'files', 'changes']))
     expect(chipNames()).toEqual([LABEL.artifacts, LABEL.files, LABEL.changes])
+  })
+
+  it('keeps a pinned edition tab after the block in a stored order, outside the drag', () => {
+    registerPanelTabs([{ id: 'notes', title: () => 'Notes', menuLabel: () => 'Notes', icon: 'Cloud', component: () => null, pinned: true }])
+    localStorage.setItem(PINNED_VIEW_ORDER_KEY, JSON.stringify(['files', 'changes', 'artifacts']))
+    renderPanel()
+    const names = chipNames()
+    expect(names).toHaveLength(PINNED_VIEWS.length + 1)
+    expect(names.slice(0, PINNED_VIEWS.length)).toEqual([LABEL.files, LABEL.changes, LABEL.artifacts])
+    expect(names[PINNED_VIEWS.length]).toMatch(/Notes/)
+    expect(within(screen.getByTestId('side-panel-pinned-views')).getAllByRole('tab')).toHaveLength(PINNED_VIEWS.length)
   })
 
   it("stores the order the pinned group's onReorder hands over, as a finished drag does", () => {
