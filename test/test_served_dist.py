@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from kiro_crew import platform_compat_runtime, sandbox_tiers, served_dist
-from kiro_crew.constants import BUNDLED_DASHBOARD_DIST_ENV
+from kiro_crew.served_dist import BUNDLED_DASHBOARD_DIST_ENV
 
 SCRIPT = Path(__file__).parent.parent / "packaging" / "build-desktop.sh"
 
@@ -141,8 +142,9 @@ def test_only_a_non_universal_backend_stages_its_own_bundle() -> None:
 
 def _stage(root: Path, dest: Path) -> subprocess.CompletedProcess[str]:
     script = (
-        f"set -euo pipefail\nROOT={root}\n{_function('drop_precompressed_dist')}\n"
-        f'{_function("stage_dashboard_dist")}\nstage_dashboard_dist "{dest}"'
+        f"set -euo pipefail\nROOT={shlex.quote(str(root))}\n"
+        f"{_function('drop_precompressed_dist')}\n{_function('stage_dashboard_dist')}\n"
+        f"stage_dashboard_dist {shlex.quote(str(dest))}"
     )
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8")
 

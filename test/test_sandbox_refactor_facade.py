@@ -173,6 +173,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _PACKAGED_INSTALL_DIR_NAMES install_root_targets_for
         _install_root_targets_with _install_root_targets_cached _resolved_install_root_targets
         _bundled_kas_targets_cached _bundled_kiro_cli_targets_cached _bundled_root_spellings
+        _shared_dashboard_dist_targets_cached
         _gateway_package_dir _APP_BACKEND_OWNED_LEAVES app_backend_visible_targets
         app_backend_secret_mask_targets
         app_declared_mask_targets app_declared_readonly_targets _liftable_declared_file

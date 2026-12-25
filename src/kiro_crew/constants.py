@@ -76,13 +76,6 @@ KIROCREW_SANDBOX_TOOL_VALUE = "1"
 #: ACP tree to learn the env name.
 BUNDLED_KAS_DIR_ENV = "KIROCREW_BUNDLED_KAS_DIR"
 
-#: The one dashboard bundle a universal macOS app ships beside its two backends
-#: (``backend-dist/dashboard-dist``), exported by the Electron shell when the build
-#: staged it (``website/electron/gateway-env.js``, ``bundledDashboardDistEnvironment``).
-#: Read by :mod:`kiro_crew.served_dist`; lives here for the same reason as
-#: :data:`BUNDLED_KAS_DIR_ENV`: ``sandbox`` seals the directory it names.
-BUNDLED_DASHBOARD_DIST_ENV = "KIROCREW_BUNDLED_DASHBOARD_DIST_DIR"
-
 # Canonical truthy set for boolean environment variables (KIROCREW_NO_JAIL,
 # KIROCREW_DEV_MODE, …).  Use ``env_flag_enabled`` rather than ``bool(os.environ
 # .get(...))`` — a bare bool() treats ``"0"``/``"false"`` as truthy, which for a

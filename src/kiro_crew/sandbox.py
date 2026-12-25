@@ -818,6 +818,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _resolved_mate_ledger_targets,
         _resolves_to,
         _sandbox_policy,
+        _shared_dashboard_dist_targets_cached,
         app_backend_secret_mask_targets,
         app_backend_visible_targets,
         app_declared_mask_targets,

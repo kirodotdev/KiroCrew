@@ -10,8 +10,7 @@ the update zip, which must stay under 1 GiB (``docs/build/desktop-app.md``).
 The shared copy is used only when the package is the desktop bundle's own (its
 path runs through ``backend-dist``) and has no ``static/dist`` of its own, so a
 source checkout, a wheel and every single-arch app resolve exactly as before.
-The Electron shell names the shared copy in
-:data:`~kiro_crew.constants.BUNDLED_DASHBOARD_DIST_ENV`; a backend started from a
+The Electron shell names the shared copy in :data:`BUNDLED_DASHBOARD_DIST_ENV`; a backend started from a
 terminal (the ``~/.local/bin/kirocrew`` shim) finds the same directory beside
 its own backend tree.
 """
@@ -21,7 +20,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from kiro_crew.constants import BUNDLED_DASHBOARD_DIST_ENV
+#: Exported by the Electron shell when a universal build staged the shared copy
+#: (``website/electron/gateway-env.js``, ``bundledDashboardDistEnvironment``).
+#: ``sandbox`` seals the directory it names (``sandbox_tiers``).
+BUNDLED_DASHBOARD_DIST_ENV = "KIROCREW_BUNDLED_DASHBOARD_DIST_DIR"
 
 #: The packaging layer's directory name for the shared bundle (build-desktop.sh,
 #: ``stage_dashboard_dist``) and for the bundled-runtime root, which must match
