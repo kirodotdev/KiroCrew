@@ -1087,6 +1087,15 @@ def _readable(
         return state, questions, unclipped, ERROR_SCRUBBED_SCAN_FAILED
 
 
+def _scrubbed(
+    state: dict | str, questions: list[Question], unclipped: str, model: str
+) -> tuple[dict | str, list[Question], str | None]:
+    """:func:`_readable`, then :func:`scrub_reason`: the request to send and its refusal."""
+    state, questions, unclipped, refusal = _readable(state, questions, unclipped)
+    refusal = refusal or scrub_reason(state, questions, model=model, unclipped=unclipped)
+    return state, questions, refusal
+
+
 def _text_scrub_reason(text: str) -> str | None:
     """:func:`scrub_reason` for one text."""
     if _CREDENTIAL_RE.search(text) is not None:
@@ -1520,8 +1529,16 @@ async def decide(
     state, questions = _encodable(state, questions)
     # The scrub runs first: the list check below writes the model id to the SEL,
     # so an id the scrub refuses (a pasted credential) never reaches that row.
-    state, questions, unclipped, refusal = _readable(state, questions, unclipped)
-    refusal = refusal or scrub_reason(state, questions, model=model, unclipped=unclipped)
+    # On a worker thread: the scan's cost grows with the text, and the loop answers
+    # nothing else while it runs. The default executor, not the decisions pool, whose
+    # few workers serve short calls (the log append) a long scan would hold up.
+    try:
+        state, questions, refusal = await asyncio.to_thread(
+            _scrubbed, state, questions, unclipped, model
+        )
+    except Exception:
+        logger.warning("decisions: the state could not be read; refusing it")
+        refusal = ERROR_SCRUBBED_SCAN_FAILED
     if refusal is not None:
         await _write(latency_ms=0, answers=None, error=refusal)
         return None
