@@ -988,5 +988,5 @@ async def test_the_owners_regenerate_of_a_row_a_teammates_words_reached(
         await async_wait_until(lambda: bool(seen), describe=lambda: "the regenerated turn")
     (kwargs,) = seen
     assert kwargs["_directive_owner_origin"] is remembered
-    assert kwargs["_directive_teammate_origin"] == (who if remembered else ())
+    assert kwargs["_directive_teammate_origin"] == (who if remembered else turn_sender.UNNAMED)
     assert kwargs.get("_outside_text", False) is (not remembered)

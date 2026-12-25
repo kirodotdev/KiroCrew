@@ -962,7 +962,10 @@ class TestContinueKeepsWhoseRequestItIs:
         )
         (entry,) = list(slot._queue)
         assert self._entry_takes_no_mode(slot) is (not remembered)
-        assert entry.get("_directive_teammate_origin", ()) == (who if remembered else ())
+        # Nobody named here: it rests on words no one can name, never admitted.
+        assert entry.get("_directive_teammate_origin", ()) == (
+            who if remembered else turn_sender.UNNAMED
+        )
         assert entry.get("_directive_owner_origin", False) is remembered
 
     @pytest.mark.asyncio
