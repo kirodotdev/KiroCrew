@@ -178,9 +178,12 @@ def _assert_one_refusal_message(caplog: pytest.LogCaptureFixture, port: int) -> 
     # ones: both lists, or the user may pick a port inside the range that refused it.
     assert "netsh interface ipv4 show excludedportrange protocol=tcp" in errors[0]
     assert "netsh interface ipv6 show excludedportrange protocol=tcp" in errors[0]
-    assert "a port outside every listed range: kirocrew gateway --port <port>" in errors[0]
+    assert "on a port outside every listed range: --port <port>" in errors[0]
     assert "KIROCREW_PORT=<port>" in errors[0]
-    assert "kirocrew gateway --port auto" in errors[0]
+    assert "--port auto" in errors[0]
+    # A whole command would drop the options of the start that failed, such as --headless.
+    assert "the same command again, with its other options" in errors[0]
+    assert "kirocrew gateway" not in errors[0]
     # Windows excludes contiguous ranges, so the neighbour of a refused port is most
     # often refused too: the message must not send the user there.
     for neighbour in (port - 1, port + 1):

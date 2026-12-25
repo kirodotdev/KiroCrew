@@ -165,7 +165,8 @@ def _log_port_refused(port: int) -> None:
     list does not show. It names no next port: Windows excludes ports in contiguous
     ranges, so the port beside a refused one is most often refused too. It asks for a
     fixed port outside every listed range, or ``--port auto``, which binds a port the
-    system knows is free.
+    system knows is free. It prints no whole command: one would drop the options of the
+    start that failed, and a ``--headless`` start would come back as the full dashboard.
     """
     logger.error(
         "Port %d was refused by Windows (WinError 10013, access forbidden) — it sits in "
@@ -173,9 +174,9 @@ def _log_port_refused(port: int) -> None:
         "List the reserved ranges with both:\n"
         "  netsh interface ipv4 show excludedportrange protocol=tcp\n"
         "  netsh interface ipv6 show excludedportrange protocol=tcp\n"
-        "Then start on a port outside every listed range: kirocrew gateway --port <port>  "
-        "(or set KIROCREW_PORT=<port>)\n"
-        "Or, when the port need not be fixed: kirocrew gateway --port auto",
+        "Then run the same command again, with its other options, on a port outside every "
+        "listed range: --port <port>  (or set KIROCREW_PORT=<port>)\n"
+        "Or, when the port need not be fixed: --port auto",
         port,
     )
 
