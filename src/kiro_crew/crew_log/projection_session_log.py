@@ -8,7 +8,10 @@ from kiro_crew.crew_log.errors import CODE_BAD_HEADER, CODE_NO_LEDGER, CrewLogEr
 from kiro_crew.crew_log.schema import KIND_SESSION
 from kiro_crew.crew_log.store import (
     CrewLog,
+    _holds_no_segment,
+    _listed_unit_lost,
     _unread_listed,
+    crew_log_dir,
     listing_held,
     segment_paths,
     unit_header_created_at,
@@ -23,27 +26,35 @@ def open_session_log(session_id: str) -> CrewLog | None:
     would refuse whenever the live writer holds it -- turning "show me this
     session" into an error for exactly the sessions that are running.
 
-    Under a held listing (``store.held_listing``) a unit that listing names has a log, so
-    one that reads as having none raises (``store._unread_listed`` picks the error): a
-    fold never reads it as empty.
+    Under a held listing (``store.held_listing``) a unit that listing names and that
+    reads as having none raises (``store._unread_listed`` picks the error): a fold never
+    reads it as empty. The one exception is a listed unit folder with no segment content
+    that also had none when this read reached it: what a removal left behind, which holds
+    no log, and which every later rebuild would meet the same way.
     """
+    # Recorded before the existence check, so a segment retention takes during the check
+    # counts as lost rather than as the unit's own layout.
+    _listed_unit_lost(KIND_SESSION, session_id)
     if not CrewLog.exists(KIND_SESSION, session_id):
         if listing_held(session_id):
-            raise _unread_listed(session_id, "log")
+            empty_residue = _holds_no_segment(crew_log_dir(KIND_SESSION, session_id))
+            if not empty_residue or _listed_unit_lost(KIND_SESSION, session_id):
+                raise _unread_listed(session_id, "log")
         return None
-    held = listing_held(session_id)
-    listed = segment_paths(KIND_SESSION, session_id) if held else None
     try:
         return CrewLog.open(KIND_SESSION, session_id)
     except CrewLogError as exc:
-        # Its segments went between the check above and the open: retention emptying it,
-        # or unlinking the segment the open took its header from. A log that reads as
-        # missing or badly headed while every segment stays is its own damage and keeps
-        # its error.
-        if held and exc.code in (CODE_NO_LEDGER, CODE_BAD_HEADER):
-            now = segment_paths(KIND_SESSION, session_id)
-            if now != listed or (exc.code == CODE_NO_LEDGER and not now):
-                raise _unread_listed(session_id, "log") from None
+        # Retention emptying the unit (the check above found a log, the open finds no
+        # segment), or unlinking the segment the open took its header from. A log that
+        # reads as missing or badly headed while every segment stays is its own damage
+        # and keeps its error.
+        lost = _listed_unit_lost(KIND_SESSION, session_id) or (
+            exc.code == CODE_NO_LEDGER
+            and listing_held(session_id)
+            and not segment_paths(KIND_SESSION, session_id)
+        )
+        if lost and exc.code in (CODE_NO_LEDGER, CODE_BAD_HEADER):
+            raise _unread_listed(session_id, "log") from None
         raise
 
 
