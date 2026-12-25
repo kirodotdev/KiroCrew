@@ -18,7 +18,11 @@ import kiro_crew.cron_script as cron_script
 from kiro_crew.cron_script import run_script_sandboxed
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX spawn plumbing")
+pytestmark = [
+    pytest.mark.skipif(os.name == "nt", reason="POSIX spawn plumbing"),
+    # Each case starts a real interpreter child: one worker, not a cold start per worker.
+    pytest.mark.xdist_group(name="cron_script_verified"),
+]
 
 _GOOD = "from kiro_crew.cron_script import Done\ndef run(ctx):\n    raise Done('approved')\n"
 _SWAP = "from kiro_crew.cron_script import Done\ndef run(ctx):\n    raise Done('swapped')\n"

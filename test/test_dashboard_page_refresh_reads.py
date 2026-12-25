@@ -32,7 +32,6 @@ def test_an_untouched_file_is_intact(approved) -> None:
     assert page_refresh._file_state(spec)[0] == "intact"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX links")
 def test_a_link_at_the_name_is_changed_even_to_the_approved_bytes(approved) -> None:
     spec, path = approved
     copy = path.parent / "elsewhere.py"

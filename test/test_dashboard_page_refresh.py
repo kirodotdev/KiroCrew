@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew.dashboard import page_refresh
+from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
@@ -350,7 +351,6 @@ def test_remove_scripts_refuses_a_slug_outside_the_root(monkeypatch, tmp_path, b
         page_refresh.scripts_dir(str(outside) if bad == "/abs/path" else bad)
 
 
-@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="POSIX symlinks")
 def test_remove_scripts_does_not_follow_a_linked_bot_folder(monkeypatch, tmp_path) -> None:
     home, outside = _home(monkeypatch, tmp_path)
     os.symlink(outside, home / "crons" / "dashboard-refresh" / "ada-bot")
@@ -1251,7 +1251,7 @@ def test_a_data_home_that_is_itself_a_link_still_gets_its_scripts(monkeypatch, t
     real = tmp_path / "other-disk"
     (real / "crons").mkdir(parents=True)
     home = tmp_path / "home-link"
-    home.symlink_to(real)  # the owner's own layout, not an agent's plant
+    make_dir_link(home, real)  # the owner's own layout, not an agent's plant
     monkeypatch.setattr(
         page_refresh,
         "applied_refresh",
