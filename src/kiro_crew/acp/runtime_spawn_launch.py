@@ -44,7 +44,13 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, TypeVar
 
-from kiro_crew import agent_scratch, build_reuse, member_essential_context, platform_compat
+from kiro_crew import (
+    agent_scratch,
+    build_reuse,
+    member_essential_context,
+    platform_compat,
+    verdict_log,
+)
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_background_jobs,
@@ -1522,6 +1528,12 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
         # (``kas_background_jobs.session_gets_jobs``).
         base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(True))
     if self._tool_search is None:
+        if self._harness.client_meta_settings:
+            # This KAS start states no Tool Search decision and asks no gate row: the
+            # next start that does says both lines at INFO. Other hosts keep no such line.
+            agent = getattr(self, "_agent", None)
+            verdict_log.end(logger, _tool_search_verdict(agent))
+            kas_engine_loader.forget_pin(agent)
         return base
 
     def spec_and_added() -> tuple[dict[str, Any] | None, tuple[str, ...]]:
@@ -1539,11 +1551,16 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     loader_granted = spec_grants_tool_search(spec)
     never_defer: list[str] = []
     # A spec that names no loader may still defer behind KAS's own (``kas_engine_loader``).
-    defers = (
+    asks_gate = (
         self._tool_search.enabled
         and not loader_granted
         and bool(self._harness.client_meta_settings)
-        and await asyncio.to_thread(
+    )
+    if self._harness.client_meta_settings and not asks_gate:
+        # This KAS start asks no gate row, so none pins it: the next pin is said at INFO.
+        kas_engine_loader.forget_pin(self._agent)
+    defers = asks_gate and (
+        await asyncio.to_thread(
             kas_engine_loader.defers_behind_engine_loader,
             self._harness,
             self._agent,
@@ -1578,7 +1595,10 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     # value has one reader, ``_refuse_if_loader_unreachable``, which then lets the
     # session start.
     self._tool_search_wire = settings
-    logger.info(
+    # Every start of an agent builds this again; its unchanged decision goes to DEBUG.
+    verdict_log.say(
+        logger,
+        _tool_search_verdict(self._agent),
         "AcpRuntime handshake: MCP Tool Search %s for agent=%s "
         "(configured=%s, spec grants tool_search=%s, engine loader=%s, never-defer ids=%d)",
         "enabled" if settings["toolSearch"]["enabled"] else "disabled",
@@ -1630,29 +1650,42 @@ async def _switch_off_mcp_for_toolless_spawn(runtime: AcpRuntime) -> None:
         await _send_mcp_off_if_toolless(runtime)
 
 
+def _tool_search_verdict(agent: str | None) -> tuple[str, str | None]:
+    """The :mod:`kiro_crew.verdict_log` key of the handshake's Tool Search line."""
+    return ("handshake tool search", agent)
+
+
 async def _send_mcp_off_if_toolless(runtime: AcpRuntime) -> None:
     """The KAS half of :func:`_switch_off_mcp_for_toolless_spawn`."""
     from kiro_crew.acp.client_mcp_array import spec_is_toolless
 
     # Per spawn: only the process this toggle reached runs with MCP off.
     runtime._mcp_switched_off = False
+    # Every start of a tool-less agent says this again; while it holds it goes to DEBUG.
+    # A start that leaves MCP on ends it, so the next switch-off is said at INFO.
+    verdict = ("mcp off for a tool-less agent", runtime._agent)
     try:
         # The spec this spawn's handshake judged, when it read one; else read here.
         spec = getattr(runtime, "_spawn_spec", None) or await asyncio.to_thread(
             runtime._projected_spawn_spec
         )
     except Exception:
+        verdict_log.end(logger, verdict)
         logger.debug("AcpRuntime: spawn spec unreadable; MCP left on", exc_info=True)
         return
     if not spec_is_toolless(spec):
+        verdict_log.end(logger, verdict)
         return
     try:
         await runtime.send_notification(KAS_MCP_TOGGLE_METHOD, {"enabled": False})
     except Exception:
+        verdict_log.end(logger, verdict)
         logger.warning("AcpRuntime: could not switch MCP off for a tool-less agent", exc_info=True)
         return
     runtime._mcp_switched_off = True
-    logger.info(
+    verdict_log.say(
+        logger,
+        verdict,
         "AcpRuntime: agent=%s mounts no tool; MCP servers are off for this process",
         runtime._agent or "<none>",
     )

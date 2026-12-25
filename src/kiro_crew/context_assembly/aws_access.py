@@ -14,7 +14,8 @@ Rules the note is held to:
   that the turn landed (:func:`settle`, called from ``delivery_records``). Until
   then every build carries the note, so a caller that never settles its turns
   sends it on each of them.
-* **Not for the guest agent or a minimal-context turn.** A session no person reads
+* **Not for an agent that mounts no tool** (``agent_files.TOOL_LESS_AGENT_NAMES``) **or
+  a minimal-context turn.** A session no person reads
   (a sub-agent's, a workflow step's: ``sections.no_person_reads``) gets
   :func:`subagent_line` instead, on the same rail, on the first message of a fresh
   session only: nothing re-injects its context, so it keeps no record.
@@ -240,14 +241,13 @@ def turn_block(
     *provider_type* and *project*: the session's harness label and the folder its agent
     is looked up in, which :func:`_has_access_tool` reads.
 
-    ``""`` for the guest agent and for a turn with no session key, which has
-    nothing to remember the note under.
+    ``""`` for an agent that mounts no tool and for a turn with no session key, which
+    has nothing to remember the note under.
     """
-    from kiro_crew.agent_files import DISPATCH_ONLY_CONDUCTORS, GUEST_AGENT_FILENAME
+    from kiro_crew.agent_files import DISPATCH_ONLY_CONDUCTORS, TOOL_LESS_AGENT_NAMES
     from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 
-    guest = GUEST_AGENT_FILENAME.removesuffix(".json")
-    if not session_key or agent == guest:
+    if not session_key or agent in TOOL_LESS_AGENT_NAMES:
         return ""
     if _sections.no_person_reads(session_key):
         # Nothing re-injects such a session's context, so its fresh first message is

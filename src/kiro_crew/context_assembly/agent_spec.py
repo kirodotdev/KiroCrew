@@ -1372,7 +1372,7 @@ def _resolve_agent_prompt(
             refresh=session_start,
         ),
         # Not snapshotted here: the record already holds still between a session's
-        # starts and loads, and a load must change it (``contract_jobs_on``).
+        # starts and loads, and a load must change it (``contract_jobs_mode``).
         background_jobs=lambda: _live_background_jobs(provider_type, key),
         member_dispatch_mounted=member_dispatch_mounted,
         spawns_forbidden=spawns_forbidden,
@@ -1408,11 +1408,12 @@ def _live_engine_subagents(provider_type: str | None, agent: str | None, key: st
     return contract_engine_subagent_mode(provider_type, _named_agent(agent), key)
 
 
-def _live_background_jobs(provider_type: str | None, key: str) -> bool:
-    """A live reading of whether *key*'s contract says how background jobs behave."""
-    from kiro_crew.agent_sdk.background_tasks import contract_jobs_on
+def _live_background_jobs(provider_type: str | None, key: str) -> str:
+    """A live reading of how *key*'s contract tells of background jobs
+    (``background_job_contract.contract_jobs_mode``): ``""`` where it does not."""
+    from kiro_crew.agent_sdk.background_job_contract import contract_jobs_mode
 
-    return contract_jobs_on(provider_type, key)
+    return contract_jobs_mode(provider_type, key)
 
 
 def _fill_live_bot_name(prompt: str) -> str:
@@ -1454,7 +1455,7 @@ def _render_contract(
     browser: Callable[[], bool],
     substitute_bot_name: Callable[[str], str],
     engine_subagents: Callable[[], str] = lambda: "",
-    background_jobs: Callable[[], bool] = lambda: False,
+    background_jobs: Callable[[], str] = lambda: "",
     member_dispatch_mounted: bool | None = None,
     spawns_forbidden: bool = False,
 ) -> str:
@@ -1504,19 +1505,26 @@ def _render_contract(
     if _engine.sub_agents_sentence(agent_prompt):
         if engine_subagents():
             agent_prompt = _engine.with_engine_sentence(agent_prompt)
-    # A KAS chat whose session start stated background jobs on: its long calls move to
-    # jobs, so the process-lifetime rule and the ``until_pid`` advice change.
-    if _sections.names_background_jobs_rules(agent_prompt) and background_jobs():
-        agent_prompt = _sections.background_jobs_section(agent_prompt)
+    # A KAS session whose start stated background jobs on: its long calls move to
+    # jobs, so the process-lifetime rule and the ``wait`` advice change, worded for a
+    # run that waits for its own jobs or for a chat.
+    jobs = background_jobs()
+    if jobs and _sections.names_background_jobs_rules(agent_prompt):
+        from kiro_crew.agent_sdk.background_job_contract import CONTRACT_JOBS_RUN
+
+        agent_prompt = _sections.background_jobs_section(
+            agent_prompt, run=jobs == CONTRACT_JOBS_RUN
+        )
     # A worker or conductor with jobs on: how a job it starts meets its reports.
     # A custom agent with no prompt of its own gets the rule alone.
-    if background_jobs():
+    if jobs:
         from kiro_crew.agent_sdk.background_tasks import chat_kind
 
         role_rule = _sections.background_jobs_role_rule(chat_kind(session_key or "", agent or ""))
         if role_rule:
             agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
-    # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job.
+    # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job,
+    # and its shell is PowerShell, so a background-jobs watch loop is put in words.
     from kiro_crew import platform_compat
 
     if platform_compat.IS_WINDOWS:

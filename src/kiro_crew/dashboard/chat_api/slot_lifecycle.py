@@ -50,6 +50,8 @@ if TYPE_CHECKING:
         time,
     )
 
+from kiro_crew.dashboard.slot_close_handoff import _hand_off_cards_when_the_turn_ends
+
 _T = TypeVar("_T")
 
 
@@ -624,32 +626,6 @@ def _emit_archived_rows(slot: "_ChatSlot", appended: int) -> None:
             slot._on_message(slot.key, msg)  # type: ignore[operator]
 
 
-def _hand_off_cards_when_the_turn_ends(
-    state: DashboardState, closed: "_ChatSlot", task: asyncio.Task
-) -> None:
-    """Hand *closed*'s merge cards to an open twin again once its turn *task* ends.
-
-    The close waits for the cancelled turn only so long, and a turn that outlives
-    the wait can put a card it took back on the popped slot when it ends
-    (``_restore_consumed_merge_contexts``). Nothing visits a popped slot again, so
-    that card would wait for a hydration an open twin never gets. Nothing is done
-    when the turn already ended, or when a failed archive save put the slot back
-    in the table, where its own next turn takes the card.
-    """
-    if task.done():
-        return
-    from kiro_crew.dashboard.chat_runner import hand_merge_cards_to_open_twin
-
-    def after_the_turn(_finished: asyncio.Task) -> None:
-        if state._slots.get(closed.key) is closed:
-            return
-        follow_up = asyncio.create_task(hand_merge_cards_to_open_twin(state, closed))
-        state._background_tasks.add(follow_up)
-        follow_up.add_done_callback(state._background_tasks.discard)
-
-    task.add_done_callback(after_the_turn)
-
-
 async def _close_slot(
     state: DashboardState,
     slot: "_ChatSlot",
@@ -895,7 +871,12 @@ async def _close_slot(
     # ``finally``, on every exit.
     _teardown_basis = SlotRegistry.open_takeover_basis(state, name)
     try:
-        state._slots.pop(name, None)
+        if state._slots.pop(name, None) is slot:
+            # Only now has the close become real: a refusal above leaves the chat open
+            # with its waiting owner wakes.
+            from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
+
+            chat_closed(state, name)
         # Release any blocking wait before cancelling the task: a question pending on
         # the blocking POST /api/ask-question path holds an MCP worker on an open
         # HTTP request, and the slot is going away, so nobody will answer its card.
@@ -1597,6 +1578,9 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
         if not removed:
             candidate.cancel_close()
             continue
+        from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
+
+        chat_closed(state, name)
         # Same teardown takeover watch as the single-tab close, for the same
         # window: opened before any teardown await so a resume beginning while
         # this pass cancels the task or waits on the archive is observed by

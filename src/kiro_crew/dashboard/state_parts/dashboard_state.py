@@ -744,6 +744,7 @@ class DashboardState:
                 "Reset it from the dashboard to continue.",
                 meta={"session_key": session_key, "surface": surface},
                 i18n={"id": "turn_limit", "params": {"surface": surface}},
+                waits_on_person=True,
             )
         )
         # A pinned-memory send runs on a prompt-build thread; its notices go through
@@ -1264,6 +1265,7 @@ class DashboardState:
                     warning,
                     url="/knowledge",
                     i18n={"id": "knowledge_reset", "params": {"file": kept_as}},
+                    waits_on_person=True,  # it stays empty until they add the sources again
                 )
         return self._knowledge_store
 
@@ -1380,6 +1382,7 @@ class DashboardState:
     resolve_approval = _dashboard_services.resolve_approval
     resolve_slot_approval = _dashboard_services.resolve_slot_approval
     _redact_questions = _dashboard_services._redact_questions
+    _redact_brief = _dashboard_services._redact_brief
     post_question_card = _dashboard_services.post_question_card
     mark_question_pending = _dashboard_services.mark_question_pending
     clear_question_pending = _dashboard_services.clear_question_pending

@@ -105,7 +105,7 @@ class _Tab:
         return out
 
 
-def _real_tabs(monkeypatch, tmp_path, shell: str, start_file: str, prompt: str):
+def _real_tabs(monkeypatch, tmp_path, shell: str, start_file: str, prompt: str, before: str = ""):
     """Opens a tab with *shell*, whose user has *start_file* in an otherwise empty home."""
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({"dashboard": {"terminal": {"enabled": True, "shell": shell}}}))
@@ -117,7 +117,7 @@ def _real_tabs(monkeypatch, tmp_path, shell: str, start_file: str, prompt: str):
 
     @asynccontextmanager
     async def open_tab(profile: str = ""):
-        (tmp_path / start_file).write_text(f"PS1='{prompt}'\n{profile}\n")
+        (tmp_path / start_file).write_text(f"{before}PS1='{prompt}'\n{profile}\n")
         registry: dict = {}
         async with TestClient(TestServer(_make_app(registry=registry))) as client:
             async with client.ws_connect("/api/ws/terminal/t") as ws:

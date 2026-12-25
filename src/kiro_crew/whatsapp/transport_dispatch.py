@@ -520,6 +520,10 @@ class WhatsAppDispatcher:
         # the interactive ladder. So an untrusted sender's turn also carries the
         # explicit switch. They can talk to the agent; they cannot make it act.
         deny_all_tools = not is_operator
+        # The agent the turn runs on, for the transcript: the dashboard starts the
+        # chat's session on the agent its transcript names, and one started on
+        # another agent refuses the sender's next turn.
+        turn_agent = TOOLLESS_TURN_AGENT if deny_all_tools else agent
         decider = (
             TextReplyApprovalDecider(session_key, sessions=self.sessions)
             if approval_mode == APPROVAL_INTERACTIVE and may_approve
@@ -600,7 +604,7 @@ class WhatsAppDispatcher:
             persist=(
                 None
                 if unprompted
-                else lambda u, r, n: self._persist_turn(session_key, u, r, n, images)
+                else lambda u, r, n: self._persist_turn(session_key, u, r, n, turn_agent, images)
             ),
             # The channel's ONLY reach into context accounting: this is what
             # calls check_context_usage, which is in turn the sole trigger
@@ -851,6 +855,7 @@ class WhatsAppDispatcher:
         user_text: str,
         reply_text: str,
         is_new: bool,
+        agent: str | None = None,
         images: Sequence[str] = (),
     ) -> None:
         """Record the turn to conversation_log (dashboard visibility + restart).
@@ -862,10 +867,12 @@ class WhatsAppDispatcher:
         if self.conv_log is None:
             return
         self.conv_log.append(
-            session_key, "user", user_text, mid=mint_row_mid(), ingested_images=images
+            session_key, "user", user_text, agent=agent, mid=mint_row_mid(), ingested_images=images
         )
         if reply_text:
-            self.conv_log.append(session_key, "assistant", reply_text, mid=mint_row_mid())
+            self.conv_log.append(
+                session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()
+            )
         if is_new:
             title = (
                 _redact_at_write_boundary("user", user_text or "").strip().replace("\n", " ")[:40]

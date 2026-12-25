@@ -52,7 +52,6 @@ from kiro_crew.computer_use import private_desktop_host as host
 from kiro_crew.computer_use import private_desktop_spawn as spawn
 from kiro_crew.computer_use import service, x11_discovery, x11_wire
 from kiro_crew.computer_use.backend import UnsupportedBackend
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.types import (
     PLATFORM_LINUX,
@@ -469,37 +468,12 @@ def test_the_offer_reaches_a_call_under_the_native_linux_driver_only(key_off, ba
     assert key_off.offers == (1 if offered else 0)
 
 
-def test_the_open_source_driver_gets_no_offer_and_keeps_its_own_answer(
-    key_off, monkeypatch, tmp_path
-) -> None:
-    # Main never offered a private desktop under the open-source driver, and neither does
-    # this: not to its calls, not in Settings, not by the doctor, though the owner would
-    # offer one. Its call answers what it answers on main.
-    from kiro_crew.computer_use import private_desktop_setup as pds
-    from kiro_crew.computer_use import tools as cu_tools
-    from kiro_crew.computer_use.driver_runtime import backend as cua_backend
-    from kiro_crew.computer_use.driver_runtime import install as install_mod
-    from kiro_crew.computer_use.types import ERROR_PREFIX, TOOL_LIST_APPS
-
+def test_a_keystone_left_on_driver_upstream_still_gets_the_offer(key_off) -> None:
+    # Nothing reads ``driver``: a keystone an older release left on ``upstream`` runs the
+    # native Linux driver, and its call gets the offer like any other.
     state = {"enabled": True, "driver": "upstream"}
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    (tmp_path / "computer_use.json").write_text(json.dumps(state), encoding="utf-8")
-    monkeypatch.setattr(pd, "gateway_owner", lambda: key_off)
-    monkeypatch.setattr(cu_cli, "platform_id_for_current_os", lambda: PLATFORM_LINUX)
-    monkeypatch.setattr(install_mod.PROGRESS, "error", "")
-    driver = CuaBackend(home=tmp_path, os_id="linux", session=_no_session_read)
-    svc = service.ComputerUseService(backend=driver)
-    monkeypatch.setattr(service, "get_shared_service", lambda: svc)
-    assert pd.offer_refusal(state, driver) is None
-    assert (svc.session_refusal(state), svc.session_refusal_for_call(state)) == (None, None)
-    assert pds.view(state) is None and cu_cli._private_desktop_report(state) is None
-    out = cu_tools.dispatch_tool(TOOL_LIST_APPS, {}, session_key="dashboard:main")
-    assert out == f"{ERROR_PREFIX}{cua_backend.ERR_NOT_INSTALLED}"
-    assert key_off.offers == 0 and key_off.ensured == []
-
-
-def _no_session_read() -> Any:
-    raise AssertionError("the open-source driver read a session before its install")
+    assert pd.offer_refusal(state, LinuxBackend()) == pd.TEXT_OFFER
+    assert key_off.offers == 1
 
 
 def test_no_offer_while_the_key_is_on_or_the_offer_is_closed(key_off, monkeypatch) -> None:

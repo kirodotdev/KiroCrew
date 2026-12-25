@@ -2374,7 +2374,9 @@ changed launch. A row refused as
 `added_outside_dashboard` reads **Paused · not approved yet** and behaves the
 same with **Share across chats**. A marked row that cannot share (a refusal with no
 approvable identity, or an env a shared copy would withhold) has no switch,
-only a **Remove** button that takes the mark off. A row's **Details** shows
+only a **Remove** button that takes the mark off. For a credential vendor
+(`UNPOOLABLE_SERVERS`), whose launch the rewriter never resolves, **Details**
+gives only the reason and reads no launch. Any other row's **Details** shows
 the launch in the gateway's display-safe form (argv, env key names), each
 distinct command line once, with the approved launch beside the new one for a
 changed command. The changed arguments are marked in each column and repeated
@@ -7607,7 +7609,10 @@ opt-in servers are `opt_in`, `_spawns_own_control_plane` asks
 which skips only the `opt_in` emission disqualifier; a closed `spec_gate` still
 yields no invocation, and therefore no token. The stub-strip in
 `backend._strip_caller_meta` removes the whole caller block, so a stub cannot
-forge a `sessionToken` either. A gateway-injected caller also marks the backend
+forge a `sessionToken` either. Right after that strip the forward applies the
+edition's call meta (`McpToolingProvider.mcp_call_meta`, see
+`platform-context.md`): keys of the form `prefix/name` the gateway alone sets
+per caller and per spawned launch, so a stub cannot forge those either. A gateway-injected caller also marks the backend
 as gateway-hosted: when its dial to the gateway is refused it reports the
 outage, whereas the attended CLI's own identity (`kirocrew chat` with no gateway
 — no injected caller AND a session key `infer_use_case` classes as `cli` — whose

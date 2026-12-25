@@ -50,6 +50,29 @@ TOOLLESS_TURN_AGENT = "kirocrew-guest"
 TOOLLESS_TURN_REFUSAL_NOTE = "This account cannot answer you on its current setup. Ask its owner."
 
 
+async def toolless_prompt_agent(agent: str) -> str:
+    """The agent whose own prompt a ``deny_all_tools`` turn's message carries.
+
+    An agent the owner wrote keeps its text, because it can hold what the sender asks
+    about (opening hours, prices): a named agent, and the default agent once the owner has
+    a ``prompt.md`` of their own. The shipped default prompt teaches tools, files and jobs
+    that a session on :data:`TOOLLESS_TURN_AGENT` does not have, so its place goes to the
+    tool-less agent's own prompt. So does that of a ``prompt.md`` that cannot be read,
+    which the message builder would replace with the shipped one.
+    """
+    from kiro_crew.agent import _user_prompt_path
+    from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.hooks import safe_read_file
+
+    if agent and not is_kirocrew_default_agent(agent):
+        return agent
+    try:
+        own_prompt = await asyncio.to_thread(safe_read_file, str(_user_prompt_path()))
+    except (OSError, UnicodeDecodeError):
+        own_prompt = ""
+    return (agent or "kirocrew") if own_prompt else TOOLLESS_TURN_AGENT
+
+
 def toolless_turns_supported(backend: str) -> bool:
     """Whether a ``deny_all_tools`` turn can be driven on *backend* at all.
 
@@ -191,6 +214,49 @@ def _toolless_turn_work_dir(session_key: str) -> Any:
     path = _session_work_dir(session_key)
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+async def _toolless_allocation_kwargs(session_key: str) -> dict[str, str]:
+    """What a start of *session_key* on :data:`TOOLLESS_TURN_AGENT` passes beside the agent.
+
+    ``crew_agent=""`` is the explicit "no crew" answer
+    (``config.loader.resolve_crew_identity``): without it a crew ENROLLED under the
+    tool-less agent's name would be made canonical by the crew-namespace fallback, and its
+    tooled template would start under a binding that reads as the tool-less agent. The spec
+    named must be the template itself, never a namesake crew.
+
+    ``cwd`` makes the process a COLD start in this session's own work directory: a
+    warm-pool process was spawned in the operator's project cwd, where a project-local spec
+    under the same name (tools and all) shadows the generated one the harness would
+    otherwise load. An explicit cwd that is not the pool's makes the pool ineligible
+    (``cwd_blocks_pool``) and the per-session directory carries no project-local agents of
+    its own.
+    """
+    work_dir = await asyncio.to_thread(_toolless_turn_work_dir, session_key)
+    return {"crew_agent": "", "cwd": str(work_dir)}
+
+
+def is_guest_session_key(session_key: str) -> bool:
+    """Whether *session_key* is a channel guest's conversation.
+
+    A channel that answers guests builds a guest's key under :data:`TOOLLESS_TURN_AGENT`, so
+    the key says whose conversation it is, whatever agent its dashboard tab names.
+    """
+    from kiro_crew.messaging.link import session_key_agent
+
+    return session_key_agent(session_key) == TOOLLESS_TURN_AGENT
+
+
+async def guest_allocation_kwargs(session_key: str, agent: str | None) -> dict[str, str]:
+    """What a dashboard start of *session_key* on *agent* passes for a guest's conversation.
+
+    On the tool-less agent it must start as the channel starts it: the guest's next turn
+    runs on it, and is refused on one that is not tool-less. Empty for another agent, which
+    the owner can pick in the tab, and for every other conversation.
+    """
+    if agent != TOOLLESS_TURN_AGENT or not is_guest_session_key(session_key):
+        return {}
+    return await _toolless_allocation_kwargs(session_key)
 
 
 def _provider_backend(provider: Any) -> str | None:

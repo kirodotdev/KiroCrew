@@ -494,7 +494,15 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // A first-use AWS card's text is the server's own (the account and role the
   // request resolved to), which no tool row shows: it is never folded away, so
   // the choices are not offered without it.
-  const showGhost = !!pendingApproval && (approvalMeta?.aws_first_use === '1' || ((ghostWanted || ghostHeld) && ghostSettled))
+  // Whether the page holds the call's row: a card open for hours can be older than the page.
+  const approvalRowLoaded = useAppSelector(s => !!approvalToolCallId
+    && (slotId ? selectSlotMessages(s, slotId) : s.chat.messages).some(m => m.role === 'tool' && m.meta?.tool_call_id === approvalToolCallId))
+  const approvalRowHidden = !!pendingApproval && (approvalMeta?.aws_first_use === '1' || ((ghostWanted || ghostHeld) && ghostSettled))
+  // A card its turn does not wait for can stay open for hours, and the chat goes on
+  // meanwhile: it never folds the composer away.
+  const keepsComposer = approvalMeta?.outlives_turn === '1'
+  const showGhost = approvalRowHidden && !keepsComposer
+  const canShowInChat = approvalRowHidden && approvalRowLoaded
 
   // Auto-dismiss the failure notice. Bounded lifetime keeps a transient
   // backend hiccup from leaving a permanent banner over the composer.
@@ -703,10 +711,10 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   }, [approvalActionsRow, handleApprovalAction])
 
   useLayoutEffect(() => {
-    if (!ghostWanted) return
+    if (!ghostWanted || keepsComposer) return
     const scroller = paneTranscript(approvalActionsRow)
     if (scroller && foldMovesRows(scroller)) setGhostHeld(true)
-  }, [ghostWanted, approvalActionsRow])
+  }, [ghostWanted, keepsComposer, approvalActionsRow])
   // Declared after the hold, so a new approval's commit clears it last.
   useLayoutEffect(() => {
     setGhostHeld(false)
@@ -737,7 +745,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
-    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction,
+    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction,
     approvalActionsRef, approvalSpawnReason,
   }
 }

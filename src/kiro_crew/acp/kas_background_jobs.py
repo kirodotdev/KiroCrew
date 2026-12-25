@@ -35,6 +35,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk import held_job_notices
+from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +73,8 @@ def jobs_settings(enabled: bool, *, auto_move: bool = True) -> dict[str, Any]:
     """The ``_meta.kiro.settings`` entry a session's start states, on or off.
 
     *auto_move* off (:func:`auto_background_on`) keeps a long call in its turn until
-    the person moves it; KAS still moves a call the model starts in the background.
+    the person moves it. KAS's shell tool then takes no ``start_in_background`` either,
+    so the model can start no job itself.
     """
     if enabled:
         return {SETTING_KEY: {"enabled": True, "autoMoveToBackground": auto_move}}
@@ -208,11 +211,24 @@ async def kas_jobs_on(runtime: Any, session_key: str, agent: str) -> bool:
             on = await asyncio.to_thread(session_gets_jobs, session_key, agent, caps)
         except Exception:  # noqa: BLE001 -- unread means off
             logger.debug("KAS background jobs: setting unreadable; off", exc_info=True)
-    # The operating contract says how jobs behave only where this start stated them on.
-    # It tells a chat how to tell its person about a job; a run that reads its own
-    # jobs answers when they end, so it keeps today's contract.
-    bt.record_session_jobs(session_key, on and not run_reads_jobs(session_key))
+    # The operating contract says how jobs behave only where this start stated them on
+    # with long calls moving to jobs (``background_job_contract``). The start's request
+    # reads the same record (:func:`moves_long_calls`), so both follow one read of the
+    # person's Auto background switch.
+    stated: JobsStated = on
+    if on and not await asyncio.to_thread(auto_background_on, session_key):
+        stated = MOVED_JOBS
+    bt.record_session_jobs(session_key, stated)
     return on
+
+
+def moves_long_calls(session_key: str) -> bool:
+    """Whether the last start for *session_key* stated ``autoMoveToBackground`` on.
+
+    From the start's own record (:func:`kas_jobs_on`); a missing record reads as on,
+    the default, as :func:`auto_background_on` does.
+    """
+    return bt.session_jobs_record(session_key) != MOVED_JOBS
 
 
 def starts_wake_turn(msg: Any) -> bool:
@@ -303,11 +319,18 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             if reason is not None:
                 bt.STORE.note_wake_reason(session_id, reason)
             return False
+        read = _read_notice(update)
+        if read is not None:
+            held_job_notices.note_read(session_id, read)
+            return False
         if is_turn_end(msg):
             bt.STORE.note_turn_end(session_id, msg)
             bt.STORE.note_wake_running(session_id, False)
+            held_job_notices.note_turn_boundary(session_id)
             return False
         start = _turn_start_of(msg)
+        if start is not None:
+            held_job_notices.note_turn_boundary(session_id)
         if start == "wake":
             if bt.STORE.note_wake_start(session_id, msg):
                 # From here the engine runs a turn no message opened, whoever reads
@@ -328,16 +351,38 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
 
 
 def _notification_row(session_id: str, update: dict[str, Any]) -> bool:
-    """A job's end notification row (``_meta.kiro.notification.jobId``); its text unread."""
+    """A job's end notification row (``_meta.kiro.notification.jobId``); its text unread.
+
+    A row KAS holds for the running turn (``bufferOnly``) is kept in
+    ``agent_sdk.held_job_notices`` until that turn reads it (:func:`_read_notice`).
+    """
     from kiro_crew.acp import kas_wire
 
     kiro = kas_wire.kiro_meta(update) or {}
     note = kiro.get("notification")
-    job_id = bt.plain_id(note.get("jobId")) if isinstance(note, dict) else None
+    if not isinstance(note, dict):
+        return False
+    job_id = bt.plain_id(note.get("jobId"))
     if job_id is None:
         return False
     bt.STORE.note_wake_notification(session_id, job_id)
+    if note.get("bufferOnly") is True:
+        # Held for the running turn, which reads it at its next model call. The record
+        # keeps only an id the job store would, and counts one it does not.
+        held_job_notices.note_held(session_id, note.get("notifyId"))
     return True
+
+
+def _read_notice(update: dict[str, Any]) -> str | None:
+    """The id a ``steering_injected`` frame says the running turn read, else None."""
+    from kiro_crew.acp import kas_wire
+
+    if update.get("sessionUpdate") != "session_info_update":
+        return None
+    kiro = kas_wire.kiro_meta(update) or {}
+    if kiro.get(kas_wire.FIELD_KIND) != kas_wire.KIND_STEERING_INJECTED:
+        return None
+    return bt.plain_id(kiro.get("messageId"))
 
 
 def _job_update(session_id: str, params: dict[str, Any], runtime_tag: str) -> None:
@@ -406,6 +451,7 @@ __all__ = [
     "chat_kind",
     "is_bot_thread",
     "auto_background_on",
+    "moves_long_calls",
     "jobs_settings",
     "observe_frame",
     "run_reads_jobs",

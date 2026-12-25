@@ -394,7 +394,12 @@ def test_moved_tool_rules_live_in_their_own_descriptions() -> None:
         ),
         "artifact_folder_delete": (r"count.*consent to the permanent deletion",),
         "deploy_artifact": (r"PREVIEW-ONLY", r"artifact-deploy skill"),
-        "wait": (r"60-1800s", r"end reason", r"ended deliberately"),
+        "wait": (
+            r"60-1800s",
+            r"end reason",
+            r"ended deliberately",
+            r"Not for a background job of your own or a sub-agent",
+        ),
         "register_hook": (r"before ending a session",),
     }
     for tool, patterns in expected.items():

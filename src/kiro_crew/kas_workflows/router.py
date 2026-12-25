@@ -1811,6 +1811,15 @@ _TURN_STARTER: TurnStarter | None = None
 _HOOKS: DashboardHooks | None = None
 
 
+def is_open_ask(key: str) -> bool:
+    """Whether this process holds the step ask *key* for an agent that still runs. A key is
+    made for one ask of one process, so after a restart the step asks again under another."""
+    if (r := _ROUTER) is None:
+        return False
+    ask = r._pending.get(key) or r._sweeping.get(key) or r._questions.get(key)
+    return ask is not None and _alive(ask.runtime) is not None
+
+
 def install_dashboard_hooks(hooks: DashboardHooks | None) -> None:
     """Install the dashboard hooks without creating the router (see :func:`dashboard_hooks`)."""
     global _HOOKS
@@ -1834,7 +1843,8 @@ def dashboard_hooks(state: Any) -> DashboardHooks:
             "approval",
             title,
             body,
-            meta={**dict(meta), "slot": slot_key, "kas_ask": key},
+            meta={**dict(meta), "slot": slot_key},
+            kas_ask=key,
             url=f"/chat?slot={quote(slot_key, safe='')}",
             channel="system.approval",
             publisher_session=slot_key,

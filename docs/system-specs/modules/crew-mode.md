@@ -2046,7 +2046,10 @@ restart does not free it -- in `crew_pause.holds_slot`, the session-create refus
 and the paused-root Continue refusal. Hidden wakes wait: `mate_thread_wakes._flush`
 takes nothing while the thread is held (`wake_held`), a goal-setup nudge waits on
 the same hold (`goal_setup`), `mate_welcome.dispatch_hidden_turn` starts nothing, an
-app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. Its
+app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. What
+asks `wake_held` waits while that Resume runs too (`crew_pause.resume_running`), so the stopped turn is
+continued before them, and the flush is scheduled when the route ends, also when it was
+cancelled or failed. Its
 Heartbeat and goal check-ins record `skipped: the Bot is paused`
 (`goal_reminder.fire`), and a schedule that runs as this Bot alone skips too,
 leaving its last outcome and failure count as they were (`learn-cron-dashboard`);
@@ -4423,6 +4426,16 @@ view: a stage opened for another of its sessions closes the older one.
   `[OPTIONS:]` line rather than an `ask_question` card, and take no answer as
   "not now" (a reversible step goes ahead on the safe default and is noted on
   the Dashboard tab; an irreversible one is left and recorded there as waiting).
+  Before any thread check, right after the pause check, a Heartbeat wake starts
+  the Bot page's own refresh jobs (`dashboard/page_refresh.run_page_refresh`):
+  each enabled script cron whose installer key is
+  `dashboard-refresh:<slug>:<type>` (matched by that key alone) that its fire-time
+  check would run (`page_refresh.run_refusal`), through
+  `CronService.trigger_run` (a job with a run in flight is left to it). Their
+  `ctx.crew_log_append` records reach the page through the `custom` fold with no
+  model turn, so the page is current even on a wake that skips as busy or ends
+  quietly. A script cron of the Bot's without that key keeps its own schedule;
+  an unreadable cron list starts nothing and never fails the wake.
   The quiet end is admitted on that turn because a hidden turn is opened by the
   gateway (`_turn_actor="gateway"`, no user, channel or self-wake origin), and
   `session_directive_apply._nothing_to_do` refuses it only on a turn a person or
@@ -5123,7 +5136,9 @@ an error row), and the live `streaming` row. No `tool` row is drawn, a
 `spawn_run` launch included: a Bot's chat runs on its conductor, which
 hands work to worker sessions and starts no sub-agents ("Conductor and
 worker" below), so delegated work shows as those sessions in the sidebar
-(the 2026-10-17 crewmate-chat decision entry).
+(the 2026-10-17 crewmate-chat decision entry). What a call offers the person
+is drawn without its row: the live browser and Computer Use cards, and an MCP
+App (`components/chat/crewmateLiveCards.tsx`, "Bot chat" in `mcp-apps.md`).
 Runtime `notice` rows and
 compaction status cards are hidden rather than removed from history. When the
 filter leaves NOTHING to draw although the transcript is not empty (a patroller
@@ -5307,7 +5322,9 @@ keeps the same order: a send that waits behind a live turn
 (not marked interrupted, the reply goes on) and writes the person's user row at
 send time, and the drain reuses that row (`reusable_row`) instead of writing
 one after the whole reply -- so the turn-end reconcile and a reload read the
-order the chat drew live. The send also records the row's durable position, so
+order the chat drew live. The drain writes the time that turn begins on the row
+(`stamp_turn_began`, `meta.queuedTurnBeganAt`), since the order of the rows does not
+say which reply answers it. The send also records the row's durable position, so
 a row the capped live window evicts during a long reply is still reused (it is
 already in the transcript) instead of being written a second time. Its echo takes the queued bubble's place and key
 (`reconcileOptimisticEcho`). No row is written for a send that starts its turn
@@ -6801,7 +6818,10 @@ the thread's own turn task, so a report is delivered once, never twice; pending
 reports live in memory. The same flush delivers the refs an installed app sent
 the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
 [app-kit-platform](app-kit-platform.md) §32c) as one turn with crew-log actor
-`app`, after an owed upgrade notice and after the reports. While the app is stopping
+`app`, after an owed upgrade notice and after the reports. The refs of the machine
+owner's own program wait there too, under a name no app can have, and run as their own
+turn ([learn-cron-dashboard](learn-cron-dashboard.md), "Waking a Bot in its own chat").
+While the app is stopping
 (`mate_welcome.app_is_stopping`) no hidden turn starts and reports stay pending.
 A person's Stop holds the thread the same way: `POST /api/chat/slots/{slot}/stop`
 without an app token marks it (`hold_after_stop`, `_mate_stop_holds`, in memory),
@@ -7062,7 +7082,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   record: a turn that starts first (the user's message, a queued one) takes it, and
   then none starts, so an output never has two. It waits a second, so runs that end
   together share a turn, and until the chat is idle: no turn, queued message, open
-  approval or question, sub-agent holding messages, or Pause. A person's Stop holds
+  approval or question (a card its turn went on without is not one), sub-agent holding
+  messages, or Pause. A person's Stop holds
   the runs sent before it, in every tab of the session and with or without a turn
   running (`terminal_run_wake.hold`, a mark on the `Run` each terminal tab keeps from
   its opening); the person's next message in the dashboard

@@ -197,12 +197,13 @@ def post_compaction_parts(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
+    from kiro_crew.agent_files import TOOL_LESS_AGENT_NAMES
     from kiro_crew.agent_sdk.capabilities import capabilities_for
     from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
 
     # The blocks session start counts against the model-safe ceiling are added as
     # protected, so :func:`store_admission.refit_lessons` holds them to it the same way.
-    blocks = _budgets.ContextParts()
+    blocks = _budgets.ContextParts(recalls=agent not in TOOL_LESS_AGENT_NAMES)
     parts = blocks.parts
     _essentials = essentials
     if session_key:
@@ -306,7 +307,7 @@ def post_compaction_parts(
     ):
         memory = builder.get_memory_for(workspace, memory_store)
         blocks.append_required(ctx._neutralize_structural_markers(memory.activity_index()))
-        blocks.append_required(
+        blocks.append_memory_tools(
             "[Memory tools] Call memory_recall with specific keywords for prior facts and tasks.\n"
         )
     _inject, _globs = ctx._skills_injection_plan(
@@ -1242,6 +1243,14 @@ SUGGEST_FOLLOWUP_GUIDANCE = (
     "worker-report, wake or other automated turn, do not call it.)"
 )
 
+#: Added to the ``[OPTIONS:]`` paragraph while Smart notification is
+#: on (``notifications.inbox``), after its last sentence and before its closing ")".
+OPTIONS_BRIEF_SENTENCE = (
+    " Before the tag, say why the person is needed, which choice you recommend and"
+    " why, and what each choice leads to later: they may read it in the"
+    " notification center with no other context."
+)
+
 
 def interactive_guidance(
     *,
@@ -1279,7 +1288,15 @@ def interactive_guidance(
 
     _interactive_guidance: list[str] = []
     if interactive:
-        _interactive_guidance.append(OPTIONS_REMINDER)
+        from kiro_crew.notifications import inbox
+
+        # Smart notification lists the reply in the notification centre, where the
+        # person reads it with no context: the reply before the tag is the brief.
+        _interactive_guidance.append(
+            f"{OPTIONS_REMINDER[:-1]}{OPTIONS_BRIEF_SENTENCE})"
+            if inbox.enabled()
+            else OPTIONS_REMINDER
+        )
         if conductor_thread:
             from kiro_crew import agent as agent_mod
 

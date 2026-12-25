@@ -164,7 +164,6 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
     _send_harness_command,
-    _sweep_stale_permissions,
     api_chat,
 )
 from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
@@ -282,6 +281,10 @@ from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     _composer_locked_answer,
     _send_id_of,
     _settle_send_race,
+    _wait_over_refusal,
+    late_wait_over_refusal,
+    retire_answered_card,
+    steered_answer,
 )
 from kiro_crew.dashboard.chat_api.session_relaunch import (  # noqa: F401
     _report_reload_respawn,
@@ -304,6 +307,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     _shared_crew_teammate,
     _still_owning,
     _sweep_pending_approvals,
+    _sweep_stale_permissions,
     api_chat_mode,
     apply_approval_mode,
     deny_session_approval_caller,
@@ -687,6 +691,7 @@ from kiro_crew.dashboard.request_priority import owner_start_priority  # noqa: F
 from kiro_crew.dashboard.session_approval_refusal import (  # noqa: F401 -- read by chat_api.slot_approval
     session_approval_refusal,
 )
+from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SessionFolderError,
     create_session_folder,
@@ -964,6 +969,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         "noteId",
         "noteRowFor",
         CARD_ORIGIN_META_KEY,
+        DELIVERY_ID_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,
@@ -1040,7 +1046,9 @@ _DEFERRED_PLAIN_CREATE_KNOWN_KEYS = frozenset(
 )
 
 
-def _unblock_pending_waits(state: DashboardState, slot: _ChatSlot) -> None:
+def _unblock_pending_waits(
+    state: DashboardState, slot: _ChatSlot, *, keep_open_cards: bool = False
+) -> None:
     """Unblock EVERY thing a stop/interrupt could leave the runner waiting on.
 
     Two independent blocking waits exist per slot and both must be released or
@@ -1061,9 +1069,12 @@ def _unblock_pending_waits(state: DashboardState, slot: _ChatSlot) -> None:
     which permission cards the stop rejected (``stop_retires_approval``): only the
     tab whose composer pressed Stop clears its own, and there Stop all stops the
     turn from the sub-agent chip.
+
+    *keep_open_cards* leaves an approval card no turn waits on any more, and the late
+    answers, to a conversation that goes on (:func:`_reset_slot_session`).
     """
     waiting = waiting_permission_cards(state, slot)
-    _reject_pending_approvals(slot)
+    _reject_pending_approvals(slot, keep_open_cards=keep_open_cards)
     retire_stopped_cards(state, slot, waiting)
     cancelled = state.cancel_questions_for_slot(slot.key)
     if cancelled:
@@ -1138,7 +1149,10 @@ async def _reset_slot_session(
     from kiro_crew.dashboard.warm_task_brief import cancel_warm_task_brief
 
     cancel_warm_task_brief(state, slot.key)
-    _unblock_pending_waits(state, slot)
+    # The next session resumes this conversation, so an approval card whose turn already
+    # went on is still about its work. A conversation that is dropped closes them itself
+    # (``stop_report_hold.drop``).
+    _unblock_pending_waits(state, slot, keep_open_cards=True)
     if _test_interleave is not None:
         # The near side of the pop. Every teardown in the process funnels through
         # this one await, and the pop is what decides a race between two of them,
@@ -1266,7 +1280,16 @@ _SESSION_START_REPEAT_REFUSAL_AT = 2
 #: ``website/src/pages/chat/RecoveryCard.tsx`` (``recovery`` and
 #: ``user_replay`` continue the same turn and are deliberately absent).
 _TURN_OPENING_INJECT_KINDS = frozenset(
-    {"cron", "synthesis", "workflow", "heartbeat", "resource", "subagent_health", "terminal_run"}
+    {
+        "cron",
+        "synthesis",
+        "workflow",
+        "heartbeat",
+        "resource",
+        "subagent_health",
+        "terminal_run",
+        "approval_answered",
+    }
 )
 
 

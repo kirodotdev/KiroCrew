@@ -445,6 +445,34 @@ def app_endpoint_allowed(
     return False
 
 
+#: The separator of a URL path (never a filesystem path), as the router splits it.
+_URL_PATH_SEP = "/"
+
+
+def api_entry_errors(app_name: str, entries: list[str]) -> list[str]:
+    """Refuse a ``permissions.api`` prefix entry that names fewer than two path
+    segments before its first ``*``.
+
+    ``dashboard.token_auth_app_scope._api_pattern_matches`` reads such an entry
+    (``*``, ``/*``, ``/api``, ``/api/*``, ``/api*``, ``/a*``, ``/*/*``) as a grant of
+    every dashboard route. An ``=`` exact entry names one path and is kept, and so is
+    an inner one-segment ``*`` after two literal segments (``/api/crons/*/enable``).
+    """
+    errors: list[str] = []
+    for entry in entries:
+        pattern = entry.strip()
+        # A blank entry matches nothing at runtime, and an ``=`` entry names one path.
+        if not pattern or pattern.startswith("="):  # EXACT_API_ENTRY_MARK
+            continue
+        literal = pattern.split("*", 1)[0]
+        if len([seg for seg in literal.split(_URL_PATH_SEP) if seg]) < 2:
+            errors.append(
+                f"permissions.api entry {entry!r} covers too wide a prefix: name at "
+                f"least two path segments before any '*', such as '/api/apps/{app_name}/*'"
+            )
+    return errors
+
+
 #: Bounds for top-level config ownership declarations. These mirror the generic
 #: foreign-manifest container and key bounds in ``apps.plugin_import`` so every
 #: manifest-facing parser retains the same maximum amount of untrusted input.
@@ -763,6 +791,7 @@ class AppManifest:
         # UI overlay validation
         errors.extend(self.ui.frame_source_errors())
         errors.extend(self.permissions.list_errors())
+        errors.extend(api_entry_errors(self.name, self.permissions.api))
         seen_overlay_ids: set[str] = set()
         for overlay in self.ui.overlays:
             if not overlay.id:

@@ -1206,6 +1206,22 @@ class TestContextBuilder:
         msg, hook = builder.build_message("deploy app", is_new_session=False)
         assert "[CURRENT USER REQUEST -- respond to this]\n[DEPLOY]" in msg
 
+    def test_message_hooks_off_adds_nothing(self, tmp_path):
+        from kiro_crew.hooks import HOOK_PASSTHROUGH, TransformHook
+
+        transform = TransformHook(pattern="deploy", prefix="[DEPLOY]", suffix="Be quick.")
+        rule = ContextRule(triggers=["app"], context="Use pipeline tool.")
+        for config in (HooksConfig(transforms=[transform]), HooksConfig(context_rules=[rule])):
+            builder = ContextBuilder(
+                memory=MemoryStore(workspace=tmp_path / "ws"),
+                skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+                hooks=HookManager(config),
+            )
+            plain, hook = builder.build_message("deploy app", False, message_hooks=False)
+            assert hook.action == HOOK_PASSTHROUGH
+            assert plain != builder.build_message("deploy app", False)[0]
+            assert not [added for added in ("[DEPLOY]", "quick", "pipeline") if added in plain]
+
     def test_dashboard_cross_session_removed(self, tmp_path):
         """Cross-tab context injection is removed -- sibling sessions never leak."""
         from kiro_crew.history import ConversationLog

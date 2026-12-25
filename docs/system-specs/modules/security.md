@@ -3181,7 +3181,7 @@ An authorization policy is accepted only when its canonical authorizations map
 verifies under a key derived from the dashboard token-signing secret
 (`token_signing.key`) under its own purpose label, the same file-less shape as
 `mirror_admission._purpose_key`. No key is stored, and nothing is minted at boot.
-That secret is hidden from every sandbox tier, so an agent cannot compute the key.
+On Linux and macOS that secret is hidden from every sandbox tier, so an agent cannot compute the key. On Windows, unless the agent runs under a harness with the Windows credential mask (Low integrity), its account can read `token_signing.key` and the policy folder, and mediation keeps the value from the model, not from a steered agent; `kirocrew secrets authorize` prints that limit after each authorization on Windows.
 The root is read through `token_secret.get_persisted_secret()`, never the loader's
 ephemeral fallback: when `token_signing.key` cannot be read or persisted,
 `kirocrew secrets authorize` refuses and publishes nothing (a signature from a
@@ -7912,6 +7912,16 @@ feature does not widen or change:
   `@workspace` tools are never pre-authorized past Kiro Crew's own gate
   (`platform.governance.may_skip_gate` answers False for both; for `@connected-computer-*`
   while the preview is on, the only time such a server is mounted).
+
+### Installed-app reach
+
+Each rule below refuses one case an installed app could reach, and leaves the owner's and the agent's use as it was.
+
+- **Billing usage.** `/api/usage/kiro` and `/api/usage` answer an app token 404 with a SEL `app_isolation` row (operation `usage_kiro`), as `/api/usage/series` and the wrapped route do, before the cache is read; an app still reads its own turns from `/api/usage/turns` (`test_usage_app_isolation.py`).
+- **Wide `permissions.api` entries.** `AppManifest.validate` refuses an entry with fewer than two literal path segments before its first `*` on install, update and self-managed registration (entries the sealed approval record does not hold yet) (app-kit-platform.md § scoped frontend HTTP transport; `test_app_manifest_api_entries.py`).
+
+- **Outbox reads.** `GET /api/outbox` and `GET /api/outbox/{filename}` first ask `require_owner_for_dashboard_caller` (`outbox.list`, `outbox.download`): a dashboard session that is neither the owner nor an admitted Shared Crew teammate (a messaging allow-list link) gets 403 `owner_only` before any file is read or listed. A teammate, a pane-relayed request, an app token (under its manifest scope) and an internal caller pass and meet the content scan as before; the owner's reads, flagged files and Range included, are unchanged. Files carry no per-file owner yet, so an app token that may read `/api/outbox` still sees every file (`test_outbox_owner_gate.py`).
+- **Teammate owner-gate wording.** "Owner dashboard only" in `route_access.py` and the deny-scope, decision-consent and MCP-server-write docstrings mean the owner gate, which an admitted Shared Crew teammate passes; "Machine owner only" means the host owner (route-access.md; `test_teammate_owner_gate_docs.py`). Whether a teammate keeps those writes is an open design question.
 
 ### Suspicious Bash Patterns (`security/`)
 
