@@ -67,6 +67,23 @@ def test_an_uninstalled_apps_name_is_forgotten_once_its_rows_are_gone(tmp_path, 
     assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 2, "recording": False}
 
 
+def test_a_name_published_while_forgetting_is_kept(monkeypatch):
+    _scan(monkeypatch, {"app-a": "1.0.0"})
+    assert not app_consent.forget(["app-a"], lambda app: False)  # installed again meanwhile
+    assert "app-a" in app_consent._named
+
+
+def test_a_pass_that_did_not_scan_forgets_nothing(tmp_path, monkeypatch):
+    """With no app declaring telemetry the pass reads no install record, so it cannot tell
+    a shipped built-in (named, no folder) from a removed app: it forgets nothing."""
+    _scan(monkeypatch, {"app-a": "1.0.0"})
+    _scan(monkeypatch, {})
+    monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **kw: [])
+    monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda app: tmp_path / app)
+    ae.drain_once()
+    assert "app-a" in app_consent._named
+
+
 def test_an_installed_or_named_app_keeps_its_name(tmp_path, monkeypatch):
     _live_epoch()
     _scan(monkeypatch, {"app-a": "1.0.0", "app-b": "1.0.0"})
@@ -111,13 +128,17 @@ def test_a_failed_personal_scan_leaves_each_kept_personal_id_unknown(monkeypatch
     that app is told no token and counted under no id until a scan reads it."""
     monkeypatch.setattr(fu, "_personal_ids_decided", True)
     monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    when = "2026-12-01T00:00:00Z"
     monkeypatch.setattr(
         "kiro_crew.metrics.personal_app_ids.personal_installs",
-        lambda public: PersonalInstalls({"notes": "2026-12-01T00:00:00Z"}),
+        lambda public: PersonalInstalls({"notes": when, "moved": when}),
     )
     monkeypatch.setattr(
         "kiro_crew.metrics.personal_app_ids.ids_for",
-        lambda installs: {"notes": "personal.0123456789abcdef"},
+        lambda installs: {
+            "notes": "personal.0123456789abcdef",
+            "moved": "personal.fedcba9876543210",
+        },
     )
     _scan(monkeypatch, {"weather": "1.0.0"})
     assert fu.app_identity_known("notes") and ae._label("notes") == "personal.0123456789abcdef"
@@ -126,8 +147,9 @@ def test_a_failed_personal_scan_leaves_each_kept_personal_id_unknown(monkeypatch
         raise OSError(errno.EIO, "apps folder not listed")
 
     monkeypatch.setattr("kiro_crew.metrics.personal_app_ids.personal_installs", unlisted)
-    _scan(monkeypatch, {"weather": "1.0.0"})
+    _scan(monkeypatch, {"weather": "1.0.0", "moved": "1.0.0"})  # moved: now a store install
     assert not fu.app_identity_known("notes") and not fu.app_record_read("notes")
+    assert fu.app_record_read("moved") and ae._label("moved") == "moved"  # this scan says so
     # A public id the scan confirmed still names its app, so the drain still counts it.
     assert fu.app_record_read("weather") and ae._label("weather") == "weather"
 

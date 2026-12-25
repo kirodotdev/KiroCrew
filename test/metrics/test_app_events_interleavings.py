@@ -579,7 +579,8 @@ class _World:
         kept = set(ae._ATTEMPTS) | set(ae._GAVE_UP) | set(ae._STRAYS)
         if kept - {ae.inbox_key(d) for d in self.apps.values()}:
             self.flag("I4", "drain state kept for an uninstalled app")
-        if (set(app_consent._named) | set(app_consent._moves)) - set(self.apps):
+        removed = (set(app_consent._named) | set(app_consent._moves)) - set(self.apps)
+        if any(fu.app_identity_known(app) for app in removed):  # unknown waits for a read
             self.flag("I4", "consent epoch keeps a name for an uninstalled app")
 
     # -- one run ----------------------------------------------------------------------

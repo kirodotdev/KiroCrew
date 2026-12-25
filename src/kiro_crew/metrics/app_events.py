@@ -1002,12 +1002,16 @@ def _forget_removed(app_root: Callable[[str], Path]) -> None:
     """Let the consent epoch forget the kept name and move count of each app with no public
     name now whose folder (*app_root* of the app) holds no install and nothing its old token
     could count (:func:`_forgettable`), so what it keeps is bounded by the apps and app
-    folders there are. A shipped built-in keeps its name: it has one without a folder."""
+    folders there are. Call only after a scan of the install records succeeded: a shipped
+    built-in keeps its name because that scan names it, though it has no folder."""
     from kiro_crew.metrics import app_consent
+
+    def gone_now(app: str) -> bool:
+        return _label(app) is None and feature_usage.app_identity_known(app)
 
     gone = []
     for app in app_consent.named_apps():
-        if _label(app) is not None:
+        if not gone_now(app):
             continue
         try:
             root = app_root(app)
@@ -1016,7 +1020,7 @@ def _forget_removed(app_root: Callable[[str], Path]) -> None:
             continue
         if _forgettable(root):
             gone.append(app)
-    if gone and app_consent.forget(gone):
+    if gone and app_consent.forget(gone, gone_now):
         app_consent.persist()
 
 
@@ -1030,12 +1034,14 @@ def drain_once() -> int:
     except Exception:
         logger.debug("app telemetry drain: listing failed", exc_info=True)
         return 0
+    scanned = False
     if any(isinstance(a.get("manifest"), dict) and "telemetry" in a["manifest"] for a in apps):
         # The app labels, read now: the first pass can run before anything else filled them,
         # and an app counted as private then would lose its lines for good. A failed read
         # skips the pass, so the files wait.
         if feature_usage.refresh_public_app_ids() is None:
             return 0
+        scanned = True
     recorded = 0
     drained: set[str] = set()
     listed: set[str] = set()
@@ -1061,7 +1067,10 @@ def drain_once() -> int:
         recorded += drain_app(name, root / "data", spec, app_root=root)
     _prune(drained, listed)
     try:
-        _forget_removed(app_dir)
+        # shortcut: only a pass that scanned forgets, so with no app declaring telemetry the
+        # epoch keeps removed apps' names until its next renewal; scan here too if that grows.
+        if scanned:
+            _forget_removed(app_dir)
     except Exception:
         logger.debug("app telemetry drain: removed apps not forgotten", exc_info=True)
     return recorded

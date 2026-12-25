@@ -243,13 +243,17 @@ def named_apps() -> frozenset[str]:
         return frozenset(_named) | frozenset(_moves)
 
 
-def forget(apps: Iterable[str]) -> bool:
+def forget(apps: Iterable[str], still_gone: Callable[[str], bool]) -> bool:
     """Drop the kept name and move count of each of *apps*: uninstalled, with no queued line
-    left that its old token could count. Whether anything was dropped; then :func:`persist`.
-    Its next install starts at no move, as an app never named does."""
+    left that its old token could count. *still_gone* is asked again under the lock names
+    are published under, so a name published meanwhile is kept. Whether anything was
+    dropped; then :func:`persist`. Its next install starts at no move, as an app never
+    named does."""
     changed = False
     with _lock:
         for app in apps:
+            if not still_gone(app):
+                continue
             changed = _named.pop(app, None) is not None or changed
             changed = _moves.pop(app, None) is not None or changed
     return changed

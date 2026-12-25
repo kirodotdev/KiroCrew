@@ -471,7 +471,7 @@ def refresh_public_app_ids() -> dict[str, str] | None:
                 # The personal scan failed: a kept id may be another install's now (a
                 # reinstall under the same name), so each stays unknown until a scan reads it.
                 # The public names this scan confirmed stay known, so their moves still count.
-                personal_unread = personal_unread | frozenset(_personal_app_ids)
+                personal_unread |= frozenset(a for a in _personal_app_ids if a not in ids)
             elif _personal_app_ids:
                 _personal_app_ids = {}
             _unread_app_ids = unread | personal_unread
