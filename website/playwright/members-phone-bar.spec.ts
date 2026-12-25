@@ -82,6 +82,12 @@ async function stubInstances(page: Page, crews: (typeof CREW)[]) {
 interface Box { left: number; right: number; top: number; bottom: number }
 
 /** The bar's boxes: the name chip, and each visible control's touch target and drawn box. */
+/** The trail's opener that mounts with the Bot's chat: the search opener, or,
+ *  while bot messaging (on by default) shows the Bot's home channel, the switch to
+ *  its working transcript. */
+const trailOpener = (page: Page) =>
+  page.getByTestId('member-header-search').or(page.getByTestId('bot-home-transcript-toggle'))
+
 async function barBoxes(page: Page) {
   return page.evaluate((hit) => {
     const box = (el: Element) => {
@@ -136,9 +142,9 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
           await expect(pill).toBeVisible({ timeout: 20_000 })
           await expect(page.getByTestId('member-pill-name')).toHaveText(name)
           // Every control either side must be on screen before the boxes mean
-          // anything: the search opener mounts with the Bot's chat, after the bar.
+          // anything: the trail's opener mounts with the Bot's chat, after the bar.
           await expect(page.getByTestId('member-back')).toBeVisible()
-          await expect(page.getByTestId('member-header-search')).toBeVisible()
+          await expect(trailOpener(page)).toBeVisible()
           await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
           if (remote) await expect(page.locator('.tb-crew-active-chip')).toBeVisible()
           // The pinned chip is in the row even when it has no room on screen.
@@ -191,7 +197,7 @@ test.describe('phone bar at 320x740, stable order', () => {
     await page.goto(`/members?member=${encodeURIComponent(name)}`)
     await expect(page.getByTestId('member-identity-pill')).toBeVisible({ timeout: 20_000 })
     await expect(page.getByTestId('member-back')).toBeVisible()
-    await expect(page.getByTestId('member-header-search')).toBeVisible()
+    await expect(trailOpener(page)).toBeVisible()
     await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
     // Local, then the pins, all in the row and all past its edge.
     await expect(page.locator('[data-testid="topbar-lead"] [data-testid="crew-chip-row"] button')).toHaveCount(3)
@@ -226,7 +232,7 @@ async function pinnedCrewsClearTheStack(page: Page, request: APIRequestContext, 
   await page.goto(`/members?member=${encodeURIComponent(name)}`)
   await expect(page.getByTestId('member-identity-pill')).toBeVisible({ timeout: 20_000 })
   await expect(page.getByTestId('member-back')).toBeVisible()
-  await expect(page.getByTestId('member-header-search')).toBeVisible()
+  await expect(trailOpener(page)).toBeVisible()
   await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
   const row = page.locator('[data-testid="topbar-lead"] [data-testid="crew-chip-row"]')
   await expect(row.locator('button')).toHaveCount(count)
