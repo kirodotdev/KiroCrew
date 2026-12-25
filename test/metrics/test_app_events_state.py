@@ -561,6 +561,7 @@ def test_a_rebuild_after_a_detach_with_the_same_endpoints_keeps_the_epoch(monkey
         "_consent_checked_at",
         "_check_in_flight",
         "_build_generation",
+        "_ever_built",
     ):
         monkeypatch.setattr(provider, name, getattr(provider, name))
     with provider._lock:
@@ -580,6 +581,7 @@ def test_a_rebuild_after_a_detach_with_the_same_endpoints_keeps_the_epoch(monkey
     built = _Build(MetricsRecorder(None), None, True, None, ("same",), True, False, "abc")
     monkeypatch.setattr(provider, "_build_recorder", lambda: built)
     monkeypatch.setattr(app_consent, "persist", lambda **_: None)
+    monkeypatch.setattr(fu, "set_personal_ids_wanted", lambda wanted: None)
     provider._consent_worker(provider._build_generation)
     app_consent.refresh()
     assert app_consent.current()[0] == epoch

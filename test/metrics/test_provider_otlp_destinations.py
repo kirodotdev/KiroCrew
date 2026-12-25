@@ -547,4 +547,8 @@ class TestExportKey:
             _install(_StubProvider(supplied))
             assert get_recorder().enabled is True
             reset_for_testing()
-        assert keys[0] == keys[1] != ""
+        attached = provider_mod.PeriodicExportingMetricReader
+        monkeypatch.setattr(provider_mod, "_build_otlp_reader", lambda dest, cfg, **_: attached())
+        _install(_StubProvider((first, second)))  # now the second one attaches too
+        assert get_recorder().enabled is True
+        assert keys[0] == keys[1] != "" and keys[2] != keys[0]
