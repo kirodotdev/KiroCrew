@@ -174,6 +174,8 @@ class _TerminalSession:
     run_editor_reading: bool = False
     #: Whether the shell read at its prompt when ``run_output_next`` was recorded.
     run_editor_reading_at_next: bool = False
+    #: A slow browser held the reader up then: more was printed than was read.
+    run_typed_behind: bool = False
     #: Ctrl-Z was typed after the command, or its end mark says it was stopped: a prompt
     #: then may leave it suspended.
     run_suspended: bool = False
@@ -251,8 +253,11 @@ def run_editor_open(sess: _TerminalSession) -> bool:
     """Whether the tab's shell took the command and reads a line again now.
 
     A shell that writes bracketed-paste marks says so with them, too: a command it has
-    not taken yet waits at a prompt that is reading.
+    not taken yet waits at a prompt that is reading. Not known while a slow browser holds
+    the reader up: those marks may be old.
     """
+    if sess.output_busy:
+        return False
     said = sess.run_editor_reading if sess.run_output_accepted else sess.run_line_ended
     return said and line_editor_reading(sess)
 

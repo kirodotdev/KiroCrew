@@ -60,7 +60,7 @@ class _Sess:
         self.run_editor_reading = False
         self.run_editor_reading_at_next = False
         self.run_editor_reading_at_close = False
-        self.run_suspended = False
+        self.run_suspended = self.run_typed_behind = False
         self.run_output_typed_at = b""
         self.shell = "/bin/bash"
         self.run: Any = terminal_run_wake.Run(None, f"dashboard:{chat_slot}", int)
@@ -1516,6 +1516,7 @@ def test_readline_is_told_from_read_by_the_terminals_mode(monkeypatch):
     try:
         sess = SimpleNamespace(master_fd=ours, shell="/bin/bash")  # wokeignore:rule=master
         # The command printed what a shell writes as it starts to read: paste on.
+        sess.output_busy = False
         sess.run_output_accepted = sess.run_editor_reading = True
         front = [True]
         monkeypatch.setattr(ts, "shell_in_front", lambda _sess: front[0])

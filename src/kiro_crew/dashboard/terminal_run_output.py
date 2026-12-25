@@ -605,7 +605,8 @@ async def collect(
         reading, raw = shown
         if to_end:
             # After Ctrl-Z the prompt is back and the command is only suspended.
-            if sess.run_suspended:
+            # What was read when a slow browser held the reader up may show an old prompt.
+            if sess.run_suspended or sess.run_typed_behind:
                 return False
             # A shell with no line editor (`dash`) shows only its prompt again.
             plain = child is not None and not (bash or marked or sess.run_output_accepted)

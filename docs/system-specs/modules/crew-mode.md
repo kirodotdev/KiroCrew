@@ -6967,7 +6967,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   (`run_lines_taken`), reads a new one after the last mark, has taken none since, and the
   output is quiet (its paste marks say so, Bash 5.1+). Output is not quiet, for this rule
   and the prompt's, while the PTY reader waits for a slow browser (`output_busy`), and the
-  quiet time starts again after it. Typing settles a run that has fewer (`_settle_run_end`): a key while the
+  quiet time starts again after it. A key typed in that time ends nothing by the prompt
+  (`run_typed_behind`): the prompt known then may be an old one. Typing settles a run that has fewer (`_settle_run_end`): a key while the
   shell's editor reads, or a line sent under a run of several lines, and no later mark
   completes it, since that may be a later command's. An answer typed into a running
   command of one line changes nothing: the next mark is its own. The output ends at the mark, so no

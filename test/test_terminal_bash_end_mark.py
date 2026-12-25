@@ -859,6 +859,20 @@ async def test_a_slow_browser_does_not_end_a_block_half_way(real_tab, monkeypatc
         assert (out.done, out.exit_code, sess.run_marks) == (True, 5, 2)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy,done", [(True, False), (False, True)])
+async def test_a_key_typed_while_the_browser_is_slow_ends_nothing(instant, monkeypatch, busy, done):
+    """The prompt known then is the one after the first line; the second may ask by now."""
+    monkeypatch.setattr(terminal, "line_editor_reading", lambda _: True)
+    sess = await _tab("echo early\nask\n")
+    first = _shown("echo early\n{off}early\n{0}{on}" + P)
+    await terminal._record_and_forward_terminal_output(sess, first)
+    sess.output_busy = busy
+    await _send(sess, "x")
+    sess.output_busy = False
+    assert (await _run(sess, "echo early\nask", monkeypatch)).done is done
+
+
 @real_bash
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", [LOOP3, "cat <<E\n1\n2\nE", "f() {\necho 1\necho 2\n}; f"])
