@@ -129,6 +129,17 @@ def test_browser_skills_say_when_listing_the_origin_will_not_help() -> None:
         assert found >= places, f"{skill.name} asks for a listing that will not help"
 
 
+def test_a_local_page_is_tried_before_it_is_called_unlisted() -> None:
+    """A chat is not shown the user's list, so a page it never tried is not refused.
+
+    The prompt and the skill say the same, or a chat that opened the skill would stop
+    trying again.
+    """
+    for text in (PROMPT.read_text(encoding="utf-8"), _flat(WEB_BROWSE)):
+        assert "Do not guess whether" in text and "try `navigate`" in text
+    assert "unless the user told you" not in _flat(WEB_BROWSE)
+
+
 def test_web_verify_bounds_the_frame_count() -> None:
     """The cap left the prompt; it has to be enforced somewhere."""
     body = WEB_VERIFY.read_text(encoding="utf-8")

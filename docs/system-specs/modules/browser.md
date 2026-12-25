@@ -2216,7 +2216,19 @@ web-component login form). The
 `{{BROWSER_BEGIN}}..{{BROWSER_END}}` section of `config/prompt.md` and every
 builtin skill that drove a browser (`web-browse`, `web-verify`, `web-preview`,
 `browser-auth`, and the rest) speak only of this tool; `browser-auth` is "take
-over to sign in".
+over to sign in". That section keeps the decision, gate, takeover and ref rules
+and an op index naming every op in `ops.OPS` (`test_prompt_compact_contract.py`);
+each op's mechanics are the tool's own description, which reaches the model whole
+once the tool is loaded (Claude Code 2.1.356 through `ToolSearch`, checked against
+a local mock). Claude Code with Tool Search off (`ENABLE_TOOL_SEARCH=false`, which
+Kiro Crew never sets) cuts an MCP description at 4,096 characters: the `read`,
+`fill`, `upload` and `wait_for` details sit before that cut, and the index keeps
+the args of each op whose signature sits past it (`tabs`, `set_appearance`,
+`resize`, `js`, `cdp`, `iframe_target`, `http_get`). Three are left out, as the
+prompt always left them: `dialog`, whose `dialog_open` refusal names its args
+when a dialog holds the page, and `reflex` and `ask`, whose arg tables only the
+description holds. The test computes the past-the-cut set from the description,
+so an op the description moves past the cut has to join the index.
 
 **What the outline walks.** A `display: contents` wrapper, and a 0 x 0 box that
 hides nothing (not `display: none` or `visibility: hidden`, no clipping overflow,
@@ -2639,9 +2651,11 @@ Chromium (`config_watch`); the person's own Chrome or Edge gets no mapping. The 
 loopback entries. The list is read fresh
 per call and fails closed to empty. The agent cannot extend it: `config.json` is
 read-only inside the sandbox and `PUT /api/dashboard/config` does not accept the
-key. Link and history landings are checked again before a page read, input or
-live-card follow with the same gate, so an unlisted private destination is blanked
-and refused rather than being operated through a link.
+key. Nothing shows a chat what the list holds, so the prompt's Browser section and
+the `web-browse` skill have the agent try `navigate` instead of guessing, and the
+refusal names the setting. Link and history landings are checked again before a
+page read, input or live-card follow with the same gate, so an unlisted private
+destination is blanked and refused rather than being operated through a link.
 
 The dashboard is refused under every name the gateway trusts as itself, not only
 its loopback port: a public URL whose origin (scheme, host, port, compared after

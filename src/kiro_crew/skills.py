@@ -27,6 +27,7 @@ import stat
 import sys as _sys
 import threading
 from collections import OrderedDict
+from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable, Iterator, Literal, NamedTuple
@@ -1319,6 +1320,7 @@ class SkillsLoader:
         discovery_only: bool = False,
         required_parts_out: list[str] | None = None,
         index_counts_out: dict[str, int] | None = None,
+        unlisted: Collection[str] = (),
     ) -> str:
         """Build a bounded directory over the agent's resolved available set.
 
@@ -1336,6 +1338,7 @@ class SkillsLoader:
             discovery_only=discovery_only,
             required_parts_out=required_parts_out,
             index_counts_out=index_counts_out,
+            unlisted=unlisted,
         )
 
     def _legacy_context(

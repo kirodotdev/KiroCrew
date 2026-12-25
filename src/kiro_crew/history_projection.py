@@ -162,6 +162,16 @@ def _reserialized(head: str) -> bytes | None:
         return None
 
 
+def _title_stored(key: str, fields: dict) -> None:
+    """Tell the running session of chat *key* that *fields*, just written, hold a title."""
+    if "title" in fields:
+        # Call-time import: an MCP helper loads this module on its first calls and may never
+        # store a title.
+        from kiro_crew.session_names import title_stored
+
+        title_stored(key)
+
+
 class SessionMetadataProjection:
     """Locked metadata mutation and permanent session deletion operations."""
 
@@ -557,6 +567,7 @@ class SessionMetadataProjection:
         )
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()
+        _title_stored(key, fields)
 
     def update_metadata_if(
         self,
@@ -634,6 +645,7 @@ class SessionMetadataProjection:
                 after_commit_under_lock()
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()
+        _title_stored(key, fields)
         return True
 
     def _update_metadata_locked(self, key: str, fields: dict, *, durable: bool = False) -> bool:

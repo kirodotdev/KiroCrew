@@ -399,10 +399,9 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_browser_windows,
 )
-from conftest_resets_channel_host import (  # noqa: E402,F401 -- bound for pytest and importers
-    _forget_channel_host_start,
-)
+from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
 from conftest_resets_channel_settings import _forget_channel_settings_build  # noqa: E402,F401
+from conftest_resets_channel_titles import _forget_channel_title_skips  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
 from conftest_resets_claude_program import _forget_found_claude  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
@@ -640,11 +639,10 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
 from conftest_resets_sel_client import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sel_route_clients,
 )
-from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
-    _reset_session_control_replays,
-)
+from conftest_resets_session_control import _reset_session_control_replays  # noqa: E402,F401
 from conftest_resets_session_health import _forget_session_health  # noqa: E402,F401
 from conftest_resets_session_mounts import _forget_session_workspaces  # noqa: E402,F401
+from conftest_resets_session_names import _forget_title_followers  # noqa: E402,F401
 from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_mcp_listing_logs,
     _forget_session_listing_memo,
