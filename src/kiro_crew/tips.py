@@ -1088,6 +1088,10 @@ def _parse_tips(
                 # LLM (including nested dicts) would bypass _redact_tips's
                 # string-only redaction and reach persistence + the dashboard.
                 t = {k: t[k] for k in _TIP_ALLOWED_FIELDS}
+                # The dashboard renders an http(s) doc_link as an off-site
+                # "Learn more" link, so only hand-authored tips may carry one: a
+                # generated tip keeps its catalog ``doc`` and no doc_link.
+                t["doc_link"] = ""
                 _sanitize_tip_links(t)
                 # Applied AFTER link sanitization, so a doc this rejects cannot
                 # be smuggled past in a shape the sanitizer would have blanked.

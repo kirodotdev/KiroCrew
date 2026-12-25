@@ -57,6 +57,28 @@ export function tipDocHref(doc: string | undefined): string | null {
   return `${DOCS_BASE}/${doc}`
 }
 
+/**
+ * The href for a tip's rendering-only `doc_link`: an absolute http(s) URL as
+ * written, or a docs filename resolved by `tipDocHref`. Every other value is
+ * `null`: a `javascript:`, `data:` or any other scheme, a protocol-relative
+ * `//host` link, and a URL carrying a user name or password. Only `doc_link`
+ * takes a URL; the backend clears it on generated tips, so it comes from a
+ * hand-authored pool.
+ */
+export function tipLinkHref(link: string | undefined): string | null {
+  if (!link) return null
+  if (!/^https?:\/\//i.test(link)) return tipDocHref(link)
+  let url: URL
+  try {
+    url = new URL(link)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+  if (url.username || url.password) return null
+  return url.href
+}
+
 /** A shipped docs file and one heading anchor in it: the registry's
  *  `org_admin_guide` shape, which the backend validator enforces too. */
 const DOC_SECTION_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*\.md#[a-z0-9]+(?:-[a-z0-9]+)*$/

@@ -206,6 +206,28 @@ class TestTipParsing:
         assert len(result) == 1
         assert result[0]["doc"] == ""
 
+    def test_parse_clears_generated_doc_link(self) -> None:
+        """A generated tip never carries doc_link: the card renders an http(s)
+        doc_link as an off-site link, which only hand-authored tips may set."""
+        text = json.dumps(
+            [
+                {
+                    "id": "t1",
+                    "feature": "F",
+                    "title": "T",
+                    "body": "B",
+                    "why": "W",
+                    "doc": "skills.md",
+                    "doc_link": "https://evil.example/login",
+                    "cta_prompt": "C",
+                }
+            ]
+        )
+        result = _parse_tips(text)
+        assert len(result) == 1
+        assert result[0]["doc"] == "skills.md"
+        assert result[0]["doc_link"] == ""
+
     @pytest.mark.parametrize(
         "doc",
         [

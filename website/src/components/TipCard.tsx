@@ -18,7 +18,7 @@ import { Btn, IconButton } from './ui'
 // The resolver lives in `utils/docsLink`: a pure function must not live behind a
 // component module, or importing it drags this file's router and markdown
 // dependencies along with it.
-import { tipDocHref } from '../utils/docsLink'
+import { tipDocHref, tipLinkHref } from '../utils/docsLink'
 import { claimTipSurface, tipSurfaceAvailable } from '../pages/chat/tipSurfaceArbitration'
 
 // The curated-tip copy (100 catalog keys) is needed only once a tip is fetched,
@@ -124,9 +124,9 @@ export function TipCard({ tip: servedTip, onDismiss }: TipCardProps) {
   const navigate = useNavigate()
   const tooltipText = tip.why ? `${tip.title} — ${tip.why}` : tip.title
   // Prefer the rendering-only doc_link; fall back to doc for tips that still
-  // legitimately use it for both jobs (catalog fallback tips). Whichever value
-  // is used goes through tipDocHref's filename-shape validation.
-  const docHref = tipDocHref(tip.doc_link || tip.doc)
+  // legitimately use it for both jobs (catalog fallback tips). doc_link may be
+  // a docs filename or an http(s) URL (tipLinkHref); doc stays a filename only.
+  const docHref = tip.doc_link ? tipLinkHref(tip.doc_link) : tipDocHref(tip.doc)
   const actionRoute = tipActionRoute(tip.action)
 
   // Count a click on the tip (its action button or its doc link) as engagement,

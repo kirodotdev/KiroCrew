@@ -278,8 +278,34 @@ describe('TipCard (pill that opens into a card)', () => {
     )
   })
 
+  it('renders an http(s) doc_link as a Learn more link that opens in a new tab', () => {
+    renderOpen(
+      <TipCard
+        tip={{ ...mockTip, doc: '', doc_link: 'https://example.com/guide' }}
+        onDismiss={onDismiss}
+      />,
+    )
+    const link = screen.getByRole('link', { name: /learn more/i }) as HTMLAnchorElement
+    expect(link.href).toBe('https://example.com/guide')
+    expect(link.target).toBe('_blank')
+    expect(link.rel).toContain('noopener')
+    expect(link.rel).toContain('noreferrer')
+  })
+
+  it('keeps doc a filename only: a URL in doc renders no link', () => {
+    renderOpen(<TipCard tip={{ ...mockTip, doc: 'https://example.com/guide' }} onDismiss={onDismiss} />)
+    expect(screen.queryByRole('link', { name: /learn more/i })).toBeNull()
+  })
+
   it('omits the Learn more link when doc_link is present but invalid (no silent doc fallback)', () => {
-    for (const doc_link of ['../secrets/keys.md', 'https://evil.example/x.md']) {
+    for (const doc_link of [
+      '../secrets/keys.md',
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'ftp://example.com/x.md',
+      '//evil.example/x.md',
+      'https://user:pw@evil.example/x',
+    ]) {
       const { unmount } = renderOpen(
         <TipCard tip={{ ...mockTip, doc: '', doc_link }} onDismiss={onDismiss} />,
       )
