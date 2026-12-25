@@ -484,11 +484,18 @@ class SkillsLoader:
         #: ``(deadline, apps root as spelled, (resolved apps root, resolved builtins
         #: root))``; see ``skill_runtime.catalog._owner_roots``.
         self._owner_roots_cache: tuple[float, str, tuple[Path, Path]] | None = None
-        #: ``id(catalog list) -> (that list, (disabled apps, released apps), visible
-        #: rows)``; see ``skill_runtime.catalog._iter_visible``.
+        #: ``id(catalog list) -> (that list, (disabled apps, released apps), all
+        #: first-per-key rows, visible rows, all first-row ``SKILL.md`` identities)``;
+        #: see ``skill_runtime.catalog._iter_visible``.
         self._visible_memo: dict[
             int,
-            tuple[list[tuple[str, Path, str | None]], tuple[frozenset[str], frozenset[str]], list],
+            tuple[
+                list[tuple[str, Path, str | None]],
+                tuple[frozenset[str], frozenset[str]],
+                list[tuple[str, Path, str | None]],
+                list[tuple[str, Path, str | None]],
+                tuple[tuple[int, int, int] | tuple[()] | None, ...],
+            ],
         ] = {}
         #: ``id(catalog list) -> what skill scoping keeps for it``; see
         #: ``skill_runtime.scoped_memo``.
