@@ -30,9 +30,14 @@ that hangs holds at most one of these threads per host and never the threads cha
 and other gateway work run on.
 
 A name that does not resolve here is admitted, as it was before this check: a
-network whose names only resolve elsewhere keeps browsing. Its page is judged
-after it loads instead, by the address the browser connected to
-(:func:`remote_is_inward`, from CDP's ``Network.responseReceived``). No proxy
+network whose names only resolve elsewhere keeps browsing. Every admitted name's
+page is also judged after it loads, by the address the browser connected to
+(:func:`remote_is_inward`, from CDP's ``Network.responseReceived``), whether this
+lookup answered or not: Chrome does its own lookup, and a name that answers this
+one with a public address and Chrome's moments later with an inward one (DNS
+rebinding) is caught there, before the op hands the page back. The address is
+judged only on the URL's own port, so a proxy on its own port is never judged, and
+a proxy at a private address (a corporate or PAC proxy) is not inward. No proxy
 setting of this computer is consulted: Chrome routes by its own, and ``http_get``'s
 worker drops the pin itself when urllib sends a request to a proxy
 (``helper_worker._PinnedOpen``), so nothing here has to guess the route.
@@ -40,11 +45,10 @@ worker drops the pin itself when urllib sends a request to a proxy
 (``helper_worker._local_http_get``); for a name this lookup could not answer, its
 worker looks the name up itself and refuses an inward answer by the same rule.
 
-shortcut: a name that answers this lookup with a public address and the browser's
-own lookup moments later with an inward one (DNS rebinding) is not seen for a
-browser navigation; the remote-address check runs only for a name this lookup
-could not answer, because behind a proxy the system settings do not name (a PAC
-script) that address is the proxy's and would refuse every page.
+shortcut: a proxy on this computer (loopback) that listens on the very port a URL
+names (a local proxy on 80 or 443, or a debugging proxy on 8080 for a site on
+8080) is that page's remote address, so the page is refused; move the proxy to
+another port if that case ever matters.
 
 shortcut: a request sent through a proxy, Chrome's or ``http_get``'s, is looked up
 again by the proxy, so this rule binds it only as far as the proxy's own destination
@@ -276,19 +280,23 @@ def remote_is_inward(url: str, remote: tuple[str, int] | None) -> bool:
 
 
 async def landing_inward(
-    url: str, remote_of: Callable[[str], Awaitable[tuple[str, int] | None]]
+    url: str, remote_of: Callable[[str, int], Awaitable[tuple[str, int] | None]]
 ) -> bool:
-    """The landing check's remote-address half: only for a name that did not resolve.
+    """The landing check's remote-address half, for every name the gate admitted.
 
-    A name that resolved was judged by its answers. For one that did not, *remote_of*
-    reads, for that host, the remote address of the judged tab's last document
-    response (``CdpRelay.document_remote``).
+    *remote_of* reads, for that host and the URL's own port, the remote address of the judged tab's last
+    document response (``CdpRelay.document_remote``). A name whose answers here were
+    inward was refused before the request (:func:`check_url`); this half catches the
+    address the browser itself connected to, which a rebinding name points elsewhere.
     """
-    check = await check_url(url)
     host = url_gate.public_dns_name(url)
-    if check is None or check.addresses or host is None:
+    if host is None:
         return False
-    return remote_is_inward(url, await remote_of(host))
+    try:
+        port = _port(urlsplit(url))
+    except ValueError:
+        return False
+    return remote_is_inward(url, await remote_of(host, port))
 
 
 __all__ = ["HostCheck", "check_url", "landing_inward", "remote_is_inward"]
