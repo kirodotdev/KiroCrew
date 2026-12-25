@@ -161,7 +161,9 @@ function createCaptureTrust(deps) {
     }
     // leg 3: still the document this surface was registered for, port included
     if (actual !== entry.origin) return false;
-    // A one-shot surface has now had its capture.
+    // A one-shot surface has now had its capture. The grant is used here, before
+    // display-media.js's OS permission and source checks; harmless, since the crop
+    // page closes on any refused capture and never retries.
     if (entry.once) captureSurfaces.delete(wc);
     return true;
   };

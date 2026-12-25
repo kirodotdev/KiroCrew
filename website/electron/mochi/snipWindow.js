@@ -164,6 +164,7 @@ function snipWindowIsOpen() {
 }
 
 module.exports = {
+  SNIP_LIFETIME_MS,
   openSnipWindow,
   showSnipWindow,
   closeSnipWindow,

@@ -132,6 +132,9 @@ test("a crop window that never asks to be shown is closed when its lifetime ends
     mod.openSnipWindow("http://127.0.0.1:47011", "tok");
     assert.strictEqual(mod.snipWindowIsOpen(), true);
     assert.strictEqual(timers.pending.size, 1, "opening arms one lifetime timer");
+    const [{ ms }] = [...timers.pending.values()];
+    assert.strictEqual(ms, mod.SNIP_LIFETIME_MS, "the timer runs for the crop window's lifetime");
+    assert.strictEqual(mod.SNIP_LIFETIME_MS, 90_000, "90 s from open, as the spec and the PR state");
     timers.fireAll();
     assert.strictEqual(created[0].destroyed, true);
     assert.strictEqual(mod.snipWindowIsOpen(), false);
