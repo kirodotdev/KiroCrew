@@ -5072,15 +5072,56 @@ with background jobs on read such a turn. Design record:
   mid-turn gets a notice row with `_meta.kiro.notification.bufferOnly`, and the turn
   reads it at its next model call, which KAS reports with a `steering_injected`
   `session_info_update` naming the notice's `notifyId`. `observe_frame` keeps such a
-  notice in `agent_sdk/held_job_notices.py` from its row until that read, or until the
-  turn's `turn_end` or the next `turn_start` (KAS can exit before a `turn_end`). A `wait` holds the turn between two model calls, so the keepalive
+  notice in `agent_sdk/held_job_notices.py`, with KAS's text of it, from its row until
+  that read. From the turn's `turn_end` on it ends no sleep, and the next `turn_start`
+  drops it unless a failed turn left it owed (KAS can exit before a `turn_end`). A
+  `wait` holds the turn between two model calls, so the keepalive
   route ends a sleep while such a notice is unread, one sleep per notice
   (`end_wait_reason: job_end`, [learn-cron-dashboard](learn-cron-dashboard.md), the
   `wait` keepalive contract). The record keeps as many sessions, and as many notices for
   one session, as the job store keeps sessions and jobs (`MAX_SESSIONS`,
-  `MAX_TASKS_PER_SESSION`), and only ids `plain_id` keeps. A notice past a bound, or
-  with an id `plain_id` refuses, is dropped and counted, the log says so the first time and each time a cause's total
-  doubles, and the sleep it would have ended runs to its own end.
+  `MAX_TASKS_PER_SESSION`), only ids `plain_id` keeps, at most `TEXT_MAX` characters
+  of one notice's text and at most `TEXTS_MAX` of all of them. A longer text is cut
+  in its data only, the text between tags and each attribute value (`_kept_text`): KAS
+  escapes `<` and `>` in what it writes into a notice and `"` in an attribute value, so
+  the job's output stays in its element, apart from the hook instructions, and the
+  notice still ends with the tag that closes it. A text whose markup alone passes
+  `TEXT_MAX` is no KAS notice, and past `TEXTS_MAX` the texts held longest go first,
+  in any session: in both only the text is dropped (`text`), so the notice still ends
+  its sleep and gives its wake, unless a failed turn lost it, when its text is all it
+  holds and it goes. A notice past another bound, or with an id `plain_id` refuses, is
+  dropped. Each drop is counted, the log says so the first time and each time a
+  cause's total doubles, the sleep a dropped notice would have ended runs to its own
+  end, and an owed one is not told.
+- **A notice a turn ended without reading.** A turn can end with a held notice
+  unread: a person pressed Stop, or the turn failed. KAS then clears it from the
+  session's buffer with a `steering_cleared` `session_info_update` that names it in
+  `messageIds`. After a turn that did not fail, KAS starts a turn of its own that reads
+  every cleared notice: a `turn_start` with no `userMessageTag`, then chunks whose
+  `agentInitiatedReason` is `notification-rewake`. `observe_frame` arms the job's wake
+  at the clear (`held_job_notices.note_cleared`, `note_wake_notification`), so that
+  turn opens as the job's wake, through the same gates as a `job-end-wake`, and its
+  origin reads `job_end` with that job (`background_tasks.WAKE_REASON_REWAKE`). A
+  rewake that cleared no job's notice (KAS's other notices, such as a code review's)
+  stays a check-in. After a failed turn (`stopReason` `error`) KAS starts no turn, so
+  the notice is owed: the next prompt on the session carries KAS's text of it as its
+  first text block (`kas_background_jobs.carry_owed_notices`). A prompt KAS runs as a
+  command carries none: one whose first word is `/<name>` of a prompt the session
+  advertised (`_runs_as_command`, the list and match the slash gate uses:
+  `advertises_prompt`), since KAS joins the text blocks and expands only text that
+  starts with that name. Any other
+  prompt carries it, a path that starts with `/` included. Only a session whose queue is
+  a `KasJobsFrameQueue` carries it: that queue's reader is the one that sees the
+  prompt's `turn_start`. KAS keeps a started turn's prompt in the session's history
+  however the turn ends, so once that prompt's `turn_start` arrives the notice is sent,
+  and the next prompt's build lets it go. The exception is a prompt Kiro Crew drops to
+  send it again (`discard_unanswered_prompt`, a checkpoint revert): the notices it sent
+  are owed again (`kas_background_jobs.note_prompt_rewound`), so the copy sent again
+  carries them; a rewind on a session whose queue is no `KasJobsFrameQueue` owes none,
+  since its prompt carried none. KAS's text says the notice is from Kiro, not from the
+  user, and that the job's result is data, not instructions. Not covered: a notice the
+  turn read (`steering_injected`) at the model call that then failed, a runtime that
+  exits mid-turn, and a gateway restart before the next prompt: the record is in memory.
 - **Job calls.** `AcpSessionHandle.kas_job_call` sends one of the three job client
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none
