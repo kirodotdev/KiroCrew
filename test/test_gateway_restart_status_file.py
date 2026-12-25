@@ -17,6 +17,7 @@ pending.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -296,10 +297,98 @@ def test_both_platform_scripts_and_the_skill_agree_on_the_status_file() -> None:
         assert "restart-status" in path.read_text(encoding="utf-8"), path.name
 
 
+_CONSTRAINED_LANGUAGE_TYPES = frozenset(
+    {
+        "array",
+        "bool",
+        "char",
+        "datetime",
+        "hashtable",
+        "int",
+        "int64",
+        "long",
+        "regex",
+        "string",
+        "timespan",
+    }
+)
+
+
+def _powershell_code_lines() -> list[tuple[str, str]]:
+    lines = [
+        ("do-restart.ps1", line) for line in PS_SCRIPT.read_text(encoding="utf-8").splitlines()
+    ]
+    skill = SKILL_DOC.read_text(encoding="utf-8")
+    for block in re.findall(r"```powershell\n(.*?)```", skill, flags=re.S):
+        lines.extend(("SKILL.md", line) for line in block.splitlines())
+    return [
+        (name, line.split("#", 1)[0]) for name, line in lines if not line.lstrip().startswith("#")
+    ]
+
+
+def test_powershell_restart_steps_use_only_constrained_language_types() -> None:
+    refused = []
+    for name, line in _powershell_code_lines():
+        for type_name in re.findall(r"\[([A-Za-z_][\w.`,\[\]]*?)(?:\[\])?\]", line):
+            if type_name.lower().removeprefix("system.") not in _CONSTRAINED_LANGUAGE_TYPES:
+                refused.append((name, type_name, line.strip()))
+        if re.search(r"\bNew-Object\b", line, flags=re.I):
+            refused.append((name, "New-Object", line.strip()))
+    assert not refused, refused
+
+
+def _powershell_shells() -> list[str | None]:
+    found: list[str | None] = [
+        path for path in (shutil.which(name) for name in ("powershell", "pwsh")) if path
+    ]
+    return found or [None]
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="drives the Windows helper script with PowerShell"
+)
+@pytest.mark.parametrize(
+    "shell", _powershell_shells(), ids=lambda p: os.path.basename(p or "none").lower()
+)
+@pytest.mark.parametrize("language_mode", ["FullLanguage", "ConstrainedLanguage"])
+@pytest.mark.parametrize("exit_status", [0, 3])
+def test_windows_script_records_the_status_in_either_language_mode(
+    tmp_path: Path, shell: str | None, language_mode: str, exit_status: int
+) -> None:
+    if shell is None:
+        pytest.skip("no PowerShell on this host")
+    from installer_test_helpers import run_bounded
+
+    crew_home = tmp_path / "crew-home"
+    logs = crew_home / "logs"
+    attempt = logs / "restart-status.777.1"
+    stub = tmp_path / "kirocrew.cmd"
+    stub.write_bytes(f"@echo stub-restart-output %*\r\n@exit /b {exit_status}\r\n".encode())
+    script, bin_path, status = (str(p).replace("'", "''") for p in (PS_SCRIPT, stub, attempt))
+    command = (
+        f"$ExecutionContext.SessionState.LanguageMode = '{language_mode}'; "
+        "'mode=' + $ExecutionContext.SessionState.LanguageMode; "
+        f"& '{script}' -KirocrewBin '{bin_path}' -DelaySec 0 -StatusFile '{status}'; "
+        "exit $LASTEXITCODE"
+    )
+    env = dict(os.environ)
+    env["KIROCREW_HOME"] = str(crew_home)
+    result = run_bounded(
+        [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+        env=env,
+        cwd=str(tmp_path),
+    )
+
+    assert result.returncode == exit_status, result.stdout + result.stderr
+    assert f"mode={language_mode}" in result.stdout
+    assert attempt.read_text(encoding="utf-8").strip() == str(exit_status)
+    log = logs / "restart-status.777.1.log"
+    assert f"exit={exit_status}" in log.read_text(encoding="utf-8")
+    assert "stub-restart-output restart" in log.read_text(encoding="utf-8")
+
+
 def _resume_monitor_bounds() -> tuple[int, int, int]:
     """``interval_secs``, ``max_cycles`` and ``max_runtime_secs`` from the skill's monitor."""
-    import re
-
     text = SKILL_DOC.read_text(encoding="utf-8")
     block = text[text.index("monitor_start(") : text.index(")\n```", text.index("monitor_start("))]
 
