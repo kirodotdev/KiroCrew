@@ -9,7 +9,6 @@ import InfoTip from '../../components/InfoTip'
 import { api, ApiError } from '../../api/client'
 import type { ComputerUseConfigData, ComputerUseSetupAction, ComputerUseSetupDoc, ComputerUseSetupStep } from '../../api/client'
 import type { ComputerUseSessionCause } from '../../api/client/browserAndComputerUse'
-import { withReason } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { COMPUTER_USE_SETUP_QK, useComputerUseSetupAction, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
@@ -17,6 +16,7 @@ import { useAppSelector } from '../../store'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { RestartGatewayButton } from './AboutPanelUpdateFlow'
 import {
+  namesRetiredDriver,
   sessionKindKey,
   setupPollInterval,
   stepLabelKey,
@@ -24,7 +24,6 @@ import {
   viewFor,
   waitExpired,
   waitingState,
-  blockedKey,
   checkFailedKey,
   grantPollInterval,
   grantStep,
@@ -37,7 +36,6 @@ import {
   retriesCheck,
   sawScreenRecordingTurnOn,
   watchScreenRecording,
-  SETUP_INSTALL_POLL_MAX_MS,
   SETUP_POLL_MAX_MS,
   STEP_ACTION_LABEL,
   type PermissionAction,
@@ -252,8 +250,8 @@ export interface ComputerUseSetupDialogProps {
  * point loses nothing and reopening it lands on the same step.
  *
  * Two rules this component keeps, each pinned by a test:
- *  - every wait is bounded. A moving state (installing, validating, or the
- *    private desktop starting or stuck) polls for a fixed time, then says it is
+ *  - every wait is bounded. A moving state (validating, or the private
+ *    desktop starting or stuck) polls for a fixed time, then says it is
  *    taking longer than expected and offers Check again. No spinner runs forever;
  *  - "ready" is shown only when the document says `ready`.
  */
@@ -322,10 +320,8 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   // The step's title, line, hint and buttons, from one table.
   const permission = step ? permissionStep(step, permissions?.responsible, grantAsk.offered) : null
 
-  const blockedTextKey = doc ? blockedKey(doc) : null
-  const blockedMessage = blockedTextKey ? i18nT(blockedTextKey, { how: doc?.blocked ?? '' }) : null
   const checkFailedTextKey = doc ? checkFailedKey(doc) : null
-  const problem = doc ? problemText(doc, blockedMessage, checkFailedTextKey ? i18nT(checkFailedTextKey) : null) : null
+  const problem = doc ? problemText(doc, checkFailedTextKey ? i18nT(checkFailedTextKey) : null) : null
   /** True when the view's own body already shows `problem`, so it is not repeated. */
   let bodyShowsProblem = false
   const state = doc?.state
@@ -354,8 +350,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   // "taking longer than expected" even though the poll has stopped.
   useEffect(() => {
     if (!open || !wait) return
-    const bound = wait === 'installing' ? SETUP_INSTALL_POLL_MAX_MS : SETUP_POLL_MAX_MS
-    const left = since + bound - Date.now()
+    const left = since + SETUP_POLL_MAX_MS - Date.now()
     if (left <= 0) return
     const timer = window.setTimeout(() => setNow(Date.now()), left + 50)
     return () => window.clearTimeout(timer)
@@ -393,10 +388,6 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
     setNow(t)
     actionMut.mutate(action, {
       onError: () => setActionError(i18nT('pages.settings.computerUseSetup.action_failed')),
-      // Switching driver changes what the Settings page reports as supported.
-      onSuccess: () => {
-        if (action === 'use_builtin_driver') void qc.invalidateQueries({ queryKey: CONFIG_QK })
-      },
     })
   }
   // A desktop check that did not pass is cleared only by a new check, so on a held
@@ -429,17 +420,6 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   }
   const close = () => onOpenChange(false)
 
-  /** The open-source driver was chosen on a Mac, where it is not offered. */
-  const macosUpstream = doc?.platform === 'macos' && doc.driver.kind === 'upstream'
-
-  // The upstream driver was blocked at launch: offer the built-in driver as the way
-  // forward (the error text names it).
-  const builtinBtn =
-    blockedMessage ? (
-      <Btn type="button" primary onClick={() => run('use_builtin_driver')} disabled={busy} busy={actionMut.isPending && actionMut.variables === 'use_builtin_driver'} data-testid="cu-use-builtin">
-        {i18nT('pages.settings.computerUseSetup.use_builtin_action')}
-      </Btn>
-    ) : null
   const checkAgainBtn = (
     <Btn type="button" onClick={checkAgain} disabled={busy} busy={reading || (actionMut.isPending && actionMut.variables === 'verify')}>
       {i18nT(rerunsCheck ? 'pages.settings.computerUseSetup.verify_action' : 'pages.settings.computerUseSetup.check_again')}
@@ -481,54 +461,17 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       )
       break
     }
-    case 'install':
-      title = i18nT('pages.settings.computerUseSetup.install_title')
-      actions = (
-        <Btn type="button" primary onClick={() => run('install')} disabled={busy} busy={actionMut.isPending}>
-          {i18nT('pages.settings.computerUseSetup.install_action')}
-        </Btn>
-      )
-      break
-    case 'installing':
-      title = i18nT('pages.settings.computerUseSetup.installing_title')
-      body = expired ? slowLine : waitingLine(i18nT('pages.settings.computerUseSetup.installing_body'))
-      actions = expired ? (
-        <>
-          {checkAgainBtn}
-          <Btn type="button" primary onClick={() => run('install')} disabled={busy}>{i18nT('pages.settings.computerUseSetup.retry_install')}</Btn>
-        </>
-      ) : null
-      break
-    case 'install_failed':
-      title = i18nT('pages.settings.computerUseSetup.install_failed_title')
-      // One message: the specific reason (or the block), then the hosts to allow.
-      body = <ErrorNotice askAgent message={blockedMessage || withReason(problem, i18nT('pages.settings.computerUseSetup.install_failed_body'))} />
-      bodyShowsProblem = true
-      actions = (
-        <>
-          <Btn type="button" primary={!builtinBtn} onClick={() => run('install')} disabled={busy} busy={actionMut.isPending && actionMut.variables === 'install'}>
-            {i18nT('pages.settings.computerUseSetup.retry_install')}
-          </Btn>
-          {builtinBtn}
-        </>
-      )
-      break
     case 'verify': {
       const running = checking
       title = i18nT('pages.settings.computerUseSetup.verify_title')
-      // The check's picture is what makes macOS, or a Wayland desktop with the
-      // downloaded driver, ask about sharing the screen, and an unanswered question
-      // fails the check. The built-in driver captures nothing on Wayland.
+      // The check's picture is what makes macOS ask about capturing the screen, and
+      // an unanswered question fails the check. The built-in driver captures nothing
+      // on Wayland, so nothing asks there.
       body = (
         <>
           {doc?.platform === 'macos' && doc.driver.kind === 'native' && (
             <p className="m-0" data-testid="cu-verify-allow-macos">
               {i18nT('pages.settings.computerUseSetup.verify_allow_macos')}
-            </p>
-          )}
-          {doc?.session.kind === 'wayland' && doc.driver.kind !== 'native' && (
-            <p className="m-0" data-testid="cu-verify-allow-wayland">
-              {i18nT('pages.settings.computerUseSetup.wayland_note')}
             </p>
           )}
           {running || (state === 'validating' && !expired)
@@ -625,21 +568,10 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       )
       break
     case 'unavailable':
-      // A launch the system blocked is not a driver that stopped answering.
-      title = i18nT(blockedMessage ? 'pages.settings.computerUseSetup.blocked_title' : 'pages.settings.computerUseSetup.unavailable_title')
-      body = blockedMessage ? <ErrorNotice askAgent message={blockedMessage} /> : null
-      bodyShowsProblem = Boolean(blockedMessage && problem === blockedMessage)
-      // Two actions at most: when the driver was blocked at launch, Restart driver
-      // is the one retry and the built-in driver is the way forward.
-      actions = (
-        <>
-          {!builtinBtn && checkAgainBtn}
-          <Btn type="button" primary={!builtinBtn} onClick={() => run('restart_driver')} disabled={busy} busy={actionMut.isPending && actionMut.variables === 'restart_driver'}>
-            {i18nT('pages.settings.computerUseSetup.restart_action')}
-          </Btn>
-          {builtinBtn}
-        </>
-      )
+      // A status read that did not answer in time, or a gateway that is stopping:
+      // the problem says which, and a later read is the one way on.
+      title = i18nT('pages.settings.computerUseSetup.error_title')
+      actions = checkAgainBtn
       break
     case 'session0':
       // The heading is the fix, so the server's sentence is not repeated under it;
@@ -657,9 +589,9 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       title = i18nT('pages.settings.computerUseSetup.no_desktop_title')
       // The body says what to do in the reader's language and replaces the
       // server's sentence: on a Mac one body per cause (with no cause the notice
-      // gives the sentence), on Windows and for the downloaded Linux driver one
-      // body. The built-in Linux driver's sentence names the cause (no DISPLAY,
-      // the bus turned off), so there the notice is the body.
+      // gives the sentence), on Windows one body. The built-in Linux driver's
+      // sentence names the cause (no DISPLAY, the bus turned off), so there the
+      // notice is the body.
       const bodyKey =
         doc?.platform === 'macos'
           ? doc.session.cause
@@ -667,9 +599,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
             : undefined
           : doc?.platform === 'windows'
             ? 'pages.settings.computerUseSetup.no_desktop_body_windows'
-            : doc?.problem && doc.driver.kind === 'native'
-              ? undefined
-              : 'pages.settings.computerUseSetup.no_desktop_body_linux'
+            : undefined
       body = bodyKey ? (
         <p className="m-0" data-testid="cu-no-desktop-body">
           {i18nT(bodyKey)}
@@ -680,46 +610,33 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       break
     }
     case 'unsupported':
-      // On a Mac the platform works; only the driver choice is refused, so the
-      // heading names that rather than saying Computer Use is unavailable.
-      title = i18nT(macosUpstream ? 'pages.settings.computerUseSetup.upstream_not_offered_macos_title' : 'pages.settings.computerUseSetup.unsupported_title')
-      // The open-source driver is not offered on macOS: the body says so in the
-      // reader's language, and the way forward is the built-in driver, one click away.
-      body = macosUpstream ? <p className="m-0">{i18nT('pages.settings.computerUseSetup.upstream_not_offered_macos')}</p> : null
-      bodyShowsProblem = macosUpstream
-      actions =
-        macosUpstream ? (
-          <>
-            <Btn type="button" onClick={close}>
-              {i18nT('pages.settings.computerUseSetup.close')}
-            </Btn>
-            <Btn type="button" primary onClick={() => run('use_builtin_driver')} disabled={busy} busy={actionMut.isPending && actionMut.variables === 'use_builtin_driver'} data-testid="cu-use-builtin">
-              {i18nT('pages.settings.computerUseSetup.use_builtin_action')}
-            </Btn>
-          </>
-        ) : (
-          <Btn type="button" onClick={close}>
-            {i18nT('pages.settings.computerUseSetup.close')}
-          </Btn>
-        )
+      title = i18nT('pages.settings.computerUseSetup.unsupported_title')
+      actions = (
+        <Btn type="button" onClick={close}>
+          {i18nT('pages.settings.computerUseSetup.close')}
+        </Btn>
+      )
       break
     case 'error':
       title = i18nT('pages.settings.computerUseSetup.error_title')
+      // An older gateway beside this page waits for the restart that ends its update.
       // A Mac check that failed, or had not ended, reads its one step
       // (`checkFailedKey`); the check's own reason stays in the card's Diagnostics.
       body = (
         <ErrorNotice
           askAgent
-          message={problem || i18nT('pages.settings.computerUseSetup.error_body')}
+          message={problem || i18nT(doc && namesRetiredDriver(doc) ? 'desktopAgent.permissions.restart_app' : 'pages.settings.computerUseSetup.error_body')}
           testId={checkFailedTextKey ? (doc?.problem?.code === 'verify_waiting' ? 'cu-verify-waiting-macos' : 'cu-verify-failed-macos') : undefined}
         />
       )
       bodyShowsProblem = true
-      // Reset removes the open-source driver's install; the built-in driver has
-      // none, so there it would change nothing.
+      // Reset clears the desktop check's record. On the built-in driver a check
+      // that did not pass is replaced by the next one, so Reset is offered only on a
+      // document that names no driver, never on an older gateway's, whose Reset
+      // removes the driver itself.
       actions = (
         <>
-          {doc?.driver.kind !== 'native' && (
+          {doc?.driver.kind === 'none' && !namesRetiredDriver(doc) && (
             <Btn type="button" onClick={() => run('reset')} disabled={busy} data-testid="cu-reset">
               {i18nT('pages.settings.computerUseSetup.reset_action')}
             </Btn>
@@ -729,7 +646,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       )
       break
     case 'private_desktop': {
-      // Its own view: Start where Reset and Restart driver cannot help.
+      // Its own view: Start where Reset cannot help.
       if (!doc) break
       const shown = privateDesktopView({
         doc,
