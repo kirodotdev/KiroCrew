@@ -14967,6 +14967,7 @@
         "ask_agent_about_findings": "この検出結果についてエージェントに質問",
         "ask_agent_about_refusal": "この拒否についてエージェントに質問",
         "auto": "自動",
+        "drafting_status": "最近のセッションから下書きできるスキルを探しています…",
         "auto_create_hint": "{{productName}} は完了したセッションからスキルを自動的に下書きすることもできます — デフォルトでオフ、<settingRef/>で制御されます。",
         "auto_generated_skill_candidates_awaiting_your_ap": "自動生成されたスキル候補があなたの承認を待っています。[レビュー] をクリックして、SKILL.md とバンドルされたスクリプトを確認してから承認してください。[承認] はスキルをライブにします (スクリプトを実行可能にマークします); [破棄] は削除します。",
         "budget_back": "スキル",

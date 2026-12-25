@@ -299,6 +299,7 @@ const FRAME_CASES: Array<[string, Frame[], Frame[]]> = [
   ['credential_redaction_changed', [], [{ type: 'credential_redaction_changed', data: { enabled: true, changed_at: TS } }]],
   ['credential_redaction_changed without a boolean', [], [{ type: 'credential_redaction_changed', data: { enabled: 'yes', changed_at: 3 } }]],
   ['skills.pending_changed', [], [{ type: 'skills.pending_changed', data: {} }]],
+  ['skills.drafting_changed', [], [{ type: 'skills.drafting_changed', data: { active: true } }]],
   ['todo_update', [], [{ type: 'todo_update', data: { slot: ACTIVE, todo: { items: [] } } }, { type: 'todo_update', data: { todo: null } }]],
   ['mcp_report_update', [], [{ type: 'mcp_report_update', data: { slot: ACTIVE, mcp_report: null } }, { type: 'mcp_report_update', data: { mcp_report: {} } }]],
   ['slot_title', [], [{ type: 'slot_title', data: { key: ACTIVE, title: 'Renamed' } }]],
@@ -1079,6 +1080,10 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["skills-pending"]',
     'query invalidateQueries ["skills"]',
     'query invalidateQueries ["skills-audit"]',
+  ],
+  "skills.drafting_changed": [
+    'query cancelQueries ["skills-pending"]',
+    'query invalidateQueries ["skills-pending"]',
   ],
   "todo_update": [
     'action dashboard/sseTodoUpdate {"slot":"slot-a","todo":{"items":[]}}',

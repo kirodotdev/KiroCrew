@@ -782,7 +782,7 @@ _API_HOOKS = {
 #: a record that boot adopts already has its frozen strict paths in the chain.
 _DASHBOARD_BOOT = tuple("""
     consume_managed_service_launch_environment set_pending_staged_hook
-    set_pending_consumed_hook _register_lesson_change_hook set_lessons_changed_hook
+    set_pending_consumed_hook set_skill_drafting_hook _register_lesson_change_hook set_lessons_changed_hook
     set_global_hook_store register_skill_read_observer
     wire_session_subagent_probe _wire_tunnel_shutdown install_acquire_identity_check
     _wire_status_delta_sink register_status_delta_sink _precompute_telemetry

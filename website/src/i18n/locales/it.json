@@ -15745,6 +15745,7 @@
         "ask_agent_about_findings": "Chiedi all’agente di questi rilievi",
         "ask_agent_about_refusal": "Chiedi all’agente di questo rifiuto",
         "auto": "automatico",
+        "drafting_status": "Ricerca di possibili bozze di skill nelle sessioni recenti…",
         "auto_create_hint": "{{productName}} può anche redigere competenze dalle sessioni completate automaticamente — disattivato per impostazione predefinita, controllato da <settingRef/>.",
         "auto_generated_skill_candidates_awaiting_your_ap": "Skill candidate generate automaticamente in attesa della tua approvazione. Clicca Rivedi per esaminare SKILL.md e gli eventuali script inclusi prima di approvare. Approva rende la skill attiva (e segna gli script come eseguibili); Ignora la scarta.",
         "budget_back": "Skill",

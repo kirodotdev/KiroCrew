@@ -15356,6 +15356,7 @@
         "ask_agent_about_findings": "Den Agenten zu diesen Befunden fragen",
         "ask_agent_about_refusal": "Den Agenten zu dieser Ablehnung fragen",
         "auto": "automatisch",
+        "drafting_status": "Kürzliche Sitzungen werden auf mögliche Skill-Entwürfe geprüft…",
         "auto_create_hint": "{{productName}} kann auch automatisch Skills aus abgeschlossenen Sitzungen erstellen — standardmäßig deaktiviert, gesteuert durch <settingRef/>.",
         "auto_generated_skill_candidates_awaiting_your_ap": "Automatisch erzeugte Skill-Kandidaten, die auf deine Genehmigung warten. Klicke auf Überprüfen, um die SKILL.md und alle mitgelieferten Skripte vor der Genehmigung zu prüfen. Genehmigen schaltet den Skill live (und macht Skripte ausführbar); Schließen verwirft ihn.",
         "budget_back": "Skills",

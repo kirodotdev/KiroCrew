@@ -8,6 +8,8 @@ import SidePanelLayout from '../components/SidePanelLayout'
 import ErrorBoundary from '../components/ErrorBoundary'
 import ErrorNotice from '../components/ErrorNotice'
 import { PinSurfaceButton } from '../components/PinSurfaceButton'
+import SkillDraftingStatus from '../components/SkillDraftingStatus'
+import { useIsMobile } from '../hooks/useIsMobile'
 import { useProvider } from '../providers'
 import KiroCrewAgentsPage from './KiroCrewAgentsPage'
 import HooksPage from './HooksPage'
@@ -37,6 +39,7 @@ const McpPage = lazy(() => import('./McpPage'))
 
 export default function CapabilitiesPage() {
   const provider = useProvider()
+  const isMobile = useIsMobile()
   const { t } = useTranslation()
 
   const { search, hash } = useLocation()
@@ -123,7 +126,8 @@ export default function CapabilitiesPage() {
             deploy rejects the import, and without a local boundary that rejection
             would replace the whole dashboard with the app-shell error screen. */}
         {tab === 'templates' && <ErrorBoundary><Suspense fallback={<ContentSkeleton rows={6} />}><AgentTemplatesTab /></Suspense></ErrorBoundary>}
-        {tab === 'skills' && <SkillsTab />}
+        {/* A phone's open tab has no rail footer to report a failed read. No hand-off: a skill edit may be unsaved. */}
+        {tab === 'skills' && <><SkillDraftingStatus reportsFailure={isMobile} className="mb-2" /><SkillsTab /></>}
         {tab === 'mcp-servers' && <ErrorBoundary><Suspense fallback={<ContentSkeleton rows={6} />}><McpPage embedded /></Suspense></ErrorBoundary>}
         {tab === 'powers' && <KiroPowersTab />}
         {/* ErrorBoundary preserves the crash isolation the /knowledge route

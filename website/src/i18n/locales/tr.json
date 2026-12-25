@@ -17167,6 +17167,7 @@
         "audit_similarity": "{{percent}} benzer",
         "audit_subsumed": "Yayındaki bir beceri kapsıyor",
         "auto": "otomatik",
+        "drafting_status": "Son oturumlarda taslağı oluşturulabilecek beceriler aranıyor…",
         "auto_create_hint": "{{productName}}, tamamlanan oturumlardan otomatik olarak beceri taslakları da oluşturabilir; varsayılan olarak kapalıdır ve <settingRef/> ile denetlenir.",
         "auto_generated_skill_candidates_awaiting_your_ap": "Onayınızı bekleyen, otomatik oluşturulmuş beceri adayları. Onaylamadan önce SKILL.md dosyasını ve varsa paketteki betiği incelemek için İncele'ye tıklayın. Onayla, beceriyi yayına alır (ve betikleri çalıştırılabilir olarak işaretler); Yok say ise beceriyi atar.",
         "budget_back": "Beceriler",
