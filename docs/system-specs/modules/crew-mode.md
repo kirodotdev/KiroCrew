@@ -7033,7 +7033,6 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | State | For |
   |---|---|
   | The text may leave work behind: a lone `&`, `>(`, `<(` | the run |
-  | One command in the text redirects the same output twice (`>log >/dev/tty`: zsh copies it with a helper it does not wait for) | the run |
   | The command changed `$!` (a function that starts a job) | the rest of the tab |
   | The shell's own output or errors go elsewhere (`exec >file`) | the rest of the tab |
   | Paste marks are off (`unset zle_bracketed_paste`, `unsetopt zle`): nothing tells the typed line from the output, and as before no turn starts | the rest of the tab |
@@ -7042,8 +7041,9 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | `/etc/zshenv` or `/etc/zsh/zshenv` names `ZDOTDIR` or `rcs`, reads another file, uses `eval` or `set`, or is compiled; or our start file is missing: it is not used at all | the tab |
   | No `zsh/system` or no `/dev/urandom` | the tab |
 
-  Known limits: an output sent to two places where the text does not show it (in a function,
-  a file pattern, a variable, `eval`) can lose its last part. A job a prompt hook starts does not count as
+  Known limits: when one command sends the same output to a file and to the terminal
+  (`cmd > log > /dev/tty`), zsh copies it in the background, so the last lines can come after
+  the end mark. The terminal shows them and the exit code is right; the report lacks them. A job a prompt hook starts does not count as
   the command's. A `preexec` hook that puts itself last at every prompt and prints text adds
   that text to the output; the end and the exit code stay right (powerlevel10k's is such a
   hook and prints none). Their `DEBUG` trap fires for our hooks. `set` shows the id.

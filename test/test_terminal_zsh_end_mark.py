@@ -122,15 +122,6 @@ TABLE = [
     ("cmd &", "sleep 9 &", "s{off}\n{C}[1] 7\n{0}" + NEXT, NO),
     ("cmd &!", "sleep 9 &!", "s{off}\n{C}{0}" + NEXT, NO),
     ("> >()", "make > >(tee l)", "m{off}\n{C}a\n{2}" + NEXT, NO),
-    (">&1 >file", "make >&1 >l; :", "m{off}\n{C}a\n{2}" + NEXT, (True, None, "a")),
-    (">file >/dev/tty", "seq 9 >l >/dev/tty; :", "m{off}\n{C}a\n{0}" + NEXT, (True, None, "a")),
-    ("2>&1 is no copy", "make 2>&1 | cat", "m{off}\n{C}a\n{2}" + NEXT, (True, 2, "a")),
-    (
-        "each output sent once",
-        "for i in 1; do a >x 2>&1; b 3>y; done",
-        "m{off}\n{C}{2}" + NEXT,
-        (True, 2, ""),
-    ),
     # Its output cannot be told from the rest (no paste marks, no fill of zsh's own).
     ("paste marks off", "ls", "ls\n{C}a\n{3}" + P, NO),
     ("paste marks off, loop", LOOP3, "for\ndo\ndone\n{C}1\n2\n{0}" + P, NO),
@@ -270,48 +261,6 @@ async def test_a_bash_tab_knows_nothing_of_zshs_marks(instant):
     await terminal._record_and_forward_terminal_output(sess, SP + _mark(3))
     assert sess.run_end[1:] == (3, b"me@host:~$ cat\r\n" + theirs + SP)
     assert sess.run_marks == 1
-    assert terminal.lines_to_mark(b"make >&1 >l\n") == 1
-    assert terminal.lines_to_mark(b"make >&1 >l\n", zsh=True) == 0
-
-
-EVERYDAY = [
-    "cmd > log 2>&1",
-    "cmd 2>/dev/null > out",
-    "cmd < in > out",
-    "cmd &> log",
-    "a 2>/dev/null | b 2>/dev/null",
-    "a 2>&1 | tee log > /dev/null",
-    "a > x && b > y || echo no >&2",
-    "for f in *; do a $f > $f.out 2>&1; b >> all; done > sum",
-    "echo $(a 2>/dev/null) > x 2>/dev/null",
-    "awk '$1 > 5' f > out",
-    'echo "it\'s > $x" > "my file" 2>&1',
-    "cat > f <<E\nx > y\nE",
-    "{ a > x; b 2>&1; } > y",
-    "find . -exec grep x {} \\; > y 2>/dev/null",
-    "echo a \\> b > c",
-]
-COPIED = [
-    "a >l >/dev/tty",
-    "a >l>/dev/tty",
-    "a >/dev/tty >/dev/tty",
-    "a >l \\\n >&1",
-    "a >&2 >l",
-    "a >x\\;y >/dev/tty",
-    "a >x\\|y >/dev/tty",
-    "a >'x;y' >&1",
-    "a >|l >&1",
-    "a &>l >/dev/tty",
-    "a >$(echo l) >&1",
-    "ls; a >>l >&1 | b",
-]
-
-
-@pytest.mark.parametrize("command", EVERYDAY + COPIED)
-def test_only_an_output_one_command_redirects_twice_costs_the_mark(command):
-    lines = command.count("\n") + 1
-    marks = terminal.lines_to_mark(command.encode() + b"\n", zsh=True)
-    assert marks == (0 if command in COPIED else lines)
 
 
 # -- the start file ------------------------------------------------------------------

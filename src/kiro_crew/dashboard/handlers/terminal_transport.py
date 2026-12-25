@@ -30,7 +30,6 @@ from kiro_crew.dashboard.handlers.terminal_bash_prompt import (
     lines_to_mark,
 )
 from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON, run_editor_open
-from kiro_crew.dashboard.handlers.terminal_zsh_prompt import is_zsh
 
 if platform_compat.IS_POSIX:
     import fcntl
@@ -597,7 +596,7 @@ async def _write_terminal_input(
             if b"\r" in data or b"\n" in data:
                 # The first submitted line: in a Run in terminal tab, the command.
                 sess.run_output_from = sess.output_bytes
-                sess.run_lines = lines_to_mark(data, zsh=is_zsh(sess.shell))
+                sess.run_lines = lines_to_mark(data)
                 if sess.run is not None:
                     sess.run.send()
         elif sess.run_output_next is None and not _is_terminal_reply(data):

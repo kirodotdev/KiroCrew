@@ -113,25 +113,6 @@ async def test_the_users_setup_keeps_working_and_so_do_the_marks(real_tab, rc):
 
 
 @pytest.mark.parametrize(
-    "to",
-    [
-        ">/dev/null >/dev/tty",
-        ">/dev/null>/dev/tty",
-        ">/dev/tty >/dev/tty",
-        ">/dev/null \\\n >/dev/tty",
-        "&>/dev/null 2>&1 >/dev/tty",
-    ],
-)
-async def test_an_output_sent_to_two_places_ends_at_no_mark(real_tab, to):
-    """zsh's own copying helper writes the last of it after the prompt."""
-    async with real_tab() as tab:
-        await _ready(tab)
-        await tab.ws.send_bytes(f"seq 30000 {to}\n".encode())
-        await async_wait_until(lambda: b"30000\r\n" in tab.seen)
-        assert (tab.sess.run_marks, tab.sess.run_end) == (0, None)
-
-
-@pytest.mark.parametrize(
     "rc,command",
     [
         ("PROMPT_EOL_MARK=", "echo first\nunset PROMPT_EOL_MARK; echo second; false"),

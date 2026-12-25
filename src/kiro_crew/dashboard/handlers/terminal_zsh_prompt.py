@@ -75,20 +75,6 @@ def _zsh_start_env(token: str, env: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def _zsh_copies(data: bytes) -> bool:
-    """Whether one command in *data* redirects the same output twice (``>log >/dev/tty``).
-    zsh copies it with a helper that it does not wait for, so the last of it can come after
-    the prompt."""
-    quoted = rb"""'[^'\n]*'|"(?:[^"\\\n]|\\.)*"|\$\([^()]*\)|\\[\s\S]"""
-    text = re.sub(quoted, b"_", data).replace(b">|", b">")
-    text = re.sub(rb"&>|>&(?!\s*[\d-])", b" 1>_ 2>", text)  # both outputs
-    for command in re.split(rb"[;|\r\n]|&&", text):
-        sent = [n or b"1" for n in re.findall(rb"(?:(?<![^\s(){}])(\d))?>>?", command)]
-        if len(sent) != len(set(sent)):
-            return True
-    return False
-
-
 def _zsh_output(sess: _TerminalSession, at: int, said: bytes) -> bytes | None:
     """The run's output up to its end mark at offset *at*: what each command printed, one
     after the other, without prompts, the lines as typed or what a prompt hook printed. None
