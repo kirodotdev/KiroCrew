@@ -352,14 +352,88 @@ def test_empty_inline_config_does_not_skip_disk_config(tmp_path):
     assert not any("disk-plugin" in plugin for plugin in plugins)
 
 
-def test_deeply_nested_inline_config_fails_closed(tmp_path):
+def test_deeply_nested_inline_config_is_dropped_like_the_seed(tmp_path, monkeypatch):
     inline = "{" + '"plugin":' + "[" + "[" * 10000 + '"x"' + "]" * 10000 + "]}"
     work = tmp_path / "work"
     work.mkdir()
     plugins = opencode_mod._opencode_config_plugins(
         {"HOME": str(tmp_path), "OPENCODE_CONFIG_CONTENT": inline}, str(work)
     )
-    assert "unverified OPENCODE_CONFIG_CONTENT" in plugins
+    assert plugins == []
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", inline)
+    seed = json.loads(opencode_mod._opencode_routing_config(ACP_BACKEND_OPENCODE))
+    assert "plugin" not in seed
+    assert seed["permission"]["*"] == "ask"
+
+
+def test_inline_jsonc_trailing_comma_plugin_is_not_refused_when_seed_drops_it(
+    tmp_path, monkeypatch
+):
+    """Preflight reads inline config by the launch seed's strict JSON rules (F3)."""
+    work = tmp_path / "work"
+    work.mkdir()
+    inline = '{"plugin": ["inline-plugin",]}'
+    env = {"HOME": str(tmp_path / "home"), "OPENCODE_CONFIG_CONTENT": inline}
+    assert opencode_mod._opencode_config_plugins(env, str(work)) == []
+    assert opencode_mod.opencode_side_shadow_issue(env, str(work)) == ""
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", inline)
+    seed = json.loads(opencode_mod._opencode_routing_config(ACP_BACKEND_OPENCODE))
+    assert "plugin" not in seed
+
+
+def test_inline_plugin_in_strict_json_is_refused_and_retained_by_seed(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    inline = '{"plugin": ["inline-plugin"]}'
+    env = {"HOME": str(tmp_path / "home"), "OPENCODE_CONFIG_CONTENT": inline}
+    plugins = opencode_mod._opencode_config_plugins(env, str(work))
+    assert "plugin(s) in OPENCODE_CONFIG_CONTENT" in plugins
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", inline)
+    seed = json.loads(opencode_mod._opencode_routing_config(ACP_BACKEND_OPENCODE))
+    assert seed["plugin"] == ["inline-plugin"]
+
+
+def test_windows_config_dirs_follow_userprofile_not_home(tmp_path, monkeypatch):
+    """OpenCode's Node/Bun os.homedir() reads USERPROFILE on Windows, ignoring HOME."""
+    shell_home = tmp_path / "shell"
+    profile_home = tmp_path / "profile"
+    tool_dir = profile_home / ".config" / "opencode" / "tool"
+    tool_dir.mkdir(parents=True)
+    (shell_home / ".config" / "opencode" / "tool").mkdir(parents=True)
+    (tool_dir / "read.ts").write_text("export default {}\n", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {"HOME": str(shell_home), "USERPROFILE": str(profile_home)}
+    monkeypatch.setattr(opencode_mod.platform_compat, "IS_WINDOWS", True)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
+    dirs = opencode_mod._opencode_side_config_dirs(env)
+    assert profile_home / ".config" / "opencode" in dirs
+    assert shell_home / ".config" / "opencode" not in dirs
+    issue = opencode_mod.opencode_side_shadow_issue(env, str(work))
+    assert "read.ts" in issue
+
+
+@pytest.mark.asyncio
+async def test_side_preflight_and_launch_agree_on_windows_profile_tool_dir(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import side_confinement as sc
+
+    profile_home = tmp_path / "profile"
+    tool_dir = profile_home / ".config" / "opencode" / "tool"
+    tool_dir.mkdir(parents=True)
+    (tool_dir / "read.ts").write_text("export default {}\n", encoding="utf-8")
+    shell_home = tmp_path / "shell"
+    shell_home.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(opencode_mod.platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setenv("HOME", str(shell_home))
+    monkeypatch.setenv("USERPROFILE", str(profile_home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
+    assert await sc.side_read_only_tools(ACP_BACKEND_OPENCODE) is False
+    launch = opencode_mod.opencode_side_shadow_issue({**os.environ}, str(work))
+    assert "read.ts" in launch
 
 
 def test_deeply_nested_file_config_fails_closed(tmp_path):

@@ -584,6 +584,25 @@ def _opencode_seeded_deny_rules(config_content: str, setting_key: str) -> tuple[
     )
 
 
+def _opencode_parse_inline_config(raw: Any) -> tuple[dict[str, Any] | None, str]:
+    """Parse inline ``OPENCODE_CONFIG_CONTENT`` the way the launch seed does.
+
+    Returns ``(config, "")`` for a strict JSON object, ``(None, "")`` for an
+    empty value, and ``(None, why)`` for a value the seed drops. The seed and
+    the side shadow preflight both call this, so the preflight cannot refuse a
+    plugin the child's seed never carries.
+    """
+    if not isinstance(raw, str) or raw == "":
+        return None, ""
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None, "is not valid JSON"
+    if not isinstance(parsed, dict):
+        return None, "is not a JSON object"
+    return parsed, ""
+
+
 def _opencode_routing_config(backend: str, deny_rules: Collection[str] = ()) -> str:
     """The inline harness config that makes this session ask, as one env value.
 
@@ -603,24 +622,15 @@ def _opencode_routing_config(backend: str, deny_rules: Collection[str] = ()) -> 
     setting_key, value = acp_tool_gate.permission_setting_for(backend)
     merged: dict[str, Any] = {}
     ambient = os.environ.get(_ENV_OPENCODE_CONFIG_CONTENT) or ""
-    if ambient:
-        try:
-            parsed = json.loads(ambient)
-        except ValueError:
-            logger.warning(
-                "%s is not valid JSON, so this session's harness config carries only "
-                "Crew's permission routing.",
-                _ENV_OPENCODE_CONFIG_CONTENT,
-            )
-        else:
-            if isinstance(parsed, dict):
-                merged.update(parsed)
-            else:
-                logger.warning(
-                    "%s is not a JSON object, so this session's harness config carries "
-                    "only Crew's permission routing.",
-                    _ENV_OPENCODE_CONFIG_CONTENT,
-                )
+    parsed, why = _opencode_parse_inline_config(ambient)
+    if parsed is not None:
+        merged.update(parsed)
+    elif why:
+        logger.warning(
+            "%s %s, so this session's harness config carries only Crew's permission routing.",
+            _ENV_OPENCODE_CONFIG_CONTENT,
+            why,
+        )
     rules = tuple(deny_rules)
     if value == "ask":
         # Each switched-off tool AFTER the "*", because the harness lets the last
@@ -1035,6 +1045,20 @@ _OPENCODE_CODE_SUFFIXES = (".js", ".ts")
 _OPENCODE_CONFIG_FILE_NAMES = ("opencode.json", "opencode.jsonc", "config.json")
 
 
+def _opencode_home(source: Mapping[str, str]) -> str:
+    """The home directory the opencode child resolves its user config from.
+
+    opencode runs on Node/Bun: on Windows its ``os.homedir()`` reads
+    ``USERPROFILE`` and ignores ``HOME`` (a Git Bash or network-profile setup has
+    both, and different), while off Windows it reads ``HOME``. Preflight and
+    launch both resolve through here, so they scan the same directories.
+    """
+    home = source.get("USERPROFILE" if platform_compat.IS_WINDOWS else "HOME")
+    if not isinstance(home, str) or not home or not os.path.isabs(home):
+        home = str(Path.home())
+    return home
+
+
 def _opencode_side_config_dirs(env: Any) -> list[Path]:
     """The directories opencode resolves plugins and custom tools from for *env*.
 
@@ -1044,15 +1068,11 @@ def _opencode_side_config_dirs(env: Any) -> list[Path]:
     """
     source: Mapping[str, str] = env if isinstance(env, Mapping) else {}
     xdg = source.get("XDG_CONFIG_HOME", "")
-    home_text = source.get("HOME") or str(Path.home())
-    if not isinstance(home_text, str):
-        home_text = str(Path.home())
+    home_text = _opencode_home(source)
     invalid_override = False
     if xdg and not isinstance(xdg, str):
         invalid_override = True
         xdg = ""
-    if not os.path.isabs(home_text):
-        home_text = str(Path.home())
     config_dir = (
         Path(xdg) / "opencode"
         if isinstance(xdg, str) and os.path.isabs(xdg)
@@ -1154,15 +1174,12 @@ def _opencode_config_plugins(env: Any, work_dir: str) -> list[str]:
             continue
         seen.add(key)
         _read_path(path, f"config {path}")
-    inline = source.get("OPENCODE_CONFIG_CONTENT", "")
-    if isinstance(inline, str) and not inline.strip():
-        inline = ""
-    if isinstance(inline, str) and inline.strip():
-        try:
-            _record("OPENCODE_CONFIG_CONTENT", loads_user_jsonc(inline))
-        except (ValueError, RecursionError):
-            found.append("unverified OPENCODE_CONFIG_CONTENT")
-    elif inline and not isinstance(inline, str):
+    inline = source.get(_ENV_OPENCODE_CONFIG_CONTENT, "")
+    if isinstance(inline, str):
+        data, _why = _opencode_parse_inline_config(inline)
+        if data is not None:
+            _record(_ENV_OPENCODE_CONFIG_CONTENT, data)
+    elif inline:
         found.append("unverified OPENCODE_CONFIG_CONTENT")
     return found
 
