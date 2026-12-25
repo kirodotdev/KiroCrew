@@ -637,6 +637,11 @@ Other `.db` files inside a restored folder are only checked when they open as a
 database at all, so a file that was never SQLite — a Windows `Thumbs.db`, say —
 does not block a restore.
 
+On Windows a file that names one of the databases above in another case, such as
+`workspace/knowledge/KNOWLEDGE.DB`, is checked as that database, because Windows
+opens it under that name. On Linux and macOS only the lower-case name is checked
+this way.
+
 `merge` mode validates its own source before importing rows and skips a component
 whose incoming database is unsound, rather than failing the whole command: a merge
 cannot corrupt the receiving database, because it copies rows out of the incoming
