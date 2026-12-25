@@ -733,6 +733,8 @@ _SHIPPED_ONE_BYTE: frozenset[str] = frozenset(
     {
         # KAS 0.66.191: 0 characters above U+00FF (the engine escapes them itself).
         "29d0d93162c1ba00f3ceea8e82418f36c611ecb69c0902387190495c18c403cc",
+        # KAS 0.66.194: 0 characters above U+00FF.
+        "1507fd180740e29d790d4ea27692d1cbedd99ac37d134035a820d2ae081225e5",
     }
 )
 

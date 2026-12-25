@@ -168,11 +168,12 @@ def test_the_pins_are_the_checked_pairs():
 
 
 #: Engine release -> sha256 of an ``acp-server.js`` it ships with no character above
-#: U+00FF, so the escape is a no-op and no pair exists. 0.66.191: every tarball of
-#: both pins ships this one file; a scan found 0 such characters (it already holds
-#: 118,072 ``\uXXXX`` escapes).
+#: U+00FF, so the escape is a no-op and no pair exists. 0.66.191 and 0.66.194: every
+#: tarball of both pins ships one such file; a scan found 0 such characters (each
+#: already holds 118,072 ``\uXXXX`` escapes).
 _SHIPPED_ONE_BYTE_RELEASES = {
     "0.66.191": "29d0d93162c1ba00f3ceea8e82418f36c611ecb69c0902387190495c18c403cc",
+    "0.66.194": "1507fd180740e29d790d4ea27692d1cbedd99ac37d134035a820d2ae081225e5",
 }
 
 
