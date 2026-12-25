@@ -10,7 +10,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew.dashboard.agent_folders import announce_moved as announce_moved_agent_folders
-from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN
+from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN, TURN_END_WIRE_CLS
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
 from kiro_crew.dashboard.turn_end_event import announce_turn_end
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         _mark_turn_end,
         _next_queued_is_recovery_continuation,
         _start_next_queued_turn,
+        _tell_turn_end,
         idle_slot_admits_drain,
     )
     from kiro_crew.dashboard.chat_turn.regenerate_swap import settle_regenerate
@@ -405,7 +406,14 @@ async def _finish_queue_cycle(
 
     # The cycle's end is also the end of the turn that ran it, and it is marked
     # before the held-note flush below: that note is owed to the next turn.
-    _mark_turn_end(slot)
+    # A recovery that is held at the queue's head (a sign-in) goes on with this turn: the
+    # stream still hears of the boundary, and the row is marked once another turn starts.
+    if _next_queued_is_recovery_continuation(slot):
+        slot.push_wire_frame(TURN_END_WIRE_CLS, "")
+    else:
+        _mark_turn_end(slot)
+    if will_synthesize:
+        _tell_turn_end(slot)
     # So is the desktop agent's run, which a turn that left its own retry queued
     # kept going. Here the ending turn still holds the slot, so no new run can
     # have started.
@@ -840,6 +848,20 @@ def _end_computer_use_live_turn(own: TurnRecord | None) -> None:
         logger.debug("computer use live turn_ended failed", exc_info=True)
 
 
+def _note_owner_wake_end(
+    state: DashboardState, slot: _ChatSlot, turn_exit: _TurnExit, result: str | None
+) -> None:
+    """Tell the owner's wake that ran as this turn, if one did, how it ended."""
+    try:
+        from kiro_crew.dashboard import crew_api_owner_bot_wake
+
+        crew_api_owner_bot_wake.note_turn_end(
+            state, slot, result, actor=turn_exit.actor, turn_id=turn_exit.turn_id
+        )
+    except Exception:  # noqa: BLE001 - a wake's event never fails the turn's hand-off
+        logger.warning("owner wake turn end not noted", exc_info=True)
+
+
 def _end_desktop_agent_turn(slot: _ChatSlot) -> None:
     """End the desktop agent's run when its chat's turn ends, so the panel shows done."""
     try:
@@ -1029,6 +1051,7 @@ async def _end_turn_tail(
     # The turn's rows are in the slot and its successor has not started, so a read
     # made on this frame returns the reply and turn N's frame precedes turn N+1's.
     result = announce_turn_end(state, slot, turn_exit)
+    _note_owner_wake_end(state, slot, turn_exit, result)
     if turn_exit.turn_no is not None:
         # The live turn stream ends with the turn's own result, after its rows.
         from kiro_crew.dashboard import crew_api_chat_stream
@@ -1214,8 +1237,8 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
             # replay guard a twin reads while the stamp is in flight -- and
             # leave the durable stamp to the tracked task started after the
             # lock handback and outcome record below: this phase and the ones
-            # before it in _run_chat's finally await nothing ahead of them,
-            # because a cancel landing in such an await would skip them. A
+            # before it in _run_chat's finally let no cancel out ahead of them
+            # (the stream's close holds its own), because it would skip them. A
             # later full save removes the hold with row proof.
             _pending_merge_stamp = _register_consumed_merge_contexts(
                 state, turn._drained_merge_contexts

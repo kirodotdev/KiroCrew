@@ -36,7 +36,10 @@ grant alone.
 it takes only the embed credential, which the embed page under ``/embed`` holds after
 the owner signs in there (``crew_api_embed``, ``crew_api_embed_decision``).
 ``/v1/crew/grant`` is not behind ``owner_route``: it serves an app credential its own
-grant and answers a first-party session 404 (``crew_api_grant_self``). Nor is
+grant and answers a first-party session 404 (``crew_api_grant_self``). It, ``POST
+/v1/crew/bots`` and ``POST /v1/crew/github/commands/{command_id}`` judge their callers
+themselves, and ``app_route`` judges an app's request to them again, as ``owner_route``
+does. Nor is
 ``/v1/crew/token``, which takes no bearer: on the entry port it trades an entry grant's
 secret for a token, and the owner makes that grant with ``POST /v1/crew/owner/grants``
 (``crew_api_entry_grants``).
@@ -108,6 +111,7 @@ from kiro_crew.dashboard.crew_api_artifacts import (
     api_artifact_list,
     api_artifact_read,
 )
+from kiro_crew.dashboard.crew_api_bot_create import ROUTE_KEY as BOT_CREATE_KEY
 from kiro_crew.dashboard.crew_api_bot_create import api_bot_create
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake, lose_running_wakes
@@ -131,15 +135,17 @@ from kiro_crew.dashboard.crew_api_conversation_lists import (
 )
 from kiro_crew.dashboard.crew_api_embed_decision import api_embed_decision
 from kiro_crew.dashboard.crew_api_events import api_events, close_event_waits
+from kiro_crew.dashboard.crew_api_github_commands import ROUTE_KEY as GITHUB_COMMAND_KEY
 from kiro_crew.dashboard.crew_api_github_commands import ROUTE_PATTERN as GITHUB_COMMAND_ROUTE
 from kiro_crew.dashboard.crew_api_github_commands import api_github_command
+from kiro_crew.dashboard.crew_api_grant_self import ROUTE_KEY as GRANT_SELF_KEY
 from kiro_crew.dashboard.crew_api_grant_self import api_grant_self
 from kiro_crew.dashboard.crew_api_instance import api_capabilities, api_info
 from kiro_crew.dashboard.crew_api_knowledge import api_knowledge_search
 from kiro_crew.dashboard.crew_api_memory import api_memory_recall
 from kiro_crew.dashboard.crew_api_models import api_models
 from kiro_crew.dashboard.crew_api_notifications import api_notification_send
-from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_owner import app_route, owner_route
 from kiro_crew.dashboard.crew_api_owner_bot_config import (
     avatar_route,
     delete_route,
@@ -147,6 +153,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     update_route,
 )
 from kiro_crew.dashboard.crew_api_owner_bot_register import register_route
+from kiro_crew.dashboard.crew_api_owner_bot_wake import api_owner_bot_wake, lose_owner_wakes
 from kiro_crew.dashboard.crew_api_owner_cards import (
     DECIDE_OPERATION,
     api_owner_card_decision,
@@ -260,6 +267,8 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/bots/{slug}/avatar",
         avatar_route(handlers.api_kirocrew_agent_avatar_upload),
     )
+    # Wakes the Bot in its own chat, for the machine owner alone (crew_api_owner_bot_wake).
+    app.router.add_post("/v1/crew/owner/bots/{slug}/wake", api_owner_bot_wake)
     # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
     # alone (crew_api_owner_goals).
     app.router.add_get(
@@ -334,6 +343,7 @@ def register(app: web.Application) -> None:
     app.on_startup.append(open_chat_event_streams)
     # Before the instance streams close: a running wake's stream is marked lost first.
     app.on_shutdown.append(lose_running_wakes)
+    app.on_shutdown.append(lose_owner_wakes)
     app.on_shutdown.append(lose_running_backgrounds)
     app.on_shutdown.append(close_event_waits)
     # Read only: the Owner approval routes above keep the records and answer them.
@@ -347,12 +357,12 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/crew/approvals/{approval_id}/decision", api_embed_decision)
     app.router.add_get("/v1/crew/capabilities", api_capabilities)
     app.router.add_get("/v1/crew/info", api_info)
-    app.router.add_get("/v1/crew/grant", api_grant_self)
+    app.router.add_get("/v1/crew/grant", app_route(api_grant_self, GRANT_SELF_KEY))
     # No bearer and entry port only: an entry grant's secret buys its token here.
     app.router.add_post("/v1/crew/token", crew_api_entry_grants.api_token)
     app.router.add_get("/v1/crew/bots", api_bots)
     # Only an installed App's credential makes a Bot from its template (crew_api_bot_create).
-    app.router.add_post("/v1/crew/bots", api_bot_create)
+    app.router.add_post("/v1/crew/bots", app_route(api_bot_create, BOT_CREATE_KEY))
     app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
     app.router.add_post("/v1/crew/bots/{bot_id}/wake", api_bot_wake)
@@ -374,7 +384,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/crew/artifacts/{artifact_id}/comments", api_artifact_comments_list)
     app.router.add_post("/v1/crew/artifacts/{artifact_id}/comments", api_artifact_comments_create)
     # Only an installed App's credential; a command id holds ``/`` (crew_api_github_commands).
-    app.router.add_post(GITHUB_COMMAND_ROUTE, api_github_command)
+    app.router.add_post(GITHUB_COMMAND_ROUTE, app_route(api_github_command, GITHUB_COMMAND_KEY))
     app.router.add_post("/v1/crew/knowledge/search", api_knowledge_search)
     app.router.add_post("/v1/crew/memory/recall", api_memory_recall)
     app.router.add_post("/v1/crew/notifications", api_notification_send)

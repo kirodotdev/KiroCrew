@@ -64,6 +64,8 @@ def _spawn_config(monkeypatch: pytest.MonkeyPatch, roots: list[str]) -> None:
     cfg = MagicMock()
     cfg.agent.spawn_min_memory_gb = 0
     cfg.agent.subagent_cwd_allowed_roots = roots
+    # A bare mock answers every flag as set, which reads as a config that did not parse.
+    cfg._base_unreadable = cfg._overlay_unreadable = cfg._config_layer_unread = False
     monkeypatch.setattr("kiro_crew.subagent.KiroCrewConfig.load", lambda *_a, **_k: cfg)
 
 

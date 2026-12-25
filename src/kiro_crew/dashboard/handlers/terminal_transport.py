@@ -3,8 +3,9 @@
 A reconnect takes a session over by replaying its scrollback and publishing the new
 socket while output keeps flowing to the old one; the displaced socket is told why and
 closed with a bounded wait. Output is recorded into the scrollback and forwarded to the
-current owner only, byte for byte; the bash readiness marker is matched on the way, not
-removed, and turns into a ``ready`` frame. Input and resize frames go to the PTY.
+current owner only, byte for byte but for the tab's own end marks, which are taken out;
+the bash readiness marker is matched on the way, not removed, and turns into a ``ready``
+frame. Input and resize frames go to the PTY.
 
 An owner of :mod:`kiro_crew.dashboard.handlers.terminal`: callers and tests import and
 patch these names through that facade, which mirrors a patch into every module of the
@@ -22,7 +23,13 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON
+from kiro_crew.dashboard.handlers.terminal_bash_prompt import (
+    _note_end_mark,
+    _settle_run_end,
+    _take_end_marks,
+    lines_to_mark,
+)
+from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF, PASTE_ON, run_editor_open
 
 if platform_compat.IS_POSIX:
     import fcntl
@@ -482,10 +489,13 @@ def _note_line_editor(sess: _TerminalSession, data: bytes) -> None:
     output cannot push a mark out first; ``run_accept_probe`` keeps the tail a
     mark split across two reads needs.
     """
+    sess.run_line_ended = sess.run_line_ended or b"\n" in data
     probe = sess.run_accept_probe + data
     on, off = probe.rfind(PASTE_ON), probe.rfind(PASTE_OFF)
     if off >= 0:
         sess.run_output_accepted = True
+        sess.run_took_line = True
+        sess.run_lines_taken += probe.count(PASTE_OFF)
     if on >= 0 or off >= 0:
         sess.run_editor_reading = on > off
     sess.run_accept_probe = probe[-(len(PASTE_OFF) - 1) :]
@@ -499,12 +509,18 @@ async def _record_and_forward_terminal_output(
     send_task: asyncio.Task[None] | None = None
     cancel_event: asyncio.Event | None = None
     async with sess.output_lock:
+        data, marks = _take_end_marks(sess, data)
         became_ready = _consume_ready_marker(sess, data)
         if sess.winpty is not None and not sess.shell_ready:
             sess.shell_ready = True
             became_ready = True
         if sess.run_output_from is not None:
-            _note_line_editor(sess, data)
+            at = 0
+            for upto, status in marks:
+                _note_line_editor(sess, data[at:upto])
+                _note_end_mark(sess, sess.output_bytes + upto, status, data[:upto])
+                at = upto
+            _note_line_editor(sess, data[at:])
         sess.scrollback.extend(data)
         sess.output_bytes += len(data)
         sess.frames_dirty = True
@@ -576,13 +592,22 @@ async def _write_terminal_input(
             if b"\r" in data or b"\n" in data:
                 # The first submitted line: in a Run in terminal tab, the command.
                 sess.run_output_from = sess.output_bytes
+                sess.run_lines = lines_to_mark(data)
+                if sess.run is not None:
+                    sess.run.send()
         elif sess.run_output_next is None and not _is_terminal_reply(data):
             # The first input after it (a key of an answer, or of a type-ahead
             # command) ends what the command's output can be, before its echo is
             # recorded. The terminal's own replies to the program's queries are
             # not input the user typed.
             sess.run_output_next = sess.output_bytes
-            sess.run_editor_reading_at_next = sess.run_editor_reading
+            printed = sess.output_bytes - sess.run_output_from
+            sess.run_output_typed_at = bytes(sess.scrollback[-printed:]) if printed else b""
+            sess.run_editor_reading_at_next = run_editor_open(sess)
+        if sess.run_output_next is not None and not _is_terminal_reply(data):
+            _settle_run_end(sess, data)
+        if sess.run_output_next is not None and b"\x1a" in data:
+            sess.run_suspended = True
         if sess.winpty is not None:
             # ConPTY's write buffers the full payload and returns len(data)
             # unconditionally (see conpty.WindowsPty.write).

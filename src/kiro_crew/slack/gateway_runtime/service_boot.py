@@ -1320,6 +1320,10 @@ async def run(self: GatewayOrchestrator) -> None:
         logger.debug("Gateway tree liveness hold skipped", exc_info=True)
 
     self._install_shutdown_signal_handlers()
+    if self._json_ready:  # after the handlers, so that a signal ends this wait
+        from kiro_crew.console_streams import wait_until_written
+
+        await wait_until_written(shutdown_event.wait)
 
     # Warn when this gateway's code is a git work tree someone could rebase
     # under it, and when it was started from inside an agent session. Past
@@ -1955,10 +1959,10 @@ async def run(self: GatewayOrchestrator) -> None:
         self.dashboard_state.slack_owner_claim = OwnerClaim(self)
 
     # Deferred tracked-channel capability probe (fire-and-forget, never
-    # awaited — boot latency is unaffected). A Slack install created before
-    # the manifest gained groups:history keeps its old grant, so a tracked
-    # private channel delivers no events and nothing logs; the probe turns
-    # that silent-dead state into a warning + dashboard notification.
+    # awaited — boot latency is unaffected). Under a Slack install without
+    # groups:history (the default manifest leaves it out) a tracked private
+    # channel delivers only @mentions and nothing logs; the probe turns
+    # that quiet state into a warning + dashboard notification.
     if connected and self.slack is not None and self._tracking_channels:
         _scope_task = asyncio.create_task(
             warn_unreadable_tracked_channels(

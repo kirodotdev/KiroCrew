@@ -6,9 +6,13 @@ another name on a Windows machine without a usable Chrome, unless Edge's own
 ``RemoteDebuggingAllowed`` policy is off; Kiro's own Chromium, headless, is for a host
 with no display, a gateway reached from another machine, or a Chrome whose
 ``RemoteDebuggingAllowed`` policy is off. A snap-packaged Chromium is skipped because
-snap confinement breaks the debugging port.
+snap confinement breaks the debugging port. A gateway inside WSL is a Linux host: it
+looks for a Linux Chrome only and never drives the Windows Chrome or Edge, so when it
+falls back to Kiro's Chromium the choice carries a reason that says so.
 
-Every probe is a ``stat``, a directory listing or a policy-file read, never a launch.
+Every probe is a ``stat``, a directory listing or a policy-file read, never a launch of
+a browser. On Linux, a gateway whose environment names no display also asks the user's
+systemd manager for the desktop session (:mod:`.desktop_session`).
 A probe that cannot run answers "not found" rather than raising: the caller is a
 status line, and a wrong guess there costs one Settings click while an exception
 costs the page.
@@ -16,6 +20,7 @@ costs the page.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -24,6 +29,8 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+
+from kiro_crew.browser_harness import desktop_session
 
 BrowserKind = Literal["user_chrome", "edge", "kiro_chromium"]
 
@@ -82,9 +89,12 @@ _WIN_POLICY_KEY = r"SOFTWARE\Policies\Google\Chrome"
 #: Edge reads the same policy under its own key; it rules out Edge, never Chrome.
 _WIN_EDGE_POLICY_KEY = r"SOFTWARE\Policies\Microsoft\Edge"
 
-#: The display variables a Linux desktop session carries. Absent both, there is no
-#: window to show a headed browser in.
-_DISPLAY_ENVS: tuple[str, ...] = ("DISPLAY", "WAYLAND_DISPLAY")
+#: The reason a WSL gateway gives when it falls back to Kiro's Chromium: the Windows
+#: browsers under ``/mnt/c`` are another host's programs and are never driven from here.
+WSL_REASON = (
+    "This gateway runs inside WSL, which uses a Linux Chrome only: "
+    "the Windows Chrome and Edge are not used."
+)
 
 
 @dataclass(frozen=True)
@@ -95,9 +105,15 @@ class BrowserChoice:
     executable: Path | None
     headless: bool
     user_data_dir: Path | None
+    #: Why the order fell back to Kiro's Chromium when that is not obvious from the
+    #: host, in words the status shows as is; ``None`` when there is nothing to say.
+    reason: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "headless": self.headless}
+        out: dict[str, Any] = {"kind": self.kind, "headless": self.headless}
+        if self.reason:
+            out["reason"] = self.reason
+        return out
 
 
 @dataclass(frozen=True)
@@ -112,6 +128,7 @@ class HostFacts:
     policy_off: bool = False
     edge_policy_off: bool = False
     chrome_is_snap: bool = False
+    wsl: bool = False
 
 
 def platform_key(system: str | None = None) -> str:
@@ -141,6 +158,7 @@ def probe_host(
         policy_off=_policy_off(key),
         edge_policy_off=_edge_policy_off(key),
         chrome_is_snap=chrome is not None and str(chrome).startswith(_SNAP_PREFIX),
+        wsl=key == "linux" and _is_wsl(),
     )
 
 
@@ -178,23 +196,31 @@ def choose_browser(
         return kiro_headless
     if choice == CHOICE_KIRO_CHROMIUM:
         return BrowserChoice("kiro_chromium", kiro_chromium, not facts.has_display, kiro_profile)
+    has_chrome = facts.chrome is not None and not facts.chrome_is_snap
+    # A WSL gateway that found no Linux browser says so, with or without a display and
+    # under a Linux Chrome policy: a Windows Chrome or Edge may be installed, and the
+    # person would otherwise expect it.
+    wsl_fallback = (
+        dataclasses.replace(kiro_headless, reason=WSL_REASON)
+        if facts.wsl and not has_chrome
+        else kiro_headless
+    )
     if not facts.has_display or facts.policy_off:
-        return kiro_headless
+        return wsl_fallback
     if choice != CHOICE_AUTO:
         refused = frozenset()
-    has_chrome = facts.chrome is not None and not facts.chrome_is_snap
     if has_chrome and "user_chrome" not in refused:
         return BrowserChoice("user_chrome", facts.chrome, False, facts.chrome_profile)
     if choice == CHOICE_USER_CHROME:
         # Asked for Chrome, none found: the fallback is the only thing that works.
-        return kiro_headless
+        return wsl_fallback
     has_edge = key == "win32" and facts.edge is not None
     if has_edge and "edge" not in refused and not facts.edge_policy_off:
         return BrowserChoice("edge", facts.edge, False, facts.edge_profile)
     if has_chrome or has_edge:
         # The person's browser is here but refused: they are at a display, so a window.
         return BrowserChoice("kiro_chromium", kiro_chromium, False, kiro_profile)
-    return kiro_headless
+    return wsl_fallback
 
 
 # ── probes ──
@@ -270,7 +296,16 @@ def _first_file(paths: list[Path]) -> Path | None:
 def _has_display(key: str, env: Mapping[str, str]) -> bool:
     if key != "linux":
         return True
-    return any(env.get(name, "").strip() for name in _DISPLAY_ENVS)
+    return desktop_session.names_display(desktop_session.with_session(env))
+
+
+def _is_wsl() -> bool:
+    try:
+        from kiro_crew.sandbox_probe import is_wsl
+
+        return is_wsl()
+    except Exception:  # noqa: BLE001 - a probe that cannot run answers "not WSL"
+        return False
 
 
 def _policy_off(key: str) -> bool:

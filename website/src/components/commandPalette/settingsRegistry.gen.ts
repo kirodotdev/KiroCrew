@@ -423,7 +423,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Code channels (Slack)",
     "labelKey": "pages.settings.slackPanel.slackCode.code_channels",
     "labelSuffix": "Slack",
-    "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 6 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
+    "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 7 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
     "tab": "channels",
     "type": "toggle",
     "occurrence": 1,
@@ -3262,6 +3262,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.three-starter-cards-on-a-new-chat",
+    "label": "Three starter cards on a new chat",
+    "labelKey": "pages.developer.featurePreviewsTab.first_run_cards",
+    "hint": "A click on a card sends its text at once.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.visual-refresh",
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
@@ -3874,6 +3886,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "memory.pinned_memory",
     "label": "Pinned memory",
     "description": "Ask the agent in a chat to pin a memory. The agent then sees that memory for the whole chat."
+  },
+  {
+    "id": "memory.show-removed-lesson-notice-in-chat",
+    "label": "Show removed-lesson notice in chat",
+    "labelKey": "pages.overview.memoryTab.lesson_sweep_notice_label",
+    "hint": "Your agent still learns about each removal.",
+    "tab": "memory",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "focus": "settings"
+    },
+    "configKey": "memory.show_lesson_sweep_notice"
   },
   {
     "id": "memory.weekly-note-in-the-bell",

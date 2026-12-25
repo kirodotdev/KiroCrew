@@ -22,6 +22,7 @@ from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.checkout import (
     _HOOKS_NEUTRALIZER_ARGV,
     _rmtree_force_settled,
+    _trusted_git,
 )
 from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
 from kiro_crew.apps.registry_pipeline.manifests import _contained_join
@@ -110,7 +111,8 @@ async def _unpoison_rejected_checkout(
     async def _run_git(argv: list[str]) -> int:
         # The overrides go right after the executable, before the subcommand, as
         # in the checkout runner.
-        argv = [argv[0], *_HOOKS_NEUTRALIZER_ARGV, *_lfs_endpoint_pin_argv(git_url), *argv[1:]]
+        git_bin = await asyncio.to_thread(_trusted_git) or argv[0]
+        argv = [git_bin, *_HOOKS_NEUTRALIZER_ARGV, *_lfs_endpoint_pin_argv(git_url), *argv[1:]]
         cmd, _cleanup = await wrap_argv_async(
             argv,
             mode="standard",

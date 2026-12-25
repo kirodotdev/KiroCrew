@@ -9,6 +9,7 @@ the run dir; ``sandbox_artifact_sweep`` reclaims the stale ones there. One of th
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import logging
 import os
@@ -58,6 +59,7 @@ from kiro_crew.sandbox_run_dir import (
 )
 from kiro_crew.sandbox_seals import (
     SandboxCeilingUnsealable,
+    _broken_hook_link_seals,
     _linked_kiro_hook_files,
     _materialize_kiro_hooks_dirs,
     _materialize_kiro_mcp_registry,
@@ -447,16 +449,24 @@ def _live_plan_host(
         return _caller_can_rename(link, -1 if owner_uid is None else owner_uid)
 
     def through_folder_links(
-        walked: tuple[list[str], list[str], list[str]], keep: Callable[[str], bool]
+        walked: tuple[list[str], list[str], list[str]],
+        keep: Callable[[str], bool],
+        *,
+        broken_names: list[str] | None = None,
+        refuse_hard_links: bool = False,
     ) -> tuple[list[str], list[str], list[str]]:
-        # What the folders a ``link_folder_walk`` returns reach by a link: each folder a
-        # folder link reaches, sealed whole, each file a link reaches outside them that
-        # *keep* keeps, and every link and folder on those chains, guarded. Names inside
-        # the walked folders are sealed with them and add nothing.
+        # What a ``link_folder_walk`` reaches: each linked folder, each file a link
+        # reaches outside those folders that *keep* keeps, and every link and folder on
+        # those chains. Names inside the walked folders are sealed with them.
         folders, linked, dir_links = walked
         trees = [*folders, *linked]
         files, file_links, way = _linked_kiro_hook_files(
-            trees, _resolution_entries, replaceable, is_scanned=None
+            trees,
+            _resolution_entries,
+            replaceable,
+            is_scanned=None,
+            broken_names=broken_names,
+            refuse_hard_links=refuse_hard_links,
         )
         # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
         # and folder on its way outside the sealed trees is guarded, so none can be
@@ -491,8 +501,11 @@ def _live_plan_host(
     with contextlib.suppress(OSError, ValueError, RecursionError):
         kept_open.append(os.path.realpath(config_dir()))
 
+    def hook_folder_open(folder: str) -> bool:
+        return replaceable(folder) and not any(_inside_any(k, [folder]) for k in kept_open)
+
     def hook_folder_sealable(link: str, folder: str) -> bool:
-        if replaceable(folder) and not any(_inside_any(k, [folder]) for k in kept_open):
+        if hook_folder_open(folder):
             return True
         _warn_link_once(
             "hooks folder link %s reaches %s, a folder that holds a hooks folder or the "
@@ -502,8 +515,35 @@ def _live_plan_host(
         )
         return False
 
+    def refuse_unlisted_hooks_folder(exc: OSError) -> None:
+        # A hooks folder the walk could not list for lack of descriptors or memory was
+        # never checked for a hard-linked hook, so the spawn is refused.
+        if platform_compat.IS_LINUX and exc.errno in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
+            raise SandboxCeilingUnsealable(
+                f"{safe_terminal_line(str(exc.filename))} could not be checked for another "
+                f"hard link ({safe_terminal_line(exc.strerror or str(exc))}). Refusing the "
+                "spawn; try again once the gateway has descriptors and memory to spare."
+            ) from exc
+
+    broken_hook_names: list[str] = []
     hook_files, hook_links, hook_way_folders = through_folder_links(
-        link_folder_walk(hook_roots, hook_folder_sealable), lambda _name: True
+        link_folder_walk(hook_roots, hook_folder_sealable, on_error=refuse_unlisted_hooks_folder),
+        lambda _name: True,
+        broken_names=broken_hook_names,
+        refuse_hard_links=True,
+    )
+    # A hook link that stops at a name that is not there: Seatbelt denies creating the
+    # name, and the namespace plan decides whether its existing holding folder can be
+    # sealed after every mount in the plan is known.
+    broken_hook_folders, absent_hook_names = _broken_hook_link_seals(
+        broken_hook_names,
+        [*hook_roots, *(f for f in hook_files if os.path.isdir(f))],
+        hook_folder_open if namespace else None,
+        work_folders=(
+            *(request.project_folder, request.exec_cwd, *request.extra_writable_dirs),
+            *request.extra_visible_dirs,
+        ),
+        owner_uid=owner_uid,
     )
     spec_files, spec_links, spec_way_folders = _linked_kiro_hook_files(
         _resolved_kiro_agents_targets(),
@@ -587,21 +627,31 @@ def _live_plan_host(
     git_control = resolved_git_control_layout()
     # Shared by every walk below, so one plan build reads an entry their paths share once.
     links: dict[str, str | bool] = {}
-    project_parents = tuple(
-        entry
-        for target in project_targets
-        if target not in policy_files
-        for entry in (os.path.dirname(target), *_resolution_entries(target, links))
-        if os.path.lexists(entry)
-    ) + tuple(
-        entry
-        for name in git_control.names
-        for entry in (os.path.dirname(name), *_resolution_entries(name, links))
-        if os.path.lexists(entry)
+    project_parents = (
+        tuple(
+            entry
+            for target in project_targets
+            if target not in policy_files
+            for entry in (os.path.dirname(target), *_resolution_entries(target, links))
+            if os.path.lexists(entry)
+        )
+        + tuple(
+            entry
+            for _name, folder in broken_hook_folders
+            for entry in (os.path.dirname(folder), *_resolution_entries(folder, links))
+            if os.path.lexists(entry)
+        )
+        + tuple(
+            entry
+            for name in git_control.names
+            for entry in (os.path.dirname(name), *_resolution_entries(name, links))
+            if os.path.lexists(entry)
+        )
     )
     # A folder a hook's chain steps through, one a ``..`` climbs out of included, is
     # guarded against rename on both backends, like a project file's parents.
     project_parents += tuple(entry for entry in hook_way_folders if os.path.lexists(entry))
+    project_parents += () if namespace else tuple(absent_hook_names)
     # A policy file's only guards: its path walked as written, so a ``..`` after a link
     # guards the folder the kernel reaches, not the one the text folds to.
     policy_way = (e for t in policy_files for e in _resolution_entries(t, links, as_written=True))
@@ -929,6 +979,13 @@ def _live_plan_host(
     from kiro_crew.sandbox_tmux import _tmux_socket_dir
 
     config_file = data_home_display("config.json") if namespace else ""
+    if broken_hook_folders:
+        from kiro_crew import temp_reclaim
+
+        mount_points = temp_reclaim._mount_points()
+        host_mount_points = None if mount_points is None else tuple(mount_points)
+    else:
+        host_mount_points = ()
     host = sandbox_plan.PlanHost(
         home=home,
         cwd=_plan_cwd(request, host_paths),
@@ -967,6 +1024,8 @@ def _live_plan_host(
         voice_runtime_ancestor_guards=voice_runtime_ancestor_guards,
         kiro_agents_targets=kiro_agents_targets,
         project_mcp_targets=project_targets,
+        broken_hook_folders=tuple(broken_hook_folders),
+        host_mount_points=host_mount_points,
         mate_ledger_targets=mate_ledger_targets,
         install_root_targets=install_root_targets,
         readonly_ancestor_guards=readonly_ancestor_guards,
@@ -1081,6 +1140,25 @@ def _spawn_plan(
     host = _live_plan_host(request, permission_rule_leaves=permission_rule_leaves)
     plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
+    for name, folder, reason in plan.broken_hook_folders:
+        if reason:
+            _warn_link_once(
+                "a hook link stops at %s, a name that is not there; %s, the folder that would "
+                "hold it, is kept open because %s; like a shared system folder, Kiro Crew "
+                "does not seal that folder, so whether the name can be created is left to "
+                "the folder's permissions and other sandbox rules",
+                name,
+                folder,
+                reason,
+            )
+        else:
+            _warn_link_once(
+                "a hook link stops at %s, a name that is not there, so the hook cannot load; "
+                "%s, the folder that would hold it, is sealed read-only in the sandbox "
+                "until the link is fixed or removed",
+                name,
+                folder,
+            )
     return plan
 
 
@@ -1254,7 +1332,7 @@ def namespace_argv(
                 "could not create %s for its sandbox mask",
                 safe_terminal_line(target),
             )
-    # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
+    # The Bot records that gate an approval refuse like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden
     # directories get the same treatment for the same reason.

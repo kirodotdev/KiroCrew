@@ -33,6 +33,7 @@ import { BOARD_FOLDER_BODY_CLS, FOLDER_BODY_OPEN_PADDING, PinnedSessionDivider, 
 import type { LaneRows } from './laneRows'
 import type { FolderBlocks } from './folderBlocks'
 import type { SidebarScope } from './scope'
+import { SlotListSkeleton } from './SlotListLoading'
 import { offlineProps } from '../../utils/offline'
 
 /** The board lane renderer for one shell render. */
@@ -47,7 +48,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
     nativeSessionDrag, onMenuCloseAutoFocus, onOpenSlotInNewTab, orderedColumns, popoverPos,
     renameCommit, renderFolderCreateError, renderFolderMenuItems, renderSessionRow, reorderColumnsMutation, reportDndActive,
     revealFlash, rootFolders, setBoardError, setColumnEditId, setDerivedHintCol, setEditName, setEditScope,
-    setEditingId, setFilterSortOpen, setFolderModal, setFolderOfflineNotice, setFoldersShelved, sidebarRows, slotFolders,
+    setEditingId, setFilterSortOpen, setFolderModal, setFolderOfflineNotice, setFoldersShelved, sidebarRows, slotFolders, slotListLoading,
     startsAutomaticSection, stripEdges, tagById, toggleColumnCollapse, unfiledAboveFolders,
     updateColumnMutation } = shell
   // Does any descendant (direct or nested) of `folderId` contain a slot from `slots`?
@@ -271,7 +272,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
           )}
           {/* Last, after the cluster that keeps its width while hidden, so the
             *  count sits in one column on every row, a Bot's row included. */}
-          <span className="text-[10px] text-muted shrink-0">{count}</span>
+          <span className="text-[10px] text-muted shrink-0">{!slotListLoading && count}</span>
         </div>
           </ContextMenuTrigger>
           <ContextMenuContent data-testid={`col-${columnId}-folder-${folder.id}-context-menu`} className="min-w-[180px]" onClick={e => e.stopPropagation()} onCloseAutoFocus={onMenuCloseAutoFocus}>
@@ -558,7 +559,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                         </span>
                       )}
                     </div>
-                    <span data-testid={`column-count-${col.id}`} className="text-[11px] text-muted shrink-0">{colSlots.length}</span>
+                    <span data-testid={`column-count-${col.id}`} className="text-[11px] text-muted shrink-0">{!slotListLoading && colSlots.length}</span>
                     <button type="button" data-testid={`column-new-folder-${col.id}`} className="text-muted hover:text-accent bg-transparent border-none cursor-pointer shrink-0 p-[2px]" title={i18nT('pages.chatSidebar.new_folder')} aria-label={i18nT('pages.chatSidebar.new_folder')} onClick={() => { setFolderModal({ mode: 'create', parentId: '' }) }}><FolderPlus size={12} /></button>
                     {!laneDef && <button type="button" data-testid={`column-edit-${col.id}`} className="text-muted hover:text-accent bg-transparent border-none cursor-pointer shrink-0 p-[2px]" title={i18nT('pages.chatSidebar.filter_manage_tags')} aria-label={i18nT('pages.chatSidebar.filter_manage_tags')} onClick={() => setColumnEditId(columnEditId === col.id ? null : col.id)}><TagIcon size={12} /></button>}
                     <button
@@ -768,7 +769,9 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                           </DndContext>
                           )}
                           {!unfiledFirst && ungroupedRows}
-                          {!hasAny && <div className="text-muted text-[12px] text-center py-4">{i18nT('pages.chatSidebar.no_sessions')}</div>}
+                          {!hasAny && (slotListLoading
+                            ? <SlotListSkeleton rows={3} />
+                            : <div className="text-muted text-[12px] text-center py-4">{i18nT('pages.chatSidebar.no_sessions')}</div>)}
                         </>
                       )
                     })()}

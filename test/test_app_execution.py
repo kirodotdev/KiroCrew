@@ -644,6 +644,7 @@ class TestLaunchAndLifecycleBoundary:
         # Exercises the POSIX run path; pin IS_POSIX so the native-Windows guard
         # does not short-circuit it on a Windows CI runner.
         monkeypatch.setattr(lifecycle_scripts.platform_compat, "IS_POSIX", True)
+        monkeypatch.setattr(lifecycle_scripts, "hook_bash", lambda: "/bin/bash")
 
         class _Process:
             pid = 55

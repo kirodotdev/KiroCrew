@@ -63,17 +63,20 @@ components:
                 sent with grant_paused.'
             limit:
               type: string
-              description: 'Only on concurrency_limit and on a wake''s rate_limited: which limit was hit. event_streams:
+              description: 'Only on concurrency_limit and on a wake''s rate_limited or wake_queue_full: which limit was hit. event_streams:
                 too many event streams, and the client should close the ones it does not use; turns: running and
                 queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant''s
                 wakes of this Bot in this hour are used up; grant_wakes: this grant''s total wakes in this hour
-                are used up. Open enum: later limits use this field too, and a client treats a value it does not
-                know as turns.'
+                are used up. On the owner''s own wake (createOwnerBotWake, amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713): bot_wakes
+                is the wakes of this Bot in the last 5 minutes, and waiting_wakes
+                is the wakes that already wait for this Bot. Open enum: later limits use this field too, and a client
+                treats a value it does not know as turns.'
               enum:
               - event_streams
               - turns
               - bot_wakes
               - grant_wakes
+              - waiting_wakes
             final:
               type: object
               description: 'Only on approval_already_resolved: the final result.'
@@ -336,9 +339,9 @@ components:
         background:
           type: boolean
           default: false
-          description: Returns queued at once. A background run started by a delegated credential holds a 5-minute
-            lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with
-            reason grant_unverified.
+          description: Returns queued at once. A run started by a delegated credential, background or not, holds a
+            5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends
+            incomplete with reason grant_unverified.
         metadata:
           $ref: '#/components/schemas/Metadata'
         tools:
@@ -871,7 +874,9 @@ components:
       - grant_unverified
       - output_schema_mismatch
       description: 'Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn
-        ended without a result that matches its schema.'
+        ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the
+        user took away what the turn needs while it ran, with or without background; when the turn may no
+        longer be read, output is empty and an error keeps its code with a fixed message.'
     Response:
       type: object
       required:
@@ -984,7 +989,12 @@ components:
         tool item between it is one `message` item. A response keeps its reply alone, so `GET
         /v1/responses/{id}?stream=true` sends the reply''s events, and a `starting_after` past its last event,
         as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending
-        with the terminal event: the client drops the text it gathered and rebuilds it.'
+        with the terminal event: the client drops the text it gathered and rebuilds it. Amendment, 2026-12-23,
+        proposed: an app''s access is judged before each write of its live stream and of the stream `GET
+        /v1/responses/{id}?stream=true` sends. One write holds the events that are ready, up to 64 KiB, or one
+        larger event alone, and waits for no more. When the access was taken away the rest is not sent: one
+        `error` event with the code and message of the app''s next request ends the stream. Access taken away
+        while a write is on its way lets at most that write out.'
       properties:
         type:
           enum:
@@ -1679,7 +1689,9 @@ components:
                 description: Read the body with GET /v1/conversations/{id}/items, which needs conversations:read;
                   the event's conversation is this Bot's app-room conversation.
         bot.turn.completed:
-          stream: instance stream, only to the grant that woke this turn
+          stream: instance stream, only to the grant that woke this turn; to the owner for a wake of the owner's
+          description: 'One event per ref. It says the turn ended, not that the work did: workers the turn
+            started may still run. usage is not reported yet.'
           data:
             type: object
             properties:
@@ -1688,6 +1700,10 @@ components:
               wake_ref:
                 type: string
               result:
+                description: 'For a wake of the owner''s own program (POST /v1/crew/owner/bots/{slug}/wake): cancelled
+                  when a person stopped, paused or closed it, or its Bot, approval mode or chat is gone; incomplete when
+                  its time limit or the engine ended it, or its continuation was held back. After either, check the
+                  state of the work before you send it again.'
                 enum:
                 - completed
                 - failed
@@ -2313,6 +2329,10 @@ components:
         content:
           type: string
           description: Returned only when reading a single artifact.
+        content_token:
+          type: string
+          description: Names the current content. Returned with a read of the current content, a create and a change of content; never
+            for an artifact linked to a file. Send it back as expected_token.
         created_at:
           $ref: '#/components/schemas/Timestamp'
         updated_at:
@@ -2360,6 +2380,11 @@ components:
           type: array
           items:
             type: string
+        expected_token:
+          type: string
+          description: The content_token of the read this content was made from. When the content changed since, the
+            answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the
+            content is replaced whatever it is now.
       description: Changing content creates a new version.
     ArtifactVersion:
       type: object
@@ -4217,7 +4242,9 @@ components:
         rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs
         keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses
         answered as JSON whose caller''s connection drops is stopped and answered 500; it is not kept, and a retry
-        with the same key runs a new turn. Tool calls the stopped turn made are not undone.'
+        with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23,
+        proposed: (11) An app''s access is judged again once its request holds the key and before it runs: a
+        refusal runs nothing, keeps nothing and frees the key.'
       schema:
         type: string
         minLength: 1
@@ -4625,6 +4652,47 @@ components:
                   message: The first result of this Idempotency-Key is no longer kept; it is not run again.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
+    NotFoundOwnerWake:
+      description: '404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-24). No quota
+        headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            not_found:
+              summary: Does not exist, or the caller may not know it exists.
+              value:
+                error:
+                  type: not_found_error
+                  code: not_found
+                  message: Does not exist, or the caller may not know it exists.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            model_not_found:
+              summary: The caller cannot use this agent.
+              value:
+                error:
+                  type: not_found_error
+                  code: model_not_found
+                  message: The caller cannot use this agent.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            idempotency_result_gone:
+              summary: 'Amendment, 2026-12-24: a wake whose answer was not kept may or may not have run; the same
+                key does not run it again.'
+              value:
+                error:
+                  type: not_found_error
+                  code: idempotency_result_gone
+                  message: The first request with this Idempotency-Key was cut off; it is not run again.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
     NotFoundNoQuota:
       description: '404: not_found, model_not_found. For embed-credential endpoints: no quota headers.'
       headers:
@@ -4754,6 +4822,82 @@ components:
                   param: null
                   request_id: req_01JBXQ4K7Y2M
                   response_id: resp_0123456789abcdef0123456789abcdef
+    ConflictOwnerWake:
+      description: '409 of POST /v1/crew/owner/bots/{slug}/wake: approval_mode_unset, ambiguous_slug, member_pin_mismatch,
+        member_binding_missing, member_slot_conflict, changed_since_apply, idempotency_key_in_use. No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            approval_mode_unset:
+              summary: This Bot has no approval mode; choose one first.
+              value:
+                error:
+                  type: conflict_error
+                  code: approval_mode_unset
+                  message: This Bot has no approval mode; choose one first.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            ambiguous_slug:
+              summary: Several Bots share this slug; name one with member.
+              value:
+                error:
+                  type: conflict_error
+                  code: ambiguous_slug
+                  message: Several Bots share this slug; name one with member.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            member_pin_mismatch:
+              summary: This slug's chat belongs to another Bot.
+              value:
+                error:
+                  type: conflict_error
+                  code: member_pin_mismatch
+                  message: This slug's chat belongs to another Bot.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            member_binding_missing:
+              summary: This Bot's chat has lost the record of whose it is.
+              value:
+                error:
+                  type: conflict_error
+                  code: member_binding_missing
+                  message: This Bot's chat has lost the record of whose it is.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            member_slot_conflict:
+              summary: Another session is in the place of this Bot's chat.
+              value:
+                error:
+                  type: conflict_error
+                  code: member_slot_conflict
+                  message: Another session is in the place of this Bot's chat.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            changed_since_apply:
+              summary: The Bot, its approval mode or its chat changed during this request; send it again.
+              value:
+                error:
+                  type: conflict_error
+                  code: changed_since_apply
+                  message: The Bot, its approval mode or its chat changed during this request; send it again.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            idempotency_key_in_use:
+              summary: A request with this Idempotency-Key is still running; retry after it ends.
+              value:
+                error:
+                  type: conflict_error
+                  code: idempotency_key_in_use
+                  message: A request with this Idempotency-Key is still running; retry after it ends.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
     ConflictNoQuota:
       description: '409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota
         headers.'
@@ -4886,6 +5030,27 @@ components:
                   type: invalid_request_error
                   code: payload_too_large
                   message: Input too large.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+    UnsupportedMediaTypeNoQuota:
+      description: '415: unsupported_media_type. The body is not declared application/json. No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            unsupported_media_type:
+              summary: The Content-Type is not application/json.
+              value:
+                error:
+                  type: invalid_request_error
+                  code: unsupported_media_type
+                  message: The Content-Type is not application/json.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     Unprocessable:
@@ -5073,6 +5238,55 @@ components:
                   type: rate_limit_error
                   code: concurrency_limit
                   message: too many sessions are live
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 5
+                  limit: turns
+    TooManyRequestsOwnerWake:
+      description: '429 of POST /v1/crew/owner/bots/{slug}/wake: rate_limited (limit bot_wakes, or no limit
+        field when too many Idempotency-Key results are kept), wake_queue_full (limit waiting_wakes), concurrency_limit
+        (limit turns). No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            rate_limited:
+              summary: Too many wakes for this Bot in the last 5 minutes.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: rate_limited
+                  message: Too many wakes for this Bot in the last 5 minutes.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 300
+                  limit: bot_wakes
+            wake_queue_full:
+              summary: 10 wakes already wait for this Bot.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: wake_queue_full
+                  message: 10 wakes already wait for this Bot.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 30
+                  limit: waiting_wakes
+            concurrency_limit:
+              summary: Too many sessions are live.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: concurrency_limit
+                  message: Too many sessions are live.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
                   retry_after: 5
@@ -5269,6 +5483,46 @@ components:
                   type: permission_error
                   code: owner_only
                   message: This endpoint is only for the owner's own clients.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+    OwnerWakeUnavailable:
+      description: '503 of POST /v1/crew/owner/bots/{slug}/wake: instance_unavailable (the gateway is stopping, or the settings
+        files that name the Bots cannot be read; if that stays, they need a repair), prune_in_progress, store_unavailable (the Bot''s memory store cannot be opened, so its chat does not open). No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            instance_unavailable:
+              summary: The crew is offline; usually answered before the request reaches the gateway.
+              value:
+                error:
+                  type: server_error
+                  code: instance_unavailable
+                  message: The crew is offline; usually answered before the request reaches the gateway.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            prune_in_progress:
+              summary: The Bot roster is being tidied; retry later.
+              value:
+                error:
+                  type: server_error
+                  code: prune_in_progress
+                  message: The Bot roster is being tidied; retry later.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            store_unavailable:
+              summary: The Bot's memory store cannot be opened, so its chat does not open.
+              value:
+                error:
+                  type: server_error
+                  code: store_unavailable
+                  message: The Bot's memory store cannot be opened, so its chat does not open.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     OwnerUnavailable:

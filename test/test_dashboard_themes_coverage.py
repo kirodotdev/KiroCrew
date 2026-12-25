@@ -1433,6 +1433,22 @@ class TestApiThemeAsset:
         assert _body(resp)["error"] == "invalid theme slug"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("tail", ["\\\\127.0.0.1\\share\\x.css", "\\foo.css", "C:x.css"])
+    async def test_anchored_tail_is_400_before_any_file_lookup(
+        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch, tail: str
+    ) -> None:
+        import kiro_crew.dashboard.theme_validate as tv_mod
+
+        _make_pack(themes_dir / "lcars")
+        lookups: list[str] = []
+        real = tv_mod._theme_pack_dir
+        monkeypatch.setattr(
+            tv_mod, "_theme_pack_dir", lambda slug: lookups.append(slug) or real(slug)
+        )
+        resp = await th.api_theme_asset(_asset_request("lcars", tail))
+        assert (resp.status, _body(resp)["error"], lookups) == (400, "invalid path", [])
+
+    @pytest.mark.asyncio
     async def test_missing_asset_is_404(self, themes_dir: Path) -> None:
         _make_pack(themes_dir / "lcars")
         resp = await th.api_theme_asset(_asset_request("lcars", "branding/logo.svg"))

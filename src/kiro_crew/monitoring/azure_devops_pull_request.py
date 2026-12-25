@@ -103,6 +103,7 @@ class AzureDevOpsPullRequestProvider:
                 return self._fetch_with_az(target, resource, credentials or {})
 
             pull_request = _object(fetch("pull_request"))
+            current_iteration = 0
             if str(pull_request.get("status", "")).lower() in _TERMINAL_STATUSES:
                 statuses: list[object] = []
                 threads: list[object] = []
@@ -112,12 +113,20 @@ class AzureDevOpsPullRequestProvider:
                 statuses, statuses_complete = _values(fetch("statuses"))
                 threads, threads_complete = _values(fetch("threads"))
                 policies, policies_complete = _values(fetch("policies"))
+                if any(_status_iteration(_object(raw)) for raw in statuses):
+                    # Read last: a push during this probe then makes the posts
+                    # read above older, never current. No iteration at all
+                    # contradicts the posts, and ``max`` raises on it.
+                    iterations, iterations_complete = _values(fetch("iterations"))
+                    current_iteration = max(int(_object(raw)["id"]) for raw in iterations)
+                    statuses_complete = statuses_complete and iterations_complete
             facts = _facts(
                 target,
                 pull_request,
                 statuses,
                 threads,
                 policies,
+                current_iteration=current_iteration,
                 statuses_complete=statuses_complete,
                 threads_complete=threads_complete,
                 policies_complete=policies_complete,
@@ -181,6 +190,7 @@ class AzureDevOpsPullRequestProvider:
             resource_names = {
                 "statuses": "pullRequestStatuses",
                 "threads": "pullRequestThreads",
+                "iterations": "pullRequestIterations",
             }
             args = [
                 "devops",
@@ -221,6 +231,7 @@ def _facts(
     threads: list[object],
     policies: list[object],
     *,
+    current_iteration: int,
     statuses_complete: bool,
     threads_complete: bool,
     policies_complete: bool,
@@ -246,12 +257,16 @@ def _facts(
     checks: list[PullRequestCheck] = []
     # Fold first, then bound: cutting the history first could drop a newer post
     # while keeping the one it replaced.
-    latest_statuses = _latest_statuses(statuses)
+    latest_statuses = _latest_statuses(statuses, current_iteration)
     for index, item in latest_statuses[:_MAX_EVIDENCE_ITEMS]:
         # The context names the check; each post of it gets a new ``id``.
         raw_identity = _status_context_key(item) or item.get("id") or index
         identity = opaque_provider_check_identity("status", raw_identity)
-        checks.append(PullRequestCheck(identity, _status_state(item.get("state"))))
+        # A post for an older iteration says nothing about the current head: its
+        # check has yet to report.
+        superseded = _is_superseded(item, current_iteration)
+        state_now = "pending" if superseded else _status_state(item.get("state"))
+        checks.append(PullRequestCheck(identity, state_now))
     for index, raw in enumerate(policies[:_MAX_EVIDENCE_ITEMS]):
         item = _object(raw)
         configuration = item.get("configuration")
@@ -389,8 +404,28 @@ def _status_context_key(item: Mapping[str, Any]) -> tuple[str, str | None, str] 
     return ("context", None if genre is None else str(genre), str(name))
 
 
-def _latest_statuses(statuses: list[object]) -> list[tuple[int, Mapping[str, Any]]]:
+def _status_iteration(item: Mapping[str, Any]) -> int:
+    """The iteration a status was posted for, or 0 when it names none.
+
+    A status that names no iteration is about the pull request as a whole.
+    """
+    iteration = item.get("iterationId")
+    return iteration if isinstance(iteration, int) else 0
+
+
+def _is_superseded(item: Mapping[str, Any], current_iteration: int) -> bool:
+    """True for a status posted for an iteration older than the current one."""
+    return 0 < _status_iteration(item) < current_iteration
+
+
+def _latest_statuses(
+    statuses: list[object], current_iteration: int
+) -> list[tuple[int, Mapping[str, Any]]]:
     """The newest status per context, in first-seen order.
+
+    A post for an older iteration ranks below every post that applies to the current
+    head (one for the current iteration, or one that names none): an old build that
+    finishes late does not replace either.
 
     Azure DevOps lists every status ever posted to the pull request, across
     iterations, and each post has its own ``id``. Counting them all left a
@@ -399,11 +434,12 @@ def _latest_statuses(statuses: list[object]) -> list[tuple[int, Mapping[str, Any
     before.
     """
 
-    def _rank(item: Mapping[str, Any]) -> int:
+    def _rank(item: Mapping[str, Any]) -> tuple[bool, int]:
         # Status ids grow with each post on a pull request, so the highest id is
         # the newest, whether or not a post names its iteration.
         status_id = item.get("id")
-        return status_id if isinstance(status_id, int) else 0
+        applies = not _is_superseded(item, current_iteration)
+        return applies, status_id if isinstance(status_id, int) else 0
 
     latest: dict[object, tuple[int, Mapping[str, Any]]] = {}
     for index, raw in enumerate(statuses):

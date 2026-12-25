@@ -11,7 +11,7 @@ import { dispatchMcNotification, dispatchLiveNotification } from './notification
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
 import { quietsWorkerNote } from './quietWorkerChats'
 import {
-  fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentToolResult, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
+  fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentComputerUse, sseSubagentToolResult, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
   forgetSideSteerSubmittedText, noteSideQueueDroppedByClose, readSideSteerSubmittedText,
   takeSideQueueEditForClose, abortActiveOlderFetch, selectSlotMessages,
 } from '../store/chatSlice'
@@ -178,7 +178,9 @@ export function useWebSocket() {
   // The reconnect catch-up window, closed by the new socket's connect snapshot.
   const reconnectSnapshotRef = useRef<ReconnectSnapshotWait | null>(null)
   if (reconnectSnapshotRef.current === null) {
-    reconnectSnapshotRef.current = createReconnectSnapshotWait(dispatch, reconnectingRef, queryClient)
+    reconnectSnapshotRef.current = createReconnectSnapshotWait(
+      dispatch, reconnectingRef, queryClient, () => socket.sendIfOpen({ type: 'slots_resync' }),
+    )
   }
   const reconnectSnapshot = reconnectSnapshotRef.current
   const voice = useVoicePlayback(dispatch)
@@ -377,6 +379,12 @@ export function useWebSocket() {
             queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
             break
           }
+          case 'skills.drafting_changed':
+            // The pending read carries `drafting` (components/SkillDraftingStatus.tsx). Cancel first:
+            // an invalidate joins a first read still in flight, whose answer may predate this frame.
+            void queryClient.cancelQueries({ queryKey: ['skills-pending'] })
+            queryClient.invalidateQueries({ queryKey: ['skills-pending'] })
+            break
           case 'guide_update': {
             // Owner-only frame; folded into the pending-guides cache, which
             // is also re-read on reconnect (frames are one-shot).
@@ -681,6 +689,8 @@ export function useWebSocket() {
               dispatch(sseChatMessageUpdate(data as { slot: string; tool_call_id: string; content?: string; meta?: Record<string, unknown> }))
             } else {
               const patch = data as { slot: string; ts: string; mid?: string; meta?: Record<string, unknown>; content?: string }
+              // It may be for text that still waits in the buffer.
+              if (patch.meta?.turn_end) buffers.flushChunks()
               dispatch(sseChatMessagePatchByTs(patch))
               // The prompt above a loaded page has no row in the store to patch.
               patchPromptAbove(patch.slot, patch)
@@ -860,6 +870,9 @@ export function useWebSocket() {
             window.dispatchEvent(new Event('mc:apps-changed'))
             break
           }
+          case 'subagent_computer_use':
+            dispatch(batchedUnlessOpen(data.slot, sseSubagentComputerUse(data as { slot: string; id: string; child_session?: string; computer_use?: unknown })))
+            break
           case 'subagent_snapshot': {
             // Clear any buffered chunks for this agent — the snapshot's streaming
             // field is authoritative and already includes any in-flight text.

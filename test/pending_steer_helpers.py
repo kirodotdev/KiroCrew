@@ -31,9 +31,15 @@ def _running(slot):
     return slot
 
 
-async def _send(state, caller, target="chat-2", message=TEXT):
+async def _send(state, caller, target="chat-2", message=TEXT, **said):
+    """A steer from *caller*; *said* is what else its route tells ``send_to_target``."""
     return await sc.send_to_target(
-        state, caller_session_key=_key(caller), target=target, message=message, steer=True
+        state,
+        caller_session_key=_key(caller),
+        target=target,
+        message=message,
+        steer=True,
+        **said,
     )
 
 

@@ -181,6 +181,10 @@ def append_triggered_skills(
         if mapped:
             allowed = _mapped_trigger_keys(self.skills, project, mapped)
             triggered = [key for key in triggered if key in allowed]
+        elif triggered:
+            # A session that maps nothing does not take another agent's own skills.
+            owned = self.skills._agent_owned_keys(project)
+            triggered = [key for key in triggered if key not in owned]
 
         if triggered:
             enforced, pointer_only = self.skills.split_triggered(triggered, project)

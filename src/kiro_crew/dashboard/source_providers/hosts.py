@@ -260,7 +260,7 @@ def gitlab_hosts_blocking() -> frozenset[str]:
 
     Returns the ``host[:port]`` of each entry served at the root only. An entry
     that carries a relative URL root (``gitlab.example.com/gitlab``) is left out,
-    so its host stays refused: the one caller, the auto-improvement clone path,
+    so its host stays refused: the one caller, the Auto-Improvement app's clone path,
     builds the clone URL, project path and origin pin without a root.
     """
     if _gitlab_hosts_fresh():

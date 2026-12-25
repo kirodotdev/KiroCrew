@@ -1329,6 +1329,16 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
             "Call computer_list_apps again"
         )
     if err == AX_SELF_REFERENCE_ONLY:
+        if session_macos.screen_locked():
+            # Measured on macOS 26.7.5: an app started while the screen is locked
+            # answers ``AXWindows`` this way, so the lock is the cause and restarting
+            # the app would not help. The sentinel is not an AX code, so the sentence
+            # carries what was listed in its place.
+            return ComputerUseError(
+                f"'{app.name}' (pid {app.pid}) exposed no accessible window "
+                "(macOS listed the application itself as its only window): "
+                f"{session_macos.SCREEN_LOCKED_TEXT}."
+            )
         # ``AXWindows`` answered, but every entry was the application
         # element itself: the OS accessibility state is malformed.
         return ComputerUseError(

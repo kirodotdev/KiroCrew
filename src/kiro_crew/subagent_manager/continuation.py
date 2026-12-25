@@ -7,13 +7,17 @@ from typing import TYPE_CHECKING
 
 from .. import subagent_persistence as persistence
 from ._component import ManagerComponent
+from .pid_record import is_recorded_process
 
 #: How long an async continuation waits for a finished run's shared KAS session
 #: to leave the parent's process before answering ``conversation_busy``: the
 #: run's turn cancel and its ``session/close`` are each bounded at 5 s.
 _SHARED_CLOSE_WAIT_SECS = 15.0
 
-#: Where a pid's start time is read (``_is_orphan_process``); absent, no
+#: How long it waits for the boot sweep to judge the orphans' processes before the same answer.
+_ORPHANS_JUDGED_WAIT_SECS = 15.0
+
+#: Where a pid's start time is read (``is_recorded_process``); absent, no
 #: recorded pid can be told apart from a later process that reused it.
 _PROC_ROOT = Path("/proc")
 
@@ -68,6 +72,8 @@ class QueuedFollowUp(str):
     """
 
     follows_chat_mode: bool = False
+    #: Where the live card of the run that carries it out stands: the row it was asked at.
+    live_place: "list[str] | None" = None
 
     @classmethod
     def asked_now(cls, message: str) -> QueuedFollowUp:
@@ -312,17 +318,21 @@ class ContinuationCoordinator(ManagerComponent):
 
         ``_kill_unconfirmed`` holds the conversation only in the gateway run whose
         kill failed; after a restart the record of that is the tombstone's
-        ``leaked_process`` mark (:func:`list_leaked_processes`), which this reads.
+        ``leaked_process`` mark (:func:`list_leaked_processes`), which this reads,
+        with the orphans this start's sweep holds (``_held_orphans``). Those are judged
+        by what the sweep read, so a record unreadable since then frees nothing.
         The recorded process holds the conversation while its pid is alive and not
-        shown to be a later process: the start-time check the startup sweep uses
-        (``_is_orphan_process``), so a reused pid frees it. Without ``/proc`` that
+        shown to be a later process: the identity check the startup sweep uses
+        (``is_recorded_process``), so a reused pid frees it and one whose
+        identity cannot be read holds. Without ``/proc`` that
         check cannot tell the two apart, so a live pid holds; the startup sweep
         drops such a mark. A mark that names no pid holds nothing, and with
-        ``/proc`` neither does one with no usable time the pid was recorded at.
+        ``/proc`` neither does one with no identity field and no usable time.
         Reads the disk: callers run it off the loop.
         """
         verifiable = _PROC_ROOT.is_dir()
-        for state in self._persistence.list_leaked_processes():
+        held = self._manager._held_orphans
+        for state in [*held.values(), *self._persistence.list_leaked_processes()]:
             run_id = str(state.get("id") or "")
             own_key = f"subagent:{run_id}"
             if not run_id or conv_key not in (
@@ -334,11 +344,10 @@ class ContinuationCoordinator(ManagerComponent):
             if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
                 continue
             if not self._manager._is_pid_alive(pid):
+                held.pop(run_id, None)
                 continue
-            recorded_at = state.get("pid_recorded_at", state.get("started", 0))
-            if isinstance(recorded_at, bool) or not isinstance(recorded_at, (int, float)):
-                recorded_at = 0.0
-            if not verifiable or self._manager._is_orphan_process(pid, recorded_at):
+            is_own = is_recorded_process(state, pid, self._manager._is_orphan_process)
+            if not verifiable or is_own is not False:
                 return run_id
         return None
 
@@ -691,6 +700,7 @@ class ContinuationCoordinator(ManagerComponent):
         approval_mode: str | None = None,
         silent: bool = False,
         _settings_from: str = "",
+        _live_place: "list[str] | None" = None,
     ) -> SubagentInfo | None:
         """:meth:`continue_conversation_impl` for event-loop callers: the same
         prelude, then ``spawn_async`` (write-before-ack with the store write on
@@ -703,13 +713,30 @@ class ContinuationCoordinator(ManagerComponent):
         ``_settings_from`` names the run whose launch record the new run takes
         its settings from, when that is not *conv_id* itself: a restart resuming
         a cut continuation starts it again exactly as it was launched, while
-        *conv_id* still names the conversation it loads."""
+        *conv_id* still names the conversation it loads.
+
+        ``_live_place`` is where the new run's live card stands, for a message that was
+        accepted earlier than this call."""
         # Keep map/busy/promotion mutations on-loop. Only the missing owner's
         # immutable record is read by the worker, then the prelude rechecks busy.
         from kiro_crew.execution_context import stricter_memory_mode
+        from kiro_crew.subagent_manager.continuation import _ORPHANS_JUDGED_WAIT_SECS
 
         conv_key = f"subagent:{conv_id}"
         busy_key = self._busy_key_for_requested_run(conv_id)
+        # Until then an orphan's live process is in neither place the gate below reads.
+        try:
+            await asyncio.wait_for(
+                self._manager._orphans_judged.wait(), timeout=_ORPHANS_JUDGED_WAIT_SECS
+            )
+        except asyncio.TimeoutError:
+            return SubagentInfo(
+                id=self._manager._mint_agent_id(),
+                task=_redact(task),
+                done=True,
+                parent_session_key=parent_session_key,
+                error="conversation_busy: the restart cleanup is still running — retry shortly",
+            )
         unconfirmed = await self._await_shared_close(busy_key)
         await self._await_late_kill(busy_key)
         if self._manager._conversation_busy(busy_key) is not None:
@@ -831,6 +858,8 @@ class ContinuationCoordinator(ManagerComponent):
             prelude["approval_mode"] = approval_mode
         if silent:
             prelude["silent"] = True
+        if _live_place is not None:
+            prelude["_live_place"] = _live_place
         return await self._manager.spawn_async(**prelude)
 
     def _continue_prelude_impl(
@@ -1354,7 +1383,12 @@ class ContinuationCoordinator(ManagerComponent):
             return False, "shutting_down: the gateway is restarting — re-send after restart"
         from kiro_crew.subagent_manager.continuation import QueuedFollowUp
 
-        info.pending_followups.append(QueuedFollowUp.asked_now(message))
+        queued = QueuedFollowUp.asked_now(message)
+        if self._manager.spawn_place is not None:
+            queued.live_place = self._manager.spawn_place(
+                info.parent_session_key, info.root_session_key
+            )
+        info.pending_followups.append(queued)
         if not info._followup_watcher:
             self._manager._arm_followup_watcher(info)
         self._record_crew_log_steer(info, "follow_up")
@@ -1600,6 +1634,8 @@ class ContinuationCoordinator(ManagerComponent):
                         # its launch settings (model, effort, silence) are this run's, not
                         # the root's.
                         _settings_from=info.id if conversation_id != info.id else "",
+                        # As the pin above: the place of the one that asked last.
+                        _live_place=getattr(messages[-1], "live_place", None),
                     )
                 raised = False
                 err = "spawn_failed" if child is None else str(getattr(child, "error", "") or "")

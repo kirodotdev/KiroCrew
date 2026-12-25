@@ -152,6 +152,7 @@ from kiro_crew.sel import sel
 # package's import graph, and session_allocation imports nothing from messaging,
 # so this direction cannot cycle.
 from kiro_crew.session_allocation import SessionBusyError, SessionClosingError
+from kiro_crew.tool_grant_launch_audit import session_served_agent
 
 logger = logging.getLogger("kiro_crew.messaging.dispatch")
 
@@ -1290,6 +1291,7 @@ class ChannelTurns:
                     session_key=session_key,
                     agent=agent,
                     unattended=monitor is not None,
+                    served_agent=session_served_agent(provider),
                 )
                 if Drift.GENERIC_DENY_REASON in drift:
                     tool_gate = _without_deny_reason(tool_gate)
@@ -1345,6 +1347,8 @@ class ChannelTurns:
                     script_hooks=hook_turn,
                     hook_agent=session_agent,
                     is_new_session=is_new,
+                    stopped=lambda: session_stop_generation(sessions, session_key)
+                    != stop_gen_at_entry,
                     **driver_extra,
                 )
                 if replaying and retry_guard is not None:

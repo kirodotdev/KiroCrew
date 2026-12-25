@@ -367,10 +367,14 @@ that output is not kept. If the build fails, the update still installs the new
 revision's dependencies, then stops before restarting, names that file (or, with
 no log, says so: run `npm ci` and `npm run build` in `website/` to see the
 output), and the gateway keeps running its current version: a restart would
-pair the new backend with the previous dashboard bundle. The checkout already
-holds the new revision, so a second update reports it up to date: fix the cause
-the log names, then run the frontend and stage steps below before restarting. A clone with no `website/` or no `npm` skips the build and keeps its
-shipped bundle, as before. To follow a release lane on a laptop or server,
+pair the new backend with the previous dashboard bundle. Fix the cause the log
+names, then run `kirocrew update` again before restarting: it builds the
+dashboard when the one in place comes from another version, also when the code
+is already up to date, as after a `git pull`. With uncommitted changes or local
+commits it tells you to run `make build` instead; on a release tag, run
+`make build` yourself, because a plain `kirocrew update` moves to a branch. A clone with no `website/` or
+no `npm` skips the build and keeps the bundle it has; the update says so when
+that bundle is from another version. To follow a release lane on a laptop or server,
 use the one-line install: it updates from the channel's signed release feed and
 has no git history to diverge.
 
@@ -464,7 +468,7 @@ Any CLI subcommand works the same way, for example
 The equivalent by hand:
 
 ```bash
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
 pip install --only-binary :all: -e ".[dev]"   # contributor tooling, matching `make backend`
@@ -940,9 +944,13 @@ On a Linux host that systemd did not boot (no `/run/systemd/system`, as in a
 container whose PID 1 is something else, or WSL without systemd),
 `service install` refuses before anything is written, because no system unit
 could start there. Run `kirocrew gateway` under that host's own supervisor or
-boot script instead. On Linux and macOS, `kirocrew restart` keeps that gateway
-under its supervisor when the supervisor runs it inside its own process group
-with no terminal on stdin, as a supervisor script or loop does: the gateway
+boot script instead, and set `KIROCREW_SUPERVISED=1` in the environment it
+gives the gateway so the automatic loop-stall budget uses the managed-service
+default of 90 seconds instead of the 25-second desktop default. An explicit
+`dashboard.loop_stall_exit_after_secs` still overrides it. On Linux and
+macOS, `kirocrew restart` keeps that gateway under its supervisor when the
+supervisor runs it inside its own process group with no terminal on stdin, as
+a supervisor script or loop does: the gateway
 restarts itself in place, with the same pid. Any other gateway is stopped and
 started again detached, as before.
 

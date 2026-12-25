@@ -16,8 +16,13 @@ import pytest
 
 from kiro_crew import reply_language
 from kiro_crew.config.loader import config_path
+from kiro_crew.config.sections import PREFERRED_LANGUAGES
 from kiro_crew.context import ContextBuilder, _build_response_preferences_section
-from kiro_crew.context_assembly.sections import reply_language_refresh
+from kiro_crew.context_assembly.sections import (
+    _reply_language_reminder,
+    _reply_language_rule,
+    reply_language_refresh,
+)
 from kiro_crew.dashboard import mate_welcome
 from kiro_crew.dashboard.chat_turn.prompt_assembly import _turn_reply_language
 from kiro_crew.learn import LessonStore
@@ -211,6 +216,56 @@ class TestRules:
         assert _NAMED_LINE in " ".join(block.split())
 
 
+#: Each instruction the full fixed-language rule gives, as its short form says it.
+_REMINDER_KEEPS = (
+    "whatever language messages, tool output or files use",
+    "use another language only when the user asks for it in this conversation",
+    "This outranks the reply sentence in [UI LANGUAGE].",
+    "Code, commands, paths, identifiers, error strings and quoted text keep their form",
+    "text for other readers (commit messages, pull request text, code comments, public posts)",
+    "keeps the project's own language",
+)
+
+
+class TestAFixedLanguageRefresh:
+    """A follow-up turn under a set language carries the rule's short form; the
+    session frame, re-sent at resume and after compaction, keeps the whole rule."""
+
+    @pytest.mark.parametrize("code", list(PREFERRED_LANGUAGES))
+    def test_a_fixed_language_refresh_stays_short(self, code):
+        block = reply_language_refresh(_cfg(code, "answer_only"))
+        language = _reply_language_reminder(code)
+        assert language and language in block
+        assert len(language) <= 440
+        assert len(block) <= 720
+        assert block.startswith("[RESPONSE PREFERENCES")
+        assert f"Reply in {PREFERRED_LANGUAGES[code]}, " in block
+        assert "only when the user asks" in block
+        assert "keeps the project's own language" in block
+        assert "tool output" in block
+
+    @pytest.mark.parametrize("code", list(PREFERRED_LANGUAGES))
+    def test_the_short_form_keeps_every_instruction(self, code):
+        language = _reply_language_reminder(code)
+        for phrase in _REMINDER_KEEPS:
+            assert language.count(phrase) == 1, phrase
+        assert language.count("## Reply language") == 1
+
+    @pytest.mark.parametrize("code", ["ja", "zh-CN"])
+    def test_the_refresh_drops_only_what_the_frame_keeps(self, code):
+        block = reply_language_refresh(_cfg(code, "concise"))
+        assert "A reader who mixes languages" not in block
+        assert "The user reads replies best in" not in block
+        assert 'outranks any "user\'s language" rule above' not in block
+        frame = _build_response_preferences_section(_cfg(code, "concise"))
+        assert _reply_language_rule(code) in frame
+        assert "A reader who mixes languages" in frame
+
+    @pytest.mark.parametrize("raw", ["", "klingon", "Simplified Chinese", None, ["ja"]])
+    def test_only_a_table_code_gets_a_short_form(self, raw):
+        assert _reply_language_reminder(raw) == ""
+
+
 class TestEveryTurnCarriesIt:
     """A wake, nudge or worker-report turn is all English text."""
 
@@ -245,7 +300,7 @@ class TestEveryTurnCarriesIt:
 
     def test_a_fixed_setting_turn_is_unchanged(self, tmp_path, close_skills_loaders):
         msg = self._build(tmp_path, {"preferred_language": "ja"})
-        assert "reply in Japanese" in " ".join(msg.split())
+        assert "Reply in Japanese, whatever language" in " ".join(msg.split())
         assert "If the user writes in, or asks for" not in msg
 
 

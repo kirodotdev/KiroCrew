@@ -249,7 +249,11 @@ def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bo
     taskkill (exit 0, and also no such process: a root that already exited) the
     exact-handle drain ends the descendants taskkill's one snapshot missed, or
     raises ``OSError`` saying what it could not confirm (a ``TimeoutError``
-    while the root itself still runs). An exited root opens
+    while the root itself still runs). With ``/T``, exit 128 also names a member
+    elsewhere in the tree that was gone or could not be ended, so it returns True
+    when the root ran as taskkill started and that drain confirmed it gone; it
+    still raises ``ProcessLookupError`` for a root that had already exited or
+    that no drain could confirm. An exited root opens
     only while another handle still holds its process object. A process whose
     parent below the root exited before the call names no member as its parent,
     so only a tree Job reaches it: when *pid* is a child :func:`start_in_tree_job`
@@ -307,7 +311,13 @@ def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bo
                 _raise_taskkill_error(pid, r.returncode, r.stderr or r.stdout)
             except ProcessLookupError:
                 # Also what a root that had already exited answers; its children may run.
-                _end_windows_tree_survivors(pid, root, identity)
+                drained = _end_windows_tree_survivors(pid, root, identity)
+                # With /T, 128 also names a member elsewhere in the tree that was gone
+                # or could not be ended. A root that ran when taskkill started (no exit
+                # time on the held handle) and that the drain confirmed gone, with every
+                # member it reached, is the stop the caller asked for.
+                if drained and identity is not None and identity[2] is None:
+                    return True
                 raise
         _end_windows_tree_survivors(pid, root, identity)
     finally:
@@ -324,8 +334,11 @@ def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bo
 
 def _end_windows_tree_survivors(
     pid: int, root: int | None, identity: tuple[int, int, int | None] | None
-) -> None:
+) -> bool:
     """End what ``taskkill /T`` left of the tree whose root *root* holds open.
+
+    Returns True once the drain confirmed every member it held gone, the root
+    included; False when there was no held root to drain from.
 
     taskkill follows parent links in one snapshot, so a child the root starts
     after it, and every child of a root that had already exited, outlive it. The
@@ -339,7 +352,7 @@ def _end_windows_tree_survivors(
     members still running; ``TimeoutError`` while the root itself still runs.
     """
     if root is None or identity is None or identity[0] != pid:
-        return
+        return False
     state = _PendingWindowsTreeCleanup(root, identity)
     deadline = time.monotonic() + _WINDOWS_TREE_REAP_TIMEOUT_SECS
     walk_error: OSError | ValueError | None = None
@@ -348,7 +361,7 @@ def _end_windows_tree_survivors(
             try:
                 # Every attempt shares the one deadline, so retries do not extend it.
                 _drain_windows_process_tree(state, deadline=deadline)
-                return
+                return True
             except (OSError, ValueError) as exc:
                 # Members taskkill just ended are still leaving the process table,
                 # so a walk can fail on one; a later walk reads a settled table. The

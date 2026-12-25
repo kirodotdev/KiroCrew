@@ -1,4 +1,4 @@
-"""Accepted-work rows in tasks.db: idempotent insert, compare-and-set, filters, purge, ledger."""
+"""Accepted-work rows in tasks.db: idempotent insert, compare-and-set, filters, purge, storage."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Iterator
 
 import pytest
 
-from kiro_crew.taskq.store import TaskStore, TaskStoreUnavailable, WorkRow
+from kiro_crew.taskq.store import TaskStore, TaskStoreUnavailable, WorkRow, release_work_bytes
 
 
 @pytest.fixture
@@ -111,10 +111,51 @@ def test_purge_removes_only_old_rows_in_named_states(store: TaskStore) -> None:
     assert {r.work_id for r in store.work_rows()} == {"new", "live"}
 
 
-def test_storage_ledger_never_goes_below_zero(store: TaskStore) -> None:
+def test_storage_bytes_follow_the_kept_rows(store: TaskStore) -> None:
     assert store.storage_bytes("p1") == 0
-    assert store.storage_charge("p1", 100, at=1.0) == 100
-    assert store.storage_charge("p1", 50, at=2.0) == 150
-    assert store.storage_charge("p1", -1000, at=3.0) == 0
-    assert store.storage_charge("p2", -5, at=4.0) == 0
-    assert store.storage_bytes("p1") == 0
+    store.work_insert_or_get(_row("a", request_bytes=100, state="completed", updated_at=10.0))
+    store.work_insert_or_get(_row("b", request_bytes=50, session_key="chat-2"))
+    store.work_insert_or_get(_row("c", request_bytes=7, budget_key="p2"))
+    # A replay of a stored scope counts nothing more.
+    store.work_insert_or_get(_row("d", request_bytes=50, scope="scope-b"))
+    assert (store.storage_bytes("p1"), store.storage_bytes("p2")) == (150, 7)
+    assert store.work_purge(states=["completed"], updated_before=100.0) == 1
+    assert store.storage_bytes("p1") == 50
+    release_work_bytes(store, lambda key: key == "chat-2")
+    assert (store.storage_bytes("p1"), store.storage_bytes("p2")) == (0, 7)
+    assert store.work_get("b") is not None
+
+
+def test_release_work_bytes_reports_a_store_error(store: TaskStore) -> None:
+    store.work_insert_or_get(_row("a", request_bytes=9))
+    store._c().execute(
+        "CREATE TRIGGER refuse BEFORE UPDATE ON accepted_work BEGIN SELECT RAISE(ABORT, 'no'); END"
+    )
+    with pytest.raises(TaskStoreUnavailable):
+        release_work_bytes(store, lambda key: True)
+    assert store.storage_bytes("p1") == 9
+
+
+def test_a_store_from_before_the_bytes_column_gains_it_on_open(tmp_path: Path) -> None:
+    path = tmp_path / "tasks.db"
+    TaskStore(path, network_fs=False).open().close()
+    conn = sqlite3.connect(path)
+    conn.execute("DROP INDEX accepted_work_bytes")
+    conn.execute("ALTER TABLE accepted_work DROP COLUMN request_bytes")
+    # The lifetime total an earlier build kept: over any limit, and never credited.
+    conn.execute("INSERT INTO principal_storage VALUES('p1', 99999999999, 1)")
+    conn.execute(
+        "INSERT INTO accepted_work(work_id, scope, budget_key, session_key, state, revision, "
+        "accepted_at, updated_at, record_json) VALUES('old','s','p1','chat-1','queued',0,1,1,'{}')"
+    )
+    conn.commit()
+    conn.close()
+    reopened = TaskStore(path, network_fs=False).open()
+    try:
+        old = reopened.work_get("old")
+        assert old is not None and old.request_bytes == 0
+        assert reopened.storage_bytes("p1") == 0
+        reopened.work_insert_or_get(_row("new", request_bytes=5))
+        assert reopened.storage_bytes("p1") == 5
+    finally:
+        reopened.close()

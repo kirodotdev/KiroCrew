@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 import snapshot_helpers
 from snapshot_helpers import unpinnable_argv
+from stray_line_helpers import on_a_small_stack, too_deep_to_decode
 
 from conftest import requires_symlinks
 from kiro_crew.snapshot import restore_main
@@ -190,11 +191,12 @@ def test_dashboard_commented_mcp_json_is_refused_only_if_installed(tmp_path, mon
     assert not (target / "mcp.json").exists()
 
 
+@on_a_small_stack
 def test_staged_mcp_json_nested_too_deeply_is_refused(tmp_path):
     from kiro_crew.portability_vetting import _disable_imported_mcp_servers
 
     staged = tmp_path / "mcp.json"
-    staged.write_bytes(b"[" * 20000 + b"]" * 20000)
+    staged.write_text(too_deep_to_decode(), encoding="ascii")
     with pytest.raises(OSError, match="nested too deeply to read") as exc:
         _disable_imported_mcp_servers(staged)
     assert isinstance(exc.value.__cause__, RecursionError)
