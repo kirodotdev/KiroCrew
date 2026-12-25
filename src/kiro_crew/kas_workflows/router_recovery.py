@@ -21,11 +21,12 @@ import asyncio
 import logging
 import secrets
 import weakref
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection
 
 from kiro_crew.kas_workflows import router_reads as _r_reads
 from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows.chat_sessions import read_channel_chats
 from kiro_crew.kas_workflows.router_base import (
     BOOT_RECOVERY_CONCURRENCY,
     BOOT_RECOVERY_MAX_CHATS,
@@ -315,6 +316,7 @@ async def recover_on_boot(
     reconnect: Callable[[str], Awaitable[bool]],
     *,
     folders: Iterable[str] = (),
+    channel_tabs: Mapping[str, str] | None = None,
     max_chats: int = BOOT_RECOVERY_MAX_CHATS,
     concurrency: int = BOOT_RECOVERY_CONCURRENCY,
 ) -> list[tuple[str, str, str]]:
@@ -335,10 +337,22 @@ async def recover_on_boot(
     prompt), at most *concurrency* at a time and *max_chats* per boot, most
     recent first. A chat *chat_exists* says is gone is skipped, never recreated.
 
+    *channel_tabs* maps a channel session key to the open tab bound to it
+    (:func:`~kiro_crew.kas_workflows.chat_sessions.read_channel_chats`): a chat born on
+    a channel launches its runs on that session, which the session map does not list
+    among the dashboard chats, so its runs are found through the tab.
+
     Returns ``(workflowId, slot, outcome)`` per run considered; each is
     also logged.
     """
     await self._ensure_chat_sessions()
+    if channel_tabs:
+        try:
+            extra = await asyncio.to_thread(read_channel_chats, channel_tabs)
+        except Exception:  # noqa: BLE001 -- the chats' own turns still reattach them
+            logger.warning("session map unreadable; channel chats' runs wait for their turns")
+        else:
+            self._chat_sessions = self._chat_sessions.with_chats(extra)
     outcomes: list[tuple[str, str, str]] = []
 
     def note(wid: str, slot_key: str, outcome: str) -> None:

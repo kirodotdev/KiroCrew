@@ -48,6 +48,14 @@ class ChatSessions:
         """Every chat's folder, once each, in the map's order."""
         return list(dict.fromkeys(folder for _sids, folder in self._chats.values() if folder))
 
+    def with_chats(self, extra: Mapping[str, tuple[tuple[str, ...], str]]) -> ChatSessions:
+        """A copy that also lists *extra*'s chats; a chat in both keeps its own ids first."""
+        chats = dict(self._chats)
+        for slot_key, (sids, folder) in extra.items():
+            held_sids, held_folder = chats.get(slot_key, ((), ""))
+            chats[slot_key] = (tuple(dict.fromkeys((*held_sids, *sids))), held_folder or folder)
+        return ChatSessions(chats)
+
 
 def read_chat_sessions() -> ChatSessions:
     """The session map's dashboard chats. Reads the map file: call it off the loop.
@@ -65,3 +73,22 @@ def read_chat_sessions() -> ChatSessions:
             if is_chat_session_key(key)
         }
     )
+
+
+def read_channel_chats(tabs: Mapping[str, str]) -> dict[str, tuple[tuple[str, ...], str]]:
+    """The session map's ids and folder for each channel session in *tabs*, by its tab.
+
+    *tabs* maps a channel session key (``slack:<ts>``) to the slot key of the open tab
+    BOUND to it (its ``linked_session_key``): a chat born on a channel runs its turns,
+    and the runs it launches, on that session, which the map holds under the channel
+    key, not under the tab. Reads the map file: call it off the loop.
+    """
+    from kiro_crew.session_map import SessionMap
+
+    session_map = SessionMap()
+    by_key = session_map.sids_by_key()
+    return {
+        slot_key: (by_key[key], session_map.get_cwd(key))
+        for key, slot_key in tabs.items()
+        if by_key.get(key)
+    }

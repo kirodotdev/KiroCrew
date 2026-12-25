@@ -290,7 +290,32 @@ async def recover_runs_on_boot(
                 logger.debug("boot reconnect turn for %s did not settle", slot_key)
         return True
 
-    return await router.recover_on_boot(chat_exists, reconnect, folders=_open_chat_folders(state))
+    return await router.recover_on_boot(
+        chat_exists,
+        reconnect,
+        folders=_open_chat_folders(state),
+        channel_tabs=_bound_channel_tabs(state),
+    )
+
+
+def _bound_channel_tabs(state: Any) -> dict[str, str]:
+    """Each open tab bound to a channel session, by that session's key.
+
+    Only a tab that IS the channel's conversation counts: a slot that merely carries
+    a channel-shaped name, bound to nothing or elsewhere, is not
+    (:func:`~kiro_crew.dashboard.channel_slots.linked_channel_slot`).
+    """
+    from kiro_crew.dashboard.channel_slots import linked_channel_slot
+
+    slots = getattr(state, "_slots", None)
+    if not isinstance(slots, dict):
+        return {}
+    tabs: dict[str, str] = {}
+    for slot in list(slots.values()):
+        linked = getattr(slot, "linked_session_key", "") or ""
+        if linked and linked_channel_slot(state, linked) is slot:
+            tabs[linked] = slot.key
+    return tabs
 
 
 def _open_chat_folders(state: Any) -> list[str]:

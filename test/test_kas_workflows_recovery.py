@@ -259,6 +259,41 @@ async def test_boot_recovery_reconnects_each_ownerless_chat_once(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_channel_born_chats_run_is_reattached_through_its_tab(tmp_path, monkeypatch):
+    """Its runs are parented by the channel's session, which the session map lists
+    under the channel key, not under any dashboard chat."""
+    from kiro_crew.session_map import SessionMap
+
+    monkeypatch.setattr("kiro_crew.session_map.config_dir", lambda: tmp_path)
+    session_map = SessionMap()
+    session_map.set("slack:1785370133.085469", "s-thread", provider="kas", cwd=str(tmp_path))
+    session_map.flush()
+    reader = FakeRuntime()
+    reader.answers[wire.METHOD_LIST] = {"runs": [_summary("w1", "paused", "s-thread")]}
+    router = _router(reader)
+    reconnected: list[str] = []
+
+    async def reconnect(slot_key: str) -> bool:
+        reconnected.append(slot_key)
+        return True
+
+    outcomes = await router.recover_on_boot(
+        lambda _s: True,
+        reconnect,
+        channel_tabs={"slack:1785370133.085469": "slack_1785370133.085469"},
+    )
+    assert outcomes == [("w1", "slack_1785370133.085469", "reattached")]
+    assert reconnected == ["slack_1785370133.085469"]
+
+
+def test_a_tab_listed_twice_keeps_both_sessions():
+    chats = ChatSessions({"tab": (("s-dash",), "/a")}).with_chats({"tab": (("s-thread",), "/b")})
+    assert chats.sessions_of("tab") == ("s-dash", "s-thread")
+    assert chats.chat_of("s-dash") == "tab" and chats.chat_of("s-thread") == "tab"
+    assert chats.folders() == ["/a"]
+
+
+@pytest.mark.asyncio
 async def test_a_folder_kiro_agent_cannot_list_leaves_the_others(tmp_path):
     good, bad = tmp_path / "good", tmp_path / "bad"
     good.mkdir()
