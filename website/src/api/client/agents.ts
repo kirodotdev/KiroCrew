@@ -702,7 +702,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // `preview_changed` when another page was staged since.
     memberDashboardPreviewApply: (slug: string, member: string, stagedMs: number) =>
       post('/api/members/' + encodeURIComponent(slug) + '/dashboard/preview/apply?member=' + encodeURIComponent(member), { staged_ms: stagedMs })
-        .then(j) as Promise<{ ok: boolean; instance_version: number; template_id: string }>,
+        .then(j) as Promise<{ ok: boolean; instance_version: number; template_id: string; refresh?: { error?: string } }>,
     // The person's Discard: drop the staged page the preview read named. Same gates
     // as Keep; 409 `preview_changed` when another page was staged since, ok when
     // nothing is staged any more.

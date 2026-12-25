@@ -692,10 +692,18 @@ def test_a_deferred_shell_keeps_its_command():
     assert event.title == "ls -la"
 
 
+def test_a_resource_v2_deferred_call_is_read_by_its_inner_arguments():
+    envelope = _deferred("read_file", server="tool::workspace", path="src/a.py")
+    event = _permission_event("read_file", "other", envelope)
+    assert event.raw_tool_params == {"path": "/workspace/app/src/a.py"}
+    assert not event.mcp_identity_unreadable
+
+
 @pytest.mark.parametrize(
     "envelope",
     [
         _deferred("write_file", path="x"),  # names another workspace tool
+        _deferred("write_file", server="tool::workspace", path="x"),  # the same, resource-v2
         _deferred("read_file", server="other", path="x"),  # names another server
         {**_deferred("read_file", path="x"), "extra": 1},  # carries something else
         {"tool_id": "workspace::read_file", "arguments": "path=x"},  # not an object

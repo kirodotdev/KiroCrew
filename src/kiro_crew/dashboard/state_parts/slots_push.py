@@ -1194,6 +1194,10 @@ def push_refresh(self: DashboardState, *kinds: str) -> None:
     if kinds == (_refresh_coalesce.TURN_END_KIND,):
         _refresh_coalesce.coalescer_for(self).push()
         return
+    if "crons" in kinds:
+        from kiro_crew.dashboard.inbox_settle import settle_jobs
+
+        settle_jobs(self)
     self._broadcast({"_type": "refresh", "kinds": ",".join(kinds)})
 
 

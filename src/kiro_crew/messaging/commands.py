@@ -1256,8 +1256,12 @@ async def cron_command_reply(
         return f"✅ Removed cron job `{job_id}`" if removed else f"❌ Job `{job_id}` not found"
     if action in ("pause", "resume"):
         enabled = action == "resume"
+        from kiro_crew.cron import CronTurnOnRefused
+
         try:
             changed = await cron_service.enable_job_async(job_id, enabled=enabled)
+        except CronTurnOnRefused as exc:
+            return f"❌ {exc}"
         except CronStoreBusy:
             return _CRON_BUSY
         except CronStoreUnreadable as exc:

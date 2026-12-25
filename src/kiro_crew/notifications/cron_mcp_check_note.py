@@ -248,6 +248,7 @@ def _payload(found: Found, key: str = KEY) -> NotificationPayload:
         body=_body(found),
         url=SCHEDULE_URL,
         key=key,
+        waits_on_person=True,
     )
     payload.validate()
     return payload

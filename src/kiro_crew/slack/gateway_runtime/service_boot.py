@@ -658,13 +658,12 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
             body, _ = redact_credentials(body)
             title, _ = redact_exfiltration_urls(title)
             title, _ = redact_credentials(title)
-            meta = {"task_id": task_id} if task_id else None
-            self.dashboard_state.notify("taskrunner", title, body, meta=meta)
+            from kiro_crew.dashboard import task_run_notices as origin
+
+            origin.tell_bell(self.dashboard_state, self.task_runner, title, body, task_id)
             self.dashboard_state.push_refresh("taskrunner")
             # A step's runtime death or a restart's recovery also reaches the
             # conversation the run was started from, if it still resolves.
-            from kiro_crew.dashboard import task_run_notices as origin
-
             if session_key and origin.reaches_origin(title):
                 notice = origin.notice_text(title, body)
                 try:
@@ -721,6 +720,9 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
         require_verification=self._cfg.taskrunner.require_verification,
     )
     self.task_runner._on_tool_approval = self._interactive_approval("taskrunner")
+    from kiro_crew.dashboard.inbox_settle import settle_paused_run
+
+    self.task_runner._on_run_dropped = lambda run: settle_paused_run(self.dashboard_state, run)
 
     # Task-level approval handler: blocks until user approves via dashboard UI
     async def _task_approval(task: "Task") -> bool:
@@ -875,6 +877,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
                     "longer loaded. To use it again, rename that folder to a name no "
                     "built-in skill uses, without the leading dot.",
                     i18n={"id": "skill_set_aside", "params": {"name": name, "path": str(path)}},
+                    waits_on_person=True,  # it is not loaded until they rename it
                 )
 
         task = asyncio.create_task(_notify_set_aside_skills(sync_task))

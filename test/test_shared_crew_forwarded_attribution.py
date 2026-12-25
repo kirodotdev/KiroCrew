@@ -172,10 +172,9 @@ def fake_proc(tmp_path, monkeypatch):
     return tmp_path
 
 
-@pytest.mark.parametrize("platform", ["darwin", "win32"])
-def test_proof_support_off_linux_is_platform_unprovable(fake_proc, monkeypatch, platform):
+def test_proof_support_off_linux_and_macos_is_platform_unprovable(fake_proc, monkeypatch):
     _daemon(fake_proc, 77, 0)
-    monkeypatch.setattr(proof.sys, "platform", platform)
+    monkeypatch.setattr(proof.sys, "platform", "win32")
     assert proof.proof_support() == "platform_unprovable"
 
 

@@ -163,6 +163,7 @@ A composed edition can add TTS providers through the `speech` slot on `PlatformC
 | Voice endpoints | `dashboard.chat_voice.api_voice_config()`, `api_voice_synthesize()`, `api_voice_cancel()`, `api_voice_voices()`, and `api_voice_system_voices()` | Read and persist configuration, synthesize and interrupt dashboard speech, and return the Polly and built-in-engine catalogues. |
 | Provider implementation | `voice_reply.synthesize_speech()`, `streaming_voice_reply()`, and `stitch_mp3s()` | Redacts text, selects a provider, and joins completed Polly chunks. |
 | Streaming playback | `website/src/hooks/websocket/voicePlayback.ts`, `website/src/lib/voicePlayback.ts` | Detects speech boundaries, coalesces pending requests, schedules PCM on one audio clock, and handles interruption. `website/src/hooks/useWebSocket.ts` composes it and routes the `voice_*` frames and the stream and turn boundaries to it. |
+| Duplex provider | `website/src/lib/duplexVoice.ts` | In the desktop agent panel only: gives each sentence to the duplex voice provider first (computer-use.md, "A duplex voice provider") |
 | Playback failures | `website/src/components/VoicePlaybackNotice.tsx` | Displays localized playback or provider failures and retains their machine code in the error report. |
 | Settings | `website/src/pages/settings/VoicePanel.tsx` | Updates auto-speak, provider, and the selected provider's settings; fetches each provider's voice catalogue only while that provider is selected. |
 | Slack reply | `slack.transport_dispatch.handle_message_transport()` (the default `messaging.use_transport` path, through `slack.transport_voice.speak_finished_turn()`) and the native `slack.handler.handle_message()`, both through `_reply_by_voice()` and `_safe_voice_reply()` (`slack/handler_runtime/voice.py`) | Starts a background provider-aware voice reply when thread, global, or voice-input settings allow it. |
@@ -644,7 +645,8 @@ provider selection. `text_to_ssml()` and `strip_markdown()` then produce
 speakable text. `strip_markdown()` replaces fenced code, diff blocks, widgets,
 tables, path-like inline code, and links with spoken placeholders or labels and
 removes option markers, emoji, formatting markers, and diff hunk headers. The
-thresholds and pattern details remain in `voice_reply.strip_markdown()`.
+thresholds and pattern details remain in `voice_reply.strip_markdown()`. It redacts before
+identifier underscores and runs of spaces become one space, and the finished text once more.
 `text_to_ssml()` speaks at most `MAX_CHARS` (2,900) characters, cut after a
 sentence end, and never returns more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
 most Polly accepts in one request, tags included. A reply of short lines can pass

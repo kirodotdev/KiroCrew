@@ -682,6 +682,11 @@ another filesystem that rejects leases, Kiro Crew leaves managed files
 untouched and defers repair. Keep the AppImage at its prior path or use a desktop
 package on that host.
 
+If the AppImage stops with "No suitable fusermount binary found on the $PATH"
+although `fuse3` is installed, its `fusermount3` is not on the `PATH`. Start the
+AppImage once with `FUSERMOUNT_PROG=<full path of fusermount3>` set. The launcher
+it writes keeps that setting, so menu launches and `kirocrew://` links work too.
+
 A launcher or icon that existed before this feature, or whose contents or
 metadata you changed, remains user-owned and is not replaced. Deleting a managed
 launcher causes the next AppImage launch to restore it. To keep launching the

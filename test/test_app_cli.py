@@ -210,6 +210,40 @@ class TestHandleApp:
 
         assert not app_dir.exists()
 
+    def test_offline_uninstall_releases_the_dependencies_it_keeps(
+        self, tmp_path, app_env, monkeypatch, capsys
+    ):
+        """A ledger write that fails is a warning, and running the command again retries it."""
+        import argparse
+
+        from kiro_crew.apps import dependency_ledger
+        from kiro_crew.apps.manager import get_app
+        from kiro_crew.cli_commands import _handle_app
+
+        key = "capability/mcp/acme/tools"
+        install_app(_make_app_source(tmp_path))
+        dependency_ledger.record_install(key, "cli-test-app", "capability.mcp", preexisting=False)
+        ns = argparse.Namespace(app_action="uninstall", name="cli-test-app", purge_data=False)
+
+        def refuse(data):
+            raise OSError("disk full")
+
+        with monkeypatch.context() as broken:
+            broken.setattr(dependency_ledger, "_write_ledger_unlocked", refuse)
+            _handle_app(ns)
+        assert get_app("cli-test-app") is None
+        assert "disk full" in capsys.readouterr().err
+        row = dependency_ledger.get_entry(key)
+        assert row is not None and row.installedBy == ["cli-test-app"]
+
+        with pytest.raises(SystemExit):  # the app is already gone
+            _handle_app(ns)
+        assert "disk full" not in capsys.readouterr().err
+        # An install that began before the keep does not make it that app's to remove.
+        dependency_ledger.record_install(key, "late", "capability.mcp", preexisting=False)
+        row = dependency_ledger.get_entry(key)
+        assert row is not None and row.installedBy == ["late"] and row.preexisting is True
+
     def test_install_invalid_source(self, app_env):
         import argparse
 

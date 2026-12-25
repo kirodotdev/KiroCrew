@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote
 
@@ -15,6 +16,7 @@ from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, chunk_generatio
 from kiro_crew.dashboard.live_thinking import flush_live_thinking, note_live_thinking
 from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.dashboard.turn_dispatch import turn_limit_fired
 from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.security import redact
@@ -868,6 +870,7 @@ _TurnDiedNote = Literal[
     "chat_stopped_busy",
     "chat_stopped_refused",
     "chat_stopped_stalled",
+    "chat_stopped_time_limit",
     "chat_stopped_step_limit",
 ]
 #: Each one's English body, kept on the note for every reader with no catalog.
@@ -894,12 +897,25 @@ _TURN_DIED_BODIES: dict[_TurnDiedNote, str] = {
     "chat_stopped_stalled": (
         "The chat stalled and could not recover. Open the chat to start a new one."
     ),
+    "chat_stopped_time_limit": "Time limit hit. Open for details.",
     # Read whether or not a queued message then carries the chat on: the turn did
     # stop at the cap, and the chat shows where.
     "chat_stopped_step_limit": (
         "The agent hit its step limit. Open the chat to see where it stopped."
     ),
 }
+
+
+def _notify_turn_limit(state, slot, turn_exit) -> None:
+    """Ring the bell for a turn its time limit stopped, from the turn's tail.
+
+    No arm sets ``died_notice`` for it: the limit cancels a turn as a Stop does. Silent when the
+    turn rang or a person stopped it (``bell_settled``), or a close took the chat away."""
+    if not turn_limit_fired(turn_exit.runner) or turn_exit.bell_settled:
+        return
+    if state._slots.get(slot.key) is slot:
+        ended = SimpleNamespace(state=state, slot=slot, session_key=turn_exit.session_key)
+        _notify_turn_died(ended, "chat_stopped_time_limit")
 
 
 def _turn_chat_is_private(turn) -> bool:

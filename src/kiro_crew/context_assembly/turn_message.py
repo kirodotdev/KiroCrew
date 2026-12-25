@@ -122,6 +122,7 @@ def build_message(
     tab_notices: list[Callable[[bool], None]] | None = None,
     include_channel_history: bool = True,
     quick_prompts: bool = True,
+    message_hooks: bool = True,
     shared_crew: bool = False,
     conductor_thread: bool = False,
     judge_reply: bool = False,
@@ -220,9 +221,11 @@ def build_message(
     also change the rest of its prompt. It defaults to *session_key*.
 
     Pass *prompt_agent* when the session runs an agent the build is not told in
-    *agent*: the message then carries that agent's own prompt, and every other block
-    is the one *agent* gets. The heartbeat does this, because a named agent with no
-    skill mapping gets no triggered skill and no skills index.
+    *agent*: the message then carries that agent's own prompt, a minimal start names it
+    in ``[CURRENT AGENT]``, and every other block is the one *agent* gets. The heartbeat
+    does this, because a named agent with no skill mapping gets no triggered skill and no
+    skills index, and a channel guest's turn does it for a prompt the owner wrote
+    (``dispatch_tools.toolless_prompt_agent``).
 
     Pass *skill_trigger_text* to match skill triggers against it instead of
     *text*: the person's own request without the context the caller prefixed,
@@ -263,6 +266,9 @@ def build_message(
 
     *quick_prompts* off sends a leading quick-prompt token as written: the
     dashboard passes it for a chat option tap, whose label the model wrote.
+
+    *message_hooks* off leaves out what the owner's declarative message hooks (context
+    rules and transforms) add: the dashboard passes it for a channel guest's session.
 
     Pass *code_channel_text* for a Slack code channel the session did not open
     (``slack.code_channels.joined``): the channel's record and its earlier
@@ -404,7 +410,7 @@ def build_message(
                     and not _session_head.restored(provider_native_documents)
                 ):
                     native_documents = provider_native_documents
-    from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.agent_files import TOOL_LESS_AGENT_NAMES, is_kirocrew_default_agent
     from kiro_crew.agent_sdk.served_model_identity import crew_states_served_model
 
     # The model the live session reports serving, on a harness whose own system
@@ -429,7 +435,7 @@ def build_message(
         agent, project or template_dir, session_key
     )
     store_groups = _inclusion._spec_scoped_groups(keeps_stored, context_groups)
-    hook_result = self.hooks.on_message(text)
+    hook_result = self.hooks.on_message(text) if message_hooks else ctx.HookResult.passthrough()
 
     parts: list[str] = []
     # Set together with the user's text part when user_text_range is given.
@@ -537,6 +543,7 @@ def build_message(
             own_library=_own_library,
             own_worker=_own_worker,
             user_memory_loaded=user_memory_loaded,
+            recalls=agent not in TOOL_LESS_AGENT_NAMES,
         )
     if _essentials and not is_new_session:
         parts.append(_essentials)
@@ -751,7 +758,7 @@ def build_message(
                 agent_prompt_block=sent_agent_prompt,
                 user_memory_loaded=user_memory_loaded,
                 # The next turn reads there whose prompt the conversation follows.
-                current_agent=_prompt_agent if _claude_resume else None,
+                current_agent=(_prompt_agent if _claude_resume or prompt_agent != agent else None),
                 spawns_forbidden=spawns_forbidden,
             )
         if session_ctx:
