@@ -870,6 +870,48 @@ def _marker_spans(
     if special is _VIEW_SPECIAL_RE and text.isascii():
         # pure ASCII cannot contain confusables — match directly
         raw = [m.span() for pattern in patterns for m in pattern.finditer(text)]
+    elif special is _VIEW_SPECIAL_RE:
+        # No control character is dropped from this view, so what a non-ASCII
+        # character reads as does not depend on its neighbours: each distinct
+        # one is folded once, where it first appears, and its reading is
+        # reused at every later position, however much of a large prompt is
+        # non-ASCII. Runs of ASCII are copied as they are.
+        readings: dict[str, str] = {}
+
+        def read(match: re.Match[str]) -> str:
+            char = match.group()
+            if char not in readings:
+                readings[char] = (
+                    ""
+                    if drop_controls and unicodedata.category(char) == "Cs"
+                    else _VIEW_SPECIAL_RE.sub(
+                        _member_view_fold, unicodedata.normalize("NFKC", char)
+                    )
+                )
+            return readings[char]
+
+        norm_str = _VIEW_SPECIAL_RE.sub(read, text)
+        lookalike = any(
+            ord(candidate) in _LOOKALIKE_LATIN_TABLE
+            for reading in readings.values()
+            for candidate in reading
+        )
+        views = (norm_str, norm_str.translate(_LOOKALIKE_LATIN_TABLE)) if lookalike else (norm_str,)
+        found = [m.span() for view in views for pattern in patterns for m in pattern.finditer(view)]
+        raw = []
+        if found:
+            # View character i came from original index ``came_from[i]``; the
+            # map is built only for a text in which a pattern matched.
+            came_from: list[int] = []
+            cursor = 0
+            for match in special.finditer(text):
+                idx = match.start()
+                came_from.extend(range(cursor, idx))
+                came_from.extend([idx] * len(readings[match.group()]))
+                cursor = idx + 1
+            came_from.extend(range(cursor, len(text)))
+            # Through the last matched char, in original coordinates.
+            raw = [(came_from[start], came_from[end - 1] + 1) for start, end in found]
     else:
         # Compatibility-normalized matching view + origin map (normalized char
         # i came from original index ``origin[i]``). NFKC folds fullwidth and
