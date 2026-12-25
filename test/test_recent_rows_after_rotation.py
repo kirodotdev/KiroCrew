@@ -929,7 +929,7 @@ async def test_a_continue_whose_archived_request_cannot_be_read_takes_every_limi
 def _marks(log: ConversationLog, before: int) -> tuple[bool, bool]:
     from kiro_crew.dashboard.archived_prefix import older_request_marks
 
-    marks = older_request_marks(log, _KEY, before, "", {})
+    marks = older_request_marks(log, _KEY, before, "", SimpleNamespace(key="s"), {})
     return marks.is_card(), marks.is_outside()
 
 
