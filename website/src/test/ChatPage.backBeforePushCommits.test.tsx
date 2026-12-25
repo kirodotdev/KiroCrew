@@ -38,9 +38,9 @@ vi.mock('../hooks/useIsMobile', async importOriginal => {
     useIsMobile: () => useSyncExternalStore(subscribe, () => narrow.value),
   }
 })
-vi.mock('../utils/sessionUrlHistory', async importOriginal => ({
-  ...await importOriginal<typeof import('../utils/sessionUrlHistory')>(),
-  isTopLevelDocument: () => !framed.value,
+vi.mock('../lib/embedded', async importOriginal => ({
+  ...await importOriginal<typeof import('../lib/embedded')>(),
+  isEmbeddedPane: () => framed.value,
 }))
 vi.mock('react-virtuoso', () => ({ Virtuoso: () => null }))
 vi.mock('../components/ChatInput', () => ({ default: () => null }))

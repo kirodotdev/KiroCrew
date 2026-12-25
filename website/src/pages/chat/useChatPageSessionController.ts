@@ -26,13 +26,14 @@ import {
 } from '../../store/chatSlice'
 import { isChatPageSurface } from '../../utils/channelOrigin'
 import { isSafeReload } from '../../lib/safeReload'
+import { isEmbeddedPane } from '../../lib/embedded'
 import { useFeaturePreviewLockSettled } from '../../utils/editionLocks'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { stageExternalPendingInput } from '../../utils/externalPrefill'
 import { PREFILL_HANDOFF_PARAM } from '../../utils/navIntent'
 import { PANE_SLOT_HINT_PARAM, relayActiveSlotToParent } from '../../lib/paneLastSlot'
 import { withoutSpentCrewLink } from '../../lib/crewDeepLink'
-import { callerPushedOpen, isTopLevelDocument, liveEntrySid, liveHistoryKey, liveSessionBelow, sessionEntryState, shouldReplaceSessionUrl, popMaySwitchSession } from '../../utils/sessionUrlHistory'
+import { callerPushedOpen, liveEntrySid, liveHistoryKey, liveSessionBelow, sessionEntryState, shouldReplaceSessionUrl, popMaySwitchSession } from '../../utils/sessionUrlHistory'
 import type { UseChatPageSessionControllerArgs } from './useChatPageSessionControllerArgs'
 import { sessionShortNameFrom, shortNameMatches, type ShortNameMatch } from '../../utils/sessionKeys'
 import { focusComposer } from './composerFocus'
@@ -1272,7 +1273,7 @@ export function useChatPageSessionController({
     // the user has left. When the entry under it already names the landing,
     // replacing would leave two entries for one session and the next Back would
     // do nothing, so step Back onto that entry instead. Only a top-level
-    // document in the wide layout does (see `isTopLevelDocument`; the narrow
+    // document in the wide layout does (see `isEmbeddedPane`; the narrow
     // layout replaces every move, see `shouldReplaceSessionUrl`), and only onto
     // an entry it wrote or rendered itself (see `entryBelow`).
     // shortcut: the record is written with this entry, and the browser shows no
@@ -1281,7 +1282,7 @@ export function useChatPageSessionController({
     // what it now names replaces. Upgrade if that case is reported in practice.
     // An uncommitted write already stands on the entry it wrote, with its record,
     // so the live entry is the one to read either way.
-    const below = !isMobile && isTopLevelDocument() ? entryBelow() : null
+    const below = !isMobile && !isEmbeddedPane() ? entryBelow() : null
     if (!isSessionSwitch && !!current && current !== activeSlot && below === activeSlot) {
       if (inFlight) {
         // The step leaves our write's entry as the Forward target before the

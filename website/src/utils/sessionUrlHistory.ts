@@ -1,5 +1,5 @@
 import { appPathname } from '../lib/basePath'
-import { isEmbeddedPane } from '../lib/embedded'
+import { secureRandomId } from './secureId'
 
 /**
  * Whether a `?sid=` URL write should REPLACE the current history entry rather
@@ -88,11 +88,8 @@ export function liveEntrySid(): string | null {
 
 /** Names this document. A reload or a duplicated tab keeps every entry's
  *  state but starts a new document, and the entries under the current one then
- *  belong to the earlier document: a Back onto one loads the whole page. Not a
- *  secret, so a plain-http origin without `crypto.randomUUID` falls back. */
-const DOCUMENT_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-  ? crypto.randomUUID()
-  : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+ *  belong to the earlier document: a Back onto one loads the whole page. */
+const DOCUMENT_ID = secureRandomId()
 
 /** The router state the chat's URL writer gives an entry: the session the
  *  entry under it names, when there is one, and the document that wrote it.
@@ -100,13 +97,6 @@ const DOCUMENT_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID ==
  *  when a title lands. */
 export function sessionEntryState(sessionBelow: string | null): { sessionBelow: string; doc: string } | undefined {
   return sessionBelow ? { sessionBelow, doc: DOCUMENT_ID } : undefined
-}
-
-/** Whether this document owns its tab's history. A framed document (an
- *  instance pane) shares that history with its parent, so a Back issued in it
- *  can pop the parent's entry instead of its own. */
-export function isTopLevelDocument(): boolean {
-  return !isEmbeddedPane()
 }
 
 /** The session the entry under the one the browser stands on names, as this
