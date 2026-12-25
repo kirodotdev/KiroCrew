@@ -420,9 +420,12 @@ dashboard load into header-only round trips.
   direction, from the parent to each live theme iframe.
 - **CSS containment** — install-time denylist (no `@import`, external `url()`,
   dangerous functions/bindings, forbidden selectors, `z-index` >
-  `_THEME_OVERLAY_MAX_ZINDEX`) via a string-aware top-level rule tokenizer, plus
+  `_THEME_OVERLAY_MAX_ZINDEX`; the layout rules live in
+  `dashboard/theme_css_layout.py`) via a string-aware rule tokenizer that also
+  reads a CSS Nesting rule's own declarations, plus
   a **runtime positive-selector scoper** (`scopeOverridesCss`, `website/src/hooks/themeCss.ts`) that keeps only
-  allowlisted selector forms and drops every non-`@media` at-rule.
+  allowlisted selector forms and drops every non-`@media` at-rule; a nested
+  inner rule is checked as the selector the browser resolves it to.
   The scoper is the **load-bearing runtime boundary** for attacker-authored
   `overrides.css` injected into the main document; both hand-rolled parsers are
   slated for consolidation onto CSSOM rule-walking as a **pre-1.0 blocker**,
