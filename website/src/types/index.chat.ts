@@ -1045,6 +1045,10 @@ export interface PendingApproval {
    *  account and role the request resolved to), so a form shows it beside the
    *  approving choice or offers none. */
   aws_first_use?: string
+  /** "1" when the card stays open after its turn goes on without the answer. */
+  outlives_turn?: string
+  /** Every field of that card's row, for a page that does not hold the row. */
+  card?: Record<string, string>
   /** A held irreversible cloud command's catalog row and reason (soft confirm). */
   soft_confirm?: string
   soft_confirm_why?: string

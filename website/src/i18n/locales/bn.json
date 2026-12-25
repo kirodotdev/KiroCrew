@@ -10445,6 +10445,8 @@
       "recoveryCard": {
         "action_not_taken": "কোনো ক্রিয়া করা হয়নি",
         "announced_no_action_continuing": "ঘোষণা করা হয়েছে কিন্তু করা হয়নি · চালিয়ে যাওয়ার অনুরোধ স্বয়ংক্রিয়ভাবে পাঠানো হয়েছে",
+        "approval_answered_no": "প্রত্যাখ্যাত",
+        "approval_answered_yes": "অনুমোদিত",
         "backend_error_continuing": "ব্যাকএন্ড ত্রুটি · চালিয়ে যাওয়ার অনুরোধ স্বয়ংক্রিয়ভাবে পাঠানো হয়েছে",
         "cancelled_continuing": "স্থবির টুল কল বাতিল করা হয়েছে · চালিয়ে যাওয়ার অনুরোধ স্বয়ংক্রিয়ভাবে পাঠানো হয়েছে",
         "command_finished": "কমান্ড শেষ হয়েছে",
@@ -10800,6 +10802,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "উত্তরগুলো লোড করা যায়নি। গেটওয়ের সংযোগ পরীক্ষা করে আবার চেষ্টা করো।",
+        "did_not_run_waiting_for_approval": "চলেনি: অনুমোদনের অপেক্ষায় ছিল",
         "diff_truncated": "diff কাটা হয়েছে",
         "edit_count_one": "{{count}}টি সম্পাদনা",
         "edit_count_other": "{{count}}টি সম্পাদনা",
@@ -13106,6 +13109,7 @@
         "in_use": "ব্যবহৃত হচ্ছে।",
         "in_use_status": "ব্যবহৃত হচ্ছে। {{status}}",
         "install_check_failed": "এই মেশিনে এটি ইনস্টল করা আছে কিনা তা যাচাই করা যায়নি।",
+        "saved_path_unread": "নতুন ইনস্টল আছে কিনা তা যাচাই করা যায়নি। যে টার্মিনাল বা ডেস্কটপ অ্যাপ {{productName}} চালু করেছে সেটি বন্ধ করো, তারপর আবার {{productName}} চালু করো।",
         "install_check_failed_can_still_switch": "এই মেশিনে এটি ইনস্টল করা আছে কিনা তা যাচাই করা যায়নি। তবুও এটিতে যাওয়া যাবে। ইনস্টল না থাকলে সেশন শুরুর সময় তা জানিয়ে দেবে।",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",

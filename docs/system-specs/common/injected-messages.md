@@ -406,6 +406,7 @@ boundary:
 | `heartbeat` | A heartbeat task's prompt delivered with `deliver:prompt:dashboard:<slot>` | Collapsed one-line note |
 | `subagent_health` | A running sub-agent's health notice to its parent chat | Collapsed one-line note |
 | `terminal_run` | The gateway's prompt once a terminal command the user ran ends | Collapsed one-line note ("Command finished") |
+| `approval_answered` | The gateway's prompt once a person answers an approval card whose turn went on without it | Its own card ("Approved" or "Rejected") |
 | `resource` | An MCP resource-subscription wake (the `[Webhook wake]` turn above) | Collapsed one-line note (also carries `resourceServer`) |
 
 A recovery turn that sends an earlier prompt again, unchanged (a `user_replay`
@@ -426,7 +427,7 @@ decision point. The app-sdk default registry (`website/src/app-sdk/messageRender
 calls it, so `ChatPage`, every split-view pane and an app's `ChatEmbed` cannot
 disagree. It prefers a recognised content marker (durable, and
 carrying per-kind copy no tag reproduces), then applies a POSITIVE allowlist:
-only `recovery`, `synthesis`, `workflow`, `heartbeat`, `resource`, `subagent_health` and `terminal_run` become a note. Everything
+only `recovery`, `synthesis`, `workflow`, `heartbeat`, `resource`, `subagent_health`, `terminal_run` and `approval_answered` become a note. Everything
 else — including a row with no stamp, written by a gateway older than the field —
 keeps whatever the surface drew before, so no history changes rendering underneath
 the user.
@@ -449,6 +450,7 @@ none is mirrored to a linked Slack or Telegram thread as though the user typed i
 | `[Connection lost — automatic recovery]` | A reset recovered an interrupted backend connection. The body lives in `chat_utils_injected_rows` so queue provenance and turn routing share one instruction. |
 | `[Session busy — automatic recovery]` | A reset recovered a turn the backend refused because the session was still busy. Distinct from the connection marker even though both requeue the same continuation shape: nothing was disconnected, and reporting a dropped connection to a user whose status card reads "Session busy" would contradict the card. |
 | `[Context compacted — automatic recovery]` | The backend compacted the conversation mid-turn and then ended the turn without finishing the work. The compaction succeeded, so the turn lands looking clean (a settled footer with elapsed time) and the chat would otherwise just stop. Bounded to one attempt. |
+| `[Approval answered]` | A person answered an approval card after its turn had gone on without the answer (`chat_turn/approval_defer.py`). Names the call; an approval tells the agent to make exactly that call again unless it already ran, a rejection tells it not to. Not a recovery: its row opens a turn of its own (`injectKind: approval_answered`), since other requests can stand between it and the one that made the call. |
 | `[Continue — requested by the user]` | The user pressed Continue on an interrupted turn. It is in this family so `test_recovery_card_prefixes.py`'s cross-language drift guard covers it, but the value deliberately does not say "automatic recovery": a person pressed the button, and the card must not claim the system recovered by itself. |
 | `[Tool blocked — reason sent to the agent]` | Display-only. A tool deny's reason was steered into the running turn, so nothing is queued and no turn is dispatched — this row exists so the person sees the same blocked-tool card instead of only a generic "Steered" chip that reads as though they had steered the turn themselves. |
 

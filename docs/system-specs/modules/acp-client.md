@@ -5342,7 +5342,9 @@ with background jobs on read such a turn. Design record:
   `userMessageTag`, queued while no turn reads, opens a turn
   (`_opens_agent_turn`, `kas_background_jobs.starts_wake_turn`). The turn ends on
   KAS's `turn_end` for this session (`_observed_turn_boundary` in
-  `session_handle_dispatch.py`), with its `stopReason`.
+  `session_handle_dispatch.py`), with its `stopReason`. A response nobody waits for
+  (the late answer to a steer) or a `usage_update` inside it does not end it, as it
+  does on a backend that sends no `turn_end`.
 - **Job frames.** The reader loop records `_kiro/job/update` and a
   `tool_call_update` whose `_meta.kiro.job` names a job into the background-task
   record (`kas_background_jobs.observe_frame`, `agent_sdk/background_tasks.py`)

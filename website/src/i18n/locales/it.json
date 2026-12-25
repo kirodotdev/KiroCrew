@@ -10649,6 +10649,8 @@
       "recoveryCard": {
         "action_not_taken": "Azione non eseguita",
         "announced_no_action_continuing": "annunciato ma non eseguito · continuazione inviata automaticamente",
+        "approval_answered_no": "Rifiutato",
+        "approval_answered_yes": "Approvato",
         "backend_error_continuing": "errore del backend · continuazione inviata automaticamente",
         "cancelled_continuing": "chiamata dello strumento bloccata annullata · continuazione inviata automaticamente",
         "command_finished": "Comando terminato",
@@ -11040,6 +11042,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "Impossibile caricare le risposte. Controlla la connessione al gateway e riprova.",
+        "did_not_run_waiting_for_approval": "Non eseguito: era in attesa di approvazione",
         "diff_truncated": "diff troncato",
         "edit_count_many": "{{count}} modifiche",
         "edit_count_one": "{{count}} modifica",
@@ -13448,6 +13451,7 @@
         "in_use": "In uso.",
         "in_use_status": "In uso. {{status}}",
         "install_check_failed": "Non è stato possibile verificare se è installato su questa macchina.",
+        "saved_path_unread": "Non è stato possibile cercare una nuova installazione. Chiudi il terminale o l'app desktop che ha avviato {{productName}}, poi avvia di nuovo {{productName}}.",
         "install_check_failed_can_still_switch": "Non è stato possibile verificare se è installato su questa macchina. Puoi comunque passare a questo agente. Se non è installato, la sessione lo segnala all'avvio.",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",

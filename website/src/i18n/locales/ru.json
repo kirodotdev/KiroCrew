@@ -10853,6 +10853,8 @@
       "recoveryCard": {
         "action_not_taken": "Действие не выполнено",
         "announced_no_action_continuing": "объявлено, но не выполнено · продолжение отправлено автоматически",
+        "approval_answered_no": "Отклонено",
+        "approval_answered_yes": "Одобрено",
         "backend_error_continuing": "ошибка бэкенда · продолжение отправлено автоматически",
         "cancelled_continuing": "зависший вызов инструмента отменён · продолжение отправлено автоматически",
         "command_finished": "Команда завершена",
@@ -11280,6 +11282,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "Не удалось загрузить ответы. Проверь подключение к шлюзу и попробуй ещё раз.",
+        "did_not_run_waiting_for_approval": "Не выполнено: ожидалось подтверждение",
         "diff_truncated": "diff усечён",
         "edit_count_few": "{{count}} правки",
         "edit_count_many": "{{count}} правок",
@@ -13790,6 +13793,7 @@
         "in_use": "Используется.",
         "in_use_status": "Используется. {{status}}",
         "install_check_failed": "Не удалось проверить, установлено ли это на данной машине.",
+        "saved_path_unread": "Не удалось проверить, есть ли новая установка. Закрой терминал или настольное приложение, из которого запущен {{productName}}, затем снова запусти {{productName}}.",
         "install_check_failed_can_still_switch": "Не удалось проверить, установлено ли это на данной машине. Переключиться на него всё равно можно. Если он не установлен, сеанс сообщит об этом при запуске.",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",

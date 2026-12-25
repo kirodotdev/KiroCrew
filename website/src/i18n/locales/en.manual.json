@@ -6223,6 +6223,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "The answers couldn't load. Check the connection to the gateway, then try again.",
+        "did_not_run_waiting_for_approval": "Did not run: it was waiting for approval",
         "diff_truncated": "diff truncated",
         "edit_count_one": "{{count}} edit",
         "edit_count_other": "{{count}} edits",
@@ -11946,6 +11947,7 @@
         "mimocode": "MiMo Code",
         "opencode": "OpenCode",
         "pi": "Pi",
+        "saved_path_unread": "Could not check for a new install. Quit the terminal or desktop app that started {{productName}}, then start {{productName}} again.",
         "strands": "Strands"
       }
     },

@@ -10241,6 +10241,8 @@
       "recoveryCard": {
         "action_not_taken": "アクションは実行されませんでした",
         "announced_no_action_continuing": "宣言のみで未実行 · 継続を自動送信しました",
+        "approval_answered_no": "拒否済み",
+        "approval_answered_yes": "承認済み",
         "backend_error_continuing": "バックエンドエラー・継続を自動送信しました",
         "cancelled_continuing": "停止したツール呼び出しをキャンセルしました・継続を自動送信しました",
         "command_finished": "コマンドが終了しました",
@@ -10560,6 +10562,7 @@
       },
       "toolCallLine": {
         "answers_load_failed": "回答を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。",
+        "did_not_run_waiting_for_approval": "未実行: 承認待ちでした",
         "diff_truncated": "diff は切り詰められました",
         "edit_count_other": "{{count}} 件の編集",
         "edit_n_of_m": "編集 {{n}}/{{total}}",
@@ -12764,6 +12767,7 @@
         "in_use": "使用中。",
         "in_use_status": "使用中。{{status}}",
         "install_check_failed": "このマシンにインストールされているか確認できませんでした。",
+        "saved_path_unread": "新しいインストールを確認できませんでした。{{productName}} を起動したターミナルまたはデスクトップアプリを終了してから、{{productName}} をもう一度起動してください。",
         "install_check_failed_can_still_switch": "このマシンにインストールされているか確認できませんでした。それでも切り替えられます。未インストールなら、セッション開始時に知らせます。",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",
