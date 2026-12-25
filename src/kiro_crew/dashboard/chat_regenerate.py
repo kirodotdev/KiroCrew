@@ -169,9 +169,11 @@ PERSON_REQUEST_META_KEY = "personRequest"
 #: it repeats the turn's first run. Regenerate refuses the other openers: their row
 #: does not keep the delivery context the turn first ran with. A health notice is
 #: one of them: it states a fact true when it was sent (the gateway checks that at
-#: dispatch), and a rerun would dispatch the stored text with no such check.
+#: dispatch), and a rerun would dispatch the stored text with no such check. A
+#: terminal run's row is another: what the command printed is not in it.
 _RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"}) - {
-    "subagent_health"
+    "subagent_health",
+    "terminal_run",
 }
 
 
@@ -801,8 +803,8 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
             _rotated_chat_refusal,
             _rotated_since,
             _rotation_probe,
-            _save_refused_by_rotation,
             _slot_rebound_refusal,
+            refused_save_answer,
         )
 
         # The generation is read first: a rotation between the two reads then
@@ -1628,15 +1630,17 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     "history_save_refused", native_cleared=await _restore_native_pointer()
                 )
                 state.push_slots_update()
-                if await asyncio.to_thread(
-                    _save_refused_by_rotation,
+                answer = await refused_save_answer(
                     state.conversation_log,
-                    slot_history_key(slot),
+                    slot,
+                    expected_history_key,
+                    "edit_resend_slot_rebound",
                     rotation_basis,
                     live_tail,
-                ):
-                    # A rotation won the race with this edit.
-                    return _rotated_chat_refusal()
+                )
+                if answer is not None:
+                    # The tab was rebound, or a rotation won the race with this edit.
+                    return answer
                 return web.json_response(
                     {
                         "error": "could not save edited conversation; retry the edit",

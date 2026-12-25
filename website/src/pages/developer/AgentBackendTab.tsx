@@ -40,6 +40,7 @@ const CONFIG_KEY = 'agent.acp_backend'
 const KIRO = ACP_BACKEND_KIRO
 /** Kiro CLI's install guide: the same page as `OFFICIAL_INSTALL_DOCS_URL` (kiro_prerequisite_status.py). */
 const CLAUDE = 'claude'
+const CODEX = 'codex'
 const KAS = ACP_BACKEND_KAS
 const STRANDS = 'strands'
 const DEEPSEEK = 'deepseek'
@@ -1104,15 +1105,16 @@ export function AgentBackendTab() {
   }
 
   /**
-   * What the three Kiro-or-Claude choices ARE, one plain line each above the
-   * state, and which sign-in each one uses: the names alone do not tell Kiro
-   * Agent from Kiro CLI. Shown whatever the install state, because it is the
-   * reason to pick one.
+   * Which sign-in the Kiro, Claude and Codex choices use, one plain line each
+   * above the state; the Kiro and Claude lines also say what the choice IS,
+   * because the names alone do not tell Kiro Agent from Kiro CLI. Shown whatever
+   * the install state, because it is the reason to pick one.
    */
   const description = (value: string): string | null => {
     if (value === KAS) return i18nT('pages.developer.agentBackendTab.kas_kiro_agent_description')
     if (value === KIRO) return i18nT('pages.developer.agentBackendTab.kiro_cli_description')
     if (value === CLAUDE) return i18nT('pages.developer.agentBackendTab.claude_code_description')
+    if (value === CODEX) return i18nT('pages.developer.agentBackendTab.codex_description')
     return null
   }
 

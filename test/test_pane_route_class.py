@@ -1071,3 +1071,39 @@ def test_every_pane_read_of_a_file_diff_is_owner_only() -> None:
 )
 def test_an_ordinary_read_is_not_owner_only(path: str) -> None:
     assert not is_owner_only_read("GET", path)
+
+
+def test_the_webhook_list_is_owner_only_for_its_token_previews() -> None:
+    """``GET /api/webhooks`` lists the first and last four random characters of every
+    webhook token, a credential's preview like a channel config's, so it is an
+    owner-only read; its own writes are not reads."""
+    assert ("GET", "/api/webhooks") in OWNER_ONLY_READS
+    for read in ("GET", "HEAD"):
+        assert is_owner_only_read(read, "/api/webhooks")
+    for write in ("POST", "PUT", "PATCH", "DELETE"):
+        assert not is_owner_only_read(write, "/api/webhooks")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/webhooks/tokens",
+        "/api/webhooks/tokens/wht_x",
+        "/api/webhooks/contexts",
+        "/api/webhooks/contexts/x",
+        "/api/webhooks/test",
+        "/api/webhooks/switch",
+        "/api/webhooks/x",
+        "/api/webhooksx",
+        "/api/webhooks-x",
+        "/api/webhook",
+        "/api/x/webhooks",
+        "/api/hooks/agent",
+        "/api/automations",
+    ],
+)
+def test_only_the_webhook_list_itself_is_owner_only(path: str) -> None:
+    """The entry is the one route: every route under it, and every route spelled near
+    it, is read as it was before the entry."""
+    for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+        assert not is_owner_only_read(method, path), (method, path)

@@ -4,11 +4,6 @@
 # fails. Developer Mode/elevated Windows runners and POSIX hosts keep full
 # coverage. Keep this inventory exact: directory-redirection tests that can use
 # platform_compat.symlink_or_junction belong in ordinary cross-platform coverage.
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py::TestRepoControlledGitHooksDoNotExecuteHostSide::test_red_base_staging_does_not_dereference_a_credential_symlink
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py::TestRepoControlledGitHooksDoNotExecuteHostSide::test_the_pin_refuses_a_symlink_and_fails_closed
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_pollute.py::TestExcludesAreNarrow::test_a_relative_or_symlinked_exclude_still_matches
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_watchers.py::TestCloneIsolation::test_symlinked_destination_is_refused
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_reconcile_and_publish.py::TestOrphanCloneSweep::test_a_symlink_is_not_followed
 test/test_acp_deepseek_backend.py::test_a_symlinked_marker_is_refused_even_when_its_target_is_valid
 test/test_acp_pod_bundle_spawn.py::test_bundle_resolution_follows_the_symlink_chain
 test/test_acp_seed_provenance.py::TestCrossSessionAdoption::test_a_symlink_is_refused_before_ownership_is_considered
@@ -268,6 +263,8 @@ test/test_update_restart_round3_review.py::TestUntrackedCollisionReplacements::t
 test/test_update_restart_round3_review.py::TestUntrackedCollisionReplacements::test_an_untracked_symlink_to_a_directory_inside_it_is_still_named
 test/test_vendor_manifest.py::TestDivergenceDetection::test_a_symlink_is_refused_not_skipped
 test/test_vendor_manifest.py::TestDivergenceDetection::test_write_refuses_a_symlinked_tree_too
+test/test_work_ledger_projection_rebuild_store_changing.py::test_a_lock_link_to_a_missing_directory_answers_as_unreadable_crew_log_data
+test/test_work_ledger_projection_rebuild_store_changing.py::test_a_lock_link_to_a_missing_directory_beside_a_segment_fails_a_read
 
 # Create a real symlink in the test body (a linked home, staging dir, or vault
 # subdir the code under test must refuse). Without symlink privilege the setup

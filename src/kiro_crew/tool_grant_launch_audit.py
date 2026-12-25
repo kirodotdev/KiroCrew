@@ -21,25 +21,33 @@ directory-revision memo.
 Both sides read the definitions of the agent that actually serves the session
 (``read_effective_agent``; on the gate, the call's ``resolved_agent``, or its
 ``served_agent`` where the surface stamps only that: Slack threads and nudge
-turns, cron and the other background turns, subagents and the task runner), never
+turns, the other chat channels and Telegram, webhook turns, cron and the other
+background turns, subagents and the task runner), never
 the slot's alias, which can name a different spec than the one the session runs.
 The MCP tool list's toggle has no session and binds the configured default
 template's (:func:`grant_agent`). A call whose surface stamps neither has an
 unknown spec and is not checked against the binding: the grant approves it as
-before this change.
+before this change. The CLI chat stamps neither and needs no stamp: its gate's
+approval is only a ceiling there, and a person answers every call it does not
+deny.
 
-shortcut: the other chat channels (``messaging.dispatch_tools.build_tool_gate``
-with no ``served_agent``), Telegram, the CLI chat and webhook turns stamp no served
-agent, so a bound grant is not enforced there; upgrade by stamping
-``served_agent`` at those gate sites. The default template is never assumed for
-them: it can mount a different server of the same name. A Crew Bot's worker
+shortcut: a Crew Bot's worker call with no session key has no known spec, so a
+bound grant is not enforced on it; upgrade by passing the session key at that
+gate site. The default template is never assumed for a call with no served
+agent: it can mount a different server of the same name. A Crew Bot's worker
 sessions (served agent ``mate_worker.MATE_WORKER_AGENT``) are checked against
 the base merged with their Bot's own additions, built from the session's record
 the way the worker projection builds it.
-Slack threads, nudge turns and background turns keep stamping the agent their
-session started with after a mid-turn agent switch, so the binding is checked
-against that agent's spec there; upgrade by following the switch at those gate
-sites, as subagents and the task runner do.
+Slack threads and background turns keep stamping the agent their session
+started with after a mid-turn agent switch, so the binding is checked against
+that agent's spec there; upgrade by following the switch at those gate sites
+(:func:`follow_agent_switch`), as subagents, the task runner, nudge turns, the
+other chat channels, Telegram and webhook turns do. On the other chat
+channels, Telegram and webhook turns a later turn starts from the agent a KAS
+session recorded (:func:`session_served_agent`); a nudge turn, and a session on
+another backend, which records none, start a later turn from the agent the
+session started with; upgrade by stamping :func:`session_served_agent` at the
+nudge gate and by recording the session's own switch on its handle.
 
 Stage 1 (unbound grants, observe only). A grant with no record -- every grant
 written before stage 2, and every ``auto_approve_tools`` pattern -- approves as
@@ -413,8 +421,8 @@ def identity_grant_approves(
     The bound check reads the spec of the call's ``resolved_agent``, or of its
     ``served_agent`` on a surface that stamps only that: the agent that actually
     serves the session and the one a writer bound from (:func:`grant_agent`). A
-    call with neither comes from a surface that stamps no served agent (see the
-    module's ``shortcut:``): its spec is unknown, the binding is not checked, and
+    call with neither comes from a surface that stamps no served agent: its spec
+    is unknown, the binding is not checked, and
     the grant approves exactly as an unbound one does. For the Crew Bot worker base
     (``mate_worker.MATE_WORKER_AGENT``) the spec read is the merge of that base
     with the Bot's own additions for the call's *session_key*; a ``served_agent``
@@ -453,6 +461,39 @@ def identity_grant_approves(
         observe_granted_call(call, agent, "identity")
         return True
     return False
+
+
+def session_served_agent(provider: Any) -> str:
+    """The agent *provider*'s session runs now: a KAS switch it recorded, else its start agent.
+
+    A gate built for a later turn on a session that switched agent starts from the
+    agent the session moved to, not the one it was started with.
+    """
+    # Deferred, as in messaging.tool_hooks: the agent_sdk package reaches acp.client.
+    from kiro_crew.agent_sdk.spec_hooks import running_agent
+    from kiro_crew.wrapper_chain import effective_agent
+
+    return running_agent(provider, effective_agent(provider))
+
+
+def follow_agent_switch(gate: Any, provider: Any, event: Any) -> None:
+    """Move *gate*'s ``served_agent`` to the agent this session's own switch *event* names.
+
+    A bound grant is then checked against the spec the session runs after the
+    switch. A runtime-wide switch (another session's) moves nothing, and a switch
+    that names no agent keeps the one before it. A gate with no ``served_agent``
+    is left alone.
+    """
+    if gate is None or getattr(event, "runtime_global", False):
+        return
+    if not hasattr(gate, "served_agent"):
+        return
+    # Deferred, as in messaging.tool_hooks: the agent_sdk package reaches acp.client.
+    from kiro_crew.agent_sdk.spec_hooks import session_agent
+
+    gate.served_agent = session_agent(provider, getattr(event, "text", "") or "") or (
+        gate.served_agent
+    )
 
 
 def observe(server: str, *, agent: str, work_dir: str, grant: str) -> None:

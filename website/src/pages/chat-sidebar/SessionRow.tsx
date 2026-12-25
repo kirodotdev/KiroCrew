@@ -612,11 +612,15 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     const subagentApprovalLabel = i18nT('pages.chatSidebar.sub_agent_needs_approval', { count: subagentAwaiting })
     // Children accepted but not started, with none started: the session is
     // WAITING on them, not working, so the row says so without the running
-    // pulse. A memory wait names memory; a cap wait keeps the queued count.
+    // pulse. A memory wait names memory, a hold of the per-lane memory share
+    // the others that go first (no reading held it); a cap wait keeps the
+    // queued count.
     const subagentsOnlyQueued = subagentQueuedCount > 0 && subagentStarted === 0 && subagentAwaiting === 0
-    const subagentWaitingLabel = isMemoryWait(queuedReason)
-      ? i18nT('pages.chatSidebar.waiting_for_memory')
-      : subagentLabel
+    const subagentWaitingLabel = queuedReason?.cause === 'lane_share'
+      ? i18nT('pages.chatSidebar.waiting_for_turn')
+      : isMemoryWait(queuedReason)
+        ? i18nT('pages.chatSidebar.waiting_for_memory')
+        : subagentLabel
     const subagentWaitingTitle = queuedWaitText(queuedReason) ?? subagentLabel
     // Live dynamic-workflow activity for THIS slot (slot-scoped subscription
     // above). The label mirrors what the sidebar-wide map used to precompute:

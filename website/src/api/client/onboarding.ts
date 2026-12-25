@@ -127,6 +127,8 @@ export interface KiroPrerequisiteStatus {
    * user with nothing to act on.
    */
   sandbox_remedy: string
+  /** AppImage launch only, by the bundled CLI's path: the `apparmor_userns` fix, else `doctor`. */
+  sandbox_fix_command?: string
   /**
    * Kiro Crew's own agent spec files missing from the kiro-cli agents directory.
    * Non-empty means kiro-cli will answer every session/set_mode with

@@ -324,7 +324,7 @@ async def _maybe_audit_unasked_tool_call(self: AcpClient, tool_result_event: "Ac
     prompt by ``_apply_claude_requested_mode``), or one that requested no mode while
     both Crew's confirmed mode for it (its start, until the Auto mode switch moves it)
     and its latest mode report (``_claude_reported_mode``) are ``auto``; never one on
-    the exclusion path (pinned to ``default``), and never an ``audit_source`` client
+    the exclusion path that is held to ``default``, and never an ``audit_source`` client
     (``_maybe_audit_tool_call`` already records each of its calls). The row names
     what approved the call (``_unasked_call_attribution``): Claude's classifier on
     ``AcpClient``, and on a claude session the mode it is
@@ -1010,7 +1010,8 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
             # method, because a cut taken before redaction can split a
             # credential into fragments no pattern matches. This dump and the
             # ``Json`` one above leave an image's base64 out of the Output tab
-            # (``_without_image_data``), as the dispatch parser's do.
+            # and any other binary payload (``_without_image_data``), as the
+            # dispatch parser's do.
             if raw_output and "items" not in raw_output:
                 output_parts.append(_dumps_degraded(_without_image_data(raw_output), default=str))
 

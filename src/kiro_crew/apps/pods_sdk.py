@@ -195,7 +195,11 @@ class PodApiAnswer(NamedTuple):
 
 
 class PodSignIn(NamedTuple):
-    """What :meth:`AppPodsSDK.mint_token` hands the owner: the token and the pod's URL."""
+    """What :meth:`AppPodsSDK.mint_token` hands the owner: the token and the pod's link.
+
+    *base_url* is the pod's own browser origin (``pod.link.browser_origin``),
+    never the dashboard's host, so the browser sends the pod no dashboard cookie.
+    """
 
     token: str
     base_url: str
@@ -652,7 +656,7 @@ class AppPodsSDK:
         pinned to *expected_checkout*, compared under the pod's lock in the hold the mint
         runs in, and the pod must answer the mint within :data:`HOLD_BUDGET_SECS` of the
         lock being taken. Return the token, for that one response only, with the pod's
-        base URL.
+        link (:class:`PodSignIn`).
         Raises :class:`AppPodRefused` with no token minted, or :class:`AppPodFailed`.
         """
         row = _Row(_OP_TOKEN, "name=<invalid>")
@@ -706,6 +710,7 @@ class AppPodsSDK:
         from kiro_crew.pod import read_json
         from kiro_crew.pod import runtime as rt
         from kiro_crew.pod.config import PodConfig
+        from kiro_crew.pod.link import browser_origin
 
         deadline: float | None = None
         try:
@@ -717,8 +722,14 @@ class AppPodsSDK:
                 if refusal:
                     raise _refuse(row, refusal)
                 _pinned(read_json, cfg, pod, expected, row)
+                # The link the owner's browser opens, never the dashboard's host. Asked
+                # first, so a refused link mints nothing, and again after the mint, so
+                # the gateway generation that minted the token is the one that holds
+                # every family the link reaches.
+                port = rt.derive_port(cfg, pod)
+                browser_origin(cfg, pod, port)
                 token = rt.mint_token(cfg, pod, TOKEN_TTL, deadline=deadline)
-                base_url = read_json.url(pod, rt.derive_port(cfg, pod))["base_url"]
+                base_url = browser_origin(cfg, pod, port)
             row.outcome, row.error = "allowed", ""
             return PodSignIn(token, base_url)
         except AppPodRefused:

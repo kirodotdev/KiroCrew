@@ -37,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGETS = (
     "test/test_platform_compat.py",
     "test/e2e/scenarios/test_settings_save.py",
-    "src/kiro_crew/apps/builtins/auto_improvement/tests/test_bug_proposal_skip_status_default.py",
+    "src/kiro_crew/apps/builtins/workflows/tests/test_workflows_budget_bool.py",
 )
 PLUGIN = "scripts.explicit_file_targets"
 

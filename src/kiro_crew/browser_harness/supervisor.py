@@ -58,6 +58,7 @@ from kiro_crew.browser_harness import (
     chromium_io_pipes,
     chromium_stderr,
     credentials,
+    desktop_session,
     discover,
 )
 from kiro_crew.browser_harness import governance as browse_governance
@@ -76,6 +77,7 @@ from kiro_crew.browser_harness.relay import (
     PipeUpstream,
     RelayClosed,
     Upstream,
+    fd_at_or_above,
     pipe_upstream_from_fds,
     request_browser_close,
 )
@@ -507,11 +509,14 @@ class HarnessSupervisor:
         :class:`BrowserUnavailable`; waits without deadline on the Allow sheet.
         """
         async with self._ensure_lock:
-            if self.connected and self._handle is not None:
-                if self._handle.daemon_link_lost:  # the daemon connected again
-                    self._handle.daemon_link_lost = False
+            live = self._handle if self.connected else None
+            old = await desktop_session.outgrown(self, live)
+            # ``connected`` again after the await: the browser can close during it.
+            if live and not old and self.connected:
+                if live.daemon_link_lost:  # the daemon connected again
+                    live.daemon_link_lost = False
                     self._set(CONNECTED, "")
-                return self._handle
+                return live
             await self._teardown()
             self._starts_running += 1
             try:
@@ -1220,8 +1225,8 @@ class HarnessSupervisor:
         from_browser_r, from_browser_w = os.pipe()
         stderr_r, stderr_w = os.pipe()
         try:
-            to_browser_r = _fd_at_or_above(to_browser_r, _FIRST_SAFE_FD)
-            from_browser_w = _fd_at_or_above(from_browser_w, _FIRST_SAFE_FD)
+            to_browser_r = fd_at_or_above(to_browser_r, _FIRST_SAFE_FD)
+            from_browser_w = fd_at_or_above(from_browser_w, _FIRST_SAFE_FD)
             sh_argv = [
                 _SH,
                 "-c",
@@ -1234,7 +1239,7 @@ class HarnessSupervisor:
             ]
             proc = await self._spawn(
                 sh_argv,
-                env=dict(self._env()),
+                env=await desktop_session.launch_env(self._env(), _HEADLESS_ARG not in argv),
                 pipes=False,
                 pass_fds=(to_browser_r, from_browser_w),
                 stderr=stderr_w,
@@ -1731,22 +1736,6 @@ async def _user_browser_url(profile: Path, kind: str) -> str | None:
         logger.info("browser: %s debugging port is not attached: %s", kind, why)
         return None
     return url
-
-
-def _fd_at_or_above(fd: int, floor: int) -> int:
-    """Return an fd for the same file at or above *floor*; *fd* itself is closed.
-
-    ``F_DUPFD`` picks the lowest free fd at or above *floor* in one call. A loop of
-    ``os.dup`` cannot: with two free slots below *floor* it bounces between them.
-    POSIX only; the pipe launcher is its one caller.
-    """
-    if fd >= floor:
-        os.set_inheritable(fd, True)
-        return fd
-    higher = platform_compat.dup_fd_at_or_above(fd, floor)
-    os.close(fd)
-    os.set_inheritable(higher, True)
-    return higher
 
 
 def _clear_restored_session(profile: Path) -> None:

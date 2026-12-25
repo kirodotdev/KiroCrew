@@ -1848,9 +1848,11 @@ CPU, memory and pids ceilings for cooperative or buggy work, but every runtime r
 the gateway's uid, which can reach the user bus and the delegated subtree, so
 adversarial escape is not closed (`adversarial_escape_closed: false`). IO is not
 delegated on the supported profile and is `unavailable`. Disk is `app_accounting`:
-`shared_crew.accounting` charges accepted request bytes per principal to the durable
-`principal_storage` ledger and refuses past `principal_storage_bytes` with
-`storage_limit`; it is not a filesystem quota.
+`shared_crew.accounting` sums the request bytes on a principal's kept `accepted_work`
+rows and refuses past `principal_storage_bytes` with `storage_limit`; it is not a
+filesystem quota. A row's bytes stop counting when the row is purged (a send over the
+limit purges expired rows before it is refused) or when its session is deleted from
+history (`slot_teardown._remove_slot_for_history_key`).
 
 `hard_limits` turns any missing prerequisite (`not_linux`, `systemd_run_untrusted`,
 `systemctl_untrusted`, `no_user_session`, `user_bus_unreachable`, `not_cgroup_v2`,
@@ -2543,6 +2545,15 @@ access ... is turned off for this account" with Check again for
 that lands on a 401 or 403 after its renewal stopped with no notice up mints
 again, as choosing its row does; a refused mint for a page still on the relay's
 error page shows the unavailable notice (`electron/relay-crew-open.js`).
+While the unavailable notice is up, the window runs Check again by itself every
+30 s (`AUTO_CHECK_S`), or after a throttled check's longer `retryAfter`, so a
+host that was only restarting reconnects with no click. That reconnect reloads
+the window where it is and never focuses it, unless the person chose the Crew,
+Reload or Check again while it was in flight. The new renewal starts with the window's last reported
+visibility, so a hidden one still parks. The other notices wait for the person.
+A refused automatic check leaves the notice on screen as it is, keyboard focus
+included. One that finds the account changed (`SIGN_IN_CHANGED`) closes the
+relay Crews opened under the old sign-in, never one opened under the new one.
 
 ### A relay Crew tab's top bar (desktop app)
 
@@ -2827,8 +2838,9 @@ chat, or any queued or admitted item by the cancel route with its `expected_revi
 work (section 4): nothing that may have run is replayed, and a chat turn queued across
 a restart ends `cancelled` with its user row in the transcript to resend.
 
-Cleanup. The admission service purges terminal work records from the task store
-24 hours after they ended (`IDEMPOTENCY_TTL_SECONDS`), while admission is on.
+Cleanup. The admission service purges terminal work records that ended more than
+24 hours ago (`IDEMPOTENCY_TTL_SECONDS`) from the task store at a process's first
+admission and when a send is over the storage limit, while admission is on.
 Presence, observed people and shared decisions are in memory and reset on restart.
 Principal slices are runtime-only systemd units and disappear with the user session.
 

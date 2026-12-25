@@ -434,6 +434,82 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
 
+## POST /v1/crew/owner/bots/{slug}/wake
+
+Wake a Bot in its own chat (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713. A program of the owner's on this machine tells a Bot there is work for it, by a ref alone. The Bot reads a fixed text the gateway writes, in its own chat, with its memory, its workers and the approval mode the owner chose. POST /v1/crew/bots/{bot_id}/wake is unchanged: it runs on a session of its own, writes no memory and asks for every tool. A chat that was never opened, or was closed, is opened first; when it cannot be, the 409 carries the code the open gave. A Bot with no approval mode is 409 approval_mode_unset, and nothing runs or is saved: set one with approval_mode (normal, trust_reads or trust) on PATCH /v1/crew/owner/bots/{slug}. The built-in default agent has no Bot chat and is 422 capability_unavailable. A Bot that is busy, stopped or paused keeps up to 10 refs waiting, and one turn takes them all: after Resume when it is paused, and after the next turn in its chat when a person stopped it. Past 10 the answer is 429 wake_queue_full and the refs already waiting stay. At most 20 wakes of one Bot in any 5 minutes, else 429 rate_limited with a Retry-After of 300 seconds. Both numbers are the App SDK's wake limits, counted apart from every App's. Each ref ends with one bot.turn.completed on the owner's instance stream; one whose Bot, approval mode or chat is gone before its turn ends cancelled. A turn's end is not the end of the work: workers it started may still run. A failed wake is not tried again: send it again with a new Idempotency-Key, and check the state of the work first, because what the turn already did is not undone. A turn the gateway continues, for example after it compacted the context, ends when the continuation has run; one that a pause holds back does not run, and the ref ends incomplete. When a pause stops the wake's own turn, the ref ends cancelled. A turn that waits for an approval or an answer, or is compacting its context, can go on through a pause, and the ref then ends with that turn's result. Resume normally continues a stopped turn in the chat, or runs a message queued meanwhile instead, and no second event is sent, so check the state of the work before you send a cancelled ref again. An approval mode cleared while the turn runs does not stop that turn: a Bot without one runs the rest of its tools without asking. Stop in the Bot's chat ends it. The turn uses the approval mode its chat has now: one set with PATCH /v1/crew/owner/bots/{slug} reaches an open chat at once, one written into config.json by hand does not reach a chat that is already open. A wake has no spend cap. A restart loses the refs that wait and the owner's stream then answers 410 resync_required; a kept Idempotency-Key still answers its first 202, so a wake sent again needs a new key. Amendment, 2026-12-24, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8047871783: when the gateway stopped after it recorded the key and before it kept the answer, or could not keep the answer and then restarted, a retry with the same key is 404 idempotency_result_gone and runs nothing: whether the wake ran is not known. The program checks the state of the work, then sends the ref with a new key. When the gateway stopped before it recorded the key, nothing was queued, and the same key runs. The two limits are proposals with no measured data behind them. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the body is read, and so does the host owner's own request when a proxy or the relay forwarded it: the program runs on this machine. Four checks in front of this route answer in the gateway's older shapes, not in the Error schema, and without X-Request-Id or Crew-API-Version: a Host the gateway does not serve, and a cross-site write that does not come over loopback, are 403 in plain text; a Host that is an app's or a relayed Crew's web address is 404 in plain text; a compressed body is 415 with error, code unsupported_content_encoding and message at the top level; the relay's own refusals are 403, or 400 for a bad header, with error and code at the top level. None of them runs or saves anything.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy). |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. |
+
+Request body fields (`application/json`), [BotWakeRequest](schemas.md#botwakerequest):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ref` | string | yes | The number of that message in the app's own ledger: 1 to 64 letters, digits, _, ., : or -, the same as the App SDK's wake. This character set cannot hold a sentence. |
+
+Response `202`: Accepted. status says whether the turn starts now or the ref waits for one. A message someone typed into a wake's turn, which the Bot had read, goes back in the chat's queue when that turn fails and its retry is dropped. It runs as its sender's own turn, so it may be answered twice.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotWake](schemas.md#ownerbotwake):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `bot.wake` | yes |  |
+| `id` | string | yes |  |
+| `bot` | string | yes | The Bot's name, as bot in bot.turn.completed. |
+| `slug` | string | yes |  |
+| `ref` | string | yes |  |
+| `status` | `started`, `queued` | yes | started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot is busy, stopped or paused. |
+| `waiting` | integer | yes | How many refs wait for this Bot, this one included; 0 when status is started. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-24). No quota headers. |
+| 409 | `approval_mode_unset`, `ambiguous_slug`, `member_pin_mismatch`, `member_binding_missing`, `member_slot_conflict`, `changed_since_apply`, `idempotency_key_in_use` | 409 of POST /v1/crew/owner/bots/{slug}/wake: approval_mode_unset, ambiguous_slug, member_pin_mismatch, member_binding_missing, member_slot_conflict, changed_since_apply, idempotency_key_in_use. No quota headers. |
+| 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 415 | `unsupported_media_type` | 415: unsupported_media_type. The body is not declared application/json. No quota headers. |
+| 422 | `capability_unavailable`, `idempotency_key_reused` | 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `wake_queue_full`, `concurrency_limit` | 429 of POST /v1/crew/owner/bots/{slug}/wake: rate_limited (limit bot_wakes, or no limit field when too many Idempotency-Key results are kept), wake_queue_full (limit waiting_wakes), concurrency_limit (limit turns). No quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress`, `store_unavailable` | 503 of POST /v1/crew/owner/bots/{slug}/wake: instance_unavailable (the gateway is stopping, or the settings files that name the Bots cannot be read; if that stays, they need a repair), prune_in_progress, store_unavailable (the Bot's memory store cannot be opened, so its chat does not open). No quota headers. |
+
 ## GET /v1/crew/owner/bots/{slug}/goals
 
 A Bot's goal record (Owner view).

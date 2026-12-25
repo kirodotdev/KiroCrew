@@ -972,7 +972,7 @@ def _doctor(
     # miss the very spec a session in this project actually runs, and report a
     # clean bill of health for it.
     _bad_pins = _agent_spec_model_problems(
-        project_dir=proj or None, provider=cfg.agent.provider, backend=cfg.agent.acp_backend
+        project_dir=proj or None, provider=cfg.agent.provider, cfg=cfg
     )
     if _bad_pins is None:
         print("  model pins:  ⚠️  could not check (agent specs unreadable)")
@@ -990,7 +990,9 @@ def _doctor(
     agents._doctor_codex_unenforced_allowlists(cfg, proj or None, issues)
 
     # ── Config ──
-    dashboard = services._doctor_configuration(cfg, issues)
+    dashboard = services._doctor_configuration(
+        cfg, issues, platform_composed=platform_boot_error is None and ctx is not None
+    )
 
     # ── Effective model (+ which tier decided it) ──
     # After Configuration, deliberately: that section prints the global

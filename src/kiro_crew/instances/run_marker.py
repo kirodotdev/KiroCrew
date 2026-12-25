@@ -329,7 +329,7 @@ def listener_secret_path(port: int, host: str) -> Path:
     return _run_dir() / listener_secret_file_name(port, host)
 
 
-def write_login_host(port: int, address: str) -> None:
+def write_login_host(port: int, address: str) -> bool:
     """Best-effort: record the loopback address login links for *port* name, or clear it.
 
     The gateway writes *address*, the loopback literal it holds, when it could
@@ -338,6 +338,8 @@ def write_login_host(port: int, address: str) -> None:
     carrying a credential names the held literal instead. Any other outcome
     passes ``""``, which removes the record, including one a crashed generation
     left. Never raises: without the record every link names ``localhost``.
+    Returns whether the record now says what was asked, so a caller that relies
+    on it can act on a failed write.
     """
     try:
         path = _run_dir() / f"{_MARKER_PREFIX}{int(port)}{_LOGIN_HOST_SUFFIX}"
@@ -347,6 +349,8 @@ def write_login_host(port: int, address: str) -> None:
             path.unlink(missing_ok=True)
     except OSError as exc:
         logger.warning("Could not record the login-link host for port %s: %s", port, exc)
+        return False
+    return True
 
 
 def read_login_host(port: int) -> str:

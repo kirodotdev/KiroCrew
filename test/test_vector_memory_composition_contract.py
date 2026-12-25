@@ -1260,7 +1260,11 @@ class TestSeamsReachTheRuntime:
     def test_the_monotonic_clock_is_read_through_the_facade(self, store, monkeypatch) -> None:
         slept: list[float] = []
         monkeypatch.setattr(
-            vm, "time", SimpleNamespace(monotonic=lambda: 5000.0, sleep=slept.append)
+            vm,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: 5000.0, perf_counter=lambda: 5000.0, sleep=slept.append
+            ),
         )
         monkeypatch.setattr(vm, "bulk_pace_delay", lambda elapsed: 0.25)
         assert store._embed_bulk_row("pacing the sweep", pace=True) == _embed("pacing the sweep")

@@ -33,6 +33,7 @@ from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import session_start as _session_start
 from kiro_crew.context_assembly import store_admission as _store_admission
 from kiro_crew.context_assembly import tool_names as _tool_names
 from kiro_crew.context_assembly import turn as _turn
@@ -44,7 +45,6 @@ if TYPE_CHECKING:
     from kiro_crew.hooks import HookResult
 
 logger = logging.getLogger("kiro_crew.context")
-
 
 _Build = TypeVar("_Build", bound=Callable[..., Any])
 
@@ -96,6 +96,7 @@ def build_message(
     *,
     runtime_source: str | None = None,
     request_prefix_context: str | None = None,
+    once_prefix_context: str = "",
     exclude_last_n: int = 0,
     thread_replies_text: str | None = None,
     code_channel_text: str | None = None,
@@ -130,6 +131,8 @@ def build_message(
     auto_reply_language: str = "",
     slack_sender: str | None = None,
     from_trusted_bot: bool = False,
+    spawns_forbidden: bool = False,
+    prompt_agent: str | None = None,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -146,7 +149,10 @@ def build_message(
 
     Pass *request_prefix_context* for generated procedure/persona context
     that must appear before the current-request boundary while the actual
-    user slice remains the final prompt bytes.
+    user slice remains the final prompt bytes. Pass *once_prefix_context*
+    for the standing guidance *request_prefix_context* starts with: like the
+    ``[RUNTIME]`` line, it is sent once per conversation and again after
+    anything drops it, on a provider that reports its compactions.
 
     Set *shared_crew* on a turn of a Crew several people use: the message then
     says, before the request (after the ``[CURRENT USER]`` line when
@@ -171,11 +177,19 @@ def build_message(
     the turn as one a person sent (see *directive_user_origin*), unless it is a
     trusted bot's post. Set *from_trusted_bot* on such a post; its sender label stays.
 
+    Set *spawns_forbidden* on a sub-agent run its spawn told not to create agents
+    (``_SYSTEM_PREFIX``, a run that names no agent): every render of Kiro Crew's own
+    contract this build makes then leaves out the sub-agent span, so a session-start
+    block and a post-compaction one agree, and the skill index leaves out the packaged
+    skills that start agents. A custom agent's own prompt keeps its span, and a
+    crewmate's conductor its delegation rule; both keep every row.
+
     Set *auto_approves* when the chat's own grant (YOLO or "Trust all tools")
     answers this turn's tool approvals, read from the helpers the tool gate
     decides by. A turn a person sent then carries the ``[APPROVAL MODE]`` note
     (``turn.approval_mode_part``), which tells the model not to ask for
-    confirmation in prose. It changes nothing the gate decides.
+    confirmation in prose. It changes nothing the gate decides. A conversation
+    that holds the note is sent its first line alone.
 
     *auto_reply_language* is the chat's stored reply language while
     ``dashboard.preferred_language`` is Auto (``reply_language.turn_language``):
@@ -204,6 +218,11 @@ def build_message(
     bodies the session already holds is kept under it, and nothing else in
     the prompt changes. The heartbeat does this, because a session key would
     also change the rest of its prompt. It defaults to *session_key*.
+
+    Pass *prompt_agent* when the session runs an agent the build is not told in
+    *agent*: the message then carries that agent's own prompt, and every other block
+    is the one *agent* gets. The heartbeat does this, because a named agent with no
+    skill mapping gets no triggered skill and no skills index.
 
     Pass *skill_trigger_text* to match skill triggers against it instead of
     *text*: the person's own request without the context the caller prefixed,
@@ -280,9 +299,14 @@ def build_message(
     _resend_steering = False
     from kiro_crew.agent_sdk import context_provider_of
     from kiro_crew.essential_delivery import (
+        APPROVAL_SLOT,
+        FOLLOWUP_SLOT,
+        PREFIX_GUIDANCE_SLOT,
         PROJECT_SLOT,
         RULES_SLOT,
         RUNTIME_SLOT,
+        SEND_ONCE_SLOTS,
+        THREAD_SLOT,
         EssentialDelivery,
     )
     from kiro_crew.steering_plan import stamped_paths
@@ -371,7 +395,14 @@ def build_message(
             if is_new_session or needs_reinjection:
                 provider_native_documents = context_provider.native_context_documents
                 native_launch_sources = tuple(provider_native_documents)
-                if is_new_session and not resumed and not needs_reinjection:
+                if (
+                    is_new_session
+                    and not resumed
+                    and not needs_reinjection
+                    # A full start can run on a conversation Claude Code restored (one a
+                    # replay is owed to), and there the envelope proves nothing.
+                    and not _session_head.restored(provider_native_documents)
+                ):
                     native_documents = provider_native_documents
     from kiro_crew.agent_files import is_kirocrew_default_agent
     from kiro_crew.agent_sdk.served_model_identity import crew_states_served_model
@@ -386,6 +417,7 @@ def build_message(
         else ""
     )
     is_custom = bool(agent) and not is_kirocrew_default_agent(agent)
+    prompt_agent = prompt_agent or agent
     # ``includeCrossSessionContext: false`` on the agent's spec drops the memory and
     # lessons groups for every store-backed block this turn builds: the essentials,
     # the session-start context, the post-compaction parts and the per-message
@@ -407,6 +439,19 @@ def build_message(
     # essentials builder, the folder dedup and the ``is_cc`` gate all read
     # the value as given.
     is_cc = ctx.is_claude_code(provider_type)
+    # What a restored Claude conversation shows of its agent prompt: the history its load
+    # replayed, then the messages that landed since. None for a conversation that began on
+    # this session's own envelope, whose prompt is then its system prompt.
+    _history: dict[str, str] | None = None
+    if is_cc:
+        _documents = provider_native_documents
+        if _documents is None and delivery is not None and context_provider is not None:
+            _documents = context_provider.native_context_documents
+        if resumed or _session_head.restored(_documents or {}):
+            _history = {**(_documents or {}), **(delivery.shown if delivery else {})}
+    # A turn that names no agent (a channel session's wake) continues the one the history
+    # names.
+    _prompt_agent = prompt_agent or (_history or {}).get(_session_head.HISTORY_AGENT_KEY) or agent
 
     # Layer-3 rules gate + section delivery, per session-lifecycle branch.
     # The INVARIANT: every member turn passes the fail-closed rules gate,
@@ -607,17 +652,25 @@ def build_message(
         # (the session manager's reading, ``session_head_started``) and whose
         # resumed session holds no head: the engine rebuilt its first message
         # without the block, and the first message never carried it.
-        resend_agent_prompt = (
-            slim_resume
-            and not reinject_on_resume
-            and context_provider is not None
-            and _session_head.resend_on_resume(agent, context_provider)
+        _plain_resume = slim_resume and not reinject_on_resume and context_provider is not None
+        resend_agent_prompt = _plain_resume and _session_head.resend_on_resume(
+            agent, context_provider
         )
+        # The other exception is Claude Code, where a new conversation has a named
+        # agent's prompt in its envelope alone. Claude Code keeps that system prompt
+        # until a compaction, whatever a later envelope carries. So on a resume the
+        # envelope proves nothing about the prompt as it is now, and the block is sent
+        # unless the restored history shows it. A Bot's prompt is in its essentials.
+        _claude_resume = _plain_resume and is_cc and not _private_owner
+        _shown = (_history or {}) if _claude_resume else {}
+        if _claude_resume:
+            resend_agent_prompt = _session_head.history_may_lack(_shown, _prompt_agent)
+        _fork: list[bool] = []
         agent_prompt = (
             ""
             if slim_resume and not resend_agent_prompt
             else self._resolve_agent_prompt(
-                agent,
+                _prompt_agent,
                 project=project or template_dir,
                 mode=mode,
                 session_key=session_key,
@@ -625,26 +678,37 @@ def build_message(
                 session_start=not slim_resume,
                 provider_type=provider_type,
                 member_dispatch_mounted=member_dispatch_mounted,
+                spawns_forbidden=spawns_forbidden,
+                managed_out=_fork,
             )
         )
+        # A fork runs on the default agent's contract, whose text a release or a host
+        # reading changes, so as for that agent a different text alone sends nothing.
+        if _claude_resume and (
+            _session_head.history_holds(_shown, agent_prompt)
+            or (_fork and not _session_head.follows_another(_shown, _prompt_agent or ""))
+        ):
+            agent_prompt = ""
         # Not when the harness holds this exact text as the agent's own prompt
-        # (recorded from KAS's wire definition) or as its session head. A shipped
-        # conductor's block is the recorded text plus the widget pointer, so it
-        # carries only the part after the text the harness holds. Claude's envelope
-        # record does not count here: a resumed claude session replays its first
-        # message and rebuilds the envelope from the spec as it is then, so the
-        # first message keeps the block for the replay to carry.
-        block_prompt = (
-            agent_prompt
-            if is_cc
-            else _agent_spec.agent_prompt_not_held(
-                agent_prompt, native_documents.get(f"template://{agent}#prompt") or ""
-            )
+        # (recorded from KAS's wire definition or Claude's envelope) or as its session
+        # head. A shipped conductor's block is the recorded text plus the widget
+        # pointer, so it carries only the part after the text the harness holds.
+        # ``native_documents`` is filled for a new conversation only, the one place
+        # where that text is sure to be the session's own.
+        block_prompt = _agent_spec.agent_prompt_not_held(
+            agent_prompt, native_documents.get(f"template://{_prompt_agent}#prompt") or ""
         )
+        # The agent prompt this message carries, which the critical rules read: one
+        # that holds the ask policy makes them point at it instead of repeating it.
+        sent_agent_prompt = ""
         if block_prompt and not _session_head.holds(
             native_documents, _session_head.AGENT_PROMPT_KEY, agent_prompt
         ):
             parts.append(_session_head.agent_prompt_block(block_prompt))
+            sent_agent_prompt = block_prompt
+        if is_cc:
+            # What the block leaves out is in Claude's system prompt, at the same rank.
+            sent_agent_prompt = agent_prompt
         # Recall ranks the user's own span, never the context a dispatcher put in
         # front of it, and a turn that matches no skill ranks by ``_lesson_query``.
         # The span ranks before any hook rewrite: the dashboard starts its embed and
@@ -684,7 +748,11 @@ def build_message(
                 served_model=served_model,
                 native_documents=native_documents,
                 loads_project_memory=loads_project_memory,
+                agent_prompt_block=sent_agent_prompt,
                 user_memory_loaded=user_memory_loaded,
+                # The next turn reads there whose prompt the conversation follows.
+                current_agent=_prompt_agent if _claude_resume else None,
+                spawns_forbidden=spawns_forbidden,
             )
         if session_ctx:
             # Scrub forgeable boundary markers from the UNTRUSTED content in
@@ -703,7 +771,9 @@ def build_message(
             )
             # The genuine [TOOL NAMES] block sits in this tail too, and its
             # markers are in the scrub set, so it is kept by its exact text.
-            _tool_names_block = _tool_names.tool_names_block(provider_type, agent)
+            _tool_names_block = _tool_names.tool_names_block(
+                provider_type, agent, session_key=session_key, spawns_forbidden=spawns_forbidden
+            )
             if _rules_prefix is not None:
                 session_ctx = _rules_prefix + _markers._neutralize_context_payload(
                     session_ctx[len(_rules_prefix) :], keep=_tool_names_block
@@ -715,10 +785,15 @@ def build_message(
             if slim_resume:
                 # Re-anchor the critical rules (UI output contracts): they sit
                 # deep in, and may be compacted out of, the restored transcript,
-                # and cost ~1.5K chars. Same variant and opt-out as session start.
+                # and cost ~5K chars. Same variant and opt-out as session start. The
+                # ask-held twin only beside an agent prompt this message re-sends: a
+                # resume has no other record of that prompt (``native_documents`` is
+                # filled on a fresh start only, and a KAS load writes none).
                 # A re-injecting resume gets them from the post-compaction parts below.
                 _resume_rules = (
-                    ctx._critical_rules_for(session_key, runtime_source)
+                    ctx._critical_rules_for(
+                        session_key, runtime_source, agent_prompt=sent_agent_prompt
+                    )
                     if ctx._agent_includes_crew_context(agent) and not reinject_on_resume
                     else ""
                 )
@@ -760,7 +835,13 @@ def build_message(
                     "session was given when it started (the agent system prompt, "
                     "and memory and the skills index where this session carries "
                     "them) is not repeated, except what this message carries "
-                    "again. The critical rules and date/identity follow"
+                    "again. "
+                    + (
+                        f"{_session_head.CURRENT_PROMPT_NOTE} "
+                        if _claude_resume and sent_agent_prompt
+                        else ""
+                    )
+                    + "The critical rules and date/identity follow"
                     + (
                         "; the owner's preferences and standing lessons are still in the "
                         "stored history, and still apply, and the steering is re-sent "
@@ -912,14 +993,43 @@ def build_message(
                 + "\n[END CONVERSATION HISTORY]\n\n"
             )
 
+    # A wake that names no agent can have resumed this conversation on the agent its history
+    # names after its thread moved to another one. This turn names that other one.
+    _switched = ""
+    if (
+        prompt_agent
+        and _history is not None
+        and not (is_new_session or _private_owner)
+        and _session_head.follows_another(_history, prompt_agent)
+    ):
+        _switched = _turn.switched_agent_part(
+            self,
+            agent=prompt_agent,
+            history=_history,
+            project=project or template_dir,
+            mode=mode,
+            session_key=session_key,
+            provider_type=provider_type,
+            member_dispatch_mounted=member_dispatch_mounted,
+            spawns_forbidden=spawns_forbidden,
+            compacted=needs_reinjection,
+        )
+        parts.append(_switched)
+
+    # The agent prompt points at this line as its clock, and a Bot's as the zone of each
+    # time it reports, so every message carries the time it was sent. A session start or
+    # an agent switch has sent it above.
+    if not is_new_session and not _switched:
+        parts.append(_session_start.current_date_block())
+
     # The stable session key describes conversation identity, not
     # necessarily the interface carrying this turn: refresh the runtime on
-    # every follow-up from trusted dispatcher metadata.
+    # every follow-up from trusted dispatcher metadata. A channel's line and its
+    # diff rule are one text, so the engine is sent both or neither.
     _runtime_line = ""
     if not is_new_session and runtime_source:
-        _runtime_blocks = _sections.runtime_refresh_blocks(session_key or "", runtime_source)
-        _runtime_line = _runtime_blocks[0]
-        parts.extend(_runtime_blocks)
+        _runtime_line = "".join(_sections.runtime_refresh_blocks(session_key or "", runtime_source))
+        parts.append(_runtime_line)
 
     # A live model switch keeps the conversation, so the session-start
     # [ACTIVE MODEL] fact goes stale; every follow-up names the model serving
@@ -931,20 +1041,18 @@ def build_message(
 
     # Every follow-up re-states the reply language and the style level: a nudge,
     # wake or worker-report turn is all English text, and the session-start frame
-    # alone loses to it.
+    # alone loses to it. A later step of a workflow's named session gets its own line.
     # A post-compaction turn re-sends the whole frame below, so it skips this.
-    if (
-        not is_new_session
-        and not needs_reinjection
-        and ctx._response_preferences_apply(session_key or "", runtime_source)
-    ):
+    if not is_new_session and not needs_reinjection:
         from kiro_crew.config import load_memo
 
-        _lang = _sections.reply_language_refresh(
-            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
-            auto_reply_language,
-            soul_voice=_soul_voice(),
-        )
+        _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
+        if ctx._response_preferences_apply(session_key or "", runtime_source):
+            _lang = _sections.reply_language_refresh(
+                _cfg, auto_reply_language, soul_voice=_soul_voice()
+            )
+        else:
+            _lang = _sections.workflow_language_line(_cfg, session_key or "", runtime_source)
         if _lang:
             parts.append(_lang)
 
@@ -983,7 +1091,8 @@ def build_message(
             parts.append(_pinned)
 
     # A follow-up turn's pinned-memory intro and upkeep reminder, each at most once.
-    # A slim resume is a new session that re-sends no agent prompt, so it gets them too.
+    # A slim resume is a new session that rarely re-sends the agent prompt, so it gets them
+    # too.
     if not is_new_session or _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME:
         parts.extend(
             _turn.pinned_upkeep_parts(
@@ -1012,15 +1121,31 @@ def build_message(
     # mapping excludes and an unmapped custom agent cannot receive a block
     # its session-start context never contained.
     if (not is_new_session or reinject_on_resume) and needs_reinjection:
+        from kiro_crew.config import load_memo
+
+        _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
+        # A resume has sent this one above too.
+        if not is_new_session:
+            parts.append(_session_start.language_part(_cfg, session_key, runtime_source))
         if not minimal_context:
             # The notice naming what the caller withheld went with the session start
             # too. The caller's own groups: the notice is about its choice alone.
             parts.append(ctx._build_context_scope_section(context_groups))
+            for _, part in _session_start.orientation_parts(
+                _cfg,
+                agent=agent,
+                workspace=workspace,
+                context_groups=context_groups,
+                store_groups=store_groups,
+            ):
+                # Scrubbed as the session start scrubs them: the profile holds typed text.
+                parts.append(_markers._neutralize_context_payload(part))
         parts.extend(
             _turn.post_compaction_parts(
                 self,
                 session_key=session_key,
                 agent=agent,
+                prompt_agent=_prompt_agent,
                 project=project,
                 template_dir=template_dir,
                 mode=mode,
@@ -1042,6 +1167,9 @@ def build_message(
                 soul_voice=_soul_voice(),
                 auto_language=auto_reply_language,
                 query_text=_lesson_query,
+                spawns_forbidden=spawns_forbidden,
+                history=_history,
+                agent_prompt_sent=bool(_switched),
             )
         )
         # A conductor lost the goal-conductor body it read; the index above only
@@ -1063,6 +1191,18 @@ def build_message(
             _ledger_part = _turn.ledger_reinjection_part(session_key, text)
             if _ledger_part:
                 parts.append(_ledger_part)
+        # How a member's DM chat hands work to a worker is session-start text too.
+        # Ahead of the member section, as at session start; a minimal start has none.
+        if not minimal_context:
+            _mode_block = _member.operating_mode_part(
+                _cfg,
+                mode=mode,
+                session_key=session_key,
+                dispatch_mounted=member_dispatch_mounted,
+                agent_label=agent or "kirocrew",
+            )
+            if _mode_block:
+                parts.append(ctx._neutralize_structural_markers(_mode_block))
         # Member identity is session-start context too, so a compaction
         # dropped it along with the skills index: without this, the next
         # turn of a member DM thread runs with no identity, no working
@@ -1209,10 +1349,17 @@ def build_message(
     ):
         parts.append(_mcp_block)
     # What works for AWS in this chat, once per context window, so the model does
-    # not reach for a profile flag after a failed lookup.
+    # not reach for a profile flag after a failed lookup. A sub-agent's session gets
+    # its one line on a fresh session's first message.
     if not minimal_context and (
         _aws_block := _aws_access.turn_block(
-            self, session_key, agent, rebuilt=is_new_session or needs_reinjection
+            self,
+            session_key,
+            agent,
+            rebuilt=is_new_session or needs_reinjection,
+            child_window=is_new_session and not resumed,
+            provider_type=provider_type,
+            project=project or template_dir,
         )
     ):
         parts.append(_aws_block)
@@ -1332,8 +1479,11 @@ def build_message(
 
         _slack = turn_sender(slack_sender, user_display_name)
     _guidance_precedes_request = bool(parts) or _has_native_history or _slack is not None
-    # The marked rules block as this message carries it, "" when it carries none.
+    # The marked rules block as this message carries it, "" when it carries none,
+    # and its suggest_followup paragraph, which follows it and has its own slot.
     _rules_block = ""
+    _followup_block = ""
+    _approval_note = ""
 
     # The actual message (possibly modified by transform hook)
     if _guidance_precedes_request:
@@ -1403,9 +1553,24 @@ def build_message(
 
             parts.append(JUDGE_NOTE)
         if _guidance_precedes_request and _interactive_guidance:
-            parts.append(ctx._REPLY_FORMAT_RULES_MARKER + "\n")
-            parts.extend(_interactive_guidance)
-            _rules_block = ctx._REPLY_FORMAT_RULES_MARKER + "\n" + "".join(_interactive_guidance)
+            # Each paragraph starts a line and a blank line follows it, so the block
+            # opens on its first rule and the request header starts its own line.
+            # The suggest_followup paragraph, last, is kept apart: only a turn a
+            # person sent carries it, and an automated turn that leaves it out must
+            # not change the rest of the block (bound below, each in its own slot).
+            _rules_block = (
+                ctx._REPLY_FORMAT_RULES_MARKER
+                + "\n"
+                + "".join(
+                    _paragraph.lstrip("\n") + "\n\n"
+                    for _paragraph in _interactive_guidance
+                    if _paragraph != _turn.SUGGEST_FOLLOWUP_GUIDANCE
+                )
+            )
+            parts.append(_rules_block)
+            if _turn.SUGGEST_FOLLOWUP_GUIDANCE in _interactive_guidance:
+                _followup_block = _turn.SUGGEST_FOLLOWUP_GUIDANCE.lstrip("\n") + "\n\n"
+                parts.append(_followup_block)
         parts.append("[CURRENT USER REQUEST — respond to this]\n")
     # The current turn: a transform hook's output or the user's text, with quick
     # prompts expanded and forged boundaries scrubbed. Where the user's own text
@@ -1543,7 +1708,10 @@ def build_message(
     if (
         delivery is not None
         and context_provider is not None
-        and _rules_block
+        # A turn that is not interactive carries no rules, and binds its lines only
+        # when its caller read the re-injection mark: one that never reads it (a
+        # continued sub-agent, a workflow step) sends its lines on every message.
+        and (_rules_block or reinjection_mark_read)
         # H6, ``is True``: only a provider that says so. One that does not say,
         # and any stand-in whose attributes answer truthy to everything, is
         # "not known" and keeps the block on every message.
@@ -1556,12 +1724,17 @@ def build_message(
         # anything the delivery knows can drop it (a start, a clear, a
         # compaction, an agent switch, a cancel, a failed turn, another
         # conversation). It has its own slot, beside a member's essentials, so a
-        # member turn is sent it once per conversation too. The [RUNTIME] and
-        # [PROJECT] lines name this turn's surface and project; each is bound in
-        # its own slot the same way, so a changed line has another digest and
-        # goes out.
+        # member turn is sent it once per conversation too. Its suggest_followup
+        # paragraph has another slot, because only a person's turn carries it: an
+        # automated turn between two of theirs changes neither slot's text. The
+        # [RUNTIME] and [PROJECT] lines name this turn's surface and project; each
+        # is bound in its own slot the same way, so a changed line has another
+        # digest and goes out. The engine conversation is one, so a cron or task
+        # turn in it holds the lines an interactive turn holds, and the other way.
         _once_lines = (
             (RULES_SLOT, _rules_block),
+            (FOLLOWUP_SLOT, _followup_block),
+            (APPROVAL_SLOT, _turn.APPROVAL_MODE_RULES if _approval_note else ""),
             (RUNTIME_SLOT, _runtime_line),
             (
                 PROJECT_SLOT,
@@ -1569,6 +1742,18 @@ def build_message(
                     project=project, context_groups=context_groups, session_key=session_key
                 ),
             ),
+            # Bound only as the head of the prefix the message carries, so a
+            # caller's other prefix text (a skill body, a recovery) still goes out.
+            (
+                PREFIX_GUIDANCE_SLOT,
+                (
+                    _markers._neutralize_context_payload(once_prefix_context)
+                    if once_prefix_context
+                    and (request_prefix_context or "").startswith(once_prefix_context)
+                    else ""
+                ),
+            ),
+            (THREAD_SLOT, _turn.thread_ids_block(channel_id, thread_ts)),
         )
         try:
             _incarnation = context_provider.context_incarnation
@@ -1578,25 +1763,59 @@ def build_message(
                         _line.translate(ctx._MULTIBYTE_TABLE),
                         scope=(_slot, session_key),
                         incarnation=_incarnation,
-                        # The one event the delivery cannot see: a compaction in a
-                        # turn the agent started on its own. That turn is read with
-                        # ``stream_unsolicited``, which sends no prompt and so
-                        # passes no delivery stream; its compaction reaches only
-                        # the session's re-injection flag. The flag is also set for
-                        # compactions the delivery did see, where it finds nothing
-                        # left to void.
+                        # The session's own record of a compaction. The delivery
+                        # voids at the event itself, in a turn no prompt opened too,
+                        # so this finds something left to void only where the two
+                        # disagree; a second copy is then the safe error.
                         force=needs_reinjection,
                         slot=_slot,
                     )
                     _bound_slots.add(_slot)
+            # A start (or a resume) names its surface in its own header, and a
+            # first follow-up on that surface would only say it again. The header
+            # is acknowledged as the follow-up line it stands for, so a follow-up
+            # on another surface still differs in digest and goes out. Forced: a
+            # start never strips its own header. Only a start that names its
+            # source counts, as only a follow-up that names one builds the line.
+            # A channel's line brings its diff rule, so the header stands for the
+            # two only beside the start's own copy of the rule; with none (an agent
+            # that opted out of the critical rules, a minimal start) it stands for
+            # the line alone, and the first follow-up there is sent both.
+            if is_new_session and runtime_source and session_key:
+                _head = _sections.runtime_head(
+                    ctx._runtime_display_name(session_key, runtime_source)
+                )
+                _refresh = _sections.runtime_refresh_blocks(session_key, runtime_source)
+                _states_rule = ctx._DIFF_RULE_CHANNEL.translate(ctx._MULTIBYTE_TABLE) in final
+                _follow = "".join(_refresh if _states_rule else _refresh[:1])
+                delivery.bind(
+                    _head.translate(ctx._MULTIBYTE_TABLE),
+                    scope=(RUNTIME_SLOT, session_key),
+                    incarnation=_incarnation,
+                    force=True,
+                    slot=RUNTIME_SLOT,
+                    stands_for=_follow.translate(ctx._MULTIBYTE_TABLE),
+                )
+                _bound_slots.add(RUNTIME_SLOT)
         except Exception:  # noqa: BLE001 - a saving must never fail the build
             # Nothing was bound (the provider could not name its conversation),
             # so the blocks this message carries go out as they are.
             logger.debug("Send-once blocks not bound to the delivery", exc_info=True)
     if delivery is not None:
-        # A line this build did not bind goes out as built, never stripped by an
-        # earlier build's candidate (a turn that is not interactive, say).
-        delivery.withdraw(*({RUNTIME_SLOT, PROJECT_SLOT} - _bound_slots))
+        _unbound = SEND_ONCE_SLOTS - _bound_slots
+        if needs_reinjection:
+            # The compaction this mark reports may have taken a block this build
+            # leaves out (an automated turn's suggest_followup paragraph, or the
+            # rules a cron turn or a task step does not carry): a later build that
+            # carries it sends it in full.
+            delivery.forget(*_unbound)
+        elif directive_user_origin and not _approval_note:
+            # This turn follows the normal ask rules, so the mode turned on again
+            # after it is a change, and the whole note goes out.
+            delivery.forget(APPROVAL_SLOT)
+        # A block this build did not bind goes out as built, never stripped by an
+        # earlier build's candidate (a turn whose caller did not read the mark, say).
+        delivery.withdraw(*_unbound)
     # Lessons served with no receipt to name them (no collection, or an incognito
     # one) stamp the store, so Dreaming does not read their use as non-use.
     from kiro_crew import injection_receipts

@@ -349,6 +349,11 @@ class _WaitStep(DeferredTool):
 #: where the step pool must not be held for the helper's 30s default.
 _WAIT_PING_TIMEOUT_SECS = 5.0
 
+#: The one top-level key of ``hooks.json`` that is not a hook id: ``ScriptHookStore``
+#: keeps the owner's script hooks there, as a LIST. A registration under it would
+#: replace that list, and the store then loads no script hook at all.
+_SCRIPT_HOOKS_KEY = "hooks"
+
 
 def route_crew(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, ROUTE_CREW_SCHEMA)
@@ -381,6 +386,13 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
         return "Error: hook registration is disabled for Incognito and Temporary sessions"
     if execution.member_id is not None:
         hook_id = f"{execution.store.store_id}:{hook_id}"
+    # After the member prefix: a member's id always holds a ":", so only a Global
+    # caller can name the key itself.
+    if hook_id == _SCRIPT_HOOKS_KEY:
+        return (
+            f"Error: the hook id '{_SCRIPT_HOOKS_KEY}' is reserved for the script hooks "
+            "kept in hooks.json; choose another hook_id"
+        )
     session_key = f"hook:{hook_id}"
     from kiro_crew import webhooks
     from kiro_crew.user_json import loads_user_json
@@ -413,6 +425,13 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                     return "Error: this hook belongs to another member"
                 if prior.memory_mode != "persistent":
                     return "Error: hook registration is disabled for this session mode"
+            if hook_id in hooks and not webhooks.is_context_registration(existing):
+                # The shape test the delete side and the Webhooks page use: a value
+                # they do not read as a registration is never replaced by one.
+                return (
+                    "Error: hooks.json holds something under this id that is not a "
+                    "webhook registration; choose another hook_id"
+                )
             hooks[hook_id] = {
                 "session_key": session_key,
                 "execution_context": execution.to_record(),

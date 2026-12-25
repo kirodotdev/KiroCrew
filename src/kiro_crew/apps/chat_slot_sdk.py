@@ -179,8 +179,10 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
 
     ``chat_delivery.normalize_send_id``, read when called: the shape (the id
     alphabet, at most ``SEND_ID_MAX_LEN``) and a credential scan that finds nothing.
-    A refused id is removed, never rewritten, as every dashboard send treats it.
+    A refused id is removed, never rewritten, as every dashboard send treats it. An id
+    of the Crew API's own form is removed too (``crew_api_chat_stream``).
     """
+    meta = _host("kiro_crew.dashboard.crew_api_chat_stream", "without_message_ids")(meta) or None
     if not isinstance(meta, dict) or "sendId" not in meta:
         return meta
     normalize = _host("kiro_crew.dashboard.chat_delivery", "normalize_send_id")
@@ -1138,9 +1140,16 @@ class ChatSlotSDK:
         history_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(key)
 
         def _read() -> list[Any]:
+            # Asked unlocked first, so a key this app has no claim on makes no lock file.
             if self._saved_owner(state, key) != self._app:
                 return []
-            return self._app_rows(log.read_messages(history_key) or [])
+            # Asked again under the hold the read runs in: a delete and recreate
+            # between them would hand over another owner's rows.
+            with log._locked(history_key):
+                if self._saved_owner(state, key) != self._app:
+                    return []
+                # The rows a size rotation moved to the archive come first, as on screen.
+                return self._app_rows(log._read_messages_with_rotated_head(history_key) or [])
 
         return await asyncio.to_thread(_read)
 
