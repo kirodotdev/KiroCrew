@@ -39,7 +39,6 @@ from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.types import (
     PLATFORM_LINUX,
-    PLATFORM_MACOS,
     PLATFORM_WINDOWS,
     AppRef,
     DriverResult,
@@ -369,7 +368,7 @@ def test_every_session_gets_a_typed_route_and_honest_capabilities(
         for key in ("state", "session", "capabilities", "limitations", "problem", "user_action")
     } == {
         "state": state,
-        "session": {"kind": case.kind, "detail": case.detail},
+        "session": {"kind": case.kind, "detail": case.detail, "cause": ""},
         "capabilities": caps,
         "limitations": shown,
         "problem": problem,
@@ -716,15 +715,10 @@ def test_a_desktop_no_record_can_name_offers_no_check_and_is_never_ready(
         assert doc["limitations"] == [ls.R_WAYLAND]
 
 
-@pytest.mark.parametrize("platform", [PLATFORM_MACOS, PLATFORM_WINDOWS])
-def test_a_check_never_applies_on_the_other_built_in_drivers(platform: str) -> None:
-    session = (
-        desktop_session.detect_windows(1)
-        if platform == PLATFORM_WINDOWS
-        else desktop_session.SessionInfo(kind=desktop_session.KIND_AQUA, detail="", supported=True)
-    )
+def test_a_check_never_applies_on_the_built_in_windows_driver() -> None:
+    session = desktop_session.detect_windows(1)
     for check in (None, PASSED, _failed()):
-        doc = _status(session, platform=platform, check=check)
+        doc = _status(session, platform=PLATFORM_WINDOWS, check=check)
         assert doc["state"] == setup.READY
         assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_DONE}
 
@@ -914,12 +908,10 @@ def test_restart_driver_runs_no_check(host: Host) -> None:
     assert host.backend.calls == [] and host.listing() == before
 
 
-@pytest.mark.parametrize("platform", [PLATFORM_MACOS, PLATFORM_WINDOWS])
-def test_the_other_built_in_drivers_run_no_check(
-    host: Host, monkeypatch: pytest.MonkeyPatch, platform: str
+def test_the_built_in_windows_driver_runs_no_check(
+    host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(setup, "_platform", lambda: platform)
-    monkeypatch.setattr(desktop_session, "detect_macos", lambda: host.session)
+    monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_WINDOWS)
     monkeypatch.setattr(desktop_session, "detect_windows", lambda: host.session)
     before = host.listing()
     doc = setup.run_setup_action("verify", host.home)

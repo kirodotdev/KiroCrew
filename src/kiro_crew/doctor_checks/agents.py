@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import cli_doctor
-from kiro_crew.doctor_checks import render
+from kiro_crew.doctor_checks import confinement, render
 
 if TYPE_CHECKING:
     from kiro_crew.config import KiroCrewConfig
@@ -672,6 +672,7 @@ def _doctor_agent_auth() -> None:
         sign_in_remedy,
         signed_out_message,
     )
+    from kiro_crew.crewmate_harness import kiro_cli_outside_installation
     from kiro_crew.kiro_cli_bundle import spawn_login_command
 
     # A pod's sign-in command, kept on one line by the wrapping printer below.
@@ -687,11 +688,12 @@ def _doctor_agent_auth() -> None:
         # Reading the registry must not break triage; the rows are advisory.
         return
 
-    # On the bundle route KAS runs Crew's own engine and the vault is its ONLY
-    # owner (acp-client.md, "KAS bundle route"), so its row never falls through to
-    # the kiro-cli store: that fallback is the relay's, and on a host with no
-    # kiro-cli it would print "could not check" for a store the route never reads.
-    kas_bundle_route = kas_bundle.kas_bundle_route()
+    # KAS runs Crew's own engine whichever role selects it, and the vault is its
+    # ONLY owner (acp-client.md, "KAS bundle route"), so its row never falls
+    # through to the kiro-cli store: on a Claude main beside KAS crewmates, as on
+    # a KAS main, that store is one no KAS spawn reads.
+    # Nothing here runs kiro-cli: its sign-in is no row's answer, so it is not asked.
+    kiro_cli_unused = kiro_cli_outside_installation()
 
     # Probed at most once even though two harnesses share the host store: kiro and
     # KAS both resolve tokens from it, and spawning ``whoami`` per row would pay
@@ -702,6 +704,7 @@ def _doctor_agent_auth() -> None:
     # host-auth-callback harness draws on the one vault.
     vault_owns = False
     vault_detail: str | None = None
+    vault_hidden: str | None = None
     vault_probed = False
     key_signs_in = False
 
@@ -755,6 +758,18 @@ def _doctor_agent_auth() -> None:
                     vault_owns = False
                     vault_detail = None
                     key_signs_in = False
+                if vault_owns and not (vault_detail or "").endswith("-> usable"):
+                    vault_hidden = confinement._crew_vault_hidden()
+            if backend == kas_backend and key_signs_in:
+                # agent.kas_api_key_sign_in: the engine signs in with the key itself,
+                # ahead of a stored sign-in when agent.kas_api_key_first puts it first.
+                print(f"  {label.ljust(13)}✅ KIRO_API_KEY (agent.kas_api_key_sign_in)")
+                continue
+            if vault_owns and vault_hidden:
+                # The sandbox hides the vault from this shell, so its verdict and
+                # remedy would be about the sandbox, not the sign-in.
+                render._print_confined_skip(label.rstrip(":"), vault_hidden)
+                continue
             if vault_owns:
                 # Ownership and health are separate facts: the vault still owns the
                 # next spawn when the issuer has REJECTED its refresh token, because
@@ -770,7 +785,7 @@ def _doctor_agent_auth() -> None:
                 print(f"  {label.ljust(13)}{glyph}Kiro Crew vault (signed in through Kiro Crew)")
                 if vault_detail:
                     render._print_wrapped(f"crew vault: {vault_detail}")
-                if backend == kas_backend and kas_bundle_route:
+                if backend == kas_backend:
                     # No second store to mention: the bundle has no kiro-cli owner.
                     continue
                 if host_signed_in is True:
@@ -784,11 +799,7 @@ def _doctor_agent_auth() -> None:
                         "(the kiro-cli row reports it); the relay uses the vault."
                     )
                 continue
-            if backend == kas_backend and kas_bundle_route and key_signs_in:
-                # agent.kas_api_key_sign_in: the engine signs in with the key itself.
-                print(f"  {label.ljust(13)}✅ KIRO_API_KEY (agent.kas_api_key_sign_in)")
-                continue
-            if backend == kas_backend and kas_bundle_route:
+            if backend == kas_backend:
                 # Nothing usable in the vault and no fallback owner: the engine's
                 # first prompt will fail with its own "not signed in". The remedy
                 # names Crew's sign-in alone, never ``kiro-cli login``.
@@ -805,6 +816,14 @@ def _doctor_agent_auth() -> None:
             # that entry is exactly why a spawn is failing when the operator has
             # signed in through Crew and the sign-in has since lapsed.
 
+        if kiro_cli_unused:
+            state = (
+                "not checked (no selected harness runs kiro-cli)"
+                if cli_doctor.kiro_cli_installed()
+                else "kiro-cli not installed"
+            )
+            print(f"  {label.ljust(13)}⏭  {source}; {state}")
+            continue
         if not host_probed:
             host_signed_in = cli_doctor._kiro_cli_signed_in()
             host_probed = True

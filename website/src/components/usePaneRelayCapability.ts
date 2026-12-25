@@ -30,8 +30,10 @@
  * re-minted on staleness or near-expiry, never every render.
  */
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { useQuery } from '@tanstack/react-query'
 
 import { api } from '../api/client'
+import { signInFrontQuery, type SignInFront } from '../api/signInFront'
 import { apiErrorCode } from '../api/apiError'
 import { i18nT } from '../i18n/t'
 import type { InstanceView } from '../api/client/instances'
@@ -324,4 +326,20 @@ export function usePaneRelayCapability(
   }, [warmRef, dispatch])
 
   return { isRelayPaneId, paneTargetOrigin, replyOrigin, reconnectRelayPane, retryRelayMint }
+}
+
+/** The {@link signInFrontQuery} probe, sent only once `enabled`; `null` until it answers. */
+export function useSignInFront(enabled: boolean): SignInFront | null {
+  return useQuery({ ...signInFrontQuery, enabled }).data ?? null
+}
+
+/** What the load watchdog says about a pane that never loaded. A relayed pane
+ *  behind a front that signs in every request gets the localhost route. Any other
+ *  relayed pane keeps the generic text and adds a conditional hint: the hub
+ *  cannot tell a front that refused the pane from a remote that is restarting. */
+export function paneTimeoutMessage(relayed: boolean, front: SignInFront | null): string {
+  const generic = i18nT('components.instancesViewport.the_tunnel_looks_connected_but_the_remote_dashbo')
+  if (!relayed) return generic
+  if (front === 'signin') return i18nT('components.instancesViewport.pane_relay_signin_front_how')
+  return `${generic} ${i18nT('components.instancesViewport.relay_pane_signin_hint')}`
 }

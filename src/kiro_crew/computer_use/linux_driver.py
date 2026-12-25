@@ -23,9 +23,9 @@ How each verb is delivered, and what it never does:
   (``GrabFocus``, which GTK 3 answers by raising the field's window) and reports
   it (``DriverResult.took_focus``).
 * **A coordinate click or drag is posted** to the app's own X window
-  (``SendEvent``), so the pointer does not move either. X11 cannot confirm a
-  posted event arrived, and some toolkits ignore posted events, so the result
-  says to check.
+  (``SendEvent``), so the pointer does not move either. Some toolkits ignore
+  posted events, which the result says, and X11 cannot confirm one arrived,
+  which its Effect line says.
 * **The real pointer moves only for ``global``**, the method the model must
   name; ``auto`` never resolves onto it.
 * **Keystrokes XTest must deliver take keyboard focus first** and verify it.
@@ -120,15 +120,18 @@ from kiro_crew.computer_use.types import (
     DriverResult,
     ElementRec,
     PermissionProbe,
+    Snapshot,
     SnapshotRequest,
 )
 
 if TYPE_CHECKING:
     from kiro_crew.computer_use.atspi_tree import AtspiClient, Node, Ref, WalkRefs
+    from kiro_crew.computer_use.linux_screen_lock import LiveLockReads
     from kiro_crew.computer_use.linux_session import Route, X11Session
     from kiro_crew.computer_use.linux_wayland import Listing, WindowIds
     from kiro_crew.computer_use.x11_windows import X11Window
     from kiro_crew.computer_use.x11_wire import X11Connection
+    from kiro_crew.dbus_client import DBusConnection
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +144,11 @@ STATUS_DEADLINE_SECS = 3.0
 BOUNDS_DEADLINE_SECS = 3.0
 #: Walks kept per thread; the oldest is dropped past this.
 MAX_WALKS_PER_THREAD = 32
+
+
+class AtspiBusy(ComputerUseError):
+    """Another call held the shared AT-SPI connection past the wait this call allows."""
+
 
 #: The owner modules whose functions :class:`LinuxBackend` binds as its members.
 _MEMBER_OWNERS = frozenset(
@@ -170,6 +178,7 @@ class LinuxBackend(ComputerUseBackend):
         proc_root: str = "/proc",
         open_session: Callable[..., X11Session] | None = None,
         open_atspi: Callable[..., AtspiClient] | None = None,
+        open_session_bus: Callable[..., DBusConnection] | None = None,
         classify: Callable[..., Any] | None = None,
         exe_trusted: Callable[[str], bool] | None = None,
     ) -> None:
@@ -180,10 +189,14 @@ class LinuxBackend(ComputerUseBackend):
         self._proc_root = proc_root
         self._open_session = open_session
         self._open_atspi = open_atspi
+        #: Connects to the session bus the live stream's lock probe asks; None: dbus_client's.
+        self._open_session_bus = open_session_bus
         self._classify = classify
         self._exe_trusted = exe_trusted or exe_is_trusted
         self._atspi_lock = threading.Lock()
         self._atspi: AtspiClient | None = None
+        #: The private desktop's start the shared client was opened on (-1: none).
+        self._atspi_start = -1
         #: Set by a close() that could not wait for the call holding the lock, so
         #: that call closes the connection when it lets the lock go.
         self._close_pending = False
@@ -198,20 +211,26 @@ class LinuxBackend(ComputerUseBackend):
     def platform_id(self) -> str:
         return PLATFORM_LINUX
 
-    def _environ(self) -> Mapping[str, str]:
+    def _environ(self, deadline: float | None = None) -> Mapping[str, str]:
         """The environment the session checks, the buses and launched apps read.
 
-        An injected one as it is. Otherwise ``os.environ``, which is only read; when it
+        An injected one as it is. While the keystone asks for the private desktop,
+        ``os.environ`` without its own session plus the private desktop's while it runs,
+        and nothing is discovered. Otherwise ``os.environ``, which is only read; when it
         names no display server, as in a gateway started as a service,
-        ``x11_discovery`` puts the display and cookie of this user's desktop on top.
+        ``x11_discovery`` puts the display and cookie of this user's desktop on top,
+        searching for ``CLASSIFY_DEADLINE_SECS`` at most and never past *deadline*.
         """
         if self._env is not None:
             return self._env
-        from kiro_crew.computer_use import linux_session, x11_discovery
+        from kiro_crew.computer_use import linux_session, private_desktop, x11_discovery
 
+        if private_desktop.wanted():
+            return private_desktop.get_shared().session_env(os.environ)
+        bound = self._clock() + linux_session.CLASSIFY_DEADLINE_SECS
         return x11_discovery.session_env(
             os.environ,
-            deadline=self._clock() + linux_session.CLASSIFY_DEADLINE_SECS,
+            deadline=bound if deadline is None else min(bound, deadline),
             clock=self._clock,
             proc_root=self._proc_root,
         )
@@ -257,15 +276,20 @@ class LinuxBackend(ComputerUseBackend):
 
         return self._env_route() in (linux_session.ROUTE_WA, linux_session.ROUTE_WX)
 
-    def _session(self, deadline: float) -> X11Session:
-        """One proven X connection; a refused session raises its own refusal."""
+    def _session(self, deadline: float, env: Mapping[str, str] | None = None) -> X11Session:
+        """One proven X connection to the display *env* names (by default
+        :meth:`_environ`'s, read under *deadline*); a refused session raises its own refusal.
+        """
         opener = self._open_session
         if opener is None:
             from kiro_crew.computer_use import linux_session
 
             opener = linux_session.connect
         return opener(
-            self._environ(), deadline=deadline, clock=self._clock, proc_root=self._proc_root
+            self._environ(deadline) if env is None else env,
+            deadline=deadline,
+            clock=self._clock,
+            proc_root=self._proc_root,
         )
 
     def _input_session(self, deadline: float) -> X11Session:
@@ -365,21 +389,32 @@ class LinuxBackend(ComputerUseBackend):
 
     @contextlib.contextmanager
     def _client(
-        self, deadline: float, x_conn: X11Connection | None = None
+        self,
+        deadline: float,
+        x_conn: X11Connection | None = None,
+        *,
+        lock_wait: float = ATSPI_LOCK_WAIT_SECS,
     ) -> Iterator[AtspiClient]:
         """The shared AT-SPI client, held under the one lock for the whole block.
 
         *x_conn* is the call's own X connection, when it opened one: a client opened
-        here may find the bus through that server's root window.
+        here may find the bus through that server's root window. The lock is waited
+        for at most *lock_wait*, inside *deadline*; a call that does not get it in time
+        raises :class:`AtspiBusy` with nothing sent.
         """
-        wait = min(ATSPI_LOCK_WAIT_SECS, max(0.0, deadline - self._clock()))
+        wait = min(lock_wait, max(0.0, deadline - self._clock()))
         if not self._atspi_lock.acquire(timeout=wait):
-            raise ComputerUseError(_ERR_ATSPI_BUSY)
+            raise AtspiBusy(_ERR_ATSPI_BUSY)
         try:
             from kiro_crew.dbus_client import DBusConnectionLost
 
+            start = self._private_start()
+            if self._atspi is not None and self._atspi_start != start:
+                # A client of an earlier private desktop start talks to a bus that ended.
+                self._drop_client()
             if self._atspi is None or self._atspi.closed:
                 self._atspi = self._open_client(deadline, x_conn)
+                self._atspi_start = start
             try:
                 yield self._atspi
             except DBusConnectionLost:
@@ -400,13 +435,21 @@ class LinuxBackend(ComputerUseBackend):
 
             opener = atspi_bus.open_client
         return opener(
-            self._environ(),
+            self._environ(deadline),
             uid=platform_compat.effective_uid(),
             deadline=deadline,
             clock=self._clock,
             proc_root=self._proc_root,
             x_conn=x_conn,
         )
+
+    def _private_start(self) -> int:
+        """Which start of the private desktop this process is on; -1 when it has none."""
+        if self._env is not None:
+            return -1
+        from kiro_crew.computer_use import private_desktop
+
+        return private_desktop.current_start()
 
     def _drop_client(self) -> None:
         """Close and forget the shared client. The caller holds the lock."""
@@ -526,6 +569,10 @@ class LinuxBackend(ComputerUseBackend):
     # -- status --------------------------------------------------------------------
 
     def status(self) -> BackendStatus:
+        """The session's verdict; with no desktop, the private desktop's answer first.
+
+        Never starts anything and never raises.
+        """
         try:
             classify = self._classify
             if classify is None:
@@ -538,6 +585,14 @@ class LinuxBackend(ComputerUseBackend):
                 clock=self._clock,
                 proc_root=self._proc_root,
             )
+            if not verdict.supported and self._env is None:
+                from kiro_crew.computer_use import private_desktop
+
+                answer = private_desktop.status_answer()
+                if answer is not None:
+                    return BackendStatus(
+                        supported=answer[0], platform_id=PLATFORM_LINUX, reason=answer[1]
+                    )
             return BackendStatus(
                 supported=verdict.supported, platform_id=PLATFORM_LINUX, reason=verdict.reason
             )
@@ -548,12 +603,46 @@ class LinuxBackend(ComputerUseBackend):
                 reason=_ERR_STATUS.format(error=type(exc).__name__),
             )
 
+    def session_refusal(self) -> "str | None":
+        """Why no call can run on the private desktop the keystone asks for, read only.
+
+        ``None`` while it runs; otherwise why it does not run now. It never starts the
+        desktop and never takes the stop notice the next call is owed, so the live view
+        may ask it. With the key off there is no refusal here, and each call refuses a
+        session it cannot drive. An injected environment is used as it is. Never raises.
+        """
+        if self._env is not None:
+            return None
+        from kiro_crew.computer_use import private_desktop as pd
+
+        try:
+            if not pd.wanted():
+                return None
+            snapshot = pd.get_shared().status()
+        except Exception:  # noqa: BLE001 -- a desktop that cannot be read is not running
+            logger.debug("private desktop read failed", exc_info=True)
+            return pd.TEXT_NOT_RUNNING
+        if snapshot.state == pd.STATE_RUNNING:
+            return None
+        return snapshot.reason or pd.TEXT_NOT_STARTED
+
+    def session_refusal_for_call(self) -> "str | None":
+        """While the keystone asks for the private desktop, start it for this call.
+
+        ``None`` once it runs; otherwise why no call can run on it yet. With the key off
+        there is no refusal here, and each call refuses a session it cannot drive. An
+        injected environment is used as it is. Never raises.
+        """
+        if self._env is not None:
+            return None
+        from kiro_crew.computer_use import private_desktop
+
+        return private_desktop.dispatch_refusal()
+
     def probe_permissions(self) -> PermissionProbe:
         # X11 and AT-SPI have no per-app permission a user grants.
         return PermissionProbe(
-            accessibility=PERMISSION_UNSUPPORTED,
-            screen_recording=PERMISSION_UNSUPPORTED,
-            responsible_hint="",
+            accessibility=PERMISSION_UNSUPPORTED, screen_recording=PERMISSION_UNSUPPORTED
         )
 
     # -- apps (linux_driver_apps) --------------------------------------------------
@@ -576,37 +665,16 @@ class LinuxBackend(ComputerUseBackend):
                 linux_wayland,
                 snapshot_linux,
                 x11_capture,
-                x11_windows,
-            )
-            from kiro_crew.computer_use.atspi_tree import (
-                WALK_DEADLINE_SECS,
-                extents_are_window_relative,
             )
 
             deadline = self._deadline()
-            label = _label(app)
             with self._session(deadline) as sess:
                 plain = sess.route == linux_session.ROUTE_X
                 if not plain and not linux_wayland.x_window_of(self._ids(), app):
                     # A frame's id, or one that names nothing, which the frame lane refuses.
                     return self._frame_snapshot(app, req)
                 win = self._window(sess, app)
-                with self._client(deadline, sess.conn) as client:
-                    frame = self._frame(client, sess, win, deadline=deadline, label=label)
-                    walk = client.walk(
-                        frame,
-                        max_nodes=req.max_nodes,
-                        max_depth=req.max_depth,
-                        text_limit=req.text_limit,
-                        deadline=min(deadline, self._clock() + WALK_DEADLINE_SECS),
-                        app_label=label,
-                    )
-                frame_extents = None
-                if extents_are_window_relative(walk.toolkit):
-                    frame_extents = x11_windows.gtk_frame_extents(sess.conn, win.xid)
-                snap, refs = snapshot_linux.build_snapshot(
-                    app, win, walk, req, captured_at=self._clock(), frame_extents=frame_extents
-                )
+                snap, refs = self._walk_window(sess, win, app, req, deadline=deadline)
                 if not plain:
                     # No real machine has shown that an X client's pixels on
                     # Xwayland hold only its own window, so none are read, whatever
@@ -620,7 +688,53 @@ class LinuxBackend(ComputerUseBackend):
             self._remember(refs)
             return DriverResult(ok=True, snapshot=snap)
 
-        return _guarded("snapshot", _named("snapshot", run))
+        result = _guarded("snapshot", _named("snapshot", run))
+        if result.ok:
+            from kiro_crew.computer_use import private_desktop
+
+            private_desktop.window_seen()
+        return result
+
+    def _walk_window(
+        self,
+        sess: X11Session,
+        win: X11Window,
+        app: AppRef,
+        req: SnapshotRequest,
+        *,
+        deadline: float,
+        lock_wait: float = ATSPI_LOCK_WAIT_SECS,
+    ) -> tuple[Snapshot, WalkRefs]:
+        """One AT-SPI walk of *win* at *req*'s budget, as a snapshot without pixels.
+
+        The one walk of an X window: :meth:`snapshot` and the live stream
+        (``live_capture_linux``) both read the tree through it. It writes no index;
+        the caller decides whether to :meth:`_remember` the refs. The shared client is
+        waited for at most *lock_wait* (:class:`AtspiBusy` past it).
+        """
+        from kiro_crew.computer_use import snapshot_linux, x11_windows
+        from kiro_crew.computer_use.atspi_tree import (
+            WALK_DEADLINE_SECS,
+            extents_are_window_relative,
+        )
+
+        label = _label(app)
+        with self._client(deadline, sess.conn, lock_wait=lock_wait) as client:
+            frame = self._frame(client, sess, win, deadline=deadline, label=label)
+            walk = client.walk(
+                frame,
+                max_nodes=req.max_nodes,
+                max_depth=req.max_depth,
+                text_limit=req.text_limit,
+                deadline=min(deadline, self._clock() + WALK_DEADLINE_SECS),
+                app_label=label,
+            )
+        frame_extents = None
+        if extents_are_window_relative(walk.toolkit):
+            frame_extents = x11_windows.gtk_frame_extents(sess.conn, win.xid)
+        return snapshot_linux.build_snapshot(
+            app, win, walk, req, captured_at=self._clock(), frame_extents=frame_extents
+        )
 
     def _frame_snapshot(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
         """:meth:`snapshot` of a frame on route ``wa`` or ``wx``: its tree, and no pixels."""
@@ -640,6 +754,54 @@ class LinuxBackend(ComputerUseBackend):
             )
         self._remember(refs)
         return DriverResult(ok=True, snapshot=snap)
+
+    # -- the owner's live stream (live_capture_linux) ------------------------------
+
+    #: The walk that followed the last live frame's capture, built on the first frame.
+    _live_walks: "floors.LiveWalks | None" = None
+    #: The live stream's screen lock answers, built on the first frame.
+    _live_locks: "LiveLockReads | None" = None
+    #: The ``DISPLAY`` a live tick last found was not route ``x``, and when; or None.
+    _live_refused_display: "tuple[str, float] | None" = None
+
+    def live_streams_here(self) -> bool:
+        """Route ``x`` only, as far as the environment and the last live tick show it.
+
+        See :func:`kiro_crew.computer_use.live_capture_linux.streams_here`.
+        """
+        from kiro_crew.computer_use import live_capture_linux
+
+        try:
+            return live_capture_linux.streams_here(self)
+        except Exception:  # noqa: BLE001 - read with the live facts, outside every guard
+            return False
+
+    def live_frame(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
+        """One frame of the owner's live stream, under the shared guard.
+
+        Route ``x`` only, and never while the screen is locked; see
+        :mod:`kiro_crew.computer_use.live_capture_linux`. A model call that holds the
+        shared AT-SPI connection past the stream's short wait makes the tick yield
+        (``live_source.TICK_YIELDED``), with no frame sent: a capture taken before the
+        walk that yielded is dropped.
+        """
+        from kiro_crew.computer_use import live_capture_linux, live_source
+        from kiro_crew.computer_use.linux_screen_lock import LiveLockReads
+
+        walks = self._live_walks
+        if walks is None:
+            walks = self._live_walks = floors.LiveWalks(self._clock)
+        locks = self._live_locks
+        if locks is None:
+            locks = self._live_locks = LiveLockReads(self._clock)
+
+        def run() -> DriverResult:
+            try:
+                return live_capture_linux.live_frame(self, app, req, walks, locks)
+            except AtspiBusy:
+                return DriverResult(ok=False, app=app, text=live_source.TICK_YIELDED)
+
+        return _guarded("live_frame", _named("live_frame", run))
 
     def window_bounds(self, app: AppRef) -> tuple[float, float, float, float] | None:
         try:
@@ -739,6 +901,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _find_in,
         _launch_keys,
         _per_process,
+        _place,
         _runs_launched,
         _toolkit_label,
         _unread_launched,

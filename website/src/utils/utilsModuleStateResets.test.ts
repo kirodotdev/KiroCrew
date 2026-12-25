@@ -21,7 +21,6 @@ import { beginPanelSlide, slideHeld } from './panelSlide'
 import { PREVIEW_WEBHOOKS, setPreviewFlag, setPreviewFlagPersister } from './previewFlags'
 import { registerSourceProvider, sourceProviderDescriptor, type SourceProviderDescriptor } from './pullRequestLinks'
 import { claimScrollOwnership } from './searchScroll'
-import { noteServerNow, serverNowMs } from './serverClock'
 import { recordSlotSuccession, resolveSlotSuccession } from './slotSuccession'
 import { holdSlotUploadFailure, takeSlotUploadFailure } from './slotUploadFailures'
 import { skipFocusOnNextShow, willSkipFocusOnShow } from './terminalQuietShow'
@@ -187,16 +186,6 @@ describe('searchScroll', () => {
     const release = claimScrollOwnership(() => {})
     release()
     expect(superseded).toEqual([])
-  })
-})
-
-describe('serverClock', () => {
-  it('a test hears a gateway clock', () => {
-    noteServerNow(0)
-    expect(serverNowMs(1000)).not.toBe(1000)
-  })
-  it(LOAD_STATE, () => {
-    expect(serverNowMs(1000)).toBe(1000)
   })
 })
 

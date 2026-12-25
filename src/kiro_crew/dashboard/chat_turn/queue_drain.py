@@ -50,12 +50,9 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
     TEXT_INJECTED_META_KEY,
-    _resumes_signout,
-    persons_send,
+    WIRE_AUTOMATION_META_KEY,
     resource_inject_row,
 )
-from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
-from kiro_crew.dashboard.queue_edit_hold import edit_hold_blocks_user_turn
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_directive_apply import (
     REFUSAL_SELF_WAKE_META_KEY,
@@ -63,17 +60,24 @@ from kiro_crew.dashboard.session_directive_apply import (
 )
 from kiro_crew.dashboard.slot_queue_repository import (
     RECOVERY_SENDER_KEY,
+    REPORT_AGENT_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
-    run_now_chosen_id,
+    batch_live_sender,
     source_channels_of,
 )
-from kiro_crew.dashboard.state import CRON_NOTIFY_RE, SUBAGENT_COMPLETION_PREFIXES
-from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.dashboard.state import (
+    CRON_NOTIFY_RE,
+    SUBAGENT_COMPLETION_PREFIXES,
+    _displaying_slot,
+)
+from kiro_crew.history_schema import DELAYED_DELIVERY_META_KEY, HUMAN_TURN_META_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import AbstractContextManager
 
+    from kiro_crew.cron_turn_agents import report_turn_note
     from kiro_crew.dashboard.chat_runner import (
         _PARKED_FOR_MEMORY,
         COMMANDS_OFF_META_KEY,
@@ -87,15 +91,14 @@ if TYPE_CHECKING:
         _dequeue_next_system_message,
         _run_chat,
         append_and_surface,
-        effective_session_key,
         logger,
         redact_credentials,
         redact_exfiltration_urls,
         shutdown_event,
         signout_hold_active,
         spawn_guarded_turn,
-        teardown_hold_active,
     )
+    from kiro_crew.dashboard.chat_turn.queue_hold import _user_hold
     from kiro_crew.dashboard.chat_turn.recipient import (
         MIRROR_ECHO_OWED_META_KEY,
         _batch_recovery_echo_owed,
@@ -109,6 +112,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.steer_queue import (
         _actor_for_queue_items,
         _drop_stale_admissions,
+        _drop_stale_health_notices,
         _drop_stale_resource_wakes,
     )
     from kiro_crew.dashboard.chat_turn.superseded_steer import (
@@ -116,6 +120,7 @@ if TYPE_CHECKING:
         _requeued_steer_row,
         _retire_superseded_steer_row,
     )
+    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
 
 
@@ -236,8 +241,14 @@ def settle_drained_subagent_notices(state: Any, slot: Any, notices: list[str]) -
     the next start's orphan reconciliation. The parent's turn that took the list
     calls this once the model has consumed its prompt (``_turn_settle_debts``
     in ``chat_turn/prompt_assembly.py``). The manager writes the tombstones on a
-    tracked task, behind the same teardown gate as a queued announce.
+    tracked task, behind the same teardown gate as a queued announce. With no running
+    loop (an app's synchronous ``discard_queued``) it claims nothing: the next start announces.
     """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        logger.debug("No running loop to settle drained notices on; leaving them owed")
+        return
     try:
         owed = slot.take_pending_subagent_deliveries(notices)
     except Exception:
@@ -281,8 +292,10 @@ def read_tab_notices(
     settle makes. They stay queued until that call says the turn landed, which takes
     them off the front and writes their delivery debts, so a turn that never landed,
     or never settled, leaves them for the next one. ``None`` when nothing is queued.
+    The tab is the open one showing the session (``_displaying_slot``), so a Task
+    Runner result chat and a workflow result tab drain their notices too.
     """
-    slot = state.get_slot(dashboard_slot_key(session_key))
+    slot = _displaying_slot(state, session_key)
     pending = getattr(slot, "_pending_subagent_failures", None)
     if not pending:
         return None
@@ -461,6 +474,14 @@ async def drain_idle_parent_queue_for_stall(state: DashboardState, parent_sessio
     await _drain_parked_queues(state, [slot.key])
 
 
+def _turn_end_row(slot: _ChatSlot) -> "dict | None":
+    """The row that says a turn ended there: the newest one the transcript keeps. A
+    message that waits in the queue has a row too, which goes when it is sent."""
+    from kiro_crew.dashboard.state import _TRANSIENT_ROLES
+
+    return next((m for m in reversed(slot.messages) if m.get("role") not in _TRANSIENT_ROLES), None)
+
+
 def _mark_turn_end(slot: _ChatSlot) -> None:
     """Mark on ``slot._pending`` that the turn that just ended is over.
 
@@ -470,8 +491,44 @@ def _mark_turn_end(slot: _ChatSlot) -> None:
     cycle is ``done``; this boundary is where an app's stream on a user's
     session stops (``chat_handlers.api_chat``), and every other reader skips it,
     so a repeated boundary is harmless.
+
+    The newest row that stays takes the same mark (``meta.turn_end``, read by the page's live cards
+    in ``endsRunTurn``). No row of the turn's own can say it: one of any kind, an error
+    too, may be written while a turn goes on, and a reply's footer is also written on a
+    turn whose own recovery then takes it up again.
     """
     slot.push_wire_frame(TURN_END_WIRE_CLS, "")
+    row = _turn_end_row(slot)
+    meta = row.get("meta") if row is not None else None
+    meta = meta if isinstance(meta, dict) else {}
+    if row is None:
+        return
+    if not meta.get("turn_end"):
+        row["meta"] = {**meta, "turn_end": True}
+        slot._dirty = True
+    if slot._queue:
+        _tell_turn_end(slot)
+
+
+def _tell_turn_end(slot: _ChatSlot) -> None:
+    """Patch the mark on that row of open pages, when another turn follows.
+
+    They read it in the refresh that ``chat_done`` starts, but a turn with work behind it
+    hands the slot on with no ``chat_done``. A repeated patch changes nothing.
+    """
+    row = _turn_end_row(slot)
+    if row is None or not (row.get("meta") or {}).get("turn_end"):
+        return
+    mid = row["meta"].get("mid") or ""
+    patch = {"slot": slot.key, "ts": str(row.get("ts") or ""), "mid": mid}
+    state = getattr(getattr(slot, "_on_message", None), "__self__", None)
+    if state is None or not (patch["ts"] or patch["mid"]):
+        return
+    try:
+        state.broadcast_ws("chat_message_update", {**patch, "meta": {"turn_end": True}})
+    except Exception:
+        # The stored row holds it; an open page reads it with its next refresh.
+        logger.debug("a turn's end was not sent for slot %s", slot.key, exc_info=True)
 
 
 _RECOVERY_TURN_META_KEY = "recoveryTurnId"
@@ -511,6 +568,60 @@ _RECOVERED_WAKE_KEY = "_recovered_wake"
 #: turn it repeats. Not :data:`RESTORED_QUEUE_KEY`, which holds an entry as an
 #: unsent card. Never persisted: a kinded entry is not durable.
 _RESTORED_RETRY_KEY = "_restored_retry"
+
+
+def stamp_reported_agent(slot: _ChatSlot, queue_id: str, agent: str | None) -> None:
+    """Mark the queued entry *queue_id* with the *agent* its turn reports as
+    (``cron_turn_agents.report_agent_of``), under :data:`REPORT_AGENT_KEY`; ``None`` for
+    one that is no report to a scheduled job.
+    """
+    if agent is None:
+        return
+    for entry in slot._queue:
+        if entry.get("id") == queue_id:
+            entry[REPORT_AGENT_KEY] = agent
+            return
+
+
+def reported_agent(entries: "tuple[dict, ...]") -> str | None:
+    """The agent a turn drained from *entries* reports to a scheduled job as, ``""`` for a
+    report of a job with no agent name, ``None`` for any other turn.
+
+    Only a turn drained from one sub-agent delivery entry has one: a person's or an
+    app's message never carries the key, an edit removes it, and a delivery never
+    merges.
+    """
+    if len(entries) != 1 or entries[0].get("kind") not in SUBAGENT_DELIVERY_KINDS:
+        return None
+    agent = entries[0].get(REPORT_AGENT_KEY)
+    return agent if isinstance(agent, str) else None
+
+
+def turn_reported_agent(turn: _ChatTurn) -> str | None:
+    """The agent *turn* reports as (:func:`reported_agent`), or ``None``.
+
+    None once another sender's words were put in front of its prompt or reached it
+    while it ran (``_carries_others_words``). A cold start's history replay counts,
+    as it can hold a stopped request; gateway notices do not.
+    """
+    if turn._carries_others_words:
+        return None
+    return reported_agent(turn._queued_entries)
+
+
+def turn_report_note(turn: _ChatTurn) -> AbstractContextManager[None]:
+    """The note *turn* holds while it streams (``cron_turn_agents.report_turn_note``).
+
+    It names :func:`turn_reported_agent`. When other words reach the turn and end
+    it, the turn carries them from then on, so a retry of it reports as no agent.
+    """
+
+    def _words_arrived() -> None:
+        turn._carries_others_words = True
+
+    return report_turn_note(
+        turn.slot.key, turn.session_key, turn_reported_agent(turn), on_words=_words_arrived
+    )
 
 
 def idle_slot_admits_drain(state: DashboardState, slot: _ChatSlot) -> bool:
@@ -806,8 +917,10 @@ async def _start_next_queued_turn(
         return False
 
     # A subscription removal or pause can commit during any await since the first
-    # sweep, so this last synchronous point before the dequeue checks the wakes again.
+    # sweep, so this last synchronous point before the dequeue checks the wakes again,
+    # and with them a health notice whose child ended or resumed while it waited.
     _drop_stale_resource_wakes(state, slot)
+    _drop_stale_health_notices(state, slot)
     if not slot._queue:
         return False
 
@@ -838,58 +951,17 @@ async def _start_next_queued_turn(
         return False
     # Picked here rather than asked for by a card: the person's waiting sends
     # are one conversation, so a leading run of them drains as one turn.
-    explicit_request = bool(required_queue_id)
-    teardown_held = teardown_hold_active(state, slot)
-    # A card whose editor is open holds the user entries, so the drain never
-    # sends the words the person is still changing (``queue_edit_hold``); its
-    # save or close starts the drain. Read before the promotion below sets
-    # ``allow_user_during_subagents``: only the caller's Run now passes it, never
-    # an id a drain picked itself (a queued arrival, a restored card).
-    edit_held = edit_hold_blocks_user_turn(slot, run_now=allow_user_during_subagents)
-    head = slot._queue[:1]
-    resuming = any(map(_resumes_signout, slot._queue)) and head[0].get("_signout_retained")
-    allow_user_during_subagents |= bool(signout_drain or resuming) and any(map(persons_send, head))
-    # Automatic promotion is skipped while a teardown or an open editor holds
-    # the user entries: promoting one would set ``required_queue_id``, and that
-    # plus the hold returns below before the system-only dequeue, parking a cron
-    # or sub-agent injection that is allowed to pass a held queue. A card's
-    # explicit Run now still selects its entry.
-    auto_priority = bool(
-        priority_id and not required_queue_id and not teardown_held and not edit_held
+    hold = _user_hold(
+        state,
+        slot,
+        allow_user_during_subagents=allow_user_during_subagents,
+        signout_drain=signout_drain,
+        required_queue_id=required_queue_id,
+        priority_id=priority_id,
     )
-    if auto_priority and any(persons_send(i) and i.get("_signout_retained") for i in slot._queue):
-        # A person's held prompts keep their order; only one at the head passes a child.
-        auto_priority = False
-        allow_user_during_subagents = allow_user_during_subagents or persons_send(slot._queue[0])
-    if auto_priority:
-        required_queue_id = priority_id
-        allow_user_during_subagents = True
-    elif (
-        not required_queue_id
-        and not teardown_held
-        and not edit_held
-        and (chosen := run_now_chosen_id(slot))
-    ):
-        # A ``session_run_queued`` choice runs next, as its idle path would run it.
-        # Held like the promotion above: the mark stays and runs once the hold lifts.
-        required_queue_id, allow_user_during_subagents, explicit_request = chosen, True, True
-
-    # A completion counts as a child until it has run: while it is still being
-    # handed to this tab, or waits in the queue behind another system entry, a
-    # user message held for the children must not run ahead of it. The hold still
-    # drains system entries, so that completion is what runs next.
-    hold_users = bool(
-        (teardown_held and not explicit_request)
-        or edit_held
-        or (
-            not allow_user_during_subagents
-            and (
-                slot._subagent_deliveries_inflight > 0
-                or any(item.get("kind") == SUBAGENT_COMPLETION_KIND for item in slot._queue)
-                or subagents_hold_user_messages(state, effective_session_key(slot))
-            )
-        )
-    )
+    teardown_held, edit_held, auto_priority = hold.teardown, hold.edit, hold.auto_priority
+    required_queue_id, allow_user_during_subagents = hold.required_queue_id, hold.allow_user
+    explicit_request, hold_users = hold.explicit, hold.users
     restored_ids = _RESTORED_DRAIN_IDS.get().get(slot.key)
     if restored_ids is not None and not required_queue_id and not hold_users:
         # The opening sweep left every unsent restored card unjudged, and the
@@ -1035,7 +1107,12 @@ async def _start_next_queued_turn(
     # marked it. A recovery the ending turn queued for itself is the same turn
     # retried, so its reply belongs before the boundary.
     if not turn_ended and not _is_own_recovery(consumed, predecessor_actor, predecessor_turn_id):
-        _mark_turn_end(slot)
+        if is_recovery and not predecessor_turn_id:
+            # Held since that turn ended (a sign-in): it goes on with it, so no row says so.
+            slot.push_wire_frame(TURN_END_WIRE_CLS, "")
+        else:
+            _mark_turn_end(slot)
+            _tell_turn_end(slot)
     if held_for_recovery and not is_recovery:
         # The recovery held for above was dropped, so the hold is due after the
         # ending turn's boundary and ahead of the entry that actually runs.
@@ -1170,7 +1247,11 @@ async def _start_next_queued_turn(
     )
     superseded_steer_row = (
         _requeued_steer_row(slot, consumed, next_msg, "nudge" if is_automation_steer else "user")
-        if _drains_as_user or is_automation_steer
+        # A cron's unread steer (requeued as a cron card) drains in place of its
+        # steer row; typed text that only opens with the cron prefix keeps its own.
+        if _drains_as_user
+        or is_automation_steer
+        or (is_cron and all(item.get("kind") == CRON_NOTIFICATION_KIND for item in consumed))
         else None
     )
     if _drains_as_user:
@@ -1365,6 +1446,8 @@ async def _start_next_queued_turn(
         item["id"]
         for item in consumed
         if item.get("kind") not in (CRON_NOTIFICATION_KIND, SUBAGENT_COMPLETION_KIND)
+        # A cron's requeued steer was re-validated too (`_drop_stale_admissions`).
+        or (item.get("meta") or {}).get(WIRE_AUTOMATION_META_KEY)
     ]
     if _revalidated_ids:
         audit_queued_allow(slot, _revalidated_ids)
@@ -1609,6 +1692,8 @@ async def _start_next_queued_turn(
         _drained_meta[RESTORED_TURN_META_KEY] = True
     current_row = responsive_chat.reusable_row(slot, consumed, next_msg)
     if current_row is None:
+        if row_role == "user" and "relay" in _drained_meta:
+            _drained_meta[DELAYED_DELIVERY_META_KEY] = True
         if is_automation_steer:
             current_row = append_and_surface(
                 state, slot, row_role, next_msg, row_cls, meta=_drained_meta or None
@@ -1681,6 +1766,7 @@ async def _start_next_queued_turn(
     )
     _run_kwargs: dict[str, Any] = {
         "_current_message": current_row,
+        # Also what says whose words these are (``deny_override.opener_is_outside``).
         "_queued_entries": tuple(consumed),
         "_synthetic_payload": synthetic_payload,
         "_directive_user_origin": directive_user_origin,
@@ -1692,6 +1778,8 @@ async def _start_next_queued_turn(
     _source_channels = tuple(sorted({ch for item in consumed for ch in source_channels_of(item)}))
     if _source_channels:
         _run_kwargs["_directive_source_channels"] = _source_channels
+    if _live_sender := batch_live_sender(consumed):
+        _run_kwargs["_live_sender_key"] = _live_sender
     if any(responsive_chat.priority_entry(item) for item in consumed):
         _run_kwargs["_responsive_human"] = True
         _run_kwargs["_responsive_protected"] = any(
@@ -1722,6 +1810,12 @@ async def _start_next_queued_turn(
 
     if any((item.get("meta") or {}).get(CARD_ORIGIN_META_KEY) is True for item in consumed):
         _run_kwargs["_card_origin"] = True
+    # The person typed every consumed entry in the composer. A restore strips the
+    # mark and a recovery requeue never writes it, so neither entry counts.
+    if consumed and all(
+        (item.get("meta") or {}).get(COMPOSER_SEND_META) is True for item in consumed
+    ):
+        _run_kwargs["_from_composer"] = True
     # Provenance for the session's log, from the enqueue-time ``kind`` tag — the
     # same unforgeable source ``is_system_injection_item`` classifies on, and for
     # the same reason: the banner these injections wrap their text in is something

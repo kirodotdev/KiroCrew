@@ -31,7 +31,8 @@ server's tools, and their outcomes into one series.
 
   **``caller`` is the axis that makes this counter exist.** The gateway already
   records ``kirocrew.gateway.request.duration`` for every route it serves,
-  labelled ``method`` x ``route_template`` x ``status_class``, so per-route
+  labelled ``method`` x ``route_template`` x ``status_class`` (plus ``path``,
+  the branch taken, on the five routes that can run on a crew), so per-route
   volume and per-route failures for the session-control paths are readable
   there today. What no instrument carries is WHO called: that histogram has no
   caller-identity label, and adding one would multiply every route in the

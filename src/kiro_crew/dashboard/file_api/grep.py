@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         _is_live_memory_store_file,
         _PathProbeBusy,
         _probe_busy_response,
+        _refuse_if_unverified,
         _run_path_probe,
         _sel,
         _validate_dashboard_path,
@@ -82,13 +83,17 @@ def _grep_resolve_root(raw: str) -> tuple[str, bool]:
     An empty path means REFUSED, for either reason -- the validator rejected the
     name, or it is a credential store. The endpoint answers both with the same
     403, so nothing downstream needs to tell them apart. A 403 rather than a 404
-    because "not found" would invite probing for the allowed spelling.
+    because "not found" would invite probing for the allowed spelling. A fence the
+    resolver could not verify in budget raises :class:`_PathProbeBusy` instead
+    (:func:`_refuse_if_unverified`). The validator's canonical gate answers inline
+    on this worker, so it has no stall to report.
     """
     validated = _validate_dashboard_path(raw, canonical_gate=True)
     if validated is None:
         return "", False
     root = os.path.realpath(os.path.expanduser(validated))
     if _grep_fenced(root):
+        _refuse_if_unverified(root)
         return "", False
     return root, os.path.isdir(root)
 
@@ -149,8 +154,13 @@ def _grep_sensitive_globs(root: str) -> list[str]:
         # project's `.ssh` several levels down. Forward slashes on every platform;
         # ripgrep does not read a Windows `relpath`'s backslashes as separators.
         # `--iglob` because ripgrep globs are case-sensitive and `.AWS` is the
-        # same directory on a case-insensitive volume.
-        args += ["--iglob", "!/" + PurePath(inside).as_posix()]
+        # same directory on a case-insensitive volume. Each glob character is a
+        # one-character class and a POSIX `\` is doubled, so it names this path alone.
+        literal = "".join(
+            f"[{c}]" if c in "[*?{}" else "\\\\" if c == "\\" else c
+            for c in PurePath(inside).as_posix()
+        )
+        args += ["--iglob", "!/" + literal]
     return args
 
 

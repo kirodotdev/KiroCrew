@@ -105,8 +105,16 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
     snapshot) still defines. Each name and reason is bounded like an array prune's
     entry; :func:`record_pruned` caps the count with the pruned ones.
 
-    Blocking (one small file read) and non-raising: callers run it in the hop that
-    already snapshots the spec, and an unreadable record reads as nothing dropped.
+    A server some MCP scope switches off now is left out, as doctor and the MCP page
+    leave it out: a toggle runs no rebuild, so the record can predate the switch, and
+    a rebuild records no switched-off server. The worker never rebuilds the default
+    agent before it starts, so without this its session names the server as failed
+    until something else does.
+
+    Blocking (one small file read, and the MCP scope files when the record names a
+    server) and non-raising: callers run it in the hop that already snapshots the
+    spec, an unreadable record reads as nothing dropped, and an unreadable scope
+    switches nothing off.
     """
     if agent not in _DEFAULT_SERVER_AGENTS:
         return ()
@@ -115,6 +123,11 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
     except Exception:
         logger.debug("dropped-server record unreadable", exc_info=True)
         return ()
+    if not dropped:
+        return ()
+    from kiro_crew.mcp_cleanup import mcp_scope_muted_aliases
+
+    muted = mcp_scope_muted_aliases()
     servers = spec.get("mcpServers") if isinstance(spec, dict) else None
     defined = servers if isinstance(servers, dict) else {}
     # The record keeps the raw config key (``npm:@playwright/mcp``); the spec, its
@@ -133,7 +146,7 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
             ),
         )
         for alias, command in sorted(by_alias.items())
-        if alias not in defined
+        if alias not in defined and alias not in muted
     )
 
 

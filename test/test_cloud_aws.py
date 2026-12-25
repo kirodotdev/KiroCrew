@@ -568,8 +568,14 @@ class TestATimedOutCallReturnsWhileAHelperHoldsThePipes:
         monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
         monkeypatch.setattr(aws, "aws_spawn_env", lambda head: dict(os.environ))
         if pass_fds:
-            spawn = aws.popen_limited
-            monkeypatch.setattr(aws, "popen_limited", functools.partial(spawn, pass_fds=pass_fds))
+            spawn, held = aws.popen_limited, pass_fds
+
+            def _spawn(*a, pass_fds=(), **k):
+                # run_aws passes its own descriptors (the launch-refused pipe on Linux,
+                # none elsewhere); the stand-in's go with them.
+                return spawn(*a, pass_fds=(*pass_fds, *held), **k)
+
+            monkeypatch.setattr(aws, "popen_limited", _spawn)
         captured: dict = {}
         procs: list = []
 

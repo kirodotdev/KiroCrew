@@ -962,10 +962,10 @@ units it reads. Its budget is `delta + K`, where `delta` is what the read answer
 
 Inside a pass, every read adds to the pass, so a digest check during a session resume is
 counted against that session fold. `resolve` stops reading at the last cited seq, so it
-costs the span. `get`, `page` and a `strict_seq=False` `iter_from` (`read_page`) on a
-unit of one segment bisect its bytes by seq first, so they cost about one 16 KiB span
-plus their answer; a unit of more segments, or a seek that cannot prove its window, reads
-from the top as before.
+costs the span. `get`, `page` and a `strict_seq=False` `iter_from` (`read_page`) start in
+the segment whose first seq is at or below the seq asked for, without opening the earlier
+segments, and bisect its bytes by seq, so they cost about one 16 KiB span plus their
+answer; a seek that cannot prove its window reads from the top as before.
 
 `K` is 256, the same number as `checkpoint.MIN_ADVANCE_ENTRIES`, from the busy host's numbers: session
 savepoints there never lagged their unit by more than 255 entries (16,372 files), a
@@ -1097,7 +1097,8 @@ cell held it resumes from the savepoint, as any other read does, and leaves no c
 
 **The session memo keeps the slot memo's discipline.** A cell is continued only from a
 bundle `fold_session` itself accepts as `since=` (same file, same origin, not ahead of the
-log), so the memo cannot hold a value a cold fold would not reach. A revision is minted
+log, and not cut since the bundle was folded), so the memo cannot hold a value a cold fold
+would not reach. A revision is minted
 from the one counter the slot memo uses, and a fold whose state the pass did not move --
 the same object, or an equal one after a resume from disk -- keeps its number, so it
 costs no frame. And the disk savepoint is still brought forward: `fold_session` writes
@@ -1790,6 +1791,8 @@ announces `TREE_ADVANCED` on every tree change and when its seed lands, and
 `DashboardState.push_lineage_patch` answers it with one coalesced `slot_patch` carrying
 `parent` and `lineage_pending` per row, so nesting appears without a full slot reload. A child dispatched but not yet run has no fold node of its own -- its crew log opens only with its first turn -- so each slot row also carries `created_by` and `lineage_minted`, and `lineage_parents` nests such a row under its creator from `created_by` alone, but only when `lineage_minted` vouches that this gateway process stamped the pair at mint (a `created_by` rehydrated from an agent-editable transcript is a claim, not a witness, and nests nothing). A node, once it exists, wins over the row's own `created_by`, including a node whose `parent_slot` is `None` (a `session/released` that let the edge go). This fallback is the slots payload's only: the Sessions table's runtime-map rows carry neither field and keep the folded answer.
 
+**The owner-named nest parent.** `POST /api/chat/slots` takes an optional `parent`, the key of an open tab, from the machine owner alone (`is_host_owner_dashboard_request`): a Shared Crew teammate, an app token, an internal-secret caller (an agent, a Bot, a cron script), an attested cron and a relayed pane get `403 owner_only`. An unknown or closed key, the new tab's own key, a non-string, and a tab a cron, a workflow run, a Bot thread or an app holds get `400 invalid_parent`. Nothing is created on either refusal, and a request that addresses an open slot changes nothing on it. The mint sets `_nest_parent` and its in-process witness `_nest_minted`, kept apart from `_created_by`; the metadata line keeps `nest_parent`, and a startup restore reads it back as a claim with `_nest_minted` false. A slot row carries `nest_parent` only while it is witnessed (`nest_parent.witnessed_nest_parent`). `lineage_parents` gives a row with no creator edge (no fold node with a `parent_slot`, no witnessed `created_by`) that parent through `parent_payload`, plus `via: "nest"`; a creator edge always wins. The rule runs before the join's empty-fold return, so a nested tab with no crew-log record still nests, and a closed nest parent's own creator chain still places the row (`ancestor: true`). With the crew log off every row stays `parent: null`. The edge grants nothing: Crew Mode's tree and the Crew API's `parent_id` read a `via: "nest"` edge as no edge, and no reader of `_created_by` sees it, so a parent fenced to the sessions it created (an agent-made session, a Bot thread) gets `not_creator` on the nested tab. A restored tab does not nest (Phase 2 of `rfc-owner-named-tab-parent.md`), and the Sessions table, whose rows carry no slot fields, does not nest it either.
+
 **The wire.** Each session row of `GET /api/sessions/memory` carries `parent`:
 `null` for a session nobody created, otherwise `{slot, key}` -- the cited creator
 slot, and `key` the creator's LIVE session key when the creator is running and the
@@ -1809,7 +1812,7 @@ to a live row is by slot key alone: a dashboard row's key is `dashboard:{slot.ke
 and its log -- and any child citing it -- carries the bare `slot.key`. `totals` carries
 `lineage_over_cap` and `lineage_cap` (above); the sampler hands the tree the live
 rows' ACP session ids (`runtime_pids` carries each as `sid`, bounded by
-`MAX_ACP_SESSION_ID_LEN` at retention) so those logs are read first. The Memory column's hint says each row is its own runtime's figure, a parent's figure does not include the rows nested under it, and a group's header row under Group by is the one row that does total (TanStack's sum aggregation on the grouped column, which is the base table's behaviour), so the reader is not left to guess which bold rows sum. A task row carries a muted "task" marker before its name: once created sessions nest too, indent alone no longer says which kind an indented row is, and the kind otherwise showed only on hover (a session's name underlines, a task's does not). A folded session's count is the visible text "M MB in N hidden rows", unit included and the memory bound to the rows in the words (beside the parent's own Memory cell a bare "N rows, M MB" left the reader unsure which figure was whose): it counts sessions and tasks, where the footer's "nested" counts sessions only, and a bare numeral beside that reads as either; the memory is the hidden rows' own figures summed, carried on the badge because a folded parent's figure is its own and without the roll-up beside it the fold reads as a family total (a row with no memory data contributes nothing, and a fold with none shows the count alone). The
+`MAX_ACP_SESSION_ID_LEN` at retention) so those logs are read first. The Memory column's hint says each row is its own runtime's figure, a parent's figure does not include the rows nested under it, and a group's header row under Group by is the one row that does total, so the reader is not left to guess which bold rows sum. That header's Memory, CPU, Turns, Host share, Procs and MCP add every session row the group shows, a created session nested at any depth included, as its Credits does: TanStack hands a group's aggregate only its top-level rows, so these columns walk the nested sessions themselves, and Procs and MCP still add a shared runtime once. A nested task row adds nothing to them, as the payload's `totals.rss_mb` leaves tasks out, because its figure can be a share of a runtime a session row already reports; a task row whose session is not running is a top-level row, so its group's header adds its figure like any other top-level row. A task row carries a muted "task" marker before its name: once created sessions nest too, indent alone no longer says which kind an indented row is, and the kind otherwise showed only on hover (a session's name underlines, a task's does not). A folded session's count is the visible text "M MB in N hidden rows", unit included and the memory bound to the rows in the words (beside the parent's own Memory cell a bare "N rows, M MB" left the reader unsure which figure was whose): it counts sessions and tasks, where the footer's "nested" counts sessions only, and a bare numeral beside that reads as either; the memory is the hidden rows' own figures summed, carried on the badge because a folded parent's figure is its own and without the roll-up beside it the fold reads as a family total (a row with no memory data contributes nothing, and a fold with none shows the count alone). The
 System page's Sessions table nests a session under `parent.key` exactly as it
 nests a task under its `parent`, to whatever depth the creating went, with a task
 under whichever session spawned it wherever that session sits; a created session
@@ -2080,8 +2083,21 @@ A bundle CACHED in this process (`fold_session(since=)`) carries the same positi
 extent, plus the cut count it was folded under (`SessionProjections.cuts`). While the
 extent holds and the count reads the same, that bundle has custody of its prefix, so
 an advance that earns a savepoint write persists the state it already holds instead of
-folding from disk; the eager warm path then costs the new entries alone. A bundle on a
-unit with no counter keeps the old rule and refolds from disk to earn a write.
+folding from disk; the eager warm path then costs the new entries alone.
+
+The same count decides whether the bundle is CONTINUED at all
+(`projection_session._fold_attempt`, the slot memo's rule in section 7.2). A cut
+reuses the seqs it frees, so a log cut back and grown past the bundle's seq looks
+appended to while holding other entries below that seq. Two settled counts that read the
+same continue the bundle; two that differ refuse it. Where either reading is missing -- a
+unit with no counter, a cut in flight, a bundle that lost custody -- nothing is proven,
+and the bundle is continued only over files nothing has touched (the extent, growth not
+allowed).
+The count is read before every pass and again after it, warm or cold, so a cut that
+lands while a pass reads is folded again from empty rather than served. A refused bundle
+costs the read a resume from the disk savepoint, or a cold fold, and never an answer. So
+a unit with no settled count resumes from disk on every read after an append, until a
+writer gives it a counter (section 7.2).
 
 The envelope is the projection kernel's (`kiro_crew.projection.checkpoint`), and this
 package supplies the two blocks inside it. The `identity` block holds the facts a
@@ -2139,7 +2155,7 @@ The value is still served, because refusing to render a session that exists is t
 worse answer.
 
 That after-check is only as good as the identity it compares, so `log_origin` reads
-BOTH signals from the file on disk: the file's device and inode, and its `createdAt`
+BOTH signals from the file on disk: the oldest segment's device and inode (stable across rollover), and its `createdAt`
 through `store.unit_header_created_at`, which parses the header line itself. Neither
 comes from the handle's own parsed header. That header is read once when the handle
 is opened, so a handle held across a recreation would keep reporting the retired
@@ -2936,12 +2952,6 @@ thread. The scanner guards its own state with a lock, so nothing further is need
 to share one instance between callers.
 
 ## 9. Deliberately not here
-
-- **A savepoint that survives a segment rollover.** `origin` carries the newest
-  segment's inode, so a log that rolls over retires its savepoints once. No writer
-  creates a second segment today, and whoever adds one has to revisit `log_origin`
-  anyway -- the in-memory bundle reuses the same identity and has the same
-  weakness. The cost of leaving it is one cold fold per rollover.
 
 - **An app-facing grant for the holder projection.** A `permissions.prHolders`
   key and an `AppContext` reach would be public app-kit schema: once released a

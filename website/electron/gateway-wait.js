@@ -115,6 +115,45 @@ function waitForGateway({
   });
 }
 
+// The longest a first or upgraded launch holds its one dashboard load for a
+// gateway that answers but is still starting. Past it, the load goes ahead.
+const FIRST_LOAD_READY_WAIT_MS = 15_000;
+
+/**
+ * Wait while the gateway's `/api/ready` reading is "starting", up to maxWaitMs.
+ *
+ * `/api/live` answers once the socket binds, before session restore and the
+ * rest of the gateway's startup finish. A dashboard that loads in that gap on
+ * a new data home gets its first reads refused and shows a sign-in screen
+ * until a retry passes. Only "starting" waits: "ready", "shutting-down" and
+ * "unknown" (no endpoint, no answer) end the wait at once.
+ *
+ * @param {object} o
+ * @param {() => Promise<"ready"|"shutting-down"|"starting"|"unknown">} o.readiness
+ *        one `/api/ready` reading (instance-guard `classifyGatewayReadiness`)
+ * @param {() => number} [o.now]                injectable clock (tests)
+ * @param {(fn: Function, ms: number) => any} [o.setTimeoutFn]  injectable timer (tests)
+ * @param {number} [o.maxWaitMs=FIRST_LOAD_READY_WAIT_MS]
+ * @param {number} [o.pollIntervalMs=250]
+ * @returns {Promise<{readiness: string, waitedMs: number}>} the last reading
+ *   ("starting" only when the deadline passed) and how long it waited
+ */
+async function waitWhileGatewayStarts({
+  readiness,
+  now = Date.now,
+  setTimeoutFn = setTimeout,
+  maxWaitMs = FIRST_LOAD_READY_WAIT_MS,
+  pollIntervalMs = 250,
+}) {
+  const start = now();
+  for (;;) {
+    const reading = await readiness();
+    const waitedMs = now() - start;
+    if (reading !== "starting" || waitedMs >= maxWaitMs) return { readiness: reading, waitedMs };
+    await new Promise((resolve) => setTimeoutFn(resolve, pollIntervalMs));
+  }
+}
+
 // A port holder's command is shown on one line, cut to this many characters:
 // room for an `ssh -L` forward and its host, short of a wall of arguments.
 const HOLDER_COMMAND_MAX_CHARS = 120;
@@ -517,6 +556,8 @@ module.exports = {
   LTS_PRE_BIND_HEADROOM_MS,
   gatewayWaitTimeoutMs,
   waitForGateway,
+  FIRST_LOAD_READY_WAIT_MS,
+  waitWhileGatewayStarts,
   describeGatewayFailure,
   tailLines,
   readLogTail,

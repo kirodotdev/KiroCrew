@@ -584,8 +584,8 @@ class TestRegisterBookkeeping:
     async def test_pid_start_id_snapshot_failure_registers_with_unknown_tokens(
         self, peer_ok, monkeypatch
     ):
-        """A failed start-token snapshot must degrade to 'unknown', not deny:
-        an empty map makes every later claim count as a match."""
+        """A failed start-token snapshot must degrade to 'unknown', not fail
+        the register: the stub still registers with an empty map."""
 
         def _boom(pid: int) -> str | None:
             raise OSError("procfs unreadable")
@@ -621,6 +621,21 @@ class TestRegisterBookkeeping:
             "warm_pool_misses": 0,
             "warm_pool_hit_rate_pct": 100,
         }
+
+    @pytest.mark.asyncio
+    async def test_a_privately_served_register_is_not_a_hot_key(self, peer_ok, tmp_path):
+        """A private connection never takes a pooled backend, so a backend warmed
+        for its register would sit unused in a prewarm slot."""
+        hot_keys = HotKeyStore(tmp_path / "hot-keys.json")
+        await _handle(
+            _ScriptedReader(_register_frame(poolable=False)),
+            _FakeWriter(),
+            _fake_pool(),
+            hot_keys=hot_keys,
+        )
+        assert hot_keys.flush() is True
+        assert json.loads((tmp_path / "hot-keys.json").read_text(encoding="utf-8"))["keys"] == []
+        assert hot_keys.hit_stats()["warm_pool_misses"] == 1
 
     @pytest.mark.asyncio
     async def test_hot_key_observation_records_a_miss_on_a_cold_key(self, peer_ok, tmp_path):

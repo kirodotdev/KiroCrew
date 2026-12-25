@@ -121,7 +121,7 @@ class TestImportSafety:
             macos_ffi.frameworks()
 
     def test_package_contains_no_subprocess_spawn(self):
-        """No spawn node in the package, with FOUR audited exceptions.
+        """No spawn node in the package, with SIX audited exceptions.
 
         The in-process ImageIO capture replaced the only ``screencapture``
         shell-out, so nothing in the observation/input path shells out — and a
@@ -148,10 +148,29 @@ class TestImportSafety:
         program with every field code removed; the agent supplies only the name that
         selects the entry. ``test_computer_use_launch_linux.py`` pins that argv, and
         it carries the same ``BENIGN_SPAWNS`` entry.
+
+        ``private_desktop.py`` starts the private desktop's X server, buses and apps,
+        each under a process-group supervisor (``supervised_tree.spawn_supervised``).
+        Its argv is built from fixed, root-owned programs, and an app's from the same
+        vetted launch target; ``test_computer_use_private_desktop.py`` pins both, and
+        its ``_spawn_tree`` carries a ``BENIGN_SPAWNS`` entry.
+
+        ``ax_trust_probe.py`` reads the Accessibility grant in a new process when this
+        one reads none, because this process keeps its first reading for its whole
+        life. Its argv is fixed (pinned by
+        ``test_the_accessibility_child_spawn_is_a_fixed_module_launch`` below), and its
+        ``_spawn`` carries a ``BENIGN_SPAWNS`` entry.
         """
         # ``os.system`` / ``os.popen`` invoke a SHELL and are forbidden everywhere in
         # the package, exceptions included — there is no legitimate use for either.
-        spawn_exempt = {"overlay.py", "launch_windows.py", "launch_macos.py", "launch_linux.py"}
+        spawn_exempt = {
+            "overlay.py",
+            "launch_windows.py",
+            "launch_macos.py",
+            "launch_linux.py",
+            "private_desktop.py",
+            "ax_trust_probe.py",
+        }
         offenders: list[str] = []
         for path in sorted(_PACKAGE_ROOT.glob("*.py")):
             source = path.read_text(encoding="utf-8")
@@ -220,6 +239,35 @@ class TestImportSafety:
         assert isinstance(module, ast.IfExp), ast.unparse(module)
         chosen = {getattr(branch, "id", None) for branch in (module.body, module.orelse)}
         assert chosen == {"OVERLAY_WIN_MODULE", "OVERLAY_MODULE"}, ast.unparse(module)
+
+    def test_the_accessibility_child_spawn_is_a_fixed_module_launch(self):
+        """The grant read's child carries nothing but this interpreter and its module.
+
+        Asserted on the source, like the overlay's: one argv, built exactly as
+        ``platform_compat.isolated_python_argv("-P", "-m", AX_TRUST_PROBE_MODULE)``,
+        and that module name a string constant naming the file itself.
+        """
+        path = _PACKAGE_ROOT / "ax_trust_probe.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        assigned = {
+            target.id: node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
+        argvs = [
+            ast.unparse(node.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and any(getattr(t, "id", None) == "argv" for t in node.targets)
+        ]
+        assert argvs == [
+            "platform_compat.isolated_python_argv('-P', '-m', AX_TRUST_PROBE_MODULE)"
+        ], argvs
+        module = assigned["AX_TRUST_PROBE_MODULE"]
+        assert isinstance(module, ast.Constant), ast.unparse(module)
+        assert module.value == "kiro_crew.computer_use." + path.stem
 
 
 # Refusals with no driver

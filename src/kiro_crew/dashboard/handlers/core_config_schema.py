@@ -9,6 +9,9 @@ import and patch; this module never imports it."""
 
 from __future__ import annotations
 
+import re
+from typing import Any
+
 import kiro_crew.config.session_environments as _session_environments
 from kiro_crew.acp_backends import (
     CHAT_RUNTIME_SHARING_HARNESSES,
@@ -55,6 +58,7 @@ from kiro_crew.config.sections import (
     BROWSER_LOCAL_ORIGINS_MAX,
     COMPACT_WAIT_SECS_MAX,
     COMPACT_WAIT_SECS_MIN,
+    COMPACTION_METHODS,
     CREDENTIAL_DOMAIN_PATTERN,
     CREDENTIAL_DOMAINS_CAP,
     DECISION_BUCKET_MAX,
@@ -76,6 +80,7 @@ from kiro_crew.config.sections import (
     SESSION_SORT_MODES,
     SHARED_CREW_BOUNDS,
     STRANDS_PROVIDER_CHOICES,
+    TASK_KINDS,
     TITLE_INSTRUCTIONS_MAX_CHARS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
@@ -83,9 +88,11 @@ from kiro_crew.config.sections import (
     validate_deepseek_env_patch,
     validate_strands_env_patch,
 )
-from kiro_crew.config.service_sections import ON_BATTERY_MODES
+from kiro_crew.config.service_sections import LOW_BATTERY_PCT_MAX, ON_BATTERY_MODES
+from kiro_crew.config.strands_providers import validate_strands_providers_patch
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
 from kiro_crew.dashboard.handlers.core_config_models import _validate_role_model
+from kiro_crew.decision_model_id import MODEL_ID_RE as _DECISION_MODEL_ID_RE
 from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.instances.crew_ref import MAX_CREW_REF_LEN
 from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
@@ -170,6 +177,13 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # DeepSeek Harness > Provider key the same way: DEEPSEEK_API_KEY only, its value
     # a `secret://` reference to the vault entry the field saved.
     "agent.deepseek_env": {"type": "normalized", "normalize": validate_deepseek_env_patch},
+    # The user's own Strands providers (Settings > Agent Harness > Strands > Your
+    # providers), written as a change keyed by entry id: an entry to set, null to
+    # remove. Each entry is checked whole; its key is a `secret://` reference only.
+    "agent.strands_providers": {
+        "type": "normalized",
+        "normalize": validate_strands_providers_patch,
+    },
     # The CLI's provider ids, the one list the setting and the harness both read.
     "agent.strands_provider": {"type": "enum", "values": list(STRANDS_PROVIDER_CHOICES)},
     # A model id for that provider (its own '<provider>/' prefix is accepted once). Wider than
@@ -188,6 +202,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Remember remote MCP sign-ins across KAS sessions (Settings → Connections).
     # Read when a KAS process starts, so the schema marks it boot-only.
     "agent.kas_persist_mcp_sign_in": {"type": "bool"},
+    # The Auto background switch (Settings → Developer → Feature previews). Read
+    # when a KAS chat starts or resumes, so no restart.
+    "agent.kas_auto_background": {"type": "bool"},
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},
@@ -232,6 +249,17 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
+    # The task-kind roles (spawn_run task_kind), one ``subagent_<kind>`` row per kind
+    # in ``TASK_KINDS``, with the same grammar and validation as the rows above.
+    **{
+        f"agent.role_models.subagent_{_kind}": {
+            "type": "str",
+            "max_len": _MODEL_PIN_MAX_LEN,
+            "pattern": _MODEL_PIN_PATTERN,
+            "validate_fn": _validate_role_model,
+        }
+        for _kind in TASK_KINDS
+    },
     # Throttle-exhaustion fallback model. Single value: "auto" (default) defers
     # to the backend's availability-aware routing; a concrete id is tried first
     # with "auto" as the final fallthrough; "" disables the feature. Same
@@ -261,6 +289,13 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # A Bot chat's turns that no person sent; effort-only, so no role_models row.
+    "agent.role_efforts.bot_background": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # The task-kind roles' efforts, paired with their model rows.
+    **{
+        f"agent.role_efforts.subagent_{_kind}": {"type": "enum", "values": ["", *EFFORT_LEVELS]}
+        for _kind in TASK_KINDS
+    },
     # Optimize prompt's rewrite instructions, free text; "" = the built-in ones.
     "agent.optimizer_instructions": {"type": "str", "max_len": OPTIMIZER_INSTRUCTIONS_MAX_CHARS},
     "agent.approval_mode": {"type": "enum", "values": ["auto", "interactive"]},
@@ -322,6 +357,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "max": COMPACT_WAIT_SECS_MAX,
         "clamp_fn": lambda v: _clamp_compact_wait_secs(v, 0.0),
     },
+    # The Settings > Chat > Advanced control beside the threshold. The value set
+    # is the load path's own tuple, so a method added there is writable here
+    # without a second list to keep in step.
+    "session.compaction_method": {"type": "enum", "values": list(COMPACTION_METHODS)},
     # Opt-in, because each idle compaction is a model call the user pays for.
     # The live config watcher applies a change: turning it off ends every
     # pending idle timer, so no restart is needed.
@@ -474,6 +513,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # General -> Controls). Default on; only a literal `false` opens the search
     # palette instead.
     "dashboard.command_bar_enabled": {"type": "bool"},
+    # The dashboard opens in focus mode (Settings -> General -> Controls). Default
+    # off; only a literal `true` turns it on.
+    "dashboard.focus_mode_default": {"type": "bool"},
     # Channels' sidebar row and Search Everywhere result (the former `channels`
     # app's enabled state). Default off; only a literal `true` shows them.
     "dashboard.channels_enabled": {"type": "bool"},
@@ -661,6 +703,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "knowledge.embed_rate_limit": {"type": "int", "min": 0, "max": EMBED_RATE_LIMIT_MAX},
     # Background work on battery. Explicit adds never run through the sweeps it gates.
     "power.on_battery": {"type": "enum", "values": list(ON_BATTERY_MODES)},
+    # One note when the host runs on battery at or below this level; 0 is off.
+    "power.low_battery_pct": {"type": "int", "min": 0, "max": LOW_BATTERY_PCT_MAX},
     # Settings → Knowledge lists the same advertised model names as the role-model
     # pickers and the installer writes the value into the knowledge agent's spec,
     # so it shares their grammar. No entitlement check: the picker lists the
@@ -755,7 +799,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     },
     # The Preview tab's allowlist (Settings -> Browser -> Local preview). A list
     # of `host:port` loopback origins, or owner-typed dev names (`myapp.test:80`)
-    # for the agent's browser only; `item_pattern` refuses any other shape at
+    # and RFC 1918 IPv4 addresses (`10.0.0.1:80`, a router) for the agent's
+    # browser only; `item_pattern` refuses any other shape at
     # the write so the editor can say so, and the loader's
     # `coerce_browser_local_origins` drops anything that still slips in (a
     # hand-edited file). Bounded like the other `str_list` entries. TWO readers:
@@ -859,9 +904,10 @@ _EDITABLE_CONFIG.update(
 # ``agent.role_models.*`` pins and the ``decisions.model_route`` tiers, because the
 # vocabulary is identically unknowable up front: the id must be one the provider
 # advertises to this account, and ``JUDGE_MODEL_DEFAULT`` INHERITS (the judge keeps
-# the model its agent already resolves). Its grammar stays the bare id, NOT
-# ``_MODEL_PIN_PATTERN``: the decision gate scrubs any model that fails
-# ``decisions.types.is_model_id`` (no ``/``), so a saved ``provider/model`` pin
+# the model its agent already resolves). Its grammar is the gate's own
+# ``MODEL_ID_RE`` plus the empty INHERIT value, NOT ``_MODEL_PIN_PATTERN``: the
+# decision gate scrubs any model that fails ``decisions.types.is_model_id`` (no
+# ``/``, no ``[1m]`` window suffix, no leading ``.`` or ``-``), so such a saved pin
 # would never reach the judge.
 _EDITABLE_CONFIG["decisions.nudge_wake.provider"] = {
     "type": "enum",
@@ -872,9 +918,35 @@ _EDITABLE_CONFIG["decisions.nudge_wake.provider"] = {
 _EDITABLE_CONFIG["decisions.nudge_wake.llm_model"] = {
     "type": "str",
     "max_len": 64,
-    "pattern": r"^[A-Za-z0-9._\-\[\]]*$",
+    "pattern": rf"(?:{_DECISION_MODEL_ID_RE.pattern})?",
     "validate_fn": _validate_role_model,
 }
+
+
+def judge_pin_takes(model_id: object) -> bool:
+    """Whether Settings saves *model_id* as the ``decisions.nudge_wake.llm_model`` pin.
+
+    The PATCH route's own type, length bound and pattern for that key, read from its
+    spec above, so the model list marks exactly the ids that save refuses
+    (:func:`mark_judge_pin_refusals`). The entitlement check (``validate_fn``) is not
+    asked here.
+    """
+    spec = _EDITABLE_CONFIG["decisions.nudge_wake.llm_model"]
+    return (
+        isinstance(model_id, str)
+        and len(model_id) <= spec["max_len"]
+        and re.fullmatch(spec["pattern"], model_id) is not None
+    )
+
+
+def mark_judge_pin_refusals(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* for ``GET /api/models``, a row whose ``model_name`` :func:`judge_pin_takes`
+    refuses copied with ``"judge_pinnable": false``. The Decisions card's judge picker
+    leaves such a row out; every other picker lists it as before."""
+    return [
+        row if judge_pin_takes(row.get("model_name")) else {**row, "judge_pinnable": False}
+        for row in rows
+    ]
 
 
 # ``apps.<name>.model``, the model each app's row in Settings → Apps writes. Apps

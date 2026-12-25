@@ -691,10 +691,10 @@ class TestLinkedSlotSessionKey:
             assert resp.status == 409
             assert data["code"] == "turn_in_flight"
             assert slot.agent == "old-agent"
-            assert state.sessions.reset.await_args.kwargs == {
-                "skip_if_busy": True,
-                "forget_unused_start": True,
-            }
+            kwargs = state.sessions.reset.await_args.kwargs
+            # The agent switch also hands the reset its running-job check.
+            assert callable(kwargs.pop("refuse_if"))
+            assert kwargs == {"skip_if_busy": True, "forget_unused_start": True}
             state.conversation_log.update_metadata.assert_not_called()
 
     @pytest.mark.asyncio

@@ -51,6 +51,14 @@ def is_valid_effort(level: object) -> bool:
     return isinstance(level, str) and level in EFFORT_LEVELS
 
 
+# The shape of a level an engine may report beyond ``EFFORT_LEVELS``: what the
+# dashboard's persistence layer accepts when it reads a level back from disk, and what
+# ``kirocrew usage --by effort`` keeps from a stored row. Anchored with ``\Z`` (not
+# ``$``) so a value with a trailing newline such as "low\n" is rejected: ``$`` would
+# match before the newline and let it through to the persistence/subprocess boundary.
+EFFORT_LEVEL_SHAPE_RE = re.compile(r"[a-z][a-z0-9_-]{0,20}\Z")
+
+
 # The first Haiku release that accepts an effort level. kiro-cli 2.31.1 answers
 # ``/effort`` on ``claude-haiku-5.5`` with "Effort set to <level>" for all five
 # levels and advertises ``effortLevels`` for it in ``_kiro.dev/metadata``, while

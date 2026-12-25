@@ -1,0 +1,2 @@
+#51413
+The backend SDK's check_mcp_tool_arguments, the gateway's own check of an MCP tool call's arguments, and record_tool_invocation on the audit writer, the tool row for a call to the app's own MCP server.

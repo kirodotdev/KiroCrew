@@ -94,23 +94,30 @@ def err(msg):
     sys.stderr.write(msg + "\n")
 
 
-def run(args, cwd=None, env=None):
+def run(args, cwd=None, env=None, verbatim=False):
+    """``(returncode, stdout, stderr)``, stripped. ``verbatim`` keeps stdout as git
+    wrote it, for ``-z`` output: text mode turns a CR inside a name into a newline,
+    and strip drops a space a name starts with."""
     argv, refused = _tool_argv.resolve(args)
     if refused:
         return refused
     try:
-        p = subprocess.run(
-            argv,
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        return p.returncode, p.stdout.strip(), p.stderr.strip()
+        if not verbatim:
+            p = subprocess.run(
+                argv,
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            return p.returncode, p.stdout.strip(), p.stderr.strip()
+        raw = subprocess.run(argv, cwd=cwd, env=env, capture_output=True)
     except OSError:
         return 127, "", ""
+    out, err = raw.stdout.decode("utf-8", "replace"), raw.stderr.decode("utf-8", "replace")
+    return raw.returncode, out, err.strip()
 
 
 def _git(root, *args, env=None):
@@ -237,6 +244,8 @@ def normalize(raw, source):
                 "model_tier": r.get("model_tier"),
                 "contract": r.get("contract"),
                 "rubric": r.get("rubric"),
+                "shape": r.get("shape"),
+                "samples": r.get("samples"),
             }
         )
 
@@ -280,7 +289,7 @@ def _ref_ls(root, base_ref, reldir):
     argv = _tool_argv.git_output(
         ["git", "-C", where, "ls-tree", "-z", "--name-only", base_ref, reldir.rstrip("/") + "/"]
     )
-    rc, out, _ = run(argv, cwd=where, env=env)
+    rc, out, _ = run(argv, cwd=where, env=env, verbatim=True)
     if rc != 0 or not out:
         return []
     return [name for name in out.split("\0") if name]
@@ -410,6 +419,9 @@ def _refuse_a_bundled_profile_unlike_the_base(root, base_ref, base_sha, profile,
     if not differ:
         return
     script, arguments = rerun
+    rel = posixpath.join(*_quoting.SKILL_REPO_PARTS, "scripts", script)
+    rc, base_script, _ = _git(root, "cat-file", "blob", "{}:{}".format(base_sha, rel))
+    arguments, dropped = _quoting.forwardable(list(arguments), base_script if rc == 0 else "")
     commands = _quoting.base_copy_commands(os.path.abspath(root), base_sha, script, arguments)
     named = differ[0] if len(differ) == 1 else ", ".join(differ[:-1]) + " and " + differ[-1]
     lines = [
@@ -422,6 +434,12 @@ def _refuse_a_bundled_profile_unlike_the_base(root, base_ref, base_sha, profile,
         "Rebase onto {} first if this branch is behind it, then run the base commit's "
         "copy of the skill:".format(base_ref),
     ]
+    if dropped:
+        lines.append(
+            "The base copy takes no {}, so the command below leaves it out.".format(
+                " or ".join(dropped)
+            )
+        )
     raise RuntimeError("\n".join(lines + _quoting.shell_lines(commands, windows=os.name == "nt")))
 
 

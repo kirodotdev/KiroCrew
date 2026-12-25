@@ -84,10 +84,26 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # marks an AWS identity confirmed for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.
         "/api/aws-access",
+        # The ``permissions`` tool's gateway leg (``slack.permission_cards``). MCP-only:
+        # it posts a role or permission card for the caller's attested session, so a
+        # dashboard cookie must not reach it. No browser caller.
+        "/api/slack/permissions",
         # The ``pinned_memory`` tool's gateway leg. MCP-only: it changes the
         # pinned memory of the caller's attested session. No browser caller.
         "/api/pinned-memory",
-        # Computer use: the live-view (PiP) frame ingress. STRICT for the same
+        # The ``memory_rate`` tool's gateway leg. MCP-only: it writes a verdict on a
+        # memory of the caller's own store, and the dashboard never rates. No
+        # browser caller.
+        "/api/memory/rate",
+        # The ``submit_result`` tool's gateway leg: it keeps the result of the
+        # caller's own ``json_schema`` turn (``handlers/crew_api_turn_result.py``).
+        # MCP-only, for the attested session. No browser caller.
+        "/api/crew-api/turn-result",
+        # The desktop agent's session tools (``sessions_overview``, ``sessions_find``,
+        # ``open_in_app``; ``handlers/desktop_agent_sessions_routes.py``). MCP-only, for
+        # a desktop agent chat's attested session. No browser caller.
+        "/api/desktop-agent-sessions",
+        # Computer use: the live-view frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser
         # ever posts to it. The handler re-asserts loopback itself because a
@@ -123,7 +139,8 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         "/api/slack/code-channel/tool",
         # In-app update approval (RFC OQ7 step-up). STRICT: its only legitimate
         # caller is `kirocrew update approve` on the gateway host presenting the
-        # trust/-fenced nonce plus X-Local-Secret; no browser ever posts to it —
+        # nonce from the data home's `update-approval` directory, which every agent
+        # sandbox masks, plus X-Internal-Secret; no browser ever posts to it —
         # the SPA can only ARM. Keeping it off the cookie fall-through means a
         # dashboard bearer cannot even reach the handler whose refusal is the
         # boundary, and the handler re-asserts host-locality itself because a
@@ -238,6 +255,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # dashboard ingests via its own cookie-authed knowledge routes. Same
         # wiring class as "/api/notifications/agent" above.
         "/api/knowledge/agent-document",
+        # The knowledge tools' reader scope and a bot's removal of its own
+        # source. MCP-only; each handler re-asserts ``internal_auth`` and reads
+        # the caller's bot from its session, never from the request.
+        "/api/knowledge/agent-scope",
+        "/api/knowledge/agent-remove-source",
         "/api/mcp/servers",
         # Session control -- the three routes behind the session_create /
         # session_stop / session_read_message MCP tools.

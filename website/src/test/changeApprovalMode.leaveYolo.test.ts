@@ -44,6 +44,14 @@ describe('changeApprovalMode leaving YOLO', () => {
     },
   )
 
+  it("one chat's own YOLO leaves the gateway-wide mode as it was", async () => {
+    vi.mocked(api.chatMode).mockResolvedValue({ ok: true, mode: 'yolo', scope: 'chat' } as never)
+    const store = createTestStore()
+    const r = await store.dispatch(changeApprovalMode({ mode: 'yolo', slot: 'dashboard:1' }))
+    expect(r.meta.requestStatus).toBe('fulfilled')
+    expect(store.getState().dashboard.approvalMode).not.toBe('yolo')
+  })
+
   it('a Trust pick that does not start from YOLO sends one request', async () => {
     fakeGateway()
     const store = createTestStore()

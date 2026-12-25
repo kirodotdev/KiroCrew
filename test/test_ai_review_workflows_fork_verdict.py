@@ -212,8 +212,8 @@ _OVERRIDE_SKIPPED_STEPS = {
     "fork-gpt-review.yml": (
         "Install review CLI",
         "Configure the review CLI for Amazon Bedrock",
-        "GPT 6.1 review (discovery pass)",
-        "GPT 6.1 review (falsification pass)",
+        "GPT 6.2 review (discovery pass)",
+        "GPT 6.2 review (falsification pass)",
         "Fetch PR intent (stated purpose — data only, for the scope check)",
     ),
     "fork-design-review.yml": (
@@ -460,7 +460,7 @@ class TestForkLaneFinalizeHonoursTheOverride:
             "env",
         ),
         ("fork-opus-review.yml", "Finalize check-run (fail closed)", "Opus 5.5 Review", "OPUS"),
-        ("fork-gpt-review.yml", "Finalize check-run (fail closed)", "GPT 6.1 Review", "GPT"),
+        ("fork-gpt-review.yml", "Finalize check-run (fail closed)", "GPT 6.2 Review", "GPT"),
     )
 
     def _run(
@@ -576,7 +576,7 @@ class TestForkRequiredLanePassesOnlyAPublishedVerdict:
     HEAD = "1234567890abcdef1234567890abcdef12345678"
     LANES = (
         ("fork-opus-review.yml", "Opus 5.5 Review", "claude-review-output.md", "OPUS"),
-        ("fork-gpt-review.yml", "GPT 6.1 Review", "codex-review-output.md", "GPT"),
+        ("fork-gpt-review.yml", "GPT 6.2 Review", "codex-review-output.md", "GPT"),
     )
     STEP = "Finalize check-run (fail closed)"
 
@@ -732,7 +732,7 @@ class TestForkRequiredLanePassesOnlyAPublishedVerdict:
             adj_decision="cleared",
         )
         assert "conclusion=failure" in argv and "conclusion=success" not in argv, argv
-        assert "output[title]=GPT 6.1 Review — verdict not published" in argv, argv
+        assert "output[title]=GPT 6.2 Review — verdict not published" in argv, argv
 
     @pytest.mark.parametrize(("workflow", "name", "out", "stamp"), LANES)
     def test_the_finalize_step_reads_the_post_steps_record(
@@ -1436,12 +1436,12 @@ class TestForkGptRefusalTerminalState(
     def test_refusal_is_classified_where_rc_is_captured(self) -> None:
         workflow = _workflow("fork-gpt-review.yml")
         discovery_step = workflow[
-            workflow.index("- name: GPT 6.1 review (discovery pass)") : workflow.index(
+            workflow.index("- name: GPT 6.2 review (discovery pass)") : workflow.index(
                 "- name: Refresh the signer's credentials (keep them behind the UID boundary)"
             )
         ]
         review_step = workflow[
-            workflow.index("- name: GPT 6.1 review (falsification pass)") : workflow.index(
+            workflow.index("- name: GPT 6.2 review (falsification pass)") : workflow.index(
                 "- name: Stop the loopback signing proxy"
             )
         ]
@@ -1454,7 +1454,12 @@ class TestForkGptRefusalTerminalState(
             # than the same-repo lane -- the prompt embeds the fork author's
             # title/body, and the reviewer echoes the diff, which for a PR
             # touching the workflow itself contains the signature verbatim.
-            assert f'tee "$RUNNER_TEMP/codex-pass-{n}-log.txt"' in step
+            # gpt_call (the capacity-fallback helper) tees the combined
+            # stream to the log path it is handed.
+            assert (
+                f'gpt_call "pass {n}" codex-pass-{n}.md "$RUNNER_TEMP/codex-pass-{n}-log.txt" "$PASS_WALL"'
+                in step
+            )
             assert "REFUSAL_SIGNATURE:" in step
             assert (
                 f'tail -c 4000 "$RUNNER_TEMP/codex-pass-{n}-log.txt" | grep -q "^$REFUSAL_SIGNATURE"'
@@ -1469,7 +1474,7 @@ class TestForkGptRefusalTerminalState(
         # must carry the provider's line-leading prefix and stay free of
         # basic-regex metacharacters.
 
-        signature = self._pass_step("GPT 6.1 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
+        signature = self._pass_step("GPT 6.2 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
         assert signature.startswith("ERROR: ")
         assert re.search(r"[.*\[\]^$\\]", signature) is None
 
@@ -1478,11 +1483,11 @@ class TestForkGptRefusalTerminalState(
         # would silently split refusal semantics: a diff refused on one lane
         # but classified as crashed on the other would get contradictory
         # guidance depending on which lane the maintainer is reading.
-        fork_sig = self._pass_step("GPT 6.1 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
+        fork_sig = self._pass_step("GPT 6.2 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
         same_repo_doc = yaml.safe_load(_workflow("codex-review.yml"))
         same_repo_steps = next(iter(same_repo_doc["jobs"].values()))["steps"]
         same_repo_step = next(
-            s for s in same_repo_steps if s.get("name") == "GPT 6.1 review (discovery pass)"
+            s for s in same_repo_steps if s.get("name") == "GPT 6.2 review (discovery pass)"
         )
         assert fork_sig == same_repo_step["env"]["REFUSAL_SIGNATURE"]
 
@@ -1491,7 +1496,7 @@ class TestForkGptRefusalTerminalState(
         fabricated captured stream and return the refused-passes record."""
         bash = _bash()
         assert bash is not None, "classification requires Bash"
-        step = self._pass_step("GPT 6.1 review (discovery pass)")
+        step = self._pass_step("GPT 6.2 review (discovery pass)")
         script = step["run"]
         snippet = script[script.index('if [ "$rc" -ne 0 ]') :]
         runner_temp = tmp_path / "rt"
@@ -1524,7 +1529,7 @@ class TestForkGptRefusalTerminalState(
         bash = _bash()
         assert bash is not None, "verdict assembly requires Bash"
         script = _step_script(
-            _workflow("fork-gpt-review.yml"), "GPT 6.1 review (falsification pass)"
+            _workflow("fork-gpt-review.yml"), "GPT 6.2 review (falsification pass)"
         )
         snippet = script[
             script.index("refused_passes=") : script.index("# Gate the adjudication pass below")
@@ -1686,7 +1691,7 @@ class TestForkGptRefusalTerminalState(
             encoding="utf-8"
         )
         assert "conclusion=failure" in argv and "conclusion=success" not in argv, argv
-        assert "output[title]=GPT 6.1 Review — reviewer refused this diff" in argv, argv
+        assert "output[title]=GPT 6.2 Review — reviewer refused this diff" in argv, argv
         assert f"/ai-review override gpt {self.FINAL_HEAD}" in argv, argv
         assert "review incomplete" not in argv and "re-run it" not in argv, argv
 
@@ -1701,7 +1706,7 @@ class TestForkGptRefusalTerminalState(
         assert self._classify(tmp_path / "discover", "stream stalled\n") == ""
         recorded = (tmp_path / "discover" / "codex-failed-passes").read_text(encoding="utf-8")
         assert recorded == " 1:124"
-        review = _step_script(_workflow(self.WORKFLOW), "GPT 6.1 review (falsification pass)")
+        review = _step_script(_workflow(self.WORKFLOW), "GPT 6.2 review (falsification pass)")
         assert 'failed_passes="${failed_passes} 2:${rc}"' in review
         out, _ = self._assemble_verdict(
             tmp_path / "assemble", failed_passes=recorded + " 2:1", refused_passes=None, pass2=None
@@ -1726,7 +1731,7 @@ class TestForkGptRefusalTerminalState(
         result, calls = self._finalize(tmp_path, refused=refused, check_id="4242")
         assert result.returncode == 0, _proc_log(result)
         argv = (calls / "patch-argv.txt").read_text(encoding="utf-8")
-        assert "output[title]=GPT 6.1 Review — review incomplete" in argv, argv
+        assert "output[title]=GPT 6.2 Review — review incomplete" in argv, argv
         assert "reviewer refused" not in argv, argv
 
     def test_a_stamped_verdict_is_not_relabelled_as_refused(self, tmp_path: Path) -> None:
@@ -1740,5 +1745,5 @@ class TestForkGptRefusalTerminalState(
         )
         assert result.returncode == 0, _proc_log(result)
         argv = (calls / "patch-argv.txt").read_text(encoding="utf-8")
-        assert "output[title]=GPT 6.1 Review — changes requested (blocking)" in argv, argv
+        assert "output[title]=GPT 6.2 Review — changes requested (blocking)" in argv, argv
         assert "reviewer refused" not in argv, argv

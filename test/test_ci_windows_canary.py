@@ -172,6 +172,11 @@ def test_all_windows_consumers_keep_output_fallback_and_matrix_names(jobs, resol
         for name, job in jobs.items()
         if "outputs.windows_runner" in str(job.get("runs-on", ""))
     }
+    # new-test-stability asks the resolver only whether the fleet admitted the run:
+    # its size bound and its own fallback groups are held by
+    # test_ci_additional_fleet_routes.py.
+    assert "new-test-stability" in consumers
+    consumers.remove("new-test-stability")
     assert consumers == {
         "backend-test-windows",
         "backend-test-windows-fail-closed",
@@ -190,6 +195,25 @@ def test_all_windows_consumers_keep_output_fallback_and_matrix_names(jobs, resol
                 "github.run_attempt": "2",
             }
             assert _expression(jobs[name]["runs-on"], context) == expected
+
+
+def test_every_windows_job_asks_the_resolver_for_its_runner(jobs):
+    """A Windows job that skips the resolver waits in GitHub's queue on every run."""
+    windows = {
+        name: str(job["runs-on"])
+        for name, job in jobs.items()
+        if "windows" in str(job.get("runs-on", ""))
+        or "windows" in str(job.get("strategy", {}).get("matrix", ""))
+    }
+    # The fleet's container cannot create the scheduled task this one exists to test.
+    del windows["pod-boot-windows"]
+    assert windows, "no Windows job found"
+    off_fleet = {
+        name: runs_on
+        for name, runs_on in windows.items()
+        if "needs.changes.outputs.windows_runner" not in runs_on
+    }
+    assert not off_fleet
 
 
 def test_shard_selection_and_checks_stay_intact(jobs):
@@ -219,7 +243,7 @@ def test_shard_selection_and_checks_stay_intact(jobs):
         "-p scripts.ci_shard_retry "
         '--ci-progress-dir="$RUNNER_TEMP/pytest-progress" '
         '-q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 '
-        '-m "not ipv6_required and not real_venv and not static_scan" '
+        '-m "not real_venv and not static_scan" '
         '--file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} '
         "--file-shard-pins scripts/ci_file_shard_pins_windows.txt"
     )

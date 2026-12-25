@@ -5,6 +5,7 @@
                                                         print the pin row for that commit
     adoption_pin.py freeze <name>                       print <name>'s row with its copy frozen
     adoption_pin.py verify                              re-check every row of the shipped file
+    adoption_pin.py ceiling <checkout>                  which agent tools an adopted host lists
 
 ``compute`` clones the repository at the commit AND downloads its codeload archive,
 computes ``treeSha256`` on both (they must match) and ``archiveSha256``, and runs
@@ -30,6 +31,10 @@ not shallow. A row with a ``deletedCopy`` has no copy to fall back on, so ``veri
 also refuses one whose pinned ``minKiroCrewVersion`` is newer than this checkout's
 ``kiro_crew.__version__``, compared as E3 compares it (``check_min_version``): a
 release cut from this tree would refuse the pin ``host_too_old`` and lose the app.
+
+``compute`` also prints ``disclosure``, the pinned ``app.json`` read the way the store's
+trust card reads a catalog row (``official_catalog.pin_disclosure``); ``verify`` checks
+it for each row that carries one.
 
 ``minAppSdkLevel`` is ``--min-sdk-level`` (default 1); the tool never raises it on
 its own. The tree is scanned for the App Kit seams above level 1 it uses
@@ -80,6 +85,7 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     _PINS_PATH,
     _REPOSITORY_RE,
     DELETED_COPY_KEY,
+    DISCLOSURE_KEY,
     LEGACY_LOG_ENTRY_TYPES_KEY,
     LEGACY_SLOT_KEY_PREFIXES_KEY,
     AdoptionPin,
@@ -88,6 +94,7 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
 )
 from kiro_crew.apps.core_route_grants import entry_grants_route  # noqa: E402
 from kiro_crew.apps.host_data_grants import EXPORT_SESSIONS_ATTACHMENTS  # noqa: E402
+from kiro_crew.apps.official_catalog import pin_disclosure  # noqa: E402
 from kiro_crew.apps.version import check_min_version  # noqa: E402
 from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
@@ -131,6 +138,7 @@ _CONTEXT_SEAMS = {
     "seams": 66,
     "pods": 79,
     "source": 97,
+    "hosts": 105,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -147,8 +155,8 @@ _HOST_ROUTE_LEVELS = {
 #: Methods of a context seam published after the seam, with the level that publishes
 #: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a),
 #: ``ctx.aws_cli.harden_bucket`` (§51), ``ctx.slack.link_thread`` (§57),
-#: ``ctx.spawn.can_require`` (level 64) and ``ctx.lifecycle.request_host_exec_grant``
-#: (§40). They count
+#: ``ctx.spawn.can_require`` (level 64), ``ctx.lifecycle.request_host_exec_grant``
+#: (§40) and ``ctx.chat_slots.set_hidden`` (§23a). They count
 #: where the method is read off that seam of a context (``ctx.turns.pool(...)``).
 _CONTEXT_SEAM_METHODS = {
     "turns.pool": 38,
@@ -156,6 +164,7 @@ _CONTEXT_SEAM_METHODS = {
     "slack.link_thread": 58,
     "spawn.can_require": 64,
     "lifecycle.request_host_exec_grant": 74,
+    "chat_slots.set_hidden": 103,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -294,7 +303,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     39, 41 with an ``export.*`` entry and 67 with ``export.sessions.attachments``,
     ``permissions.unattended`` at level 44,
     ``permissions.slack`` at level 50, ``ownerCeilings`` at level 59,
-    ``permissions.pods`` at level 79 and ``permissions.pullRequests`` at level 97), the context
+    ``permissions.pods`` at level 79, ``permissions.pullRequests`` at level 97 and
+    ``permissions.hosts`` at level 105), the context
     seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
     once one of them names the package,
@@ -389,6 +399,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.pods"] = 79
     if permissions.get("pullRequests") is True:
         uses["app.json permissions.pullRequests"] = 97
+    if permissions.get("hosts") is True:
+        uses["app.json permissions.hosts"] = 105
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
         entries = {str(e) for e in permissions["hostData"]}
         exports = any(e.startswith("export.") for e in entries)
@@ -660,6 +672,11 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     }
     if deleted_copy is not None:
         row[DELETED_COPY_KEY] = deleted_copy
+    # Read from the extracted tree whose digest is `treeSha256`: what the store's
+    # trust card shows when a catalog row takes this pin.
+    row[DISCLOSURE_KEY] = pin_disclosure(
+        json.loads((extracted / "app.json").read_text(encoding="utf-8"))
+    )
     current = _current_pin(pin.name)
     prefixes = pin.legacy_slot_key_prefixes or (
         current.legacy_slot_key_prefixes if current is not None else ()
@@ -731,6 +748,104 @@ def _compute(repository: str, commit: str, min_sdk_level: int = 1) -> int:
     return 0
 
 
+def _ceiling(checkout: str) -> int:
+    """Print, tool by tool, what an adopted host lists of *checkout*'s ``agentTools``.
+
+    Offline: the checkout's ``app.json`` against the ceiling this build holds the app's
+    adopted record to (``app_agent_tools.frozen_entries``: its wheel copy, else the
+    block its pin row froze). ``frozen`` lists there at once with no grant; ``beyond``
+    waits for the owner's approval on the app's page (``app_agent_tools.ceiling_entries``),
+    and on a core older than that rule lists nowhere. A tool is frozen when its grant
+    entry is one the ceiling declares, the identity the page and an update use. A beyond
+    tool never lists when its name is reserved for another shipped app, and none of them
+    does when the rest of the block could never list (a ``strictSession`` tool among
+    them, or a namespace the wheel does not vouch for), as ``ToolApproval.approvable``
+    counts. A pinned app with an empty ceiling is checked the same way.
+
+    Exit 1 only for a completed comparison with a tool beyond, so a release knows its
+    owners have tools to approve before the catalog row moves. Exit 2, before any count,
+    when no comparison can run: the host would refuse the checkout's ``app.json`` (a
+    link, a hardlink, too large: the host's own read,
+    ``app_agent_tools.read_manifest_data_nolink``), the manifest or its block does not
+    parse or validate, no pin row of this build names the app, or this build cannot
+    verify a ceiling for it.
+    """
+    from dataclasses import replace
+
+    from kiro_crew.apps.agent_tool_grants import tool_entry
+    from kiro_crew.apps.app_agent_tools import (
+        _rest_may_list,
+        frozen_entries,
+        read_manifest_data_nolink,
+        shipped_tools,
+    )
+    from kiro_crew.apps.app_frame import process_backed
+    from kiro_crew.apps.builtin_adoption_pins import adoption_pin
+    from kiro_crew.apps.manifest import AppManifest
+    from kiro_crew.hooks import FileTooLargeError
+    from kiro_crew.platform_compat import is_link_or_junction
+
+    def refused(reason: str) -> int:
+        print(f"{checkout}: no comparison: {reason}", file=sys.stderr)
+        return 2
+
+    root = Path(checkout)
+    try:
+        if is_link_or_junction(root) or is_link_or_junction(root / "app.json"):
+            raise ValueError("a link, which adoption refuses")
+        raw = read_manifest_data_nolink(root.resolve())
+    except (
+        OSError,
+        UnicodeError,
+        ValueError,
+        RecursionError,
+        RuntimeError,
+        FileTooLargeError,
+    ) as exc:
+        return refused(f"the host refuses this app.json: {exc}")
+    try:
+        manifest = AppManifest.from_dict(raw)
+    except (TypeError, ValueError, RecursionError) as exc:
+        return refused(f"app.json does not parse: {exc}")
+    name, block = manifest.name, manifest.agentTools
+    errors = manifest.validate(app_root=root.resolve()) + block.validate(
+        name, process_backed(manifest)
+    )
+    if errors:
+        return refused(f"{name}: the manifest does not validate: {'; '.join(errors)}")
+    frozen = frozen_entries(name)
+    if frozen is None:
+        return refused(f"{name}: this build's ceiling for it cannot be verified")
+    ceiling = [t for t in shipped_tools() if t.app == name]
+    if adoption_pin(name) is None:
+        # Only a pinned app is adopted: an unpinned one has no adopted host to compare.
+        return refused(f"{name}: no pin row of this build names this app")
+    taken = {t.name for t in shipped_tools() if t.app != name}
+    digest = hashlib.sha256(json.dumps(raw.get("agentTools"), sort_keys=True).encode()).hexdigest()
+    print(f"{name} {manifest.version}: agentTools sha256 {digest}")
+    beyond = []
+    for decl in block.tools:
+        entry = tool_entry(block.route, decl)
+        if entry not in frozen:
+            beyond.append(decl)
+        print(f"{'frozen' if entry in frozen else 'beyond'} {entry}")
+    for gone in sorted({t.name for t in ceiling} - {t.name for t in block.tools}):
+        print(f"absent {gone}")
+    at_once = len(block.tools) - len(beyond)
+    if beyond and not _rest_may_list(name, replace(block, tools=beyond)):
+        never, waiting = len(beyond), 0
+    else:
+        never = sum(1 for d in beyond if d.name in taken)
+        waiting = len(beyond) - never
+    counts = [f"{at_once} list at once", f"{waiting} wait for the owner's approval"]
+    if never:
+        counts.append(
+            f"{never} never list (a strictSession tool, another namespace or a reserved name)"
+        )
+    print(f"on an adopted host: {', '.join(counts)}")
+    return 1 if beyond else 0
+
+
 def _freeze(name: str) -> int:
     """Print *name*'s current row with the ``deletedCopy`` its wheel copy freezes."""
     row = {**_current_row(name), DELETED_COPY_KEY: _frozen_copy(name)}
@@ -765,6 +880,9 @@ def _row_failures(name: str, pin: AdoptionPin) -> list[str]:
             # ships and that carries one differs here.
             DELETED_COPY_KEY: json.loads(pin.deleted_copy) if pin.deleted_copy else None,
         }
+        if pin.disclosure:
+            # Optional: a row without it is never taken by a store row.
+            expected[DISCLOSURE_KEY] = json.loads(pin.disclosure)
         actual = {key: row.get(key) for key in expected}
         if actual == expected and row.get(DELETED_COPY_KEY) is not None:
             # What the row froze must be the copy the deletion removed, no wider.
@@ -824,11 +942,15 @@ def main(argv: list[str] | None = None) -> int:
     freeze = sub.add_parser("freeze")
     freeze.add_argument("name")
     sub.add_parser("verify")
+    ceiling = sub.add_parser("ceiling")
+    ceiling.add_argument("checkout", help="an app checkout whose app.json to compare")
     args = parser.parse_args(argv)
     if args.command == "compute":
         return _compute(args.repository, args.commit, args.min_sdk_level)
     if args.command == "freeze":
         return _freeze(args.name)
+    if args.command == "ceiling":
+        return _ceiling(args.checkout)
     return _verify()
 
 

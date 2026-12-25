@@ -564,8 +564,8 @@ def _doctor_mcp_governance(
             else:
                 print("  ⚠️  registry markers are present on the spec without the declaration")
             print(
-                "      run `kiro-cli whoami`. On a Builder ID or social sign-in kiro-cli "
-                f"drops these servers; fix:  {off_fix}"
+                "      run `kirocrew kas whoami`. On a Builder ID or social sign-in the "
+                f"engine drops these servers; fix:  {off_fix}"
             )
             if governed_answer:
                 print(governed_answer)

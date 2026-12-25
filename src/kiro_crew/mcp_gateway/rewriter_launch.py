@@ -82,6 +82,10 @@ class _RewritePassNotes:
     # ``(server, placeholder)`` misses already logged, so a pass that expands one
     # env twice (the launch-approval hash, then the sidecar) reports each once.
     placeholder_misses_logged: set[tuple[str | None, str]] = field(default_factory=set)
+    # Server names whose withheld declared env this pass has reported. The fact
+    # belongs to the server, so the agents and the settings file declaring it
+    # share one line per pass.
+    withheld_env_logged: set[str] = field(default_factory=set)
 
 
 # Separator inside a stored which-probe key (bare command NUL search-path).

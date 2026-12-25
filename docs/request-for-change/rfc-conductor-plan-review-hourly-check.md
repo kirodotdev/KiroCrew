@@ -97,8 +97,7 @@ Four parts, all in [#37030](https://github.com/kirodotdev/KiroCrew/pull/37030).
    only (500 chars, a file for the full list).
 2. **Look before you plan (R4).** In the planning turn the conductor calls
    `resource_status`, reads its lessons, and reads at most ~8K characters of
-   build/test/CI config. When that does not fit, or the plan has more than
-   three items in a repo it holds no lesson about, round 1 is one scout item: a
+   build/test/CI config. When that does not fit, round 1 is one scout item: a
    file of at most 3K characters naming build and test commands, tools and the
    parts the goal touches. The scout records names, paths and versions only,
    never secret values or credential files.
@@ -126,7 +125,7 @@ Four parts, all in [#37030](https://github.com/kirodotdev/KiroCrew/pull/37030).
 | part | sessions | wakes / turns |
 |---|---|---|
 | plan reviewer | +1 per round (round 1 included) | +1 report wake per round |
-| scout | +1 at most, only on round 1, only when the inline read does not fit or >3 items in an unknown repo | +1 report wake |
+| scout | +1 at most, only on round 1, only when the inline read does not fit | +1 report wake |
 | item budget | 0 | at most one `question` per item past budget |
 | hourly check | 0 | idle ledger: up to 4 forced turns where there was 1 (one per ~50 min instead of ~3.3 h); review-wait PR: unchanged |
 

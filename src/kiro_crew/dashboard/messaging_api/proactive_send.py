@@ -44,10 +44,10 @@ if TYPE_CHECKING:
         _is_slack_ts,
         _sel,
         _send_to_channel_target,
-        _vet_app_messaging,
+        _vet_sender_messaging,
+        attributable_session_key,
         body_not_object_error,
         build_options_blocks,
-        dashboard_slot_key,
         effective_request_app,
         format_overflow,
         generate_token,
@@ -283,8 +283,8 @@ async def _resolve_session_link_url(
     AF_UNIX peer. So the link can only ever point at the session that actually
     sent the message -- a wrong-session link is structurally impossible.
 
-    ``dashboard_slot_key`` maps that session key to the tab that displays it and
-    answers ``""`` when no tab does; the button is omitted rather than pointing
+    ``_displaying_slot`` finds the open tab showing that session and answers
+    ``None`` when no tab does; the button is omitted rather than pointing
     ``?sid=`` at a key the SPA cannot resolve.
 
     The origin follows ``slack.allowlist.send_dashboard_link``'s convention (the
@@ -300,27 +300,22 @@ async def _resolve_session_link_url(
     button, because the message must still go.
     """
     session_key = _channel_delivery_key(state, caller_session, declared_session)
-    # The dashboard TAB that displays this conversation, or "" when none does.
-    # ``dashboard_slot_key`` is the real mapping: a bare ``removeprefix(
-    # "dashboard:")`` leaves a channel-born key unchanged -- an inbound Slack DM
-    # runs under ``slack:<ts>`` while its tab is ``slack_<ts>``, and a cron whose
-    # origin is a channel session carries that channel key verbatim -- so the
-    # SPA's ``?sid=`` would never match and the button would open a missing
-    # session. It also answers "" when the conversation has no open tab, and then
-    # we OMIT the button rather than deep-link to a tab that does not exist.
-    slot_key = dashboard_slot_key(session_key)
-    if not slot_key:
+    # The open dashboard TAB showing this conversation, or None when none does.
+    # ``_displaying_slot`` is the real mapping, never the key with a prefix
+    # stripped or folded: an inbound Slack DM runs under ``slack:<ts>`` while its
+    # tab is ``slack_<ts>``, a cron whose origin is a channel session carries that
+    # channel key verbatim, and a Task Runner result chat (``task-review-<token>``)
+    # and a workflow result tab (``workflow-<run>``) are named apart from the key
+    # their turns run on -- so a derived ``?sid=`` would match no tab and the
+    # button would open a missing session, or the send would carry no button
+    # while its tab is open. Only a LIVE slot counts: a dashboard-born session
+    # whose tab has since been closed has none, and then we OMIT the button
+    # rather than hand the owner one that opens "Session not found." The message
+    # still goes, just without a link that leads nowhere.
+    slot = _displaying_slot(state, session_key) if session_key else None
+    if slot is None:
         return ""
-    # A dashboard-prefixed key resolves to a slot key UNCONDITIONALLY:
-    # ``has_dashboard_surface`` short-circuits True for any ``dashboard:`` key
-    # before consulting the surface registry, so a dashboard-born session whose
-    # tab has since been closed still yields a slot key here. Minting a link for
-    # it hands the owner a button that opens "Session not found." Confirm a LIVE
-    # slot still exists (``get_slot`` returns None for a closed/absent tab) and
-    # omit the button otherwise -- the message still goes, just without a link
-    # that leads nowhere.
-    if state.get_slot(slot_key) is None:
-        return ""
+    slot_key = slot.key
     # Lazy imports: keep the tunnel and backfill modules off this handler
     # module's import path (it loads at gateway boot) and matches the file's
     # other deferred imports. The config read is paid only on this opt-in path.
@@ -471,13 +466,13 @@ async def _update_message(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "text or blocks required", "code": "content_required"}, status=400
         )
-    # The calling app's own messaging grant, as every send_message egress leg asks
-    # it: an edit publishes new agent-authored text to the message's audience, so
-    # an app whose messaging is revoked must not reach Slack by editing a post it
+    # The sender's messaging grant, as every send_message egress leg asks it: an
+    # edit publishes new agent-authored text to the message's audience, so a
+    # sender whose messaging is revoked must not reach Slack by editing a post it
     # made earlier. Asked before the owner DM is resolved, because opening a DM is
     # itself visible to the recipient.
-    app_refusal = await asyncio.to_thread(
-        _vet_app_messaging,
+    app_refusal = await _vet_sender_messaging(
+        state,
         effective_request_app(state, request),
         request.headers.get("X-Session-Key", ""),
         tool_name="update_message",
@@ -606,6 +601,12 @@ class _SendMessageOutcome:
     sent_channel: bool = False
     channel_code: str = ""
     channel_detail: str = ""
+    # The origin session took the text into its running turn (``steer``).
+    steered: bool = False
+    # The attested cron key of a steering send, which its audit row names.
+    steer_caller: str = ""
+    # A steer dropped because its chat's audience changed while it was sent.
+    steer_dropped: bool = False
 
 
 async def _read_send_message(
@@ -657,6 +658,52 @@ async def _read_send_message(
         )
     if (refused := _reserved_action_refusal(blocks)) is not None:
         return refused
+    # ``steer`` asks the running turn of the cron's own chat to take the text now.
+    # That chat is its only target, so the flag is refused anywhere else rather
+    # than dropped where the caller cannot see it.
+    if "steer" in body:
+        if not isinstance(body["steer"], bool):
+            return web.json_response(
+                {"error": "steer must be a boolean", "code": "invalid_steer"}, status=400
+            )
+        caller_session = body.get("caller_session")
+        if body["steer"] and (
+            body.get("session") != "origin"
+            or not isinstance(caller_session, str)
+            or not CRON_SESSION_RE.fullmatch(caller_session)
+        ):
+            # Only a cron caller has an origin chat (``_resolve_session_target``).
+            return web.json_response(
+                {
+                    "error": 'steer requires a cron send with session="origin"',
+                    "code": "steer_needs_origin",
+                },
+                status=400,
+            )
+        # The origin is resolved from the body's ``caller_session``, so a steer, which
+        # reaches into a running turn, also needs the request to be attested as that
+        # same job (``ctx.notify`` sends both): one job cannot steer another's chat.
+        attested = (
+            await asyncio.to_thread(attributable_session_key, request) if body["steer"] else ""
+        )
+        if body["steer"] and attested != caller_session:
+            # Audited under the attested caller, never the job the body names.
+            _sel().log_tool_invocation(
+                session_key=attested or "api",
+                source="api",
+                tool_name="send_message",
+                outcome="denied",
+                downstream_service="session",
+                resources="session=origin steer=1",
+                error="steer_unattested",
+            )
+            return web.json_response(
+                {
+                    "error": "steer requires the request to be attested as the sending cron",
+                    "code": "steer_unattested",
+                },
+                status=403,
+            )
     # A local grant's session reaches the owner's notification and nothing else, so
     # a send naming any other destination is refused here, before any leg below can
     # deliver it. A cron-shaped ``caller_session`` names one too: it routes a bare
@@ -735,15 +782,27 @@ async def _read_send_message(
         # gate also guards a future reclassification. Absent (a direct operator
         # send naming no session) degrades to the host sentinel inside the leg.
         addressed_caller = body.get("caller_session", "") if request.get("internal_auth") else ""
+        # Off the attested token or the calling session's owner, never the body,
+        # so it is not gated on ``internal_auth`` like the key above.
+        request_app = effective_request_app(state, request)
+        # The leg asks an app's own grant itself (it is shared with the gateway's
+        # own cron delivery), so the route asks the rest: a caller no app owns
+        # under its attested key when it has one, and the agents either one runs as.
+        asked = await asyncio.to_thread(attributable_session_key, request)
+        refusal = await _vet_sender_messaging(
+            state, request_app, asked or addressed_caller, app_grant=False
+        )
+        if refusal:
+            return web.json_response(
+                {"error": refusal, "code": "channel_not_permitted"}, status=403
+            )
         return await _send_to_channel_target(
             state,
             addressed_channel,
             target_id,
             text,
             caller_session=addressed_caller,
-            # Off the attested token or the calling session's owner, never the
-            # body, so it is not gated on ``internal_auth`` like the key above.
-            request_app=effective_request_app(state, request),
+            request_app=request_app,
             markdown=body.get("format") == "markdown",
         )
 
@@ -1058,14 +1117,14 @@ async def _deliver_send_message_fallback(
     source_line = _proactive_source_line(
         state, caller_session, declared_session, is_cron_caller=is_cron_caller
     )
-    # The calling app's own messaging grant, asked once for whichever egress leg
-    # below would run (the route lets at most one of them take a send). A refusal
-    # sends on none of them, and answers 403 like a refused channel DM.
+    # The sender's messaging grant, asked once for whichever egress leg below
+    # would run (the route lets at most one of them take a send). A refusal sends
+    # on none of them, and answers 403 like a refused channel DM.
     if channel_target or channel_type or (send_to_slack and state.slack_client):
-        app_refusal = await asyncio.to_thread(
-            _vet_app_messaging,
+        app_refusal = await _vet_sender_messaging(
+            state,
             request_app,
-            caller_session if is_cron_caller else declared_session,
+            attribution_session or (caller_session if is_cron_caller else declared_session),
         )
         if app_refusal:
             outcome.channel_code = "channel_not_permitted"
@@ -1393,10 +1452,17 @@ def _audit_send_message(
     Runs in the route's ``finally``; a row that cannot be written is logged, never raised.
     """
     try:
-        thread_hint = " threaded=1" if thread_ts else ""
-        if reply_broadcast:
+        # Slack-only hints describe a post; a steered send made none.
+        _no_post = outcome.steered or outcome.steer_dropped
+        thread_hint = " threaded=1" if thread_ts and not _no_post else ""
+        if reply_broadcast and not _no_post:
             thread_hint += " broadcast=1"
-        if target_channel or target_user:
+        if outcome.steer_dropped:
+            base_res = "session=origin steer_dropped=audience_changed"
+        elif outcome.steered:
+            # Before the fallback destinations: a steered send used none of them.
+            base_res = "session=origin steered=1"
+        elif target_channel or target_user:
             base_res = f"target_channel={target_channel} target_user={target_user}"
         elif sent_session:
             base_res = "session=origin"
@@ -1404,7 +1470,8 @@ def _audit_send_message(
             base_res = f"channel_type={channel_target or channel_type}"
         else:
             base_res = "fallback=owner_dm"
-        if sent_session:
+        if sent_session or outcome.steer_dropped:
+            # A dropped steer was refused by the session it was sent to.
             downstream_service = "session"
         elif outcome.sent_channel:
             # The channel type itself, so a reader of the audit learns WHICH
@@ -1423,17 +1490,25 @@ def _audit_send_message(
         # session injection is not one, which is the same condition that guard
         # uses, so this row and the HTTP status cannot disagree.
         failed = (
-            (outcome.slack_attempted and not outcome.sent_slack)
+            outcome.steer_dropped
+            or (outcome.slack_attempted and not outcome.sent_slack)
             or bool(outcome.channel_code)
             or bool(channel_type and not outcome.sent_channel and not sent_session)
         )
         _sel().log_tool_invocation(
-            session_key="dashboard",
+            # A steer names the cron the request was attested as (``steer_caller``).
+            session_key=(
+                (outcome.steer_caller or "dashboard")
+                if outcome.steered or outcome.steer_dropped
+                else "dashboard"
+            ),
             tool_name="send_message",
             outcome="error" if failed else "completed",
             downstream_service=downstream_service,
             resources=base_res + thread_hint,
-            error=outcome.channel_code,
+            error=(
+                "steer_dropped_audience_changed" if outcome.steer_dropped else outcome.channel_code
+            ),
         )
     except Exception:
         logger.warning("SEL logging failed for send_message", exc_info=True)
@@ -1449,6 +1524,18 @@ def _send_message_response(
     """The answer to a send whose legs have run: a failure, or where it was delivered."""
     from kiro_crew.security import redact
 
+    if outcome.steer_dropped:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": (
+                    "the origin chat's audience changed while the steer was sent, so "
+                    "it was delivered nowhere"
+                ),
+                "code": "steer_dropped_audience_changed",
+            },
+            status=409,
+        )
     if outcome.channel_code:
         safe_detail = redact(outcome.channel_detail)
         # The app-messaging refusal sets a code on the channel_type and Slack legs
@@ -1535,4 +1622,6 @@ def _send_message_response(
     }
     if outcome.slack_ts:
         resp_body["ts"] = outcome.slack_ts
+    if outcome.steered:
+        resp_body["steered"] = True
     return web.json_response(resp_body)

@@ -4,9 +4,8 @@ and the answer sent back.
 The server, not Kiro Crew, declared that a person must confirm or fill something
 in before the tool call it gates may go on. A person answers, or the window runs
 out and the ask is cancelled. The one exception is a confirm-only ask (a form
-with no fields) for one of the agent's own calls that a live YOLO or the chat's
-"Trust all tools" approved on this turn: the owner turned that grant on to stop
-being asked, so it accepts with no card (``grant_answers.elicitation_answered_by``,
+with no fields) for a call that a live YOLO or the chat's Trust approved on this turn:
+the owner turned that mode on to stop being asked, so it accepts with no card (``grant_answers.elicitation_answered_by``,
 :func:`_accept_by_grant`). No hook or other grant answers here, and a form that
 asks for values or a URL ask always waits for a person.
 The row's ``request_id`` is registered as a pending approval on the slot (the
@@ -132,11 +131,33 @@ async def _on_elicitation_request(turn: _ChatTurn, event) -> None:
     # ``_meta.kiro`` pair the permission row carries), never from the server's
     # own text.
     identity = turn._seen_tool_identity.get(event.tool_call_id or "")
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard import background_tasks as _bg_tasks
+    from kiro_crew.dashboard.chat_utils import HOST_DECLINE_CAUSE_META_KEY
+    from kiro_crew.deny_notice import DENY_CAUSE_BOT_WAKE_NO_ASKER
+
     answered_by = elicitation_answered_by(
         turn.state, turn.slot, turn, event.elicitation, event.tool_call_id or ""
     )
     if answered_by:
         await _accept_by_grant(turn, event, answered_by)
+        return
+    if _bg_tasks.wake_asks_nobody(turn, turn.slot):
+        # A job's wake turn in a Bot's chat asks nobody, as its permission cards do:
+        # no card, no grant, and the server hears that no person was asked.
+        _audit_runner_decline(turn.session_key, turn.slot, event, DENY_CAUSE_BOT_WAKE_NO_ASKER)
+        try:
+            await turn.client.answer_elicitation(
+                event.request_id, ELICITATION_DECLINE, None, person=False
+            )
+        finally:
+            turn.slot.append(
+                "error",
+                _bg_tasks.WAKE_DECLINE_NOTICE,
+                "msg msg-err",
+                meta={HOST_DECLINE_CAUSE_META_KEY: DENY_CAUSE_BOT_WAKE_NO_ASKER},
+            )
+            await _bg_tasks.tell_linked_thread(turn.state, turn.slot, turn.session_key)
         return
     await _put_elicitation(turn.state, turn.slot, turn.session_key, turn.client, event, identity)
 

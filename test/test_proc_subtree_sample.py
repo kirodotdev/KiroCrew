@@ -525,17 +525,21 @@ class TestHostParentMap:
         not cost the whole map."""
         if not platform_compat.IS_LINUX:
             pytest.skip("/proc parent map is Linux-only")
-        import builtins
-
-        real_open = builtins.open
+        real_os = os
         gone = str(os.getpid())
 
-        def flaky_open(path, *args, **kwargs):  # type: ignore[no-untyped-def]
-            if path == f"/proc/{gone}/stat":
-                raise OSError("vanished")
-            return real_open(path, *args, **kwargs)
+        class _FlakyOs:
+            """The compatibility layer's ``os`` with one ``stat`` gone; the stdlib ``os`` stays unpatched."""
 
-        monkeypatch.setattr(builtins, "open", flaky_open)
+            def open(self, path, *args, **kwargs):  # type: ignore[no-untyped-def]
+                if path == f"/proc/{gone}/stat":
+                    raise OSError("vanished")
+                return real_os.open(path, *args, **kwargs)
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(real_os, name)
+
+        monkeypatch.setattr(platform_compat, "os", _FlakyOs())
         table = platform_compat.proc_child_map()
         assert table is not None
         assert os.getpid() not in table.get(os.getppid(), [])

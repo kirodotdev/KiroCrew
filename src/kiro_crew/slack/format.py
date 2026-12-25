@@ -100,7 +100,11 @@ _MAX_FILE_FIELD_CHARS = 300
 def _fence_fold(ch: str) -> str:
     """*ch* as the marker matcher's normalized view spells it (see ``_marker_spans``)."""
     from kiro_crew.context import _MULTIBYTE_TABLE, _is_marker_ignorable
+    from kiro_crew.context_assembly.markers import _VIEW_CONTROL_RE
 
+    if _VIEW_CONTROL_RE.match(ch):
+        # ``drop_controls`` leaves these out of the view.
+        return ""
     if ch.isascii():
         return ch
     folded = ""
@@ -148,7 +152,7 @@ def _neutralize_fence_markers(text: str) -> str:
     # module initialization; these helpers run only after startup.
     from kiro_crew.context import _apply_marker_spans, _marker_spans, _merge_overlapping_spans
 
-    spans = _marker_spans(text, (_FENCE_MARKER_RE,))
+    spans = _marker_spans(text, (_FENCE_MARKER_RE,), drop_controls=True)
     floor = 0
     extended: list[tuple[int, int]] = []
     for start, end in spans:
@@ -1293,30 +1297,6 @@ def _convert_mermaid(text: str) -> str:
 SLACK_MSG_LIMIT = 3900
 TRUNCATION_NOTICE = "\n\n⚠️ _Response truncated (Slack message limit)_"
 CONTINUATION = "\n\n_(continued…)_"
-
-# Inline thinking tags that some models embed in text
-_THINKING_TAG_RE = re.compile(
-    r"<(?:thinking|antml:thinking)>.*?</(?:thinking|antml:thinking)>",
-    re.DOTALL,
-)
-
-
-def strip_thinking_tags(text: str, *, strip_whitespace: bool = True) -> tuple[str, str]:
-    """Strip inline <thinking> tags from text.
-
-    Returns (cleaned_text, extracted_thinking).
-    """
-    thinking_parts: list[str] = []
-    for m in _THINKING_TAG_RE.finditer(text):
-        # Extract content between tags
-        block = m.group(0)
-        inner = re.sub(r"^<[^>]+>|<[^>]+>$", "", block).strip()
-        if inner:
-            thinking_parts.append(inner)
-    cleaned = _THINKING_TAG_RE.sub("", text)
-    if strip_whitespace:
-        cleaned = cleaned.strip()
-    return cleaned, "\n\n".join(thinking_parts)
 
 
 def split_message(text: str, limit: int = SLACK_MSG_LIMIT) -> list[str]:

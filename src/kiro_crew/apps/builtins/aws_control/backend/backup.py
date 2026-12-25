@@ -1000,7 +1000,7 @@ def make_job_runner(sdk: Any, kind: str) -> Any:
         # act on, and picking one would be acting on an account nobody named.
         if not account:
             raise RuntimeError("this backup run names no account; nothing was sent to AWS")
-        if not (account.isdigit() and len(account) == 12):
+        if not (account.isascii() and account.isdigit() and len(account) == 12):
             raise RuntimeError(
                 "this backup run does not name an account id; nothing was sent to AWS"
             )

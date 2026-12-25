@@ -22,9 +22,18 @@ from kiro_crew.slack.gateway import GatewayOrchestrator
 from kiro_crew.testing.wait import finished, until_parked
 
 
+def _cfg(stub: list[str]) -> SimpleNamespace:
+    """A config whose read found both files whole, as ``live.load_last_valid`` checks."""
+    return SimpleNamespace(
+        mcp_gateway=SimpleNamespace(stub_servers=list(stub)),
+        _base_unreadable=False,
+        _overlay_unreadable=False,
+    )
+
+
 def _orch(stub: list[str]) -> GatewayOrchestrator:
     orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
-    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=list(stub)))
+    orch._cfg = _cfg(stub)
     orch._mcp_gateway_manager = None
     orch._mcp_gateway_pending = None
     orch.dashboard_state = SimpleNamespace(_mcp_gateway_manager=None)
@@ -500,7 +509,7 @@ async def test_a_sharing_apply_restarts_the_set_served_once_it_holds_the_lock(
     await until_parked(lock)  # the apply waits on the lock
     # What the watch's stub apply leaves behind while it holds the lock: the
     # edited set in config, a broker it started, and that set served.
-    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=["alpha-mcp", "beta-mcp"]))
+    orch._cfg = _cfg(["alpha-mcp", "beta-mcp"])
     orch._mcp_gateway_manager = MagicMock(name="watch-broker")
     orch._mcp_stub_servers_started = frozenset({"alpha-mcp", "beta-mcp"})
     lock.release()

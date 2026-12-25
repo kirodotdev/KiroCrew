@@ -25,7 +25,7 @@ HOLD = "fork PR into a non-default base needs maintainer review"
 FORK_LANES = (
     ("Internal Content Scan", "internal-content-scan-pr-"),
     ("Opus 5.5 Review", "opus-pr-"),
-    ("GPT 6.1 Review", "gpt-pr-"),
+    ("GPT 6.2 Review", "gpt-pr-"),
     ("Design Review", "design-pr-"),
     ("UX Review", "ux-pr-"),
     ("First Principles Review", "first-principles-pr-"),

@@ -51,6 +51,9 @@ export interface ChatConfig {
   showTurnStats: boolean
   sendOnEnter: SendMode
   collapseAllSteps: boolean
+  /** Draw the agent's `section_marker` rows as labelled dividers. Default false:
+   *  the divider is opt-in. */
+  showSectionMarkers: boolean
   confirmCloseSession: boolean
   simplifiedToolNames: boolean
   tagColumnsEnabled: boolean
@@ -114,6 +117,11 @@ export interface ChatConfig {
    *  true. When false neither page listens for it; the panel's toggle button,
    *  its keyboard shortcut and the phone's finger drag are unchanged. */
   sidePanelSwipe: boolean
+  /** Desktop: a plain click on the session list row of the chat already open
+   *  shows or hides the side panel (lib/reclickPanelToggle). Default true. When
+   *  false the row withholds it (`RowStatus.reclickOff`); the panel's toggle
+   *  button and its keyboard shortcut are unchanged. */
+  sidePanelReclick: boolean
   /** How many lines a session card's title may wrap onto before it is cut
    *  off. 1 (the default) keeps the single-line ellipsis. */
   sessionTitleLines: CardLineCount
@@ -196,7 +204,7 @@ const LS_KEY = 'mc-chat-config'
  *  it. The sidebar's view toggle persists this flag BEFORE creating its first
  *  column, so a deliberate board user always has an explicit `true` stored and
  *  is unaffected by the default. */
-const DEFAULTS: ChatConfig = { historyExpanded: true, showTimestamps: true, showTurnStats: true, sendOnEnter: 'enter', collapseAllSteps: true, confirmCloseSession: false, simplifiedToolNames: true, contentWidth: 'compact', widenTables: false, codeWrap: 'auto', tagColumnsEnabled: false, fileChipStyle: 'expanded', followUpLayout: 'scroll', streamMode: 'smooth', showContextPct: false, showContextTokens: false, pinLastPrompt: true, hideEmptyFolderBody: false, countSubfolderContents: false, hideEmptyFolders: false, sidebarClickOpensTab: false, spellcheck: true, arrowKeyPromptHistory: true, inlineMarkdown: false, optimizeBeforeSend: false, showOptimizePrompt: true, showFullPastes: false, fencePastedCode: true, toolCallsStartExpanded: false, reasoningStartsExpanded: false, doubleClickToEdit: false, scrollOnSend: true, dimInactivePanes: true, minimapSide: 'left', messageFontSize: DEFAULT_MESSAGE_FONT_SIZE, fullTitlesOnScroll: false, needsMeHoverCard: true, sidePanelSwipe: true, sessionTitleLines: 1, sessionPreviewLines: 1, showAgentNameOnCards: true, compactSessionCards: false }
+const DEFAULTS: ChatConfig = { historyExpanded: true, showTimestamps: true, showTurnStats: true, sendOnEnter: 'enter', collapseAllSteps: true, showSectionMarkers: false, confirmCloseSession: false, simplifiedToolNames: true, contentWidth: 'compact', widenTables: false, codeWrap: 'auto', tagColumnsEnabled: false, fileChipStyle: 'expanded', followUpLayout: 'scroll', streamMode: 'smooth', showContextPct: false, showContextTokens: false, pinLastPrompt: true, hideEmptyFolderBody: false, countSubfolderContents: false, hideEmptyFolders: false, sidebarClickOpensTab: false, spellcheck: true, arrowKeyPromptHistory: true, inlineMarkdown: false, optimizeBeforeSend: false, showOptimizePrompt: true, showFullPastes: false, fencePastedCode: true, toolCallsStartExpanded: false, reasoningStartsExpanded: false, doubleClickToEdit: false, scrollOnSend: true, dimInactivePanes: true, minimapSide: 'left', messageFontSize: DEFAULT_MESSAGE_FONT_SIZE, fullTitlesOnScroll: false, needsMeHoverCard: true, sidePanelSwipe: true, sidePanelReclick: true, sessionTitleLines: 1, sessionPreviewLines: 1, showAgentNameOnCards: true, compactSessionCards: false }
 
 const clampMessageFontSize = (n: number): number =>
   Math.max(MIN_MESSAGE_FONT_SIZE, Math.min(MAX_MESSAGE_FONT_SIZE, Math.round(n)))
@@ -220,6 +228,7 @@ export function loadChatConfig(): ChatConfig {
     if (!(cfg.contentWidth in CONTENT_WIDTH)) cfg.contentWidth = 'compact'
     if (typeof cfg.widenTables !== 'boolean') cfg.widenTables = false
     if (!VALID_CODE_WRAPS.has(cfg.codeWrap)) cfg.codeWrap = 'auto'
+    if (typeof cfg.showSectionMarkers !== 'boolean') cfg.showSectionMarkers = false
     // Map legacy fileChipStyle values onto the current set:
     //   'tooltip'                                 → 'minimal'
     //   'pebble' / 'full' / 'compact'             → 'expanded'
@@ -256,6 +265,7 @@ export function loadChatConfig(): ChatConfig {
     if (typeof cfg.fullTitlesOnScroll !== 'boolean') cfg.fullTitlesOnScroll = false
     if (typeof cfg.needsMeHoverCard !== 'boolean') cfg.needsMeHoverCard = true
     if (typeof cfg.sidePanelSwipe !== 'boolean') cfg.sidePanelSwipe = true
+    if (typeof cfg.sidePanelReclick !== 'boolean') cfg.sidePanelReclick = true
     // Coerced, not trusted: anything but 1, 2 or 3 would pick no clamp class
     // and leave the card's text unbounded.
     if (!isCardLineCount(cfg.sessionTitleLines)) cfg.sessionTitleLines = 1
@@ -440,8 +450,8 @@ export interface DashboardConfig {
   restore_window_minutes: number
   merge_queued_messages: boolean
   default_memory_mode: MemoryMode
-  /** The approval mode the owner's plain New chat opens on (`dashboard.default_approval_mode`). */
-  default_approval_mode?: 'normal' | 'trust_reads' | 'trust'
+  /** The All chats mode (`dashboard.default_approval_mode`); `off` opens new chats on Normal. */
+  default_approval_mode?: 'off' | 'normal' | 'trust_reads' | 'approve_for_me' | 'trust'
   /** New chats start in conductor mode where it is offered (`dashboard.new_chat_crew_mode`). */
   new_chat_crew_mode?: boolean
   /** New chats open in the previous chat's working directory (`dashboard.new_chat_previous_project`). */

@@ -58,7 +58,7 @@ def e2e_state(tmp_path, monkeypatch):
     monkeypatch.setitem(
         ws_event_scope._declared_cache,
         _APP,
-        (time.monotonic(), True, frozenset({"slots", "refresh"})),
+        (time.monotonic(), True, frozenset({"slots", "refresh"}), False, None),
     )
     st = _make_state(tmp_path)
     st._slots_broadcast_interval = 0.0

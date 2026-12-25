@@ -8,7 +8,7 @@
  * reassigned, src/i18n/dynamicKeys.test.ts allows L's assembled key only in
  * a .test. file.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -25,6 +25,7 @@ import { TAB_ID } from '../api/tabId'
 import { _resetViewedThreadForTests } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
 import { GuideProvider } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
 import GuideLayer, { stepCaution } from './GuideLayer'
 import type { GuideStepPlan } from './guideActions'
 import GuideOfferCard from './GuideOfferCard'
@@ -76,6 +77,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
     </Provider>,
   )
 }
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })

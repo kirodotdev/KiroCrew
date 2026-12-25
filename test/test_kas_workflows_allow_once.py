@@ -56,7 +56,10 @@ async def _router_with_step(mode: list[str]):
     router = make_router(audit=lambda **_k: None)
     name_chat_session(router)
     router.note_chat_session(
-        "chat-1", None, mode=lambda: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1",
+        None,
+        mode=lambda _: (mode[0], mode[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     rt = FakeRuntime()
     sink = router.sink_for(rt)
@@ -115,7 +118,7 @@ async def _site_grant_use(router, rt, sink, params, mode):
 async def _site_mode_sweep(router, rt, sink, params, mode):
     await _ask(router, rt, sink, 1, params)
     mode[0] = "trust"
-    await router.recheck_pending()
+    await router.recheck_pending({"chat-1"})
     await _answer_if_held(router, 1, "always")
 
 
@@ -149,9 +152,11 @@ async def test_no_path_answers_a_step_tool_allow_always(shape, site):
 
 @pytest.mark.parametrize(
     # An unreadable command is refused by the chat turn's gate before any card
-    # (test_an_unreadable_command_is_never_auto_approved_under_trust).
+    # (test_an_unreadable_command_is_never_auto_approved_under_trust), and so is
+    # an over-cap title on a call that names no tool, by its tool-name check
+    # (test_kas_workflows_step_tool_name.py).
     "shape",
-    ["over-cap-command", "over-cap-tool-id", "over-cap-title"],
+    ["over-cap-command", "over-cap-tool-id"],
 )
 @pytest.mark.asyncio
 async def test_an_always_with_no_grant_key_is_one_call_and_says_so(shape):

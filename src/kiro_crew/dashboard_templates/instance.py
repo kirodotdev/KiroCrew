@@ -34,8 +34,8 @@ instance version ambiguous -- two different pages would both have been "version 
 a client that caches by version would keep serving the page it was told was replaced.
 
 **An edit that breaks the format is refused, not stored.** Every write runs the same
-:func:`~kiro_crew.dashboard_templates.manifest.parse_manifest` and
-``check_parity`` the registry runs, so a page binding a field its manifest does not
+:func:`~kiro_crew.dashboard_templates.manifest.parse_checked` (``parse_manifest`` and
+``check_parity``) the registry runs, so a page binding a field its manifest does not
 declare never becomes a version. :data:`STATE_ERROR` is therefore about a record that
 was damaged or hand-edited after it landed, which is a real state a reader must be able
 to see, not a shape this module will write.
@@ -77,10 +77,12 @@ from kiro_crew.crew_log.entry_types import (
 from kiro_crew.crew_log.store import log_exception_text
 from kiro_crew.dashboard_templates import catalog, instance_read
 from kiro_crew.dashboard_templates.manifest import (
+    MAX_FIELDS,
     ManifestError,
-    check_parity,
+    parse_checked,
     parse_manifest,
 )
+from kiro_crew.dashboard_templates.shown import shown
 from kiro_crew.lock_deadline_record import try_lock_at_deadline
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform_compat import (
@@ -847,6 +849,37 @@ def default_instance(slug: str, *, for_package: bool = False) -> Instance | None
     )
 
 
+#: The stored key that keeps a manifest's field order when it declares more than
+#: :data:`MAX_FIELDS` fields. Records are written with ``sort_keys``, which puts
+#: ``fields`` in alphabetical order, while :func:`parse_manifest` keeps the first
+#: ``MAX_FIELDS`` in manifest order; without this a re-read would keep other fields
+#: than the catalog showed. Written only past the ceiling, so other records are
+#: byte-for-byte what they were.
+_FIELD_ORDER_KEY: Final[str] = "field_order"
+
+
+def _field_order(manifest: Mapping[str, Any]) -> list[str] | None:
+    """The manifest's field names in order, when it has more than the ceiling."""
+    fields = manifest.get("fields")
+    if isinstance(fields, dict) and len(fields) > MAX_FIELDS:
+        return [str(name) for name in fields]
+    return None
+
+
+def _in_field_order(manifest: dict[str, Any], order: Any) -> dict[str, Any]:
+    """*manifest* with its ``fields`` put back in the stored *order*.
+
+    A name the order does not list keeps its place after the listed ones, and a
+    listed name the manifest lacks is skipped, so a hand-edited record still reads.
+    """
+    fields = manifest.get("fields")
+    if not isinstance(fields, dict) or not isinstance(order, list):
+        return manifest
+    ordered = {name: fields[name] for name in order if isinstance(name, str) and name in fields}
+    ordered.update((name, spec) for name, spec in fields.items() if name not in ordered)
+    return {**manifest, "fields": ordered}
+
+
 def _read_record(slug: str) -> dict[str, Any] | None:
     """The stored record, or ``None`` when there is none to read.
 
@@ -874,8 +907,7 @@ def _state_of(template_id: str, copied_version: int, manifest: Any, html: str) -
     first and the registry is not consulted for it.
     """
     try:
-        parsed = parse_manifest(manifest)
-        check_parity(parsed, html)
+        parse_checked(manifest, html)
     except ManifestError as exc:
         return STATE_ERROR, f"the stored copy no longer loads: {exc}"
     try:
@@ -884,14 +916,14 @@ def _state_of(template_id: str, copied_version: int, manifest: Any, html: str) -
         # The copy is complete and still renders -- nothing is missing from it -- but it
         # cannot be compared against or refreshed from its source, which is
         # precisely what the frame's stale band exists to say.
-        return STATE_STALE, f"template {template_id!r} is no longer in the registry"
+        return STATE_STALE, f"template {shown(template_id)} is no longer in the registry"
     if current.version > copied_version:
         return (
             STATE_STALE,
-            f"template {template_id!r} is now version {current.version}; "
+            f"template {shown(template_id)} is now version {current.version}; "
             f"this copy is version {copied_version}",
         )
-    return STATE_LIVE, f"copied from {template_id!r} version {copied_version}"
+    return STATE_LIVE, f"copied from {shown(template_id)} version {copied_version}"
 
 
 def read(slug: str) -> Instance:
@@ -935,7 +967,7 @@ def _instance_from_raw(slug: str, raw: dict[str, Any] | None) -> Instance:
             manifest={},
             state=STATE_ERROR,
             state_reason=(
-                f"the record is schema {raw.get('schema')!r}, and this gateway reads "
+                f"the record is schema {shown(raw.get('schema'))}, and this gateway reads "
                 f"schema {SCHEMA_VERSION}"
             ),
             updated_ms=0,
@@ -949,6 +981,7 @@ def _instance_from_raw(slug: str, raw: dict[str, Any] | None) -> Instance:
     html = html if isinstance(html, str) else ""
     manifest = raw.get("manifest")
     manifest = manifest if isinstance(manifest, dict) else {}
+    manifest = _in_field_order(manifest, raw.get(_FIELD_ORDER_KEY))
     version = raw.get("instance_version")
     version = version if isinstance(version, int) and version > 0 else 0
     if not version or not template_id:
@@ -1152,8 +1185,7 @@ def _check(manifest: Any, html: str) -> dict[str, Any]:
             f"the page is {size} bytes, over the {MAX_INSTANCE_HTML_BYTES}-byte ceiling"
         )
     try:
-        parsed = parse_manifest(manifest)
-        check_parity(parsed, html)
+        parsed = parse_checked(manifest, html)
     except ManifestError as exc:
         raise InstanceRefused(f"this page and manifest do not load: {exc}") from None
     if parsed.source not in RENDERABLE_SOURCES:
@@ -1251,6 +1283,9 @@ def _commit(
             else None
         ),
     }
+    order = _field_order(stored_manifest)
+    if order is not None:
+        payload[_FIELD_ORDER_KEY] = order
     body = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     if pinned is not None:
         # The versions subdirectory is opened from the pinned page directory, so it
@@ -1631,6 +1666,7 @@ def rollback(slug: str, to_version: int, *, session_id: str = "") -> Instance:
         manifest = payload.get("manifest")
         if not isinstance(html, str) or not isinstance(manifest, dict):
             raise InstanceError(f"instance version {to_version} holds no page to restore")
+        manifest = _in_field_order(manifest, payload.get(_FIELD_ORDER_KEY))
         checked = _check(manifest, html)
         # The version's own page comes back with it: a package version restores its
         # pinned package; a template version (an old one included) restores the
@@ -1727,12 +1763,13 @@ class Preview:
         *member* is the exact crew name the link opens; a staged page is stored per
         slug and the slug alone does not name a crewmate.
         """
-        declared = self.manifest.get("fields")
+        names = [str(n) for n in d] if isinstance(d := self.manifest.get("fields"), dict) else []
         return {
             "template_id": self.template_id,
             "template_version": self.template_version,
             "title": str(self.manifest.get("title") or ""),
-            "fields": sorted(declared) if isinstance(declared, dict) else [],
+            "fields": sorted(names[:MAX_FIELDS]),  # the parser loads only these
+            "left_out_count": max(len(names) - MAX_FIELDS, 0),
             "html_bytes": len(self.html.encode("utf-8")),
             "staged_ms": self.staged_ms,
             "preview_url": preview_url(member),
@@ -1803,6 +1840,9 @@ def stage_preview(
             "manifest": staged_manifest,
             "staged_ms": staged_ms,
         }
+        order = _field_order(staged_manifest)
+        if order is not None:
+            payload[_FIELD_ORDER_KEY] = order
         _write(
             instance_dir(slug),
             _PREVIEW_FILE,
@@ -1859,6 +1899,7 @@ def staged_preview(slug: str) -> Preview | None:
     manifest = raw.get("manifest")
     if not isinstance(html, str) or not isinstance(manifest, dict):
         return None
+    manifest = _in_field_order(manifest, raw.get(_FIELD_ORDER_KEY))
     staged_ms = int(raw["staged_ms"])
     template = raw.get("template")
     template = template if isinstance(template, dict) else {}

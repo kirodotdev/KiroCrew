@@ -13,6 +13,7 @@ from builtin_adoption_shipped_pins import SHIPPED_PINS
 
 import kiro_crew
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
+from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 from kiro_crew.apps.builtin_adoption_pins import load_adoption_pins, parse_adoption_pins
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -727,12 +728,19 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ),
         ({"permissions": {"pullRequests": True}}, {}, {"app.json permissions.pullRequests": 97}),
         ({"permissions": {"pullRequests": "true"}}, {}, {}),
+        ({"permissions": {"hosts": True}}, {}, {"app.json permissions.hosts": 105}),
+        ({"permissions": {"hosts": "true"}}, {}, {}),
         (
             {},
             {
                 "backend/_host.py": "async def f(ctx, url):\n    return await ctx.source.pull_request(url)\n"
             },
             {"ctx.source": 97},
+        ),
+        (
+            {},
+            {"backend/_host.py": "async def f(ctx):\n    return await ctx.hosts.list()\n"},
+            {"ctx.hosts": 105},
         ),
         (
             {},
@@ -1251,7 +1259,7 @@ def test_the_pin_tool_keeps_level_one_for_a_tree_without_newer_seams(monkeypatch
     assert _measure_tree(monkeypatch, tmp_path, tool, {}, 1)["minAppSdkLevel"] == 1
 
 
-@pytest.mark.parametrize("level", [0, 99])
+@pytest.mark.parametrize("level", [0, APP_SDK_LEVEL + 1])
 def test_the_pin_tool_refuses_a_level_this_build_cannot_run_before_any_git_call(monkeypatch, level):
     tool = _pin_tool(monkeypatch)
     cloned = []

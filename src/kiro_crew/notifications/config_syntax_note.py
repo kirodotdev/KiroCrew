@@ -33,11 +33,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sys
+from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
-from kiro_crew.config import live
+from kiro_crew.config import live, syntax_report
+from kiro_crew.config.resolution import NOT_UTF8_NOTICE
 from kiro_crew.config.syntax_report import ConfigSyntaxError, find_config_syntax_errors
+from kiro_crew.dashboard.source_providers.adf import _md_inline_code
 from kiro_crew.notifications.bus import NotificationPayload
 
 logger = logging.getLogger(__name__)
@@ -52,19 +57,48 @@ def report_to_terminal(errors: list[ConfigSyntaxError]) -> None:
     """Print each error to stderr and log it at WARNING."""
     for err in errors:
         text = err.explain()
-        logger.warning("%s", text)
+        logger.warning("%s", text, extra={NOT_UTF8_NOTICE: err.not_utf8 is not None})
         print(f"WARNING: {text}", file=sys.stderr, flush=True)
+    # The live watcher does not repeat these on the terminal.
+    live.watch().start_reported = frozenset(str(e.not_utf8) for e in errors if e.not_utf8)
 
 
 def _title(errors: list[ConfigSyntaxError]) -> str:
     names = " and ".join(err.path.name for err in errors)
     has, is_ = ("has", "is") if len(errors) == 1 else ("have", "are")
+    not_utf8 = [err.not_utf8 is not None for err in errors]
+    if all(not_utf8):
+        return f"{names} {is_} not UTF-8 text and {is_} ignored"
+    if any(not_utf8):
+        return f"{names} cannot be read and {is_} ignored"
     return f"{names} {has} a syntax error and {is_} ignored"
+
+
+def _code_paths(text: str, paths: Iterable[Path | None]) -> str:
+    """*text* with each of *paths* that holds a backslash set as Markdown code.
+
+    The bell renders a body as Markdown, where a backslash before punctuation is an
+    escape, so a bare ``C:\\work\\me\\.kiro\\crew\\config.json`` shows without the
+    backslash before ``.kiro``. A code span shows its text as written, and the bell's
+    one-line preview drops only its backticks. A path with no backslash, as on POSIX,
+    is left as it is. The longest path is matched first, so ``config.json.bak`` is not
+    cut at ``config.json``.
+    """
+    names = sorted(
+        dict.fromkeys(str(p) for p in paths if p is not None and "\\" in str(p)),
+        key=len,
+        reverse=True,
+    )
+    if not names:
+        return text
+    return re.sub("|".join(map(re.escape, names)), lambda m: _md_inline_code(m.group(0)), text)
 
 
 def note_body(errors: list[ConfigSyntaxError]) -> str:
     """The bell note's body: one paragraph per line, since the bell renders Markdown."""
-    return "\n\n".join(err.explain().replace("\n", "\n\n") for err in errors)
+    return "\n\n".join(
+        _code_paths(err.explain(), (err.path, err.backup)).replace("\n", "\n\n") for err in errors
+    )
 
 
 class NoteNotSaved(RuntimeError):
@@ -161,16 +195,22 @@ async def ring_for_refused_save(state: Any) -> bool:
         return False
 
 
-def tear_body(tear: tuple[str, ...]) -> str:
-    """The live note's body: one paragraph per torn file, then what that means now."""
-    return "\n\n".join(
-        (
-            *tear,
-            "Kiro Crew keeps running on the settings it has loaded, so the edit "
-            "you saved is not applied yet. The file is left as you saved it.",
-            "To fix it: correct the file and save it again. The change applies "
-            "within a few seconds, with no restart.",
-        )
+def tear_body(tear: tuple[str, ...], paths: tuple[Path, ...]) -> str:
+    """The live note's body: one paragraph per torn file, then what that means now.
+
+    *paths* are the config files the watcher's sentences name (:func:`_code_paths`).
+    """
+    return _code_paths(
+        "\n\n".join(
+            (
+                *tear,
+                "Kiro Crew keeps running on the settings it has loaded, so the edit "
+                "you saved is not applied yet. The file is left as you saved it.",
+                "To fix it: correct the file and save it again. The change applies "
+                "within a few seconds, with no restart.",
+            )
+        ),
+        paths,
     )
 
 
@@ -202,8 +242,11 @@ async def publish_tear(state: Any, tear: tuple[str, ...], booted_on_torn: bool =
 
 
 async def _live_note(state: Any, tear: tuple[str, ...]) -> bool:
+    paths = await asyncio.to_thread(
+        lambda: (syntax_report.config_path(), syntax_report.config_local_path())
+    )
     return await _ring(
         state,
         title="A config file does not parse; your last edit is not applied",
-        body=tear_body(tear),
+        body=tear_body(tear, paths),
     )

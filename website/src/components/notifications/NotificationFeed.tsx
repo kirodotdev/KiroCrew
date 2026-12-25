@@ -2,9 +2,9 @@ import { safeSetItem } from '../../utils/safeStorage'
 import { useState, useMemo, useCallback, useEffect, useRef, type ReactNode } from 'react'
 import { Bell, BellOff, Check, CheckCheck, Layers, X } from 'lucide-react'
 import { motion, useReducedMotion } from 'framer-motion'
-import { useNavigate } from 'react-router-dom'
 import { shallowEqual } from 'react-redux'
 import { useGuardedLeave } from '../NavigationLeaveGuard'
+import { useOpenNoteLink } from './openNoteLink'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { clearNotifications, ackAllNotifications, deleteNotification, decideApprovalRow, dismissLocalApprovalRow, approvalMarks, rowPhase } from '../../store/notificationsSlice'
 import { api } from '../../api/client'
@@ -25,7 +25,9 @@ import NotificationCard, { CARD_RADIUS, type NotificationCardAction } from './No
 import { CrewmateNoteFace, CrewmateNoteLabel, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
 import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationClearButton'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
-
+import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
+import { sessionAllowLabel } from '../chat-input/sessionAllow'
+import { SessionRiskLine } from '../HighRiskLine'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -195,7 +197,8 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     return map
   }, [filtered])
 
-  const navigate = useNavigate()
+  // A note's link navigates as written; a local chat link selects its session first.
+  const openNoteLink = useOpenNoteLink()
   // Same gate as the detail panel: a note's action button navigates away from
   // whatever page the feed is floating over, and the ask belongs in front of the
   // handler rather than around its navigate call.
@@ -656,7 +659,9 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 const settled = retired || (n.kind === 'approval' && dismissFailed)
                 const panelBorder = silenced || settled ? 'border-l-muted' : prio === 'critical' ? 'border-l-danger' : km.borderColor
                 const promptChannel = promptTsSet.has(n.ts) && n.channel && n.source
-                  ? { channel: n.channel, label: `${n.source} / ${n.channel.startsWith(`${n.source}.`) ? n.channel.slice(n.source.length + 1) : n.channel}` }
+                  // The Crew API channel carries every connected app's notes under a
+                  // per-grant source id, which names no one: name the channel instead.
+                  ? { channel: n.channel, label: n.channel === CREW_API_CHANNEL ? i18nT('pages.settings.notificationsPanel.channel_crew_api') : `${n.source} / ${n.channel.startsWith(`${n.source}.`) ? n.channel.slice(n.source.length + 1) : n.channel}` }
                   : null
                 // Inline actions: approval approve/reject, plus generic
                 // actions that render only with a safe dashboard-internal url
@@ -665,7 +670,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // offers no Approve or Reject; opening it leads to that card.
                 // A decided stored note whose DELETE failed is settled too:
                 // its controls are withdrawn and its notice says why it stayed.
-                const isApproval = n.kind === 'approval' && !n.acked && !n.crew_member && phase === 'live'
+                const isApproval = n.kind === 'approval' && !n.acked && !n.crew_member && !n.deny_override && phase === 'live'
                 // A persisted row is untrusted: a truthy non-string body must
                 // not reach the renderer, its raw fallback, or the flattener.
                 const { title, body } = noteText(n)
@@ -678,7 +683,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                   .filter(a => typeof a?.id === 'string' && typeof a?.label === 'string' && typeof a?.url === 'string')
                   .map(a => ({ ...a, label: noteActionLabel(n, a), safeUrl: safeInternalUrl(a.url) }))
                   .filter(a => a.safeUrl)
-                const approveLabel = i18nT('components.notifications.notificationFeed.approve')
+                const approveLabel = sessionAllowLabel(n.session_allow) || i18nT('components.notifications.notificationFeed.approve')
                 const rejectLabel = i18nT('components.notifications.notificationFeed.reject')
                 // A settled row (retired, or decided with a failed DELETE) has
                 // no Approve/Reject to retry with, so a retryable failure from
@@ -699,11 +704,15 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // makes the lines wrap, so nothing is clipped, clamped or
                 // hidden. One definition for both variants: the mac card's
                 // own excerpt is a two-line clamp, so it takes this instead.
+                // A spawn's reason, whole, ahead of the body: the title names the task only.
+                const approvalReason = n.kind === 'approval' && typeof n.approval_reason === 'string' ? n.approval_reason : ''
                 const approvalBody = n.kind === 'approval' ? (
                   <div className={`msg-content text-[12px] text-muted break-words ${mac ? 'mt-1 leading-snug' : 'mt-1'}`} data-testid="approval-body">
+                    {approvalReason && <p data-testid="approval-reason" className="text-warn break-words">{approvalReason}</p>}
                     <MessageErrorBoundary rawContent={bodyText}>
                       <MarkdownRenderer content={bodyText} readOnlyCode />
                     </MessageErrorBoundary>
+                    {isApproval && <SessionRiskLine sessionAllow={n.session_allow} className="mt-1 text-[12px]" />}
                   </div>
                 ) : undefined
                 // Outside the row's Clickable in both variants: that control is
@@ -792,7 +801,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     { id: 'approve', label: approveLabel, tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
                     { id: 'reject', label: rejectLabel, tone: 'danger' as const, onClick: () => resolveApprovalNote(n, 'reject') },
                   ] : []),
-                  ...urlActions.map(a => ({ id: a.id, label: a.label, tone: 'text' as const, onClick: () => leave(() => navigate(a.safeUrl!), a.safeUrl!) })),
+                  ...urlActions.map(a => ({ id: a.id, label: a.label, tone: 'text' as const, onClick: () => leave(() => openNoteLink(a.safeUrl!), a.safeUrl!) })),
                 ]
                 // An expanded stack gets a header row above its newest note,
                 // as macOS Notification Center does: who sent it on the left,
@@ -906,6 +915,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                         {member ? <CrewmateNoteFace member={member} size={18} fallback={kindIcon} /> : kindIcon}
                         <div className="flex-1 min-w-0">
                           {member && <CrewmateNoteName member={member} title={title} className="block text-[11px] text-muted truncate leading-tight" />}
+                          {!member && crewApiAppOf(n) && <div className="block text-[11px] text-muted truncate leading-tight" title={crewApiAppOf(n)}>{i18nT('components.notifications.notificationCard.from_app', { name: crewApiAppOf(n) })}</div>}
                           <div className={`text-[13px] font-semibold truncate leading-tight ${silenced ? 'text-muted font-normal' : 'text-text-strong'}`}>{title}</div>
                           {approvalBody ?? (
                             <div className="text-[12px] text-muted mt-0.5 truncate">{stripMd(bodyText).slice(0, 80)}</div>
@@ -955,7 +965,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                               key={a.id}
                               type="button"
                               className={`${actionBtn} text-text`}
-                              onClick={e => { e.stopPropagation(); leave(() => navigate(a.safeUrl!), a.safeUrl!) }}
+                              onClick={e => { e.stopPropagation(); leave(() => openNoteLink(a.safeUrl!), a.safeUrl!) }}
                             >{a.label}</button>
                           ))}
                           <span className="flex-1" />

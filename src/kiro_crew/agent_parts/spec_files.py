@@ -209,8 +209,9 @@ def _atomic_json_write(path: Path, data: dict) -> None:
     file keeps its owner bits and loses every group/other bit). An agent spec
     is where the vault's secrets are projected for kiro-cli -- a pre-registered
     ``oauth.clientSecret``, remote ``headers`` credentials -- and kiro-cli runs
-    as the same user, so no reader needs more. On Windows
-    ``fchmod_safe`` is a no-op and the file inherits the directory's ACL.
+    as the same user, so no reader needs more. On Windows ``fchmod_safe`` is a
+    no-op, so the temp file gets an owner-only DACL
+    (``platform_compat.restrict_to_owner``) before any content is written.
     """
     if _declined_foreign_spec_write(path):
         raise SharedAgentHomeRefused(
@@ -242,6 +243,14 @@ def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if not platform_compat.IS_POSIX:
+                # Owner-only DACL on the still-empty temp, the step
+                # atomic_write(restrict_to_owner=True) takes, so the projected
+                # secrets never sit under the folder's inherited ACL. Inside
+                # the with, so a failure closes the descriptor before the
+                # unlink below; it refuses the write rather than publishing a
+                # readable spec.
+                platform_compat.restrict_to_owner(tmp_name)
             try:
                 mode = stat.S_IMODE(path.stat().st_mode) & 0o700
             except FileNotFoundError:

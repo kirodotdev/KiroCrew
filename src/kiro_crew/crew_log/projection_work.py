@@ -24,6 +24,7 @@ from kiro_crew.work_vocab import (
     WorkBoardItem,
     WorkBoardView,
     coerce_ask,
+    coerce_deliverables,
     coerce_discussion,
     coerce_retired_bindings,
     verdict_after_report,
@@ -131,6 +132,7 @@ _WORK_BASELINE_FIELDS: Final[tuple[str, ...]] = (
     "pr",
     "ask",
     "discussion",
+    "deliverables",
 )
 
 
@@ -400,7 +402,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         for name in _WORK_BASELINE_FIELDS:
             if name in data:
                 item[name] = _work_field(name, data[name])
-        for held in ("ask", "discussion", "pending_wake_at"):
+        for held in ("ask", "discussion", "pending_wake_at", "deliverables"):
             if item.get(held) is None:
                 # Held only while set, as the store's record holds it.
                 item.pop(held, None)
@@ -598,6 +600,12 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
                 item[held] = value
             else:
                 item.pop(held, None)
+        # The entry carries the item's WHOLE list, and a report without one keeps it:
+        # a report adds deliverables, it never clears them.
+        if "deliverables" in data:
+            rows = _work_field("deliverables", data["deliverables"])
+            if rows:
+                item["deliverables"] = rows
         item["last_report_at"] = _work_stamp(data.get("last_report_at"), stamp_ms)
         # The hub's clock at filing, carried only by a report ingested from a peer;
         # every report replaces it, and it is held only while set.
@@ -664,14 +672,20 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
 #: stands, folded from the reports it filed. ``_peer_ids`` holds the peer event ids
 #: filed, oldest first (the newest is the pull cursor), a progress replacing the
 #: progress before it as on the peer (``_peer_tail_progress``); ``_peer_skipped``
-#: sums the places those filings said could not be filed.
-_WORK_PEER_KEYS: Final[tuple[str, ...]] = ("_peer_ids", "_peer_skipped", "_peer_tail_progress")
+#: sums the places those filings said could not be filed; ``_peer_deliverable_seq``
+#: is the highest peer deliverable row ``seq`` they took.
+_WORK_PEER_KEYS: Final[tuple[str, ...]] = (
+    "_peer_ids",
+    "_peer_skipped",
+    "_peer_tail_progress",
+    "_peer_deliverable_seq",
+)
 
 
 def _work_peer_report(item: dict[str, Any], data: Mapping[str, Any]) -> bool:
     """Fold an ingested report's peer fields; ``False`` when its peer event id is
     already filed on this binding, so the repeat is skipped whole. A report with
-    neither field (every local report) changes nothing here."""
+    none of them (every local report) changes nothing here."""
     peer_id = data.get("peer_event_id")
     if isinstance(peer_id, str) and 0 < len(peer_id) <= TEXT_LIMIT:
         ids: list[str] = item.get("_peer_ids") or []
@@ -696,6 +710,9 @@ def _work_peer_report(item: dict[str, Any], data: Mapping[str, Any]) -> bool:
     skipped = data.get("peer_skipped")
     if isinstance(skipped, int) and not isinstance(skipped, bool) and skipped > 0:
         item["_peer_skipped"] = item.get("_peer_skipped", 0) + min(skipped, WORK_EVENT_LIMIT)
+    taken = data.get("peer_deliverable_seq")
+    if isinstance(taken, int) and not isinstance(taken, bool) and taken > 0:
+        item["_peer_deliverable_seq"] = max(item.get("_peer_deliverable_seq", 0), taken)
     return True
 
 
@@ -751,6 +768,8 @@ def _work_field(name: str, value: Any) -> Any:
         return coerce_ask(value)
     if name == "discussion":
         return coerce_discussion(value)
+    if name == "deliverables":
+        return coerce_deliverables(value) or None
     if name == "reason":
         return _work_reason(value)
     if name in ("wake_at", "pending_wake_at"):

@@ -287,6 +287,10 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     native_subagent_output_tail,
     request_slot_origin,
 )
+from kiro_crew.dashboard.state_parts.slot_ladder import (  # noqa: E402,F401 -- re-exported; see state_parts
+    init_ladder_fields,
+    retry_wait,
+)
 from kiro_crew.dashboard.state_parts.slot_list_hold import (  # noqa: E402,F401 -- re-exported; see state_parts
     _SLOT_LIST_PARTIAL_DEADLINE_S,
 )
@@ -397,6 +401,7 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (  # noqa: E402,F401
     chat_message_frame,
     chat_message_note,
     durable_row_count,
+    holds_conversation,
     is_interruption_stale,
     is_model_unavailable_row,
     is_quiet_end_row,

@@ -12,7 +12,6 @@ app-specific fields.
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import re
 import sys  # noqa: F401 -- callers patch manifest.sys.platform, which PlatformConfig reads
@@ -260,6 +259,7 @@ _CRON_FIELD_JSON_TYPES = {
     "timeout_secs": "a whole number of seconds",
     "strict_schedule": "a boolean",
     "auto_pause_after_failures": "a whole number of failed runs",
+    "alert_after_failures": "a whole number of failed runs",
 }
 
 #: Refusal for a manifest that schedules ``crons`` without the ``permissions.cron``
@@ -768,14 +768,14 @@ class AppManifest:
             if not overlay.id:
                 errors.append("ui overlay missing required field: id")
                 continue
-            if not _OVERLAY_SLUG_RE.match(overlay.id):
+            if not _OVERLAY_SLUG_RE.fullmatch(overlay.id):
                 errors.append(f"ui overlay id must be kebab-case: {overlay.id!r}")
             if overlay.id in seen_overlay_ids:
                 errors.append(f"ui overlay duplicate id: {overlay.id!r}")
             seen_overlay_ids.add(overlay.id)
             if not overlay.replaces:
                 errors.append(f"ui overlay {overlay.id!r} missing required field: replaces")
-            elif not _OVERLAY_SLUG_RE.match(overlay.replaces):
+            elif not _OVERLAY_SLUG_RE.fullmatch(overlay.replaces):
                 errors.append(
                     f"ui overlay {overlay.id!r}: replaces must be kebab-case: "
                     f"{overlay.replaces!r}"
@@ -828,7 +828,10 @@ class AppManifest:
             from kiro_crew.cron import is_valid_skip_date, is_valid_timezone
             from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
             from kiro_crew.cron_service.fields import validate_create_timeouts
-            from kiro_crew.cron_service.model import validate_auto_pause_after_failures
+            from kiro_crew.cron_service.model import (
+                validate_alert_after_failures,
+                validate_auto_pause_after_failures,
+            )
         for cron in self.crons:
             if not cron.name:
                 errors.append("cron entry missing required field: name")
@@ -887,6 +890,11 @@ class AppManifest:
             if cron.auto_pause_after_failures is not None:
                 try:
                     validate_auto_pause_after_failures(cron.auto_pause_after_failures)
+                except ValueError as exc:
+                    errors.append(f"cron entry {cron.name!r}: {exc}")
+            if cron.alert_after_failures is not None:
+                try:
+                    validate_alert_after_failures(cron.alert_after_failures)
                 except ValueError as exc:
                     errors.append(f"cron entry {cron.name!r}: {exc}")
             if cron.enabled_type_invalid:
@@ -1498,7 +1506,7 @@ NODE_ENTRY_POINT_SUFFIXES: tuple[str, ...] = (".js", ".mjs", ".cjs")
 
 #: The suffix the backend spawn launches as a shell script (``backend.type:
 #: "exec"`` chooses the same branch by declaration, and so does an extensionless
-#: executable whose first line is a shebang naming no ``python``).
+#: file whose first line is a shebang naming no ``python``).
 SHELL_ENTRY_POINT_SUFFIX = ".sh"
 
 
@@ -1513,28 +1521,29 @@ def spawn_launches_entry_point_as_python(manifest: AppManifest, app_root: Path) 
     transport block after the launch is built) -- and a node or shell child gets
     none of the three: its dependencies land beside it, unreachable. Mirrors the
     spawn's own dispatch (``_start_app_backend_body``, ``_is_shell_entry``): an
-    explicit ``backend.type`` of ``node`` or ``exec``, a node suffix, or ``.sh``
-    is not Python; an extensionless EXECUTABLE whose first line is a shebang
-    naming no ``python`` is a shell launcher; everything else -- ``.py``, a dotted
+    explicit ``backend.type`` alone decides, and only ``node`` and ``exec`` are
+    not Python. With none, a node suffix or ``.sh`` is not Python; an
+    extensionless file whose first line is a shebang naming no ``python`` is a
+    shell launcher, executable or not; everything else -- ``.py``, a dotted
     file name such as ``server.main``, an extensionless script the spawn feeds
     to the interpreter -- is Python. Asked of the tree the spawn will resolve
-    the name under, like :func:`file_entry_point_refusal`; an extensionless
-    entry that is not there yet is judged by name alone.
+    the name under; an extensionless entry :func:`file_entry_point_refusal`
+    refuses, one that is not there yet included, is judged by name alone.
     """
     entry_point = manifest.backend.entryPoint
-    if manifest.backend.type in ("node", "exec"):
-        return False
+    if manifest.backend.type:
+        return manifest.backend.type not in ("node", "exec")
     if entry_point.endswith(NODE_ENTRY_POINT_SUFFIXES) or entry_point.endswith(
         SHELL_ENTRY_POINT_SUFFIX
     ):
         return False
     if "." in entry_point.rsplit("/", 1)[-1]:
         return True
-    entry = app_root / entry_point
+    # Never open what the spawn would refuse: a FIFO with no writer blocks the open.
+    if file_entry_point_refusal(entry_point, app_root):
+        return True
     try:
-        if not os.access(entry, os.X_OK):
-            return True
-        with open(entry, "rb") as fh:
+        with open(app_root / entry_point, "rb") as fh:
             first_line = fh.readline(256)
     except OSError:
         return True

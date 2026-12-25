@@ -23,7 +23,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
+from kiro_crew.dashboard.slot_queue_repository import stamp_live_sender
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
@@ -50,6 +52,9 @@ DELIVERED_STEERED = "steered"
 DELIVERED_REQUEUED = "requeued"
 NOT_DELIVERED = "unavailable"
 QUEUE_FULL = "queue_full"
+#: A cron steer the turn did not take, whose chat's audience changed while it was
+#: being sent: delivered nowhere, so the caller does not fall back either.
+DROPPED_AUDIENCE_CHANGED = "dropped_audience_changed"
 
 
 @dataclass(frozen=True)
@@ -82,10 +87,41 @@ class Origin:
     #: A peer's queue-or-run delivery of a held steer its turn outlived: a queue
     #: entry goes to the HEAD, ahead of messages queued meanwhile.
     at_head: bool = False
+    #: The text is not the owner's (a chat app's sender): its turn starts as a
+    #: Dashboard card's does, taking no YOLO or Trust grant, and a queue entry
+    #: carries the card mark so its drain does the same.
+    untrusted: bool = False
+    #: A peer's delivery that starts a turn now or is not delivered: it never joins
+    #: the queue, ahead of or behind anything, so no later drain starts it.
+    start_only: bool = False
+    #: The caller slot key the gateway resolved for this live send
+    #: (``refuse_caller_identity``). It reaches the turn the send starts, the steer it
+    #: makes or, for the chat's verified creator (``background_tasks.creator_vouches``),
+    #: the entry it queues (``slot_queue_repository.LIVE_SENDER_KEY``): in memory only.
+    caller_key: str = ""
+    #: The owner's crew did not write the text, so its turn, and the running turn it steers,
+    #: takes no chat mode (``deny_override.opener_is_outside``): it came through a channel
+    #: from someone the gateway did not prove to be the owner (``channel_host.deliver``: a
+    #: listed sender, a crew teammate, the host's note of such a post), or a session whose
+    #: own turn takes none sent it (``outside_text.sender_is_outside``).
+    outside_text: bool = False
+    #: The host owner's own words, verified by the gateway that posted them for the
+    #: owner (a Bot's home channel post, ``channel_host.bot_messaging_boot``): the
+    #: turn it starts now, or the running turn it steers, carries the owner's
+    #: provenance, as text the owner types into the chat does, so it follows the
+    #: chat's own approval mode. A queue entry carries no such mark, so its drain
+    #: runs it as any peer's.
+    owner: bool = False
 
 
-def cron(label: str) -> Origin:
-    return Origin(ORIGIN_CRON, label=label)
+def cron(label: str, *, steer: bool = False) -> Origin:
+    """A cron job's notification.
+
+    *steer* asks a running turn to take the text now (``ctx.notify(steer=True)``);
+    a turn that cannot take it gets it queued as without it, and an idle slot is
+    unaffected.
+    """
+    return Origin(ORIGIN_CRON, label=label, steer=steer)
 
 
 def peer(
@@ -96,6 +132,11 @@ def peer(
     mark: str = "",
     entry: object = None,
     at_head: bool = False,
+    untrusted: bool = False,
+    start_only: bool = False,
+    caller_key: str = "",
+    outside_text: bool = False,
+    owner: bool = False,
 ) -> Origin:
     """A peer session's text.
 
@@ -104,9 +145,26 @@ def peer(
     makes the one queue-or-run delivery itself (``steer=False``). *sender* is the
     peer's session key, read only to link the turn the text starts to the sender's.
     *at_head* (``steer=False`` only) queues the entry at the head of the queue.
+    *untrusted* (``steer=False`` only) runs the text as an untrusted turn.
+    *start_only* (``steer=False`` only) starts the turn on an idle slot or answers
+    :data:`NOT_DELIVERED`; it never queues, so the caller's checks are the last.
+    *caller_key* is the sender's gateway-resolved slot key (:attr:`Origin.caller_key`).
+    *outside_text* marks text the owner's crew did not write (:attr:`Origin.outside_text`).
+    *owner* marks the host owner's own verified words (:attr:`Origin.owner`).
     """
     return Origin(
-        ORIGIN_PEER, steer=steer, sender=sender, held=held, mark=mark, entry=entry, at_head=at_head
+        ORIGIN_PEER,
+        steer=steer,
+        sender=sender,
+        held=held,
+        mark=mark,
+        entry=entry,
+        at_head=at_head,
+        untrusted=untrusted,
+        start_only=start_only,
+        caller_key=caller_key,
+        outside_text=outside_text,
+        owner=owner,
     )
 
 
@@ -191,12 +249,16 @@ async def deliver(
     automation wake is steered into the turn (its row is the same nudge row,
     written by ``steer_into_running_turn``), and a cron, app or resource message is queued
     behind it with a ``queued`` card, so an injection never starts a second
-    turn.
+    turn. A cron message whose origin asks to steer is steered into the turn
+    instead, and queued as above when the turn cannot take it.
 
     An automation wake that brings *start_turn* starts its own turn: an idle slot
     returns ``await start_turn()`` as is (the starter's own answer, not a
     ``DELIVERED_*`` value; *text* is unused), and a running slot returns
     :data:`NOT_DELIVERED` with nothing written, so the sender may steer it instead.
+    On an idle slot whose queue already holds entries the queue drains first, so
+    the wake never runs ahead of an older entry; when that drain starts a turn the
+    wake is answered as on a running slot.
     An idle automation wake without one returns :data:`NOT_DELIVERED`.
 
     *admission* is the containment snapshot the caller's gate held: the steer
@@ -213,6 +275,8 @@ async def deliver(
             state, slot, text, origin, admission, queue_meta, relay_meta, author
         )
     if origin.kind == ORIGIN_AUTOMATION and start_turn is not None:
+        if not slot.running and slot._queue:
+            await _drain_idle_queue(state, slot)
         return NOT_DELIVERED if slot.running else await start_turn()
     if slot.running:
         return await _deliver_running(state, slot, text, origin, admission, evict_oldest)
@@ -307,6 +371,63 @@ async def _deliver_running(
         if outcome == STEER_REQUEUED:
             return DELIVERED_REQUEUED
         return NOT_DELIVERED
+    if origin.kind == ORIGIN_CRON and origin.steer:
+        from kiro_crew.dashboard import session_control as _sc
+        from kiro_crew.dashboard.chat_delivery import (
+            STEER_REQUEUED,
+            STEER_STEERED,
+            steer_into_running_turn,
+        )
+
+        # Not the person's text: no human stamp, no person sound, and injected
+        # text, so a turn it later runs as sends it as context. The containment
+        # is taken here, before the steer can suspend, so a requeue compares the
+        # audience at delivery with this one and not with none.
+        sent_under = admission if admission is not None else _sc.containment_meta(state, slot)
+        outcome = await steer_into_running_turn(
+            state,
+            slot,
+            text,
+            user_origin=False,
+            automation_origin=True,
+            admission=sent_under,
+            text_injected=True,
+            wire_automation=True,
+        )
+        if outcome == STEER_STEERED:
+            return DELIVERED_STEERED
+        if outcome == STEER_REQUEUED:
+            return DELIVERED_REQUEUED
+        # The steer's suspension may have outlived an audience change (a mirror
+        # linked meanwhile, which also drops a requeued copy): the text is not
+        # delivered anywhere, as the queue's admission sweep would decide.
+        now = _sc.containment_snapshot(state, slot, on_probe_failure=True)
+        changed = _sc.newly_held_constraints(now, sent_under)
+        if changed:
+            # Never silent, as the admission sweep's drop is not: a notice here, and
+            # the route answers the cron with a refusal and audits it.
+            from kiro_crew.dashboard import gateway_notice as gn
+
+            _change = _sc.describe_containment_change(
+                changed, mirror_unverified=bool(now.get("mirror_unverified"))
+            )
+            slot.append(
+                "notice",
+                # The admission sweep's own notice, so the transcript reads one way.
+                f"⚠ Queued message dropped: {_change} after it was queued, so the "
+                "authorization that admitted it no longer holds.",
+                "msg msg-info",
+                meta=gn.gateway_notice_meta(
+                    gn.GATEWAY_NOTICE_QUEUED_MESSAGE_DROPPED, change=_change, from_session=1
+                ),
+            )
+            logger.info("cron steer for slot %s dropped: newly held %s", slot.key, changed)
+            return DROPPED_AUDIENCE_CHANGED
+        # The turn could not take it, or ended meanwhile: deliver it as a plain
+        # notification, which picks idle or running again.
+        return await deliver(
+            state, slot, text, cron(origin.label), admission=admission, evict_oldest=evict_oldest
+        )
     return _queue_entry(state, slot, text, origin, admission, evict_oldest)
 
 
@@ -450,6 +571,9 @@ async def _deliver_peer(
 ) -> str:
     """A peer's text: the steer arm when asked, else queue or run it.
 
+    On an idle slot whose queue already holds entries the text queues behind
+    them and the queue drains, so it never runs ahead of an older entry.
+
     The steer writes the ``user`` steer row; the queue-or-run path writes the
     ``user`` row a queued or started send gets. ``user_origin=False`` on both, so
     a peer never inherits the person's exemption from the drain's linked drop.
@@ -470,12 +594,19 @@ async def _deliver_peer(
             steer_into_running_turn,
         )
 
+        if origin.outside_text:
+            from kiro_crew.dashboard.deny_override import note_steer
+
+            # Before the steer's own first wait, as it marks the other texts it takes.
+            note_steer(slot, loop_wake=False, state=state, outside_text=True)
         outcome = await steer_into_running_turn(
             state,
             slot,
             text,
-            user_origin=False,
-            automation_origin=True,
+            # The owner's own words keep the owner's running turn as typed text does.
+            user_origin=origin.owner,
+            owner_origin=origin.owner,
+            automation_origin=not origin.owner,
             admission=admission,
             relay_meta=relay_meta,
             author=author,
@@ -483,18 +614,47 @@ async def _deliver_peer(
             delivery_id=origin.held or None,
             held_key=origin.mark,
             held_entry=origin.entry,
+            sender_key=origin.caller_key,
         )
         if outcome == STEER_STEERED:
             return DELIVERED_STEERED
         if outcome == STEER_REQUEUED:
             return DELIVERED_REQUEUED
         return NOT_DELIVERED
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.chat_runner import _run_chat
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
     from kiro_crew.tracing import steps as trace_steps
 
     async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
-        await _run_chat(run_state, run_slot, prompt, _sound_automation=True)
+        if origin.untrusted:
+            await _run_chat(run_state, run_slot, prompt, _sound_automation=True, _card_origin=True)
+        elif origin.owner:
+            # The owner's own words: a turn of the chat's mode, as a typed send's.
+            await _run_chat(
+                run_state,
+                run_slot,
+                prompt,
+                _directive_user_origin=True,
+                _directive_owner_origin=True,
+            )
+        else:
+            await _run_chat(
+                run_state,
+                run_slot,
+                prompt,
+                _sound_automation=True,
+                _live_sender_key=origin.caller_key,
+                _outside_text=origin.outside_text,
+            )
 
+    if origin.start_only:
+        from kiro_crew import crew_pause
+
+        # Checked with no await before the run arm below, which then cannot queue.
+        if slot.running or crew_pause.holds_slot(slot):
+            return NOT_DELIVERED
+    ids_before = {item["id"] for item in slot._queue}
     # The turn this starts, now or at its drain, links to the sender's (tracing/steps.py).
     with trace_steps.sending(origin.sender) as sender_meta:
         started = slot.enqueue_or_run_prompt(
@@ -505,9 +665,62 @@ async def _deliver_peer(
                 **(queue_meta or {}),
                 **sender_meta,
                 SOUND_AUTOMATION_META_KEY: True,
+                **({CARD_ORIGIN_META_KEY: True} if origin.untrusted else {}),
+                **({OUTSIDE_TEXT_META_KEY: True} if origin.outside_text else {}),
             },
             relay_meta=relay_meta,
             author=author,
             at_head=origin.at_head,
+            behind_waiting=not origin.start_only,
         )
+    if not started and creator_vouches(state, slot, origin.caller_key):
+        for queue_id in {item["id"] for item in slot._queue} - ids_before:
+            stamp_live_sender(slot, queue_id, origin.caller_key)
+    if not started and not slot.running:
+        started = await drain_behind_waiting(state, slot, ids_before)
     return DELIVERED_TURN if started else DELIVERED_QUEUED
+
+
+async def drain_behind_waiting(
+    state: "DashboardState", slot: "_ChatSlot", ids_before: set[str]
+) -> bool:
+    """Drain an idle *slot* whose queue a text just joined; whether that text started.
+
+    *ids_before* are the queue ids from before ``enqueue_or_run_prompt(...,
+    behind_waiting=True)`` queued the text. The text joined entries already
+    waiting on this idle slot, such as a held steer a failed turn handed on, and
+    the drain starts the oldest of them first. The drain can pass every entry
+    ahead (unsent restored cards, dropped admissions) and start this one, which
+    then counts as started.
+    """
+    own_ids = {item["id"] for item in slot._queue} - ids_before
+    if not own_ids:
+        return False
+    return not own_ids.isdisjoint(await _drain_idle_queue(state, slot))
+
+
+async def _drain_idle_queue(state: "DashboardState", slot: "_ChatSlot") -> list[str]:
+    """Start the queued head of an idle *slot*, under its lock, if a drain may run now.
+
+    Returns the ids of the queue entries the started turn consumed (none when
+    nothing started).
+    """
+    from kiro_crew.dashboard.chat_runner import (
+        _STARTED_QUEUE_IDS,
+        _start_next_queued_turn,
+        idle_slot_admits_drain,
+    )
+
+    started_ids: list[str] = []
+    async with slot._lock:
+        if slot.executor == "remote" or not idle_slot_admits_drain(state, slot):
+            return started_ids
+        collecting = _STARTED_QUEUE_IDS.set(started_ids)
+        slot._turn_admission_reserved = True
+        try:
+            await _start_next_queued_turn(state, slot)
+        finally:
+            slot._turn_admission_reserved = False
+            _STARTED_QUEUE_IDS.reset(collecting)
+            state.push_slots_update()
+    return started_ids

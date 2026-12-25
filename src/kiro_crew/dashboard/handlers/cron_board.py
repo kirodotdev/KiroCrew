@@ -35,6 +35,7 @@ from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401 -- a h
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.usage_limit_cron_hold import usage_limit_wait
 from kiro_crew.validation import MAX_SHORT_STRING
 
 from ._shared import guard_owner_surface_routes, read_bounded_json
@@ -111,6 +112,17 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     def _r(text: str) -> str:
         # The two redaction passes every free-text field below goes through.
         return redact_credentials(redact_exfiltration_urls(text)[0])[0]
+
+    def _deny_allows(job: Any) -> list[dict[str, str]]:
+        # The rule key goes back verbatim, as Remove sends it; the label is redacted.
+        from kiro_crew.dashboard.cron_deny_allow import rule_label, verified_allows
+
+        return [{"rule": k, "label": _r(rule_label(k))} for k in verified_allows(job)]
+
+    def _deny_work(job: Any) -> str:
+        from kiro_crew.dashboard.cron_deny_allow import work_digest
+
+        return work_digest(job)
 
     def _result_text(text: str) -> str:
         # The credential pass over the whole text, through the display redaction's
@@ -209,7 +221,11 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
 
     def _build() -> str:
         from kiro_crew.cron_service.auto_vouch import withheld_note
+        from kiro_crew.cron_service.mcp_check import McpCheck, missing_mcp_servers
+        from kiro_crew.dashboard import crew_api_schedule_runs
 
+        # One read of each MCP source for the whole list.
+        mcp_check = McpCheck()
         data = [
             {
                 "id": j.id,
@@ -228,6 +244,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # only one a consumer here wants. Host-written at creation, so an
                 # app cannot claim another app's jobs by supplying it.
                 "app": app_owner_name(j.created_by) or None,
+                # A Crew API schedule: its run reads none of the chat, model, approval,
+                # minimal-context or channel settings, so the job form leaves them out.
+                "crew_api_schedule": crew_api_schedule_runs.is_schedule_job(j),
                 # Whether the USER paused this job, as opposed to execution pausing
                 # it after repeated failures. Both land as `enabled=False`, so
                 # `enabled` alone cannot tell them apart -- and the difference is the
@@ -310,6 +329,14 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # A cron expression that matches no calendar date (`0 0 31 2 *`):
                 # saved as given, so the page says the job never runs.
                 "never_runs": never_fires(j.schedule),
+                # The MCP servers and sign-ins the job needs that its agent lacks
+                # (cron_service/mcp_check), or None: the row names them. `code` is
+                # one of mcp_check's fixed reason codes, which the page translates.
+                "mcp_missing": [
+                    {"server": _r(m.server), "reason": _r(m.reason), "code": m.code}
+                    for m in missing_mcp_servers(j, mcp_check)
+                ]
+                or None,
                 # Why `next_run_ts` may sit later than the schedule says: a job
                 # that keeps failing with auto-pause off (or a raised limit) backs
                 # off, and compute_next_run_ts already returns the shifted time.
@@ -342,6 +369,11 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                     _redacted_grant_map(j.secret_env_pending) if _owner_view else None
                 ),
                 "secret_env_pending_ts": (j.secret_env_pending_ts or None) if _owner_view else None,
+                # The deny rules the owner allowed for this job, owner-only like the
+                # grants: only a list whose pin verifies, so a planted one shows nothing.
+                "deny_rule_allows": (_deny_allows(j) if _owner_view else None),
+                # What an allow sends back: the version of the job the owner saw.
+                "deny_rule_work": (_deny_work(j) if _owner_view else None),
                 "last_result": _result_text(j.last_result or "") or None,
                 # When `last_result` was produced (epoch), so a notification can
                 # tell whether the job's result is still the one it carries.
@@ -352,9 +384,58 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # Epoch time a claimed run starts executing, while it waits out
                 # its jitter: `is_running` is true and nothing has run yet.
                 "waiting_until": live[j.id][3],
+                # The last run met a spent usage limit (a wait, not a failure),
+                # and the reset it still waits for, if ahead.
+                "usage_limit_held": usage_limit_wait(j, now)[0],
+                "usage_limit_held_until": usage_limit_wait(j, now)[1],
             }
             for j in jobs
         ]
+        from kiro_crew.preflight import has_host_sign_in
+
+        # Only an edition with a host sign-in holds a run for it, so only there
+        # does a row carry the job's switch and whether its last run was held.
+        # A reminder is delivered before the hold, so its row carries neither.
+        # Held is the stored outcome alone, so the held run never reads as a
+        # failure until the next run, whether the wait is turned off or the
+        # person signs in again. Waiting is a held run whose wait is on while
+        # the sign-in still reads expired: once the person signs in again the
+        # row stops waiting at once, not at the next run. A probe with no
+        # answer keeps it waiting, and one still running after
+        # ``has_host_sign_in`` waited its bound is not waited for again, so a
+        # listing pays that bound at most once. A schedule that never fires
+        # is not waiting for anything, so Never runs wins over the wait. With
+        # ``cron.sign_in_notice`` off the owner
+        # chose not to hear of the wait, so a held run shows as the error it
+        # is stored as, neither held nor waiting.
+        host_sign_in = has_host_sign_in()
+        if host_sign_in:
+            from kiro_crew.config import KiroCrewConfig
+            from kiro_crew.config import live as live_config
+            from kiro_crew.preflight import host_sign_in_expired_now, host_sign_in_probe_pending
+
+            notice = (live_config.snapshot() or KiroCrewConfig.load()).cron.sign_in_notice
+            still_expired: bool | None = None
+            probed = False
+            for row, j in zip(data, jobs):
+                if j.notify_only:
+                    continue
+                row["wait_for_host_sign_in"] = j.wait_for_host_sign_in is not False
+                held = bool(
+                    notice
+                    and j.last_status == "error"
+                    and j.last_error_kind == "host_sign_in_held"
+                    and not j.script
+                    and not j.command
+                )
+                waits = held and row["wait_for_host_sign_in"] and not row["never_runs"]
+                if waits and not probed:
+                    still_expired = (
+                        None if host_sign_in_probe_pending() else host_sign_in_expired_now()
+                    )
+                    probed = True
+                row["host_sign_in_held"] = held
+                row["host_sign_in_waiting"] = waits and still_expired is not False
         if job_id is not None:
             return json.dumps(data[0])
         return json.dumps(
@@ -363,6 +444,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "server_tz": _r(tz_name or "") or None,
                 "default_tz": _r(default_tz),
                 "host_tz": _r(host_tz) or None,
+                "host_sign_in": host_sign_in,
             }
         )
 

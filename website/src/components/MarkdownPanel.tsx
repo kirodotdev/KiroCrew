@@ -9,7 +9,8 @@ import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { useConfirm } from './ConfirmDialog'
 import Clickable from './Clickable'
-import { formatCommentsMessage, instructionDraftKeyFor, type InlineComment } from './CommentOverlay'
+import { formatCommentsMessage, instructionDraftKeyFor, REVEAL_COMMENT_ROW_EVENT, type InlineComment } from './CommentOverlay'
+import { FOLDER_BODY_COLLAPSE_MS } from './FolderBody'
 import { useImageBoxDraft, useImageBoxHost } from './useImageBoxComments'
 import { ImageCommentCtx, popoverBesideBox, type PlainRect } from '../utils/imageComments'
 import SelectionToolbar, { type SelectionAction, type SelectionComposer } from './SelectionToolbar'
@@ -37,6 +38,7 @@ import { findCoords, findUniqueCoords, resolveSourcePos, selectedMarkdownSource,
 import { useMarkdownPanelEditAtLine } from './useMarkdownPanelEditAtLine'
 import { FindHighlightCtor, cssHighlights, FIND_HL_SUPPORTED, useMarkdownPanelFind } from './useMarkdownPanelFind'
 import { useMarkdownPanelDisk, useMarkdownPanelDiff } from './useMarkdownPanelDisk'
+import { invalidateFileDiffs } from './largeDiff/fileDiffQueries'
 
 export { breadcrumbSegments, FileHeaderBreadcrumb, OverflowMenu, type BreadcrumbSegment } from './MarkdownPanelHeader'
 export { findCoords, resolveSourcePos, topVisibleSourceLine } from './markdownPanelSourcePos'
@@ -107,6 +109,8 @@ interface Props {
    *  cleared while the chat send path would silently refuse the message.
    *  Defaults true for embeddings without a chat send path. */
   connected?: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
   onRefresh?: (filePath: string) => Promise<void>
   reserveWidth?: number
   /** Restored file-tab preference. Undefined allows the initial modified-file
@@ -221,7 +225,7 @@ export interface MarkdownPanelHandle {
   requestNavigate: (nav: (stillClean: () => boolean) => void) => void
 }
 
-export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPanel({ filePath, content, binary, partial, placeholder, onContentChange, onDiskContent, onSave, onClose, liveWatch, onSubmitComments, connected = true, onRefresh, reserveWidth, initialDiffMode, readOnly = false, onDiffModeChange, embedded, active = true, savedBaseline, revealLine, onRevealConsumed, browserRail, railOpen, onRailToggle, scrollMemoryKey, onFolderOpen, onFileOpen, onPopout, onLastCopyChange }: Props, ref) {
+export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPanel({ filePath, content, binary, partial, placeholder, onContentChange, onDiskContent, onSave, onClose, liveWatch, onSubmitComments, connected = true, connecting = false, onRefresh, reserveWidth, initialDiffMode, readOnly = false, onDiffModeChange, embedded, active = true, savedBaseline, revealLine, onRevealConsumed, browserRail, railOpen, onRailToggle, scrollMemoryKey, onFolderOpen, onFileOpen, onPopout, onLastCopyChange }: Props, ref) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const ime = useImeGuard()
   const qc = useQueryClient()
@@ -372,10 +376,17 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // a chat-slot switch unmounts the whole tab body. A pending line reveal is
   // an explicit scroll target that outranks memory, so its presence at first
   // ready suppresses the restore for this mount; recording continues.
+  // The file's view is built the first time this panel is shown, then kept. A
+  // chat switch mounts every file tab of the chat it lands on, and the view
+  // parses and renders the whole file: for a file of a few MB that is seconds
+  // of work for a tab behind another tab, or in a panel that is closed. The
+  // panel itself still mounts, so its close guard asks as before.
+  const [viewBuilt, setViewBuilt] = useState(active)
+  if (active && !viewBuilt) setViewBuilt(true)
   const scrollMemory = useScrollMemory(
     scrollMemoryKey,
     sidePanelScrollRef,
-    content !== '',
+    viewBuilt && content !== '',
     { suppressRestore: !!revealLine },
   )
   const fullscreenPreviewRef = useRef<HTMLDivElement>(null)
@@ -400,30 +411,33 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // move into the ⋯ menu to keep each row within its two-control cap.
   const compactHeader = canEditRich
   // A text diff needs the file as text. The content-backed rich types (json,
-  // csv, html, ...) are text with a viewer on top, so they diff like code; only
-  // the byte-backed ones have no text to diff. A wtdiff tab opens locked to
-  // diff mode, so a type that cannot diff must not reach it: it would render
-  // neither the diff nor its viewer.
-  const canTextDiff = !BYTE_BACKED_FILE_TYPES.has(fileType)
-  useEffect(() => { if (!canTextDiff) setDiffMode(false) }, [canTextDiff])
+  // csv, html, ...) are text with a viewer on top, so they diff like code. The
+  // byte-backed ones have no text in the buffer: their diff is the gateway's
+  // paged view (media, table or extracted text), so every type can reach diff
+  // mode, a wtdiff tab included, and `canTextDiff` picks the engine only.
+  // Bytes that never decoded have no text to pair either: the gateway's paged
+  // view (an archive listing, a hex dump) is their diff.
+  const undecodedBytes = !!binary && !BYTE_BACKED_FILE_TYPES.has(fileType)
+  const canTextDiff = !BYTE_BACKED_FILE_TYPES.has(fileType) && !undecodedBytes
   // The verdict can arrive AFTER mount: a restored cold tab renders with
   // `binary` undefined and gets it from the hydration read, so the initializer
   // above is not the only entry point. Neither a source diff nor an edit buffer
   // means anything for bytes that were never decoded.
-  const showBinaryCard = !!binary && !BYTE_BACKED_FILE_TYPES.has(fileType)
-  const wasBinaryCardRef = useRef(showBinaryCard)
+  // The card stands in for the preview only: in diff mode the paged view shows
+  // those bytes' diff instead, and nothing ever edits them.
+  const showBinaryCard = undecodedBytes && !diffMode
+  const wasBinaryRef = useRef(undecodedBytes)
   useEffect(() => {
-    const wasShowing = wasBinaryCardRef.current
-    wasBinaryCardRef.current = showBinaryCard
-    if (!showBinaryCard) {
+    const wasBinary = wasBinaryRef.current
+    wasBinaryRef.current = undecodedBytes
+    if (!undecodedBytes) {
       // Bytes that decoded after all: a code file's default view IS the editor and
       // `canPreview` renders no Edit toggle for it, so a stale false strands the tab.
-      if (wasShowing) setEditing(!readOnly && !isMarkdown && !isRichType)
+      if (wasBinary) setEditing(!readOnly && !isMarkdown && !isRichType)
       return
     }
-    setDiffMode(false)
     setEditing(false)
-  }, [showBinaryCard, isMarkdown, isRichType, readOnly])
+  }, [undecodedBytes, isMarkdown, isRichType, readOnly])
   const find = useMarkdownPanelFind({ active, editing, diffMode, isMarkdown, fullscreen, content, previewRef, fullscreenPreviewRef })
   const { findOpen, closeFind } = find
 
@@ -440,7 +454,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   useEffect(() => { onLastCopyChange?.(lastCopy) }, [lastCopy, onLastCopyChange])
 
 
-  const { diffData, diffChecking, diffQueryError, originalContent, comparedContent, gitPatch, diffUnavailable, diffViewShown, zeroDiff, zeroDiffText, diffErrorText, diffNoBaselineText, reportLiveDiffDegraded } =
+  const { diffData, diffChecking, diffQueryError, originalContent, comparedContent, gitPatch, diffUnavailable, diffViewShown, zeroDiff, zeroDiffText, diffErrorText, diffNoBaselineText, liveDiffTooLargeText, liveDiffRefused, reportLiveDiffDegraded, pagedDiffPath, pagedDiffView, gatewayPairPath } =
     useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partial, editing, dirty, diffMode, content, initialDiffMode, onDiffModeChange, setDiffMode, diskTickRef, diffStartTickRef, patchOwedTick, qc })
   // The buffer is on screen as the editor or a preview: the binary card, the
   // zero-diff and diff-unavailable notices and the diff view each replace it.
@@ -462,9 +476,12 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // lose, and a failed gateway read or write is what the agent can diagnose).
   // The save failure itself is always OFF: by definition the buffer holds the
   // edits that were NOT persisted.
-  const panelNotices = (partialSaveBlocked || partialPreview || saveError || actionError || knowledge.queryError || artifactState.queryError || diffQueryError) ? (
+  // The paged diff reads the whole file from the gateway, so the cap on the
+  // editor buffer says nothing about what the user is looking at.
+  const partialSaveNotice = partialSaveBlocked && !pagedDiffPath
+  const panelNotices = (partialSaveNotice || partialPreview || saveError || actionError || knowledge.queryError || artifactState.queryError || diffQueryError) ? (
     <div className="flex flex-col gap-1.5">
-      {partialSaveBlocked && <div role="status" className="text-[12px] text-muted" data-testid="markdown-panel-partial-notice">{i18nT('components.markdownPanel.partial_copy_cannot_save', { reason: partialReason(partialSaveBlocked) })}</div>}
+      {partialSaveNotice && <div role="status" className="text-[12px] text-muted" data-testid="markdown-panel-partial-notice">{i18nT('components.markdownPanel.partial_copy_cannot_save', { reason: partialReason(partialSaveBlocked) })}</div>}
       {/* A missing file's banner already names the partial copy and its cause. */}
       {partialPreview && !lastCopy && <div role="status" className="text-[12px] text-muted" data-testid="markdown-panel-partial-notice">{i18nT('components.markdownPanel.partial_copy_preview', { reason: partialReason(partialPreview) })}</div>}
       {/* No hand-off: the editor buffer holds the unsaved edits this save failed to write. */}
@@ -512,13 +529,21 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     } finally { setRefreshing(false) }
   }, [filePath, onRefresh, refreshing, dirty, readFromDisk, applyDiskRead, reportActionError, setMissingOnDisk])
 
+  /** Which close is current. Each guardedClose takes the next number, and a
+   *  confirmed Cancel, a path change or an unmount moves it on: a close still
+   *  waiting on the disk that sees another number was replaced (by a newer
+   *  close, a discard, another file or no panel at all) and stops, leaving the
+   *  decision to whatever replaced it. */
+  const closeGenRef = useRef(0)
+  useEffect(() => () => { closeGenRef.current++ }, [filePath])
+
   // Discard pending edits (matches the artifact detail page's Cancel button).
   // Re-reads the file from disk into the buffer, clearing dirty. Confirms first
   // because edits are gone for good. Only markdown-ish files have a preview to
   // return to; code files stay in source mode (Cancel just discards edits).
   // Also gates Cancel's "return to preview" — there is no preview to return
   // to, and no buffer to discard.
-  const canPreview = (isMarkdown || canEditRich) && !showBinaryCard
+  const canPreview = (isMarkdown || canEditRich) && !undecodedBytes
   // A partial buffer may leave the editor (back to its preview) but not enter it.
   const showEditToggle = canPreview && !readOnly && (editing || !partial)
   const handleCancel = useCallback(async () => {
@@ -527,6 +552,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       title: i18nT('components.markdownPanel.discard_unsaved_changes'),
       confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
     }))) return
+    // The discard is the newer decision. A close still waiting on the disk
+    // stops here: asking again, it would overtake this re-read, keep the edits
+    // just let go and ask about them once more.
+    closeGenRef.current++
     setRefreshing(true)
     try {
       if (onRefresh) { await onRefresh(filePath) }
@@ -756,6 +785,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
    * button is disabled offline too — this is the behavioral backstop.
    */
   const submitInFlightRef = useRef(false)
+  const [submittingComments, setSubmittingComments] = useState(false)
   // Rows with an inline edit open: their typed text lives only in the row
   // until it is saved, so delivery must not remove them.
   const editingIdsRef = useRef(new Set<string>())
@@ -764,7 +794,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     else editingIdsRef.current.delete(id)
   }, [])
   const submitAllComments = useCallback((extraPrompt?: string) => {
-    if (!connected || !onSubmitComments || comments.length === 0 || submitInFlightRef.current) return
+    if (!connected || !onSubmitComments || comments.length === 0 || submitInFlightRef.current) return false
     const sentFile = filePath
     const sent = new Map(comments.map(c => [c.id, c]))
     const unchanged = (c: InlineComment) => {
@@ -778,17 +808,19 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       verdict = false
     }
     submitInFlightRef.current = true
-    Promise.resolve(verdict)
+    setSubmittingComments(true)
+    return Promise.resolve(verdict)
       .then(delivered => {
-        if (delivered === false) return
+        if (delivered === false) return false
         // Saved here rather than left to the persistence effect: the panel
         // may have unmounted or moved to another file while the send was
         // pending, and then no effect saves the sent file.
         dropDeliveredComments(draftsRef.current, sentFile, unchanged)
         if (prevFilePathRef.current === sentFile) setComments(prev => prev.filter(c => !unchanged(c)))
+        return true
       })
-      .catch(() => { /* undelivered — keep the batch pending */ })
-      .finally(() => { submitInFlightRef.current = false })
+      .catch(() => false) // undelivered: the batch stays pending
+      .finally(() => { submitInFlightRef.current = false; setSubmittingComments(false) })
   }, [connected, onSubmitComments, comments, filePath, content])
 
   useEffect(() => {
@@ -859,12 +891,16 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       prev.row.style.background = ''
       prev.row.style.transition = ''
     }
-    row.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    // A folded list opens first; the scroll waits for the fold to open.
+    const folded = !!row.closest('[inert]')
+    row.dispatchEvent(new Event(REVEAL_COMMENT_ROW_EVENT, { bubbles: true }))
+    const scroll = () => row.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    const t0 = folded ? window.setTimeout(scroll, FOLDER_BODY_COLLAPSE_MS) : (scroll(), undefined)
     row.style.transition = 'background 0.3s ease'
     row.style.background = 'var(--accent-subtle, rgba(99, 102, 241, 0.25))'
     const t1 = window.setTimeout(() => { row.style.background = '' }, 2800)
     const t2 = window.setTimeout(() => { row.style.transition = ''; commentFlashRef.current = null }, 3100)
-    commentFlashRef.current = { row, timers: [t1, t2] }
+    commentFlashRef.current = { row, timers: t0 === undefined ? [t1, t2] : [t0, t1, t2] }
   }, [])
 
   // ── Image box comments (see `useImageBoxComments`) ──────────────────────
@@ -1076,7 +1112,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       // catch-up read is a fresh fetch either way (see readFromDisk).
       evictFileRead()
       if (editGenRef.current === editGen) setDirty(false)
-      qc.invalidateQueries({ queryKey: ['file-diff', filePath] })
+      invalidateFileDiffs(qc, filePath)
     }
     catch (err) { setSaveError(err instanceof Error ? err.message : i18nT('components.markdownPanel.save_failed')) }
     finally { setSaving(false) }
@@ -1096,6 +1132,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   }, [])
 
   const guardedClose = useCallback(async (beforePrompt?: () => void) => {
+    const closeGen = ++closeGenRef.current
     // A buffer whose file is gone from disk is the only copy there is, edited
     // or not, so the file being gone decides the prompt: "Discard unsaved
     // changes?" would imply a saved version survives the close, and none does.
@@ -1112,22 +1149,31 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // the redaction tag would close unasked.
     let gone = lastCopy
     let unverified = false
-    if (!gone && liveWatch) {
+    // Only a buffer that can be the last copy has anything the disk's answer
+    // could protect. An empty buffer, the seeded "file not found" sentence and
+    // a binary tab's empty text buffer close without a read, so no other read
+    // of the tab can overtake their close.
+    if (!gone && liveWatch && bufferIsLastCopy()) {
+      const editGen = editGenRef.current
       // Quiet: whatever this read cannot answer, the dialog below says, so a
       // notice as well would tell it twice and outlive a Cancel.
-      const verdict = await adoptDisk({ quietFailure: true })
-      // The user may have typed while the read was out (which also aborts it):
-      // `dirty` captured above is stale, so nothing below trusts it, and an
-      // overtaken read closes nothing -- the next Escape asks again. A read
-      // that FAILED could not say whether the file is there: that is a
-      // question for the user, not a silent refusal (a gateway that is down
-      // would otherwise make the tab impossible to close).
-      if (verdict === 'superseded') return
-      // ...and only when there is a copy the answer could protect: an empty
-      // buffer, the seeded "file not found" sentence or a binary tab's empty
-      // text buffer would be told it "may hold the only remaining version" of
-      // nothing.
-      unverified = verdict === 'failed' && bufferIsLastCopy()
+      let verdict = await adoptDisk({ quietFailure: true })
+      // A newer read of this tab overtakes this one -- the watch re-reads on
+      // every frame that lands while a read is out -- and leaves the buffer and
+      // this close as they were, so the close asks the disk once more instead
+      // of doing nothing.
+      if (verdict === 'superseded' && editGenRef.current === editGen && closeGenRef.current === closeGen) verdict = await adoptDisk({ quietFailure: true })
+      // A replaced close stops. So does one the user typed past (the first
+      // keystroke on a clean buffer aborts the read): the render's `dirty` may
+      // be stale, so nothing below reads it, and the next Escape asks about
+      // the edits.
+      if (closeGenRef.current !== closeGen || (verdict === 'superseded' && editGenRef.current !== editGen)) return
+      // A read that FAILED, or was overtaken twice, could not say whether the
+      // file is there: that is a question for the user, not a silent refusal
+      // (a gateway that is down would otherwise make the tab impossible to
+      // close). Asked only while the buffer is still a copy, which the host can
+      // change while the close waits.
+      unverified = (verdict === 'failed' || verdict === 'superseded') && bufferIsLastCopy()
       gone = verdict === 'missing' && bufferIsLastCopy()
     }
     const ask: typeof confirm = (opts) => { beforePrompt?.(); return confirm(opts) }
@@ -1331,7 +1377,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // A rich-type tab's diff toggle lives in the ⋯ menu (the header holds no
   // diff button for it), so while its diff is on, the header carries this chip
   // to show the mode and switch back to the viewer in one click.
-  const canToggleRichDiff = isRichType && canTextDiff && !showBinaryCard && !readOnly
+  const canToggleRichDiff = isRichType && !showBinaryCard && !readOnly
   // Only one of the two preview roots is mounted: full screen unmounts the side panel's body.
   const onPrint = isMarkdown && !editing && !diffMode && !showBinaryCard ? () => { const root = previewRef.current ?? fullscreenPreviewRef.current; if (root) void printPreview(root, filePath, !!partial) } : undefined
   const richDiffChip = canToggleRichDiff && diffMode ? (
@@ -1347,13 +1393,13 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // Snapshot (⋯ menu): capture current content as a new artifact version;
   // unsaved edits are persisted first so the snapshot reflects the screen.
   const handleSnapshot = useCallback(async () => {
-    if (showBinaryCard) {
+    if (undecodedBytes) {
       reportActionError(i18nT('components.markdownPanel.binary_file_cannot_be_added'))
       return
     }
     if (dirty) await handleSave()
     artifactState.snapshot()
-  }, [showBinaryCard, dirty, handleSave, artifactState, reportActionError])
+  }, [undecodedBytes, dirty, handleSave, artifactState, reportActionError])
 
   return (
     <>
@@ -1385,7 +1431,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           <div className="relative flex items-center gap-2 h-[38px] px-3">
             <FileText size={14} className="text-muted shrink-0" />
             <FileHeaderBreadcrumb filePath={filePath} onFolderOpen={onFolderOpen} />
-            {diffMode && !diffUnavailable && (diffStats.added > 0 || diffStats.removed > 0) && (
+            {diffMode && !diffUnavailable && !pagedDiffPath && !liveDiffTooLargeText && (diffStats.added > 0 || diffStats.removed > 0) && (
               <span className="text-[11px] font-mono font-semibold shrink-0">
                 {diffStats.added > 0 && <span className="text-ok">+{diffStats.added}</span>}
                 {diffStats.removed > 0 && <span className="text-danger ml-1.5">-{diffStats.removed}</span>}
@@ -1393,7 +1439,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             )}
             {richDiffChip}
             <span className="flex-1 min-w-[8px]" />
-            {!showBinaryCard && !compactHeader && <FileArtifactActionButton state={artifactState} />}
+            {!undecodedBytes && !compactHeader && <FileArtifactActionButton state={artifactState} />}
             {!compactHeader && (() => {
               const kExt = '.' + (filePath.split('.').pop() || '').toLowerCase()
               const canK = knowledge.formats && knowledge.formats.includes(kExt)
@@ -1425,7 +1471,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               onRefresh={handleRefresh} refreshDisabled={refreshing || dirty} refreshTitle={dirty ? i18nT('components.markdownPanel.save_or_discard_changes_first') : i18nT('components.markdownPanel.refresh_file_re_read_from_disk')}
               onFullscreen={() => { void guardDraft(() => setFullscreen(f => !f)) }} fullscreen={fullscreen}
               onPopout={onPopout} popoutDisabled={dirty}
-              onSnapshot={artifactState.existing && !showBinaryCard ? handleSnapshot : undefined} snapshotting={artifactState.snapshotting}
+              onSnapshot={artifactState.existing && !undecodedBytes ? handleSnapshot : undefined} snapshotting={artifactState.snapshotting}
               wordWrap={wordWrap} onToggleWordWrap={() => setWordWrap(!wordWrap)}
               lineNums={lineNums} onToggleLineNums={() => setLineNums(!lineNums)}
               collapseUnchanged={collapseUnchanged} onToggleCollapseUnchanged={() => setCollapseUnchanged(!collapseUnchanged)}
@@ -1477,16 +1523,18 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {!showBinaryCard && diffErrorText && !editing && (
               <div className="p-3"><ErrorNotice message={diffErrorText} askAgent={!dirty} testId="markdown-panel-diff-compute-error" /></div>
             )}
+            {/* No hand-off: the editor holds an unsaved draft of this file, which leaving for the chat would discard. */}
+            {!showBinaryCard && liveDiffTooLargeText && (liveDiffRefused ? <div className="px-3 pt-2"><ErrorNotice message={liveDiffTooLargeText} askAgent={false} testId="markdown-panel-live-diff-refused" /></div> : <p className="px-3 pt-2 text-[12px] text-muted" role="note" data-testid="markdown-panel-live-diff-too-large">{liveDiffTooLargeText}</p>)}
             {!showBinaryCard && diffNoBaselineText && !editing && <ZeroDiffNotice message={diffNoBaselineText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {/* A background refetch keeps the cached diff on screen; only a first fetch blanks it. */}
-            {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && canTextDiff && (
-              <DiffViewBlock flush sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} />
+            {viewBuilt && !showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && (
+              <DiffViewBlock flush sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />
             )}
-            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
-              diffBase={diffMode && editing ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
+            {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+              diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
-          {isMarkdown && !editing && <MarkdownOutlineRail containerRef={sidePanelScrollRef} />}
+          {viewBuilt && isMarkdown && !editing && <MarkdownOutlineRail containerRef={sidePanelScrollRef} />}
         </div>}
         {/* The rail is a flex SIBLING only while the panel is wide enough to
             seat both. Below `RAIL_SPLIT_MIN_W` a 240-300px rail would leave the
@@ -1508,7 +1556,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           composer is viewport-fixed where the drag ended, so no ancestor transform
           may re-base it, and a Crew switch hides it with the pane. */}
       {!fullscreen && imageCommentPopover && <OverlayPortal>{imageCommentPopover}</OverlayPortal>}
-      {!fullscreen && <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} connected={connected} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} />}
+      {!fullscreen && <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} submitting={submittingComments} connected={connected} connecting={connecting} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} shortcut={active} />}
     </DetailPanel>
     {fullscreen && <OverlayPortal>{
       // The onKeyDown here implements a focus trap for the modal dialog; a
@@ -1550,7 +1598,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           </div>
           <div className="flex items-center gap-1.5">
             {!compactHeader && <button className="p-1.5 rounded-md border border-border text-muted hover:text-text hover:border-border-strong cursor-pointer transition-all disabled:opacity-40" onClick={handleRefresh} disabled={refreshing || dirty} title={dirty ? i18nT('components.markdownPanel.save_or_discard_changes_first') : refreshing ? i18nT('components.markdownPanel.refreshing_file') : i18nT('components.markdownPanel.refresh_file')} aria-label={refreshing ? i18nT('components.markdownPanel.refreshing_file') : i18nT('components.markdownPanel.refresh_file')}><RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} /></button>}
-            {!showBinaryCard && !compactHeader && <FileArtifactActionButton state={artifactState} />}
+            {!undecodedBytes && !compactHeader && <FileArtifactActionButton state={artifactState} />}
             {!compactHeader && (() => {
               const ext = '.' + (filePath.split('.').pop() || '').toLowerCase()
               const canK = knowledge.formats && knowledge.formats.includes(ext)
@@ -1577,10 +1625,12 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {!showBinaryCard && diffErrorText && !editing && (
               <div className="p-3"><ErrorNotice message={diffErrorText} askAgent={!dirty} testId="markdown-panel-diff-compute-error-fullscreen" /></div>
             )}
+            {/* No hand-off: the editor holds an unsaved draft of this file, which leaving for the chat would discard. */}
+            {!showBinaryCard && liveDiffTooLargeText && (liveDiffRefused ? <div className="px-3 pt-2"><ErrorNotice message={liveDiffTooLargeText} askAgent={false} testId="markdown-panel-live-diff-refused-fullscreen" /></div> : <p className="px-3 pt-2 text-[12px] text-muted" role="note" data-testid="markdown-panel-live-diff-too-large-fullscreen">{liveDiffTooLargeText}</p>)}
             {!showBinaryCard && diffNoBaselineText && !editing && <ZeroDiffNotice message={diffNoBaselineText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
-            {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && canTextDiff && <DiffViewBlock sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} />}
-            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
-              diffBase={diffMode && editing ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
+            {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && <DiffViewBlock sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />}
+            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+              diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
           {isMarkdown && !editing && <MarkdownOutlineRail containerRef={fullscreenBodyRef} />}
@@ -1588,7 +1638,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         {!editing && <SelectionToolbar key={filePath} containerRef={fullscreenBodyRef} actions={selectionActions} composer={selectionComposer} suspended={!active} codeSelection={!diffViewShown} />}
         {/* Inside the dialog, so its focus trap and stacking context cover it. */}
         {imageCommentPopover}
-        <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} connected={connected} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} />
+        <CommentOverlayBlock onSubmitComments={onSubmitComments} comments={comments} editComment={editComment} removeComment={removeComment} submitAllComments={submitAllComments} submitting={submittingComments} connected={connected} connecting={connecting} onEditingChange={trackRowEditing} draftKey={instructionDraftKey} shortcut={active} />
         {/* Footer */}
         <Clickable className="shrink-0 flex items-center px-3 h-6 text-[11px] text-muted font-mono truncate cursor-pointer hover:text-text transition-colors" title={i18nT('components.markdownPanel.click_to_copy_path')} onClick={() => copyToClipboard(filePath)}>{filePath}</Clickable>
       </div>

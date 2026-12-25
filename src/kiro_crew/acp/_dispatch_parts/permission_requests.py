@@ -655,12 +655,15 @@ def kas_consent_tool(params: object) -> tuple[str, str]:
     names the target, and no ``command`` rides along (KAS sets that field only for
     a shell call). Anything else -- an unknown toolId, a missing or different
     capability, a ``shell`` capability, no target, a command -- returns
-    ``("", "")`` and leaves the request unclassified, which keeps the refusal.
+    ``("", "")`` and leaves the request unclassified: ``kirocrew chat`` refuses it,
+    and a sub-agent ``toolId`` still meets ``capabilities.spawn`` at the gate
+    (``hooks.names_subagent_tool``), where an ``agents`` scope that refuses some
+    agent refuses it too, since the gate reads no target from it.
 
     The name returned is Crew's (``use_subagent``), not KAS's, because it is the
     name a deny rule or a ``tools`` ceiling is written against. The target is what
     ``capabilities.spawn``'s ``agents`` scope is judged on, so a spawn with no
-    stated target is not classified at all rather than vetted as "no agent".
+    stated target is not classified here; the gate judges it as naming no agent.
     """
     if not isinstance(params, dict):
         return "", ""
@@ -1004,6 +1007,7 @@ def build_permission_event(
     # values "allow_once"/"allow_always". Accept both shapes and remember the
     # actual optionIds keyed by kind so approve/reject can echo the exact id.
     options: list[dict[str, str]] = []
+    engine_options: list[dict[str, str | None]] = []
     kind_to_id: dict[str, str] = {}
     raw_options = params.get("options", [])
     for o in raw_options if isinstance(raw_options, list) else []:
@@ -1021,6 +1025,12 @@ def build_permission_event(
         if not isinstance(opt_kind, str):
             opt_kind = ""
         options.append({"id": opt_id, "label": opt_label})
+        offered: dict[str, str | None] = {
+            "id": opt_id,
+            "kind": opt_kind or None,
+            "label": opt_label or None,
+        }
+        engine_options.append(offered)
         if not opt_kind:
             opt_kind = _LEGACY_OPTION_KIND.get(opt_id.lower(), "")
         if not opt_kind:
@@ -1033,6 +1043,8 @@ def build_permission_event(
                 opt_kind = "reject_once"
         if opt_kind:
             kind_to_id.setdefault(opt_kind, opt_id)
+            if offered["kind"] is None:
+                offered["read_as"] = opt_kind
     if not options:
         options = [
             {"id": OPTION_ALLOW_ONCE, "label": "Allow once"},
@@ -1517,7 +1529,7 @@ def build_permission_event(
         _harness_builtin_tool = CLAUDE_READ_ONLY_BUILTINS.get(
             harness_tool_name_cache.get(_ck, ""), ""
         )
-        # claude states ``search`` for Grep and Glob (captured live, 0.113.0),
+        # claude states ``search`` for Grep and Glob (captured live, 0.115.0),
         # a kind the READ_ONLY gate does not take. The stamped name proves the
         # call is that search, so the kind is read as ``read`` for those two
         # alone; every other kind is kept as stated.
@@ -1667,6 +1679,7 @@ def build_permission_event(
         or _connection_identity,
         shell_classified=cached_shell is not None,
         options=options,
+        engine_options=engine_options or None,
         offered_allow={
             slot: kind_to_id[kind]
             for slot, kind in (("once", "allow_once"), ("always", "allow_always"))

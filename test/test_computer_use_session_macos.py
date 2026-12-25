@@ -166,6 +166,8 @@ class TestSetupReadsEitherInput:
         assert (info.kind, info.supported) == (desktop_session.KIND_NONE, False)
         assert info.detail == session_macos.CAUSE_DETAIL[cause]
         assert info.limitations == (session_macos.CAUSE_TEXT[cause],)
+        # The setup document carries the code, so the dialog says it in its own words.
+        assert info.cause == cause and info.as_dict()["cause"] == cause
 
     @pytest.mark.parametrize("window_server", [True, None])
     def test_this_user_with_a_session_or_an_unknown_one_is_aqua(
@@ -174,6 +176,7 @@ class TestSetupReadsEitherInput:
         facts(_ME, window_server)
         info = desktop_session.detect_macos()
         assert (info.kind, info.supported) == (desktop_session.KIND_AQUA, True)
+        assert info.cause == ""
 
     def test_the_causes_are_a_closed_set_and_no_sentence_names_settings(
         self, session_macos: Any
@@ -193,6 +196,27 @@ class TestSetupReadsEitherInput:
         text = session_macos.CAUSE_TEXT[_OUTSIDE]
         assert "from Terminal at the Mac's desktop" in text
         assert "`kirocrew service install`" in text
+
+
+class TestTheCauseLeavesTheHandlerFromTheClosedSetOnly:
+    def test_the_handler_knows_exactly_the_causes(self, session_macos: Any) -> None:
+        from kiro_crew.dashboard.handlers import computer_use_setup as setup_api
+
+        assert setup_api._SESSION_CAUSES == frozenset(session_macos.CAUSE_TEXT)
+
+    @pytest.mark.parametrize("cause", [_NOBODY, _OTHER_USER, _OUTSIDE])
+    def test_a_known_cause_is_kept(self, cause: str) -> None:
+        from kiro_crew.dashboard.handlers import computer_use_setup as setup_api
+
+        doc = setup_api.shape_document({"session": {"kind": "none", "cause": cause}})
+        assert doc["session"]["cause"] == cause
+
+    @pytest.mark.parametrize("raw", ["not_a_cause", "", None, 3, ["nobody_signed_in"]])
+    def test_anything_else_leaves_as_empty(self, raw: object) -> None:
+        from kiro_crew.dashboard.handlers import computer_use_setup as setup_api
+
+        doc = setup_api.shape_document({"session": {"kind": "none", "cause": raw}})
+        assert doc["session"]["cause"] == ""
 
 
 class TestTheDispatchReader:

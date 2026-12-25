@@ -14,7 +14,10 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import OPTIMIZER_INSTRUCTIONS_MAX_CHARS
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
-from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.handlers._shared import (
+    require_owner_dashboard_request,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.optimizer_prompt import (
     OPTIMIZER_DEFAULT_INSTRUCTIONS,
     OPTIMIZER_FRAMING,
@@ -231,7 +234,16 @@ async def handle_optimizer_instructions(request: web.Request) -> web.Response:
 
 
 async def handle_optimize(request: web.Request) -> web.Response:
-    """POST /api/optimizer/optimize — rewrite a prompt using session context."""
+    """POST /api/optimizer/optimize — rewrite a prompt using session context.
+
+    A dashboard session that is not the owner's (a messaging allow-list link) is
+    refused before the body is read: it cannot send a chat message, so it has no
+    draft to rewrite, and the rewrite runs on the owner's model session. An app
+    token and an internal caller pass, under the controls they already have.
+    """
+    owner_denied = await require_owner_for_dashboard_caller(request, "optimizer.optimize")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     try:
         data = await request.json()
@@ -395,10 +407,16 @@ async def handle_optimize(request: web.Request) -> web.Response:
         logger.warning(
             "Optimizer timed out (30s) — kirocrew-lite may be unresponsive or overloaded"
         )
-        return web.json_response({"optimized": prompt, "changed": False})
+        # An error, not "nothing to rewrite": the composer shows its failure
+        # notice only on a non-OK answer, and keeps the draft for the next Send.
+        return web.json_response(
+            {"error": "the optimizer timed out", "code": "optimizer_timeout"}, status=504
+        )
     except Exception:
         logger.warning("Optimizer failed, returning original", exc_info=True)
-        return web.json_response({"optimized": prompt, "changed": False})
+        return web.json_response(
+            {"error": "the optimizer failed", "code": "optimizer_failed"}, status=502
+        )
     finally:
         # Throw away the dedicated session's conversation after every call. Each
         # optimize is independent and needs no continuity, but a persistent

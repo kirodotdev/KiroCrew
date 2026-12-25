@@ -68,7 +68,8 @@ comment anchors cannot resolve it.
 hand-rolling:
 
 `Card`, `CardTitle`, `Btn`, `SendBtn`, `IconButton`, `IconButtonGroup`, `Input`,
-`SearchInput`, `Badge`, `SourceBadge`, `StatCard`, `Skeleton`,
+`Textarea` (text that may hold line breaks), `SearchInput`, `Badge`,
+`SourceBadge`, `StatCard`, `Skeleton`,
 `ContentSkeleton`, `SkeletonToggleRow`, `SkeletonField`, `SkeletonInfoRow`,
 `FormSkeleton`, `EmptyState`, `PanelSectionHeader`, `PageHeader`, `Toggle`,
 `Slider`, `Checkbox`, `FilteredEmpty`.
@@ -338,7 +339,7 @@ pull request.
 ### The markdown renderer
 
 `components/MarkdownRenderer.tsx` is the renderer's only import path. Its default
-export (the memoized component), its named exports and its module id are what
+export (the memoized component, wrapped by `withPeerMarkdown`), its named exports and its module id are what
 the consumers import and what more than 250 specs mock, so all three stay there. It
 is also the composition root: what has to be decided in one place lives in it,
 and every other concern has one owner under `components/markdown/`.
@@ -351,18 +352,53 @@ and every other concern has one owner under `components/markdown/`.
 | `markdown/linkTargets.ts`, `markdown/pathReferences.ts` | what a link or code span points at: artifact routes, unfurl eligibility, open sessions, sidebar folder paths (folder-chip resolution); path candidates, `file:line` suffixes, probe resolution and activation |
 | `markdown/linkAddressTip.tsx` | a link's address bubble: which links show their address (`linkAddress`), the hover pause, and stepping aside for an app's link-preview card |
 | `markdown/sanitize.ts` | the tag and attribute allowlist (`rehypeSanitize`) and `remarkVerbatimUnknownTags` |
+| `markdown/contentDirection.ts` | semantic direction for sanitized prose and technical text, and direction/language attributes forwarded by styled overrides |
 | `markdown/treeTransforms.ts` | fenced-code marking, block unwrapping, soft breaks, source positions, position-stable root keys |
 | `markdown/streamingEffects.ts` | the streaming tail's glow, reveal and caret |
+| `markdown/parseCache.ts` | the bounded cache of parsed blocks, so a transcript row that mounts again does not parse its markdown again; `ParsedMarkdown` builds the key |
 | `markdown/linkBoundaryRepair.ts` | the source-level link repairs gated on remark's own parse: CJK autolink boundaries and refused link destinations |
 | `markdown/elements.tsx` | the restyle-only element overrides and the sanitizer-derived attribute forwarding they share (`sp` / `spa`) |
 | `markdown/typography.ts` | the heading, list, table-cell and inline-run class strings `markdown/elements.tsx` and the Office preview's `OfficeBlockList` (`FileRenderers.tsx`) both render; `markdownTypographyParity.test.tsx` pins the two surfaces to it |
 | `markdown/InlineCode.tsx`, `markdown/copyFeedback.tsx` | the inline-code chips (path, session, work item, sidebar folder (`FolderChip`), copy) and the copy outcome every chip shares |
-| `markdown/MarkdownTable.tsx` | a table, its Markdown / CSV copy row, and the Widen / Narrow toggle |
+| `markdown/MarkdownTable.tsx` | a table, its Markdown / CSV copy row, and the Widen / Narrow toggle; off screen it is skipped by style and layout once its size is known (`components/offscreenSkip.ts`, shared with `CodeBlock`) |
 | `markdown/useMarkdownTableColumns.tsx` | resizable table columns (the second `ColumnResizer` consumer) |
 | `markdown/markdownSniff.ts` | whether an untagged or generic-tagged fence holds a markdown document, so the transcript may offer it the Formatted \| Raw card |
 | `markdown/ImgWithFallback.tsx`, `markdown/remoteMedia.tsx` | images and local video and audio players (local-path routing, the layout reserve for an image or a video, the broken-image chip) and the click-to-load gate for remote images, video and audio |
 | `markdown/MermaidBlock.tsx` | lazily loaded mermaid, its `initialize` config (`securityLevel: 'strict'`), and the diagram's box and font gates, source view and downloads |
 | `markdown/Lightbox.tsx` | the image viewer and `dispatchLightbox` |
+| `markdown/PeerMarkdown.tsx` | another machine's text (`PeerContentCtx`, a connected crew's room message): `withPeerMarkdown` hands it from the default export to `PeerMarkdown`, which draws an allowed list of node types and shows every other node as the text it was written as |
+
+Prose blocks resolve their own direction with the browser's native first-strong
+algorithm; an explicitly authored direction on a block or container takes
+precedence. A detached `bdi` and `:dir()` resolve sanitized eligible text before
+generated descendant direction attributes can hide it from the parent. Opposite
+trailing direction marks distinguish neutral text, which inherits its container's
+direction. The marks exist only in the probe. This needs no document insertion or
+layout read. Environments without `:dir()` retain native `dir="auto"` as a fallback.
+Links isolate their labels, while code, math, commands
+and diffs keep LTR geometry. List indentation belongs to each
+item's inline start, so mixed Hebrew/English items retain their own marker gutter.
+Crew Notes uses a smaller item gutter for its narrow panel, including nested lists.
+Nested paragraphs and quotes resolve independently. Authored direction boundaries,
+`bdi` and technical islands do not supply surrounding prose direction.
+Tables use LTR layout by default, even inside RTL prose. An explicit direction on
+the table takes precedence. Cells can resolve their own text direction, and
+column gaps remain physical so adjacent RTL/LTR cells retain their spacing.
+Authored table alignment is preserved. These rules also apply to native Markdown
+previews.
+
+Textarea composers and their paste mirrors share `dir="auto"`,
+`unicode-bidi: plaintext` and start alignment. The shared `.edit-grow` sizing mirror uses the same paragraph layout in
+the plain editor and the prose fields beside fenced code. Fenced code fields
+keep LTR geometry. Lexical paragraphs retain native `dir="auto"` and use
+`unicode-bidi: plaintext` with start alignment, so each newline resolves its own
+first-strong direction even when the editor stores multiple lines in one paragraph.
+Run `RTL_LEXICAL=1 node scripts/verify-hebrew-content.mjs <vite-url> <output-dir>`
+for restored and typed blank-line drafts, visual line ordering, selection and exact
+submission; set `RTL_BROWSER=webkit` to qualify WebKit too. Without `RTL_LEXICAL`,
+the harness retains its five textarea cases.
+Direction is presentation only: sending, copying and restoring a draft preserve
+the logical text. Session titles and tool labels isolate text from surrounding controls.
 
 Imports run one way. The facade imports the owners, and nothing under
 `components/markdown/` imports the facade: a module that did would receive the
@@ -513,7 +549,7 @@ component moved whole, so each one registers its hooks in its BASE order.
 | `SecurityPanelLayers.tsx` | the defense-in-depth layer registry (`FEATURES` and its catalog keys) and its section |
 | `SecurityPanelGovernance.tsx` | the governance-policy viewer, its scope labels and planes, the central-distribution block |
 | `RemoteCrewPanel.tsx` | the panel component: both tabs, every query and mutation, the launch form |
-| `remoteCrewPanelModel.ts` | launch-job predicates, the remembered launch-form keys, the size tiers, the sign-in failure sentences |
+| `remoteCrewPanelModel.ts` | launch-job predicates, the remembered launch-form keys, the size tiers (re-exported from `utils/crewSizeTiers.ts`), the sign-in failure sentences |
 | `RemoteCrewPanelLaunch.tsx` | the setup tab's size, provisioner and prerequisite cards, the launch progress card, the sign-in block |
 | `RemoteCrewPanelCrewRow.tsx` | one crew row (badges, lifecycle actions, inline edit) and the fargate turn-API URL field |
 | `RemoteCrewPanelRestartBanner.tsx` | the "on, but not active yet" banner and its gateway restart button |
@@ -528,7 +564,7 @@ owners keep their own Settings* primitives and settings-search anchors: each `.t
 owner is mapped to its facade's tab in `PANEL_TAB_MAP`
 (`website/scripts/settingsExtract.ts`), so the extractor and the manual-anchor check
 read them where they are. The size tiers `test/test_cloud_sizes_ui_parity.py` pins
-live in `remoteCrewPanelModel.ts`.
+live in `website/src/utils/crewSizeTiers.ts`.
 
 ## Accessibility
 
@@ -621,6 +657,13 @@ listener (`useKeyboardShortcuts`), and several chords deliberately fire while an
 input has focus — the Ctrl+digit session jumps and the Settings chord among
 them. A dialog holding unsaved input must stop those chords, or one mistyped
 Ctrl+digit navigates away and unmounts the dialog with the draft still in it.
+
+A window that answers no shell chord at all, the desktop agent's panel or its
+permission guide (`/desktop-agent`, `/desktop-agent/guide`,
+`lib/framedWindow.ts`), passes `chordsOff` to
+`useShellKeyboard`. That registers none of the `useKeyboardShortcuts` listeners
+(its `off`, which also covers the chords that ignore `disabled`), no palette
+trigger and no instance digits; Escape still stops a reply being read aloud.
 
 `Modal` owns that boundary for its consumers: `ModalDialog` puts a bubble-phase
 `onKeyDown` on the dialog **panel**, so every `Modal` consumer inherits it
@@ -774,6 +817,12 @@ machine (`canPickFolderNatively`); a plain click is unchanged. A line number tak
 it only where every hunk header carries numbers, and never on a tool call's edit
 card, which counts the replaced text from 1.
 
+In any embedded pane, a plain click on a link with no target to another origin
+opens with `window.open` too (`lib/paneLinkOpen.ts`, installed by
+`EmbeddedHostBridge`), so it goes where a `target="_blank"` link goes: the system
+browser in the desktop app, a new tab in a browser. Followed in place, it would
+take the pane off the crew, and the hub's `frame-src` refuses most sites.
+
 How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
 the label as inert text with **no anchor** — never `<a href="">`, whose empty
@@ -799,13 +848,20 @@ an anchor with no content are targets, not links, and keep the plain span
 
 One deliberate, key-scoped exception exists: a Windows absolute path
 (`WINDOWS_ABS_PATH_RE` — a drive-letter path) is passed through **for image
-`src` only**, because `defaultUrlTransform` parses `C:` as an unknown scheme and
-would blank the sender's own uploaded image. The invariant that
-makes it safe: `ImgWithFallback` (`components/markdown/ImgWithFallback.tsx`)
-routes every local path to the same-origin `/api/file-raw` endpoint, so the raw
-filesystem path never reaches the DOM, and
-the shape (single letter + separator) cannot express `javascript:`/`data:`
-payloads. Widening that regex or its key scope is a security change — the same
+`src` and link `href` only**, because `defaultUrlTransform` parses `C:` as an
+unknown scheme and would blank the sender's own uploaded image, or turn a link
+to a file on a Windows gateway into inert text. On `href` the shape is tested on
+the decoded form, because a backslash destination arrives as `C:%5C…`. Each key
+rests on its own invariant. For `src`: `ImgWithFallback`
+(`components/markdown/ImgWithFallback.tsx`) routes every local path to the
+same-origin `/api/file-raw` endpoint, so the raw filesystem path never reaches
+the DOM. For `href`: `MdAnchorBody` (`components/MarkdownRenderer.tsx`) probes
+the decoded path and opens it in the file panel, and it roots the DOM href on
+the dashboard origin (`/C:/…`), so a raw `c:` destination never reaches the DOM
+and a click the probe does not take stays a same-origin navigation, never an
+external protocol. A change that drops that rooting puts a `c:` destination in
+the DOM and breaks this contract. For both keys, the shape (single letter +
+separator) cannot express `javascript:`/`data:` payloads. Widening that regex or its key scope is a security change — the same
 constant also decides which paths are treated as local file reads, so the two
 decisions must stay on the one exported copy in `urlTransform.ts`.
 
@@ -1120,7 +1176,8 @@ files own it:
   order. Each is one contiguous slice of the cascade, so some also hold a
   neighbouring rule that has no file of its own; those strays are named:
   - `font-faces.css` owns every `@font-face`: the script-fallback and
-    straight-quote aliases, the brand faces and OpenDyslexic.
+    straight-quote aliases, the brand faces, OpenDyslexic and Atkinson
+    Hyperlegible Next / Mono.
   - `design-tokens.css` owns the custom properties every theme shares and the
     default dark and light palette.
   - `theme-palettes.css` owns one `[data-theme]` block pair per named theme.
@@ -1311,9 +1368,83 @@ editor changes. Editable live diffs use the same
 predicate and degrade to the ordinary editable file surface rather than becoming
 read-only; the editor reports that drop through `onLiveDiffDegraded`, and a
 Files panel tab in diff mode then shows a clean buffer's read-only diff view in
-its place. There, and only on the visible tab, the pair starts its worker diff
-without the click (`autoLineByLine`); chat file cards and the Turn Diff tab stay
-click-to-start. Do not duplicate or weaken the limits at call sites.
+its place. An opened, visible pair starts its diff without the click
+(`autoLineByLine`): the visible Files panel tab, an opened chat file card and
+the standalone diff tab. A closed transcript card mounts no pair, so it computes
+nothing. When the caller names the file (`gatewayDiff`, set only when the two
+texts are exactly what the gateway reads, such as a clean buffer against HEAD),
+the gateway computes the patch (`components/largeDiff/gatewayPatch.ts`) and the
+browser worker runs only when the gateway has no patch to give. Do not
+duplicate or weaken the limits at call sites.
+
+## Any-size file diffs
+
+The Files panel's diff mode and the chat Changes tab read a file's diff from the
+gateway (`/api/file-diff/*`, client `src/api/fileDiff.ts`, wire types
+`src/api/fileDiffTypes.ts`). When the summary carries `small`, the panel keeps
+the in-panel pair above. Otherwise, and for every byte-backed type
+(`BYTE_BACKED_FILE_TYPES`), it mounts `PagedFileDiff`
+(`src/components/largeDiff/`, loaded on first use through `lazyRetry` in
+`MarkdownPanelBody.tsx`, so the first page load does not carry it): a header with the change counts, a base picker
+(HEAD, the staged copy, the chat's snapshot when a slot is given, or a named
+commit), a view switcher from `summary.views` and "Open in <editor>"; a body of
+hunks fetched a page at a time as the reader scrolls, each on the `PierrePatch`
+surface (so plain-diff mode holds), with each gap of unchanged lines expandable
+through the lines API. `media` shows the two versions side by side
+(`largeDiff/MediaSides.tsx`: `<img>` for an image or SVG, the browser's PDF
+renderer, a video or audio player, each read from `/api/file-diff/blob`; an
+added or deleted side is left out), and `cells` of a csv or sheet is drawn as
+the hunk list. The hunk list pages through one frame (`HunkPages`): a loading state, a blocking
+`ErrorNotice` with a retry when the first page fails, the next page read as its
+sentinel nears the viewport (or by the Load more button), and an inline notice
+with a retry when a later page fails; a failed read is never drawn as an empty
+diff. A hunk segment with
+`line_cut` says the line was cut and offers the file's download. A hunks or
+lines read that answers 404 `diff_expired` refetches the summary and resets the
+diff's page and context queries (`largeDiff/diffRecovery.ts`), by itself once
+per `diff_id` and from each retry after that. A lines page may hold fewer lines
+than asked (the gateway caps its bytes), so a gap advances by the lines that
+came back, and the next press starts after the last one shown. Each page an
+expanded gap read is drawn as its own context-only `PierrePatch` at its own
+old/new lines (`contextPatches`), so no patch string grows with the pages; each
+gap is keyed by its `diff_id` and coordinates (`gapKey`), so another base or
+view starts with nothing expanded. A media side that fails to load (a
+`diff_expired` blob read, a decode failure, or a PDF frame that loaded the
+gateway's JSON answer instead of the file) says so in its place in an
+`ErrorNotice` with a retry;
+the first failure per `diff_id` runs the `diff_expired` recovery, and the retry
+runs it again and then remounts that side. A save, and a
+watched read that found new bytes, mark the path's summaries stale beside
+`['file-diff', path]` (`invalidateFileDiffs` / `invalidateFileDiffSummaries` in
+`largeDiff/fileDiffQueries.ts`); a refetched summary of changed bytes names a
+new `diff_id`, so its pages move to new keys. The credential-redaction purge
+(`purgeDocumentBodiesForRedactionChange`) resets, and so cancels, every family
+in `FILE_DIFF_PAGED_QUERY_FAMILIES` (summary, hunks, lines) beside
+`['file-read']` and `['file-diff']`. The chat's session-file-diff answer for a
+change held as stored whole sides (`snapshot: true` with `available: false`, or
+any `before_blob` / `after_blob`; `isSnapshotBackedDiff`) is never drawn as its
+empty inline pair: `SessionFilesList` hands it to `onOpenSnapshotDiff` when the
+host gives one, else opens the working-tree diff. The side panel gives one:
+`openSnapshotDiff(path, slot, change)` opens the same `diff:<path>` tab with
+`snapshotSlot` set, `snapshotChange` naming the recorded edit (its Edited
+row's `ts` and the blob ids, `recordedChangeId`) and no texts, and its body is
+`PagedFileDiff` with the `snapshot` base, that slot and `change`, which is in
+the summary's query key (never sent), so re-opening the tab for a newer edit of
+the file reads a fresh diff. The dashboard branch of the App SDK's
+`SessionChanges` passes the edit's `ts` as `change` the same way. The App SDK's
+`SessionChanges` with an app's client, whose scoped client
+cannot reach the owner-only paged routes, says the diff is unavailable. Every `FileDiffReason` renders as
+its own blocking notice (the main read failed) with one action: retry, download
+the file, or choose another base. "Open in <editor>" (the header, and each hunk at
+its first new line; only the `text` view keeps the file's own line numbers, so
+another view, a diff that replaced a credential (a multi-line secret collapses
+and shifts every later line), or a recorded chat edit (the link opens the file on
+disk now, which a later edit may have shifted), links the header to line 1 and its hunks to no line,
+`keepsSourceLines`) reuses `remoteEditorUrl` when `dashboard.remote_editor`
+names an editor and a host, else the local `<editor>://file` link
+(`editorFileUrl` in `DiffBlock.tsx`, `kiro` unless the setting names `vscode`)
+once the desktop shell says the gateway runs on this machine; with neither, or
+for a deleted file, no action shows.
 
 ## Typography scale
 

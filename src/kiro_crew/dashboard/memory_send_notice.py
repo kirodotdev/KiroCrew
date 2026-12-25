@@ -261,8 +261,10 @@ async def hide_line_after_undo(state: Any, tier: Any, job: dict) -> None:
 
     The line said "N memories arrived"; with every one of them gone it would say
     something untrue. It is hidden in place (``chat_cards.hide_received_row``), found
-    through the card that started the send (``result.receiver_notice``). An Undo
-    that kept some copies leaves the line. Never raises.
+    through the card that started the send (``result.receiver_notice``). While any
+    of the job's copies is still there, edited since or not, the line stays: after
+    an Undo that kept a copy the receiver edited, or one that stopped before it
+    reached them all. Never raises.
     """
     from kiro_crew import memory_copy_job as jobs
     from kiro_crew.dashboard import chat_cards
@@ -272,7 +274,9 @@ async def hide_line_after_undo(state: Any, tier: Any, job: dict) -> None:
     try:
         job_id = str(job.get("job_id") or "")
         card_id = await asyncio.to_thread(jobs.note_card, tier, job_id)
-        if not card_id or await asyncio.to_thread(jobs.live_copies, tier, job_id) > 0:
+        if not card_id:
+            return
+        if await asyncio.to_thread(jobs.live_copies, tier, job_id, as_written=False) > 0:
             return
         store = card_store_for(state)
         await store.warm()

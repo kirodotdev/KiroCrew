@@ -1,6 +1,6 @@
 /** The sidebar shell's interface: the props `ChatSidebar` takes, and the scope it
  *  hands the render owners it composes. */
-import type { useConnected } from '../../hooks/useConnected'
+import type { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import type { useDndSensors } from '../../hooks/useDndSensors'
 import type { useImeGuard } from '../../hooks/useImeGuard'
 import type { CrewGroup } from '../../hooks/useInstanceSessions'
@@ -18,7 +18,7 @@ import type { SessionRow } from './SessionRow'
 import type { useBoardColumnMutations, useBoardColumns, useBoardFolderCollapse, useColumnMatches, useColumnPopover } from './board'
 import type { useBulkModelSwitch } from './bulkModelSwitch'
 import type { useConductorLane } from './conductor'
-import type { useFolderChatCreate, useSessionCreate } from './create'
+import type { NewChatNotice, useFolderChatCreate, useSessionCreate } from './create'
 import type { useFolderDropOps, useNativeSessionDrag, useSidebarDragHandlers, useSidebarMoveUndo } from './dnd/useSidebarDrag'
 import type { useSessionFilterState, useSessionStatusFilters } from './filters'
 import type { useFolderFilterReveal, useFolderFilterRows, useFolderMutations, useFolderSort, useFolderTree, useFolderVisibility, useRootFolderLanes, useUnfiledAboveFolders } from './folders'
@@ -190,6 +190,8 @@ export interface SidebarScope {
   setFolderOfflineNotice: SetState<string>
   newChatError: string
   setNewChatError: SetState<string>
+  newChatNotice: NewChatNotice | null
+  setNewChatNotice: SetState<NewChatNotice | null>
   prStatusRefreshError: string
   setPrStatusRefreshError: SetState<string>
   remoteCrewErrorId: string
@@ -358,9 +360,14 @@ export interface SidebarScope {
   selectRecentPreset: ReturnType<typeof useSessionStatusFilters>['selectRecentPreset']
   commitRecentAmount: ReturnType<typeof useSessionStatusFilters>['commitRecentAmount']
   changeRecentUnit: ReturnType<typeof useSessionStatusFilters>['changeRecentUnit']
+  /** The key of a tab here that reads an Older Sessions hit's transcript and that the
+   *  chat page can show, or null when there is none. */
+  openHitSlot: (hitKey: string) => string | null
 
   // From `useConnected`
   connected: ReturnType<typeof useConnected>
+  // From `useGatewayConnecting`: the first socket is still opening, not an outage
+  gatewayConnecting: ReturnType<typeof useGatewayConnecting>
 
   // From `useHistoryPane`
   historyOpen: ReturnType<typeof useHistoryPane>['historyOpen']

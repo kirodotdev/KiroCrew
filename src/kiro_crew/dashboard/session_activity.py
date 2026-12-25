@@ -2,7 +2,8 @@
 
 A slot's ``running`` flag covers only its model turn. Session-control callers and
 Conductor mode also need the work that survives that turn: attached sub-agents,
-a dynamic workflow, pending synthesis, background preparation, and compaction.
+a dynamic workflow, pending synthesis, background preparation, compaction, and a
+running background job (``agent_sdk.background_tasks``).
 The active automation and queued sub-agents are reported too, but remain waits
 between execution rather than current execution.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from kiro_crew import crew_pause
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key, session_key_for
 from kiro_crew.dashboard.slot_preparing import is_preparing
 
@@ -23,12 +25,22 @@ SessionActivity = Literal[
     "synthesis",
     "preparing",
     "compaction",
+    "background_job",
     "automation",
     "unknown",
 ]
 
 _KNOWN_EXECUTION = frozenset(
-    {"turn", "admission", "subagents", "workflow", "synthesis", "preparing", "compaction"}
+    {
+        "turn",
+        "admission",
+        "subagents",
+        "workflow",
+        "synthesis",
+        "preparing",
+        "compaction",
+        "background_job",
+    }
 )
 _CURRENT_EXECUTION = _KNOWN_EXECUTION | {"unknown"}
 
@@ -86,8 +98,13 @@ def session_activity(state: Any, slot: Any, *, slot_key: str = "") -> tuple[Sess
     # deferred: stop_report_hold loads the queue drain.
     from kiro_crew.dashboard import stop_report_hold
 
-    # Armed while a person's Stop holds the tab, it starts nothing until the next turn.
-    if bool(getattr(slot, "_pending_synthesis", False)) and not stop_report_hold.holds(slot):
+    # Armed while a person's Stop holds the tab, it starts nothing until the next turn;
+    # armed while a Pause all holds the session, nothing until Resume all or its Continue.
+    if (
+        bool(getattr(slot, "_pending_synthesis", False))
+        and not stop_report_hold.holds(slot)
+        and not (getattr(slot, "key", "") and crew_pause.holds_slot(slot))
+    ):
         _add(activity, "synthesis")
 
     key = (
@@ -104,6 +121,16 @@ def session_activity(state: Any, slot: Any, *, slot_key: str = "") -> tuple[Sess
             _add(activity, "subagents")
         if queued:
             _add(activity, "subagents_queued")
+
+    # A background job the session started runs on between its turns: a worker parked
+    # on one is not stale, and its board badge and stall wake read the same.
+    try:
+        from kiro_crew.agent_sdk.background_tasks import STORE
+
+        if STORE.running_for_key(key):
+            _add(activity, "background_job")
+    except Exception:
+        _add(activity, "unknown")
 
     workflows = vars(state).get("workflow_service")
     registry = getattr(workflows, "registry", None) if workflows is not None else None

@@ -225,7 +225,7 @@ def _note_tool_dispatch(
     if getattr(event, "sub_session_id", ""):
         info._tool_tracker.dispatch("", state)
     else:
-        info._tool_tracker.dispatch(getattr(event, "tool_call_id", "") or "", state)
+        info._tool_tracker.dispatch(call_id, state)
     SubagentManager._retire_subagent_oracle(info)
 
 
@@ -247,10 +247,8 @@ def _note_tool_update(info: SubagentInfo, event: Any) -> None:
 
 
 def _note_tool_result(info: SubagentInfo, event: Any) -> None:
-    """Retire a call's attribution when its TERMINAL result arrives.
+    """Retire attribution on a terminal tool result or native dispatch roster row.
 
-    The gate lives here rather than at the call site so the invariant is
-    directly testable. ``EVENT_TOOL_RESULT`` is also emitted for
     The gate lives here rather than at the call site so the invariant is
     directly testable. ``EVENT_TOOL_RESULT`` is also emitted for
     non-terminal progress updates, and treating one of those as the end of
@@ -271,14 +269,43 @@ def _note_tool_result(info: SubagentInfo, event: Any) -> None:
     retired only when the judged call actually changed — the signal the
     tracker returns.
     """
-    terminal = getattr(event, "tool_status", "") in TERMINAL_TOOL_STATUSES
-    if not (event.tool_final or terminal):
-        return
-    judged_changed = info._tool_tracker.result(
-        getattr(event, "tool_call_id", "") or "", terminal=True
-    )
-    if judged_changed:
-        SubagentManager._retire_subagent_oracle(info)
+    from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_SUBAGENT_LIST
+
+    if getattr(event, "kind", "") == EVENT_SUBAGENT_LIST:
+        if event.runtime_global:
+            return
+        from kiro_crew.agent_sdk.kas_subagent_runs import liveness_key
+
+        # KAS reports native dispatch completion in the roster, not as a tool result.
+        terminal_keys = set()
+        for row in event.subagents or ():
+            if not isinstance(row, dict):
+                continue
+            key, status = row.get("dispatch_call"), row.get("status")
+            kind = status.get("type") if isinstance(status, dict) else None
+            if (
+                isinstance(key, str)
+                and key
+                and isinstance(kind, str)
+                and kind in TERMINAL_TOOL_STATUSES
+            ):
+                terminal_keys.add(key)
+        if not terminal_keys:
+            return
+        call_ids = [
+            call_id
+            for call_id in info._tool_tracker.active_calls
+            if liveness_key(call_id) in terminal_keys
+        ]
+    else:
+        terminal = getattr(event, "tool_status", "") in TERMINAL_TOOL_STATUSES
+        if not (event.tool_final or terminal):
+            return
+        call_ids = [getattr(event, "tool_call_id", "") or ""]
+
+    for call_id in call_ids:
+        if info._tool_tracker.result(call_id, terminal=True):
+            SubagentManager._retire_subagent_oracle(info)
 
 
 def _clear_tool_dispatch(info: SubagentInfo) -> None:

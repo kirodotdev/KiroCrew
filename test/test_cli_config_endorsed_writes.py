@@ -73,7 +73,12 @@ def test_weixin_config_save_takes_effect_at_once_and_is_not_pending(
 
     _floor_monkeypatch.setattr(qr, "is_direct_local_request", lambda request: True)
     _floor_monkeypatch.setattr(qr, "_hot_apply_after_write", AsyncMock())
-    request: Any = SimpleNamespace(json=AsyncMock(return_value={"dm_policy": "allowlist"}), app={})
+    # No app claim, as on the internal transport: the owner gate passes.
+    request: Any = SimpleNamespace(
+        json=AsyncMock(return_value={"dm_policy": "allowlist"}),
+        app={},
+        get=lambda _key, default=None: default,
+    )
 
     response = asyncio.run(qr.weixin_config_save(request))
 

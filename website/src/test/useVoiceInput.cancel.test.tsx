@@ -106,6 +106,43 @@ describe('useVoiceInput cancel releases the startup latch', () => {
   })
 })
 
+describe('useVoiceInput: a start its asker no longer wants once the microphone opens', () => {
+  /** A start whose microphone opens only when the test says so, wanted until
+   *  the test says otherwise. */
+  async function startPending() {
+    const useVoiceInput = await loadHook()
+    const stream = makeStream()
+    let open: () => void = () => {}
+    getUserMedia.mockImplementationOnce(() => new Promise(resolve => { open = () => resolve(stream) }))
+    const hook = renderHook(() => useVoiceInput(vi.fn()))
+    const ask = { wanted: true }
+    act(() => { void hook.result.current.start({ wanted: () => ask.wanted }) })
+    expect(getUserMedia).toHaveBeenCalledTimes(1)
+    return { ...hook, stream, ask, open: () => act(async () => { open(); await Promise.resolve() }) }
+  }
+
+  it('releases the microphone and records nothing', async () => {
+    const { result, stream, ask, open } = await startPending()
+    ask.wanted = false
+    await open()
+    await waitFor(() => expect(stream._track.stop).toHaveBeenCalled())
+    expect(recorders).toHaveLength(0)
+    expect(result.current.recording).toBe(false)
+    expect(result.current.error).toBeNull()
+    // The next press records.
+    await act(async () => { await result.current.start() })
+    await waitFor(() => expect(result.current.recording).toBe(true))
+  })
+
+  it('records when it is still wanted', async () => {
+    const { result, stream, open } = await startPending()
+    await open()
+    await waitFor(() => expect(result.current.recording).toBe(true))
+    expect(recorders).toHaveLength(1)
+    expect(stream._track.stop).not.toHaveBeenCalled()
+  })
+})
+
 describe('useVoiceInput cancel (Esc discard)', () => {
   it('DROPS the audio without transcribing', async () => {
     const useVoiceInput = await loadHook()

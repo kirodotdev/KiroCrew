@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,6 +21,7 @@ from chat_test_helpers import _make_app as _chat_app
 from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard import sandboxed_internal_caller as sic
+from kiro_crew.dashboard.deny_override import note_turn_opener, opener_is_outside
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -132,6 +134,49 @@ async def test_sandboxed_caller_naming_no_session_is_refused(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_completions_itself_refuses_a_session_less_caller_it_cannot_read(
+    tmp_path, monkeypatch, stream
+):
+    """The endpoint's own check, with no token auth in front of it to refuse first.
+
+    A process that cleared its dumpable flag, as the container front does, has no
+    readable peer pid.
+    """
+    from kiro_crew import member_memory_auth
+    from kiro_crew.dashboard.openai_compat import api_completions
+
+    monkeypatch.setattr(member_memory_auth, "_request_peer_pid", lambda _request: None)
+    state = _make_state(tmp_path)
+
+    @web.middleware
+    async def _secret_admitted(request: web.Request, handler):
+        request["internal_auth"] = True
+        return await handler(request)
+
+    app = web.Application(middlewares=[_secret_admitted])
+    app["state"] = state
+    app.router.add_post("/v1/chat/completions", api_completions)
+    async with TestClient(TestServer(app)) as client:
+        resp = await asyncio.wait_for(
+            client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "auto",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": stream,
+                },
+                headers={"X-Internal-Secret": _SECRET},
+            ),
+            timeout=_READ_BOUND_SECS,
+        )
+        body = await resp.json()
+    assert resp.status == 403
+    assert "session_required" in (body.get("code"), body["error"].get("code"))
+    assert not state._slots
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("header", ["X-Session-Key", "x-session-key"])
 async def test_sandboxed_caller_with_an_attested_session_sends_as_an_agent(tmp_path, header):
     state = _make_state(tmp_path)
@@ -148,6 +193,30 @@ async def test_sandboxed_caller_with_an_attested_session_sends_as_an_agent(tmp_p
     row = _user_row(slot)
     assert HUMAN_TURN_META_KEY not in (row.get("meta") or {})
     assert _SECRET not in row["content"] and _SECRET not in seen["_msg"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outside", [True, False], ids=["another_persons", "the_owners"])
+@pytest.mark.parametrize("busy", [True, False], ids=["queued", "started"])
+async def test_what_the_agent_sends_takes_a_mode_only_when_its_own_turn_does(
+    tmp_path, monkeypatch, busy, outside
+):
+    """The agent sends from a turn of ``other``, which the owner or another person opened."""
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    state = _make_state(tmp_path)
+    slot = _seed(state)
+    sender = state.get_or_create_slot("other")
+    sender.task = asyncio.get_running_loop().create_future()
+    note_turn_opener(sender, "user", not outside, outside_text=outside)
+    if busy:
+        slot.task = asyncio.get_running_loop().create_future()
+    with _placed(False):
+        seen, _ = await _send(
+            state, _app(state, mode="internal"), {"X-Session-Key": "dashboard:other"}
+        )
+    turn = {"_queued_entries": tuple(slot._queue)} if busy else seen
+    assert opener_is_outside(SimpleNamespace(**turn)) is outside
+    assert bool(slot._queue) is busy
 
 
 @pytest.mark.asyncio
@@ -685,7 +754,12 @@ async def test_an_owner_close_takes_no_recheck(tmp_path):
         status, _ = await _call(
             _app(state, mode="owner"), "DELETE", "/api/chat/slots/mine", None, {}
         )
-    assert (status, seen) == (200, [None])
+    # The close's point-of-no-return hook only counts the slot's background jobs
+    # (``JobsAtClose``); it wraps no session recheck for an owner.
+    from kiro_crew.dashboard.background_tasks import JobsAtClose
+
+    assert status == 200 and len(seen) == 1
+    assert isinstance(seen[0], JobsAtClose) and seen[0]._inner is None
 
 
 @pytest.mark.asyncio

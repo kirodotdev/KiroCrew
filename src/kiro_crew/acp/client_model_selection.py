@@ -782,7 +782,7 @@ async def _ensure_served_default(self: AcpClient) -> None:
     unusable. The claude backend advertises a different namespace than the
     model it runs and announces its own substitutions instead. Its gap is a
     different one, closed by the claude client's own ``_ensure_served_default``
-    (``client_claude_session._reassert_adapter_resolved_model``): the model it
+    (``client_claude_session_reissue._reassert_adapter_resolved_model``): the model it
     reports is not always the model Claude Code runs. Every other backend keeps
     the default it was given.
 

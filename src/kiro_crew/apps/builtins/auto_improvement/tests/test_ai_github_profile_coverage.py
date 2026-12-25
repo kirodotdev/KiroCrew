@@ -978,7 +978,24 @@ def test_bug_runner_agent_test_hint_names_this_interpreter(tmp_path):
     root = _repo(tmp_path, name="hint")
     hint = gh.PytestBugRunner().agent_test_hint(root)
     assert sys.executable in hint
-    assert hint.endswith("-m pytest -q <test_path>")
+    windows = gh.platform_compat.IS_WINDOWS
+    assert hint.endswith("-m pytest -q <test_path>" + (" }" if windows else ""))
+
+
+def test_bug_runner_agent_test_hint_is_a_powershell_line_on_windows(tmp_path, monkeypatch):
+    """The agent's shell on Windows is PowerShell: 5.1 has no ``&&``, and a quoted
+    command word runs only behind the call operator ``&``. A single quote in a path,
+    ASCII or typographic, is doubled inside PowerShell's single quotes."""
+    root = _repo(tmp_path, name="o'b\u2019rien")
+    python = "C:\\Program Files\\Python312\\python.exe"
+    monkeypatch.setattr(gh.platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(sys, "executable", python)
+    hint = gh.PytestBugRunner().agent_test_hint(root)
+    quoted_root = str(root).replace("'", "''").replace("\u2019", "\u2019\u2019")
+    assert hint == (
+        f"Set-Location -LiteralPath '{quoted_root}'; "
+        f"if ($?) {{ & '{python}' -m pytest -q <test_path> }}"
+    )
 
 
 # ── ③ RepoEditAllowlist ─────────────────────────────────────────────────────

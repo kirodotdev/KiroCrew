@@ -18,8 +18,13 @@ owner's (:func:`is_owner_only_for_teammates`):
 
 * the integrated Terminal and the external-terminal launcher
   (:data:`TERMINAL_PATH_PREFIXES`), the managed-environment lane's routes
-  (:data:`MANAGED_ENV_PATH_PREFIXES`), and the live-target cutover
-  (:data:`GATEWAY_CUTOVER_PATHS`), which chooses the code the gateway runs next;
+  (:data:`MANAGED_ENV_PATH_PREFIXES`), the live-target cutover
+  (:data:`GATEWAY_CUTOVER_PATHS`), which chooses the code the gateway runs next,
+  the Computer Use live stream's routes (:data:`COMPUTER_USE_LIVE_PATH_PREFIXES`),
+  which show the host's desktop while no role can scope it, the desktop agent
+  panel's routes (:data:`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), which start and
+  stop work on the host's desktop, and the owner's own Kiro memories
+  (:data:`KIRO_MEMORY_PATH_PREFIXES`);
 * every route the relay refuses a remote caller by its path alone
   (``kiro_relay.limits.remote_route_limit``): remote instances, whose routes mint a
   peer's owner token; Crew's local tokens and secrets, the vault, an app secret, a
@@ -62,8 +67,11 @@ from typing import Any
 
 __all__ = [
     "CHANNEL_CONNECTION_WRITES",
+    "COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES",
+    "COMPUTER_USE_LIVE_PATH_PREFIXES",
     "CRON_SECRET_GRANTS",
     "GATEWAY_CUTOVER_PATHS",
+    "KIRO_MEMORY_PATH_PREFIXES",
     "MANAGED_ENV_PATH_PREFIXES",
     "REMOTE_ACCESS_WRITES",
     "TEAMMATE_WS_FLAG",
@@ -87,6 +95,21 @@ MANAGED_ENV_PATH_PREFIXES = ("/api/managed-environments",)
 #: the gateway at another checkout and restarts it there, so it chooses the code the
 #: gateway runs for every person on it.
 GATEWAY_CUTOVER_PATHS = ("/api/gateway/live-target/cutover",)
+
+#: The Computer Use live stream's routes (``dashboard/handlers/computer_use_live.py``):
+#: they start a stream of the window the agent drives on the host's desktop, which no
+#: role can scope yet. A teammate keeps the relay frames every owner socket gets.
+COMPUTER_USE_LIVE_PATH_PREFIXES = ("/api/computer-use/live",)
+
+#: The desktop agent panel's routes (``dashboard/handlers/computer_use_desktop_agent.py``):
+#: they read the host's frontmost app and start, pause and stop work on the host's
+#: desktop, which only the person at the machine can watch.
+COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES = ("/api/computer-use/desktop-agent",)
+
+#: The Kiro Memory read routes (``dashboard/handlers/memory_kiro.py``): the
+#: machine owner's own Kiro account memories, which no teammate reads. The handler
+#: refuses a teammate as well; this keeps the boundary in the one table.
+KIRO_MEMORY_PATH_PREFIXES = ("/api/memory/kiro",)
 
 
 #: Writes that create, change, link or remove a channel connection. Each holds the
@@ -148,7 +171,13 @@ def is_owner_only_for_teammates(request: Any) -> bool:
         return True
     if any(
         path == p or path.startswith(p + "/")
-        for p in (*MANAGED_ENV_PATH_PREFIXES, *GATEWAY_CUTOVER_PATHS)
+        for p in (
+            *MANAGED_ENV_PATH_PREFIXES,
+            *GATEWAY_CUTOVER_PATHS,
+            *COMPUTER_USE_LIVE_PATH_PREFIXES,
+            *COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES,
+            *KIRO_MEMORY_PATH_PREFIXES,
+        )
     ):
         return True
     if CRON_SECRET_GRANTS.match(path):

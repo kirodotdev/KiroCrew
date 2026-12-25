@@ -48,6 +48,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import install_liveness, platform_compat
 from kiro_crew.atomic_write import atomic_write
@@ -462,6 +463,11 @@ def _owner_alive(dump_path: Path, is_pid_alive: Callable[[int], bool]) -> bool |
     One live, identity-matching PID is NOT a live owner: the supervisor an
     in-app restart through a supervising launcher leaves behind. See
     :func:`_is_this_gateways_exec_supervisor`.
+
+    Nor is this process's own PID always one: an exec in place keeps the pid and its
+    start identity, and each image it replaced marked its dump clean just before the
+    exec closed that dump's fd. So an own-PID dump with a marker reads as dead unless
+    it is the dump this image opened; one with no marker keeps the conservative answer.
     """
     owner = _dump_owner(dump_path)
     if owner is None:
@@ -480,7 +486,10 @@ def _owner_alive(dump_path: Path, is_pid_alive: Callable[[int], bool]) -> bool |
         ):
             return False  # PID recycled: live process is not the owner
     if pid == os.getpid():
-        return True
+        active = _active_dump_file
+        if active is not None and active.path == dump_path:
+            return True
+        return not os.path.lexists(_clean_exit_marker(dump_path))
     if not is_pid_alive(pid):
         return False
     if _is_this_gateways_exec_supervisor(pid):
@@ -553,7 +562,7 @@ def sweep_stale_dumps(
       (same host and, on Linux, same PID namespace — a PID recorded by a
       gateway on another host sharing the data home, or in another PID
       namespace, cannot be liveness-checked locally and is left alone), and
-    * that PID is confirmed no longer alive (a live PID means a concurrently
+    * its owner is confirmed gone by :func:`_owner_alive` (a live PID means a concurrently
       running gateway on this data home still owns the file — e.g. an
       isolated pod or an overlapping restart — so it is left alone), and
     * its owner left the clean-exit marker (:func:`record_clean_exit`), or its
@@ -611,7 +620,7 @@ def rotate_dumps(
     stall evidence alive as long as possible when empty startup files share the
     directory. A victim's clean-exit marker goes with it.
 
-    A dump whose ``# PID:`` owner is this process, or is confirmed alive in
+    A dump whose ``# PID:`` owner is this running image, or is confirmed alive in
     this PID domain, is never a victim: faulthandler holds that file's fd for
     the owning session's whole lifetime, so unlinking it would send any later
     stall evidence to an unreachable inode. Every live gateway's active dump
@@ -916,7 +925,7 @@ async def unmark_clean_exit() -> None:
 MARKER_STEP_BOUND_SECS = 1.0
 
 
-async def _off_loop_bounded(step: Callable[..., None], *args: int) -> None:
+async def _off_loop_bounded(step: Callable[..., object], *args: Any) -> None:
     with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(asyncio.to_thread(step, *args), timeout=MARKER_STEP_BOUND_SECS)
 
@@ -1339,8 +1348,8 @@ def _healthy_marker_path(dumps_dir: Path | None = None) -> Path:
     return (dumps_dir or get_dumps_dir()) / HEALTHY_MARKER_NAME
 
 
-def _read_healthy_marker(dumps_dir: Path | None = None) -> str:
-    """Read the marker without letting its path decide how long this takes.
+def _read_healthy_marker(dumps_dir: Path | None = None) -> tuple[str, float]:
+    """Read the marker and its mtime without letting its path decide how long it takes.
 
     The marker sits in the data home's dumps directory, which the agent can
     write to. ``read_text`` would FOLLOW a symlink planted at that name and
@@ -1358,9 +1367,10 @@ def _read_healthy_marker(dumps_dir: Path | None = None) -> str:
         _healthy_marker_path(dumps_dir), nonblocking=True, links_only=True
     )
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return ""
-        return os.read(fd, _HEALTHY_MARKER_MAX_BYTES).decode("utf-8", "replace")
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return "", 0.0
+        return os.read(fd, _HEALTHY_MARKER_MAX_BYTES).decode("utf-8", "replace"), info.st_mtime
     finally:
         os.close(fd)
 
@@ -1415,7 +1425,7 @@ def dump_owner_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -
         pid, domain, start_id = owner
         if domain is None or start_id is None:
             return False
-        raw = _read_healthy_marker(dumps_dir).strip()
+        raw = _read_healthy_marker(dumps_dir)[0].strip()
         parts = raw.split()
         if len(parts) != 3:
             return False
@@ -1423,5 +1433,26 @@ def dump_owner_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -
         if m_start == "-":
             return False
         return m_pid == str(pid) and m_domain == domain and m_start == start_id
+    except Exception:  # noqa: BLE001 - unreadable marker means "not healthy"
+        return False
+
+
+def later_boot_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -> bool:
+    """Did a gateway in the dump's PID domain finish starting up after *dump_path*'s stall?
+
+    The marker holds only the newest gateway that reached a serving state, so
+    once a recovery boot comes up healthy it names that boot, not the dump's
+    own writer. A marker written after the dump's last write (the stall) says a
+    whole startup battery ran in that PID domain since. Same asymmetry as
+    :func:`dump_owner_reached_healthy`: a dump header without a PID domain, a
+    marker from another domain, or a marker not strictly newer answer False.
+    """
+    try:
+        owner = _dump_owner(dump_path)
+        if owner is None or owner[1] is None:
+            return False
+        raw, marker_mtime = _read_healthy_marker(dumps_dir)
+        parts = raw.split()
+        return len(parts) == 3 and parts[1] == owner[1] and marker_mtime > dump_path.stat().st_mtime
     except Exception:  # noqa: BLE001 - unreadable marker means "not healthy"
         return False

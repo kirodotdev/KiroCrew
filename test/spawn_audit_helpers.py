@@ -26,6 +26,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Coder lifecycle: resolved operator CLI, fixed verbs, saved template/preset
         # and validated generated names; cwd the data home, stdin DEVNULL, no shell.
         "coder/client.py::_run",
+        # Channel server: the argv is `channel_servers.servers.<name>.command` from
+        # config.json, which the operator writes and the agent cannot (a READONLY
+        # leaf). No shell, stdin DEVNULL, env built from that same entry.
+        "channel_host/host.py::_start",
         # Embedding child: this interpreter, -P, a fixed module; requests travel
         # on its pipes as data, never as argv. No agent input reaches the spawn.
         "embeddings_child.py::spawn",
@@ -162,6 +166,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # process-group supervisor and spawns through create_subprocess_limited
         # in a new session. Nothing agent-influenced reaches the argv here.
         "kiro_prerequisite_process.py::spawn_supervised_oneshot",
+        # The spawn primitive for a tree its starter owns (``supervised_tree``): it only
+        # puts the immutable process-group supervisor, in control mode, in front of the
+        # caller's argv, with the caller's whole environment and no shell. Its name is
+        # in the audit's bare-name list, so every caller is a spawn site of its own,
+        # routed or allowlisted there.
+        "supervised_tree.py::spawn_supervised",
         # The Windows off-loop one-shot for provider CLI reads. Its only caller,
         # dashboard/source_providers/runner.py::_run_provider, has already
         # OS-isolated and env-scrubbed the argv (through its own routed sandbox
@@ -415,8 +425,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # unisolated `python -c` would let a decoy on the caller's
         # PYTHONPATH/CWD answer for the interpreter under test.
         "dep_sync.py::_probe_interpreter",
-        # The stale-asset watchdog's relaunch probe: `<python> -X utf8 -c "import
-        # kiro_crew.cli, kiro_crew.cli_server"` from `/`, a fixed literal. The interpreter is the one
+        # The relaunch probe behind dep_sync.imports_gateway_entry_point:
+        # `<python> -X utf8 -c "import kiro_crew.cli, kiro_crew.cli_server"`
+        # from `/`, a fixed literal. The interpreter is the one
         # the service manager's own loaded command names, run under that unit's
         # environment, which the supervisor's relaunch would execute anyway; it
         # is unisolated on purpose, because the relaunch is.
@@ -431,8 +442,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # or the OID the auto-apply already resolved and is about to reset to,
         # the filenames are fixed, and the git binary is whatever the calling
         # update path already uses for its own pull/reset (the trusted pinned
-        # binary on the unattended path). Same read shape and grounds as
-        # npm_preflight._extract above.
+        # binary on the unattended path).
         "dep_sync.py::_git_blob_text",
         # Browser Mode setup/install path, run only from the dashboard settings
         # save (off the event loop) or the `kirocrew browse setup` CLI. Fixed
@@ -466,8 +476,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         #   * ``supervisor.py::_spawn`` starts three children of the gateway: Kiro's
         #     Chromium (the downloaded binary under the sealed prefix, flags from
         #     ``_CHROMIUM_ARGS``, the profile path under the data home), the Harness
-        #     daemon (``<prefix>/bin/python -m browser_harness.daemon``) and the
-        #     helper worker (``<prefix>/bin/python -I helper_worker.py``), each in
+        #     daemon (``<prefix>/bin/python -I daemon_launch.py`` on Linux,
+        #     ``-I -m browser_harness.daemon`` elsewhere) and the helper worker
+        #     (``<prefix>/bin/python -I helper_worker.py``), each in
         #     the fenced environment ``env.daemon_env`` builds. The agent's browser
         #     ops reach these children only through ``HarnessSupervisor.call``'s
         #     helper allowlist, never through argv; the children must reach the
@@ -677,7 +688,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # 5s-capped, read-only query. Reads only stdout (the ageing config) to
         # decide whether a tmpfiles rule ages the temp dir.
         "doctor_checks/resources.py::_tmpfiles_ages",
-        "cli_server.py::_logs_cmd",
+        "cli_server_service.py::_logs_cmd",
         "cli_server_restart.py::_spawn_detached_gateway",
         # Foreground last-resort restart (a cutover on a host with no drivable
         # service manager): a detached `kirocrew restart --port <marker port>`,
@@ -745,9 +756,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "cloud/source.py::_tracked_tree_is_dirty",
         "cloud/source.py::_use_git_archive",
         # Release-tag probe before a packaged install's cloud launch: `<trusted
-        # git> ls-remote --exit-code --tags -- <repo> refs/tags/<ref>`, a fixed
-        # argv with no shell. The binary comes from
-        # `platform_compat.trusted_git_bin` (never PATH); `ref` is built by
+        # git> ls-remote --exit-code --tags -- <repo> refs/tags/<ref>` (on Windows
+        # with `-c http.sslBackend=schannel` first), a fixed argv with no shell.
+        # The binary comes from `platform_compat.trusted_git_bin` (never PATH); `ref` is built by
         # `release_channel.release_refs` from this build's own `__version__`
         # through a `\d+\.\d+\.\d+` regex, and `repo` is the template's public
         # URL or a caller argument `ec2.deploy` charset-validates -- neither is
@@ -800,6 +811,18 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # the gateway itself wrote into a fresh private temp dir. No argument,
         # path or cwd comes from the request.
         "git_no_index_diff.py::no_index_diff",
+        # The paged file diff's git calls: the same hardened list-argv
+        # (`-c diff.textconv= -c core.attributesFile=/dev/null -c core.fsmonitor=`,
+        # `--no-textconv --no-ext-diff`, no shell) and `git_command_env()` pins as
+        # the editor's `_run`, run only after `repo_exec_driver_reason` refuses a
+        # repository-named driver. A ref the caller names is checked with
+        # `rev-parse --verify --end-of-options` first, so it cannot be an option.
+        "dashboard/file_diff/sides.py::run_git",
+        # The editor's size probe names HEAD and the file's blob once, by object
+        # id: the same fixed list-argv and `git_command_env()` as `_run`; the
+        # caller's path is one argument after `--end-of-options`, so it cannot be
+        # an option.
+        "dashboard/file_api/editor.py::_object",
         "dashboard/file_api/desktop.py::api_screenshot",
         "dashboard/file_api/desktop.py::api_upload",
         "dashboard/handlers/knowledge_sources.py::_run_folder_dialog",
@@ -866,8 +889,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # path when Dev Fleet calls build_and_stage (git= is threaded through);
         # the standalone callers fall back to a PATH `git`, the same resolution
         # the sibling frontend.py::_npm_build_and_stage_locked already uses for
-        # npm. Same trust class as npm_preflight.py::_install_already_proven and
-        # git_divergence.py::count_divergence.
+        # npm. Same trust class as git_divergence.py::count_divergence.
         "frontend.py::_write_build_source_fingerprint",
         # The shared ahead/behind divergence count: a read-only ``git rev-list
         # --count --left-right HEAD...<upstream>`` fixed list-argv (no shell)
@@ -893,6 +915,15 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # it replaced the inline fetch spawns in _check_git_checkout and
         # _auto_apply_update.
         "platform/update_fetch.py::fetch_and_pin_upstream",
+        # `kirocrew update` on a partial clone: two read-only git calls (literal
+        # argv plus the commit pinned right after the fetch), then a `git fetch` of
+        # the objects they name from the same `origin`, under the env and after the
+        # source-pin and exec-config checks of the fetch in
+        # cli_server_update.py::_update. The ids go in on stdin, each call has a
+        # timeout. Pinned by test_cli_update_partial_clone.py.
+        "platform/update_partial_clone.py::_is_partial_clone",
+        "platform/update_partial_clone.py::_missing_objects",
+        "platform/update_partial_clone.py::_download",
         "instances/ssh_tunnel_manager_child.py::start",
         # The one ssh spawn behind the token mint, the remote run, the two
         # diagnosis probes and the ssh tunnel: an argv built by token_mint's
@@ -921,7 +952,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # A shared MCP backend: inside the global sandbox through
         # ``_sandboxed_backend_argv`` (the limited spawn below). The unlimited
         # branch is only Kiro Crew's own managed servers, and a host with no
-        # confinement (Windows), as before this spawn moved here.
+        # confinement (Windows), as before this spawn moved here. There a
+        # ``.cmd`` or ``.bat`` head starts through the system ``cmd.exe`` on the
+        # line ``deploy.engine.aws_spawn_command`` writes, with the same argv.
         "mcp_gateway/backend.py::_spawn_backend_process",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
         # ``run`` on base ``asyncio``), used here only to drive the one-shot
@@ -960,6 +993,21 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # keep serving kiro-cli's existing pipe, which is the whole fix, and a
         # scrubbed env would drop the credentials the sidecar exists to restore.
         "mcp_gateway/stub_fallback.py::_fallback_spawn_child",
+        # The degrade path of a stub told the tools its agent spec grants one at a
+        # time (``--granted-tools``), on every OS. The same target command, args
+        # and sidecar env as the two entries above, from the operator's own agent
+        # spec through the rewriter; nothing agent-supplied. A child rather than an
+        # exec only so the stub can stay between kiro-cli and the server and
+        # narrow the server's ``tools/list`` answers to that grant; it is not
+        # sandboxed for the same reason as ``_fallback_spawn_child``: the stub
+        # already runs in the session's own sandbox, and the server must keep the
+        # sidecar's env. The codex MCP tool relay (``acp/mcp_tool_relay.py``) runs
+        # through it too: codex starts the relay in place of a stdio server the
+        # session's agent spec mounts, and the child is that server's own command,
+        # args and env, unchanged, the argv codex would have started itself, from
+        # the operator's agent spec through ``acp/harness/codex.py``. Not sandboxed
+        # for the same reason: the relay already runs where codex runs the server.
+        "mcp_gateway/stub_fallback.py::_fallback_filtered_child",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
         # runs the command and env the gateway recorded in an owner-only snapshot
@@ -1004,11 +1052,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # gating the forced-update floor, and the feature-video manifest. Both
         # verifiers share this one helper, which is where the spawn lives.
         # One fixed argv (`openssl dgst -sha256 -verify …`) whose binary comes
-        # from platform_compat.trusted_system_bin (a vetted absolute path,
+        # from platform_compat.trusted_system_bin or, on Windows, Git for
+        # Windows' copy under its fixed install roots (a vetted absolute path,
         # never PATH — asserted by test_feed_trust's PATH-shim test), no
-        # shell, a 10s timeout, and no cwd. The untrusted document bytes travel
-        # as FILE CONTENT inside a private TemporaryDirectory; the three path
-        # arguments are that directory's own absolute literals, so nothing
+        # shell, a 10s timeout, and a private TemporaryDirectory as cwd. The
+        # untrusted document bytes travel as FILE CONTENT inside it; the three
+        # path arguments are fixed file names in it, so nothing
         # agent- or network-influenced ever reaches argv. Must NOT be
         # sandboxed: the spawn's whole purpose is to REJECT tampered input,
         # and every failure (openssl missing included) already fails safe to
@@ -1037,7 +1086,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "platform_compat_ports.py::probe_port_listeners",
         # Read-only kernel socket attribution: trusted absolute lsof binary,
         # fixed flags and a validated numeric port, no shell/user command.
-        "platform_compat_ports.py::_macos_tcp_peer_pid",
+        "platform_compat_ports.py::_macos_tcp_peer_pids",
         "platform_compat_runtime.py::find_python_interpreter",
         # Windows opener child for os.startfile / webbrowser.open. Fixed argv:
         # `sys.executable -I -c` plus a module constant (and an int for `new`); the
@@ -1053,6 +1102,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # here under its own row. It cannot import the sandbox, which imports it.
         "platform_compat_kill.py::run_killing_tree_on_timeout",
         "platform_compat_kill.py::stdlib_run_killing_tree_on_timeout",
+        # The same for a child kept in the caller's process group: argv as handed.
+        "platform_compat_kill.py::run_stopping_own_tree_on_timeout",
         "platform_compat_trust.py::reveal_in_file_manager",
         "platform_compat_identity.py::process_command_line",
         # Same class as process_command_line: a read-only process-attribute query
@@ -1080,6 +1131,15 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # resource ceiling adds nothing to a fixed caffeinate/systemd-inhibit.
         "power.py::_spawn_posix_inhibitor",
         "pod/cli.py::_logs",
+        # `kirocrew pod create/up --env KIROCREW_KAS_ENGINE_DIR=<root>` asks the pod
+        # checkout's own venv python (provision.venv_bin_dir, the interpreter
+        # provision.py::_run built) to run the literal _ENGINE_PROBE through the
+        # resolver the pod gateway uses. The only variable is the engine root the
+        # operator typed on their own command line, passed as an env value, never
+        # argv; no shell, cwd is the checkout, bounded timeout, read-only answer.
+        # Same trust as the pod's own gateway start, which runs that checkout
+        # unsandboxed today.
+        "pod/env_overrides.py::engine_root_refusal",
         # launchd twin of pod/runtime.py::_run below: the single chokepoint for
         # `launchctl <verb> gui/<uid>/dev.kirocrew.pod.<name>`. Argv is a fixed
         # verb set plus a label built from a validate_name-checked pod name —
@@ -1152,6 +1212,25 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # the first instruction. It IS the product, not an agent subprocess; the
         # agent-facing spawns inside it go through the normal chokepoints.
         "pod/windows.py::supervise_gateway",
+        # The detached backend's twin of `systemctl --user start`: the pod's own
+        # checkout `kirocrew pod _run <name>` (the command the systemd drop-in runs),
+        # in its own session with a login-only environment. Argv is the venv binary of
+        # the checkout the pod CLI pinned plus a validate_name-checked name, run from
+        # the operator's `pod up` or, on a host whose pods are detached, from an app's
+        # `ctx.pods.cli` `up`/`restart` (`apps/pods_cli.py`): the gateway's own pod CLI
+        # child, behind the pods grant's `detachedLifecycle` approval, a fixed grammar,
+        # a checkout pinned under the pod's lock and a venv it never builds. Never from
+        # an agent turn's shell; `pod up` refuses inside the sandbox, which the pod would
+        # otherwise inherit.
+        "pod/detached.py::_spawn",
+        # ctx.pods.cli on a host whose pods are detached processes: the gateway's own
+        # `python -m kiro_crew pod <args>`, never a path an app names, for the fixed
+        # grammar pods_cli.admission admits (no --provision, --seed, --approval or
+        # --crons), behind the permissions.pods grant, with every credential and the
+        # sandbox markers dropped from its environment. It runs outside the sandbox
+        # because a sandboxed CLI can neither start a detached pod outside it nor read
+        # a pod's identity across the sandbox's user namespace.
+        "apps/pods_cli.py::_spawn_cli",
         "sandbox_probe.py::_probe_sandbox_exec",
         "sandbox_argv.py::_ssh_supports_accept_new",
         # The aggregate slice-ceiling apply: `systemctl --user set-property
@@ -1224,9 +1303,16 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # makes to warn the operator when runtimes would die at logout. No shell,
         # no agent-influenced argument, nothing written.
         "service/linux_unit.py::_linger_enabled",
+        # Gateway maintenance of its own account: `loginctl enable-linger <own uid>`,
+        # binary from trusted_system_bin's fixed directories, the uid from
+        # os.getuid(), no sudo and no shell. Nothing an agent supplies reaches it.
+        "service/linger_keep.py::_enable_linger",
+        # Read-only state query: `systemctl --user is-system-running`, a fixed argv
+        # from trusted_system_bin, run after a refused scope start. No agent input.
+        "acp/user_manager_exit.py::manager_state",
         "service/linux_systemctl.py::_sudo_run",
         "service/linux_systemctl.py::_systemctl",
-        "service/linux_install.py::_write_unit_via_sudo",
+        "service/linux_install.py::_sudo_install_stdin",
         "service/macos.py::_launchctl",
         "session_pid.py::kill_orphan_mcps",
         "session_pid_orphan_scan.py::_our_orphan_pids",
@@ -1301,21 +1387,47 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # JSON-Schema ``pattern`` validation for MCP app→gateway tool-call args
         # (validate_mcp_tool_arguments). The spawn's command surface is FULLY
         # fixed and NOT agent-selectable: binary is our own ``sys.executable``,
-        # argv is the constant ``-I -c <_PATTERN_CHILD_SRC>`` (``-I`` = isolated
-        # mode: no env, no user site, no PYTHON* vars), cwd is inherited (never
-        # set from input). The only agent/server-influenced values — the regex
+        # argv is the constant ``-I -S -c <_PATTERN_CHILD_SRC>``, ``env=`` holds
+        # only what an interpreter may need to start (``PATH``, ``SYSTEMROOT``,
+        # the loader paths, the locale names), cwd is inherited (never set from
+        # input). ``-I`` = no PYTHON* vars, no user site, no script directory on
+        # the path. ``-S`` = no ``site`` import, so no ``.pth`` line and no
+        # ``sitecustomize`` in site-packages runs; ``-I`` alone still runs both
+        # and passes the whole environment on. The only agent/server-influenced
+        # values — the regex
         # ``pattern`` (from the server's declared inputSchema) and the ``value``
         # (from the app) — are passed as a JSON **stdin** body, never as argv,
         # and the child does nothing but ``re.search(p, v)`` then exits with a
-        # status code. It cannot exec a shell, import beyond re/json/sys, or run
-        # agent code. The subprocess exists SOLELY so a catastrophic-backtrack
+        # status code. Its source execs no shell and imports only re/json/sys,
+        # from the standard library. The subprocess exists SOLELY so a backtracking
         # (ReDoS) pattern can be hard-KILLED on wall-clock timeout (an in-process
         # thread cannot be stopped — it holds the GIL for the whole match); that
         # ``subprocess.run(timeout=...)`` kill is the DoS bound, plus the pattern
         # and value are size-capped before the spawn. Fixed argv + isolated
         # interpreter + stdin-only data + killed on timeout ⇒ benign, not routed.
         "validation_parts/json_schema_args.py::_bounded_pattern_search",
+        # The same shape for ``spawn_status``'s grep: our own ``sys.executable``
+        # with the constant argv ``-I -S -c <_CHILD_SRC>`` (no ``site`` import),
+        # ``env=`` only its ``_CHILD_ENV_KEEP``, cwd inherited. The
+        # model-written pattern and the transcript lines travel only as a JSON
+        # stdin body; the child compiles the pattern, runs ``search`` per line and
+        # writes the matching indexes, nothing else. It exists so a backtracking
+        # pattern is KILLED at ``GREP_TIMEOUT_SECS`` instead of holding the GIL on
+        # the gateway loop. Fixed argv + isolated interpreter + stdin-only data +
+        # killed on timeout => benign, not routed.
+        "dashboard/grep_lines.py::grep_line_indexes",
         "voice_reply.py::stitch_mp3s",
+        # Asking a Windows PowerShell for its language mode, before the voice engine
+        # is reported or the headless desktop update arms a night: the binary is the
+        # one ``trusted_system_bin`` resolved, every argument is a module constant,
+        # nothing is written to stdin, and the one output line is compared, never
+        # run. Fixed argv + read-only output => benign, not routed.
+        "powershell_language_mode.py::full_language",
+        # The macOS proxy settings read behind the setup-script (PAC) startup
+        # notice: `/usr/sbin/scutil --proxy` by absolute path, fixed argv, no
+        # shell or cwd, stdin DEVNULL, a 2 s timeout. Its output is parsed for two
+        # keys and never run. Nothing from a request or an agent reaches it.
+        "http_proxy.py::_macos_pac_script_url",
     }
 )
 

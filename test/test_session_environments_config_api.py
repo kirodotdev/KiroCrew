@@ -333,6 +333,37 @@ class TestApi:
             resp = await _patch(client, "session_environments.default_profile", "cloud")
             assert resp.status == 400 and (await resp.json())["code"] == "unknown_profile"
 
+    @pytest.mark.parametrize(
+        "lists,default",
+        [
+            # What `kirocrew config set session_environments.sprites_profiles '[]'`
+            # leaves when the default named the only sprite.
+            ({"sprites_profiles": []}, "dev"),
+            # `kirocrew config set session_environments.default_profile ghost`.
+            ({"sprites_profiles": [_sprite("s1")]}, "ghost"),
+        ],
+        ids=["profile-removed", "unknown-id"],
+    )
+    async def test_a_default_naming_no_saved_profile_shows_and_saves_as_this_machine(
+        self, config_file, lists, default
+    ):
+        """The CLI writes the section without the default's check, and new chats then
+        run on this machine. Settings must show that, and saving what it shows must
+        not fail on a default the person never touched."""
+        async with _api() as client:
+            _write_section(
+                config_file, {"coder_url": "", "profiles": [], **lists, "default_profile": default}
+            )
+            shown = await _section(client)
+            assert shown["default_profile"] == ""
+            resp = await _patch(
+                client, "session_environments", {**shown, "sprites_profiles": [_sprite("new")]}
+            )
+            assert resp.status == 200, await resp.text()
+            saved = _stored(config_file)["session_environments"]
+            assert saved["sprites_profiles"] == [_sprite("new")]
+            assert saved.get("default_profile", "") == ""
+
     async def test_a_stale_tab_echoing_a_removed_default_saves_after_another_save(
         self, config_file
     ):

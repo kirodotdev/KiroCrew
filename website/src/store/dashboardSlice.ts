@@ -14,7 +14,7 @@ import { isChatPageSurface } from '../utils/channelOrigin'
 import { slotListHoldTest } from '../utils/slotListHold'
 import { crewModeEnabled } from '../lib/crewMode'
 import { closeWatchReducer, isCloseWatchAction } from './dashboard/closeWatch'
-import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
+import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, dropUnreadFrom, persistUnreadFrom, restoreUnreadFrom, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
 import type { DashboardState } from './dashboard/state'
 
 /** A dashboard socket that the Kiro relay ended for a reason a reconnect cannot
@@ -32,7 +32,7 @@ export const muteFlagErrorKey = (flag: MuteFlag, slotKey: string) => `${flag}:${
 export type { DashboardState } from './dashboard/state'
 
 const safeGet = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
-export { MANUAL_UNREAD, restoreUnreadBadges, restoreUnreadSince } from './dashboard/unread'
+export { MANUAL_UNREAD, restoreUnreadBadges, restoreUnreadFrom, restoreUnreadSince } from './dashboard/unread'
 
 const initialState: DashboardState = {
   status: null,
@@ -66,7 +66,7 @@ const initialState: DashboardState = {
   liveRefreshTrigger: 0,
   catalogRefreshTrigger: 0,
   cronRefreshTrigger: 0,
-  ...(() => { const since = restoreUnreadSince(); return { unreadSlots: restoreUnreadBadges(since), unreadSince: since } })(),
+  ...(() => { const since = restoreUnreadSince(); return { unreadSlots: restoreUnreadBadges(since), unreadSince: since, unreadFrom: restoreUnreadFrom(since) } })(),
   unreadDrainHeld: true,
   slotsListPartial: false,
   slotsHeldKeys: [],
@@ -135,11 +135,19 @@ export const changeApprovalMode = createAsyncThunk<
       // YOLO to Trust or Reads would see YOLO come back on the next status
       // frame. Send `normal` first: it is the documented way to turn YOLO off,
       // and the chosen mode is then applied to this slot alone.
-      const current = (getState() as { dashboard?: DashboardState }).dashboard?.approvalMode
+      const dashboard = (getState() as { dashboard?: DashboardState }).dashboard
+      // While YOLO is on for the whole gateway, a pick in one chat would turn it off
+      // for every chat (the picker is locked; Settings turns it off).
+      if (slot && mode !== 'yolo' && dashboard?.status?.yolo_scope === 'gateway') {
+        return rejectWithValue({ code: 'gateway_yolo_on', message: 'gateway_yolo_on' })
+      }
+      const current = dashboard?.approvalMode
       if (current === 'yolo' && slot && (mode === 'trust' || mode === 'trust_reads')) {
         await api.chatMode('normal', slot)
       }
-      await api.chatMode(mode, slot)
+      const answer = await api.chatMode(mode, slot) as { scope?: string } | undefined
+      // One chat's own YOLO is not the gateway's mode: the slot list carries it.
+      if (mode === 'yolo' && answer?.scope === 'chat') return ''
     } catch (e) {
       const body = e instanceof ApiError ? e.body : ''
       let code = ''
@@ -1183,6 +1191,7 @@ const dashboardSlice = createSlice({
         delete state.unreadSince[action.payload]
         if (wasManual) persistManualSentinels(state.unreadSince)
       }
+      dropUnreadFrom(state, [action.payload])
       persistSharedUnread({}, [action.payload])
       _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
     },
@@ -1411,12 +1420,29 @@ const dashboardSlice = createSlice({
       // arrival is what lights the chip again. A standalone window skips it.
       relayUnreadCount(state)
     },
+    /** Mark as unread on ONE reply: the manual reminder of `markSlotUnread`'s
+     *  string form, plus which reply it points at. A chat holds one marked
+     *  reply, so a second mark replaces the first. Per-tab like the reminder:
+     *  nothing reaches the shared record or another window. */
+    markSlotUnreadFrom(state, action: PayloadAction<{ slot: string; ts: string; mid?: string }>) {
+      const { slot, ts, mid } = action.payload
+      if (!ts) return  // a reply with no stored ts cannot be found again
+      if (!state.unreadSlots.includes(slot)) state.unreadSlots.push(slot)
+      if (!state.unreadSince) state.unreadSince = {}  // partial preloaded state
+      if (!state.unreadFrom) state.unreadFrom = {}
+      state.unreadSince[slot] = MANUAL_UNREAD
+      persistManualSentinels(state.unreadSince)
+      state.unreadFrom[slot] = mid ? { ts, mid } : { ts }
+      persistUnreadFrom(state.unreadFrom)
+      relayUnreadCount(state)
+    },
     markSlotRead(state, action: PayloadAction<string>) {
       if (state.unreadSince?.[action.payload] !== undefined) {
         const wasManual = state.unreadSince[action.payload] === MANUAL_UNREAD
         delete state.unreadSince[action.payload]
         if (wasManual) persistManualSentinels(state.unreadSince)
       }
+      dropUnreadFrom(state, [action.payload])
       // No-op guard: relayed slot_read frames fan in from every window (own
       // echo included); skipping absent keys keeps echo fan-in from
       // multiplying localStorage writes.
@@ -1675,7 +1701,7 @@ const dashboardSlice = createSlice({
         state.unreadSlots = state.unreadSlots.filter(k => k !== slot)
         _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
       })
-      .addCase(changeApprovalMode.fulfilled, (state, action) => { state.approvalMode = action.payload })
+      .addCase(changeApprovalMode.fulfilled, (state, action) => { if (action.payload) state.approvalMode = action.payload })
       // The created slot joins the list on the SAME action that activates it
       // (chatSlice's createSlot.fulfilled), so the sidebar row and the empty
       // transcript land in one commit. A separate optimistic dispatch ahead of
@@ -1758,7 +1784,7 @@ const dashboardSlice = createSlice({
   },
 })
 
-export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotRead, remoteSlotRead, setUpdateProgress,
+export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armInFlightCloseHold, extendInFlightCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotUnreadFrom, markSlotRead, remoteSlotRead, setUpdateProgress,
   setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
 
 export { slotSurfaceKey, slotIsRemoteBound } from './slotIdentity'

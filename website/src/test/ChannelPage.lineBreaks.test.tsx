@@ -33,3 +33,11 @@ describe('Channel message line breaks', () => {
     expect(screen.getByText('one').tagName).toBe('LI')
   })
 })
+
+describe('Channel message files', () => {
+  it('draws a local room message\'s picture from this computer and keeps its file link a link', () => {
+    renderWithProviders(<MessageBubble msg={message('a1', 'Logs', '![shot](/home/u/x.png)\n\n[notes](/home/u/n.md)')} agents={agents} />)
+    expect(screen.getByRole('img', { name: 'shot' })).toHaveAttribute('src', '/api/file-raw?path=%2Fhome%2Fu%2Fx.png')
+    expect(screen.getByRole('link', { name: 'notes' }).tagName).toBe('A')
+  })
+})

@@ -243,6 +243,17 @@ def _scan_settings(usage: dict[str, list[Place]], stored: frozenset[str]) -> Non
                 referenced_item(ref, stored, fields=True),
                 {"kind": KIND_SETTING, "name": setting, "key": key},
             )
+    # Each Strands provider entry's key and extra header values, under the entry's id.
+    for entry in config.agent.strands_providers:
+        headers = entry.get("headers")
+        refs = [entry.get("key"), *(headers.values() if isinstance(headers, dict) else ())]
+        for ref in refs:
+            if isinstance(ref, str) and ref.startswith(SECRET_URI_PREFIX):
+                _add(
+                    usage,
+                    referenced_item(ref[len(SECRET_URI_PREFIX) :], stored, fields=True),
+                    {"kind": KIND_SETTING, "name": "agent.strands_providers", "key": entry["id"]},
+                )
     # As the relay reads it: the setting trimmed (``relay_client.provider``),
     # then a well-formed ``secret://NAME`` (``lease.credential_reference_problem``).
     relay = config.tunnel.relay_lease_credential

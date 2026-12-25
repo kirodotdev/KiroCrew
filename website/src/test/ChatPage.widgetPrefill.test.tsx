@@ -108,7 +108,6 @@ const loadLazyParts = () => Promise.all([
   import('../pages/chat/page/UnrestoredTabsNotice'),
   import('../components/SessionEnvironmentChip'),
   import('../components/SessionAutomationPopover'),
-  import('../pages/chat/TurnClock'),
   import('../pages/chat/ThinkingTip'),
 ])
 beforeAll(async () => { await loadLazyParts() })

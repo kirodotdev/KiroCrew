@@ -28,6 +28,9 @@ from zoneinfo import ZoneInfo
 
 from kiro_crew import _facade_mirror, model_registry, sandbox_launch_mark
 from kiro_crew.config.loader import config_dir
+from kiro_crew.cron_service.approval_modes import is_grant
+from kiro_crew.cron_service.approval_modes import normalize as normalize_job_mode
+from kiro_crew.cron_service.approval_modes import requests_grant
 from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F401 -- re-exported
 from kiro_crew.cron_service.identity import cron_session_key_is_stable
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS, CronJob
@@ -137,7 +140,7 @@ def _never_fires_note(job: CronJob) -> str:
 def _sub_floor_timeout_note(timeout_secs_val: object) -> str:
     """Return a caller-facing note when ``timeout_secs`` is below the reaper floor.
 
-    The primary ``asyncio.wait_for`` guard in ``_execute_with_timeout`` honors any
+    The primary deadline wait (``_wait_awake``) in ``_execute_with_timeout`` honors any
     value in ``1..86400``, so a sub-floor budget IS enforced on the normal path.
     The reaper force-kill backstop, however, clamps its deadline to at least
     ``_JOB_TIMEOUT_SECS`` (``max(min(timeout_secs, 86400), _JOB_TIMEOUT_SECS)``),
@@ -807,6 +810,47 @@ def _ephemeral_authority_caveat(persistent: bool, is_agent_job: bool) -> str:
     )
 
 
+def _dashboard_delivery_note(
+    owner_key: str,
+    name: str,
+    *,
+    agent_job: bool,
+    script_job: bool,
+    silent: bool,
+    bot_job: bool,
+    hide_in_chat: bool,
+    persistent_session: bool,
+    new_chat_per_run: bool,
+    one_shot: bool,
+) -> str:
+    """Where a job a dashboard chat schedules shows its results, or ``""``.
+
+    The job runs on its own session, so that chat gets only a script's
+    ``Done``/``Report`` message (``cron_exec.py`` ``_deliver_script_result``). An
+    agent job's result goes to the bell and, by default, the job's own tab
+    (``cron_delivery.py``); a command's or a reminder's goes to the bell. A Bot's
+    agent job also reports to the Bot's chat (``note_cron_result``), and a silent job
+    sends no notification, so neither gets a note.
+    """
+    if not owner_key.startswith("dashboard:") or script_job or silent:
+        return ""
+    if agent_job and bot_job:
+        return ""
+    tab = ""
+    if agent_job and not hide_in_chat:
+        if persistent_session:
+            tab = f'its own chat tab "Cron: {name}" and '
+        elif new_chat_per_run:
+            tab = "a new chat tab for each run and "
+    note = f" On the dashboard, this job's results go to {tab}the bell, not to this chat."
+    if one_shot:
+        note += (
+            " After a run that succeeds, this one-time job removes itself, so cron_list "
+            "no longer lists it."
+        )
+    return note
+
+
 def _withdraw_pending_request(svc: "CronService", job_id: str) -> str:
     """Drop *job_id*'s pending ``cron_secret_request``; an approved grant is untouched."""
     try:
@@ -836,11 +880,12 @@ def _owned_by(jobs: list[CronJob], session_key: str) -> list[CronJob]:
 
 
 _AUTO_APPROVAL_OWNER_ONLY = (
-    "Error: approval_mode 'auto' can only be turned on by the owner. "
-    "Create or update the job without it, then ask the user to turn on "
-    "auto-approve for this job: on the Schedule page, open the job, set its "
-    "Approval field to Auto-approve and save; or run "
-    "`kirocrew cron update <job-id> --approval-mode auto`. A later tool edit to "
+    "Error: approval_mode 'trust' (or 'auto') and 'trust_reads' can only be turned "
+    "on by the owner. Create or update the job without it, then ask the user to "
+    "turn it on for this job: on the Schedule page, open the job, set its Approval "
+    "field to Trust or Reads and save; or run "
+    "`kirocrew cron update <job-id> --approval-mode trust` (Trust: every call runs) "
+    "or `--approval-mode trust_reads` (Reads). A later tool edit to "
     "the job's message, agent, model, schedule, channel or thread turns it off again."
 )
 
@@ -854,22 +899,35 @@ _AUTO_RESETTING_FIELDS = frozenset(
 )
 
 _AUTO_APPROVAL_RESET_NOTE = (
-    " Auto-approve was turned off because the job changed; ask the user to turn it "
-    "back on: on the Schedule page, open the job, set its Approval field to "
-    "Auto-approve and save; or run `kirocrew cron update {job_id} --approval-mode auto`."
+    " Its {label} approval was turned off because the job changed; ask the "
+    "user to turn it back on: on the Schedule page, open the job, set its Approval "
+    "field to {label} and save; or run "
+    "`kirocrew cron update {job_id} --approval-mode {flag}`."
 )
 
 
 def _refuse_tool_auto_approval(tool_name: str, args: dict[str, Any]) -> str:
-    """Refuse a tool call that would turn on ``approval_mode="auto"``.
+    """Refuse a tool call that would turn on a job grant (Trust or Reads).
 
-    An auto job approves every tool call of every later fire with nobody
-    watching, so it is the owner's switch: the Schedule page's owner-gated
-    routes set it. A tool caller cannot be told apart from other code running
-    in the same session (both reach this handler the same way), so no tool
-    call may set it. ``""`` (the default, hook-based approval) is unaffected.
+    A Trust job approves every tool call of every later fire with nobody
+    watching, and a Reads job its read-only ones, so each is the owner's switch:
+    the Schedule page's owner-gated routes set it. A tool caller cannot be told
+    apart from other code running in the same session (both reach this handler
+    the same way), so no tool call may set one, in any spelling
+    (``approval_modes.requests_grant``). Normal is unaffected.
+
+    A mode no job may hold (``approve_for_me``, an unknown value) is refused here
+    too, before the tool writes anything (a folder) or resets the mode. A null is
+    omitted on ``cron_add`` and refused on ``cron_update``, where it is no reset.
     """
-    if args.get("approval_mode") != "auto":
+    if args.get("approval_mode") is not None or (
+        tool_name == "cron_update" and "approval_mode" in args
+    ):
+        try:
+            normalize_job_mode(args["approval_mode"])
+        except ValueError as e:
+            return f"Error: {e}"
+    if not requests_grant(args.get("approval_mode")):
         return ""
     _gate("_log_cron_denial")(tool_name, _AUTO_APPROVAL_OWNER_ONLY)
     return _AUTO_APPROVAL_OWNER_ONLY
@@ -994,7 +1052,10 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if at_ts is not None and at_ts < time.time():
             # Rendered in the zone the job keeps its wall clocks in, so a refused
             # at_time echoes the clock the caller typed rather than the process's.
-            shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+            try:
+                shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+            except Exception:  # no zone data on this host: get_local_tz's fixed UTC
+                shown_tz = get_local_tz()[1]
             local = datetime.fromtimestamp(at_ts, shown_tz)
             return f"Error: resolved time {local.strftime('%I:%M %p %Z')} is in the past"
         channel = (args.get("channel") or "").strip() or None
@@ -1082,6 +1143,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # A Bot's helper records the Bot's thread as the owner, as the Bot's own
         # cron_add would; only the gateway route sets it, from the live lineage.
         owner_key = getattr(current_caller(), "bot_thread_key", "") or session_key
+        # Before a folder or a chat-folder hold is made for the create: a
+        # restricted caller, or one recording under a restricted owner, leaves
+        # neither. The store keeps the same refusal for the owner.
+        from kiro_crew.cron_service.identity import restricted_creator_refusal
+
+        for creator in dict.fromkeys((session_key, owner_key)):
+            if restricted := restricted_creator_refusal(creator):
+                return f"Error: {restricted}"
         persistent_session = args.get("persistent_session")
         new_chat_per_run = args.get("new_chat_per_run") is True
         if not isinstance(persistent_session, bool):
@@ -1094,6 +1163,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         timeout_secs_val = args.get("timeout_secs", 0)
         auto_pause_val = args.get("auto_pause_after_failures")
         alert_after_val = args.get("alert_after_failures")
+        if agent and not (command or script or args.get("notify_only") is True):
+            from kiro_crew.cron_service.agent_presence import unknown_cron_agent_refusal
+
+            agent_err = unknown_cron_agent_refusal(
+                agent, args.get("member_id", ""), maker_session=owner_key
+            )
+            if agent_err:
+                return agent_err
         # Resolve the folder BEFORE add_job so an unresolvable reference never
         # leaves an orphaned job behind (same position as the model check
         # above). A folder auto-created here that a subsequent add_job failure
@@ -1140,6 +1217,8 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     model=model_arg,
                     silent=bool(silent),
                     strict_schedule=strict_schedule if isinstance(strict_schedule, bool) else False,
+                    # Only False changes anything: omitted waits, as every job did.
+                    wait_for_host_sign_in=args.get("wait_for_host_sign_in") is not False,
                     hide_in_chat=hide_in_chat if isinstance(hide_in_chat, bool) else False,
                     new_chat_per_run=new_chat_per_run,
                     notify_only=args.get("notify_only") is True,
@@ -1180,9 +1259,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # this invocation against the calling session, and a caveat is advice to the
         # caller rather than a decision with an effect (cf. _audit_list_scope).
         #
-        # Every input is read from ``args``, the way persistent_session and
-        # command/script above are, so this site depends on the stored row for
-        # nothing but ``job.id`` -- which the success string already used.
+        # The caveats read every input from ``args``, the way persistent_session and
+        # command/script above are, so they depend on the stored row for nothing
+        # but ``job.id`` -- which the success string already used.
         caveats = _owner_unusable_caveat(svc, owner_key, job.id) + _ephemeral_authority_caveat(
             persistent_session, not (command or script)
         )
@@ -1193,9 +1272,24 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 "does not list it."
             )
         ignored = at_ts and (every or cron_expr)
+        # Like the caveats, from the inputs add_job was given, except the Bot: add_job
+        # captures it from the creator (bind_cron_memory), so it is read from the row
+        # the way note_cron_result reads it.
+        delivery = _dashboard_delivery_note(
+            owner_key,
+            job.name,
+            agent_job=not (command or script or args.get("notify_only") is True),
+            script_job=bool(script),
+            silent=bool(silent),
+            bot_job=bool(getattr(job, "member_id", "")),
+            hide_in_chat=hide_in_chat is True,
+            persistent_session=persistent_session,
+            new_chat_per_run=new_chat_per_run,
+            one_shot=bool(at_ts) and not every and not cron_expr,
+        )
         return (
             f"Added job: {job.id} ({job.name}) [{sched_str}]. "
-            f"Tell the user: scheduled for {sched_str}.{caveats}"
+            f"Tell the user: scheduled for {sched_str}.{delivery}{caveats}"
             + (f" Note: {ONE_SHOT_TIME_IGNORED_WARNING}." if ignored else "")
             + _sub_floor_timeout_note(timeout_secs_val)
             + _never_fires_note(job)
@@ -1216,6 +1310,15 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         auto_err = _refuse_tool_auto_approval("cron_update", args)
         if auto_err:
             return auto_err
+        prior_job = svc.get_job(jid) if args.get("agent") else None
+        if prior_job is not None and not (
+            prior_job.command or prior_job.script or prior_job.notify_only is True
+        ):
+            from kiro_crew.cron_service.agent_presence import unknown_cron_agent_refusal
+
+            agent_err = unknown_cron_agent_refusal(args["agent"], job=prior_job)
+            if agent_err:
+                return agent_err
         kwargs: dict[str, Any] = {}
         for key in ("name", "message"):
             if key in args and args[key]:
@@ -1253,6 +1356,8 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             kwargs["timezone"] = tz_val
         if "strict_schedule" in args:
             kwargs["strict_schedule"] = args["strict_schedule"]
+        if isinstance(args.get("wait_for_host_sign_in"), bool):
+            kwargs["wait_for_host_sign_in"] = args["wait_for_host_sign_in"]
         if "folder" in args:
             # "" resolves to "" (ungrouped) with no error, so an explicit empty
             # string moves the job out of its folder.
@@ -1320,9 +1425,11 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # re-enables it on the Schedule page. Written unconditionally (a no-op on a
         # job that is not auto) so no read-then-write window can keep it on.
         was_auto = False
+        prior_mode = ""
         if _AUTO_RESETTING_FIELDS.intersection(kwargs):
             prior = svc.get_job(jid)
-            was_auto = prior is not None and prior.approval_mode == "auto"
+            was_auto = prior is not None and is_grant(prior.approval_mode)
+            prior_mode = prior.approval_mode if prior is not None else ""
             kwargs["approval_mode"] = ""
         kwargs["audit_actor"] = _authz_session_key()
         try:
@@ -1356,8 +1463,16 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         )
         note = _sub_floor_timeout_note(args["timeout_secs"]) if "timeout_secs" in args else ""
         if was_auto:
-            note += _AUTO_APPROVAL_RESET_NOTE.format(job_id=updated.id)
+            reads = prior_mode == "trust_reads"
+            note += _AUTO_APPROVAL_RESET_NOTE.format(
+                job_id=updated.id,
+                label="Reads" if reads else "Trust",
+                flag="trust_reads" if reads else "trust",
+            )
         note += _never_fires_note(updated)
+        from kiro_crew.cron_service.mcp_check import save_warning
+
+        note += redact(save_warning(updated))
         return f"Updated job: {updated.id} ({updated.name}) [{sched_str}]{caveat}{note}"
 
     if name == "cron_remove":
@@ -1767,6 +1882,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_cron_tool_list import (  # noqa: F401
         _ALERT_AFTER_DESCRIPTION,
         _AUTO_PAUSE_AFTER_DESCRIPTION,
+        _HOST_SIGN_IN_WAIT_PROPERTY,
+        _list_tool_names,
+        _offer_host_sign_in_wait,
+        _tool_catalog,
     )
     from kiro_crew.mcp_cron_vet import (  # noqa: F401
         _CRON_FOLDER_ID_RE,
@@ -1805,12 +1924,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _ALERT_AFTER_DEFAULT,
         _AUTO_PAUSE_MAX,
         _AUTO_PAUSE_THRESHOLD,
+        usage_limit_wait,
     )
     from kiro_crew.cron_service.schedule import (  # noqa: F401
         compute_next_run_ts,
         never_fires,
     )
     from kiro_crew.loopback_http import (  # noqa: F401
+        gateway_socket_kwargs,
         loopback_urlopen,
     )
     from kiro_crew.mcp_instructions import CRON as _INSTRUCTIONS  # noqa: F401
@@ -1848,4 +1969,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security.readonly_bash import (  # noqa: F401
         _EXTGLOB_RE,
+    )
+    from kiro_crew.validation_parts.input_bounds import (  # noqa: F401
+        MAX_CRON_MESSAGE,
     )

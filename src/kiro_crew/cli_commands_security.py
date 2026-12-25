@@ -279,8 +279,11 @@ def _security(args: argparse.Namespace) -> None:
         if mem_findings:
             print(f"\n⚠️  {len(mem_findings)} suspicious memory entries:\n")
             for f in mem_findings:
-                print(f"  [{f['type']}] {f['key']}{_finding_store_suffix(f)}: {f['warning']}")
-                print(f"    {f['value'][:120]}\n")
+                print(
+                    f"  [{f['type']}] {safe_terminal_line(f['key'])}"
+                    f"{_finding_store_suffix(f)}: {f['warning']}"
+                )
+                print(f"    {safe_terminal_line(f['value'][:120])}\n")
         elif not findings:
             pass
         else:
@@ -456,9 +459,11 @@ def _security(args: argparse.Namespace) -> None:
     elif action == "verify":
 
         # detailed=True: a segment dir that refused to pin (or was swapped
-        # mid-verification) leaves the ROTATED segments unchecked, and the
-        # command whose job is to surface tampering must not call that run
-        # "intact" over the live log alone.
+        # mid-verification) leaves the ROTATED segments unchecked, a
+        # segment a later rotation record names may be missing, unreadable,
+        # out of order or cut short, a listed segment may not open, and an
+        # I/O error may stop the check; the command whose job is to surface
+        # tampering must not call any such run "intact".
         from kiro_crew.sel import sel_key_problem
 
         log = sel()
@@ -469,20 +474,26 @@ def _security(args: argparse.Namespace) -> None:
         result = log.verify_integrity(detailed=True)
         status = result.status
         if status == "unverifiable":
-            # The live-log clause is derived from the SAME pass's counts, so
-            # it can never claim "intact" over entries that did not verify.
+            # The clause is derived from the SAME pass's counts, so it can
+            # never claim "intact" over entries that did not verify. Those
+            # counts cover the files the pass read: the live log alone when
+            # the segment dir refused to pin, the rotated segments it opened
+            # as well otherwise, and when an I/O error stopped the walk only
+            # the files read in full before it (not the file it stopped in),
+            # so the clause does not name one file.
             if result.total and result.total != result.valid:
-                live = (
-                    f"the live log shows tampered entries: "
+                read = (
+                    f"the entries counted show tampered entries: "
                     f"{result.valid}/{result.total} entries valid"
                 )
             elif result.total:
-                live = f"the live log verified intact: {result.valid}/{result.total} entries"
+                read = f"the entries counted verified intact: {result.valid}/{result.total} entries"
             else:
-                live = "no events to verify"
+                read = "no entries were counted"
+            # The reason can carry a segment name read from a rotation record.
             print(
-                f"⚠️  Audit history UNVERIFIABLE: {result.reason}. "
-                f"Rotated segments were not checked — {live}."
+                f"⚠️  Audit history UNVERIFIABLE: {safe_terminal_line(result.reason)}. "
+                f"The rotated history could not be verified — {read}."
             )
             raise SystemExit(1)
         elif status == "empty":
@@ -748,9 +759,12 @@ def _policy(args: argparse.Namespace) -> None:
         print(f"   gate verdict   : {record['gate_verdict']} ({record['gate_reason']})")
 
     elif action == "profile":
+        from kiro_crew.config.paths import data_home_display
+
+        profiles = data_home_display("profiles") + "/"
         prof = get_store_profile(args.name)
         if prof is None:
-            print(f"No profile named {args.name!r} in ~/.kiro/crew/profiles/.", file=sys.stderr)
+            print(f"No profile named {args.name!r} in {profiles}.", file=sys.stderr)
             raise SystemExit(1)
         # A profile file that is unreadable, unparseable, or whose ``extends``
         # parent is missing is substituted by the fallback profile (deny-all, or
@@ -771,7 +785,7 @@ def _policy(args: argparse.Namespace) -> None:
             print(
                 f"⚠️  profile {args.name!r} failed to load ({cause}) and is running as the "
                 "fallback profile shown below. Fix the file, or the parent it extends, "
-                "in ~/.kiro/crew/profiles/.",
+                f"in {profiles}.",
                 file=sys.stderr,
             )
         bind = f"{prof.bind.type}:{prof.bind.id}" if prof.bind else "(unbound)"

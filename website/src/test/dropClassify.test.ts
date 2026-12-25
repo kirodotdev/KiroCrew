@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
+import { makeRelative } from '../components/FilePickerMenu'
 import { classifyDrop } from '../utils/dropClassify'
 
 /* Fixture helpers — classifyDrop only touches items[].kind /
@@ -193,5 +194,39 @@ describe('classifyDrop', () => {
     const f = fileOf('a.txt')
     const out = classifyDrop(dt([], [f]))
     expect(out.files).toEqual([f])
+  })
+
+  it('judges a folder by the text inserted for it, so a project path with a space still inserts', () => {
+    // A Windows profile such as `Jane Doe` puts a space in every absolute path; the
+    // token the chat page inserts is the project-relative `src`.
+    stubBridge(() => 'C:\\Users\\Jane Doe\\proj\\src')
+    const toToken = (p: string) => makeRelative(p, 'C:\\Users\\Jane Doe\\proj')
+    const out = classifyDrop(dt([{ entry: { isDirectory: true }, file: fileOf('src') }]), toToken)
+    expect(out.dirPaths).toEqual(['C:\\Users\\Jane Doe\\proj\\src'])
+    expect(out.refusedDirs).toEqual([])
+  })
+
+  it('still refuses a folder outside the project whose inserted absolute path has a space', () => {
+    stubBridge(() => 'C:\\Users\\Jane Doe\\other')
+    const toToken = (p: string) => makeRelative(p, 'C:\\Users\\Jane Doe\\proj')
+    const out = classifyDrop(dt([{ entry: { isDirectory: true }, file: fileOf('other') }]), toToken)
+    expect(out.refusedDirs).toEqual(['C:\\Users\\Jane Doe\\other'])
+    expect(out.dirPaths).toEqual([])
+  })
+
+  it('still refuses a dropped filesystem root that is also the project root', () => {
+    stubBridge(() => 'D:\\')
+    const toToken = (p: string) => makeRelative(p, 'D:\\')
+    const out = classifyDrop(dt([{ entry: { isDirectory: true }, file: fileOf('D:') }]), toToken)
+    expect(out.refusedDirs).toEqual(['D:\\'])
+    expect(out.dirPaths).toEqual([])
+  })
+
+  it('still refuses a folder inside the project whose relative part has a space', () => {
+    stubBridge(() => '/home/me/proj/My Docs')
+    const toToken = (p: string) => makeRelative(p, '/home/me/proj')
+    const out = classifyDrop(dt([{ entry: { isDirectory: true }, file: fileOf('My Docs') }]), toToken)
+    expect(out.refusedDirs).toEqual(['/home/me/proj/My Docs'])
+    expect(out.dirPaths).toEqual([])
   })
 })

@@ -247,15 +247,32 @@ _TRUST_SETTING_NAMES = (
 
 
 def _overlay_owned_trust_settings() -> list[str]:
-    """Return the trust settings ``config.local.json`` currently owns (blocking I/O)."""
+    """Return the trust settings ``config.local.json`` currently owns (blocking I/O).
+
+    Raises :class:`ConfigCorruptError` when a Windows read is still refused after the
+    sharing-window retry. Another program holding the file open looks the same as a
+    permission that denies reading, and the loader skips the overlay only until a hold
+    ends, so an answer of "owns nothing" there could let a revoke report success.
+    """
+    # Function-local, so the security facade serves no new name.
+    from kiro_crew import platform_compat
+    from kiro_crew.atomic_write import retry_read_sharing_window
+
     path = config_local_path()
     try:
         # No is_file() check first: a deleted overlay whose endorsed copy is still in
         # force is read as that copy, as the load reads it (FileNotFoundError, an
         # OSError, means neither exists).
-        raw = json.loads(read_endorsed_config_text(path))
+        raw = json.loads(retry_read_sharing_window(lambda: read_endorsed_config_text(path), path))
+    except PermissionError as exc:
+        if platform_compat.IS_WINDOWS:
+            raise ConfigCorruptError(
+                f"{path} could not be read (another program may be holding it open, or its "
+                f"permissions deny reading); try again: {exc}"
+            ) from exc
+        return []  # a POSIX permission fault: the loader ignores the file, as below
     except (OSError, UnicodeError, json.JSONDecodeError):
-        # Unreadable overlay: the loader ignores it, so config.json IS effective.
+        # Unreadable or broken overlay: the loader ignores it, so config.json IS effective.
         # Refusing here would block a legitimate revoke on an unrelated broken file.
         return []
     agent = raw.get("agent") if isinstance(raw, dict) else None

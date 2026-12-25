@@ -195,3 +195,22 @@ class TestTheEmptyWindowMessage:
         snap = snapshot_macos.build_snapshot(_APP, _req())
         assert snap.window_title == "Fixture Window"
         assert handed == []
+
+
+class TestTheRefusalWithoutTheGrant:
+    """``-25211`` is macOS refusing a process without Accessibility: waiting cannot help."""
+
+    @pytest.mark.parametrize("locked", [False, True])
+    def test_it_drops_the_launch_hint_and_a_lock_still_wins(
+        self, monkeypatch: pytest.MonkeyPatch, session_macos: Any, locked: bool
+    ) -> None:
+        monkeypatch.setattr(macos_ffi, "ax_read_timed_out", lambda: False)
+        monkeypatch.setattr(session_macos, "screen_locked", lambda: locked)
+        message = str(snapshot_macos._no_window(_APP, macos_ffi.AX_ERR_API_DISABLED))
+        assert "(AX error -25211)" in message
+        assert "Electron" not in message
+        if locked:
+            assert _LOCKED in message
+        else:
+            assert "no Accessibility permission" in message
+            assert "Privacy & Security > Accessibility" in message

@@ -19,6 +19,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 
 from conftest import host_abs
 from kiro_crew import github_runner, sandbox, sandbox_plan
@@ -42,7 +43,7 @@ def _provider_bins_not_strict(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
 
 
-class _Proc:
+class _Proc(CommunicatedProc):
     def __init__(self, returncode: int, out: bytes = b"") -> None:
         self.returncode = returncode
         self._out = out

@@ -1333,7 +1333,8 @@ class TestEveryOutputSiteIsListed:
 
     #: Callers of ``messaging.renderer.display_safe_for`` that open no seam and run no
     #: full pass: inside a seam their caller opened they follow the setting, and
-    #: outside one they keep redacting.
+    #: outside one they keep redacting. A caller of ``log_redaction.redact_log_shapes``
+    #: listed here says why it runs that pass itself.
     _FOLLOWS_ITS_CALLER = {
         "dashboard/messaging_api/channel_delivery.py": (
             "the send legs: inside api_send_message's CHANNELS seam they follow the setting; "
@@ -1342,6 +1343,10 @@ class TestEveryOutputSiteIsListed:
         "messaging/cards/render.py": "a card rendered for the post or the turn that carries it",
         "messaging/inbound_spool.py": "the restart notice that quotes a spooled message back",
         "notifications/bridge_transport.py": "measures a note's shown length and sends nothing",
+        "platform/update_provider.py": (
+            "runs the log line's shape pass on an update command's whole output before the "
+            "logged excerpt is cut; its Bearer pass runs whatever the setting"
+        ),
     }
 
     def test_the_tables_cover_the_seams(self):

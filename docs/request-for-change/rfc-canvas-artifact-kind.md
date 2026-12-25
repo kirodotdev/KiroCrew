@@ -108,6 +108,9 @@ records the decisions and why.
   order, back to front.
 - `"kirocanvas": 1` marks a file Kiro created and versions Kiro's added
   fields. JSON Canvas itself has no version field.
+- A pen stroke, for which JSON Canvas has no object, goes in an added top-level
+  `strokes` list that other readers skip; a canvas with no stroke has none
+  (`docs/system-specs/modules/artifacts.md`).
 - The extension is `.canvas`, the one Obsidian opens. Kind inference maps it to
   `canvas` (the extension table in `src/kiro_crew/artifact_store/rules.py` on #35618).
 

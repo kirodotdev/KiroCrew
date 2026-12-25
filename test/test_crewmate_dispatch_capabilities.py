@@ -21,9 +21,11 @@ from test_mate_worker_dispatch import _fresh_create_budget, crewmate  # noqa: F4
 
 from kiro_crew import mate_capability_catalog as catalog_mod
 from kiro_crew import mcp_dashboard
+from kiro_crew.acp.kas_agents import to_client_custom_agent
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.handlers import session_control as handlers_sc
 from kiro_crew.dashboard.mate_thread_wakes import missing_capability, report_prompt
+from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
 
 @pytest.fixture
@@ -164,6 +166,94 @@ def test_a_worker_server_its_session_could_not_sign_in_to_is_named_not_listed(
     assert "tracker (sign-in missing or expired)" in note
     assert "jira (" not in note
     assert "Authentication expired" not in note
+
+
+@pytest.fixture
+def pixel_on_kas(tmp_path, monkeypatch):
+    """``pixel``'s worker base mounts ``browser`` and ``notes``, and its workers run on
+    KAS. Returns the writer of ``pixel``'s own file."""
+    from kiro_crew.config import paths
+
+    mates = tmp_path / "mates-agents"
+    mates.mkdir()
+    base = {
+        "name": "kirocrew-mate-worker",
+        "tools": ["@browser", "@notes"],
+        "mcpServers": {"browser": {"command": "browser-mcp"}, "notes": {"command": "notes-mcp"}},
+    }
+    (mates / "kirocrew-mate-worker.json").write_text(json.dumps(base), encoding="utf-8")
+    monkeypatch.setattr(paths, "mate_agents_dir", lambda: mates)
+    monkeypatch.setattr("kiro_crew.mcp_discovery.list_servers", lambda: [])
+    monkeypatch.setattr(
+        "kiro_crew.mate_capabilities.binding_is_mate", lambda member: member == "pixel"
+    )
+    monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: None)
+    monkeypatch.setattr("kiro_crew.mate_worker.crewmate_worker_backend", lambda *a, **k: "kas")
+
+    def _write(own: dict) -> None:
+        (mates / "pixel.json").write_text(json.dumps({"name": "pixel", **own}), encoding="utf-8")
+
+    return _write
+
+
+def _kas_handoff(crewmate, pixel_on_kas, own: dict) -> tuple[str, dict]:  # noqa: F811
+    """The conductor's ``session_create`` line for ``pixel`` with *own* as its file, and
+    the worker spec it was read from."""
+    pixel_on_kas(own)
+    state, caller, _execution = crewmate
+    created = _call(
+        handlers_sc.api_session_control_create,
+        _request(state, caller, "/api/session-control/create", {"title": "triage"}),
+    )
+    return created["worker_capabilities"], catalog_mod.worker_spec("pixel")
+
+
+@pytest.mark.parametrize(
+    ("own", "has", "off"),
+    [
+        # A server the Bot's file adds, switched off; any value but false is a mute.
+        (
+            {"tools": ["@tracker"], "mcpServers": {"tracker": {"command": "t", "disabled": True}}},
+            "browser, notes",
+            "tracker",
+        ),
+        (
+            {"tools": ["@tracker"], "mcpServers": {"tracker": {"command": "t", "disabled": "yes"}}},
+            "browser, notes",
+            "tracker",
+        ),
+        # A server of the base the Bot's file switches off.
+        ({"mcpServers": {"browser": {"disabled": True}}}, "notes", "browser"),
+    ],
+    ids=["added-and-switched-off", "added-with-a-non-boolean-mute", "base-switched-off"],
+)
+def test_a_server_switched_off_for_a_kas_bot_is_named_switched_off_before_its_worker_runs(
+    crewmate, pixel_on_kas, own, has, off  # noqa: F811
+):
+    line, spec = _kas_handoff(crewmate, pixel_on_kas, own)
+    assert line.startswith(f"Worker MCP servers: {has}."), line
+    # Named as the live session's report names it (``states.disabled``).
+    assert f"{off} (switched off)" in line
+    # find_capabilities and request_capabilities read the same answer from the spec.
+    assert catalog_mod.worker_unusable(spec, {}, "pixel") == {
+        off: {catalog_mod.SPEC_KEY: "switched off"}
+    }
+    # The spec is the one the worker runs, and KAS is never handed the server.
+    declared = to_client_custom_agent(MATE_WORKER_AGENT, spec, "p").get("mcpServers") or {}
+    assert off in spec["mcpServers"] and off not in declared and "notes" in declared
+
+
+def test_a_server_left_on_for_a_kas_bot_stays_on_its_workers_line(
+    crewmate, pixel_on_kas  # noqa: F811
+):
+    own = {"tools": ["@tracker"], "mcpServers": {"tracker": {"command": "t", "disabled": False}}}
+    line, spec = _kas_handoff(crewmate, pixel_on_kas, own)
+    assert line.startswith("Worker MCP servers: browser, notes, tracker."), line
+    assert "switched off" not in line
+    assert catalog_mod.worker_unusable(spec, {}, "pixel") == {}
+    assert "tracker" in (
+        to_client_custom_agent(MATE_WORKER_AGENT, spec, "p").get("mcpServers") or {}
+    )
 
 
 def test_another_caller_gets_no_capability_line(crewmate, gateway_has_issuetracker):  # noqa: F811

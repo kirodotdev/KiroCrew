@@ -332,7 +332,9 @@ def test_a_grant_row_cannot_replace_the_manifest(home, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_one_tick_lists_the_real_apps_without_the_grant_rows(home, monkeypatch):
-    """The real listing, through the loop's own binding, keyword included."""
+    """The real listing, through the loop's own binding, keyword included. The hookless
+    app is disabled first, so the tick also lists a disabled app."""
+    apps_manager.disable_app(HOOKLESS)
     seen: list[list[dict[str, Any]]] = []
     real = hr.list_apps
     real_pass = hr.reconcile_once

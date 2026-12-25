@@ -1,6 +1,7 @@
 """How a pooled backend process is spawned, probed for liveness and torn down.
 
 These tests pin ``spawn_backend`` with the subprocess seam faked: the spawn env markers and pipes,
+the PATHEXT match a Windows extension-less path starts,
 the start id read before any await, no stderr drain without a stderr pipe, and a child killed when
 its pipes are missing. The contained temp dir it injects puts ``TMPDIR``, ``TMP`` and ``TEMP`` under
 the managed root and overrides ambient keys; an unsealed declaration is honored and a partial one
@@ -15,8 +16,10 @@ raises on an error, a non-object result or EOF. The rest is liveness and teardow
 (a refused pid reported not recycled, a failed tree kill falling back to a pid kill, an already-dead
 backend left alone, a signal neither kill delivered audited as failed), ``_cancel_background_tasks``
 clears both pumps, ``shutdown`` closes stdin and escalates to a tree kill and then a process kill,
-and ``_heartbeat_once`` reads a reaped, idle or alive backend, pings under the reserved id and
-treats a failed ping write as a liveness failure. A topic of the
+and on Windows drains the tree a root that already exited left behind, again after a failed pass,
+and ``_heartbeat_once`` reads a reaped, idle or alive backend, pings under the reserved id only
+while a request is in flight and treats a failed ping write, or a closed stdin with nothing in
+flight, as a liveness failure. A topic of the
 ``test_mcp_gateway_backend_coverage`` family: ``test_mcp_gateway_backend_coverage.py`` keeps the
 first-handshake deadline and ``prime_initialize``, the other siblings are
 ``test_mcp_gateway_backend_coverage_route_backend_line.py``,
@@ -32,12 +35,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import shutil
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any, Optional, cast
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from mcp_gateway_backend_coverage_helpers import _no_real_metrics_file  # noqa: F401 -- autouse
@@ -57,7 +62,7 @@ from kiro_crew.mcp_gateway.backend import (
     send_initialize,
     spawn_backend,
 )
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
 # --- Cancellation / recycle / shutdown -------------------------------------
 
@@ -259,6 +264,77 @@ class TestBackgroundTasksAndShutdown:
         assert backend.dead_reason == "exit rc=0"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "drain_error",
+        [None, OSError("tree unconfirmed"), ValueError("root handle identity mismatch")],
+    )
+    async def test_windows_shutdown_of_exited_root_ends_the_tree_it_left(
+        self, monkeypatch: pytest.MonkeyPatch, drain_error: Optional[Exception]
+    ) -> None:
+        # The root exited while npx's cmd.exe and node still ran. No group
+        # outlives a Windows root, so the stop drains from its pinned identity; a
+        # drain that fails does not stop the rest of the teardown. A zero budget
+        # leaves no time to retry, so a failing drain is tried once.
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+        drain = MagicMock(return_value=True, side_effect=drain_error)
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_pinned", drain)
+        backend = _make_backend(returncode=0)
+        backend.start_id = "133797"
+        backend._stdout_task = asyncio.create_task(_parked_until_cancelled())
+        await backend.shutdown(timeout=0)
+        drain.assert_called_once_with(
+            backend.process.pid, "133797", backend_mod.platform_compat.SIGKILL
+        )
+        assert backend._stdout_task is None
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
+    async def test_windows_shutdown_of_exited_root_retries_a_drain_a_vanished_helper_failed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A helper vanished between the scan and its handle open while its child
+        # was still listed, so the first pass raised with every pinned handle
+        # kept. The stop drains again on the same pinned identity.
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(backend_mod, "_EXITED_TREE_RETRY_SECS", 0)
+        vanished = OSError("Windows descendant ancestry incomplete: vanished unopened parents")
+        drain = MagicMock(side_effect=[vanished, True])
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_pinned", drain)
+        backend = _make_backend(returncode=0)
+        backend.start_id = "133797"
+        backend._stdout_task = asyncio.create_task(_parked_until_cancelled())
+        await backend.shutdown(timeout=FALLBACK_TIMEOUT_SECS)
+        pinned = call(backend.process.pid, "133797", backend_mod.platform_compat.SIGKILL)
+        assert drain.call_args_list == [pinned, pinned]
+        assert backend._stdout_task is None
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("pin_pending", "passes"), [(True, 2), (False, 1)])
+    async def test_windows_shutdown_of_exited_root_retries_while_its_retirement_is_pending(
+        self, monkeypatch: pytest.MonkeyPatch, pin_pending: bool, passes: int
+    ) -> None:
+        # A sharing violation kept the drained tree's PID file from being
+        # rewritten, so the pass returned False with every pinned handle kept: the
+        # stop drains again on the same identity. A False with no pin pending is a
+        # root that could not be verified, left untouched.
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(backend_mod, "_EXITED_TREE_RETRY_SECS", 0)
+        drain = MagicMock(side_effect=[False, True])
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_pinned", drain)
+        pending = MagicMock(return_value=pin_pending)
+        monkeypatch.setattr(backend_mod.platform_compat, "windows_tree_cleanup_pending", pending)
+        backend = _make_backend(returncode=0)
+        backend.start_id = "133797"
+        backend._stdout_task = asyncio.create_task(_parked_until_cancelled())
+        await backend.shutdown(timeout=FALLBACK_TIMEOUT_SECS)
+        pinned = call(backend.process.pid, "133797", backend_mod.platform_compat.SIGKILL)
+        assert drain.call_args_list == [pinned] * passes
+        pending.assert_called_once_with(backend.process.pid, "133797")
+        assert backend._stdout_task is None
+        assert backend.dead_reason == "exit rc=0"
+
+    @pytest.mark.asyncio
     async def test_graceful_shutdown_closes_stdin_and_records_reason(self) -> None:
         backend = _make_backend()
         cast(Any, backend.process).wait = AsyncMock(return_value=0)
@@ -360,9 +436,31 @@ class TestHeartbeatEdges:
     async def test_alive_backend_is_pinged_under_the_reserved_id(self) -> None:
         backend = _make_backend()
         await backend.attach_stub("s1")
+        backend._pending_requests["gw-1"] = _PendingRequest(
+            "s1", 1, "tools/call", t_start_ms=time.monotonic() * 1000.0
+        )
         assert await backend._heartbeat_once(time.monotonic()) == "alive"
         (frame,) = _frames(backend)
         assert frame == {"jsonrpc": "2.0", "id": HEARTBEAT_PING_ID, "method": "ping"}
+
+    @pytest.mark.asyncio
+    async def test_attached_backend_with_nothing_in_flight_is_not_pinged(self) -> None:
+        backend = _make_backend()
+        await backend.attach_stub("s1")
+        assert await backend._heartbeat_once(time.monotonic()) == "alive"
+        assert _frames(backend) == []
+
+    @pytest.mark.asyncio
+    async def test_idle_attached_backend_with_a_closed_stdin_is_gone_unpinged(self) -> None:
+        backend = _make_backend()
+        inbox = await backend.attach_stub("s1")
+        cast(Any, backend.stdin).is_closing.return_value = True
+        assert await backend._heartbeat_once(time.monotonic()) == "gone"
+        assert _frames(backend) == []
+        assert backend.dead_reason == "heartbeat found stdin closed"
+        # Gone is broadcast; with no request in flight no stub id is owed an error.
+        assert backend._gone_broadcast is True
+        assert inbox.empty()
 
     @pytest.mark.asyncio
     async def test_ping_write_failure_is_a_liveness_failure(self) -> None:
@@ -460,6 +558,49 @@ class TestSpawnBackend:
         assert backend._last_ping_response_mono > 0
         assert backend._stderr_task is not None
         await await_until(backend._stderr_task, what="stderr drain ends at the fake pipe EOF")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("beside", "managed"),
+        [(True, False), (False, False), (True, True)],
+        ids=["exe-beside", "no-match", "managed-control-plane"],
+    )
+    async def test_windows_starts_the_pathext_match_of_an_extensionless_path(
+        self,
+        fake_spawn: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        beside: bool,
+        managed: bool,
+    ) -> None:
+        """CreateProcess adds no extension to a path, so a POSIX launcher ``srv``
+        with ``srv.exe`` beside it would fail with WinError 193: the spawn starts
+        the PATHEXT match, as cmd.exe does, and the path as given when none exists.
+        A managed control plane starts the binary the daemon attested, as given."""
+        fake_spawn["with_stderr"] = False
+        (tmp_path / "srv").write_text("#!/bin/sh\n")
+        if beside:
+            (tmp_path / "srv.exe").write_bytes(b"MZ")
+        monkeypatch.setattr(backend_mod.platform_compat, "IS_WINDOWS", True)
+
+        def _windows_which(cmd: str, mode: int = os.F_OK | os.X_OK, path: Any = None) -> Any:
+            # Windows' answer for a path: the PATHEXT match, extension spelled as PATHEXT has it.
+            return cmd + ".EXE" if os.path.isfile(cmd + ".exe") else None
+
+        monkeypatch.setattr(shutil, "which", _windows_which)
+        command = str(tmp_path / "srv")
+        await spawn_backend(
+            _pool_key(),
+            command,
+            ["--stdio"],
+            {},
+            "/nonexistent-work-dir",
+            managed_control_plane=managed,
+        )
+        started = str(tmp_path / "srv.exe") if beside and not managed else command
+        assert fake_spawn["program"] == started
+        assert fake_spawn["args"] == ["--stdio"]
+        assert fake_spawn["kwargs"]["env"][backend_mod.POOLED_RESPAWN_COMMAND_ENV] == command
 
     @pytest.mark.asyncio
     async def test_spawn_captures_the_start_id_before_any_await(

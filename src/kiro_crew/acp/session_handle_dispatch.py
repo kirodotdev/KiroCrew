@@ -17,7 +17,7 @@ Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
 ``_keepalive_parked``, ``_keepalive_ts``, ``_own_ingress_seq``, ``_parked_total``, ``_queue``,
-``_runtime``, ``_session_id``, ``_skill_reads``, ``_steers_proven``,
+``_runtime``, ``_session_id``, ``_session_key``, ``_skill_reads``, ``_steers_proven``,
 ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``,
 ``_tool_call_inputs``, ``_tool_call_is_shell``, ``_tool_call_mcp_server``,
 ``_tool_call_raw_params``, ``_tool_call_tool_name``, ``_turn_done``, ``_watchdog``,
@@ -32,7 +32,8 @@ import time
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import kas_wire, raw_sdk_tasks
+from kiro_crew import platform_compat
+from kiro_crew.acp import kas_wire, raw_sdk_tasks, workflow_agent_calls
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
@@ -68,6 +69,7 @@ from kiro_crew.acp.session_handle_native_children import (
     flush_closed_child_text,
 )
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
+from kiro_crew.acp.session_handle_steering import read_steers
 from kiro_crew.acp.session_handle_watchdog import INTERACTIVE_POLICY_WAIT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.tool_silence import named_tool_call_id
@@ -103,6 +105,8 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     claude_steer_runs,
 )
+from kiro_crew.acp.types_stop import engine_stop_reason
+from kiro_crew.computer_use.live_source import own_turn
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -152,7 +156,11 @@ async def _dispatch_events(
     ends with a synthetic ``end_turn``.
     """
     deadline = time.monotonic() + timeout
-    last_data_ts = time.monotonic()
+    # The idle clocks below, every stamp they measure from and the consumer parks
+    # they subtract are on platform_compat.awake_now(), which a host sleep does not
+    # advance: on Windows time.monotonic() counts a sleep, so a turn silent across
+    # one would be probed or ended at wake.
+    last_data_ts = platform_compat.awake_now()
     # Observed-turn state. Unread on a prompted turn (observe_idle is None).
     _observe_t0 = last_data_ts
     _observe_started = False
@@ -237,7 +245,10 @@ async def _dispatch_events(
             if self._compaction_failed_at is not None and not self._tool_dispatched:
                 _compact_idle = max(
                     0.0,
-                    (time.monotonic() - max(last_own_data_ts, self._compaction_failed_at))
+                    (
+                        platform_compat.awake_now()
+                        - max(last_own_data_ts, self._compaction_failed_at)
+                    )
                     - max(0.0, self._parked_total - parked_at_own_data),
                 )
                 if _compact_idle > _COMPACTION_FAILED_TURN_BUDGET:
@@ -332,7 +343,7 @@ async def _dispatch_events(
                 and self._queue.qsize() == 0
                 and not self._awaited_responses
             ):
-                _silence_now = time.monotonic()
+                _silence_now = platform_compat.awake_now()
                 if _silence_now >= silence_due:
                     silence_due = _silence_now + SILENCE_CHECK_SECS
                     _silent = self._silent_tool_call(_silence_now)
@@ -391,15 +402,23 @@ async def _dispatch_events(
                     # zero: a zero wait would refuse a frame already queued.
                     _get_wait = max(
                         0.01,
-                        min(_get_wait, _observe_t0 + observe_idle - time.monotonic()),
+                        min(_get_wait, _observe_t0 + observe_idle - platform_compat.awake_now()),
                     )
-                msg = await asyncio.wait_for(self._queue.get(), timeout=_get_wait)
+                msg = await workflow_agent_calls.next_frame(
+                    self,
+                    lambda wait: asyncio.wait_for(self._queue.get(), timeout=wait),
+                    _get_wait,
+                    none_is_silence=False,
+                    agent_turn_id=req_id if req_id == AGENT_STARTED_REQUEST_ID else None,
+                )
+                if req_id == AGENT_STARTED_REQUEST_ID or observe_idle is not None:
+                    own_turn(getattr(self, "_session_key", ""), msg)
             except asyncio.TimeoutError:
                 if (
                     observe_idle is not None
                     and not _observe_started
                     and self._queue.empty()
-                    and time.monotonic() - _observe_t0 >= observe_idle
+                    and platform_compat.awake_now() - _observe_t0 >= observe_idle
                 ):
                     # The engine started no turn here: its nudge went to a
                     # later turn (the session was busy) or there was none.
@@ -433,7 +452,7 @@ async def _dispatch_events(
                 if self._cancelled:
                     continue
                 wd = self._watchdog
-                now = time.monotonic()
+                now = platform_compat.awake_now()
                 # A keepalive touch for THIS session counts as an own frame:
                 # a blocking MCP tool (wait, spawn_sub_agents) sends none
                 # while it runs and pings this instead. Its park baseline is
@@ -498,7 +517,7 @@ async def _dispatch_events(
                         # oracle await therefore costs one tick and keeps
                         # the idle measured so far, so the next consult that
                         # no frame interrupts acts on the whole window.
-                        last_data_ts = time.monotonic()
+                        last_data_ts = platform_compat.awake_now()
                         if self._own_ingress_seq != _own_ingress_before:
                             last_own_data_ts = last_data_ts
                             parked_at_own_data = self._parked_total
@@ -515,7 +534,7 @@ async def _dispatch_events(
                         # Stamped after the consult returns: the probe
                         # observed the tool at the end of its await, so
                         # the pre-consult clock would shorten the window.
-                        tool_moved_ts = time.monotonic()
+                        tool_moved_ts = platform_compat.awake_now()
                         if not self._working_tool_bound_reached(evidence, _tool_idle):
                             self._log_working_deferral(_tool_idle, evidence, timeout)
                             continue
@@ -681,7 +700,7 @@ async def _dispatch_events(
                         self._ingress_seq != _stale_ingress_before
                         or self._queue.qsize() > _stale_q_before
                     ):
-                        last_data_ts = time.monotonic()
+                        last_data_ts = platform_compat.awake_now()
                         if self._own_ingress_seq != _stale_own_ingress_before:
                             last_own_data_ts = last_data_ts
                             parked_at_own_data = self._parked_total
@@ -778,7 +797,7 @@ async def _dispatch_events(
                 for _raw_event in raw_sdk_tasks.pending_events(_raw_reader):
                     yield _raw_event
 
-            last_data_ts = time.monotonic()
+            last_data_ts = platform_compat.awake_now()
             parked_at_data = self._parked_total
             if not msg.fanout_no_owner:
                 # Only a frame attributable to THIS session defers the
@@ -844,6 +863,7 @@ async def _dispatch_events(
                         yield AcpEvent(
                             kind=EVENT_COMPLETE,
                             stop_reason=reason,
+                            engine_stop_reason=engine_stop_reason("", refused=_refusal is not None),
                             refusal=_refusal,
                             usage=self.last_prompt_stats.to_turn_usage(),
                         )
@@ -868,6 +888,7 @@ async def _dispatch_events(
                 reason = ""
                 if isinstance(result, dict):
                     reason = result.get("stopReason", "") or ""
+                _stated = reason
                 if getattr(self, "_kas_compact_turn", False):
                     # ``_kiro/session/compact`` answers ``{success}`` with no
                     # stopReason; the answer IS the end of this turn.
@@ -894,6 +915,8 @@ async def _dispatch_events(
                         STOP_REASON_STALE_RECOVER,
                     )
                     reason = STOP_REASON_STALE_RECOVER
+                    # The engine only answered the gateway's own probe.
+                    _stated = ""
                     # Single-shot: the flag is consumed here so a later genuine
                     # cancel can never be misattributed to a stale probe.
                     self._stale_probe = False
@@ -937,6 +960,7 @@ async def _dispatch_events(
                 yield AcpEvent(
                     kind=EVENT_COMPLETE,
                     stop_reason=reason,
+                    engine_stop_reason=engine_stop_reason(_stated, refused=_refusal is not None),
                     refusal=_refusal,
                     usage=self.last_prompt_stats.to_turn_usage(),
                 )
@@ -1149,15 +1173,24 @@ async def _dispatch_events(
                     _echo = self._goose_steer_echo(msg)
                     if _echo is not None:
                         yield _echo
-                _boundary = self._observed_turn_boundary(msg) if observe_idle is not None else None
+                # An observed turn, and a turn KAS started on its own (a job's
+                # wake, read from its ``turn_start`` on), both end on the engine's
+                # own ``turn_end``. On any other backend the boundary is None.
+                _boundary = (
+                    self._observed_turn_boundary(msg)
+                    if observe_idle is not None or req_id == AGENT_STARTED_REQUEST_ID
+                    else None
+                )
                 if _boundary is not None and _boundary[0] == kas_wire.KIND_TURN_START:
                     _observe_started = True
                 elif _boundary is not None and _observe_started:
                     # The engine's own end of the turn it started: the
                     # observed turn's terminal, read like a prompt response's.
                     reason = _boundary[1] or STOP_REASON_END_TURN
+                    _stated = _boundary[1]
                     if self._stale_probe and reason == STOP_REASON_CANCELLED:
                         reason = STOP_REASON_STALE_RECOVER
+                        _stated = ""
                         self._stale_probe = False
                     reason, _refusal = self.last_prompt_stats.terminal_refusal(reason)
                     self._last_stop_reason = reason
@@ -1168,11 +1201,23 @@ async def _dispatch_events(
                     yield AcpEvent(
                         kind=EVENT_COMPLETE,
                         stop_reason=reason,
+                        engine_stop_reason=engine_stop_reason(
+                            _stated, refused=_refusal is not None
+                        ),
                         refusal=_refusal,
                         usage=self.last_prompt_stats.to_turn_usage(),
                     )
                     return
-                for ev in self._handle_update(msg):
+                _frame_events = self._handle_update(msg)
+                # A claude steer this frame proves read is reported ahead of the
+                # frame's own events, so its reply comes after the report.
+                for _read_steer in await read_steers(self):
+                    yield AcpEvent(
+                        kind=EVENT_STEER_CONSUMED,
+                        text=_read_steer,
+                        message_id=claude_steer_runs(self).proof_text_id,
+                    )
+                for ev in _frame_events:
                     # Before the yield, so the observation is recorded even for a
                     # consumer that stops pulling: the call already ran, and this
                     # is the only in-band notice that it did.
@@ -1216,7 +1261,9 @@ async def _dispatch_events(
                         self._tool_dispatched = False
                         self._turn_done.set()
                         yield AcpEvent(
-                            kind=EVENT_COMPLETE, usage=self.last_prompt_stats.to_turn_usage()
+                            kind=EVENT_COMPLETE,
+                            usage=self.last_prompt_stats.to_turn_usage(),
+                            tool_interrupted=True,
                         )
                         return
                 if req_id == AGENT_STARTED_REQUEST_ID and _ends_agent_started_turn(msg):
@@ -1319,7 +1366,7 @@ async def _dispatch_events(
                         # at the loop top) and carry the notification's own
                         # reason so the notice stops collapsing to
                         # "unknown error".
-                        self._compaction_failed_at = time.monotonic()
+                        self._compaction_failed_at = platform_compat.awake_now()
                         self.last_compaction_transient = compaction_failure_is_transient(params)
                         # The record a notice the dashboard hides still leaves.
                         logger.warning(

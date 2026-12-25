@@ -38,21 +38,39 @@ async def turn_spec(client: Any, agent_name: str) -> TurnSpecHooks:
     an agent, a session started under a Crew Bot's own name reads the Bot's
     template, unless the turn's spec read finds a spec of that name.
     """
-    # Deferred, as in messaging.tool_hooks: the agent_sdk package reaches acp.client,
-    # and the Slack module would join every importer's graph.
-    from kiro_crew.agent_sdk import agent_specs, spec_hooks
+    # Deferred, as in messaging.tool_hooks: the agent_sdk package reaches acp.client.
+    from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.dashboard.handlers.usage import read_effective_agent
+
+    if agent_name:
+        named = await spec_agent(client, agent_name)
+    else:
+        named = read_effective_agent(client)
+    return await spec_hooks.turn_spec_hooks(client, spec_hooks.running_agent(client, named))
+
+
+async def spec_agent(client: Any, agent_name: str) -> str:
+    """The agent whose spec hooks a turn on *client* reads, before a KAS mode switch.
+
+    The agent the live session was started with, else *agent_name*. A session
+    started under a Crew Bot's own name reads the Bot's template, unless the turn's
+    spec read finds a spec of that name. The caller applies
+    :func:`kiro_crew.agent_sdk.spec_hooks.running_agent` after it.
+    """
+    # Deferred: the agent_sdk package reaches acp.client, and the Slack module would
+    # join every importer's graph, the messaging package's included.
+    from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.dashboard.handlers.usage import read_effective_agent
     from kiro_crew.slack.channel_crew import context_template
 
     started: str | None = read_effective_agent(client)
-    if started and agent_name:
+    if started:
         template = await asyncio.to_thread(context_template, started)
         if template != started and not await asyncio.to_thread(
             agent_specs.turn_spec_declared, client, started
         ):
             started = template
-    named = started or agent_name
-    return await spec_hooks.turn_spec_hooks(client, spec_hooks.running_agent(client, named))
+    return started or agent_name
 
 
 async def pre_tool_refusal(

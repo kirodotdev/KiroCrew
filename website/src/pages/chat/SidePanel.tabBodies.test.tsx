@@ -1,11 +1,12 @@
 import { forwardRef, useImperativeHandle, type ReactNode, type Ref } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { createTestStore } from '../../test/helpers'
 import { sseMcpAppRender } from '../../store/chatSlice'
+import { sseDisconnected } from '../../store/dashboardSlice'
 import { i18nT } from '../../i18n/t'
 import type { PanelTab } from '../../hooks/usePanelTabs'
 import { api } from '../../api/client'
@@ -26,6 +27,13 @@ vi.mock('../../components/DiffPanel', () => ({
     <div data-testid="diff-panel" data-line-numbers={String(lineNumbers)} data-side-by-side={String(sideBySide)} />
   ),
 }))
+// The gateway's paged diff; its own reads and drawing are pinned in PagedFileDiff.test.tsx.
+vi.mock('../../components/largeDiff/PagedFileDiff', () => ({
+  default: (p: { path: string; slot?: string | null; initialBase?: string; options?: { diffStyle?: string; disableLineNumbers?: boolean } }) => (
+    <div data-testid="paged-diff" data-path={p.path} data-slot={p.slot ?? ''} data-base={p.initialBase ?? ''}
+      data-style={p.options?.diffStyle ?? ''} data-no-line-numbers={String(!!p.options?.disableLineNumbers)} />
+  ),
+}))
 vi.mock('../../components/DetailPanel', () => ({
   default: ({ customHeader, children }: { customHeader: ReactNode; children: ReactNode }) => (
     <div data-testid="detail-panel">{customHeader}{children}</div>
@@ -33,13 +41,18 @@ vi.mock('../../components/DetailPanel', () => ({
 }))
 vi.mock('../../components/MarkdownPanel', () => ({
   default: forwardRef(function MockMarkdownPanel(
-    { browserRail, onPopout }: { browserRail?: ReactNode; onPopout?: () => void },
+    { browserRail, onPopout, connecting }: { browserRail?: ReactNode; onPopout?: () => void; connecting?: boolean },
     ref: Ref<{ requestNavigate: (go: (stillClean?: () => boolean) => void) => void }>,
   ) {
     useImperativeHandle(ref, () => ({
       requestNavigate: (go) => { rail.navigated += 1; go(() => true) },
     }))
-    return <div data-testid="markdown-panel">{browserRail}{onPopout && <button type="button" onClick={onPopout}>pop out</button>}</div>
+    return <div data-testid="markdown-panel" data-connecting={String(connecting)}>{browserRail}{onPopout && <button type="button" onClick={onPopout}>pop out</button>}</div>
+  }),
+}))
+vi.mock('../../components/ArtifactPanel', () => ({
+  default: forwardRef(function MockArtifactPanel({ connecting }: { connecting?: boolean }, _ref: Ref<unknown>) {
+    return <div data-testid="artifact-panel" data-connecting={String(connecting)} />
   }),
 }))
 vi.mock('./FileBrowserRail', async (importOriginal) => ({
@@ -151,6 +164,14 @@ describe('TabBody', () => {
     expect(screen.getByText('we\\ird.md')).toBeTruthy()
   })
 
+  it("draws a diff tab of stored sides as the paged diff against its chat's snapshot, never as an empty pair", () => {
+    const tab: PanelTab = { id: 'diff:/repo/big.ts', kind: 'diff', title: 'big.ts - Diff', path: '/repo/big.ts', snapshotSlot: 'chat-7' }
+    renderWith(<TabBody {...bodyProps(tab, { diffSideBySide: true, diffLineNumbers: false })} />)
+    const paged = screen.getByTestId('paged-diff')
+    expect(paged.dataset).toMatchObject({ path: '/repo/big.ts', slot: 'chat-7', base: 'snapshot', style: 'split', noLineNumbers: 'true' })
+    expect(screen.queryByTestId('diff-panel')).toBeNull()
+  })
+
   it('renders nothing for a kind that has no kept-mounted body', () => {
     const tab: PanelTab = { id: 'changes', kind: 'changes', title: 'Changes' }
     const { container } = renderWith(<TabBody {...bodyProps(tab)} />)
@@ -208,6 +229,17 @@ describe('TabBody', () => {
 
     rerender(inChat('chat-b'))
     expect(screen.getByRole('button', { name: backLabel })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it("hands the page's first-socket phase to a file tab's and an artifact tab's comment submit (#53269)", () => {
+    const store = createTestStore()
+    const file: PanelTab = { id: 'file:/repo/a.md', kind: 'file', title: 'a.md', path: '/repo/a.md', content: 'x', savedContent: 'x' }
+    const artifact: PanelTab = { id: 'artifact:r1', kind: 'artifact', title: 'Report', artifactSlug: 'r1', artifactKind: 'markdown' }
+    renderWith(<><TabBody {...bodyProps(file, { connected: false })} /><TabBody {...bodyProps(artifact, { connected: false })} /></>, store)
+    const phase = () => [screen.getByTestId('markdown-panel'), screen.getByTestId('artifact-panel')].map(p => p.dataset.connecting)
+    expect(phase()).toEqual(['true', 'true'])
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(phase()).toEqual(['false', 'false'])
   })
 
   it('reports a restored file whose read throws, naming the file and the reason', async () => {

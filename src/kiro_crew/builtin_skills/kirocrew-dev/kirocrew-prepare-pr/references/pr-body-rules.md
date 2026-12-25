@@ -35,6 +35,44 @@ belongs in disposition comments. No history words: `also`, `additionally`,
 `now also`, `after review`, `round N`, `follow-up fix`, `per reviewer`,
 `addressed`, `updated to`.
 
+### Evidence names this head
+
+Reviewers most often send a PR back because its evidence belongs to an older head
+or was never filled in. Check each line below before every `gh pr create|edit`.
+
+- **Real-machine `After (head <sha12>)` names the head you push.** A later push that
+  changes what runs (any file outside tests and docs) re-runs After on the same
+  machine with the same command as Before, and the line moves to the new sha. A push
+  of tests or docs only may keep the older sha.
+- **The run drives the changed path**: a real gateway, dashboard, CLI or device
+  doing what the diff changes. A pytest or vitest run, or a run that stubs the
+  component the diff changes (a fake Slack client, a stubbed `systemctl`), is the
+  `## Tests` proof, not this one. A flaky-test fix is the one exception: there the
+  test run, forced red then green with its repeats, is the changed path.
+- **`N/A -- <why>` only when the diff runs nothing**: docs, comments, the PR
+  template. A diff that changes a non-test file under `src/kiro_crew/` or
+  `website/src/`, other than `*.md`, runs something.
+- **Screenshots carry a `head <sha12>` caption** above each frame block. When a later
+  round recaptures, this head's frames go first and older ones fold into a
+  `<details>` block. Never publish "to follow", "TBD" or "pending" in place of
+  frames: capture first, then open or edit the PR.
+- **An RFC's `status:` says what is true at merge.** A PR that adds or edits
+  `docs/request-for-change/rfc-*.md` sets the front matter `status:` and its
+  `README.md` index row together: `accepted`, linking the maintainer's sign-off,
+  once a maintainer accepted it on the PR; `draft` only when the body says the
+  document lands as a draft and asks for acceptance. A code PR implements only an
+  RFC that main already shows `accepted`, `in-progress`, `partial` or `implemented`.
+
+### Check the text against the diff
+
+Before you publish, read the body and every comment or docstring the diff adds or
+edits under `src/` or `website/src/` against `git diff refs/remotes/origin/<base>...HEAD`.
+That covers `What changed`, `Backwards compatibility`, `Not a goal`, `Tests` and
+every absolute claim ("unchanged", "removes nothing", "every path", "no API or
+stored value changes"). For each claim the diff contradicts, fix whichever side is
+wrong. `--check-body` counts the areas a body names; it cannot tell a false claim
+from a true one, so this read is yours.
+
 ### Writing register: Age 5
 
 Use the Age 5 row of the `explain-for` skill. Age 5 is the *register*, never the

@@ -53,7 +53,7 @@ _SOURCE_GATES_JOB = "source-gates"
 #: so needs a step of its own. Every other gate self-tests inside its own step.
 _SOURCE_GATE_SELF_TEST_STEPS = 1
 # Every job in fast-gate.yml, in file order: the stdlib gates share one job so
-# a push holds one runner slot for all sixteen instead of sixteen; the two
+# a push holds one runner slot for all seventeen instead of seventeen; the two
 # pytest-backed ratchets keep their own because each installs the package.
 # Explicit, not derived: a job added without the push/variable clause would be
 # the one job left running on a queue-landed push, and a file-derived list
@@ -519,7 +519,7 @@ class TestTheGatesLiveInTheGateWorkflow:
         assert not strays, f"gate(s) back in ci.yml, racing the matrix again: {strays}"
 
     def test_every_gate_step_runs_unless_the_run_was_cancelled(self, fast_gate: dict) -> None:
-        # One job, sixteen gates: without the condition the first red gate ends
+        # One job, seventeen gates: without the condition the first red gate ends
         # the job and the author learns about the others one push at a time.
         # Exactly `!cancelled()`, not `always()`: a cancelled run (a superseding
         # push) must not keep spending its runner on gates nobody will read.

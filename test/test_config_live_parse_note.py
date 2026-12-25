@@ -153,13 +153,14 @@ async def test_the_live_note_names_the_error_as_the_start_report_does_in_the_sam
 
     err = syntax_error_in(cfg_file)
     assert err is not None
+    sentence = config_syntax_note._code_paths(err.summary(), (err.path,))
     (note,) = _notes(state)
-    assert err.summary() in note["body"]
+    assert sentence in note["body"]
 
     # The start report then rings the same slot: the live note is replaced, not joined.
     assert await config_syntax_note.publish(state) is True
     (start_note,) = _notes(state)
-    assert start_note["body"] != note["body"] and err.summary() in start_note["body"]
+    assert start_note["body"] != note["body"] and sentence in start_note["body"]
 
 
 @pytest.mark.asyncio
@@ -403,7 +404,7 @@ def test_the_unreadable_copy_refuses_a_fifo_instead_of_waiting_on_it(cfg_file: P
     os.mkfifo(cfg_file)
     refusal = ConfigReadError("not a regular file")
     with pytest.raises(ConfigReadError) as raised:
-        loader._replace_keeping_unreadable(cfg_file, {}, refusal, False, False)
+        loader._replace_keeping_unreadable(cfg_file, refusal, pytest.fail)
     assert raised.value is refusal
     assert not list(cfg_file.parent.glob("config.json.unreadable*"))
 

@@ -19,9 +19,7 @@ from kiro_crew import platform_compat
 from kiro_crew.gateway_cutover import host_tools
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
-#: The real spawn path. While Dev Fleet's copy ships, the test floor points the module's
-#: ``run_tool`` at Dev Fleet's seam (``_cutover_spawns_through_dev_fleet_seam``), so these
-#: tests call the function the module defines.
+#: The real spawn path, the function the module defines.
 RUN_TOOL = host_tools.run_tool
 
 

@@ -39,7 +39,7 @@ from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, hook_gate_kwargs
 from kiro_crew.llm_helpers import record_interaction_event
 from kiro_crew.memory_stores import UnknownMemoryStore
-from kiro_crew.messaging import auto_title, privacy_mode, turn_ceiling
+from kiro_crew.messaging import auto_title, owner_grants, privacy_mode, turn_ceiling
 from kiro_crew.messaging.attachments import IngestLimits, append_attachment_context
 from kiro_crew.messaging.commands import (
     compact_unsupported_backend,
@@ -82,6 +82,7 @@ from kiro_crew.telegram.dispatch import pickers as _pickers
 from kiro_crew.telegram.renderer import _GENERIC_ERROR_TEXT
 from kiro_crew.telegram.renderer import TelegramApprovalDecider as _APPROVAL_REGISTRY
 from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES
+from kiro_crew.tool_grant_launch_audit import session_served_agent
 
 if TYPE_CHECKING:
     from kiro_crew.messaging.transport import InboundMessage
@@ -252,6 +253,7 @@ async def _run_turn(
     reply_thread: int | None,
     interpret_commands: bool,
     drain: bool,
+    gen: int,
     agent: str | None = None,
     bot: bool | None = None,
     quick_prompts: bool = True,
@@ -275,7 +277,8 @@ async def _run_turn(
     ``/bots`` picked, read with it for the same reason: a pick made while the
     message waits must not turn it into the other kind on its frozen key.
     ``None`` reads it here. *quick_prompts* off sends a leading
-    quick-prompt token as written: an option press passes it.
+    quick-prompt token as written: an option press passes it. *gen* is the
+    route's generation, read with *session_key*.
     """
     from kiro_crew.telegram import transport_dispatch as facade
 
@@ -704,6 +707,9 @@ async def _run_turn(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=agent,
+                # The agent that serves the session, so a bound grant's launch is
+                # checked; the driver moves it on this session's own agent switch.
+                served_agent=_tool_gate.served_agent,  # type: ignore[attr-defined]
                 **hook_gate_kwargs(event),
             )
             denied = result.action == TOOL_DENY
@@ -715,6 +721,8 @@ async def _run_turn(
             if result.action == TOOL_AUTO_APPROVE:
                 return "auto_approve"
             return ""
+
+        _tool_gate.served_agent = session_served_agent(provider)  # type: ignore[attr-defined]
 
         # The hooks match the sender's text as the turn will send it, attachments
         # and quoted reply included.
@@ -732,6 +740,7 @@ async def _run_turn(
             auto_approve_tool=(
                 build_auto_approve(self.ctx_builder) if self._is_owner(user_id) else None
             ),
+            owners_turn=self._is_owner(user_id),
             # /yolo: read the grant per request, not once at boot, so turning
             # it on (or letting it expire) takes effect on the very next tool
             # instead of after a gateway restart. TurnDriver runs the
@@ -766,8 +775,11 @@ async def _run_turn(
             # NAME has no spec file, so its template's hooks would never fire.
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
+            stopped=hook_turn.cancelled,
         )
-        accumulated = await driver.run(full_message)
+        # The owner's grants above do not reach work another sender's turn dispatches.
+        with owner_grants.withheld_turn(session_key, self._is_owner(user_id)):
+            accumulated = await driver.run(full_message)
         if resumed_key is None:
             # The route's pick is what `/model` shows and what a cold start
             # re-applies; follow a model the engine promoted this turn.
@@ -818,7 +830,12 @@ async def _run_turn(
             note_turn_landed(self.sessions, session_key)
             # Per-interaction telemetry, on the landed verdict alone, on the
             # provider this turn ran on (a retry may have swapped it).
-            record_interaction_event(_turn_provider, session_key, "telegram")
+            record_interaction_event(
+                _turn_provider,
+                session_key,
+                "telegram",
+                usage=getattr(driver, "completion_usage", None),
+            )
         if _unfinished:
             facade.Stats().inc_message_failed()
         else:
@@ -988,7 +1005,7 @@ async def _run_turn(
                     exc_info=True,
                 )
         try:
-            await self._maybe_notice(chat_id, route, session_key, provider)
+            await self._maybe_notice(chat_id, route, session_key, provider, gen=gen)
         except Exception:
             logger.warning("Telegram: maybe_notice failed session=%s", session_key, exc_info=True)
         try:
@@ -1284,7 +1301,13 @@ def _persist_turn(
 
 
 async def _maybe_notice(
-    self: TelegramDispatcher, chat_id: int, route: tuple[str, str], session_key: str, provider: Any
+    self: TelegramDispatcher,
+    chat_id: int,
+    route: tuple[str, str],
+    session_key: str,
+    provider: Any,
+    *,
+    gen: int,
 ) -> None:
     """Soft-threshold context warning as a SEPARATE message (not persisted).
 
@@ -1292,13 +1315,20 @@ async def _maybe_notice(
     assistant turn and replayed next turn as though the assistant said it.
     The hard-compaction backstop is the backend autocompactor
     (``session.autocompact_pct``).
+
+    *gen* is the route's generation when the turn began. Once ``/new`` has moved
+    it on, the warning and its once-per-conversation flag belong to the fresh
+    conversation, so the old turn neither sends one nor touches it.
     """
+    current = self._conv.current_gen(route) == gen
     pct = self.sessions.check_context_usage(session_key, provider)
     soft_pct = self._soft_threshold()
     if recycle_backend(provider):
         # Crew restarts this backend's session at the threshold; warn once
         # before it, offering a fresh start instead of a compaction.
-        if recycle_warning_should_send(self.sessions, self._conv, route, session_key, pct):
+        if current and recycle_warning_should_send(
+            self.sessions, self._conv, route, session_key, pct
+        ):
             assert self.client is not None
             await self._reply(chat_id, context_recycle_warning(), thread=self._route_thread(route))
         return
@@ -1307,7 +1337,7 @@ async def _maybe_notice(
         # backend refuses — it compacts on its own as context fills, so
         # there is nothing for the user to act on.
         return
-    if pct >= soft_pct and not self._conv.is_awaiting(route):
+    if pct >= soft_pct and current and not self._conv.is_awaiting(route):
         self._conv.set_awaiting(route)
         assert self.client is not None
         await self._reply(

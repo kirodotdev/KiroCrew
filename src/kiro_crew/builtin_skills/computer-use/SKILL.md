@@ -341,6 +341,23 @@ document, layout problem, or unexposed control. Reading the file adds about 1,00
 request to read it; capture alone is cheap. If the user asked "show me", give them
 the path to render. Use `screenshot=false` only for unwatched, structure-only work.
 
+## A request from the desktop agent panel
+
+A user message after a `[Desktop agent request]` context entry is from the panel the
+person opened over a Mac app. The entry is Kiro Crew's, not the person's.
+
+- **Act on its `Front app:`** unless the person names another; the window list
+  outranks the entry.
+- **Kiro Crew's sessions**: `sessions_overview`, `sessions_find`, `open_in_app`,
+  not `computer_*`; `search_chat_history` for a closed chat.
+- **`Screen: on-screen text only`**: no screenshot comes; use the tree, never ask
+  for one again.
+- **The person is at the machine.** Pointer moves are refused while they type or use
+  the mouse; every acting call after Pause, Stop or taking the app back, and once
+  the request ended (its turn finished, or this turn is not the panel's), sub-agents
+  too. Relay the refusal; never retry around it.
+- **Reply in a sentence or two**: the panel is small.
+
 ## Reading the refusals correctly
 
 These are **answers**, not failures. Relay them and adapt; do not loop.

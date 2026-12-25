@@ -6,7 +6,7 @@ write -- and never in ``config.json``. Three things are pinned here:
 
 * the leaf is fenced on every layer the other keystones are fenced on: the
   agent file-tool gate (``_CREW_SECRET_LEAVES``), the sandbox read-only mount,
-  and the absent-ceiling pre-create list;
+  and the absent-ceiling pre-create list (``test_decisions_consent_leaf.py``);
 * every read fails soft to NOT CONSENTED and only a literal ``true`` consents --
   and only for the endpoint it was recorded for, because ``provider.endpoint`` is
   in the agent-writable ``config.json`` too;
@@ -80,103 +80,7 @@ def configured(monkeypatch):
 # Fences
 
 
-class TestTheLogIsSealedToo:
-    """Sealing the GRANT and leaving the RECORD writable would be half a control.
-
-    An agent that cannot switch the seam on can still append a ``kind="feedback"``
-    line -- the exact shape ``log.build_feedback_row`` produces -- and the owner's
-    summary would count a verdict nobody gave. The directory is read-only in every
-    sandbox mode for that reason, and pre-created so an install that has never
-    sampled a decision does not leave the name creatable.
-    """
-
-    def test_the_log_directory_is_mounted_read_only(self):
-        from kiro_crew import sandbox
-
-        assert "decisions" in sandbox._CREW_READONLY_LEAVES
-
-    def test_the_log_directory_is_fenced_on_the_agent_file_tool_path_too(self):
-        """The sandbox layer covers a shell; this one covers the file-edit tool.
-
-        The sandbox is one enforcement point and not every host has it, while the file
-        tool is present on all of them -- so the sandbox mount alone leaves the forged
-        verdict reachable wherever the OS sandbox is absent or off. WRITE-protected
-        rather than sensitive: reading the rows is the point of recording them, and the
-        gateway's own writer opens the file directly without passing this gate.
-        """
-        from kiro_crew.security.paths import write_protected_home_paths
-
-        entries = write_protected_home_paths()
-        assert any(entry.endswith("/decisions") for entry in entries), entries
-
-    def test_the_log_directory_stays_readable_through_the_tools(self):
-        """A record nobody may read is a record nobody can be shown."""
-        from kiro_crew.security.paths import is_sensitive_path
-
-        assert is_sensitive_path("~/.kiro/crew/decisions") is False
-        assert is_sensitive_path("~/.kiro/crew/decisions/decisions-20260919.jsonl") is False
-
-    def test_it_is_pre_created_so_an_absent_directory_is_not_skipped(self):
-        """A mount cannot target a path that does not exist, and an install that has
-        never sampled a decision has no log directory -- which is precisely the
-        state in which the name is creatable from inside the sandbox."""
-        from kiro_crew import sandbox
-
-        assert "decisions" in sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES
-
-    def test_it_is_pre_created_as_a_DIRECTORY_not_a_file(self):
-        """A regular file at that name is worse than an absent one: the gateway's
-        own log directory could not then be created there."""
-        from kiro_crew import sandbox
-
-        assert "decisions" not in sandbox._CREW_PRECREATE_READONLY_FILE_LEAVES
-
-    def test_the_seal_is_by_NAME_so_a_planted_symlink_cannot_stand_in(self):
-        """A resolving symlink is followed by the mount, which would seal a target
-        the governed party chose and leave the lexical name replaceable -- so the
-        anti-forgery seal would be satisfied by a link rather than by the log."""
-        from kiro_crew import sandbox
-
-        assert "decisions" in sandbox._CREW_NOFOLLOW_READONLY_DIR_LEAVES
-
-    def test_the_grant_is_sealed_as_well(self):
-        """Both halves, so neither can be read as sufficient on its own."""
-        from kiro_crew import sandbox
-
-        assert "decisions_consent.json" in sandbox._CREW_READONLY_LEAVES
-
-
-class TestTheLeafIsAKeystone:
-    def test_the_path_is_the_named_leaf_under_the_data_home(self, keystone):
-        assert consent.consent_path() == keystone
-        assert keystone.name == "decisions_consent.json"
-
-    def test_fenced_on_the_agent_file_tool_path(self):
-        from kiro_crew.security.paths import _CREW_SECRET_LEAVES, is_sensitive_path
-
-        assert "decisions_consent.json" in _CREW_SECRET_LEAVES
-        assert is_sensitive_path("~/.kiro/crew/decisions_consent.json") is True
-
-    def test_mounted_read_only_and_pre_created_in_the_sandbox(self):
-        from kiro_crew import sandbox
-
-        assert "decisions_consent.json" in sandbox._CREW_READONLY_LEAVES
-        assert "decisions_consent.json" in sandbox._CREW_PRECREATE_READONLY_FILE_LEAVES
-
-    def test_config_json_carries_no_switch(self):
-        """The other half of the design: nothing agent-writable stands in for it."""
-        from dataclasses import fields
-
-        from kiro_crew.config.sections import DecisionsConfig
-        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
-
-        assert "enabled" not in {f.name for f in fields(DecisionsConfig)}
-        assert "decisions.enabled" not in _EDITABLE_CONFIG
-
-
 # Reads fail soft; only a literal true consents
-
-
 class TestRead:
     def test_absent_is_not_consented(self, keystone):
         assert consent.load_state() == {}
@@ -265,6 +169,22 @@ class TestRead:
         # The outline scope is untouched by this exception.
         assert consent.consented_browser() is True
 
+    @pytest.mark.parametrize("endpoint", [DEFAULT_ENDPOINT, CUSTOM, SAGEMAKER])
+    def test_only_the_browser_scopes_can_start_on(self, keystone, endpoint):
+        """The egress note: apart from the two browser switches, every switch starts off.
+
+        Every ``consented_*`` reader is asked, so a new scope that reads yes with
+        nothing recorded fails here; the history ceiling reads 0.
+        """
+        keystone.write_text(json.dumps({"enabled": True, "endpoint": endpoint}), encoding="utf-8")
+        readers = [name for name in dir(consent) if name.startswith("consented_")]
+        on = {name for name in readers if getattr(consent, name)() is True}
+        expected = {"consented_browser", "consented_browser_images"}
+        assert on == (
+            expected - {"consented_browser_images"} if endpoint == SAGEMAKER else expected
+        )
+        assert consent.consented_history_budget() == 0
+
     def test_an_unreadable_file_is_not_consented(self, keystone):
         keystone.write_text('{"enabled": true}', encoding="utf-8")
         if os.name != "posix" or os.geteuid() == 0:
@@ -284,13 +204,16 @@ class TestWrite:
         assert consent.save_enabled(True, endpoint=CUSTOM) == {
             "enabled": True,
             "endpoint": CUSTOM,
+            # The address the two re-keyed scopes stand for: always the recorded one.
+            consent.STATE_KEY_GRANTED_ENDPOINT: CUSTOM,
             "history_budget_chars": 0,
             # Enabling alone consents to no tool arguments: the default is the
             # narrowest scope, so a caller that does not mention them grants none.
             "tool_args": False,
             "compaction": False,
-            "memory_text": False,
-            "nudge_evidence": False,
+            consent.STATE_KEY_MEMORY_TEXT: False,
+            consent.STATE_KEY_NUDGE_EVIDENCE: False,
+            "desktop_text": False,
             # Neither browser scope is written: both are on by default, so an enable
             # that does not mention them leaves them absent.
         }
@@ -305,13 +228,15 @@ class TestWrite:
         assert consent.save_enabled(False, endpoint=DEFAULT_ENDPOINT) == {
             "enabled": False,
             "endpoint": "",
+            consent.STATE_KEY_GRANTED_ENDPOINT: "",
             "history_budget_chars": 0,
             # Cleared on the same terms as the endpoint and the ceiling, so a later
             # re-enable cannot inherit a tool-argument scope nobody re-reviewed.
             "tool_args": False,
             "compaction": False,
-            "memory_text": False,
-            "nudge_evidence": False,
+            consent.STATE_KEY_MEMORY_TEXT: False,
+            consent.STATE_KEY_NUDGE_EVIDENCE: False,
+            "desktop_text": False,
         }
         assert consent.permits(CUSTOM) is False
 
@@ -322,11 +247,13 @@ class TestWrite:
             "note": "kept",
             "enabled": True,
             "endpoint": DEFAULT_ENDPOINT,
+            consent.STATE_KEY_GRANTED_ENDPOINT: DEFAULT_ENDPOINT,
             "history_budget_chars": 0,
             "tool_args": False,
             "compaction": False,
-            "memory_text": False,
-            "nudge_evidence": False,
+            consent.STATE_KEY_MEMORY_TEXT: False,
+            consent.STATE_KEY_NUDGE_EVIDENCE: False,
+            "desktop_text": False,
         }
 
     def test_records_the_history_ceiling_it_was_given(self, keystone):
@@ -520,6 +447,7 @@ def _points_off():
         # unavailable, which is why the row is ``off`` while still naming it.
         if name == gate.JUDGE_POINT:
             row["lane"] = gate.LANE_LLM
+            row["every_loop"] = False
         rows.append(row)
     return rows
 
@@ -549,6 +477,8 @@ class TestHandler:
             "enabled": False,
             "endpoint": "",
             "configured_endpoint": DEFAULT_ENDPOINT,
+            "loopback": False,
+            "serving": True,
             "permits": False,
             # No policy refuses the configured model: ``permits`` is false for want
             # of consent, not because the administrator withdrew it.
@@ -560,10 +490,13 @@ class TestHandler:
             "compaction": False,
             "memory_text": False,
             "nudge_evidence": False,
+            "desktop_text": False,
             # Both browser scopes read TRUE when absent (on by default once consent
             # stands).
             "browser": True,
             "browser_images": True,
+            "browser_sends": {"outlines": True, "screenshots": True},
+            "lapsed_scopes": [],
             # One row per point this build ships, projected from the seam's own
             # registry so the card lists what the gate will answer for. Nothing is
             # sent on this keystone, so every status is the effective ``off``.
@@ -579,10 +512,15 @@ class TestHandler:
         assert body["enabled"] is True and body["permits"] is False
         assert body["withdrawn"] is False, "a moved address is not a refusal"
         assert body["endpoint"] == DEFAULT_ENDPOINT and body["configured_endpoint"] == CUSTOM
+        # Whether it is on this machine comes in the same answer as the address.
+        configured("http://127.0.0.1:8102/v1/systemone")
+        assert json.loads((await api_decisions_consent_get(_request())).text)["loopback"] is True
+        configured(CUSTOM)
+        assert json.loads((await api_decisions_consent_get(_request())).text)["loopback"] is False
         # Every successful read is audited too, with the address it reported.
         assert [(r["operation"], r["outcome"]) for r in audit] == [
             ("decisions_consent_get", "allowed")
-        ] * 3
+        ] * 5
         assert f"endpoint={CUSTOM}" in audit[-1]["resources"]
 
     @pytest.mark.asyncio
@@ -1528,6 +1466,11 @@ def _gate_module():
     return gate
 
 
+def _stored_key(scope):
+    """The keystone field *scope* is stored under: its name, except the re-keyed ones."""
+    return getattr(consent, f"STATE_KEY_{scope.upper()}")
+
+
 def _keystone_statuses(rows):
     """The statuses of every point the KEYSTONE decides.
 
@@ -1547,9 +1490,9 @@ class TestPointProjection:
     What is pinned is the projection, not the membership: a build that ships another
     point must light up a row with no edit in the handler and none in the frontend,
     which is only true while the rows are read from
-    ``gate.DECISION_POINT_NAMES``. The one membership fact asserted is that
-    ``tool.risk`` is the point carrying a scope, because its ``needs_scope`` is what
-    the card's per-point switch is drawn from.
+    ``gate.DECISION_POINT_NAMES``. The one membership fact asserted is that every
+    scope a point carries is a keystone field, because a row's ``needs_scope`` is
+    what the card's per-point switch is drawn from.
     """
 
     @pytest.mark.asyncio
@@ -1567,14 +1510,15 @@ class TestPointProjection:
         assert {r["id"]: r["needs_scope"] for r in rows if r["needs_scope"]} == dict(
             gate.POINT_SCOPE_KEYS
         )
-        # Every scope named is a real keystone field, so the panel's switch writes a
-        # key the route accepts.
+        # Every scope named is one the route accepts, so the panel's switch writes a
+        # field the PUT knows. The re-keyed scopes keep their names here.
         assert {r["needs_scope"] for r in rows if r["needs_scope"]} <= {
             consent.STATE_KEY_TOOL_ARGS,
             consent.STATE_KEY_COMPACTION,
-            consent.STATE_KEY_MEMORY_TEXT,
-            consent.STATE_KEY_NUDGE_EVIDENCE,
+            consent.SCOPE_MEMORY_TEXT,
+            consent.SCOPE_NUDGE_EVIDENCE,
             consent.STATE_KEY_BROWSER,
+            consent.STATE_KEY_DESKTOP_TEXT,
         }
 
     @pytest.mark.asyncio
@@ -1598,23 +1542,27 @@ class TestPointProjection:
                 {
                     "enabled": True,
                     "endpoint": DEFAULT_ENDPOINT,
-                    **{key: True for key in set(_gate_module().POINT_SCOPE_KEYS.values())},
+                    consent.STATE_KEY_GRANTED_ENDPOINT: DEFAULT_ENDPOINT,
+                    **{
+                        _stored_key(key): True
+                        for key in set(_gate_module().POINT_SCOPE_KEYS.values())
+                    },
                 }
             ),
             encoding="utf-8",
         )
         # Consent stands for every scope, so only the share decides.
-        monkeypatch.setattr(mod, "_sampling_admits_anybody", lambda: True)
+        monkeypatch.setattr(mod, "_sampling_admits_anybody", lambda *_a: True)
         rows = json.loads((await mod.api_decisions_consent_get(_request())).text)["points"]
         assert _keystone_statuses(rows) == {"active"}
 
-        monkeypatch.setattr(mod, "_sampling_admits_anybody", lambda: False)
+        monkeypatch.setattr(mod, "_sampling_admits_anybody", lambda *_a: False)
         rows = json.loads((await mod.api_decisions_consent_get(_request())).text)["points"]
         assert {r["status"] for r in rows} == {"off"}
         # The keystone is untouched by the report: the share is a config value, and a
         # reader who raises it must not have to re-consent.
         assert consent.is_enabled() is True
-        assert consent.consented_tool_args() is True
+        assert consent.consented_compaction() is True
 
     @pytest.mark.asyncio
     async def test_the_share_is_read_off_the_event_loop(
@@ -1635,7 +1583,7 @@ class TestPointProjection:
         loop_thread = threading.current_thread()
         seen: list[threading.Thread] = []
 
-        def _sampled() -> bool:
+        def _sampled(*_a) -> bool:
             seen.append(threading.current_thread())
             return True
 
@@ -1737,7 +1685,8 @@ class TestPointProjection:
         # point stuck on ``needs_scope`` and this assertion quietly weakened.
         granted = {"enabled": True, "endpoint": DEFAULT_ENDPOINT}
         for key in set(_gate_module().POINT_SCOPE_KEYS.values()):
-            granted[key] = True
+            granted[_stored_key(key)] = True
+        granted[consent.STATE_KEY_GRANTED_ENDPOINT] = DEFAULT_ENDPOINT
         keystone.write_text(json.dumps(granted), encoding="utf-8")
         rows = json.loads((await _get()).text)["points"]
         assert _keystone_statuses(rows) == {"active"}
@@ -1784,7 +1733,9 @@ class TestScopeOnlyWrite:
         keystone.write_text(
             json.dumps({"enabled": True, "endpoint": DEFAULT_ENDPOINT}), encoding="utf-8"
         )
-        resp = await api_decisions_consent_put(_request(body={"tool_args": True}))
+        resp = await api_decisions_consent_put(
+            _request(body={"tool_args": True, "endpoint": DEFAULT_ENDPOINT})
+        )
         assert resp.status == 200
         body = json.loads(resp.text)
         assert body["enabled"] is True and body["tool_args"] is True
@@ -1802,7 +1753,7 @@ class TestScopeOnlyWrite:
 
     @pytest.mark.asyncio
     async def test_the_history_ceiling_may_travel_on_its_own(self, keystone, audit, configured):
-        """The card's ceiling box sends this body and nothing else.
+        """The card's ceiling box sends this body: the number and the address it was shown for.
 
         The ceiling is not a scope, but it moves on the same terms: a number on the
         keystone the card offers by itself, where raising it is not a review of an
@@ -1814,7 +1765,9 @@ class TestScopeOnlyWrite:
         keystone.write_text(
             json.dumps({"enabled": True, "endpoint": DEFAULT_ENDPOINT}), encoding="utf-8"
         )
-        resp = await api_decisions_consent_put(_request(body={"history_budget_chars": 4000}))
+        resp = await api_decisions_consent_put(
+            _request(body={"history_budget_chars": 4000, "endpoint": DEFAULT_ENDPOINT})
+        )
         assert resp.status == 200, resp.text
         body = json.loads(resp.text)
         assert body["history_budget_chars"] == 4000
@@ -1851,7 +1804,9 @@ class TestScopeOnlyWrite:
         """
         from kiro_crew.dashboard.handlers.decisions import api_decisions_consent_put
 
-        resp = await api_decisions_consent_put(_request(body={"tool_args": True}))
+        resp = await api_decisions_consent_put(
+            _request(body={"tool_args": True, "endpoint": DEFAULT_ENDPOINT})
+        )
         assert resp.status == 200
         body = json.loads(resp.text)
         assert body["enabled"] is False
@@ -1868,7 +1823,9 @@ class TestScopeOnlyWrite:
             json.dumps({"enabled": True, "endpoint": DEFAULT_ENDPOINT}), encoding="utf-8"
         )
         configured(CUSTOM)
-        resp = await api_decisions_consent_put(_request(body={"tool_args": True}))
+        resp = await api_decisions_consent_put(
+            _request(body={"tool_args": True, "endpoint": DEFAULT_ENDPOINT})
+        )
         assert resp.status == 409
         payload = json.loads(resp.text)
         assert payload["configured_endpoint"] == CUSTOM
@@ -1886,7 +1843,9 @@ class TestScopeOnlyWrite:
         monkeypatch.setattr(
             "kiro_crew.decisions.capability.is_decisions_denied", lambda *_a, **_k: True
         )
-        resp = await api_decisions_consent_put(_request(body={"tool_args": True}))
+        resp = await api_decisions_consent_put(
+            _request(body={"tool_args": True, "endpoint": DEFAULT_ENDPOINT})
+        )
         assert resp.status == 403
         assert json.loads(resp.text)["code"] == "decisions_capability_denied"
         assert consent.consented_tool_args() is False

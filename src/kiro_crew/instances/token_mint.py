@@ -38,6 +38,7 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.ssh_tunnel_manager_child_text import _strip_benign_ssh_noise
 from kiro_crew.platform_compat import kill_and_reap
+from kiro_crew.program_resolution import path_via, resolution_record
 from kiro_crew.security import redact
 from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal
 
@@ -318,6 +319,27 @@ def build_candidate_command(
     )
 
 
+def run_marker_words(port: int) -> tuple[str, tuple[str, ...]]:
+    """The run-marker paths for *port* as double-quoted remote shell words.
+
+    ``(pointer, markers)``: the ``gateway-<port>.home`` pointer (a home line, then a
+    launcher line) and the ``gateway-<port>.bin`` markers (one launcher line each) in
+    the order :func:`_run_marker_clause` probes them. ``${KIROCREW_HOME:+...}`` expands
+    to the value only when KIROCREW_HOME is set and non-empty (else an empty word, which
+    a reader skips), so an unset override never degrades to a bare ``/run/...`` path.
+    The home segments come from the shared config.paths constants, so reader and writer
+    never drift apart on a home move.
+    """
+    fname = f"run/gateway-{int(port)}.bin"
+    pointer = f'"$HOME/{CONFIG_DIR_NAME}/run/gateway-{int(port)}.home"'
+    markers = (
+        f'"${{KIROCREW_HOME:+$KIROCREW_HOME/{fname}}}"',
+        f'"$HOME/{CONFIG_DIR_NAME}/{fname}"',
+        f'"$HOME/{LEGACY_CONFIG_DIR_NAME}/{fname}"',
+    )
+    return pointer, markers
+
+
 def _run_marker_clause(subcommand: str, port: int) -> str:
     """Shell prelude that execs the gateway's recorded launcher for *port*.
 
@@ -363,19 +385,8 @@ def _run_marker_clause(subcommand: str, port: int) -> str:
     nothing regresses.
     """
     fname = f"run/gateway-{int(port)}.bin"
-    # ``${KIROCREW_HOME:+...}`` expands to the value only when KIROCREW_HOME is
-    # set and non-empty (else an empty word, skipped below) — so an unset
-    # override never degrades to a bare ``/run/...`` absolute path. The default
-    # and legacy home segments come from the shared config.paths constants (not
-    # re-hardcoded here) so reader and writer never drift apart on a home move.
-    homes = " ".join(
-        [
-            f'"${{KIROCREW_HOME:+$KIROCREW_HOME/{fname}}}"',
-            f'"$HOME/{CONFIG_DIR_NAME}/{fname}"',
-            f'"$HOME/{LEGACY_CONFIG_DIR_NAME}/{fname}"',
-        ]
-    )
-    pointer = f'"$HOME/{CONFIG_DIR_NAME}/run/gateway-{int(port)}.home"'
+    pointer, markers = run_marker_words(port)
+    homes = " ".join(markers)
     # The pointed home is not the default one, so a bare ``restart`` would miss this
     # gateway. Every ``restart`` form gets the port, its idle-gated one included.
     if subcommand == "restart" or subcommand.startswith("restart "):
@@ -508,6 +519,9 @@ def _build_ssh_argv(
     has open still works.
     ``ssh_host`` is validated by the caller (registry / tunnel manager) before
     reaching here.
+    The remote command goes last as ``sh -c '<command>'`` (:func:`_under_sh`):
+    sshd runs it through the remote user's login shell, and every command built
+    here is POSIX ``sh``, which a fish login shell refuses.
     """
     return [
         "ssh",
@@ -524,8 +538,23 @@ def _build_ssh_argv(
         "-o",
         "ControlMaster=no",  # wokeignore:rule=master
         ssh_host,
-        remote_command,
+        _under_sh(remote_command),
     ]
+
+
+def _under_sh(command: str) -> str:
+    """``sh -c <command>``, quoted so a POSIX shell and fish read the same word.
+
+    The text goes in single quotes. Its ``'`` and ``\\`` go in double quotes
+    instead, because fish reads ``\\'`` and ``\\\\`` as escapes even inside
+    single quotes, where ``sh`` reads every character literally.
+    """
+    quoted = command.replace("'", "'\"'\"'").replace("\\", "'\"\\\\\"'")
+    return f"sh -c '{quoted}'"
+
+
+#: The :func:`resolve_ssh_bin` answers this process has logged.
+_SSH_BIN_LOGGED: set[str] = set()
 
 
 def resolve_ssh_bin() -> str:
@@ -541,10 +570,18 @@ def resolve_ssh_bin() -> str:
 
     Scans the filesystem: call it off the event loop (:func:`ssh_spawn_argv_env`
     is the sync unit meant for ``asyncio.to_thread``).
+
+    Logs which file it found (:mod:`kiro_crew.program_resolution`) once per
+    process per distinct answer, so a log shows the ssh client that ran.
     """
     env_path = os.environ.get("PATH", "")
     found = shutil.which("ssh", path=env_path) if env_path else None
-    return found or "ssh"
+    head = found or "ssh"
+    if head not in _SSH_BIN_LOGGED:
+        _SSH_BIN_LOGGED.add(head)
+        via = path_via("ssh", found, env_path)
+        logger.info("ssh client %s", resolution_record("ssh", found, via))
+    return head
 
 
 def ssh_spawn_argv_env(argv: list[str]) -> tuple[list[str], dict[str, str]]:
@@ -775,16 +812,18 @@ def refused_aws_message() -> RefusedAws:
 
     A refused ``aws`` keeps its whole install dir off the ssh child's PATH, so a
     ProxyCommand program in that dir is not found either. Reads what the last
-    ``ssh_spawn_argv_env`` sweep recorded and scans nothing, but waits for the
-    trust lock a sweep holds: call it off the event loop.
+    ``ssh_spawn_argv_env`` sweep recorded, waiting for the trust lock a sweep holds,
+    and for an ownership refusal reads every folder on the way to name each one the
+    check refuses: call it off the event loop.
     """
     refusal = refused_aws_tool("aws")
     if refusal is None:
         return _NO_REFUSED_AWS
     directory = os.path.dirname(refusal.path)
+    refused_list = cloud_ssm.refused_components_sentence(refusal.path, refusal.reason)
     return RefusedAws(
         directory,
-        f"aws is installed at {refusal.path} but was refused: {refusal.reason}. "
+        f"aws is installed at {refusal.path} but was refused: {refusal.reason}.{refused_list} "
         "The gateway leaves that folder off ssh's PATH, so a program the ProxyCommand "
         f"runs from it is not found. {cloud_ssm.refusal_next_step(refusal.reason)}",
         _executables_in(directory),

@@ -146,6 +146,14 @@ export function registerAutolinkRules(rules: AutolinkRule[]): void {
     }
     AUTOLINK_RULES.push({ ...r, pattern, href })
   }
+  rulesGeneration++
+}
+
+/** Moves on every change to the rule set, so a cached parse made under older
+ *  rules is not reused (components/markdown/parseCache.ts). */
+let rulesGeneration = 0
+export function autolinkRulesGeneration(): number {
+  return rulesGeneration
 }
 
 /** All registered rules, in registration order (earlier rules win an overlap). */
@@ -157,6 +165,7 @@ export function getAutolinkRules(): readonly AutolinkRule[] {
 export function resetAutolinkRulesForTest(): void {
   AUTOLINK_RULES.length = 0
   CONFIG_RULES.length = 0
+  rulesGeneration++
 }
 
 /* ── Operator-config rules (dashboard.link_patterns) ──────────────────────── */
@@ -557,6 +566,7 @@ function exceedsScanBudget(pattern: RegExp): boolean {
  * seam-collision report would only turn a typo into alarm noise.
  */
 export function setConfigAutolinkRules(rules: Array<{ pattern: string; url: string }>): void {
+  rulesGeneration++
   CONFIG_RULES.length = 0
   for (let i = 0; i < rules.length; i++) {
     const entry = rules[i]

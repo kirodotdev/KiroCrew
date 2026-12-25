@@ -95,7 +95,7 @@ def _fake(sent: list[str], **extra: Any) -> SimpleNamespace:
 def _discord(sent):
     fake = _fake(sent)
     fake.client = SimpleNamespace(send_message=fake.record)
-    return fake, lambda p: DiscordDispatcher._maybe_notice(fake, "chan", "scope", "k", p)
+    return fake, lambda p: DiscordDispatcher._maybe_notice(fake, "chan", "scope", "k", p, gen=0)
 
 
 def _telegram(sent):
@@ -104,7 +104,7 @@ def _telegram(sent):
     fake._reply = fake.record
     fake._route_thread = lambda route: None
     route = ("1", "")
-    return fake, lambda p: TelegramDispatcher._maybe_notice(fake, 1, route, "k", p)
+    return fake, lambda p: TelegramDispatcher._maybe_notice(fake, 1, route, "k", p, gen=0)
 
 
 def _feishu(sent):
@@ -112,7 +112,7 @@ def _feishu(sent):
     fake.client = SimpleNamespace(send_reply=fake.record)
     fake._route = lambda inbound: ("ou", "")
     inbound = SimpleNamespace(message_id="m1")
-    return fake, lambda p: FeishuDispatcher._maybe_notice(fake, inbound, "k", p)
+    return fake, lambda p: FeishuDispatcher._maybe_notice(fake, inbound, "k", p, gen=0)
 
 
 def _imessage(sent):
@@ -120,7 +120,7 @@ def _imessage(sent):
     fake.client = object()
     fake._notify = fake.record
     inbound = SimpleNamespace(handle="+1555")
-    return fake, lambda p: IMessageDispatcher._maybe_notice(fake, inbound, "k", p)
+    return fake, lambda p: IMessageDispatcher._maybe_notice(fake, inbound, "k", p, gen=0)
 
 
 def _teams(sent):
@@ -129,33 +129,35 @@ def _teams(sent):
     fake._reply = fake.record
     fake._identity = lambda inbound: "a@example.com"
     inbound = SimpleNamespace()
-    return fake, lambda p: TeamsDispatcher._maybe_notice(fake, inbound, "k", p)
+    return fake, lambda p: TeamsDispatcher._maybe_notice(fake, inbound, "k", p, gen=0)
 
 
 def _webex(sent):
     fake = _fake(sent)
     fake._reply = fake.record
     inbound = SimpleNamespace(room_type="direct", person_email="a@example.com", room_id="r")
-    return fake, lambda p: WebexDispatcher._maybe_notice(fake, inbound, "k", p)
+    return fake, lambda p: WebexDispatcher._maybe_notice(fake, inbound, "k", p, gen=0)
 
 
 def _wecom(sent):
     fake = _fake(sent)
     fake._notice_bubble = fake.record
     inbound = SimpleNamespace(userid="u1")
-    return fake, lambda p: WeComDispatcher._maybe_notice(fake, inbound, "k", p)
+    return fake, lambda p: WeComDispatcher._maybe_notice(fake, inbound, "k", p, gen=0)
 
 
 def _weixin(sent):
     fake = _fake(sent)
     fake._say = fake.record
-    return fake, lambda p: WeixinDispatcher._maybe_notice(fake, "u1", "k", p)
+    return fake, lambda p: WeixinDispatcher._maybe_notice(fake, "u1", "k", p, gen=0)
 
 
 def _whatsapp(sent):
     fake = _fake(sent)
     fake._say = fake.record
-    return fake, lambda p: WhatsAppDispatcher._maybe_notice(fake, "jid", "k", p, unprompted=False)
+    return fake, lambda p: WhatsAppDispatcher._maybe_notice(
+        fake, "jid", "k", p, unprompted=False, gen=0
+    )
 
 
 SURFACES = {

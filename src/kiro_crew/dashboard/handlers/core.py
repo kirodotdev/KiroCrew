@@ -57,7 +57,6 @@ from kiro_crew.config.loader import (
     SOFT_STOP_BUDGET_MAX,
     SOFT_STOP_BUDGET_MIN,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     SWEEP_CHUNK_BUDGET_MAX,
     ConfigReadError,
     ConfigWriteRefused,
@@ -118,6 +117,7 @@ from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.executors import discovery_executor
 from kiro_crew.external_text import redact_external_text as _redact_external
 from kiro_crew.gateway_identity import cached_gateway_id, gateway_id
+from kiro_crew.log_gate import info_past_default_gate
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self
 from kiro_crew.security_posture import build_posture_snapshot_async, posture_counts_async
 from kiro_crew.session_workspace import is_valid_id
@@ -615,7 +615,7 @@ async def api_theme_config(request: web.Request) -> web.Response:
         # stored choice.
         if not isinstance(language, str):
             raise web.HTTPBadRequest(text="language must be a string")
-        if language and not _LANGUAGE_TAG_RE.match(language):
+        if language and not _LANGUAGE_TAG_RE.fullmatch(language):
             raise web.HTTPBadRequest(
                 text="language must be '' or a BCP-47 tag (e.g. 'en', 'zh-CN')"
             )
@@ -784,6 +784,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _preview,
         _selectable_acp_backends,
         _tier,
+        judge_pin_takes,
+        mark_judge_pin_refusals,
     )
     from kiro_crew.dashboard.handlers.core_config_view import (
         _AGENT_UNTRUSTED_TEXT_FIELDS,
@@ -1032,9 +1034,14 @@ async def api_session_agent_stream(request: web.Request) -> web.StreamResponse:
         if sent:
             await resp.write(f"data: {json.dumps(sent)}\n\n".encode())
 
-    polls = 1200  # 20 min max
+    poll_secs = 1
+    polls = 20 * 60 // poll_secs
     try:
         for poll in range(polls):
+            # aiohttp does not cancel a handler whose client left, and a quiet poll
+            # writes nothing that could fail, so stop once the connection is gone.
+            if request.transport is None or request.transport.is_closing():
+                break
             chunk = await asyncio.to_thread(tail.read_new)
             # Check if the subagent is done.
             state: DashboardState = request.app["state"]
@@ -1049,7 +1056,7 @@ async def api_session_agent_stream(request: web.Request) -> web.StreamResponse:
             if done:
                 await resp.write(b"event: done\ndata: {}\n\n")
                 break
-            await asyncio.sleep(1)
+            await asyncio.sleep(poll_secs)
     except ConnectionResetError:
         pass
     return resp
@@ -1290,7 +1297,12 @@ async def api_shutdown(request: web.Request) -> web.Response:
         from kiro_crew import kept_grants
 
         await asyncio.to_thread(kept_grants.mark_user_stop, "desktop")
-    logger.info("shutdown requested via /api/shutdown — triggering graceful stop")
+    info_past_default_gate(
+        logger,
+        "shutdown requested via /api/shutdown — triggering graceful stop: restart=%s user_stop=%s",
+        restart,
+        user_stop,
+    )
 
     # Fire the shutdown only AFTER this 200 has flushed to the client, so the
     # desktop app receives a definitive ack before the gateway tears down.
@@ -1307,13 +1319,14 @@ async def api_app_token(request: web.Request) -> web.Response:
     middleware can extract the verified app identity, and ``expires_in``,
     the seconds a caller can present it before it must exchange again.
 
-    With the ``installed_app_crew_api`` preview on, a body ``{"audience": "crew-api"}``
-    asks instead for a Crew API access token of the App's installed grant
-    (``dashboard.app_crew_api_token``); any other body but an empty one, or one without
-    ``audience``, is 400 and gets no token. With it off the body is not read.
+    With the ``installed_app_crew_api`` preview on (the default), a body
+    ``{"audience": "crew-api"}`` asks instead for a Crew API access token of the App's
+    installed grant (``dashboard.app_crew_api_token``); every other body gets the App
+    Kit token as before. With it off, or with no body, the body is not read.
     """
     from kiro_crew import edition_locks
     from kiro_crew.apps.crew_api_grant import PREVIEW_NAME, install_digest
+    from kiro_crew.apps.manager import app_token_iat_floor
     from kiro_crew.dashboard import app_crew_api_token
     from kiro_crew.dashboard.token_auth import generate_token, validate_app_secret  # noqa: F811
     from kiro_crew.dashboard.token_auth_tokens import LINK_WINDOW_SECS
@@ -1357,17 +1370,18 @@ async def api_app_token(request: web.Request) -> web.Response:
         # Bind the exchange to the credential proved before the client-paced body read.
         presented_install = install_digest(provided_secret)
         del provided_secret
-        try:
-            audience = await app_crew_api_token.requested_audience(request)
-        except app_crew_api_token.BadBody as exc:
-            return app_crew_api_token.bad_body(exc)
+        # A request with no body (what every App Kit client sends) asks for the App Kit
+        # token: nothing is read, and the install check below still runs.
+        audience = (
+            await app_crew_api_token.requested_audience(request) if request.body_exists else ""
+        )
         if audience:
             return await app_crew_api_token.crew_api_token_response(
                 request, app_name, presented_install=presented_install
             )
         # After the body read, the secret it proved must still be this App's, and the
         # App still on, when the App Kit token is minted. Off the loop: the check reads
-        # sealed records from disk, and nothing awaits between it and the mint.
+        # sealed records from disk, and only the cutoff read below awaits before the mint.
         if not await asyncio.to_thread(
             app_crew_api_token.still_this_install, app_name, presented_install
         ):
@@ -1382,7 +1396,10 @@ async def api_app_token(request: web.Request) -> web.Response:
                 {"error": "invalid secret", "code": "invalid_secret"}, status=403
             )
 
-    token = generate_token(app_name, app=app_name)
+    # ``iat`` just past the App's cutoff, which can be ahead of the clock. Off the loop: it
+    # reads the install record.
+    iat_floor = await asyncio.to_thread(app_token_iat_floor, app_name)
+    token = generate_token(app_name, app=app_name, iat_floor=iat_floor)
     sel().log_api_access(
         caller=app_name,
         operation="app_token_exchange",

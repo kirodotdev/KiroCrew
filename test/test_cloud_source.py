@@ -1130,6 +1130,75 @@ class TestUploadDelete:
         assert _ACCT in cp["args"]
         assert not fake_tar.exists()  # cleaned up
 
+    @pytest.mark.parametrize("new_only", [False, True])
+    def test_an_old_cli_uploads_nothing_for_a_fresh_launch_and_says_to_update(
+        self, monkeypatch, tmp_path, new_only
+    ):
+        monkeypatch.setattr(source, "ensure_bucket", lambda *a: _BUCKET)
+        fake_tar = tmp_path / "src.tar.gz"
+        fake_tar.write_bytes(b"x")
+        monkeypatch.setattr(
+            source, "build_source_tarball", lambda *a, **k: source.StagedSource(fake_tar, "D1G3ST=")
+        )
+        sent: list[bool] = []
+
+        def _run(argv, *a, **k):
+            sent.append(argv[-2:] == ["--if-none-match", "*"])
+            if sent[-1]:
+                return 252, "", "\nUnknown options: --if-none-match, *\n"
+            return 0, "{}", ""
+
+        monkeypatch.setattr(aws, "run_aws", _run)
+        if new_only:
+            with pytest.raises(aws.AWSError, match="update the AWS CLI") as raised:
+                source.upload_source("kc-1", "dev", "us-east-1", new_only=True)
+            assert not isinstance(raised.value, source.SourceKeyTaken)
+        else:
+            # `kirocrew cloud launch` updates by name: no condition, any CLI.
+            source.upload_source("kc-1", "dev", "us-east-1")
+        assert sent == [new_only], "never a second upload without the condition"
+        assert not fake_tar.exists()
+
+    @pytest.mark.parametrize("code", ["PreconditionFailed", "ConditionalRequestConflict"])
+    @pytest.mark.parametrize(
+        ("head", "raises"),
+        [
+            # The CLI sent our own upload twice: the archive there is ours.
+            ((0, '{"ChecksumSHA256": "D1G3ST="}', ""), None),
+            ((0, '{"ChecksumSHA256": "OTHER="}', ""), "taken"),
+            ((0, "{}", ""), "plain"),
+            ((254, "", "An error occurred (404) when calling the HeadObject operation"), "plain"),
+        ],
+        ids=["ours", "another", "no-checksum", "unreadable"],
+    )
+    def test_an_archive_already_there_is_kept_and_told_apart_by_its_bytes(
+        self, monkeypatch, tmp_path, code, head, raises
+    ):
+        monkeypatch.setattr(source, "ensure_bucket", lambda *a: _BUCKET)
+        fake_tar = tmp_path / "src.tar.gz"
+        fake_tar.write_bytes(b"x")
+        monkeypatch.setattr(
+            source, "build_source_tarball", lambda *a, **k: source.StagedSource(fake_tar, "D1G3ST=")
+        )
+        calls: list[list[str]] = []
+
+        def _run(argv, *a, **k):
+            calls.append(argv)
+            if argv[1] == "head-object":
+                return head
+            return 254, "", f"An error occurred ({code}) when calling the PutObject operation: no"
+
+        monkeypatch.setattr(aws, "run_aws", _run)
+        if raises is None:
+            assert source.upload_source("kc-1", "dev", "us-east-1", new_only=True)[0] == _BUCKET
+        else:
+            with pytest.raises(aws.AWSError) as raised:
+                source.upload_source("kc-1", "dev", "us-east-1", new_only=True)
+            assert isinstance(raised.value, source.SourceKeyTaken) is (raises == "taken")
+        assert [c[1] for c in calls] == ["put-object", "head-object"], "nothing else is asked"
+        assert calls[1][calls[1].index("--expected-bucket-owner") + 1] == _ACCT
+        assert not fake_tar.exists()
+
     def test_upload_source_fails_closed_when_owner_underivable(self, monkeypatch, tmp_path):
         # If the bucket name isn't the expected shape (account unresolved →
         # `kirocrew-src-unknown-*`), we must NOT upload without an owner pin.

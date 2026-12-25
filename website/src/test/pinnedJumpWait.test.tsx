@@ -1,8 +1,8 @@
-/** The pinned card's jump to a prompt above the loaded rows: the status while it waits (transcriptPins.ts) and the card's prompt while the rows trail (useDrawnPageStart). */
+/** The pinned card's jump to a prompt above the loaded rows: the spinner's walk state while it waits (transcriptPins.ts) and the card's prompt while the rows trail (useDrawnPageStart). */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactNode } from 'react'
+import { useSyncExternalStore, type ReactNode } from 'react'
 vi.mock('../hooks/useChatPins', () => ({
   useChatPins: () => ({ pins: [], loading: false, error: null, clearError: vi.fn(), isPinned: () => false, pinMessage: vi.fn(), unpinMessage: vi.fn(), unpinById: vi.fn(), refresh: vi.fn() }),
 }))
@@ -15,19 +15,17 @@ import { useTranscriptPins } from '../pages/chat/page/transcriptPins'
 import { useDrawnPageStart } from '../hooks/useDrawnPageStart'
 import { notePromptAbove, nextPromptAboveRead, resetPromptAboveForTests, usePromptAbove } from '../api/promptAbove'
 
+const msg = (role: string, ts: string, mid: string) =>
+  ({ role, content: `${role} ${ts}`, ts, cls: '', meta: { mid } }) as unknown as ChatMessage
+
 type Props = Parameters<typeof useTranscriptPins>[0]
 
 function withQueryClient() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
 }
-const msg = (role: string, ts: string, mid: string) =>
-  ({ role, content: `${role} ${ts}`, ts, cls: '', meta: { mid } }) as unknown as ChatMessage
 const rows = (messages: ChatMessage[]): DisplayItem[] => messages.map((m, idx) => ({ kind: 'single', msg: m, idx }))
-
 const pagingDispatch = (page: () => Promise<unknown>) => vi.fn((action: unknown) => (typeof action === 'function' ? { unwrap: page } : action))
-
-const LOADING = i18nT('pages.chatPage.loading_earlier_messages')
 const LOADED = [msg('assistant', 't2', 'm2'), msg('assistant', 't3', 'm3')]
 
 function props(over: Partial<Props> = {}): Props {
@@ -65,63 +63,126 @@ const jumpFromCard = (r: ReturnType<typeof mount>['result']) =>
 
 beforeEach(() => { vi.clearAllMocks(); resetPromptAboveForTests() })
 
-describe("the pinned card's jump says earlier messages are loading while it waits", () => {
-  it('shows the status while the pages come in and while their rows trail the list, and clears it when the jump lands', async () => {
+describe("the pinned card's jump shows the older-messages spinner for its whole wait, and no text line", () => {
+  it('walks while the pages come in and while their rows trail the list, and stops when the jump lands', async () => {
     const dispatch = pagingDispatch(async () => ({}))
     const base = props({ dispatch: dispatch as never })
     const { result, rerender } = mount(base)
-    expect(result.current.pinStatus).toBeNull()
+    expect(result.current.pageWalkShown).toBe(false)
     jumpFromCard(result)
-    expect(result.current.pinStatus).toBe(LOADING)
+    expect(result.current.pageWalkShown).toBe(true)
+    expect(result.current.pinStatus).toBeNull()
     await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1))
     const prompt = msg('user', 't1', 'm1')
     rerender(landedWith(prompt, { rowsTrailList: true, rowOfMessage: vi.fn(() => -1) }))
-    expect(result.current.pinStatus).toBe(LOADING)
+    expect(result.current.pageWalkShown).toBe(true)
     expect(base.scrollToPinnedPrompt).not.toHaveBeenCalled()
     rerender(landedWith(prompt))
     expect(base.scrollToPinnedPrompt).toHaveBeenCalledWith(0)
-    expect(result.current.pinStatus).toBeNull()
+    expect(result.current.pageWalkShown).toBe(false)
   })
 
-  it('clears the status when the page load fails, leaving the failure to the error notice', async () => {
+  it('stops when the page load fails, leaving the failure to the error notice', async () => {
     const base = props({ dispatch: pagingDispatch(async () => { throw new Error('boom') }) as never })
     const { result } = mount(base)
     jumpFromCard(result)
-    expect(result.current.pinStatus).toBe(LOADING)
+    expect(result.current.pageWalkShown).toBe(true)
     await waitFor(() => expect(result.current.pinError).toBe(i18nT('components.chatPane.earlier_messages_load_failed')))
-    expect(result.current.pinStatus).toBeNull()
+    expect(result.current.pageWalkShown).toBe(false)
   })
 
-  it('hands the status over to the not-found answer when the history ends without the prompt', async () => {
+  it('hands over to the not-found answer, as text, when the history ends without the prompt', async () => {
     const base = props({ dispatch: pagingDispatch(async () => null) as never })
     const { result } = mount(base)
     jumpFromCard(result)
-    expect(result.current.pinStatus).toBe(LOADING)
     await waitFor(() => expect(result.current.pinStatus).toBe(i18nT('components.chatPane.earlier_messages_unavailable')))
+    expect(result.current.pageWalkShown).toBe(false)
   })
 
-  it('drops the pending jump when the reader dismisses the status, so it lands nothing later', async () => {
-    const base = props({ dispatch: pagingDispatch(async () => ({})) as never })
+  it('ends as not found, paging no further, when the prompt is loaded but no row draws it', () => {
+    const hidden = msg('user', 't1', 'm1')
+    const loaded = [hidden, ...LOADED]
+    const dispatch = pagingDispatch(async () => ({}))
+    const base = props({
+      dispatch: dispatch as never, messages: loaded, messagesRef: { current: loaded },
+      renderedDisplayItems: rows(LOADED), renderedTranscript: { messages: loaded, displayItems: rows(LOADED) },
+      rowOfMessage: vi.fn(() => -1),
+    })
+    const { result } = mount(base)
+    jumpFromCard(result)
+    expect(result.current.pinStatus).toBe(i18nT('components.chatPane.earlier_messages_unavailable'))
+    expect(result.current.pageWalkShown).toBe(false)
+    expect(dispatch.mock.calls.some(([a]) => typeof a === 'function')).toBe(false)
+    expect(base.scrollToPinnedPrompt).not.toHaveBeenCalled()
+  })
+
+  it('keeps walking, and paging, after a page that adds no rows', async () => {
+    const dispatch = pagingDispatch(async () => ({}))
+    const base = props({ dispatch: dispatch as never })
     const { result, rerender } = mount(base)
     jumpFromCard(result)
-    expect(result.current.pinStatus).toBe(LOADING)
-    act(() => { result.current.dismissPinStatus() })
+    await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1))
+    // The page landed, but every row it held renders as nothing: a new list, the same rows.
+    const same = [...LOADED]
+    rerender({ messages: same, messagesRef: { current: same }, slotOldestIndex: 20, renderedTranscript: { messages: same, displayItems: rows(same) } })
+    await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2))
+    expect(result.current.pageWalkShown).toBe(true)
     expect(result.current.pinStatus).toBeNull()
+  })
+
+  it('drops the pending jump when the reader cancels the walk, so it lands nothing later', () => {
+    const base = props()
+    const { result, rerender } = mount(base)
+    jumpFromCard(result)
+    act(() => { result.current.cancelPageWalk() })
+    expect(result.current.pageWalkShown).toBe(false)
     rerender(landedWith(msg('user', 't1', 'm1')))
     expect(base.scrollToPinnedPrompt).not.toHaveBeenCalled()
     expect(base.markJump).not.toHaveBeenCalled()
   })
 
-  it('stays silent for a pin, a quote and a link that wait the same way, and dismissing another notice leaves them pending', () => {
+  it('asks for no page again when a scroll ends the jump and its page is aborted in the same event', async () => {
+    // The page's loading flag lives in the store, as `loadingOlder` does, so the
+    // abort's update renders on its own; the cancel comes from a scroll listener.
+    let loading = false
+    const subs = new Set<() => void>()
+    const setLoading = (v: boolean) => { loading = v; subs.forEach(f => f()) }
+    const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f) } }
+    const dispatch = pagingDispatch(() => new Promise(() => {}))
+    const base = props({ dispatch: dispatch as never })
+    const { result } = renderHook(() => {
+      const loadingOlder = useSyncExternalStore(subscribe, () => loading)
+      return useTranscriptPins({ ...base, loadingOlder })
+    }, { wrapper: withQueryClient() })
+    jumpFromCard(result)
+    const pages = () => dispatch.mock.calls.filter(([a]) => typeof a === 'function').length
+    await waitFor(() => expect(pages()).toBe(1))
+    act(() => { setLoading(true) })
+    const onScroll = () => { result.current.cancelPageWalk(); setLoading(false) }
+    window.addEventListener('touchmove', onScroll)
+    window.dispatchEvent(new Event('touchmove'))
+    window.removeEventListener('touchmove', onScroll)
+    await waitFor(() => expect(result.current.pageWalkShown).toBe(false))
+    await act(async () => { await Promise.resolve() })
+    expect(pages()).toBe(1)
+  })
+
+  it.each([
+    ['a search hit', (r: ReturnType<typeof mount>['result']) => r.current.handleJumpToSearchHit('t1', 'm1')],
+    ['a pin', (r: ReturnType<typeof mount>['result']) => r.current.handleJumpToPin('t1', 'm1')],
+    ['a quote', (r: ReturnType<typeof mount>['result']) => r.current.handleJumpToQuote({ role: 'user', content: 'x', ts: 't1', mid: 'm1' } as never)],
+    ['a link', (r: ReturnType<typeof mount>['result']) => { r.current.handleJumpToPinnedMessage('t1', 'm1', { origin: 'link' }) }],
+  ])('walks for %s too, with no status line, and a cancel ends it', (_name, start) => {
     const base = props()
     const { result, rerender } = mount(base)
-    act(() => { result.current.handleJumpToPin('t1', 'm1') })
-    act(() => { result.current.handleJumpToQuote({ role: 'user', content: 'x', ts: 't1', mid: 'm1' } as never) })
-    act(() => { result.current.handleJumpToPinnedMessage('t1', 'm1', { origin: 'link' }) })
+    act(() => { start(result) })
+    expect(result.current.pageWalkShown).toBe(true)
     expect(result.current.pinStatus).toBeNull()
-    act(() => { result.current.dismissPinStatus() })
+    act(() => { result.current.cancelPageWalk() })
+    expect(result.current.pageWalkShown).toBe(false)
     rerender(landedWith(msg('user', 't1', 'm1')))
-    expect(base.navToMessage).toHaveBeenCalledTimes(1)
+    expect(base.navToMessage).not.toHaveBeenCalled()
+    expect(base.markJump).not.toHaveBeenCalled()
   })
 })
 

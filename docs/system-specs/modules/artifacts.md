@@ -272,6 +272,17 @@ internal-secret transport (the agent `artifact_*` tools, the CLI and app
 drivers) and app tokens within their manifest grant are not dashboard subjects
 and keep their own rules. Pinned by `test/test_artifacts_owner_gate.py`.
 
+These artifact reads are owner-only for dashboard callers in the same way:
+the library list, the session documents, and an artifact's detail, asset,
+named assets, comments, Word export, events, upstream status, versions and
+app preview. A Shared Crew teammate passes as
+it does on the other owner routes. The share panel's provider list names no
+artifact and stays open. Pinned by
+`test/test_owner_or_teammate_route_gates.py`. The remote-artifact browse,
+detail and comment reads take the gate of the remote writes (`_non_owner_refusal`),
+before the registry, the comment cache or the provider is asked
+(`test/test_artifacts_owner_gate.py`).
+
 ### Downloading a Bot's Dashboard
 
 The Bot's live Dashboard tab carries a **Download as HTML** button
@@ -337,9 +348,11 @@ in-app-browser hand-off below applies.
 | `description` | string | Optional, ≤ 2,000 chars |
 | `tags` | string[] | ≤ 16 labels, each a well-formed tag (see [Validation & Limits](#validation--limits)) stored in its NFC spelling |
 | `version` | int | Latest snapshot version; bumps when a content change is snapshotted |
-| `content_token` | string | Optimistic-concurrency token for the current store-backed content: 256 random bits as 64-char lowercase hex, rotated on every content write (`ArtifactStore._rotate_content_token_locked`). A current store-backed read echoes it back as `expected_token` on a conditional save (see [HTTP](#http)); a malformed value is dropped and reassigned on the next current read. Absent for untokened legacy records and live file-backed artifacts |
+| `content_token` | string | Optimistic-concurrency token for the current store-backed content: 256 random bits as 64-char lowercase hex, rotated on every content write (`ArtifactStore._rotate_content_token_locked`) and on a snapshot that takes the text of a linked file, so a token read before the link stays stale after the link is cleared. A current store-backed read echoes it back as `expected_token` on a conditional save (see [HTTP](#http)); a malformed value is dropped and reassigned on the next current read. Absent for untokened legacy records and live file-backed artifacts |
 | `created_by_app` | string | The installed app whose own app token created the artifact: written only by a genuine create on `POST /api/artifacts`, from the app claim token auth verified (`creating_app`), never from a body field, and kept across every later write. Absent for every other creator (the owner, the dashboard, an agent, the internal-secret transport) and for a `source_path` dedup, which updates an existing artifact. A non-string value loads as no app's. It is what lets that app delete the artifact (`DELETE /api/apps/{name}/artifacts/{slug}`); an artifact saved before the field existed carries none, so no app may delete it that way |
-| `created_at` / `updated_at` | string | ISO 8601 UTC microseconds |
+| `source_mirror_pending` | string | Set when a save of a live `source_path` pointer could not be written to the file because another program held it open (the pinned writer answered `busy`, which happens on Windows): the file's `mtime_ns:size` stamp at that save. The link stays: reads serve `current.html` while it is set, and the next save or `get` retries the mirror, clearing it on success. A retry never writes over a file whose stamp moved (the holder saved its own edit), and replaces only the bytes it hashed at that stamp (compare-and-swap, so a save during the write wins): the artifact demotes to `source_copy_only` instead, as on a refusal, so both edits survive. A refused mirror demotes at once. Absent when empty; `relocate` clears it |
+| `source_mirror_pending_as_given` | bool | `true` beside `source_mirror_pending` when `current.html` holds the held save exactly as given; written only beside a stamp, never in a response. A save held by an earlier store has no mark: that store wrote each `\n` as the platform line separator (`\r\n` on Windows), so reads and the mirror retry undo that, and the file gets the text the user saved. Until that hold ends, every save and Snapshot of the record keeps that form and leaves the mark unset, so a write that fails part-way never leaves bytes the record misnames; a Snapshot's version is written from the text as given. When that hold ends (the file is written, the artifact demotes, or `relocate` clears the stamp), `current.html` is rewritten as given, only after the record without the stamp is written; if that rewrite fails, the copy keeps the earlier form |
+| `created_at` / `updated_at` | string | ISO 8601 UTC microseconds. A create always stamps `created_at` after the newest one its root holds: when the clock does not read later (a tie, or a backward step), the stamp is that newest one plus one microsecond (`artifacts_writes._creation_stamp`), or the clock when that newest one is the last representable instant, so a list walked in `created_at` order with an `after` cursor cannot leave a new artifact behind the cursor. The newest stamp is read from disk on a root's first create in a process (again on the next create when a record could not be read) and kept in memory after that, moved on only once a create's record is written |
 
 ## Public API
 
@@ -538,7 +551,7 @@ doc stored as `widget` renders as raw inner HTML).
 | Tool | Purpose |
 |---|---|
 | `artifact_save` | Create a new artifact, returns slug; optional `folder` (id or `/`-separated human path, mkdir -p) files it in one call |
-| `artifact_get` | Read content + metadata (optionally a specific version). A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps its closing re-emit hint or reference link |
+| `artifact_get` | Read content + metadata (optionally a specific version). A widget's content is followed by its re-emit hint; any other kind carries its reference link as a `link:` metadata line and its content closes with a `--- end content ---` line, so nothing after the content reads as its last line. A reply that would pass the tool-reply cut (`MAX_RESPONSE_LEN`) carries only the first part of the content, says so in a `content:` line among the metadata, and keeps that closing hint or end line. A read that masked part of the content (the route set `content_redacted`, or the tool's own redaction pass changed the text) adds a `content: masked` metadata line: `artifact_update` stores the content it is sent, so saving that copy would put placeholders over the hidden values. A read that masked nothing has no such line |
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
@@ -578,7 +591,7 @@ kirocrew artifact delete <slug>
 
 `show --docx FILE` writes a markdown or text artifact to a new Word file, one paragraph per source line. An empty name or a sensitive path is refused before any request; an existing file is refused when the write begins, after the artifact is fetched. The file is created owner-only where the filesystem keeps modes (a FAT or exFAT drive keeps its own). Only headings are styled; lists, tables, quotes and inline marks stay as typed text. Over 20,000 lines or 1,000,000 characters it writes nothing, and a failed write, flush or close removes the file it created.
 
-`show --xlsx FILE` writes the pipe tables of a markdown or text artifact to a new workbook, one sheet per table, named after the heading above it (cut to 31 characters, the characters a sheet name cannot hold replaced by a space, `Table N` when there is none or the heading is `History`, a number added when the name is taken in any case). Every cell is stored as text, so a cell that starts with `=`, `+`, `-` or `@` is never a formula and `007` keeps its zeros; the rest of the artifact is not written. It shares the path, kind and create rules of `--docx`. An artifact with no table, over 50 tables, 65,536 cells or 1,000,000 characters, or with a cell over 32,767 characters, writes nothing.
+`show --xlsx FILE` writes the pipe tables of a markdown or text artifact to a new workbook, one sheet per table, named after the heading above it (cut to 31 characters counted in UTF-16 units, as the spreadsheet app counts them, so an emoji counts two, and never inside an emoji or a character and its marks unless that one alone is longer; the characters a sheet name cannot hold replaced by a space, `Table N` when there is none or the heading is `History`, a number added when the name is taken in any case). Every cell is stored as text, so a cell that starts with `=`, `+`, `-` or `@` is never a formula and `007` keeps its zeros, and a typed `_xHHHH_` (such as `Due_x0020_Date`) is written with its underscore escaped, so the app shows it as typed rather than as the character it names; the rest of the artifact is not written. It shares the path, kind and create rules of `--docx`. An artifact with no table, over 50 tables, 65,536 cells or 1,000,000 characters, or with a cell over 32,767 characters as typed or once those underscores are escaped, writes nothing.
 
 The CLI proxies through the gateway HTTP API (matches `kirocrew learn`).
 With neither `--content` nor `--content-file`, `save` and `update` read piped
@@ -600,7 +613,7 @@ with a message before any request, and a given N always reads that version.
 | `DELETE` | `/api/apps/{name}/artifacts/{slug}` | An app's delete of an artifact its own token created (`apps/own_artifacts_routes.py`): the same delete, for the app's own token only, and only for an artifact whose `created_by_app` is `{name}`. See [app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level) |
 | `PATCH` | `/api/artifacts/{slug}/pin` | Star/unstar — body `{pinned: bool}` (strictly boolean; non-booleans rejected). Metadata-only, no version bump |
 | `PATCH` | `/api/artifacts/{slug}/relocate` | Point a file-backed artifact at a validated `source_path`; dashboard HTTP surface only (the `artifact_move` MCP tool moves folders instead) |
-| `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`. Registered before the `/{slug}` dynamic route |
+| `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`, and `updated_at`, its session's last write as ISO 8601 UTC with `+00:00` (empty when unknown). Registered before the `/{slug}` dynamic route |
 | `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes_with_identity(..., canonical_gate=True)` (the sensitive-path gate + `O_NOFOLLOW` + the opened file's inode in the allowlist + `MAX_FILE_BYTES` cap), on the artifact store's worker, so a resolver stall cannot refuse a healthy document ([security: `is_sensitive_resolved_path`](security.md)). Idempotent by `source_path` |
 | `GET` | `/api/artifacts/{slug}/versions` | `{slug, versions: [int]}` |
 | `GET` | `/api/artifacts/{slug}/docx` | A `markdown` or `text` artifact as a Word file attachment (`artifact_docx.build`), the live text or `?version=N`; the text is the detail route's redacted text. Coded errors: `bad_version` and `bad_slug` and `unsupported_kind` 400, `not_found` 404, `too_large` 413, `read_failed` 500. The redaction and the build run off the event loop. Same headers as `/api/artifact-downloads/{id}` |
@@ -658,7 +671,9 @@ folder list shows: where the name-by-name walk misses before creating anything,
 folder path (compared segment by segment, case-insensitive), and the MCP folder
 tools' `_resolve_artifact_folder_id` takes the folder whose listed `path` has the
 same segments. The walk runs first, so a path that resolves name by name resolves
-the same way. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
+the same way. `resolve_path` cuts each segment as a create cuts a name (100 characters);
+the MCP tools match the path as typed first and, only when that names no folder, again
+with each segment cut that way and only a sole match taken, so the path that created a folder names it. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
 a refused field, slug, color or depth leaves no folder behind (a slug that a concurrent
 save claims between the check and the create is refused after it): the save asks
@@ -789,7 +804,7 @@ code for a responsibility goes to its module:
 
 | Owner | Responsibility |
 |---|---|
-| `record_serialization.py` | What a route sends back: `_serialize`, the session title it shows, and the redactors (`_redact_text`, webapp and SEL audit metadata, `_redact_remote_response`) |
+| `record_serialization.py` | What a route sends back: `_serialize`, the session title it shows, and the redactors (`_redact_text`, webapp and SEL audit metadata, `_redact_remote_response`). A route that sends the content calls `_serialize` on a worker thread (`asyncio.to_thread`): its two redaction passes over the whole content take seconds for a page of a few MB, and on the loop every chat, cron run and heartbeat would wait. The detail route then adds the session title on the loop, where the dashboard state is read |
 | `route_plumbing.py` | The request plumbing every route shares: JSON and error responses (`_json_response` sends a stored `Infinity` / `NaN` as `null`, so a hand-edited `meta.json` never makes a reply invalid JSON), the owner gate (`_non_owner_refusal`), the capped JSON body read, the saving session's key and source, the app whose own token is saving (`creating_app`), `_audit`, the live-refresh broadcast, the off-loop store runner (`_run_off_loop`) and folder-reference resolution (`_resolve_folder_ref_off_loop`), both on the artifact store's own four-worker `mc-artifacts` pool (`kiro_crew.artifact_store_pool.artifact_store_executor`, never `subprocess_executor`, where spawns and teardowns can hold every worker for minutes), and `_publish_governance_denied` |
 | `library_reads.py` | The read routes: `GET /api/artifacts` with its filters, search snippets and content and snippet caches, and an artifact's detail, asset, versions and event log |
 | `session_documents.py` | `GET /api/artifacts/session-docs` and `POST /api/artifacts/materialize` |
@@ -972,6 +987,32 @@ reads it from where it lives:
   `publication.view_url`. The detail page links it whenever it is set and
   passes `safeHttpUrl`, not only when the artifact is a fork or the remote copy
   is ahead.
+
+When the artifact carries a `publication`, expired or not, `PublishHub` shows it
+above the destination list with an **Unpublish** button (#54400). The button asks
+first through `useConfirm`, and the question names the link that stops working, or
+the destination when the copy has expired. On an expired copy the button and the
+confirm read "Remove expired copy" (title "Remove the expired copy?"). Confirming calls
+`DELETE /api/artifacts/{slug}/publish?publication_id=…&published_at=…` with the
+publication the user confirmed; when the slug now carries a different one (withdrawn
+and published again from another tab), the route answers 409 and removes nothing.
+A refusal keeps the publication on screen with the reason and the next step, as the
+withdrawal rule below requires; the destination-reachability step shows only on a 502 or
+503, since a 409 or a failure that never reached the gateway contacted no destination.
+A successful withdrawal drops an open publish preview, and a failed publish (such as a
+switch refused with "unpublish first") keeps the card on screen. The card and the refusal render outside destination discovery and above
+the switch between the destination list and a destination's step, so a failed or empty
+provider listing or a preselected destination does not hide them, and while the withdrawal is pending
+the destinations and the publish buttons are disabled. The withdrawal is a react-query
+mutation keyed `['artifact-unpublish', slug]` and read back with `useMutationState`, so
+it lives in the app's query client rather than the panel: closing and reopening the
+panel mid-DELETE still shows it pending, and then its refusal. A successful publish drops
+those cached withdrawal outcomes. A withdrawal and a core publish both invalidate every
+cached view of the publication: `['artifact', slug]`, `['artifacts']`,
+`['upstream-status', slug]`, `['artifact-comments', slug]`, `['artifact-by-source-path']`
+and `['remote-artifacts']`. This is also how a user
+moves an artifact to another destination, since a publish to a different provider
+is refused while the publication exists.
 
 The detail page does not call `/api/deploy/list`: that listing reads every
 registered profile's account, which is a cost paid when the Publish panel
@@ -1219,8 +1260,8 @@ table and gallery badges say "Expired" (label, tooltip and a muted tone, over an
 or notice), and the row or card shows no stored sync error. The Publish panel treats an expired publication as not yet published:
 it opens on that publication's own destination, says the previous link expired, and offers a
 first publish's visibility and expiry choices, so its request carries `expires_in_days`.
-The dashboard has no Unpublish control; `DELETE /api/artifacts/{slug}/publish` still
-withdraws an expired record.
+The panel's Unpublish control (`DELETE /api/artifacts/{slug}/publish`) also withdraws an
+expired record, which is how the artifact moves to another destination.
 
 ## Widget auto-registration
 
@@ -1344,7 +1385,9 @@ inputs, distinguished by the leading **star** column:
   with it: bytes the backend marks binary render an **undecodable** status (no
   Retry, since a refetch cannot make them text), and a 404 at render time shows a
   missing-file placeholder. In the table view the session documents sit under a
-  "From your chats · N" divider.
+  "From your chats · N" divider, after every artifact; a sort by Name, Kind,
+  Source or Updated orders them among themselves, and any other sort or none
+  keeps the gateway's newest-session-first order.
   A document recorded with a **relative path is refused client-side** (no
   request is sent): `resolve=1` would resolve it against the gateway's
   *current* project directory, not the project it was recorded under, so a
@@ -1912,7 +1955,7 @@ counted from the save: at it the browser's whole process group is killed and the
 limit starts no browser, and the save route waits at most `REPLY_SECONDS` for the check
 whatever it is doing. The page stays saved, and not live, whatever the run finds.
 
-**Save stores the page; apply puts it live, with no preview step** (rfc-crewmate-dynamic-dashboard, amendment 2026-10-15, decision 1). A person cannot judge a page's script by looking at it, so a preview step would add a click and no safety. `dashboard_save` runs the store's own write gate (`canonical_package_content`), then creates the caller's package or updates the one already bound to it (a fenced `update` naming the `content_token` it read); the page in force does not move. `dashboard_apply` with no `template_id` re-gates that package's current bytes and commits an instance version through `instance.apply_package`, which pins a gateway-owned snapshot of them. A root session's save or package apply is refused `session_package_unsupported`, because the hosted-page reader resolves a Bot's binding only.
+**Save stores the page; apply puts it live, with no preview step** (rfc-crewmate-dynamic-dashboard, amendment 2026-10-15, decision 1). A person cannot judge a page's script by looking at it, so a preview step would add a click and no safety. `dashboard_save` takes the page as `view` or, for a page too large for one tool call, as `view_file` (never both: the tool and the route both count a key that is present as sent, a null value included; the route counts a null `widgets` as sent too, but the tool drops it, so a tool save with `widgets: null` keeps the stored widgets): an absolute path the gateway reads through the outbound-file gate (`dashboard/handlers/dashboard_view_file.py`; roots are the vetted session's working directory and its own `$KIROCREW_SCRATCH` allocation, a sensitive path or a leaf link is refused, the operator's `filesystem.read` ceiling (POLICY ∩ PROFILE) must permit the path as given before anything touches the disk (a path that cannot name a file, a NUL in it, is refused as a missing file) and then the real path of the descriptor actually opened, so a link swapped after the first check reads nothing, through `dashboard/handlers/governance_reads.read_permitted`, which the browser's own reads share and which records each `dashboard_save` decision as a SEL governance event, because the PreToolUse gate never judges `view_file`, the read is descriptor-pinned and bounded by `MAX_VIEW_HTML_BYTES`, and every refusal before the read answers as a missing file does). It then runs the store's own write gate (`canonical_package_content`), then creates the caller's package or updates the one already bound to it (a fenced `update` naming the `content_token` it read); the page in force does not move. `dashboard_apply` with no `template_id` re-gates that package's current bytes and commits an instance version through `instance.apply_package`, which pins a gateway-owned snapshot of them. A root session's save or package apply is refused `session_package_unsupported`, because the hosted-page reader resolves a Bot's binding only.
 
 **The page in force is a gateway-owned snapshot, named by the instance record.** `apply_package` writes the saved bytes to `crew-panels/<slug>.dashboard-page.<digest>.json` — outside the `members/<slug>/` tree the Bot's shell can write — and the instance version pins `{slug, version, digest}`. A template version writes `package: null`. `instance.pinned_package(record)` reads the snapshot and checks its digest; `instance.keeps_older_package_rule(record)` is true only for a record written before the `package` key existed. `member_dashboard.package_for_reader` (the one package selection, which `_serve` calls) and `dashboard_package.read_package_model` both ask those two questions, so the page and the write check name one Model: a pinned snapshot is drawn and checked as-is; otherwise a released record uses its template copy; only an older record looks a package up by binding and draws the newest version a person cut (`applied_package_version`), with writes falling to the template when there is none. Because the page is the snapshot, no later `artifact_update`, delete-and-save under the same slug, or artifact version pruning moves or drops it. `dashboard_write` is checked against the snapshot's `model.types` (translated by `member_dashboard_fields.package_manifest`), and `dashboard_fields` lists those fields with the instance version beside them.
 
@@ -1950,7 +1993,8 @@ them); left out, the save carries the stored widgets forward and refuses a new
 model that would break them. All of this sits behind the `widgets` feature
 preview (`dashboard.feature_previews.widgets`, default off, `widgets_preview.py`):
 off, the `dashboard_save` schema has no `widgets`, the tool and the save route
-refuse one (`widgets_preview_off`) and store nothing, and a save that leaves it
+refuse one (`widgets_preview_off`) and store nothing (the route before it reads a
+`view_file`, as it refuses an `unsafe_declared_name`), and a save that leaves it
 out still keeps stored widgets. The guide an agent writes one from
 (`widgets_preview.GUIDE`, its example validated by a test) is not in the
 dashboard skill, which is copied to disk whole; it rides in the `widgets`
@@ -2007,6 +2051,22 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   leaves an end where it is dropped on empty canvas (an attached end dragged off
   its shape included), attaches an end dropped on a shape, and snaps free ends
   to the grid unless Ctrl is held. A line with both ends free moves by its body.
+- A **pen stroke** (`canvasStrokes.ts`) is drawn with the pen tool (P): a press
+  and drag makes one stroke, drawn smoothed through the points the pointer
+  passed; a press that does not travel draws nothing, and the pen stays the tool
+  until another is picked. JSON Canvas has no object for a stroke, so strokes go
+  in an added top-level `strokes` list, back to front, each entry `{id, points,
+  swatch, weight}`: `points` is one string of `x,y` pairs in canvas units to one
+  decimal, separated by spaces; `swatch` and `weight` (unset is medium) are
+  written only when set. A canvas with no stroke has no `strokes` field, so
+  every existing board saves as before, and deleting the last stroke removes the
+  field. An entry with an id but without at least two valid pairs is kept and
+  written back unchanged, an untouched entry keeps its unknown fields, and a
+  `strokes` value that is not a list is not Kiro's and stays with the other
+  top-level fields; such a board offers no pen, so no stroke overwrites it. A
+  stroke connects to nothing and is selected on its own, as a line is: the
+  select tool picks it with a click and moves it with a drag, Delete removes it,
+  and its toolbar sets its colour and thickness. There is no eraser.
 - A line can carry a text label, written as the standard JSON Canvas edge
   `label` field (on `edges` and `freeLines` alike); a blank label is dropped on
   read, and an untouched label is written back as the file has it. The editor
@@ -2017,6 +2077,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   (half a grid cell) in that direction; a section carries the shapes it holds, as
   in a drag. A nudge is ignored while a pointer drag is active or a modifier key
   (Ctrl/Cmd, Alt, Shift) is held.
+- **Alignment and spacing guides** (`canvasGuides.ts`): while shapes are moved,
+  drawn or resized, the edges and centre of their box are compared with the
+  shapes in view, and the box snaps to a match within 6 screen pixels
+  (`GUIDE_REACH`, divided by the zoom); the editor draws the matching lines and
+  equal-gap markers. Guides win over the grid snap, and Ctrl turns both off. A
+  section or shape that wholly holds the moved one is not a neighbour.
+- The selection toolbar's tooltips and the right-click menu's text-style rows
+  show each text style's keyboard shortcut (`canvasShortcuts.ts`: ⌘ symbols on a
+  Mac, a translated "Ctrl+…" elsewhere); those rows are disabled on a section
+  title and absent on a picture.
 - A document written elsewhere reads too: `color` wins over a stale `swatch`,
   presets `"1"`-`"6"` become red, orange, yellow, green, teal and violet, a
   text node without `shape` is a rectangle, a missing `toEnd` is an arrow, and a
@@ -2033,7 +2103,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 - Source order supplies slots: foreign nodes (`file`, `link`) stay in their
   slots, surviving drawable slots take the current drawable sequence, deleted
   slots disappear, and new ids append after the last source slot. Edges use
-  the same rule, and so do `freeLines` entries; a deleted node also removes its
+  the same rule, and so do `freeLines` and `strokes` entries; a deleted node also removes its
   edges and free lines, including foreign ones.
   Duplicate ids are the exception to exact preservation: each repeat gets a
   fresh id. Pasted shapes and connectors also receive fresh ids and are written
@@ -2455,7 +2525,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   and supplies defaults for missing keys, so future schema additions don't break
   existing files. A hand-edited `tags` is read as strings: a bare string is one
   tag, a number its text, and a `null`, bool, object or list entry is dropped,
-  so a list search or a page reading `tags` never meets a non-string. An
+  so a list search or a page reading `tags` never meets a non-string. A `null`
+  `name` reads as the slug, never as `None`; `created_at`, `updated_at`, `description`
+  and `session_key` keep `str()` (the generation guards, the retention sweep and the session scope compare them). An
   `Infinity` number (which `json.loads` accepts) falls back like any other
   unreadable number: a publication or fork counter reads 0, an infinite
   publication `version_map` entry is dropped, and a `version`
@@ -2467,10 +2539,17 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   take the whole page down with it) and a sandboxed `srcdoc` frame blank-renders
   on WebKit, so a plain document URL is the only form that loads everywhere. The
   authed `POST /api/sandbox-doc` stashes the html the caller already holds and
-  returns the URL. The stash holds at most 8 MiB (`_MAX_BYTES`) across the
-  documents in flight, which is room for a dashboard page at its frame cap and a
-  4 MiB data island; a composed document over it is refused with a 413, and a data
-  island has no bound of its own. The path credential is client-bound with a
+  returns the URL. One document may be at most `_MAX_BYTES`, the artifact
+  content cap (`ARTIFACT_MAX_CONTENT_BYTES`, 25 MiB) plus 2 MiB for what the host
+  wraps around it, so every artifact the store accepted opens. The stash holds at
+  most `_MAX_TOTAL_BYTES` across the documents in flight: an in-flight budget of
+  four large dashboard documents (32 MiB) plus one maximum-size document. A
+  composed document over `_MAX_BYTES` is refused with a 413 `too_large`, as is a
+  request from a relayed pane (`X-Kirocrew-Pane-Relay`) for a document over the
+  hub doc relay's `SCAN_MAX_BYTES` (8 MiB), which the relay could only answer with
+  a bare 502 in the frame. A data island has no bound of its own. The viewer shows
+  a 413 `too_large` as a too-large notice with a Download button, never Retry,
+  because a retry sends the same document. The path credential is client-bound with a
   short TTL, and the
   response pins `Content-Security-Policy: sandbox` so the document keeps an
   opaque origin even when opened top-level. The sandbox flags match what the
@@ -2491,7 +2570,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   panel's `openFile(path)`, the same viewer a chat file link opens (the
   workspace check is lexical, on whole segments, in the page); a path on
   the workspace's first segment that fails that check, or an unknown slug,
-  opens nothing and shows the panel's notice. It claims nothing else (a
+  opens nothing and shows the panel's notice. A workspace that is not a POSIX
+  path (a Windows `C:\...` workspace) claims no path at all, so only the
+  artifact claim applies there. It claims nothing else (a
   staged-dashboard reference and a deeper `/artifacts/...` route included) and
   nothing on a click that asked for a new tab; a path needs the full tie
   (`tiedToFrame`). Nothing goes back to the frame. A page of this dashboard that
@@ -2670,7 +2751,12 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   artifact, a chat widget and the crewmate Dashboard tab) is built with
   `buildSrcdoc({ aliveReply: true })`, and `useFrameAliveRecovery` re-mints a
   document that does not answer the host's ping after a `load`, at most three
-  times in a row. Their web links go through the host's link bridge, a report's
+  times in a row. An answer from the document that landed resets that count;
+  a late answer from the one a re-mint is replacing does not, so a document
+  that answers just past the deadline is re-minted three times and then left
+  alone. That late answer counts only if the frame loads the old URL again
+  before the new one lands, as after a failed re-mint.
+  Their web links go through the host's link bridge, a report's
   links are inert and no click reaches a thumbnail, so little else moves them:
   a `_self` or relative link, the page's own script, or a link in a
   welcome-brief widget (it has no bridge) to a site the dashboard's `frame-src`
@@ -2706,8 +2792,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 Each `create()` writes the initial content to `current.html` and snapshots
 it as `versions/v1.html`. `update(slug, content=…, snapshot=False)` updates the
 live state without adding a numbered version; `snapshot=True` also increments
-`version` and writes `versions/v{N}.html`. The MCP `artifact_update` path defaults
-to snapshots, while dashboard Save does not unless it sends `snapshot: true`.
+`version` and writes `versions/v{N}.html`. A version is a byte copy of
+`current.html`, with one exception: a Snapshot of a record that holds an older store's
+save writes the version from the text as given. A linked artifact reads clean
+(`live_dirty` false) when the file's text equals the latest version in one of three
+forms: its UTF-8 bytes as stored, so a CRLF file reads clean after a Snapshot; those
+bytes with each `os.linesep` turned back into `\n`, for a version an older Windows store
+wrote, which wrote each `\n` that way; or with every `\r\n` and lone `\r` read as `\n`,
+so a version another machine's store wrote, carried in by a restored snapshot, matches
+an unchanged LF file. The MCP `artifact_update` path defaults to snapshots, while
+dashboard Save does not unless it sends `snapshot: true`.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
 `artifact_revert`.
@@ -2751,6 +2845,34 @@ and `artifact_get_comments`, which both handle `from_app`). Without it they are 
 out, so a tab still running a script from before the stamp existed never shows one
 as a person's nor submits one. A reply in a thread whose root is an app's is left
 out with it, so it never reads as an open thread of its own.
+
+`POST /api/artifacts/{slug}/comments` and its reply route store a comment an installed
+app's own app token sends the same way (`_comment_identity`): the fixed author `app`
+and the grant `app:<name>`, from the app claim token auth verified.
+It is stored `private` and `local_only` and never pushed to a provider, whatever
+scope the request names. The list rules and the comment cap above hold for it, and
+both routes answer 403 `comment_limit_reached`.
+
+**The library, the version list and the comments on the Crew API.**
+`dashboard/crew_api_owner_artifacts.py` serves three Owner reads, each the handler of
+an `/api/*` twin with the request's own query string:
+
+| Owner read | Twin |
+|---|---|
+| `GET /v1/crew/owner/artifacts` | `GET /api/artifacts` |
+| `GET /v1/crew/owner/artifacts/{artifact_id}/versions` | `GET /api/artifacts/{slug}/versions` |
+| `GET /v1/crew/owner/artifacts/{artifact_id}/comments` | `GET /api/artifacts/{slug}/comments` |
+
+The path's `artifact_id` is the twin's `slug`, so a success body is the twin's body:
+artifacts of every kind with every filter the library sends, every version, and every
+comment with the same redaction and the same fetch-on-view of a published artifact's
+provider comments, each in one answer. They serve the machine owner alone: `owner_route`
+refuses an app credential, and `_host_owner_refusal` refuses a Shared Crew teammate, each
+403 `owner_only` before the store is read (`test_crew_api_owner_artifacts.py`). With the
+`crew_api_data` feature preview on, the dashboard's list (`api.artifacts`: the Artifacts
+page, the command palette and a chat's Artifacts tab), version list
+(`api.artifactVersions`) and comments (`api.artifactComments`) read them, and each falls
+back to `/api` on `owner_only`; off, they read `/api` alone.
 
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits
@@ -3305,7 +3427,11 @@ each before it navigates, and publishes a forwarded `pendingInput` only on that
 navigation's own commit (`takeDeferredPendingInput`). When no main window claims
 an intent within `NAV_CLAIM_MS`, the engine's fallback (`navFallbackUrl` in
 `utils/popoutController.ts`) opens the destination in a new tab under the build
-base, with the session as `?sid=` and the first prompt as `?prefill=`, or as
+base, with the session as `?sid=` and the first prompt in a one-time localStorage
+hand-off the tab's `?prefillFrom=` names (`stagePrefillHandoff` in
+`utils/navIntent.ts`; `?prefill=` when storage refuses it, the pop-out runs in a
+frame, whose new tab may not share its storage (a crew's pop-out in the desktop
+app), or the replayed query already has `?new=1`), or as
 `?new=1&prefill=` when no session is named or the prompt is an error hand-off. An
 artifact pop-out's fallback is built the same way.
 
@@ -3542,6 +3668,14 @@ sidecar beside `meta.json` and are served by a dedicated endpoint; the textual
 `""`. Consumers must therefore never render an image artifact through the text or
 widget paths — `ArtifactBodyImage` handles it, bypassing both Monaco and the
 sandboxed iframe.
+
+Only `create_image` makes one, and its one caller is the
+[auto-registration from chat](#auto-registration-from-chat-kiro_crewimage_artifacts).
+`create` and `check_create` take text, so they refuse `kind="image"`
+(`IMAGE_NEEDS_PICTURE`) with a message that says to show the picture in a chat
+reply: `POST /api/artifacts` and the `artifact_save` tool answer it as a 400, before
+the `source_path` dedup that would update an existing record, and
+`kirocrew artifact save --kind image` exits 2 with it before reading any content.
 
 SVG is deliberately **not** an image artifact: it is markup, stored as
 `kind="svg"` text and rendered through the sanitizing `SvgViewer`. Serving

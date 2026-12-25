@@ -617,6 +617,23 @@ class TestAnInterruptDuringTheL1Backoff:
         assert _notices(run.slot)[-1].endswith("your message takes over.")
 
     @pytest.mark.asyncio
+    async def test_a_cron_steer_does_not_drop_the_requeue(self, tmp_path):
+        """A script cron's steer is not a person stepping in, so the retry still runs."""
+        from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
+
+        def _cron_steer(_state, slot):
+            text = '[Cron notification from "nightly"]\nstill red\n[End of cron notification]'
+            slot._pending_steers = [text]
+            slot._steer_attachment_meta[text] = {WIRE_AUTOMATION_META_KEY: True}
+            slot._steer_admissions[text] = containment_meta(_state, slot)
+
+        run = await _turn_interrupted_during_the_backoff(tmp_path, "chat-1-l1cron", _cron_steer)
+
+        # The continuation is requeued and the attempt stays charged, as without the steer.
+        assert run.slot.recovery_inserts != []
+        assert not _notices(run.slot)[-1].endswith("your message takes over.")
+
+    @pytest.mark.asyncio
     async def test_a_user_followup_drops_the_requeue(self, tmp_path):
         def _followup(state, slot):
             slot.queue_insert(
@@ -1104,7 +1121,12 @@ class _RecordingNudgeSvc:
         self.charges: list[tuple[str, str, int]] = []
 
     async def notify_cycle_failed(
-        self, slot_key: str, *, loop_id: str, expected_generation: int
+        self,
+        slot_key: str,
+        *,
+        loop_id: str,
+        expected_generation: int,
+        spent_limit: bool = False,
     ) -> None:
         self.charges.append((slot_key, loop_id, expected_generation))
 

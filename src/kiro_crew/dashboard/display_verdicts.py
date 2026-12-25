@@ -605,12 +605,21 @@ _scope: contextvars.ContextVar[_Scope | None] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def session(
-    history_key: str | None, *, record_all: bool = False, preload: bool = False
+    history_key: str | None,
+    *,
+    record_all: bool = False,
+    preload: bool = False,
+    lookup_only: bool = False,
 ) -> Iterator[None]:
     """Use and extend *history_key*'s stored verdicts for the redactions inside.
 
     *preload* reads the stored verdicts up front, so a write scope skips the
     strings already judged and its flush appends none of them again.
+
+    *lookup_only* reads *history_key*'s verdicts and writes none back. It is for
+    a caller that borrows another session's verdicts: the caller's own
+    projection stores what it judges, and a borrower that never loaded the
+    stored set would append the source's own strings again.
     """
     p = _persist
     name = _safe_name(history_key) if (p is not None and history_key) else None
@@ -625,10 +634,11 @@ def session(
         yield
     finally:
         _scope.reset(token)
-        try:
-            sc.flush()
-        except Exception:
-            logger.debug("display-verdicts: flush failed", exc_info=True)
+        if not lookup_only:
+            try:
+                sc.flush()
+            except Exception:
+                logger.debug("display-verdicts: flush failed", exc_info=True)
 
 
 def active() -> tuple[_Scope | None, hmac.HMAC | None]:

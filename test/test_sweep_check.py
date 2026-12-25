@@ -709,7 +709,7 @@ class TestSeamPathReadsThePrThread:
 
 
 PUSHED = [format(i, "x") * 40 for i in range(1, 8)]
-LANE_RED = [{"name": "GPT 6.1 Review", "conclusion": "failure", "status": "completed"}]
+LANE_RED = [{"name": "GPT 6.2 Review", "conclusion": "failure", "status": "completed"}]
 
 
 def _blocked_thread(n):

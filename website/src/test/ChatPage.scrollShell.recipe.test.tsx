@@ -183,7 +183,6 @@ describe('scroll shell: element order inside the scroller', () => {
     const anchors = [
       '<div className="h-16" />',
       'ref={virt.topSentinelRef}',
-      'data-testid="older-messages-loading"',
       'height: Math.round(virt.offsetBefore)',
       'height: virt.offsetAfter',
       'ref={virt.bottomSentinelRef}',
@@ -228,28 +227,14 @@ describe('scroll shell: element order inside the scroller', () => {
     expect(SHELL).toContain('{slotHasMore && cursorIsForActiveSlot && (')
   })
 
-  it('keeps the loading spinner an ABSOLUTE overlay below the header, anchor-exempt, badge-backed', () => {
-    // Slice the WHOLE conditional block (gate to the next skeleton comment) so
-    // the class is bound to the spinner element itself — a SHELL-wide contain
-    // would stay green with the literal parked in a comment anywhere.
-    //
-    // ABSOLUTE, not sticky: a sticky element still owns flow space, so
-    // mounting/unmounting it on every loadingOlder flip inserted/removed its
-    // own ~32px above the content — ±32px content twitches for a reader parked
-    // at the top, once per landing (momentum rig). The opaque background moved
-    // from the box to an inner badge, since a zero-footprint overlay now sits
-    // OVER transcript text and the glyph has to stay legible.
-    const spinner = between('{loadingOlder && spinnerNearTop !== false && (', '{/* Top spacer')
-    expect(spinner).toContain('className="absolute top-16 inset-x-0 z-[1] flex justify-center py-2 pointer-events-none"')
-    expect(spinner).toContain('data-testid="older-messages-loading"')
-    expect(spinner).toContain("overflowAnchor: 'none'")
-    expect(spinner).toContain("background: 'var(--bg)'")
-    expect(spinner).toContain('<Loader size={16} className="animate-spin text-muted" />')
-    // The overlay has no flow footprint, so its class must not go sticky
-    // again. Asserted against the className ATTRIBUTE, not the whole slice:
-    // the block's own comment explains why sticky was wrong, and a slice-wide
-    // negative would read that prose as the violation.
-    expect(spinner).not.toMatch(/className="[^"]*sticky/)
+  it('keeps the older-messages spinner out of the scroller: it lives in chrome, not over rows', () => {
+    // An overlay pinned at a fixed offset from the scroller's top landed on
+    // message text wherever the header and pinned card are taller than that
+    // offset (a phone). The page draws it in the pinned card or the
+    // earlier-messages bar instead (OlderMessagesSpinner).
+    const shellOnly = readFileSync(resolve(__dirname, '../pages/chat/TranscriptScrollShell.tsx'), 'utf8')
+    expect(shellOnly).not.toContain('older-messages-loading')
+    expect(shellOnly).not.toContain('loadingOlder')
   })
 })
 
@@ -299,10 +284,6 @@ describe('scroll shell: extraction wiring (the seams the split created)', () => 
     expect(SRC).toContain("import { useTranscriptWidth } from './chat/TranscriptScrollShell'")
     expect(SRC).toContain('scrollerRef={scrollerRef}')
     expect(SRC).toContain('virt={virt}')
-    // Two consumers thread loadingOlder (the pinned-banner row props and the
-    // shell call); a bare contain() would let either deletion hide behind the
-    // other, so pin the count.
-    expect((SRC.match(/loadingOlder=\{loadingOlder\}/g) ?? []).length).toBeGreaterThanOrEqual(2)
   })
 })
 

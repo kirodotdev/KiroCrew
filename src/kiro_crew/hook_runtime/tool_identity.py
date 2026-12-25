@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         _GLOBAL_INLINE_FLAGS_RE,
         _HOST_READ_ONLY_BUILTIN_TOOLS,
         _HOST_SEARCH_BUILTIN_TOOLS,
+        _MCP_ARGS_MAX_STRING,
         _TITLE_ONLY_GRANT_NOTED,
         _TITLE_ONLY_GRANT_NOTED_CAP,
         _TITLE_TRUNCATION_MARKER,
@@ -43,14 +44,17 @@ if TYPE_CHECKING:
         _every_operation_names_a_path,
         _tool_regex_cache,
         _tool_regex_cache_lock,
+        _unevaluated_tool_regexes,
         as_parent_limits,
         as_spec_denied_grant,
         computer_use_action_classes,
         computer_use_action_from_title,
+        deepseek_policy_alias,
         logger,
         mcp_title_to_ref,
         policy_aliases,
         security,
+        sensitive_path_refusal,
         target_paths,
     )
 
@@ -219,6 +223,13 @@ class ToolCall:
     #: ``spec-write-allowlist`` tier joins a relative write target to. ``""``
     #: leaves a relative target uncovered.
     spec_write_cwd: str = ""
+    #: ``AcpEvent.session_cwd``: the folder the host started or bound the session
+    #: in. The read-only tier auto-approves a Windows read of a share at or under it.
+    session_cwd: str = ""
+    #: ``AcpEvent.scratch_binding``: the ``KIROCREW_SCRATCH`` value the host gave the
+    #: session's process, which the self-kill floor writes into a ``$KIROCREW_SCRATCH/...``
+    #: read (``security.self_kill_scratch_var``). ``""`` leaves the read refused, as on main.
+    scratch_binding: str = ""
     #: ``AcpEvent.spec_denied_grant``: grants that hold only after the
     #: ``spec-denies`` row finds no deny naming the call. ``None`` grants nothing.
     spec_denied_grant: SpecDeniedGrant | None = None
@@ -263,8 +274,18 @@ class ToolCall:
     #: target, and the ``mcp-auto-deny`` tier's reading of a call with no server.
     #: Never a grant: which ``__`` ends the server is a guess.
     stated_mcp_name: str = ""
+    #: Whether the name the harness's own ``tool_call`` frame stated
+    #: (``AcpEvent.harness_tool_id``) is one of claude's file-write built-ins
+    #: (:func:`kiro_crew.agent_sdk.is_claude_file_write`). claude-agent-acp states
+    #: ``NotebookEdit`` as kind ``other`` with no diff block, so only this name puts
+    #: it before the ``spec-write-allowlist`` row. Read by that row alone; never a grant.
+    stated_file_write: bool = False
     #: The ``spawn_run`` target the governance spawn policy judges.
     spawn_target: str = ""
+    #: The engine or adapter named the call its backend's own sub-agent tool
+    #: (:func:`names_subagent_tool`), so the spawn policy judges it with or without
+    #: a target. Never a grant.
+    subagent_tool: bool = False
     #: The agent that ACTUALLY ran (``read_effective_agent``), never the slot's
     #: alias: the app-own-server grant recovers a builtin app's identity from it
     #: for a slot that carries none. Not on the event, so ``from_event`` leaves it
@@ -305,6 +326,7 @@ class ToolCall:
         ``resolved_agent`` the event does not carry). A name that is not a field is
         a ``TypeError`` at the site, never a silently ignored keyword.
         """
+        from kiro_crew.agent_sdk import is_claude_file_write
         from kiro_crew.agent_sdk.kas_tool_view import worker_deny_records
 
         unknown = set(overrides) - set(cls.__dataclass_fields__)
@@ -340,6 +362,8 @@ class ToolCall:
                 getattr(event, "spec_write_allowlist", None)
             ),
             "spec_write_cwd": _plain_str(getattr(event, "spec_write_cwd", "")),
+            "session_cwd": _plain_str(getattr(event, "session_cwd", "")),
+            "scratch_binding": _plain_str(getattr(event, "scratch_binding", "")),
             "spec_denied_grant": as_spec_denied_grant(getattr(event, "spec_denied_grant", None)),
             "spec_unjudged_denies": worker_deny_records(getattr(event, "spec_unjudged_denies", ())),
             "spec_shell_readonly": getattr(event, "spec_shell_readonly", False) is True,
@@ -352,7 +376,11 @@ class ToolCall:
             "fetch_url": proven_fetch_url(event),
             "deepseek_tool_name": getattr(event, "deepseek_tool_name", "") or "",
             "stated_mcp_name": stated_mcp_name(event),
+            "stated_file_write": is_claude_file_write(
+                _plain_str(getattr(event, "harness_tool_id", ""))
+            ),
             "spawn_target": getattr(event, "spawn_target", "") or "",
+            "subagent_tool": names_subagent_tool(event),
         }
         values.update(overrides)
         return cls(**values)
@@ -382,6 +410,8 @@ class ToolCall:
             "spec_shell_allowlist": self.spec_shell_allowlist,
             "spec_write_allowlist": self.spec_write_allowlist,
             "spec_write_cwd": self.spec_write_cwd,
+            "session_cwd": self.session_cwd,
+            "scratch_binding": self.scratch_binding,
             "spec_denied_grant": self.spec_denied_grant,
             "spec_unjudged_denies": self.spec_unjudged_denies,
             "spec_shell_readonly": self.spec_shell_readonly,
@@ -392,7 +422,9 @@ class ToolCall:
             "fetch_url": self.fetch_url,
             "deepseek_tool_name": self.deepseek_tool_name,
             "stated_mcp_name": self.stated_mcp_name,
+            "stated_file_write": self.stated_file_write,
             "spawn_target": self.spawn_target,
+            "subagent_tool": self.subagent_tool,
         }
 
     def names_fetch_url(self, text: str) -> bool:
@@ -655,19 +687,227 @@ def _is_host_file_read_builtin_call(
     return _every_operation_names_a_path(raw_params) and _builtin_paths_proven(raw_params)
 
 
-def _builtin_paths_proven(raw_params: Mapping) -> bool:
+def _builtin_paths_proven(
+    raw_params: Mapping, base_dir: str = "", *, default: bool = False
+) -> bool:
     """Whether a host file built-in's paths name what it reads for the gate as well.
 
     At least one path argument, the scan not truncated, and every path anchored
     (:func:`_search_root_anchored`) with no sensitive location below it
     (``security.path_contains_sensitive``, which counts a stall as one).
+
+    With an absolute *base_dir*, the session's folder the harness resolves a relative
+    path against, a relative path is judged joined to it, and with *default* a call that
+    names no path is judged at it, as a search with no root walks that folder.
     """
     paths = target_paths(raw_params)
-    if paths.truncated or not paths:
+    if paths.truncated:
         return False
-    return all(
-        _search_root_anchored(path) and not security.path_contains_sensitive(path) for path in paths
+    base = base_dir if os.path.isabs(base_dir) else ""
+
+    def joined(path: str) -> str:
+        expanded = os.path.expanduser(path)
+        if not base or os.path.expandvars(path) != path:
+            return path
+        if os.path.isabs(expanded):
+            return _on_session_drive(path, base) or path  # ``\\x`` is on the session's drive
+        return os.path.join(base, expanded)  # not normpath'd: a link before ``..`` is resolved
+
+    roots = [joined(path) for path in paths] or ([base] if default and base else [])
+    if not paths and roots and sensitive_path_refusal(base) is not None:
+        return False  # the session folder no argument names is inside a protected one
+    return bool(roots) and all(
+        _search_root_anchored(root) and not security.path_contains_sensitive(root) for root in roots
     )
+
+
+def read_only_builtin_paths_proven(call: ToolCall) -> bool:
+    """Whether a read built-in on a READ_ONLY turn reads only what the gate judged.
+
+    The ``classifier_only`` row approves a host, claude or DeepSeek read built-in with no
+    approver behind it, so a file built-in's arguments must pass
+    :func:`_builtin_paths_proven` there, joined to the session's folder: a search or a
+    directory read walks below its root, so ``grep`` at ``~`` reads ``~/.ssh`` while its
+    root names no credential. A search that names no root is judged at the session's
+    folder; a file read must name every target under a scanned key (no Image read). A glob
+    pattern may not climb with ``..``, and one that starts its own root (absolute or ``~``)
+    is judged at its literal prefix too. ``web_fetch`` and ``web_search`` name no file.
+    """
+    names = {
+        call.mcp_tool,
+        _host_builtin_alias(call.mcp_tool, call.mcp_server),
+        call.harness_builtin_tool,
+        deepseek_policy_alias(call.deepseek_tool_name),
+    }
+    if call.kas_builtin_ids:
+        names.update(policy_aliases(call.mcp_tool))
+    if not names & (_HOST_SEARCH_BUILTIN_TOOLS | {"fs_read"}):
+        return True
+    params = call.raw_params
+    if not isinstance(params, Mapping):
+        return False
+    if "fs_read" in names and not _every_operation_names_a_path(params):
+        return False
+    pattern = params.get("pattern") if "glob" in names else None
+    if pattern is not None:
+        if not isinstance(pattern, str) or ".." in re.split(r"[\\/]", pattern):
+            return False
+        # A leading separator roots it on Windows, where ``isabs`` (3.13+) wants a drive.
+        rooted = os.name == "nt" and pattern[:1] in ("/", "\\")
+        if rooted or _glob_pattern_leaves_root(pattern):
+            prefix = re.split(r"[*?[{]", pattern, maxsplit=1)[0]
+            root = prefix if prefix == pattern else os.path.dirname(prefix)
+            root = _on_session_drive(root, call.session_cwd) or root
+            if not _builtin_paths_proven({"path": root}):
+                return False
+            if engine_path_refusal(root, call.session_cwd) is not None:
+                return False  # a root inside a protected folder contains none
+    # An event with no session folder stamped is judged in the gateway's own folder, the
+    # frame the keystone always used for it.
+    base = call.session_cwd if os.path.isabs(call.session_cwd) else os.getcwd()
+    return _builtin_paths_proven(params, base, default="fs_read" not in names)
+
+
+def engine_path_refusal(path: str, session_cwd: str) -> str | None:
+    """The sensitive-path keystone for a path a harness opens in its OWN process.
+
+    A harness resolves a relative path against the session's folder
+    (``ToolCall.session_cwd``), not the gateway's, so the keystone judges it joined
+    there, and as the gateway reads it too, so no spelling refused before passes now.
+    A spelling that names the opening process (:func:`_names_opening_process`) is
+    refused as written: the gateway would resolve it against itself.
+    """
+    base = session_cwd if os.path.isabs(session_cwd) else ""
+    refusal = opening_process_refusal(path, base)
+    if refusal is not None:
+        return refusal
+    refusal = sensitive_path_refusal(path, base) if base else None
+    if refusal is None and (not base or not os.path.isabs(os.path.expanduser(path))):
+        refusal = sensitive_path_refusal(path)
+    on_drive = _on_session_drive(path, base) if refusal is None else ""
+    if on_drive:
+        refusal = sensitive_path_refusal(on_drive)
+    return refusal
+
+
+def _on_session_drive(path: str, base: str, pathmod: Any = os.path) -> str:
+    """*path* on *base*'s drive when Windows reads it there, else ``""``.
+
+    ``\\x`` (rooted, no drive) names a folder on each process's current drive: the
+    harness's is the session's, the gateway's may be another, and ``isabs`` reads it
+    as absolute, so it is not joined to the session folder. ``pathmod`` is
+    ``os.path``; a test passes ``ntpath`` to read a path the Windows way on any host.
+    """
+    if pathmod.__name__ != "ntpath" or not base:
+        return ""
+    drive = pathmod.splitdrive(base)[0]
+    expanded = pathmod.expanduser(path)
+    if not drive or pathmod.splitdrive(expanded)[0] or expanded[:1] not in ("\\", "/"):
+        return ""
+    return drive + expanded
+
+
+def opening_process_refusal(path: str, base_dir: str = "") -> str | None:
+    """:func:`_names_opening_process` as reason-or-``None``; a resolver stall gets the
+    unverifiable wording, never a match's, so a retry is told to wait, not re-spell;
+    running out of ``..`` resolutions gets the same prefix, telling it to re-spell."""
+    try:
+        named = _names_opening_process(path, base_dir)
+    except security.PathResolutionStalled:
+        return (
+            f"{security.UNVERIFIABLE_PATH_PREFIX} (a folder before a '..' could not be "
+            f"resolved in time), so it is refused fail-closed. This is NOT a match. Retry "
+            f"the same call after a short wait; do not re-spell it. Path: {path!r}"
+        )
+    except _TooManyClimbs:
+        return (
+            f"{security.UNVERIFIABLE_PATH_PREFIX} (more than eight '..' steps "
+            f"to resolve in a path with a 'proc' or 'dev' folder), so it is refused "
+            f"fail-closed. This is NOT a match. Spell the path with fewer '..' steps, "
+            f"or as an absolute path. Path: {path!r}"
+        )
+    return f"Blocked: access to sensitive path: {path}" if named else None
+
+
+class _TooManyClimbs(Exception):
+    """The walk in :func:`_names_opening_process` ran out of ``..`` resolutions."""
+
+
+def _names_opening_process(path: str, base_dir: str = "") -> bool:
+    """Whether *path* names whichever process opens it, on a POSIX gateway.
+
+    ``/proc/self``, ``/proc/thread-self``, a ``/proc/<pid>`` folder, ``/dev/fd`` and
+    ``/dev/std{in,out,err}``. The gateway resolves ``/proc/self/cwd`` to its own folder
+    while a harness opening the same string reads its session's folder, so
+    ``/proc/self/cwd/../.aws/credentials`` passed the keystone and read the credential.
+    ``/proc/<pid>`` is included because a sandboxed harness can run in its own pid
+    namespace.
+
+    The path, after ``$VAR`` and ``~`` expansion and joining a relative path to
+    *base_dir*, is walked one component at a time as the kernel walks it: the folder
+    before each ``..`` is resolved first (the keystone's bounded resolver; a stall
+    raises), so a link such as ``/var/run`` -> ``/run`` steps out where the kernel
+    does. The walk refuses on reaching one of the names above, or a ``/proc`` or
+    ``/dev`` entry that is a link into ``self`` (``/proc/net``). A path with no
+    ``proc`` or ``dev`` component is not walked; past eight resolved ``..`` steps the
+    walk raises ``_TooManyClimbs``, which :func:`opening_process_refusal` refuses with
+    the unverifiable wording. Components are kept as a list, so a step costs nothing
+    and only a ``..`` (at most eight) builds the folder's full spelling.
+    shortcut: a symlink elsewhere whose target is such a spelling is still resolved in
+    the gateway; refuse on the resolved forms too if a file tool can be pointed at one.
+    """
+    if os.name == "nt":
+        return False
+    expanded = os.path.expanduser(os.path.expandvars(path))
+    if base_dir and not os.path.isabs(expanded):
+        expanded = os.path.join(base_dir, expanded)
+    if not os.path.isabs(expanded):
+        return False
+    parts = re.split(r"/+", expanded)
+    if "proc" not in parts and "dev" not in parts:
+        return False  # no component can reach either pseudo filesystem
+    process = {"proc": r"self|thread-self|\d+", "dev": r"fd|stdin|stdout|stderr"}
+    budget = 8  # the keystone resolver's own per-path budget
+    stack: list[str] = []
+    for part in parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if stack:
+                budget -= 1
+                if budget < 0:
+                    raise _TooManyClimbs
+                folder = _resolved_folder(os.path.join("/", *stack))
+                stack = [c for c in re.split(r"/+", os.path.dirname(folder)) if c]
+            continue
+        stack.append(part)
+        if len(stack) == 2 and stack[0] in process:
+            if re.fullmatch(process[stack[0]], part):
+                return True
+            if _links_into_self(os.path.join("/", stack[0], part)):
+                return True
+    return False
+
+
+def _resolved_folder(folder: str) -> str:
+    """*folder* with every link resolved, by the keystone's bounded resolver.
+
+    A stall raises (``security.PathResolutionStalled``). With no answer the lexical
+    spelling stands, as the keystone's own lexical fallback does."""
+    forms = [f for f in security._resolved_forms_bounded(folder) if os.path.isabs(f)]
+    real = [f for f in forms if f != folder]
+    return os.path.normpath((real or forms or [folder])[0])
+
+
+def _links_into_self(entry: str) -> bool:
+    """Whether the ``/proc`` or ``/dev`` entry *entry* is a link into the opener's own
+    process folder (``/proc/net`` -> ``self/net``). Pseudo filesystems: no stall."""
+    try:
+        target = os.readlink(entry)
+    except OSError:
+        return False
+    joined = os.path.normpath(os.path.join(os.path.dirname(entry), target))
+    return bool(re.match(r"/proc/(?:self|thread-self|\d+)(?:/|$)", joined))
 
 
 def _search_root_anchored(path: str, pathmod: Any = os.path) -> bool:
@@ -1016,6 +1256,39 @@ def stated_mcp_name(event: object) -> str:
     return name if name.startswith("mcp__") else ""
 
 
+def names_subagent_tool(event: object) -> bool:
+    """Whether the engine or adapter named the call its backend's own sub-agent tool.
+
+    Read from the stated identity only, never the title: the ``_meta`` tool name of
+    a built-in under a kiro-cli spelling of ``use_subagent`` (kiro-cli's
+    ``subagent``), KAS's own ``toolId`` for either of its sub-agent tools
+    (``invoke_sub_agent``, or a per-agent ``subagent_<id>``), or a
+    ``<backend>#<tool>`` id that backend's table lists under ``use_subagent``
+    (MiMo Code's ``actor``).
+    """
+    # Imported at call time, as in ``proven_fetch_url``.
+    from kiro_crew.agent_sdk import is_harness_subagent
+    from kiro_crew.platform.tool_names import (
+        KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME,
+        KIRO_CLI_TOOL_SPELLINGS,
+    )
+
+    name = _plain_str(getattr(event, "tool_name", ""))
+    if not getattr(event, "mcp_server_name", "") and (
+        KIRO_CLI_TOOL_SPELLINGS.get(name, name) == "use_subagent"
+    ):
+        return True
+    tool_id = _plain_str(getattr(event, "harness_tool_id", ""))
+    # KAS's per-agent spelling, as ``acp.kas_subagent_targets._PER_AGENT_TOOL_PREFIXES``
+    # lists it; hook_runtime may not import ``kiro_crew.acp``.
+    if getattr(event, "kas_builtin_ids", False) is True and (
+        tool_id in KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME["use_subagent"]
+        or tool_id.startswith("subagent_")
+    ):
+        return True
+    return is_harness_subagent(tool_id)
+
+
 def proven_fetch_url(event: object) -> str:
     """The URL a proven web-fetch call opens over the network, or ``""``.
 
@@ -1211,7 +1484,10 @@ def _context_matches(matcher: str, mode: str, context: str) -> bool:
         # still inherit the matcher default. Suppressing the prefix for every
         # scoped group accidentally made the suffix case-sensitive too.
         pattern = matcher if _has_global_inline_flags(matcher) else f"(?i){matcher}"
-        result = _bounded_pattern_search(pattern, context)
+        # The context is a whole message or final answer, so it gets the
+        # per-string cap rather than the tool-argument default; the child's
+        # timeout still bounds a backtracking pattern.
+        result = _bounded_pattern_search(pattern, context, max_value_len=_MCP_ARGS_MAX_STRING)
         if result is None:
             # Timeout, oversized, or invalid pattern — fail closed (no match)
             logger.warning("Hook regex matcher timed out or invalid: %s", matcher[:80])
@@ -1280,7 +1556,8 @@ def _hook_tool_regex_matches(pattern: str, tool_id: str) -> bool:
     matcher. Run by :func:`_bounded_pattern_search`, the bounded child
     :func:`_context_matches` also uses, so a pattern past its length cap, an invalid
     one or one that does not finish in time counts as no match and the hook does not
-    run; that is logged. Completed answers are kept in ``_tool_regex_cache`` per
+    run; that is logged, and handed to a dashboard chat's ``_unevaluated_tool_regexes``
+    so the chat says so. Completed answers are kept in ``_tool_regex_cache`` per
     ``(pattern, tool_id)``, so a repeated pair starts no child.
     """
     key = (pattern, tool_id)
@@ -1292,6 +1569,9 @@ def _hook_tool_regex_matches(pattern: str, tool_id: str) -> bool:
     found = _bounded_pattern_search(pattern, tool_id)
     if found is None:
         logger.warning("Hook regex tool matcher could not be evaluated: %s", pattern[:80])
+        unevaluated = _unevaluated_tool_regexes.get()
+        if unevaluated is not None:
+            unevaluated.append(pattern)
         return False
     with _tool_regex_cache_lock:
         _tool_regex_cache[key] = found

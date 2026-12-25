@@ -25,6 +25,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
     _read_terminal_config,
     _sel,
     _terminal_enabled,
+    run_editor_open,
 )
 from kiro_crew.dashboard.handlers.terminal_transport import (
     _close_terminal_ws_bounded,
@@ -308,6 +309,8 @@ async def _kill_session(sess: _TerminalSession) -> None:
     # ignores SIGTERM, which alone would cost the 5 s escalation wait); SIGTERM
     # follows for everything else, SIGKILL after the wait as before.
     if sess.proc is not None and sess.proc.returncode is None:
+        sess.run_editor_reading_at_close = run_editor_open(sess)
+        sess.killed = True
         # Route through platform_compat.kill_process_tree so the whole terminal
         # handler stays platform-portable (killpg on POSIX, taskkill /T on
         # Windows). This PTY teardown is POSIX-only in practice — api_terminal_
@@ -645,9 +648,11 @@ async def apply_terminal_enabled(
     new shell. An attached socket gets the shell-exited close, so its tab closes
     rather than redials. A reservation (``None``) has no shell yet and is skipped: its
     opener reads the switch again once it publishes a shell or puts back one it displaced.
+    The answer is stored too: a re-read that cannot read the file keeps it.
     """
+    _enabled_cache[0] = _terminal_enabled(terminal_cfg)
     _enabled_cache[1] = float("-inf")
-    if _terminal_enabled(terminal_cfg):
+    if _enabled_cache[0]:
         return
     for sid, sess in list(registry.items()):
         # Earlier teardown can yield to DELETE, the sweep, or a shell exit.

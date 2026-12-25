@@ -568,11 +568,27 @@ AWS_HIDDEN_LINE = (
 AWS_HANDOUT_LINE = (
     "Kiro Crew's own route then is its `aws_access` tool. Call it once, with a "
     "profile name the owner gave you or with nothing for the default setup. A "
-    "person confirms the account and role, and the tool's answer gives the words "
-    "to put in front of each `aws` command in this chat. If the tool refuses, or "
-    "nobody confirms, say once which command you ran and what the tool said. A "
-    "refusal gives no AWS access through that call; it does not mean the host has "
-    "no AWS access."
+    "person, or this chat's Trust or YOLO, confirms the account and role, and the "
+    "tool's answer gives the words to put in front of each `aws` command in this "
+    "chat. If the tool refuses, or nobody confirms, say once which command you ran "
+    "and what the tool said. A refusal gives no AWS access through that call; it "
+    "does not mean the host has no AWS access."
+)
+
+#: The sign-in of an AWS project (a profile ``aws login`` made) is the owner's own
+#: step. It can ask for a code, which is typed into the owner's terminal and never
+#: into a chat, so the agent hands the command over and asks for nothing. It names
+#: the profile flag in words: :data:`AWS_PROFILE_LINE` spells it, and precedes this
+#: line wherever both are quoted. The flag follows the profile whose sign-in ran
+#: out, not how many projects there are: the owner's terminal has no ``AWS_PROFILE``
+#: of the chat's, so a bare ``aws login`` would sign the default profile in.
+AWS_PROJECT_LOGIN_LINE = (
+    "When the owner must sign in to an AWS project (a profile made with `aws "
+    "login`), the sign-in is theirs to run: hand them `aws login` in a code block "
+    "opened with ```run-yourself, with the profile flag naming the profile that "
+    "needs the sign-in unless it is the default one, and with `--remote` when this "
+    "host has no browser. The sign-in code goes into their own terminal: never ask "
+    "for it in a chat."
 )
 
 #: agent, in the present tense, naming the sanctioned path concretely enough to

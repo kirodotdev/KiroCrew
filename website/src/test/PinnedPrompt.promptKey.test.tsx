@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import PinnedPrompt from '../pages/chat/PinnedPrompt'
 import { pinCandidateKey } from '../pages/chat/usePinnedPrompt'
+import { installInitialResizeObserver } from './initialResizeObserver'
 
 // The host (usePinnedPrompt) resets the resting height it holds to the seed
 // whenever the pin candidate's identity — `pinCandidateKey(idx, ts)` — changes,
@@ -45,15 +46,11 @@ describe('PinnedPrompt re-reports its collapsed height for a new prompt identity
     rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       x: 0, y: 0, top: 0, left: 0, right: 0, bottom: MEASURED_H, width: 0, height: MEASURED_H, toJSON() { return {} },
     } as DOMRect)
-    if (!('ResizeObserver' in globalThis)) {
-      (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      }
-    }
+    // The card's collapsed-height measure rides on the observer's first
+    // delivery for each target, as a browser makes it after layout.
+    installInitialResizeObserver()
   })
-  afterEach(() => { rectSpy.mockRestore(); cleanup() })
+  afterEach(() => { rectSpy.mockRestore(); cleanup(); vi.unstubAllGlobals() })
 
   it('reports again, with the measured height, when promptKey changes and the text does not', () => {
     const onCollapsedHeight = vi.fn()

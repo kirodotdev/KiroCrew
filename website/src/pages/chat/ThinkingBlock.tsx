@@ -299,7 +299,9 @@ function ThinkingBlock({ content, disclosureKey, live = false }: {
             data-clipped={clipped ? 'true' : 'false'}
             className="flex-1 min-w-0 overflow-hidden whitespace-nowrap opacity-70 leading-5 text-[12px]"
             style={clipped ? { maskImage: fade, WebkitMaskImage: fade } : undefined}
-          >{tail}</span>
+          >{/* Base stays LTR: the scroll-to-right effect and the left fade assume the
+              newest text sits at the right edge, which an RTL-resolved line would flip. */}
+          <bdi dir="ltr">{tail}</bdi></span>
         )}
       </button>
       {expanded && (
@@ -352,7 +354,7 @@ function ThinkingBlock({ content, disclosureKey, live = false }: {
                 <AppendOnlyText
                   text={shown}
                   className="py-1 text-muted whitespace-pre-wrap"
-                  style={{ wordBreak: 'break-word' }}
+                  dir="auto" style={{ wordBreak: 'break-word', unicodeBidi: 'plaintext' }}
                 />
               </div>
             </div>

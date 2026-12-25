@@ -28,6 +28,7 @@ from history_consolidation_retry_helpers import (
 
 from kiro_crew import history as history_mod
 from kiro_crew.history import ConversationLog
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY
 from kiro_crew.testing.wait import await_until, finished
 
 
@@ -265,7 +266,7 @@ async def test_persistence_disabled_after_extraction_refuses_before_marking(
     from kiro_crew import history_consolidation
     from kiro_crew.history_consolidation import _CONSOLIDATION_REFUSED
 
-    log = _seed_log(tmp_path)
+    log = _seed_log(tmp_path, human=True)
     c = _make_consolidator(log)
     c._migrated = False
     disabled = False
@@ -294,7 +295,7 @@ async def test_persistence_disabled_after_extraction_refuses_before_marking(
 async def test_persistence_flip_after_first_commit_finishes_the_run(tmp_path, monkeypatch):
     from kiro_crew import history_consolidation
 
-    log = _seed_log(tmp_path)
+    log = _seed_log(tmp_path, human=True)
     c = _make_consolidator(log)
     c._migrated = False
     disabled = False
@@ -331,7 +332,7 @@ async def test_cas_refused_first_publication_does_not_arm_commit_latch(tmp_path,
     from kiro_crew import history_consolidation
     from kiro_crew.history_consolidation import _CONSOLIDATION_REFUSED
 
-    log = _seed_log(tmp_path)
+    log = _seed_log(tmp_path, human=True)
     c = _make_consolidator(log)
     c._migrated = False
     disabled = False
@@ -404,7 +405,7 @@ async def test_a_refused_hold_after_the_first_commit_marks_the_span(
     it again and ``append_history`` -- which carries no receipt -- appends the
     same entry twice. The later outputs are skipped with a warning instead.
     """
-    log = _seed_log(tmp_path)
+    log = _seed_log(tmp_path, human=True)
     c = _make_consolidator(log)
     c._migrated = False
     c._call_llm = AsyncMock(
@@ -821,7 +822,7 @@ async def test_pending_extraction_rechecks_its_actual_transcript(
         log = _seed_log(tmp_path, count=0)
         quote = "Please replace old@example.com with new@example.com."
         with history_mod.allow_on_loop_persist():
-            log.append(KEY, "user", quote)
+            log.append(KEY, "user", quote, extra_meta={HUMAN_TURN_META_KEY: True})
         c = _make_consolidator(log, vector_store=vectors)
         monkeypatch.setattr("kiro_crew.context.store_of_session", lambda *_: store_name)
         monkeypatch.setattr(ContextBuilder, "ensure_store", AsyncMock(return_value=vectors))
@@ -905,8 +906,10 @@ class TestEveryEntryPointRespectsTheAccounting:
             },
         )
 
-        c.consolidate_session(KEY)
-        assert not c._tasks, "session expiry re-fired a backed-off consolidation"
+        with patch.object(c, "_consolidate", new_callable=AsyncMock) as run:
+            c.consolidate_session(KEY)
+            await asyncio.wait_for(asyncio.gather(*list(c._tasks)), timeout=30)
+        assert not run.await_count, "session expiry re-fired a backed-off consolidation"
 
         # Past the deadline the same call proceeds, so backoff delays rather than
         # disables the path.
@@ -1077,18 +1080,24 @@ class TestConsolidateIsTheEligibilityChokePoint:
     @pytest.mark.asyncio
     async def test_maybe_consolidate_is_refused_inside_the_backoff(self, tmp_path):
         """The prefs/projects path carries the same cheap pre-check as the
-        other automatic entry points, so a backed-off span never even
-        schedules a task (this path runs on every user turn)."""
+        other automatic entry points, in the worker thread before its count, so
+        a backed-off span is never counted or billed (this path runs on every
+        user turn)."""
         log = _seed_log(tmp_path, count=history_mod._CONSOLIDATION_THRESHOLD)
         c = _make_consolidator(log)
         await asyncio.to_thread(self._arm_backoff, log)
 
-        with patch.object(c, "_call_llm", new_callable=AsyncMock) as spy:
+        with (
+            patch.object(c, "_call_llm", new_callable=AsyncMock) as spy,
+            patch.object(c._log, "_count_messages") as counted,
+        ):
             c.maybe_consolidate(KEY)
-            assert not c._tasks, "a backed-off span still scheduled a task"
+            await asyncio.wait_for(asyncio.gather(*list(c._tasks)), timeout=30)
 
         spy.assert_not_awaited()
+        counted.assert_not_called()
         assert KEY not in c._running
+        assert not c._counting
         assert log.consolidation_retry_state(KEY, _total(log))[0] == 1
 
     @pytest.mark.asyncio

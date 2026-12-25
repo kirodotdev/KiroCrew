@@ -11,6 +11,9 @@ Pairing state machine (read by the Settings badge + QR flow):
     unpaired -> pairing (QR codes rotating) -> paired/connected
     connected -> logged_out (phone revoked the link; needs a fresh pairing)
     connected -> banned (WhatsApp temporary ban; reason surfaced verbatim)
+    pairing -> unpaired + connect_failed (never paired: the first dial failed,
+               or WhatsApp sent no pairing code)
+    paired -> error (the connection failed and will not be retried)
 
 The session database (whatsmeow's sqlite store) always lives at
 ``<data home>/whatsapp/session.db`` (:func:`default_db_path`); the
@@ -24,7 +27,9 @@ import asyncio
 import logging
 import mimetypes
 import os
+import sqlite3
 import wave
+from contextlib import closing
 from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
@@ -33,6 +38,7 @@ from typing import Any, Awaitable, Callable
 from kiro_crew import extras
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.platform_compat import make_owner_only_dir, restrict_to_owner
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.whatsapp.jids import OwnIdentity, jid_to_str
 
 logger = logging.getLogger(__name__)
@@ -54,8 +60,17 @@ STATE_ERROR = "error"
 STATE_STOPPED = "stopped"
 #: The lifecycle states that mean the link is broken. Every other non-connected
 #: state (``unpaired``, ``pairing``) is a step the operator still has to take,
-#: so its detail is an instruction rather than a failure.
+#: so its detail is an instruction rather than a failure. The one exception is a
+#: never-paired device whose connection failed: it stays ``unpaired`` (it has no
+#: link to break) and :attr:`WhatsAppClient.connect_failed` says it failed.
 FAILED_STATES = frozenset({STATE_LOGGED_OUT, STATE_BANNED, STATE_ERROR})
+
+#: How long a never-paired device waits for WhatsApp's first pairing code. The
+#: first code normally comes within seconds of the dial. Before pairing, neonize
+#: delivers no numbered event (it waits for a device ID first), so a refusal
+#: there, such as an outdated client, shows only as a code that never comes.
+_FIRST_CODE_WAIT_S = 60.0
+_WAITING_FOR_FIRST_QR = "waiting for first QR"
 
 _INTER_CHUNK_DELAY_S = 0.4
 
@@ -192,7 +207,9 @@ def _load_neonize() -> "tuple[Any, dict[str, Any]]":
     """
     from neonize.aioze.client import NewAClient
     from neonize.aioze.events import (
+        ClientOutdatedEv,
         ConnectedEv,
+        ConnectFailureEv,
         DisconnectedEv,
         LoggedOutEv,
         MessageEv,
@@ -201,6 +218,8 @@ def _load_neonize() -> "tuple[Any, dict[str, Any]]":
     )
 
     return NewAClient, {
+        "ClientOutdatedEv": ClientOutdatedEv,
+        "ConnectFailureEv": ConnectFailureEv,
         "ConnectedEv": ConnectedEv,
         "DisconnectedEv": DisconnectedEv,
         "LoggedOutEv": LoggedOutEv,
@@ -208,6 +227,38 @@ def _load_neonize() -> "tuple[Any, dict[str, Any]]":
         "PairStatusEv": PairStatusEv,
         "TemporaryBanEv": TemporaryBanEv,
     }
+
+
+def store_has_paired_device(path: str | os.PathLike[str]) -> bool | None:
+    """Whether the session store at *path* holds a paired device.
+
+    Building the SDK client creates the store with its schema and no device, so
+    a store on disk does not mean a device was ever paired; the device row
+    whatsmeow writes on a successful pairing (and deletes on an unlink) does.
+    ``False`` for a missing or empty file or a store with no device row,
+    ``None`` when the store cannot be read (not a database, no device table,
+    locked, refused). The channel, ``kirocrew doctor`` and ``kirocrew setup``
+    all ask this, so they cannot disagree about one store. In the gateway it
+    runs only while no SDK client is live (before one is built, after one has
+    stopped): closing this connection drops every POSIX lock the process holds
+    on the file, the Go core's included.
+    """
+    db = Path(path)
+    try:
+        if db.stat().st_size == 0:
+            return False
+        # Read-only, and never a read-write open: the bundled Go core holds this
+        # store open in the same process through its own sqlite, so a writable
+        # open here could take its live journal for an abandoned one and roll it
+        # back.
+        uri = read_only_uri(db.resolve())
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            row = conn.execute("SELECT 1 FROM whatsmeow_device LIMIT 1").fetchone()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, sqlite3.Error):
+        return None
+    return row is not None
 
 
 class WhatsAppClient:
@@ -223,6 +274,9 @@ class WhatsAppClient:
         self.db_path = str(db_path)
         self.state: str = STATE_UNPAIRED
         self.state_detail: str = ""
+        #: True while the current state is a failure that ``state`` alone does
+        #: not say: a never-paired device stays ``unpaired`` when it fails.
+        self.connect_failed: bool = False
         self.me = OwnIdentity()
         self.push_name: str = ""
         self.on_message: Callable[[Any], Awaitable[None]] | None = None
@@ -230,6 +284,7 @@ class WhatsAppClient:
         self.on_qr: Callable[[list[str]], None] | None = None
         self._client: Any = None
         self._idle_task: asyncio.Task | None = None
+        self._first_code_timer: asyncio.TimerHandle | None = None
         self._handler_tasks: set[asyncio.Task[Any]] = set()
         self.connected_at: float | None = None
         #: latest rotating QR codes + monotonic stamp (Settings pairing UI).
@@ -252,9 +307,10 @@ class WhatsAppClient:
 
     # -- state ---------------------------------------------------------
 
-    def _set_state(self, state: str, detail: str = "") -> None:
+    def _set_state(self, state: str, detail: str = "", *, failed: bool = False) -> None:
         self.state = state
         self.state_detail = detail
+        self.connect_failed = failed
         logger.info("whatsapp: state -> %s%s", state, f" ({detail})" if detail else "")
         if self.on_state_change is not None:
             try:
@@ -267,12 +323,19 @@ class WhatsAppClient:
         return self.state == STATE_CONNECTED
 
     def session_exists(self) -> bool:
-        """A session DB on disk means a pairing was completed at some point.
-        (Whether it is still valid only shows up as LoggedOut on connect.)"""
+        """Whether a pairing was completed and not unlinked since.
+
+        (Whether that link is still valid only shows up as LoggedOut on
+        connect.) A store sqlite cannot read keeps the older answer, a
+        non-empty file.
+        """
         try:
-            return Path(self.db_path).exists() and Path(self.db_path).stat().st_size > 0
+            db = Path(self.db_path)
+            if not db.exists() or db.stat().st_size == 0:
+                return False
         except OSError:
             return False
+        return store_has_paired_device(db) is not False
 
     # -- lifecycle ------------------------------------------------------
 
@@ -301,6 +364,8 @@ class WhatsAppClient:
         # synchronous and would stall the gateway's single event loop, so it runs
         # on a worker thread, still lazily so a missing extra cannot break boot.
         NewAClient, events = await asyncio.to_thread(_load_neonize)
+        ClientOutdatedEv = events["ClientOutdatedEv"]
+        ConnectFailureEv = events["ConnectFailureEv"]
         ConnectedEv = events["ConnectedEv"]
         DisconnectedEv = events["DisconnectedEv"]
         LoggedOutEv = events["LoggedOutEv"]
@@ -373,6 +438,21 @@ class WhatsAppClient:
         async def _on_ban(_client: Any, event: Any) -> None:
             self._set_state(STATE_BANNED, f"temporary ban: {event}")
 
+        # WhatsApp's refusals during the handshake; whatsmeow does not reconnect
+        # after either one. They reach only a paired device: neonize delivers no
+        # numbered event before a device ID exists, so a never-paired device
+        # sees these refusals as a pairing code that never comes (see
+        # `_no_first_code`).
+        @client.event(ClientOutdatedEv)
+        async def _on_outdated(_client: Any, _event: Any) -> None:
+            self._set_state(STATE_ERROR, "WhatsApp refused this client version as outdated (405)")
+
+        @client.event(ConnectFailureEv)
+        async def _on_connect_failure(_client: Any, event: Any) -> None:
+            message = str(getattr(event, "Message", "") or "")
+            detail = f"connect failure: {message}" if message else "connect failure"
+            self._set_state(STATE_ERROR, detail)
+
         @client.event(MessageEv)
         async def _on_message(_client: Any, event: Any) -> None:
             task = asyncio.current_task()
@@ -390,13 +470,58 @@ class WhatsAppClient:
                     self._handler_tasks.discard(task)
 
         if not had_session:
-            self._set_state(STATE_PAIRING, "waiting for first QR")
+            self._set_state(STATE_PAIRING, _WAITING_FOR_FIRST_QR)
         await client.connect()
-        self._idle_task = asyncio.get_running_loop().create_task(
-            client.idle(), name="whatsapp-idle"
-        )
+        loop = asyncio.get_running_loop()
+        if not had_session:
+            self._first_code_timer = loop.call_later(
+                _FIRST_CODE_WAIT_S, self._no_first_code, client
+            )
+        self._idle_task = loop.create_task(self._idle(client, had_session), name="whatsapp-idle")
+
+    def _no_first_code(self, client: Any) -> None:
+        """Say so when a never-paired device got no pairing code in time.
+
+        Only for the SDK client it was armed for, and only while no code came
+        (a code moves the detail on). A code that comes later still reaches
+        ``_on_qr``, which moves the state back to pairing.
+        """
+        self._first_code_timer = None
+        if (
+            self._client is client
+            and self.state == STATE_PAIRING
+            and self.state_detail == _WAITING_FOR_FIRST_QR
+        ):
+            self._set_state(
+                STATE_UNPAIRED,
+                f"WhatsApp sent no pairing code within {_FIRST_CODE_WAIT_S:.0f} s; "
+                "restart the gateway to try again",
+                failed=True,
+            )
+
+    async def _idle(self, client: Any, had_session: bool) -> None:
+        """Run the SDK client, and report the error its connect task ends with.
+
+        ``client.connect()`` returns a task that fails when the first dial does
+        (no network, a refused proxy), and ``idle()`` awaits that task, so this
+        is where that error can reach the badge. ``error`` means a paired
+        device's link is down, so a device that never paired stays ``unpaired``
+        with the failure flag set. A cancel from :meth:`disconnect` is not a
+        failure and propagates.
+        """
+        try:
+            await client.idle()
+        except Exception as exc:  # noqa: BLE001 — any error ends this connection
+            reason = str(exc) or type(exc).__name__
+            if had_session:
+                self._set_state(STATE_ERROR, reason)
+            else:
+                self._set_state(STATE_UNPAIRED, reason, failed=True)
 
     async def disconnect(self, *, stopped: bool = False) -> None:
+        if self._first_code_timer is not None:
+            self._first_code_timer.cancel()
+            self._first_code_timer = None
         if self._idle_task is not None:
             self._idle_task.cancel()
             try:

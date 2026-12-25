@@ -377,6 +377,18 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "dashboard_user_ws_count": ("function", False, False, "(self) -> 'int'"),
     "delete_cron_folder": ("function", False, False, "(self, folder_id: 'str') -> 'bool'"),
     "delete_notification": ("function", True, False, "(self, ts: 'str') -> 'bool'"),
+    "deliver_ws_host_owners": (
+        "function",
+        True,
+        False,
+        "(self, msg_type: 'str', data: 'WsPayload') -> 'int'",
+    ),
+    "deliver_ws_host_owners_bytes": (
+        "function",
+        True,
+        False,
+        "(self, payload: 'bytes') -> 'int'",
+    ),
     "deliver_ws_owners": (
         "function",
         True,
@@ -407,7 +419,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot: '_ChatSlot', takeover_basis: 'TakeoverBasis | None' = None) -> 'None'",
+        "(self, slot: '_ChatSlot', takeover_basis: 'TakeoverBasis | None' = None) -> 'bool'",
     ),
     "fold_apply_watch": ("function", False, False, "(self) -> 'frozenset[str]'"),
     "fold_watch_routing": (
@@ -653,8 +665,10 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "'str' = '', tool_purpose: 'str' = '', slot: 'str' = '', is_background: "
         "'bool' = False, run_task_id: 'str' = '', task_index: 'int | None' = None, "
         "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
-        "'bool' = False, aws_first_use: 'str' = '', soft_confirm: 'str' = '', "
-        "soft_confirm_why: 'str' = '') -> 'bool'",
+        "'bool' = False, yolo_answers: 'bool' = False, aws_first_use: 'str' = '', "
+        "soft_confirm: 'str' = '', soft_confirm_why: 'str' = '', session_allow: 'str' = '', "
+        "deny_override: 'dict[str, str] | None' = None, "
+        "requester: 'str' = '') -> 'bool'",
     ),
     "request_question": (
         "function",
@@ -691,7 +705,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, slot: 'Any', approval_id: 'str', approved: 'bool', *, "
         "rejected_once: 'bool' = False, expected_future: "
-        "'asyncio.Future[str] | None' = None) -> 'bool'",
+        "'asyncio.Future[str] | None' = None, by_session: 'bool' = False) -> 'bool'",
     ),
     "resolve_state_approval": (
         "function",
@@ -872,7 +886,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot: 'Any', *, channel_origin: 'bool' = False) -> 'bool'",
+        "(self, slot: 'Any', *, channel_origin: 'bool' = False, any_turn: 'bool' = False) -> 'bool'",
     ),
 }
 

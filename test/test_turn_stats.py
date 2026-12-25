@@ -264,6 +264,26 @@ class TestTurnStatsTtft:
         clock.mark("lo")
         assert clock.ms == 2500
 
+    def test_visible_reading_skips_thoughts_and_stops_once(self):
+        # ``mark`` (any broadcast, a thought too) and ``mark_visible`` (text or a
+        # tool call) read the same start apart.
+        now = [11.0]
+        clock = chat_runner._FirstVisibleClock(10.0, clock=lambda: now[0])
+        clock.mark("a thought")
+        now[0] = 210.0
+        clock.mark_visible()
+        now[0] = 300.0
+        clock.mark_visible()
+        assert (clock.ms, clock.visible_ms) == (1000, 200000)
+
+    def test_first_visible_ms_attached_only_when_measured(self):
+        slot = _make_slot_with_assistant_message()
+        _attach_turn_stats(slot, 9000, 1.0, 0.0, ttft_ms=500, first_visible_ms=8000)
+        assert slot.messages[-1]["meta"]["turn_stats"]["first_visible_ms"] == 8000
+        # A turn that only thought never stops the visible reading.
+        _attach_turn_stats(slot, 9000, 1.0, 0.0, ttft_ms=500)
+        assert "first_visible_ms" not in slot.messages[-1]["meta"]["turn_stats"]
+
     def test_clock_without_start_never_measures(self):
         clock = chat_runner._FirstVisibleClock(None)
         clock.mark("text")

@@ -578,6 +578,8 @@ async def test_app_turn_on_its_own_slot_still_titles(state) -> None:
 
     assert sent.status == 200, sent.data
     sent.title.assert_called_once()
+    # The send-time trigger: only it may hold back a greeting.
+    assert sent.title.call_args.kwargs == {"on_send": True}
 
 
 def test_title_counts_an_app_row_only_on_the_apps_own_slot(state) -> None:

@@ -37,14 +37,22 @@ setting of this computer is consulted: Chrome routes by its own, and ``http_get`
 worker drops the pin itself when urllib sends a request to a proxy
 (``helper_worker._PinnedOpen``), so nothing here has to guess the route.
 ``http_get`` pins its direct connection to the addresses this lookup approved
-(``helper_worker._local_http_get``).
+(``helper_worker._local_http_get``); for a name this lookup could not answer, its
+worker looks the name up itself and refuses an inward answer by the same rule.
 
 shortcut: a name that answers this lookup with a public address and the browser's
 own lookup moments later with an inward one (DNS rebinding) is not seen for a
 browser navigation; the remote-address check runs only for a name this lookup
 could not answer, because behind a proxy the system settings do not name (a PAC
-script) that address is the proxy's and would refuse every page. An unresolved
-name fetched by ``http_get`` is not pinned, as before this check.
+script) that address is the proxy's and would refuse every page.
+
+shortcut: a request sent through a proxy, Chrome's or ``http_get``'s, is looked up
+again by the proxy, so this rule binds it only as far as the proxy's own destination
+rules: a proxy that forwards to an address :func:`_answer_is_inward` refuses is reached
+by a name this lookup found public or could not answer. The rule holds there only when
+the proxy refuses those destinations itself: loopback, ``0.0.0.0/8``, ``::``,
+``169.254.0.0/16`` and :data:`_METADATA`, the IPv4 ones in IPv4-mapped and NAT64
+form too.
 
 Gateway-side only: the shim keeps importing ``url_gate`` alone.
 """
@@ -83,8 +91,6 @@ _MAX_RESOLVER_WORKERS = 4
 INFLIGHT_MAX = 64
 
 
-#: NAT64's well-known prefix (RFC 6052): the low 32 bits are the IPv4 it reaches.
-_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 #: ``0.0.0.0/8``: a connect to ``0.0.0.0`` reaches this computer.
 _THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
 #: Cloud metadata services outside the link-local ranges: AWS over IPv6, Alibaba
@@ -113,7 +119,7 @@ def _answer_is_inward(address: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
-        elif ip in _NAT64:
+        elif ip in url_gate._NAT64:
             ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     if ip in _METADATA:
         return True

@@ -24,7 +24,8 @@ tree walk skips dot directories.
 TEXT and the helpers come from the SHIPPED catalog entry, never from the crewmate's copy
 of the manifest: that copy sits under ``members/<slug>/dashboard/`` on the
 agent-writable side, and ``instance.edit`` may change it. Only built-in templates
-render (``instance.RENDERABLE_SOURCES``), so every page in force has a shipped entry.
+render (``instance.RENDERABLE_SOURCES``), so every template page in force has a shipped
+entry. A package page has none: its fields get the default text and no helper.
 
 **When.** :func:`sync` writes only what differs from disk, removes a script the page
 does not name, and puts back a hand edit. Two callers: ``instance._commit`` (adopt,
@@ -84,11 +85,24 @@ def pointer() -> str:
     return POINTER
 
 
-def _shipped(template_id: str) -> tuple[dict[str, Any], Path | None]:
-    """The SHIPPED catalog entry's field specs and ``helpers/`` dir, or empty. TOTAL."""
+def _shipped(manifest: Any) -> tuple[dict[str, Any], Path | None]:
+    """The SHIPPED catalog entry's field specs and ``helpers/`` dir, or empty. TOTAL.
+
+    A manifest no template directory can carry gets the empty answer without a catalog
+    read. That is a package page's (``source="package"``, from ``package_manifest``):
+    it has no catalog entry, and a package's model declares no upkeep and ships no
+    helper. Asking anyway would log a lookup that cannot succeed as a failure, with its
+    traceback, on every turn and every ``dashboard_fields`` call. The source decides,
+    not the id: ``manifest.SOURCES`` leaves ``"package"`` out, so no template carries
+    it, while an operator template may still be named ``dashboard-package``.
+    """
+    template_id = getattr(manifest, "id", "")
     try:
         from kiro_crew.dashboard_templates import catalog
+        from kiro_crew.dashboard_templates.manifest import SOURCES
 
+        if getattr(manifest, "source", None) not in SOURCES:
+            return {}, None
         entry = catalog.load_one(template_id)
     except Exception:
         logger.debug("no shipped template for %r", template_id, exc_info=True)
@@ -115,7 +129,7 @@ def upkeep_rows(manifest: Any, slug: str | None = None) -> dict[str, dict[str, s
     """
     from kiro_crew import dashboard_agentic
 
-    shipped, _helpers = _shipped(manifest.id)
+    shipped, _helpers = _shipped(manifest)
     rows: dict[str, dict[str, str]] = {}
     for name in sorted(dashboard_agentic.agentic_fields(manifest)):
         spec = shipped.get(name)
@@ -141,7 +155,7 @@ def render_scripts(manifest: Any) -> dict[str, bytes]:
     """``{file name: bytes}`` of every shipped helper the page in force names. TOTAL."""
     from kiro_crew import dashboard_agentic
 
-    shipped, helpers_dir = _shipped(manifest.id)
+    shipped, helpers_dir = _shipped(manifest)
     scripts: dict[str, bytes] = {}
     if helpers_dir is None:
         return scripts

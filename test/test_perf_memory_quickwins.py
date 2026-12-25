@@ -602,6 +602,7 @@ class TestEpisodicScoringCacheReuse:
         store.embed_fn = _fake_embed(self.DIM)
         store._faiss_index = None
         store._faiss_id_map = []
+        store._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
         for i in range(n_entries):
             store.write_episodic(f"episodic memory number {i} about topic alpha beta")
         return store
@@ -1025,6 +1026,7 @@ class TestOverBudgetRefusalIsMemoized:
         store.embed_fn = _fake_embed(self.DIM)
         store._faiss_index = None
         store._faiss_id_map = []
+        store._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
         for i in range(4):
             store.write_episodic(f"episodic memory number {i} about topic alpha beta")
         return store

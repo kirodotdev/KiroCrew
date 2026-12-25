@@ -5,7 +5,7 @@
 import { useCallback, useMemo, useRef } from 'react'
 import { store, type AppDispatch } from '../../store'
 import { markSlotUnread } from '../../store/dashboardSlice'
-import { setQuestionCard, resolveQuestionCard, setFollowupCard, setFolderSuggestion, isAnsweredQuestionEnding, markQuestionSettled } from '../../store/chatSlice'
+import { setQuestionCard, noteDisplacedQuestion, resolveQuestionCard, setFollowupCard, setFolderSuggestion, isAnsweredQuestionEnding, markQuestionSettled, pendingQuestionFor } from '../../store/chatSlice'
 import { handBackQuestionDraft, questionDraftText } from '../../lib/questionDraftHandBack'
 import type { ChatState } from '../../store/chatSlice'
 import { dispatchMcNotification, APPROVAL_KIND } from '../notificationEvent'
@@ -63,7 +63,7 @@ export function reconcileQuestions<
   after: Record<string, { ask_id?: string; serverCardId?: string } | undefined> | undefined,
   pending: T[],
   resolvedDuringFetch: string[] = [],
-): { drop: string[]; add: T[] } {
+): { drop: string[]; add: T[]; held: T[] } {
   const afterIds = new Set(askIdsOf(after))
   // Two independent sources, because neither alone is sufficient:
   //  - the before/after diff catches a card that WAS local and disappeared
@@ -86,18 +86,10 @@ export function reconcileQuestions<
     const held = identityOf(after?.[slot])
     return !!held && held !== identity && !beforeIds.has(held)
   }
-  return {
-    drop: staleAskIds(before, pending),
-    add: pending.filter((q) => {
-      const identity = q.ask_id || q.card_id || ''
-      return (
-        !!q.slot &&
-        !!q.questions?.length &&
-        !dead.has(identity) &&
-        !arrivedDuringFetch(q.slot, identity)
-      )
-    }),
-  }
+  const live = pending.filter((q) => !!q.slot && !!q.questions?.length && !dead.has(q.ask_id || q.card_id || ''))
+  const newer = (q: T) => arrivedDuringFetch(q.slot, q.ask_id || q.card_id || '')
+  // `held`: still-pending rows kept off screen by such a newer card.
+  return { drop: staleAskIds(before, pending), add: live.filter((q) => !newer(q)), held: live.filter(newer) }
 }
 
 /** Card identities held locally that the server no longer lists as pending.
@@ -128,8 +120,9 @@ type RetiredDraft = ChatState['pendingQuestions'][string]
 export interface ComposerCards {
   /** Reconcile retained drafts after request state changes. */
   onQuestionStateChange(): void
-  /** Reconcile question cards against the server's pending set (see below). */
-  syncPendingQuestions(): Promise<void>
+  /** Reconcile question cards against the server's pending set (see below);
+   *  `release` lets it bring back the cards this tab took off that chat. */
+  syncPendingQuestions(release?: string): Promise<void>
   onQuestionCard(data: FrameData, reconnecting: boolean): void
   onQuestionCardResolved(data: FrameData): void
   onFollowupCard(data: FrameData): void
@@ -148,8 +141,10 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
   const retiredDraftsRef = useRef<Map<string, RetiredDraft>>(new Map())
 
   const draftedBlockingAsk = useCallback((askId: string): RetiredDraft | undefined => {
-    const card = Object.values(store.getState().chat.pendingQuestions ?? {})
-      .find(candidate => candidate.ask_id === askId)
+    const { pendingQuestions, displacedQuestions } = store.getState().chat
+    // A replaced ask off screen keeps its draft in `displacedQuestions`.
+    const card = Object.values(pendingQuestions ?? {}).find(candidate => candidate.ask_id === askId)
+      ?? Object.entries(displacedQuestions ?? {}).filter(([, held]) => held[askId]).map(([slot, held]) => ({ slot, ask_id: askId, questions: [], ...held[askId] }))[0]
     return questionDraftText(card) ? card : undefined
   }, [])
 
@@ -170,8 +165,40 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
     }
   }, [dispatch])
 
-  return useMemo<ComposerCards>(() => ({
-    onQuestionStateChange,
+  const shownRef = useRef(store.getState().chat.pendingQuestions)
+  // True while a reconcile applies its listing, which itself re-adds or forgets each replaced card.
+  const applyingRef = useRef(false)
+  // Cards this tab took off a slot over a replaced one: no read re-adds them until their
+  // retirement frame (a listing can be served before an answer's send reaches the gateway);
+  // a cancelled queued answer on their chat releases them. shortcut: an answer that fails
+  // without a cancel, or never leaves an offline tab, keeps its card hidden until a reload;
+  // release it from the send's own outcome once the answer path reports one per card.
+  const leftRef = useRef(new Map<string, string>())
+  const readOkRef = useRef(false)
+  const cards = useMemo<ComposerCards>(() => ({
+    onQuestionStateChange() {
+      onQuestionStateChange()
+      // A card over one the gateway still holds has left (a retirement frame or this tab's own clear):
+      // read the listing so that ask comes back, retrying a failed read while that slot stays empty.
+      const { pendingQuestions, displacedQuestions } = store.getState().chat
+      const shown = shownRef.current
+      shownRef.current = pendingQuestions
+      if (applyingRef.current || shown === pendingQuestions) return
+      const gone = Object.entries(displacedQuestions ?? {})
+        .filter(([slot, held]) => Object.keys(held).length && pendingQuestionFor(shown, slot) && !pendingQuestionFor(pendingQuestions, slot))
+      for (const [slot] of gone) {
+        const id = identityOf(pendingQuestionFor(shown, slot) ?? undefined)
+        if (!resolvedAskIdsRef.current.has(id)) leftRef.current.set(id, slot)
+      }
+      const retry = async (tries: number): Promise<void> => {
+        await cards.syncPendingQuestions()
+        if (readOkRef.current || tries > 2) return
+        await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** tries))
+        const now = store.getState().chat
+        if (gone.some(([slot]) => !pendingQuestionFor(now.pendingQuestions, slot) && Object.keys(now.displacedQuestions?.[slot] ?? {}).length)) await retry(tries + 1)
+      }
+      if (gone.length) void retry(0)
+    },
     /** `question_card` and `question_card_resolved` are one-shot broadcasts, so a
      *  reload or reconnect can miss either one: a card that should be showing is
      *  absent, or one resolved while we were disconnected is still on screen.
@@ -190,9 +217,11 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
      *     submit can only 404. Those ids are skipped on the add side.
      *  Legacy cards (no ask_id) are preserved -- the server has no record of them,
      *  so their absence from the response is not evidence they are stale. */
-    async syncPendingQuestions() {
+    async syncPendingQuestions(release?: string) {
+      for (const [id, slot] of leftRef.current) if (slot === release) leftRef.current.delete(id)
       try {
         const before = store.getState().chat.pendingQuestions
+        const displacedBefore = store.getState().chat.displacedQuestions
         // Watermark the resolution log before the request so the ids that arrive
         // while it is in flight can be identified afterwards. This is the only
         // signal that covers a resolution for a card this client never held —
@@ -204,16 +233,19 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
         // blocking ask's is: a tab that was disconnected while its card was retired
         // or superseded must lose it, or submitting it answers a question the agent
         // has already moved past.
-        const { drop, add } = reconcileQuestions(
+        const { drop, add, held } = reconcileQuestions(
           before,
           store.getState().chat.pendingQuestions,
           pending,
-          resolvedSince(resolvedAskIdsRef.current, resolvedSeen),
+          [...resolvedSince(resolvedAskIdsRef.current, resolvedSeen), ...leftRef.current.keys()],
         )
+        applyingRef.current = true
         // Identity-keyed retirement: an entry is dropped by whichever id it holds.
         const heldBefore = Object.values(before ?? {})
-        for (const id of drop) {
-          const wasBlocking = heldBefore.some((c) => c?.ask_id === id)
+        // A replaced card the gateway no longer lists retires the same way, its draft included.
+        const unlisted = Object.entries(displacedBefore ?? {}).flatMap(([slot, held]) => Object.keys(held).filter((id) => !pending.some((q) => q.slot === slot && (q.ask_id || q.card_id) === id)))
+        for (const id of [...drop, ...unlisted]) {
+          const wasBlocking = Object.values(displacedBefore ?? {}).some((held) => held[id]?.ask) || heldBefore.some((c) => c?.ask_id === id)
           const chat = store.getState().chat
           const ending = pending.resolved?.[id]
           const localRelease = chat.questionRequestsInFlight?.[id] === ending
@@ -228,7 +260,10 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
           if (wasBlocking && !settled && !inFlight) restoreDraftedBlockingAsk(id)
           dispatch(resolveQuestionCard(wasBlocking ? { ask_id: id } : { card_id: id }))
         }
-        for (const q of add) {
+        for (const q of held) dispatch(noteDisplacedQuestion({ slot: q.slot as string, ask_id: q.ask_id, card_id: q.card_id }))
+        // The card a slot shows goes last, so a reconnect leaves it on screen.
+        const shown = (q: (typeof add)[number]) => identityOf(pendingQuestionFor(before, q.slot as string) ?? undefined) === (q.ask_id || q.card_id)
+        for (const q of [...add].sort((a, b) => Number(shown(a)) - Number(shown(b)))) {
           // A stateless row carries `card_id`; a blocking one carries `ask_id`. The
           // reducer coalesces a structurally identical re-delivery, so re-adding a
           // card this tab already holds keeps the mounted component and the user's
@@ -241,7 +276,8 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
             questions: q.questions as Parameters<typeof setQuestionCard>[0]['questions'],
           }))
         }
-      } catch { /* ignore */ }
+        readOkRef.current = true
+      } catch { readOkRef.current = false } finally { applyingRef.current = false }
     },
     onQuestionCard(data, reconnecting) {
       const previous = store.getState().chat.pendingQuestions?.[data.slot]
@@ -269,6 +305,7 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
       // `ask_id` and a stateless card's `card_id` — so one watermark covers
       // both kinds on the snapshot add side.
       recordInBoundedLog(resolvedAskIdsRef.current, resolvedSeqRef, ask.ask_id || ask.card_id || '')
+      leftRef.current.delete(ask.ask_id || ask.card_id || '')
       const chatBefore = store.getState().chat
       const localRelease = !!ask.ask_id && chatBefore.questionRequestsInFlight?.[ask.ask_id] === ask.reason
       const answered = !!ask.ask_id && isAnsweredQuestionEnding(ask.reason) && !localRelease
@@ -323,4 +360,5 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
       }
     },
   }), [dispatch, draftedBlockingAsk, onQuestionStateChange, restoreDraftedBlockingAsk])
+  return cards
 }

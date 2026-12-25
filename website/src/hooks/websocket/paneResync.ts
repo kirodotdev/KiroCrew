@@ -36,11 +36,23 @@ import {
 import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import type { ChatSlot } from '../../types'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
+import { newestServerRowTs } from '../../lib/slotReadRelay'
+import { recordShown } from './attention'
 
 /** A hide shorter than this re-reads nothing on the return: the gateway's
  *  status frame comes every 5s, so a shorter hide cannot have outlived a frame
  *  the silence watchdog would have missed. */
 export const RETURN_RESYNC_MIN_HIDDEN_MS = 5_000
+
+/** After a `refreshSlot(slot)` that applied a page: the rows it landed came
+ *  with no live frame to relay them as read, so relay the newest through
+ *  `recordShown`, as the reconnect catch-up does. Nothing once the slot is no
+ *  longer the open chat. */
+export function relayLandedRead(slot: string): void {
+  if (store.getState().chat.activeSlot !== slot) return
+  const shownTs = newestServerRowTs(store.getState().chat.messages)
+  if (shownTs) recordShown(slot, shownTs)
+}
 
 /** Re-read `slot`: the active slot's transcript or another pane's cache.
  *  Resolves true when the page was applied, false when the read failed or was
@@ -53,7 +65,9 @@ async function reRead(dispatch: AppDispatch, slot: string): Promise<boolean> {
   drainPendingChunks()
   if (slot === store.getState().chat.activeSlot) {
     const result = await dispatch(refreshSlot(slot))
-    return refreshSlot.fulfilled.match(result) && result.payload !== null
+    const applied = refreshSlot.fulfilled.match(result) && result.payload !== null
+    if (applied) relayLandedRead(slot)
+    return applied
   }
   const result = await dispatch(warmSlotCache(slot))
   return warmSlotCache.fulfilled.match(result) && result.payload !== null

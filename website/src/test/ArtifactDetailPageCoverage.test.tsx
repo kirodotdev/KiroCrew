@@ -41,11 +41,25 @@ import { pressMouse } from './mousePress'
 // automock resolves every method to `undefined`, which the component cannot
 // await — without this stub the frame throws instead of rendering.
 beforeEach(() => {
+  vi.mocked(api).artifactComments = artifactCommentsDefault
+  vi.mocked(api).chatSlots = chatSlotsDefault
+  vi.mocked(api).getArtifactPublishProviders = getArtifactPublishProvidersDefault
+  vi.mocked(api).updateArtifact = updateArtifactDefault
+  vi.mocked(api).upstreamStatus = upstreamStatusDefault
+  for (const mock of [artifactCommentsDefault, chatSlotsDefault, getArtifactPublishProvidersDefault, updateArtifactDefault, upstreamStatusDefault]) {
+    vi.mocked(mock).mockReset()
+  }
   vi.mocked(api.sandboxDocUrl).mockResolvedValue({ url: '/sandbox-doc/test/tok' })
 })
 
 
 vi.mock('../api/client')
+
+const artifactCommentsDefault = api.artifactComments
+const chatSlotsDefault = api.chatSlots
+const getArtifactPublishProvidersDefault = api.getArtifactPublishProviders
+const updateArtifactDefault = api.updateArtifact
+const upstreamStatusDefault = api.upstreamStatus
 
 // The embedded companion chat page — its own suites cover it; here it only has
 // to mount without ChatPage's full hook graph.
@@ -206,15 +220,13 @@ describe('ArtifactDetailPage — mutation paths', () => {
       URL.revokeObjectURL = vi.fn()
     }
     vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({ slug: SLUG, events: [] })
-    vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [] })
-    vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([])
+    vi.mocked(api.artifactComments).mockResolvedValue({ comments: [] })
+    vi.mocked(api.chatSlots).mockResolvedValue([])
     // The companion panel shows the chat once the bound session has opened.
     vi.mocked(api).chatSlotDetail = vi.fn().mockResolvedValue({ messages: [], has_more: false, total: 0 })
-    vi.mocked(api).updateArtifact = vi.fn().mockResolvedValue({})
+    vi.mocked(api.updateArtifact).mockResolvedValue({})
     vi.mocked(api).artifactFolders = vi.fn().mockResolvedValue({ folders: [] })
-    vi.mocked(api).getArtifactPublishProviders = vi
-      .fn()
-      .mockResolvedValue({ providers: [], kind: 'markdown' })
+    vi.mocked(api.getArtifactPublishProviders).mockResolvedValue({ providers: [], kind: 'markdown' })
   })
 
   afterEach(() => {
@@ -1334,12 +1346,12 @@ describe('ArtifactDetailPage — upstream sync banner', () => {
     poppedOut = false
     localStorage.clear()
     vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({ slug: SLUG, events: [] })
-    vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [] })
-    vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([])
+    vi.mocked(api.artifactComments).mockResolvedValue({ comments: [] })
+    vi.mocked(api.chatSlots).mockResolvedValue([])
     vi.mocked(api).artifactFolders = vi.fn().mockResolvedValue({ folders: [] })
-    vi.mocked(api).updateArtifact = vi.fn().mockResolvedValue({})
-    vi.mocked(api).getArtifactPublishProviders = vi.fn().mockResolvedValue(PROVIDERS)
-    vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({})
+    vi.mocked(api.updateArtifact).mockResolvedValue({})
+    vi.mocked(api.getArtifactPublishProviders).mockResolvedValue(PROVIDERS)
+    vi.mocked(api.upstreamStatus).mockResolvedValue({})
   })
 
   afterEach(() => {

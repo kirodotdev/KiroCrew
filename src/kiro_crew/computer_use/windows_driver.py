@@ -102,8 +102,10 @@ from kiro_crew.computer_use import (
     cursor_motion,
     disabled_windows,
     effect,
+    floors,
     keymap,
     launch_windows,
+    live_capture_windows,
     point_click_windows,
     point_hit_windows,
     scroll_windows,
@@ -125,6 +127,7 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_SKY_CLICK,
     DEFAULT_TEXT_LIMIT,
     DRAG_SHAPE_NOTE,
+    ERR_LAUNCH_RUNNING_PARKED,
     ERR_POINT_REQUIRED,
     ERR_UNKNOWN_CLICK_METHOD,
     MAX_TREE_DEPTH_LIMIT,
@@ -136,6 +139,7 @@ from kiro_crew.computer_use.types import (
     PLATFORM_WINDOWS,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
     REFUSAL_UNSUPPORTED,
+    TOOL_LIST_APPS,
     WINDOWS_ACTION_COLLAPSE,
     WINDOWS_ACTION_EXPAND,
     WINDOWS_ACTION_PRESS,
@@ -450,6 +454,8 @@ class WindowsBackend(ComputerUseBackend):
         # Cached because ``status()`` is called for every dashboard render, and a
         # miss would re-run the library load each time.
         self._available: "bool | None" = None
+        # The walk that followed the last live frame's capture, for the next frame.
+        self._live_walks = floors.LiveWalks()
 
     @property
     def platform_id(self) -> str:
@@ -525,11 +531,7 @@ class WindowsBackend(ComputerUseBackend):
         is documented rather than reported as a grant the operator could change.
         """
         accessibility = PERMISSION_GRANTED if windows_ffi.available() else PERMISSION_UNSUPPORTED
-        return PermissionProbe(
-            accessibility=accessibility,
-            screen_recording=PERMISSION_UNSUPPORTED,
-            responsible_hint="",
-        )
+        return PermissionProbe(accessibility=accessibility, screen_recording=PERMISSION_UNSUPPORTED)
 
     def verify_anchor(self, app: AppRef) -> "str | None":
         """Whether *app* may satisfy an ``allowed_apps`` entry it matched by name.
@@ -621,7 +623,16 @@ class WindowsBackend(ComputerUseBackend):
         is handed: :mod:`launch_windows` resolves the catalog and verifies the target
         (see that module for the measurements), and ``find_window_for`` answers from the
         same on-screen window list every other verb resolves through.
+
+        That list leaves out a minimized window and one on another virtual desktop, so
+        ``running_unread`` asks :func:`apps_windows.find_parked_window_for` about those
+        before the spawn: the app is running, and a launch would start a second copy.
         """
+
+        def running_parked(who: LaunchIdentity) -> "str | None":
+            if apps_windows.find_parked_window_for(who.display) is None:
+                return None
+            return ERR_LAUNCH_RUNNING_PARKED.format(app=who.display, tool=TOOL_LIST_APPS)
 
         def run() -> DriverResult:
             return run_launch(
@@ -632,6 +643,7 @@ class WindowsBackend(ComputerUseBackend):
                 permit=permit,
                 identity=launch_windows.target_identity,
                 refuse_launched=refuse_launched,
+                running_unread=running_parked,
             )
 
         return _guarded("launch_app", run)
@@ -668,6 +680,16 @@ class WindowsBackend(ComputerUseBackend):
             return DriverResult(ok=True, app=apps_windows.blocking_window(app))
 
         return _guarded("blocking_window", run)
+
+    def live_frame(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
+        """One frame of the owner's live stream; see :mod:`live_capture_windows`."""
+        return _guarded(
+            "live_frame", lambda: live_capture_windows.live_frame(app, req, self._live_walks)
+        )
+
+    def live_thread_done(self) -> None:
+        """Free the UI Automation client the live hub's ending thread built."""
+        live_capture_windows.release_thread_clients()
 
     # ── input ──
 

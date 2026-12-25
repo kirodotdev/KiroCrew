@@ -143,7 +143,12 @@ as the value it last settled on, which the baseline keeps under `settled` beside
 digest (`autonudge_service/subject.py` `_pr_facts_as_last_settled`), while the published
 reading still says `UNKNOWN`. A recompute that settles where it was is no change, one
 that settles elsewhere is a change on the tick that reads it, and with nothing settled
-yet the placeholder is compared as read. A pending check and a `PENDING` review are
+yet the placeholder is compared as read. Beside the remark ids the baseline keeps one
+whole-body digest per remark under `bodies`, so a remark whose body changed since it
+was judged is stamped `first_seen_this_tick` like a new one: a scrub that refuses the
+edited body is then a fresh loss and fires, rather than a quiet verdict on the rest
+holding the wake. A baseline stored without `bodies` falls back to the id alone.
+A pending check and a `PENDING` review are
 states of the subject and stay changes: a re-run of a failed check that fails again must
 still wake its owner. With no judge, an unchanged tick is quiet and every other quiet
 tick delivers. With a
@@ -250,7 +255,10 @@ before the turn ends **whenever the retained record is readable**.
 `/api/autonudge/session-monitor` endpoint `monitor_inspect` reads and, when the
 binding holds an inactive record whose outcome is retained evidence, returns a
 refusal naming the retained outcome, its target, and the owner-only clear —
-instead of an ack. This closes a false acknowledgement rather than adding a
+instead of an ack. A record the session's own agent stopped (`user_stop` outcome
+with the stop reason `agent_stop`, `monitoring.models.agent_stop_admits_rearm`) is
+not refused: `monitor_watch` and `monitor_start` arm over it, and only
+`monitor_update` is told the watch ended and to call `monitor_watch`. This closes a false acknowledgement rather than adding a
 capability: the tool answers the model over its own pipe DURING the turn while
 `apply_session_directive` runs after the turn's result is processed, so the
 authorizer's refusal and the `ARM_REFUSAL_NOTICE_PREFIX` transcript notice both
@@ -300,7 +308,10 @@ endpoint and the authorizer.
 
 `NudgeLoop.next_due_ts`, `notify_user_input`, and `notify_turn_complete` make
 dashboard-loop cadence deadline-preserving: user activity cancels a pending
-timer but does not move its deadline, and a delivered nudge begins its next
+timer but does not move its deadline, and neither it nor a settings update that keeps
+the watched subject drops a wake the loop still owes (a pause, a removal, or a retarget
+to another subject, which `update` discards with the old subject's wake claim and
+briefs, does), and a delivered nudge begins its next
 full interval when that nudge turn ends. This prevents active conversation
 from postponing monitoring forever while avoiding a nudge racing a user turn;
 `test_autonudge_deadline.py::test_user_turn_resumes_remaining_time_not_full_interval`
@@ -339,8 +350,11 @@ the same words. Any other kind keeps the generic setup sentence: an Azure DevOps
 stop can also mean a missing `azure-devops` extension, which that sentence cannot name.
 
 `autonudge.runtime_budget_exceeded` (a module function in `autonudge_service/model.py`)
-measures a configured wall-clock
-budget from the persisted creation time. `_timer` checks it before a fire and
+measures a configured budget of awake
+time from the persisted creation time: the time spent is read once per process and then
+advanced on `platform_compat.awake_now()` (`runtime_elapsed`), so a host sleep while the
+gateway runs spends none of it; after a restart the first read counts wall-clock time
+since `created_ts` again, a sleep before that restart included. `_timer` checks it before a fire and
 `_run_fire_cycle` checks it after a delivered turn, so a running turn is not
 cancelled but an expired loop is not re-armed. `test_autonudge_budget.py` pins budget
 persistence across restart and the post-delivery check.
@@ -359,9 +373,10 @@ A delivered wake may arm a monitor (`monitor_start`, `monitor_watch`) only
 while the loop that fired it is still its own: the wake carries that loop's id,
 and `apply_session_directive` reads the row back before the authorizer runs. A
 row that is gone (a prompt-loop Stop removes it) or that a person stopped (a
-retained `USER_STOP` record, a manual pause, an empty reason) refuses the arm; a
-row that is active, or that its own cycle cap, runtime budget, terminal subject,
-stop file or dropped sentinel deactivated, admits it, and the create-only and
+retained `USER_STOP` record with the stop reason `user_stop`, a manual pause, an
+empty reason) refuses the arm; a row that is active, that the session's own agent
+stopped (stop reason `agent_stop`), or that its own cycle cap, runtime budget,
+terminal subject, stop file or dropped sentinel deactivated, admits it, and the create-only and
 `replace_stopped` rules then decide as for any other arm. The self-arm tests in
 `test_autonudge_member_self_arm.py` and `test_monitor_directive_apply_wake_authority.py` pin
 the four answers. When the wake carries a loop id, its `monitor_update`,

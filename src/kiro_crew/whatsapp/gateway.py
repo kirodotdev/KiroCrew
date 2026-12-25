@@ -235,8 +235,9 @@ async def maybe_start_whatsapp(orch: "GatewayOrchestrator") -> "WhatsAppClient |
             if state is not None:
                 state.whatsapp_connected = new_state == STATE_CONNECTED
                 # The structured verdict the settings panel reads; the error
-                # text below is the human detail only.
-                state.whatsapp_connect_failed = new_state in FAILED_STATES
+                # text below is the human detail only. A never-paired device
+                # that failed stays `unpaired`, so the client flags that one.
+                state.whatsapp_connect_failed = new_state in FAILED_STATES or client.connect_failed
                 state.whatsapp_connect_error = (
                     ""
                     if new_state in (STATE_CONNECTED, STATE_STOPPED)

@@ -191,18 +191,26 @@ def with_kas_steering(
 
 
 def inheritance_off_notice(work_dir: str | Path | None) -> str:
-    """The session-start line when Kiro's default resources are turned off, else ``""``.
+    """The session-start line when the user turned Kiro's default resources off, else ``""``.
 
-    KAS has no switch for its native ``AGENTS.md`` and steering load. The line says
+    It names the ``cli.json`` that holds the user's value; Crew's own overlay on the
+    key is never read as one (``skill_projection.default_resources_opt_out``). KAS
+    has no switch for its native ``AGENTS.md`` and steering load. The line says
     nothing about skills: whether the default trees are held back depends on the
     session's skill scope (``acp/kas_skill_scope.py``), and a whole-catalog agent
     keeps them.
     """
-    from kiro_crew.agent_sdk.drivers.acp import inherits_default_resources
+    from kiro_crew.acp.skill_projection import default_resources_opt_out
 
-    if inherits_default_resources(work_dir):
+    path = default_resources_opt_out(work_dir)
+    if path is None:
         return ""
+    try:
+        shown = f"~/{path.relative_to(Path.home()).as_posix()}"
+    except (RuntimeError, ValueError):
+        # Outside the home folder, or no home folder to name it by.
+        shown = str(path)
     return (
-        "ℹ Kiro's chat.disableInheritingDefaultResources is on, but KAS has no switch "
-        "for its native load: AGENTS.md and .kiro/steering files still load."
+        f"ℹ Kiro's chat.disableInheritingDefaultResources is on in {shown}, but KAS has "
+        "no switch for its native load: AGENTS.md and .kiro/steering files still load."
     )

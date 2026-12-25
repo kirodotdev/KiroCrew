@@ -124,6 +124,7 @@ def _patch_success(monkeypatch):
             self.db_path = db_path
             self.on_state_change = None
             self.state = "connected"
+            self.connect_failed = False
             created["client"] = self
 
         async def list_groups(self):
@@ -189,6 +190,20 @@ def test_state_observer_writes_the_failure_flag(monkeypatch, new_state, failed):
     client = asyncio.run(maybe_start_whatsapp(_orch(state=state)))
     client.on_state_change(new_state, "detail")
     assert state.whatsapp_connect_failed is failed
+
+
+def test_state_observer_reads_the_failure_of_a_device_that_never_paired(monkeypatch):
+    """A never-paired device that fails stays `unpaired`; the client flags it."""
+    _patch_success(monkeypatch)
+    state = FakeState()
+    client = asyncio.run(maybe_start_whatsapp(_orch(state=state)))
+    client.connect_failed = True
+    client.on_state_change("unpaired", "failed to dial whatsapp servers")
+    assert state.whatsapp_connect_failed is True
+    assert state.whatsapp_connect_error == "unpaired: failed to dial whatsapp servers"
+    client.connect_failed = False
+    client.on_state_change("pairing", "scan the QR code from your phone")
+    assert state.whatsapp_connect_failed is False
 
 
 def test_state_observer_clears_the_flag_on_reconnect(monkeypatch):

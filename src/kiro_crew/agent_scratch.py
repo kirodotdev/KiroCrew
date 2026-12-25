@@ -566,7 +566,7 @@ def allocate_scratch(label: str) -> Path:
     path = root / secrets.token_hex(4)
     # No ``exist_ok``: ``mkdir`` never follows the final component, so this
     # already fails on anything sitting at the name, a link included.
-    path.mkdir(mode=0o700)
+    platform_compat.mkdir_with_user_entry(path)
     try:
         _write_owner_marker(path, os.getpid())
     except (OSError, ScratchBoundaryError):
@@ -1365,7 +1365,7 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
     holding = quarantine_dir()
     target = holding / f"{time.strftime(_QUARANTINE_STAMP, time.gmtime(now))}-{child.name}"
     try:
-        os.mkdir(holding, 0o700)
+        platform_compat.mkdir_with_user_entry(holding)
     except FileExistsError:
         pass
     except OSError:

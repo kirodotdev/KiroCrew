@@ -157,9 +157,10 @@ describe('chat sidebar — sort-and-filter menu announces the checked row (#1417
     // The session-sort rows carry no test ids, so find them by their visible
     // labels among the menuitemradios. Exactly the active sort is checked.
     const radios = getAllByRole('menuitemradio')
-    // Eleven mutually exclusive rows in all: eight session sorts (Manual and
-    // "In progress, then newest" among them) + three folder orders.
-    expect(radios.length).toBe(11)
+    // Twelve mutually exclusive rows in all: nine session sorts (Manual,
+    // "In progress, then newest" and "Unread, then newest" among them) + three
+    // folder orders.
+    expect(radios.length).toBe(12)
     const checked = radios.filter(r => r.getAttribute('aria-checked') === 'true')
     // One per group: the active session sort and the (default) custom folder order.
     expect(checked.length).toBe(2)
@@ -168,6 +169,7 @@ describe('chat sidebar — sort-and-filter menu announces the checked row (#1417
     expect(radioStateByText(getAllByRole, 'A → Z')).toBe('true')
     expect(radioStateByText(getAllByRole, 'Oldest')).toBe('false')
     expect(radioStateByText(getAllByRole, 'In progress, then newest')).toBe('false')
+    expect(radioStateByText(getAllByRole, 'Unread, then newest')).toBe('false')
   })
 
   it('the visible check mark is hidden from assistive tech (aria-checked carries the state)', async () => {

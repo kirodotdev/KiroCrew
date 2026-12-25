@@ -28,6 +28,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mediated_request_capability, released_sessions, sandbox_launch_mark
+from kiro_crew.acp import raw_sdk_tasks, workflow_steer
 from kiro_crew.acp.client import (
     AcpProcessDied,
     AcpTimeoutError,
@@ -37,7 +38,6 @@ from kiro_crew.acp.client import (
 )
 from kiro_crew.acp.command_refused import AcpCommandRefused
 from kiro_crew.acp.session_handle_model_selection import raise_answer_error
-from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.types import (
     METHOD_CANCEL,
     METHOD_COMMANDS_EXECUTE,
@@ -83,7 +83,9 @@ def _died(self: AcpSessionHandle, base: str) -> AcpProcessDied:
     LINES (``redacted_stderr_tail``), because the summary folds them behind
     a prefix that a per-line signature cannot match — the same reason the
     sandbox corroboration reads it. The typed message keeps one retained
-    cause instead of the tail's repeated copies.
+    cause instead of the tail's repeated copies, quoted through
+    ``shown_stderr_line`` so a key the child wrapped across two lines leaves
+    no half in it.
 
     A stdin-stall death is never re-attributed to a throttle: the host
     knows why the runtime died, and the transient verdict would license
@@ -96,7 +98,8 @@ def _died(self: AcpSessionHandle, base: str) -> AcpProcessDied:
         tail = getattr(self._runtime, "redacted_stderr_tail", lambda: "")()
         cause = registration_throttle_line(tail) if tail else None
         if cause is not None:
-            return registration_rate_limited_error(base, cause)
+            shown = getattr(self._runtime, "shown_stderr_line", lambda line: line)(cause)
+            return registration_rate_limited_error(base, shown)
     summary = getattr(self._runtime, "death_summary", lambda: None)()
     return AcpProcessDied(
         f"{base} — {summary}" if summary else base,
@@ -108,7 +111,11 @@ def _died(self: AcpSessionHandle, base: str) -> AcpProcessDied:
 
 
 async def cancel(
-    self: AcpSessionHandle, grace_secs: float = 0.0, _stale_probe: bool = False
+    self: AcpSessionHandle,
+    grace_secs: float = 0.0,
+    _stale_probe: bool = False,
+    *,
+    recovery: bool = False,
 ) -> None:
     """Send session/cancel notification.
 
@@ -122,6 +129,9 @@ async def cancel(
     (non-probe) cancel SUPERSEDES any pending probe: the flag is cleared so
     the eventual ack is attributed to the user, not reclassified to
     auto-recovery.
+
+    ``recovery`` marks a cancel no person asked for (a stalled tool, a session being
+    closed), as in ``AcpClient.cancel_session``: it stops no background Agent.
     """
     self._stale_probe = _stale_probe
     # A cancelled turn's approved mediated-secret calls must not run later on
@@ -131,12 +141,17 @@ async def cancel(
     self._cancel_hook_tasks()
     self._cancel_ts = time.monotonic()
     self._cancel_grace_secs = max(_CANCEL_GRACE_SECS, grace_secs)
+    by_person = not (_stale_probe or recovery)
+    if by_person:
+        workflow_steer.note_stop(self)
     # cancel is a JSON-RPC notification (no id, no response) — use
     # send_notification so we don't register an unanswerable routing entry.
     await self._runtime.send_notification(
         METHOD_CANCEL,
         {"sessionId": self._session_id},
     )
+    if by_person:
+        await workflow_steer.stop_children(self)
     # An MCP elicitation still waiting on a person is answered ``cancel`` on the
     # same path: the engine holds its tool call open until the ask is answered,
     # and a session/cancel alone would leave that request unanswered on the
@@ -292,6 +307,8 @@ async def destroy(self: AcpSessionHandle) -> None:
     # of these files, and every survivor is permanent: nothing else deletes
     # an ephemeral session's transcript.
     self._cancel_hook_tasks()
+    # The harness state ends with ``end_session``; the child rows are this handle's.
+    raw_sdk_tasks.end_running_agents(self)
     # A start's early pin can still wait for a late answer (``kas_start_pin``).
     _start_pin = getattr(self, "start_pin_task", None)
     if _start_pin is not None:
@@ -678,9 +695,10 @@ async def _wait_for_response(
         self._awaited_responses.discard(req_id)
         for _m in buffered:
             self._queue.put_nowait(_m)
-        if not self._awaited_responses and host_checks_sessions(self._runtime):
+        if not self._awaited_responses:
             # Frames that arrived after this response, while it was awaited, were
-            # shown to no agent-turn hook; look at them again now nothing waits.
+            # shown to no agent-turn hook; look at them again now nothing waits (a
+            # no-op on a queue that reads no agent-started turn).
             self._rearm_agent_turn()
         if hold_end is not None:
             hold_end.set()

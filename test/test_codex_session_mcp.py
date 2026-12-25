@@ -944,7 +944,7 @@ def test_the_installed_adapter_still_builds_the_frames_the_refusal_reads():
     """The frame VOCABULARY the deny channel keys on, pinned against the adapter.
 
     Three things identify a codex MCP call to Crew: the ``tool_call`` frame's
-    ``rawInput = {server, tool, arguments}`` (``mcpInput``), its
+    ``rawInput = {server, tool, arguments}`` (``McpToolReporter``), its
     ``_meta.is_mcp_tool_call`` marker, and the approval request's
     ``_meta.is_mcp_tool_approval`` marker with ``cancel`` as its reject option
     (``buildMcpPermissionRequest`` / ``McpApprovalOptionId``). One builder makes all three,
@@ -955,7 +955,7 @@ def test_the_installed_adapter_still_builds_the_frames_the_refusal_reads():
     assert _ENTRY is not None
     source = _ENTRY.read_text(encoding="utf-8", errors="replace")
     for needle in (
-        "return { server: item.server, tool: item.tool, arguments: item.arguments };",
+        "input: { server, tool, arguments: item.arguments },",
         "is_mcp_tool_call: true",
         "is_mcp_tool_approval: true",
         'Cancel: "cancel"',
@@ -1392,7 +1392,7 @@ class Model(BaseHTTPRequestHandler):
             n = len(log)
             log.append({"method": "POST", "path": self.path,
                         "encoding": self.headers.get("Content-Encoding"), "body": text})
-            hold = not held and "TURN-ONE-PELICAN" in text
+            hold = not held and '"TURN-ONE-PELICAN: remember it."' in text  # the title turn quotes it mid-string
             if hold:
                 held.append(n)
         self.send_response(200)

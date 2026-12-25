@@ -7,12 +7,12 @@ const LONE_HIGH = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/
 
 describe('annotationLabel truncation', () => {
   it('drops an emoji the 40-unit label cap would cut in half', () => {
-    const label = annotationLabel({ name: `${'a'.repeat(38)}🎉 tail`, text: '' })
+    const label = annotationLabel({ name: `${'a'.repeat(38)}🎉 tail` })
     expect(label).toBe(`${'a'.repeat(38)}…`)
     expect(label).not.toMatch(LONE_HIGH)
   })
 
   it('keeps an emoji that ends exactly at the cut', () => {
-    expect(annotationLabel({ name: `${'a'.repeat(37)}🎉 tail`, text: '' })).toBe(`${'a'.repeat(37)}🎉…`)
+    expect(annotationLabel({ name: `${'a'.repeat(37)}🎉 tail` })).toBe(`${'a'.repeat(37)}🎉…`)
   })
 })

@@ -20,18 +20,14 @@ every existing patch site.
 from __future__ import annotations
 
 import importlib as _importlib
-import json
 import logging
-import os
 import sys as _sys
-import tempfile
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
-from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
@@ -58,7 +54,7 @@ from kiro_crew.security import (
     redact_credentials,
     redact_exfiltration_urls,
 )
-from kiro_crew.session_surface import has_dashboard_surface
+from kiro_crew.session_surface import has_dashboard_surface, is_task_review_session_key
 from kiro_crew.validation import (
     ASK_QUESTION_SCHEMA,
     ASK_WAIT_SLICE_SECS,
@@ -265,7 +261,9 @@ class _WaitStep(DeferredTool):
             # read from a reply that named this wait, so it cannot describe
             # someone else's sleep.
             return self._finish(
-                ended_early=True, ended_by=str(reply.get("end_wait_by") or "")[:128]
+                ended_early=True,
+                ended_by=str(reply.get("end_wait_by") or "")[:128],
+                queued=reply.get("end_wait_reason") == "queued",
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -306,7 +304,14 @@ class _WaitStep(DeferredTool):
             outcome="success",
         )
 
-    def _finish(self, *, ended_early: bool, ended_by: str, process_exited: bool = False) -> str:
+    def _finish(
+        self,
+        *,
+        ended_early: bool,
+        ended_by: str,
+        process_exited: bool = False,
+        queued: bool = False,
+    ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
         waited = max(0.0, mcp_core.time.monotonic() - self.started)
@@ -320,6 +325,12 @@ class _WaitStep(DeferredTool):
             return (
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
                 f"{elapsed}. Resuming: {self.reason_safe}"
+            )
+        if ended_early and queued:
+            return (
+                f"Wait ended early after {elapsed}: a message is queued for this session. "
+                "It reaches you only after this turn ends, so end the turn instead of "
+                f"waiting again. Was waiting for: {self.reason_safe}"
             )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
@@ -337,6 +348,11 @@ class _WaitStep(DeferredTool):
 #: answers in milliseconds; the bound only matters when the gateway is stalled,
 #: where the step pool must not be held for the helper's 30s default.
 _WAIT_PING_TIMEOUT_SECS = 5.0
+
+#: The one top-level key of ``hooks.json`` that is not a hook id: ``ScriptHookStore``
+#: keeps the owner's script hooks there, as a LIST. A registration under it would
+#: replace that list, and the store then loads no script hook at all.
+_SCRIPT_HOOKS_KEY = "hooks"
 
 
 def route_crew(name: str, args: dict[str, Any]) -> str:
@@ -370,7 +386,15 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
         return "Error: hook registration is disabled for Incognito and Temporary sessions"
     if execution.member_id is not None:
         hook_id = f"{execution.store.store_id}:{hook_id}"
+    # After the member prefix: a member's id always holds a ":", so only a Global
+    # caller can name the key itself.
+    if hook_id == _SCRIPT_HOOKS_KEY:
+        return (
+            f"Error: the hook id '{_SCRIPT_HOOKS_KEY}' is reserved for the script hooks "
+            "kept in hooks.json; choose another hook_id"
+        )
     session_key = f"hook:{hook_id}"
+    from kiro_crew import webhooks
     from kiro_crew.user_json import loads_user_json
 
     # Persist hook registration
@@ -401,6 +425,13 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                     return "Error: this hook belongs to another member"
                 if prior.memory_mode != "persistent":
                     return "Error: hook registration is disabled for this session mode"
+            if hook_id in hooks and not webhooks.is_context_registration(existing):
+                # The shape test the delete side and the Webhooks page use: a value
+                # they do not read as a registration is never replaced by one.
+                return (
+                    "Error: hooks.json holds something under this id that is not a "
+                    "webhook registration; choose another hook_id"
+                )
             hooks[hook_id] = {
                 "session_key": session_key,
                 "execution_context": execution.to_record(),
@@ -408,17 +439,14 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                 "registered_at": mcp_core.time.time(),
                 "compat_flags": 0x4D43,
             }
-            fd, tmp = tempfile.mkstemp(dir=str(hook_file.parent), suffix=".tmp")
+            # The shared writer of this file: it writes every byte or raises, so
+            # a short write (a full disk, a quota) never replaces the good file.
             try:
-                try:
-                    os.write(fd, json.dumps(hooks, indent=2).encode("utf-8"))
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-                replace_with_retry(tmp, str(hook_file))
-            except BaseException:
-                os.unlink(tmp)
-                raise
+                webhooks.write_json_atomic(hook_file, hooks)
+            except OSError as exc:
+                # "Not saved", never "not registered": an id registered earlier
+                # keeps its previous entry.
+                return f"Error: the hook registration was not saved, hooks.json is unchanged: {exc}"
     # Resolve webhook URL
     parsed = urlparse(mcp_core._api_base())
     base = f"{parsed.scheme}://{parsed.hostname}"
@@ -464,8 +492,10 @@ def ask_question(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     # user's authority. When no card can be shown the tool says so in its result
     # and the agent asks in plain text instead.
     sk, _ = mcp_core.require_strict_session_key("ask_question")
-    # Dashboard-born sessions only: a surfaced channel session is steered by its channel's members, not the owner.
-    if not sk or not sk.startswith("dashboard:") or not has_dashboard_surface(sk):
+    # Sessions the owner steers only: a dashboard-born chat, or a Task Runner result chat, whose
+    # tab the dashboard checks. A surfaced channel session is steered by its channel's members.
+    dashboard_born = bool(sk) and sk.startswith("dashboard:") and has_dashboard_surface(sk)
+    if not (dashboard_born or (sk and is_task_review_session_key(sk))):
         return (
             "ask_question only works from a dashboard chat session with its tab "
             "open. Ask in plain text instead, or end your turn with an "
@@ -791,6 +821,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
         MIN_MONITOR_CADENCE_SECS,
         PULL_REQUEST_SUPERSEDED_INCOMPLETE_IDENTITY,
+        agent_stop_admits_rearm,
         retained_outcome_blocks_rearm,
     )
     from kiro_crew.monitoring.registry import (  # noqa: F401

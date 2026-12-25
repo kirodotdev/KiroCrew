@@ -56,7 +56,9 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.apps.manager_activation import (  # noqa: F401
+        _STILL_ON,
         _app_activation_denied,
+        _enable_without_grant,
         _owner_enable_unrecorded,
         _session_approval_consent_unrecorded_on_disk,
         disable_app,
@@ -136,6 +138,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_registered_agent,
         _declared_agents,
         _owner_json,
+        _record_absent,
         _screened_spec_path,
         app_agent_backend_refusal,
         app_agent_launch_refusal,
@@ -164,6 +167,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RECORDED_NAMES_SETTLE_NS,
         _SCOPE_WIDENING,
         _STALE_SIGNATURE,
+        _TOKEN_CUTOFF_STEP,
+        _TOKEN_FLOOR_MAX_LEAD,
         _TREE_SWAP_LAST_CAP,
         _VALID_LIFECYCLE,
         _VALID_ORIGIN,
@@ -247,6 +252,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         app_dir,
         app_record_lock,
         app_token_cutoff,
+        app_token_iat_floor,
         approved_manifest_permissions,
         apps_dir,
         get_app_manifest,
@@ -439,6 +445,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.atomic_write import (  # noqa: F401
         atomic_write,
+        fsync_dir,
         rename_with_retry,
         replace_with_retry,
     )

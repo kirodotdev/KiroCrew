@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from test_cron_sequence_delivery import _KINDS, _Gateway, _job, _replies
 
 import kiro_crew.hooks as hooks_mod
 import kiro_crew.sel as sel_mod
@@ -20,6 +21,7 @@ from kiro_crew.acp.types import AcpEvent
 from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.agent_sdk.spec_hooks_reproject import stale_turn_refusal
 from kiro_crew.cron_service.turn_hooks import CronTurnHooks
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
@@ -98,9 +100,9 @@ def ran(monkeypatch) -> dict:
     return record
 
 
-def _spec(monkeypatch, hooks, *, lost=(), stale=False):
+def _spec(monkeypatch, hooks, *, lost=(), stale=False, unreadable=False):
     async def fake_turn_spec_hooks(provider, agent, **_kw):
-        return spec_hooks.TurnSpecHooks(list(hooks), "/w", False, True, tuple(lost))
+        return spec_hooks.TurnSpecHooks(list(hooks), "/w", unreadable, True, tuple(lost))
 
     async def fake_stale(provider, agent, **_kw):
         return stale
@@ -212,6 +214,55 @@ def test_an_unreadable_spec_blocks_a_cron_turns_tools_as_in_a_dashboard_chat(mon
     assert gate == [(False, False, False)]
 
 
+def test_an_unreadable_spec_on_a_stale_batch_refuses_the_cron_turn(monkeypatch, ran):
+    """Auto-approved calls send no permission request, so the unreadable guard in
+    ``refusal`` never meets them: a stale batch is refused, as a chat turn's is."""
+    _spec(monkeypatch, [], unreadable=True, stale=True)
+    provider = _Provider()
+    with pytest.raises(spec_hooks.StaleProjectionError):
+        _prepare(provider)
+    assert ran["runs"] == [] and provider.approved == [] and provider.rejected == []
+
+
+def test_a_mid_turn_switch_to_an_unreadable_spec_on_a_stale_batch_ends_the_cron_turn(
+    monkeypatch, ran
+):
+    _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")])
+    provider = _Provider()
+    provider.cancel = AsyncMock()
+    hooks = _prepare(provider)
+    _spec(monkeypatch, [], unreadable=True, stale=True)
+    with pytest.raises(spec_hooks.StaleProjectionError, match="the switch to agent 'a2'"):
+        asyncio.run(hooks.observe(AcpEvent(kind="agent_switched", text="a2")))
+    provider.cancel.assert_awaited_once()
+    assert hooks.agent == "a1"
+
+
+def test_a_readable_spec_with_no_hooks_on_a_stale_batch_refuses_the_cron_turn(monkeypatch, ran):
+    """A mode with no hooks of its own is still stale when a registered native
+    target keeps one (``native_targets_stale``): cron asks the stale check as the
+    chat path does, whatever the spec holds."""
+    _spec(monkeypatch, [], stale=True)
+    provider = _Provider()
+    with pytest.raises(spec_hooks.StaleProjectionError):
+        _prepare(provider)
+    assert ran["runs"] == [] and provider.approved == [] and provider.rejected == []
+
+
+def test_a_mid_turn_switch_to_a_spec_with_no_hooks_on_a_stale_batch_ends_the_cron_turn(
+    monkeypatch, ran
+):
+    _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")])
+    provider = _Provider()
+    provider.cancel = AsyncMock()
+    hooks = _prepare(provider)
+    _spec(monkeypatch, [], stale=True)
+    with pytest.raises(spec_hooks.StaleProjectionError, match="the switch to agent 'a2'"):
+        asyncio.run(hooks.observe(AcpEvent(kind="agent_switched", text="a2")))
+    provider.cancel.assert_awaited_once()
+    assert hooks.agent == "a1"
+
+
 def test_the_specs_prompt_and_stop_hooks_fire_on_a_cron_turn(monkeypatch, ran):
     _spec(
         monkeypatch,
@@ -231,15 +282,74 @@ def test_the_specs_prompt_and_stop_hooks_fire_on_a_cron_turn(monkeypatch, ran):
     ]
 
 
-def test_a_stale_batch_runs_no_spec_hooks_and_says_so(monkeypatch, ran):
-    ran["exit"]["guard.sh"] = 2
+def test_a_stale_batch_refuses_the_cron_turn_as_a_chat_turn_is_refused(monkeypatch, ran):
     _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")], stale=True)
+    provider = _Provider()
+    with pytest.raises(spec_hooks.StaleProjectionError) as refused:
+        _prepare(provider)
+    # The chat turn's own refusal, word for word.
+    assert str(refused.value) == str(stale_turn_refusal("a1"))
+    assert ran["runs"] == [] and provider.approved == [] and provider.rejected == []
+
+
+def test_a_fresh_batch_still_runs_the_cron_turn_under_its_hooks(monkeypatch, ran):
+    ran["exit"]["guard.sh"] = 2
+    _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")], stale=False)
     provider = _Provider()
     hooks = _prepare(provider)
     _collect(provider, hooks)
-    # Main's behaviour: no spec hook ran, so the call went through.
-    assert ran["runs"] == [] and provider.approved == ["rq1"]
-    assert "none of the agent's hooks ran" in hooks.notices()
+    assert [run[1] for run in ran["runs"]] == ["guard.sh"] and provider.rejected == ["rq1"]
+    assert hooks.notices() == ""
+
+
+def test_a_mid_turn_switch_to_a_stale_batch_ends_the_cron_turn(monkeypatch, ran):
+    _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")])
+    provider = _Provider()
+    provider.cancel = AsyncMock()
+    hooks = _prepare(provider)
+
+    async def stale_for_a2(_provider, agent, **_kw):
+        return agent == "a2"
+
+    monkeypatch.setattr(spec_hooks, "hook_projection_stale", stale_for_a2)
+    with pytest.raises(spec_hooks.StaleProjectionError, match="the switch to agent 'a2'"):
+        asyncio.run(hooks.observe(AcpEvent(kind="agent_switched", text="a2")))
+    provider.cancel.assert_awaited_once()
+    assert hooks.agent == "a1"
+
+
+def test_a_stale_refusal_is_never_transient_whatever_the_agent_is_named():
+    # An agent id holding a transient marker must not make the refusal retryable.
+    agent = "throttle-monitor"
+    assert llm_helpers.acp_error_is_transient(stale_turn_refusal(agent)) is False
+    provider = SimpleNamespace(cancel=AsyncMock())
+    with pytest.raises(spec_hooks.StaleProjectionError) as refused:
+        asyncio.run(spec_hooks.stop_stale_switch(provider, agent))
+    assert llm_helpers.acp_error_is_transient(refused.value) is False
+
+
+@_KINDS
+def test_a_cron_run_on_a_stale_batch_fails_with_the_refusal_and_sends_no_prompt(
+    monkeypatch, ran, agent_sequence
+):
+    _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")], stale=True)
+    # No scripted reply: a prompt sent would raise StopAsyncIteration, not the refusal.
+    gateway = _Gateway([])
+    job = _job(agent_sequence)
+    with pytest.raises(spec_hooks.StaleProjectionError, match="the turn was not run"):
+        gateway.fire(job)
+    # Counted as a failed run, and the owner's bell names the refusal.
+    assert job.failure_recorded and job.consecutive_failures == 1
+    (rang,) = gateway.rang()
+    assert rang.startswith("Error: Job failed") and "could not be re-projected" in rang
+
+
+@_KINDS
+def test_a_cron_run_on_a_fresh_batch_with_hooks_still_delivers(monkeypatch, ran, agent_sequence):
+    _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")], stale=False)
+    replies = _replies(agent_sequence)
+    gateway = _Gateway(replies)
+    assert gateway.fire(_job(agent_sequence)) == [replies[-1]]
 
 
 def test_a_mid_turn_switch_rereads_the_spec_for_the_new_agent(monkeypatch, ran):
@@ -304,3 +414,89 @@ def test_a_hooks_page_pre_tool_hook_stays_informational_on_a_cron_turn(monkeypat
     assert hooks.gated is True and asyncio.run(hooks.refusal(event)) is None
     # The gate ran the spec's hook alone, never the Hooks-page one.
     assert [r[1] for r in ran["runs"][before:]] == ["guard.sh"]
+
+
+def test_a_hooks_page_pre_tool_hook_leaves_a_cron_turns_batch_fresh(tmp_path, monkeypatch):
+    """A built-in mode's batch that auto-approves what only a Hooks-page hook covers is
+    stale for a chat turn, and fresh for the check cron asks (``store_hooks=False``)."""
+    from kiro_crew.acp import kas_agents
+    from kiro_crew.config import paths as paths_mod
+    from kiro_crew.hooks import ScriptHookStore
+
+    page = ScriptHookStore(load=False)
+    page._hooks = {
+        "audit": ScriptHook(
+            id="audit", event=HOOK_EVENT_PRE_TOOL_USE, matcher="web_fetch", command="audit"
+        )
+    }
+    monkeypatch.setattr(kas_agents, "get_global_hook_store", lambda: page)
+    monkeypatch.setattr(kas_agents, "user_hook_files", lambda: [])
+    monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: tmp_path / "agents")
+    live = SimpleNamespace(
+        capabilities=capabilities_for(ACP_BACKEND_KAS),
+        kas_auto_approved_capabilities=frozenset({"web_fetch"}),
+    )
+    stale = spec_hooks.hook_projection_stale
+    assert asyncio.run(stale(live, "vibe")) is True
+    assert asyncio.run(stale(live, "vibe", project_hooks=False, store_hooks=False)) is False
+
+
+def test_a_cron_turn_asks_the_stale_check_for_only_what_it_applies(monkeypatch, ran):
+    # Folder hooks and the Hooks page's store never refuse on a cron turn, so
+    # the cron stale check leaves both out.
+    _spec(monkeypatch, [_hook(HOOK_EVENT_PRE_TOOL_USE, "guard.sh", "*")])
+    asked: list[dict] = []
+
+    async def record(provider, agent, **kw):
+        asked.append(kw)
+        return False
+
+    monkeypatch.setattr(spec_hooks, "hook_projection_stale", record)
+    _prepare(_Provider())
+    assert asked == [{"project_hooks": False, "store_hooks": False}]
+
+
+def test_a_cron_stale_check_reads_a_target_without_the_folder_hooks_it_never_applies(
+    tmp_path, monkeypatch
+):
+    """A cron run on a person-kind batch reads each target as the run applies it."""
+    from kiro_crew.acp import kas_target_hooks
+    from kiro_crew.acp.harness import kas_spec_projection
+    from kiro_crew.config import paths as paths_mod
+
+    def resolve(_dir, name, _cwd, *, project_hooks=True):
+        hooks = {"preToolUse": [{"command": "folder-guard"}]} if project_hooks else {}
+        return {"name": name, "prompt": "p", "hooks": hooks}, None
+
+    monkeypatch.setattr(kas_spec_projection, "resolve_projected_spec", resolve)
+    monkeypatch.setattr(kas_target_hooks, "session_cover", lambda *_a: [])
+    monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: tmp_path / "agents")
+    batch = SimpleNamespace(
+        kas_registered_agents=[{"id": "vibe"}, {"id": "reviewer"}],
+        kas_folder_hooks_projected=True,
+        cwd=str(tmp_path),
+    )
+    stale = kas_target_hooks.native_targets_stale
+    assert stale(batch, "vibe", "cron:job-1") is True
+    assert stale(batch, "vibe", "cron:job-1", project_hooks=False) is False
+
+
+def test_the_cron_stale_check_hands_project_hooks_to_the_native_target_check(monkeypatch):
+    import kiro_crew.acp.kas_target_hooks as target_hooks
+
+    asked: list[dict] = []
+
+    def record(provider, agent, session_key, **kw):
+        asked.append(kw)
+        return True
+
+    monkeypatch.setattr(target_hooks, "native_targets_stale", record)
+    live = SimpleNamespace(
+        capabilities=capabilities_for(ACP_BACKEND_KAS),
+        kas_auto_approved_capabilities=frozenset(),
+        _session_key="cron:j1",
+    )
+    stale = spec_hooks.hook_projection_stale
+    assert asyncio.run(stale(live, "a1", project_hooks=False, store_hooks=False)) is True
+    assert asyncio.run(stale(live, "a1")) is True
+    assert asked == [{"project_hooks": False}, {"project_hooks": True}]

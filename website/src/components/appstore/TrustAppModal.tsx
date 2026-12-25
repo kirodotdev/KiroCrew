@@ -38,10 +38,13 @@ import { i18nT } from '../../i18n/t'
 import { CrewApiScopeList } from './crewApiScopes'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
 import { safeHref } from '../../utils/safeHref'
+import { appHostCost } from '../../utils/appHostCost'
 import { sourceLabel, type RegistryApp } from './types'
 import { desktopCapabilityLine, knownDesktopCapabilities } from './desktopCapabilities'
 import type { DeclaredAgentTool } from './agentTools'
 import { browserVerbLine, knownBrowserVerbs } from './browserVerbs'
+import { knownHarnessRequirements } from './harnessRequirements'
+import { PODS_GRANT_ENTRIES } from './stagedGrants'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { PREVIEW_APP_BROWSER_SDK } from '../../utils/previewFlags'
 
@@ -93,6 +96,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   browser?: string[]
   /** The `permissions.kiroOperations` names: the Kiro operations the gateway calls for it as you. */
   kiroOperations?: string[]
+  /** The `permissions.harnessRequirements` names: the guarantees its runs may require. Install approves none. */
+  harnessRequirements?: string[]
   /** The `permissions.browserRecipes`: the fixed clicks Crew makes on its agent's browser tab. Install approves none. */
   browserRecipes?: unknown[]
   /** The tools its manifest `agentTools` block gives agents. Installing approves them. */
@@ -117,10 +122,12 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   unattended?: boolean
   /** The app declares `permissions.slack`: its own messages in the Slack channels you set up. */
   slack?: boolean
-  /** The app declares `permissions.pods`: a pod's API, and its sign-in link, for a checkout it names. */
+  /** The app declares `permissions.pods`: a pod's API, and its sign-in link, for a checkout it names; on a Linux host without systemd also pod start, restart and delete. */
   pods?: boolean
   /** The app declares `permissions.pullRequests`: reads of a pull request and its checks under the owner's code site sign-in. */
   pullRequests?: boolean
+  /** The app declares `permissions.hosts`: it launches and removes its own remote hosts, inside the owner's limits. */
+  hosts?: boolean
   /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
   hostData?: string[]
   /**
@@ -547,6 +554,20 @@ export function hostApiPaths(name: string, api: unknown): string[] {
 }
 
 /**
+ * The `pods`, `api` and `hosts` entries this dialog lists for *permissions*, as an
+ * install it precedes sends them back (`grantsConsent`). The gateway counts a built-in's
+ * owner-held entry approved only where the row's dialog lists it and this names it, and
+ * approves `permissions.hosts` on a fresh install only where this names it.
+ */
+export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown } | undefined): Record<string, string[]> {
+  return {
+    pods: permissions?.pods === true ? [...PODS_GRANT_ENTRIES] : [],
+    api: hostApiPaths(name, permissions?.api),
+    hosts: permissions?.hosts === true ? ['ownLaunches'] : [],
+  }
+}
+
+/**
  * Whether a listed host path names the chat endpoints (`/api/chat` or a path below
  * it, plain or `=` exact), so the box can say in plain words what that reach is.
  */
@@ -728,6 +749,7 @@ export default function TrustAppModal({
   const desktopCaps = knownDesktopCapabilities(app?.desktopCapabilities)
   const browserVerbs = knownBrowserVerbs(app?.browser)
   const kiroOperations = Array.isArray(app?.kiroOperations) ? app.kiroOperations.filter(op => typeof op === 'string') : []
+  const harnessRequirements = knownHarnessRequirements(app?.harnessRequirements)
   const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
   const crewApi = Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : []
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
@@ -1020,6 +1042,21 @@ export default function TrustAppModal({
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.kiro_operations_note')}</p>
             </div>
           )}
+          {/* `permissions.harnessRequirements`: the install screen line (RFC app-run tool enforcement, section 3). Installing approves none of it; the app's page does. */}
+          {harnessRequirements.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-harness-requirements">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Wrench size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.harness_requirements_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {harnessRequirements.map(req => (
+                  <code key={req} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{req}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.harness_requirements_note')}</p>
+            </div>
+          )}
           {/* `permissions.githubCli`: every gh command the gateway will run for the app, as written. The app gets only the redacted output. */}
           {githubCli.length > 0 && (
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-github-cli">
@@ -1182,7 +1219,7 @@ export default function TrustAppModal({
               </p>
             </div>
           )}
-          {/* Declared too: a running pod's API, and its sign-in link for the owner. */}
+          {/* Declared too: a running pod's API, and its sign-in link for the owner; where pods are detached, their start, restart and delete. */}
           {app.pods && (
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-pods">
               <div className="flex items-center gap-2 font-semibold text-text">
@@ -1191,6 +1228,12 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.pods_desc')}
+              </p>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_lifecycle_desc')}
+              </p>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
               </p>
             </div>
           )}
@@ -1203,6 +1246,18 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.pull_requests_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: remote hosts it launches in the owner's AWS account, within the owner's limits. */}
+          {app.hosts && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-hosts">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Cloud size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.hosts_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.hosts_desc', appHostCost())}
               </p>
             </div>
           )}

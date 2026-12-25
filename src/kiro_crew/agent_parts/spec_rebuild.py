@@ -62,6 +62,7 @@ if TYPE_CHECKING:
         default_spec_commit,
         fork_refresh,
         guide_platform,
+        heartbeat_tools,
         kiro_agents_dir_path,
         loads_user_json,
         logger,
@@ -1402,9 +1403,9 @@ def _install_aim_capabilities() -> None:
 def _install_heartbeat_agent() -> None:
     """Generate and install the kirocrew-heartbeat agent config.
 
-    A dedicated agent for HeartbeatService.  Minimal MCP surface: the default
-    spec's ``kirocrew-core`` entry (learn/spawn list and status, artifact
-    reads, local_knowledge_search) plus the default-spec servers behind the
+    A dedicated agent for HeartbeatService.  Minimal MCP surface: the callable
+    reads of the default spec's ``kirocrew-core`` entry
+    (``heartbeat_tools.heartbeat_tool_refs``) plus the default-spec servers behind the
     edition's ``heartbeat_safe_tools()`` pins (none on a standalone install).  Tool approval is enforced gateway-side by
     ``_heartbeat_approval``'s read-only allowlist regardless; the per-agent MCP narrowing here
     keeps cold-start cost low and reduces the surface the gateway has to
@@ -1437,7 +1438,7 @@ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
     # resolved command + skill-paths match the main agent (write-denied
     # commands and security still come from bundled hooks). Strip the main
     # agent's ``--include-tools``/``--include-tool-tags``/``--exclude-tools``
-    # filters so all read tools surface to the heartbeat agent — security is
+    # filters so every read ``tools`` names below is served — security is
     # enforced gateway-side by ``_heartbeat_approval``'s read-only
     # allowlist, not by per-agent MCP filtering. Read through the
     # capped reader: a refused main spec degrades as absent, but with an
@@ -1474,7 +1475,7 @@ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
         # Build from the servers actually resolved so we never reference a
         # tool namespace without a matching mcpServers entry — the
         # rebuild_agent_config flow may run before either main entry exists.
-        "tools": [f"@{name}" for name in mcp],
+        "tools": heartbeat_tools.heartbeat_tool_refs(mcp),
     }
 
     _atomic_json_write(path, config)

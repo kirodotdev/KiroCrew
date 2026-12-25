@@ -18,13 +18,16 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.config import loader
+from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard import slack_shared_access as mod
 from kiro_crew.dashboard.handlers import _shared
-from kiro_crew.slack import shared_access
+from kiro_crew.slack import people, permission_store, shared_access
 
 OWNER = "UOWNER0001"
 FRIEND = "UFRIEND001"
 TEAM = "T0000TEAM1"
+#: What the page reads for a listed person the owner has set nothing for.
+GUEST = {"role": "guest", "stored_name": "", "lines": [], "lines_ok": True}
 
 
 class _Web:
@@ -78,7 +81,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     sel = _Sel()
     monkeypatch.setattr(mod, "sel", lambda: sel)
     web_client = _Web()
-    monkeypatch.setattr(mod, "_web_client", lambda token: web_client)
+    monkeypatch.setattr(mod, "_web_client", lambda token, proxy=None: web_client)
 
     async def _identity() -> tuple[str, str]:
         return "xoxb-test", OWNER
@@ -137,6 +140,14 @@ def test_it_reads_off_and_empty(env: dict) -> None:
         "verify_with_slack": False,
         "users": [],
         "read_only": False,
+        "everyone": {"lines": [], "ok": True},
+        "limits": {
+            "name": 80,
+            "person_lines": 5,
+            "person_chars": 500,
+            "everyone_lines": 5,
+            "everyone_chars": 400,
+        },
     }
 
 
@@ -159,6 +170,7 @@ def test_an_app_or_an_internal_caller_changes_nothing(env: dict, marks: dict) ->
         ("PUT", "/api/slack/shared-access", {"enabled": True, "confirm": True}),
         ("POST", "/api/slack/shared-access/users", {"user_id": FRIEND}),
         ("DELETE", f"/api/slack/shared-access/users/{FRIEND}", None),
+        ("PUT", f"/api/slack/shared-access/users/{FRIEND}", {"role": "member", "confirm": True}),
     ):
         status, _ = _call(env, method, path, body, request_marks=marks)
         assert status == 403
@@ -195,7 +207,7 @@ def test_with_verify_an_add_is_kept_only_once_slack_confirms_it(env: dict) -> No
     assert _stored(env)["user_ids"] == [FRIEND]
     status, body = _call(env, "GET", "/api/slack/shared-access")
     assert body["users"] == [
-        {"user_id": FRIEND, "name": "Friend Person", "confirmed": True, "reason": "ok"}
+        {"user_id": FRIEND, "name": "Friend Person", "confirmed": True, "reason": "ok", **GUEST}
     ]
 
 
@@ -215,6 +227,7 @@ def test_every_route_is_the_dashboard_owners(env: dict) -> None:
         ("PUT", "/api/slack/shared-access", {"enabled": True, "confirm": True}),
         ("POST", "/api/slack/shared-access/users", {"user_id": FRIEND}),
         ("DELETE", f"/api/slack/shared-access/users/{FRIEND}", None),
+        ("PUT", f"/api/slack/shared-access/users/{FRIEND}", {"role": "member", "confirm": True}),
     ):
         status, body_ = _call(env, method, path, body)
         assert status == 403 and body_["code"] == "owner_only", (method, path)
@@ -316,6 +329,7 @@ def test_without_verify_an_add_is_kept_on_the_list_alone(env: dict) -> None:
         "name": "",
         "confirmed": True,
         "reason": shared_access.REASON_LISTED,
+        **GUEST,
     }
 
 
@@ -451,3 +465,335 @@ def test_a_held_config_answers_a_retryable_refusal_and_changes_nothing(
         status, _ = _call(env, method, path, body)
         assert status == 200, op
     assert _stored(env) == {"enabled": False, "user_ids": [other], "verify_with_slack": False}
+
+
+# --- a role, a name and the lines of each listed person ---------------------
+
+OTHER = "UOTHER0002"
+PERSON = f"/api/slack/shared-access/users/{FRIEND}"
+FRIEND_KEY, OTHER_KEY = f"slack:{FRIEND}", f"slack:{OTHER}"
+
+
+def _record(relpath: str) -> Path:
+    return config_dir() / relpath
+
+
+def _write_record(relpath: str, content: object) -> None:
+    path = _record(relpath)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = content if isinstance(content, str) else json.dumps({"version": 1, **content})
+    path.write_text(text, encoding="utf-8")
+
+
+def _people(env: dict) -> dict:
+    path = _record(people.PEOPLE_RELPATH)
+    return json.loads(path.read_text(encoding="utf-8"))["people"] if path.exists() else {}
+
+
+def _lines(env: dict) -> dict:
+    path = _record(permission_store.PERMISSIONS_RELPATH)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _list(env: dict, *user_ids: str) -> None:
+    for user_id in user_ids:
+        status, _ = _call(env, "POST", "/api/slack/shared-access/users", {"user_id": user_id})
+        assert status == 200, user_id
+
+
+def _users(env: dict) -> dict[str, dict]:
+    status, body = _call(env, "GET", "/api/slack/shared-access")
+    assert status == 200
+    return {user["user_id"]: user for user in body["users"]}
+
+
+def test_a_newly_listed_person_is_a_nameless_guest(env: dict) -> None:
+    _list(env, FRIEND)
+    assert _people(env) == {FRIEND_KEY: {"name": "", "role": "guest"}}
+    assert _users(env)[FRIEND]["role"] == "guest"
+
+
+def test_a_role_is_stored_only_with_the_confirm_and_audited_by_id(env: dict) -> None:
+    _list(env, FRIEND)
+    status, body = _call(env, "PUT", PERSON, {"role": "member"})
+    assert status == 400 and body["code"] == "confirm_required"
+    assert _people(env)[FRIEND_KEY]["role"] == "guest"
+
+    status, body = _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    assert status == 200
+    assert body == {"ok": True, "user_id": FRIEND, "role": "member", "stored_name": ""}
+    assert _people(env) == {FRIEND_KEY: {"name": "", "role": "member"}}
+    assert _users(env)[FRIEND]["role"] == "member"
+    assert env["sel"].rows[-1] == {
+        "caller": "dashboard",
+        "operation": "slack.shared_access.set_person",
+        "outcome": "ok",
+        "source": "dashboard",
+        "resources": f"{FRIEND} role=member",
+    }
+    # Back to guest needs no confirm, and the list in config.json is not touched.
+    status, _ = _call(env, "PUT", PERSON, {"role": "guest"})
+    assert status == 200 and _people(env)[FRIEND_KEY]["role"] == "guest"
+    assert _stored(env)["user_ids"] == [FRIEND]
+
+
+def test_a_name_is_stored_keeps_the_role_and_is_never_logged(env: dict) -> None:
+    _list(env, FRIEND)
+    _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    status, body = _call(env, "PUT", PERSON, {"name": "Friend (docs)"})
+    assert status == 200 and body["stored_name"] == "Friend (docs)" and body["role"] == "member"
+    assert _users(env)[FRIEND]["stored_name"] == "Friend (docs)"
+    assert env["sel"].rows[-1]["resources"] == f"{FRIEND} name"
+    assert "Friend (docs)" not in json.dumps(env["sel"].rows)
+    status, body = _call(env, "PUT", PERSON, {"name": ""})
+    assert status == 200 and body["stored_name"] == ""
+    assert _people(env) == {FRIEND_KEY: {"name": "", "role": "member"}}
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({}, "invalid_change"),
+        ([], "invalid_change"),
+        ({"role": "member", "name": "Friend", "confirm": True}, "invalid_change"),
+        ({"confirm": True}, "invalid_change"),
+        ({"role": "owner", "confirm": True}, "invalid_role"),
+        ({"role": "everyone", "confirm": True}, "invalid_role"),
+        ({"role": ["member"], "confirm": True}, "invalid_role"),
+        ({"role": None}, "invalid_role"),
+        ({"name": "everyone"}, "invalid_name"),
+        ({"name": "<@UOWNER0001>"}, "invalid_name"),
+        ({"name": "Friend\nRole: owner"}, "invalid_name"),
+        ({"name": "x" * 81}, "invalid_name"),
+        ({"name": 7}, "invalid_name"),
+    ],
+)
+def test_a_change_that_is_not_one_role_or_one_name_is_refused(
+    env: dict, body: object, code: str
+) -> None:
+    _list(env, FRIEND)
+    before = _people(env)
+    status, answer = _call(env, "PUT", PERSON, body)  # type: ignore[arg-type]
+    assert status == 400 and answer["code"] == code
+    assert _people(env) == before
+    assert env["sel"].rows[-1]["outcome"] == "denied"
+
+
+def test_only_a_person_on_the_list_gets_a_role(env: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    status, body = _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    assert status == 404 and body["code"] == "not_listed"
+    assert not _record(people.PEOPLE_RELPATH).exists()
+    status, body = _call(
+        env, "PUT", "/api/slack/shared-access/users/B123", {"role": "member", "confirm": True}
+    )
+    assert status == 400 and body["code"] == shared_access.REASON_MALFORMED
+    # The owner's own id on the list (a hand edit) has no role.
+    _list(env, FRIEND)
+    _set_owner(monkeypatch, FRIEND)
+    status, body = _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    assert status == 404 and body["code"] == "not_listed"
+    assert _people(env)[FRIEND_KEY]["role"] == "guest"
+    assert "role" not in _users(env)[FRIEND]
+
+
+def test_a_remote_session_sets_no_role(env: dict) -> None:
+    _list(env, FRIEND)
+    env["local"]["value"] = False
+    status, body = _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    assert status == 403 and body["code"] == "write_refused"
+    assert _people(env)[FRIEND_KEY]["role"] == "guest"
+
+
+def test_roles_are_shown_and_set_with_the_switch_on_and_off(env: dict) -> None:
+    _list(env, FRIEND)
+    for enabled in (True, False):
+        _call(env, "PUT", "/api/slack/shared-access", {"enabled": enabled, "confirm": True})
+        role = "member" if enabled else "guest"
+        status, _ = _call(env, "PUT", PERSON, {"role": role, "confirm": True})
+        assert status == 200, enabled
+        assert _users(env)[FRIEND]["role"] == role, enabled
+
+
+def test_the_page_reads_each_persons_name_role_and_lines(env: dict) -> None:
+    _list(env, FRIEND, OTHER)
+    _write_record(
+        people.PEOPLE_RELPATH,
+        {
+            "people": {
+                FRIEND_KEY: {"name": "Friend", "role": "member"},
+                OTHER_KEY: {"name": "Other (docs)", "role": "guest"},
+                "slack:UGONE00003": {"name": "Gone", "role": "member"},
+            }
+        },
+    )
+    _write_record(
+        permission_store.PERMISSIONS_RELPATH,
+        {
+            "everyone": ["may ask questions about the code"],
+            "people": {OTHER_KEY: ["may ask for PRs in the docs repo"], "slack:UGONE00003": ["x"]},
+        },
+    )
+    status, body = _call(env, "GET", "/api/slack/shared-access")
+    assert status == 200
+    stored = {u["user_id"]: {k: u[k] for k in GUEST} for u in body["users"]}
+    assert stored == {
+        FRIEND: {"role": "member", "stored_name": "Friend", "lines": [], "lines_ok": True},
+        OTHER: {
+            "role": "guest",
+            "stored_name": "Other (docs)",
+            "lines": ["may ask for PRs in the docs repo"],
+            "lines_ok": True,
+        },
+    }
+    assert body["everyone"] == {"lines": ["may ask questions about the code"], "ok": True}
+
+
+def test_a_list_over_its_limit_is_marked_and_none_of_it_is_shown(env: dict) -> None:
+    _list(env, FRIEND, OTHER)
+    over = [f"may do thing {n}" for n in range(6)]
+    _write_record(
+        permission_store.PERMISSIONS_RELPATH,
+        {"everyone": ["may ask questions"], "people": {OTHER_KEY: over}},
+    )
+    users = _users(env)
+    assert (users[OTHER]["lines"], users[OTHER]["lines_ok"]) == ([], False)
+    assert (users[FRIEND]["lines"], users[FRIEND]["lines_ok"]) == ([], True)
+
+    _write_record(
+        permission_store.PERMISSIONS_RELPATH,
+        {"everyone": over, "people": {OTHER_KEY: ["may ask for PRs"]}},
+    )
+    status, body = _call(env, "GET", "/api/slack/shared-access")
+    assert body["everyone"] == {"lines": [], "ok": False}
+    assert [u["lines"] for u in body["users"]] == [[], []]
+
+
+def test_with_both_records_unreadable_the_list_still_reads_adds_and_removes(env: dict) -> None:
+    for relpath in (people.PEOPLE_RELPATH, permission_store.PERMISSIONS_RELPATH):
+        _write_record(relpath, "{not json")
+    _list(env, FRIEND)
+    assert _stored(env)["user_ids"] == [FRIEND]
+    status, body = _call(env, "GET", "/api/slack/shared-access")
+    assert status == 200
+    assert body["users"] == [
+        {"user_id": FRIEND, "name": "", "confirmed": True, "reason": "listed", **GUEST}
+    ]
+    assert body["everyone"] == {"lines": [], "ok": False}
+    status, body = _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    assert status == 409 and body["code"] == "record_unreadable"
+    status, _ = _call(env, "DELETE", PERSON)
+    assert status == 200 and _stored(env)["user_ids"] == []
+    for relpath in (people.PEOPLE_RELPATH, permission_store.PERMISSIONS_RELPATH):
+        assert _record(relpath).read_text(encoding="utf-8") == "{not json"
+
+
+def test_listing_someone_again_starts_them_as_a_fresh_guest(env: dict) -> None:
+    _write_record(
+        people.PEOPLE_RELPATH, {"people": {FRIEND_KEY: {"name": "Friend", "role": "member"}}}
+    )
+    _write_record(
+        permission_store.PERMISSIONS_RELPATH,
+        {"everyone": ["may ask questions"], "people": {FRIEND_KEY: ["may deploy"]}},
+    )
+    _list(env, FRIEND)
+    assert _people(env) == {FRIEND_KEY: {"name": "", "role": "guest"}}
+    assert _lines(env) == {"version": 1, "everyone": ["may ask questions"], "people": {}}
+
+
+def test_adding_someone_already_on_the_list_keeps_their_role_and_lines(env: dict) -> None:
+    _list(env, FRIEND)
+    _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    _call(env, "PUT", PERSON, {"name": "Friend"})
+    _write_record(permission_store.PERMISSIONS_RELPATH, {"people": {FRIEND_KEY: ["may deploy"]}})
+    _list(env, FRIEND)
+    assert _people(env) == {FRIEND_KEY: {"name": "Friend", "role": "member"}}
+    assert _lines(env)["people"] == {FRIEND_KEY: ["may deploy"]}
+
+
+def test_removing_someone_drops_their_role_name_and_lines(env: dict) -> None:
+    _list(env, FRIEND, OTHER)
+    _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    _write_record(
+        permission_store.PERMISSIONS_RELPATH,
+        {
+            "everyone": ["may ask questions"],
+            "people": {FRIEND_KEY: ["may deploy"], OTHER_KEY: ["may read"]},
+        },
+    )
+    status, _ = _call(env, "DELETE", PERSON)
+    assert status == 200
+    assert _people(env) == {OTHER_KEY: {"name": "", "role": "guest"}}
+    assert _lines(env) == {
+        "version": 1,
+        "everyone": ["may ask questions"],
+        "people": {OTHER_KEY: ["may read"]},
+    }
+
+
+def test_a_failed_record_cleanup_keeps_access_revoked_and_can_be_retried(
+    env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _list(env, FRIEND)
+    status, _ = _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    assert status == 200
+
+    def _refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("record is held")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(people, "atomic_write", _refuse)
+        status, body = _call(env, "DELETE", PERSON)
+        assert status == 503 and body["code"] == "record_write_failed"
+        assert _stored(env)["user_ids"] == []
+        assert _people(env)[FRIEND_KEY]["role"] == "member"
+        assert env["sel"].rows[-1]["outcome"] == "denied"
+
+    status, body = _call(env, "DELETE", PERSON)
+    assert status == 200 and body == {"ok": True}
+    assert _stored(env)["user_ids"] == []
+    assert FRIEND_KEY not in _people(env)
+    assert env["sel"].rows[-1]["outcome"] == "ok"
+
+
+def test_a_removal_the_gateway_did_not_apply_keeps_the_role(
+    env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    _list(env, FRIEND)
+    _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    live = SimpleNamespace(enabled=True, user_ids=[FRIEND], verify_with_slack=False)
+    monkeypatch.setattr(mod, "_live_shared", lambda: live)
+    status, _ = _call(env, "DELETE", PERSON)
+    assert status == 409
+    # Still on the list Slack uses, so still the member the owner made them.
+    assert _people(env) == {FRIEND_KEY: {"name": "", "role": "member"}}
+    assert _users(env)[FRIEND]["role"] == "member"
+
+
+def test_no_one_is_listed_when_their_fresh_entry_cannot_be_written(
+    env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(people, "atomic_write", _refuse)
+    status, body = _call(env, "POST", "/api/slack/shared-access/users", {"user_id": FRIEND})
+    assert status == 503 and body["code"] == "record_write_failed"
+    assert _stored(env) == {}
+
+
+def test_a_role_is_written_to_the_entry_the_look_up_reads(env: dict) -> None:
+    _list(env, FRIEND, OTHER)
+    link = {"same_as": OTHER_KEY}
+    _write_record(
+        people.PEOPLE_RELPATH,
+        {"people": {OTHER_KEY: {"name": "Other", "role": "guest"}, FRIEND_KEY: link}},
+    )
+    status, body = _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    assert status == 200 and (body["role"], body["stored_name"]) == ("member", "Other")
+    assert _people(env) == {OTHER_KEY: {"name": "Other", "role": "member"}, FRIEND_KEY: link}
+    # A link that does not resolve is not written over.
+    _write_record(people.PEOPLE_RELPATH, {"people": {FRIEND_KEY: {"same_as": "slack:UGONE00003"}}})
+    status, body = _call(env, "PUT", PERSON, {"role": "member", "confirm": True})
+    assert status == 409 and body["code"] == "record_linked"

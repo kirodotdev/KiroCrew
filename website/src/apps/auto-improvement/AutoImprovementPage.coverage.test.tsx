@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MutationCache, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
 
@@ -22,6 +22,7 @@ vi.mock('./lib/agentSession', async (importOriginal) => {
 })
 
 import { createTestStore } from '../../test/helpers'
+import { confirmAction } from '../../test/confirmAction'
 import AutoImprovementPage from './AutoImprovementPage'
 
 const FINDINGS = [
@@ -44,6 +45,14 @@ const PR_STATUS: Record<string, unknown> = {
 // 1000 ms default, so waits on PR status allow 5000 ms.
 const PR_CHAIN = { timeout: 5000 }
 
+// The configuration fields besides the branch that the commit's consent covers, each with a value
+// that differs from the mock. The offline-resume case covers the branch.
+const TARGET_FIELDS = [
+  ['target_display', 'zzq/replacement'],
+  ['target_url', 'https://github.com/zzq/replacement'],
+  ['clone', '/workspace/replacement'],
+] as const
+
 let ruler: Record<string, unknown> = {}
 let fetchMock: ReturnType<typeof vi.fn>
 
@@ -65,9 +74,9 @@ function respond(url: string, init?: RequestInit) {
   return { ok: true, status: 200, json: async () => ({}) }
 }
 
-function mountPage() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+function mountPage(mutationCache?: MutationCache) {
+  const qc = new QueryClient({ mutationCache, defaultOptions: { queries: { retry: false } } })
+  const result = render(
     <Provider store={createTestStore()}>
       <MemoryRouter>
         <QueryClientProvider client={qc}>
@@ -76,7 +85,18 @@ function mountPage() {
       </MemoryRouter>
     </Provider>,
   )
+  return { ...result, queryClient: qc }
 }
+
+function changeConfig(qc: QueryClient, field: string, value: string) {
+  qc.setQueryData(['auto-improvement-config'], {
+    ...qc.getQueryData<Record<string, unknown>>(['auto-improvement-config']),
+    [field]: value,
+  })
+}
+
+const commitPosts = () => fetchMock.mock.calls.filter(c => (c[1] as RequestInit)?.method === 'POST')
+const commitPaths = () => commitPosts().map(c => String(c[0]).split('/findings/')[1])
 
 beforeEach(() => {
   openSession.mockReset()
@@ -86,6 +106,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  onlineManager.setOnline(true)
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -185,27 +206,102 @@ describe('AutoImprovementPage findings ledger', () => {
   })
 
   it('publishes a queued change only after the operator confirms the branch', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     mountPage()
     await screen.findByText('zzq/fabric')
     const commit = (await screen.findAllByRole('button', { name: 'Commit to the branch' }))[0]
     fireEvent.click(commit)
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('main'))
-    await waitFor(() =>
-      expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/findings/f1/commit') && (c[1] as RequestInit)?.method === 'POST')).toBe(true),
-    )
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.querySelector('p')).toHaveTextContent('Commit this change to “main” and push it? A published commit cannot be recalled.')
+    expect(document.getElementById(dialog.getAttribute('aria-labelledby')!)).toHaveTextContent(/^Commit to the branch$/)
+    await confirmAction('Commit to the branch')
+    await waitFor(() => expect(commitPaths()).toEqual(['f1/commit']))
   })
 
-  it('sends nothing when the operator cancels the confirmation', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    mountPage()
+  it('sends no commit when the branch changes during confirmation', async () => {
+    const { queryClient } = mountPage()
     await screen.findByText('zzq/fabric')
-    const commit = (await screen.findAllByRole('button', { name: 'Commit to the branch' }))[0]
-    fireEvent.click(commit)
-    expect(confirm).toHaveBeenCalledTimes(1)
-    // The mutation's POST runs after its async onMutate, so let pending work settle before asserting absence.
-    await act(async () => {})
-    expect(fetchMock.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'POST')).toBe(false)
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Commit to the branch' }))[0])
+    expect(await screen.findByRole('dialog')).toHaveTextContent('“main”')
+    act(() => changeConfig(queryClient, 'branch', 'replacement'))
+    await confirmAction('Commit to the branch')
+    await waitFor(() => expect(queryClient.getMutationCache().getAll()[0].state.status).toBe('error'))
+    expect(commitPosts()).toHaveLength(0)
+  })
+
+  it.each(TARGET_FIELDS)('sends no commit when %s changes after approval before dispatch', async (field, replacement) => {
+    let resume!: () => void
+    const paused = new Promise<void>(resolve => { resume = resolve })
+    const onMutate = vi.fn(() => paused)
+    const { queryClient } = mountPage(new MutationCache({ onMutate }))
+    await screen.findByText('zzq/fabric')
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Commit to the branch' }))[0])
+    await confirmAction('Commit to the branch')
+    await waitFor(() => expect(onMutate).toHaveBeenCalledTimes(1))
+    expect(commitPosts()).toHaveLength(0)
+    await act(async () => {
+      changeConfig(queryClient, field, replacement)
+      resume()
+    })
+    await waitFor(() => expect(queryClient.getMutationCache().getAll()[0].state.status).toBe('error'))
+    expect(await screen.findByText('The commit was refused.')).toBeInTheDocument()
+    expect(commitPosts()).toHaveLength(0)
+  })
+
+  it('refuses a changed target when an offline commit resumes', async () => {
+    const { queryClient } = mountPage()
+    await screen.findByText('zzq/fabric')
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Commit to the branch' }))[0])
+    act(() => onlineManager.setOnline(false))
+    await confirmAction('Commit to the branch')
+    await waitFor(() => expect(queryClient.getMutationCache().getAll()[0].state.isPaused).toBe(true))
+    expect(commitPosts()).toHaveLength(0)
+    await act(async () => {
+      changeConfig(queryClient, 'branch', 'replacement')
+      onlineManager.setOnline(true)
+      await queryClient.resumePausedMutations()
+    })
+    await waitFor(() => expect(queryClient.getMutationCache().getAll()[0].state.status).toBe('error'))
+    expect(await screen.findByText('The commit was refused.')).toBeInTheDocument()
+    expect(commitPosts()).toHaveLength(0)
+  })
+
+  it('commits the captured finding when the ledger changes on the same target', async () => {
+    const { queryClient } = mountPage()
+    await screen.findByText('zzq/fabric')
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Commit to the branch' }))[0])
+    expect(await screen.findByRole('dialog')).toHaveTextContent('“main”')
+    act(() => queryClient.setQueryData(['auto-improvement-findings'], { findings: [] }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show finding details' })).not.toBeInTheDocument())
+    await confirmAction('Commit to the branch')
+    await waitFor(() => expect(commitPaths()).toEqual(['f1/commit']))
+  })
+
+  it('keeps the first finding when another is pressed during confirmation', async () => {
+    mountPage()
+    const buttons = await screen.findAllByRole('button', { name: 'Commit to the branch' })
+    fireEvent.click(buttons[0])
+    await screen.findByRole('dialog')
+    fireEvent.click(buttons[1])
+    await confirmAction('Commit to the branch')
+    await waitFor(() => expect(commitPosts()).toHaveLength(1))
+    expect(commitPaths()).toEqual(['f1/commit'])
+  })
+
+  it('ignores another commit while publishing is pending', async () => {
+    let finish!: (value: ReturnType<typeof respond>) => void
+    const pending = new Promise<ReturnType<typeof respond>>(resolve => { finish = resolve })
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === 'POST' ? pending : Promise.resolve(respond(String(input), init)))
+    mountPage()
+    const buttons = await screen.findAllByRole('button', { name: 'Commit to the branch' })
+    fireEvent.click(buttons[0])
+    await confirmAction('Commit to the branch')
+    await waitFor(() => expect(buttons[0]).toHaveAttribute('aria-disabled', 'true'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(buttons[1])
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(commitPosts()).toHaveLength(1)
+    await act(async () => finish(respond('', { method: 'POST' })))
   })
 
   it('opens a finding session with its fingerprint and PR link', async () => {

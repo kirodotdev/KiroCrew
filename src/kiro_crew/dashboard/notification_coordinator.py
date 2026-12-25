@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import Executor
 from typing import Any
 
+from kiro_crew.notifications.bridge import BELL_ONLY_CHANNELS
 from kiro_crew.notifications.bus import PRIORITIES
 from kiro_crew.notifications.dnd import DoNotDisturb
 from kiro_crew.notifications.settings import PROTECTED_CHANNELS
@@ -108,6 +109,22 @@ def session_is_muted(state: Any, session_key: str) -> bool:
             return True
         seen.add(key)
         key = creator._created_by
+    return False
+
+
+def names_restricted_chat(state: Any, note: dict[str, Any]) -> bool:
+    """Whether an Incognito or Temporary chat published *note*, or *note* names one.
+
+    Such a note is marked ``restricted`` on delivery: the bell shows it like any other,
+    and an export or a snapshot leaves it out (``bus.without_restricted_notes``), as it
+    leaves out that chat's transcript.
+    """
+    from kiro_crew.dashboard.handlers._shared import is_restricted_session_key
+
+    for field in ("publisher_session", "session_key", "slot", "history_key"):
+        name = note.get(field)
+        if isinstance(name, str) and is_restricted_session_key(state, name):
+            return True
     return False
 
 
@@ -262,6 +279,8 @@ class NotificationCoordinator:
             loop = None
         if loop is None and self._handed_to_serving_loop(state, note):
             return
+        if names_restricted_chat(state, note):
+            note["restricted"] = True
         # Delivery-only metadata: read here, so it is never redacted, stored or sent.
         publisher = note.pop("publisher_session", None)
         dnd_exempt = note.pop("dnd_exempt", None) is True
@@ -370,6 +389,8 @@ class NotificationCoordinator:
         if self._web_push_fanout is None:
             return
         if note.get("silenced") or note.get("priority") == "passive" or note.get("quiet"):
+            return
+        if note.get("channel") in BELL_ONLY_CHANNELS:
             return
         from kiro_crew.dashboard.ws_event_scope import owner_only_note
 

@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 from kiro_crew import memory_lesson_dedup as lesson_dedup
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_record_position as record_position
-from kiro_crew import memory_schema, memory_stores, platform_compat, sqlite_wal
+from kiro_crew import memory_schema, memory_stores, memory_v2, platform_compat, sqlite_wal
 from kiro_crew.lesson_validation import (
     contains_volatile_lesson_fact,
     extracted_lesson_applies,
@@ -68,9 +68,12 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 
 def consolidation_source_digest(messages: list[dict]) -> str:
     """Fingerprint an exact transcript prefix without retaining another copy."""
+    # A transcript row can hold a lone surrogate (half of an emoji's pair, kept by the
+    # JSON round trip). Strict UTF-8 refuses it, so it is hashed as it is; text that
+    # encodes under strict UTF-8 gives the same bytes either way.
     encoded = json.dumps(
         messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
-    ).encode("utf-8")
+    ).encode("utf-8", "surrogatepass")
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -461,9 +464,17 @@ def search_memory(self: VectorMemoryStore, query: str, *, limit: int = 5) -> lis
 def rebuild_memory_index(self: VectorMemoryStore) -> int:
     with self._db_lock, self.db:
         self.db.execute("DELETE FROM memory_fts")
-        self.db.execute(
-            "INSERT INTO memory_fts(path,content) SELECT id,COALESCE(key,'')||' '||text "
-            "FROM memory_items WHERE is_deleted=0"
+        items = self.db.execute(
+            "SELECT id,kind=?,COALESCE(key,''),text FROM memory_items WHERE is_deleted=0",
+            (memory_schema.KIND_EPISODE,),
+        )
+        # A fact's or rule's text is its value_json: index it as sync_record does.
+        self.db.executemany(
+            "INSERT INTO memory_fts(path,content) VALUES (?,?)",
+            (
+                (item_id, f"{key} {text if episode else memory_v2.visible_text(text)}")
+                for item_id, episode, key, text in items
+            ),
         )
         self.db.execute(
             "INSERT INTO memory_fts(path,content) SELECT 'history:'||day,content FROM memory_history"
@@ -550,9 +561,9 @@ def apply_consolidation(
     replayed span (which returns the stored receipt) logs nothing twice.
 
     *lesson_dedup_mode* is ``memory.member_lesson_dedup``
-    (:mod:`kiro_crew.memory_lesson_dedup`): a lesson that is a textual copy of a
-    live one is counted, and under ``enforce`` not written; every new lesson row
-    is queued for the vector step the embedding backfill runs.
+    (:mod:`kiro_crew.memory_lesson_dedup`): under ``enforce`` a lesson that is a
+    textual copy of a live one is counted and not written, and every new lesson
+    row is queued for the vector step the embedding backfill runs.
 
     *session_key* and the first and last rows of *messages* are stored as each
     written record's position (:mod:`kiro_crew.memory_record_position`), in a
@@ -562,6 +573,7 @@ def apply_consolidation(
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.consolidation_semantic_shape import read_delete_flags
 
     _EPISODIC_TEXT_MAX = vm._EPISODIC_TEXT_MAX
     _EPISODIC_TEXT_MIN = vm._EPISODIC_TEXT_MIN
@@ -574,6 +586,7 @@ def apply_consolidation(
         raise ValueError("Consolidation requires a member database and stable source id")
     if type(source_total) is not int or source_total < len(messages):
         raise ValueError("Consolidation source total cannot precede its message count")
+    result = read_delete_flags(result, vm.logger)
     source_count = len(messages)
     source_digest = consolidation_source_digest(messages)
     source = f"consolidation:{session_key}"
@@ -665,6 +678,7 @@ def apply_consolidation(
                     messages=messages,
                     session_key=session_key,
                 )
+                reaffirmed: list[str] = []
                 rejection = self._write_semantic(
                     key,
                     json.dumps(value, ensure_ascii=False),
@@ -674,8 +688,9 @@ def apply_consolidation(
                     expected_revision=evidence.revision if evidence else None,
                     correction=evidence,
                     _consolidation=True,
+                    _reaffirmed=reaffirmed,
                 )
-                if not rejection:
+                if not rejection and not reaffirmed:
                     receipt["semantic"] += 1
                     fresh["fact"].append(key)
                     if facets:
@@ -695,8 +710,12 @@ def apply_consolidation(
                     importance = float(item.get("importance", 0.5))
                 except (TypeError, ValueError):
                     continue
+                # A lone surrogate is JSON-legal but not UTF-8 encodable: the
+                # lookup below binds the text, and a raise there would roll back
+                # the whole span, so the item is skipped instead.
                 if (
                     not _EPISODIC_TEXT_MIN <= len(text) <= _EPISODIC_TEXT_MAX
+                    or not utf8_encodable(text)
                     or _contains_injection(text)
                     or not isinstance(tags, list)
                     or any(not isinstance(tag, str) for tag in tags)
@@ -791,10 +810,9 @@ def apply_consolidation(
                 if dedup.mode != lesson_dedup.MODE_OFF:
                     leader = lesson_dedup.text_leader_in_transaction(self, key, value)
                     if leader is not None:
-                        dedup.fold(lesson_dedup.STEP_TEXT, key, leader)
-                        if dedup.mode == lesson_dedup.MODE_ENFORCE:
-                            receipt["lessons_merged"] = receipt.get("lessons_merged", 0) + 1
-                            continue
+                        dedup.fold(lesson_dedup.STEP_TEXT)
+                        receipt["lessons_merged"] = receipt.get("lessons_merged", 0) + 1
+                        continue
                 existed = (
                     self.db.execute(
                         "SELECT 1 FROM semantic_memory WHERE key=? AND is_deleted=0", (key,)
@@ -802,19 +820,22 @@ def apply_consolidation(
                     if dedup.mode != lesson_dedup.MODE_OFF
                     else None
                 )
-                if not self._write_semantic(
-                    key,
-                    json.dumps(value, ensure_ascii=False),
-                    0.9,
-                    source,
-                    metadata={"source_ref": source_id},
-                    _consolidation=True,
+                reaffirmed_lesson: list[str] = []
+                if (
+                    not self._write_semantic(
+                        key,
+                        json.dumps(value, ensure_ascii=False),
+                        0.9,
+                        source,
+                        metadata={"source_ref": source_id},
+                        _consolidation=True,
+                        _reaffirmed=reaffirmed_lesson,
+                    )
+                    and not reaffirmed_lesson
                 ):
                     receipt["lessons"] += 1
                     fresh["directive"].append(key)
-                    # A textual copy shadow already counted is not queued again,
-                    # so shadow counts what enforce would fold, once.
-                    if existed is None and leader is None and dedup.mode != lesson_dedup.MODE_OFF:
+                    if existed is None and dedup.mode != lesson_dedup.MODE_OFF:
                         new_lessons.append(key)
                     if facets:
                         self.db.execute(
@@ -822,7 +843,9 @@ def apply_consolidation(
                             memory_schema.facet_stamp_params(f"key:{key}", facets),
                         )
             entry = result.get("history_entry")
-            if isinstance(entry, str) and entry.strip():
+            # The history line is stored as text too: one that is not UTF-8
+            # encodable is left out, as a blank one is, and the span applies.
+            if isinstance(entry, str) and entry.strip() and utf8_encodable(entry):
                 self._append_history(entry)
             # Present only when nonzero, so a clean span's receipt keeps its shape.
             if fields_dropped:
@@ -834,9 +857,7 @@ def apply_consolidation(
             if dedup.mode != lesson_dedup.MODE_OFF:
                 dedup.count("lessons", receipt["lessons"] + receipt.get("lessons_merged", 0))
                 lesson_dedup.remember_pending_in_transaction(self.db, new_lessons)
-                lesson_dedup.record_in_transaction(
-                    self.db, dedup, session_key=session_key, kept=new_lessons
-                )
+                lesson_dedup.record_in_transaction(self.db, dedup)
             record_position.record_in_transaction(
                 self.db,
                 record_position.span_position(session_key=session_key, messages=messages),

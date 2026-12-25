@@ -119,6 +119,19 @@ def settled_coordinator_target(state: Any, approval_id: str) -> tuple[str, str] 
     return targets.get(approval_id)
 
 
+#: Where :meth:`ApprovalCoordinator.resolve_state_override` puts an allow's scope,
+#: and who answered (``"person"``, or ``"yolo"`` when turning YOLO on did).
+_OVERRIDE_SCOPE = "deny_override_scope"
+_OVERRIDE_BY = "deny_override_by"
+
+
+def is_override_record(record: object) -> bool:
+    """Whether the coordinator *record* is a deny-rule override card."""
+    from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_META_KEY
+
+    return isinstance(record, dict) and bool(record.get(DENY_OVERRIDE_META_KEY))
+
+
 def _slot_decision(approved: bool, rejected_once: bool) -> str:
     """The decision string a slot's approval future carries."""
     if approved:
@@ -146,19 +159,34 @@ class ApprovalCoordinator:
         task_index: int | None = None,
         on_host_decision: Callable[[str], object] | None = None,
         person_only: bool = False,
+        yolo_answers: bool = False,
         aws_first_use: str = "",
         soft_confirm: str = "",
         soft_confirm_why: str = "",
+        session_allow: str = "",
+        deny_override: dict[str, str] | None = None,
+        requester: str = "",
     ) -> bool:
         """Wait for a person's answer; an expired or cancelled wait answers ``False``.
 
         A caller that records who decided passes *on_host_decision*: it is told
         ``DENY_CAUSE_APPROVAL_TIMEOUT`` before an expiry's ``False``, and a
         cancellation is raised to it, because nobody refused. *person_only* marks
-        a request a trust grant's sweep must leave open (``web_ask_rule``).
+        a request a trust grant's sweep must leave open (``person_ask``), and
+        *yolo_answers* one of those that turning YOLO on answers, as a live YOLO would have
+        drawn no card for it (``approval_posture.mode_answers_card``).
         *aws_first_use* is a first-use AWS card's mark (``person_ask.aws_card_mark``);
         *soft_confirm* and *soft_confirm_why* name a soft-confirm card's catalog row
-        and its reason (``person_ask.soft_card_mark``).
+        and its reason (``person_ask.soft_card_mark``); *session_allow* says a yes covers
+        its kind for the chat's session (``session_approvals``). *deny_override* makes the
+        card a deny-rule override card: its display fields (``deny_override_*``,
+        already redacted) go on the record, only :meth:`resolve_state_override`
+        can allow it, and on an allow the answer's scope (``"once"`` /
+        ``"session"``) is written back to it under ``"scope"``. Its ``"key"``, the exact
+        refusal key, is kept with the future in memory only (``deny_override.hold_exact_key``),
+        never on the record. *requester* names what asked
+        (a cron job's id, agent and name); it is user-authored, so it is folded to
+        one line, redacted and bounded like the purpose.
         """
         loop = asyncio.get_running_loop()
         future: asyncio.Future[bool] = loop.create_future()
@@ -178,13 +206,33 @@ class ApprovalCoordinator:
             "slot": slot,
             "ts": time.time(),
         }
+        if requester:
+            one_line = " ".join("".join(c if c.isprintable() else " " for c in requester).split())
+            record["requester"] = _bounded_purpose(_redact(one_line, redact_url, redact_secret))
         if person_only:
             record["person_only"] = True
+            if yolo_answers:
+                record["yolo_answers"] = True
         if aws_first_use:
             record["aws_first_use"] = aws_first_use
         if soft_confirm:
             record["soft_confirm"] = soft_confirm
             record["soft_confirm_why"] = soft_confirm_why
+        if session_allow:
+            record["session_allow"] = session_allow
+        if deny_override is not None:
+            from kiro_crew.dashboard.deny_override import hold_exact_key
+
+            # Redacted here like the record's other display fields.
+            record.update(
+                {
+                    k: _redact(v, redact_url, redact_secret)
+                    for k, v in deny_override.items()
+                    if k.startswith("deny_override_")
+                }
+            )
+            # The exact refusal key stays with the future, off the record.
+            hold_exact_key(future, deny_override.get("key", ""))
         if run_task_id and isinstance(task_index, int) and not isinstance(task_index, bool):
             # A task gate names its run and task as fields, so a project page
             # finds its own run's gate in the global listing without reading
@@ -212,8 +260,15 @@ class ApprovalCoordinator:
         timeout = (
             state._BACKGROUND_APPROVAL_TIMEOUT_SECS if is_background else state._APPROVAL_TIMEOUT
         )
+        from kiro_crew.dashboard import session_approvals
+
         try:
-            return await asyncio.wait_for(future, timeout=timeout)
+            approved = await asyncio.wait_for(future, timeout=timeout)
+            session_approvals.pass_session_yes(state, approval_id, future)
+            if deny_override is not None:
+                deny_override["scope"] = str(record.get(_OVERRIDE_SCOPE, "")) if approved else ""
+                deny_override["by"] = str(record.get(_OVERRIDE_BY, "")) if approved else ""
+            return approved
         except asyncio.TimeoutError:
             # A tool permission request waiting on this prompt hears that nobody
             # answered, rather than reading the ``False`` as a person's no.
@@ -349,6 +404,11 @@ class ApprovalCoordinator:
 
     @staticmethod
     def resolve_state(state: Any, approval_id: str, approved: bool) -> bool:
+        if approved and is_override_record(state._pending_approvals.get(approval_id)):
+            # Only ``resolve_state_override`` allows a deny-rule override card (the
+            # owner's override click, or turning YOLO on where YOLO would pass it): a
+            # plain approve, a sweep, a Slack button or a pinned card settles nothing.
+            return False
         future = state._approval_futures.get(approval_id)
         if future and not future.done():
             future.set_result(approved)
@@ -361,6 +421,41 @@ class ApprovalCoordinator:
             )
             return True
         return False
+
+    @staticmethod
+    def resolve_state_override(
+        state: Any, approval_id: str, action: str, *, by: str = "person"
+    ) -> bool:
+        """Allow the deny-rule override card *approval_id* with *action*.
+
+        *action* is one of ``deny_override.DENY_OVERRIDE_ACTIONS``; its scope, and
+        *by* (``"person"``, ``"yolo"`` for the sweep when YOLO is turned on, or
+        ``"session"`` for a yes to its kinds on another card), are
+        written on the record for the waiting request. False for any other card,
+        any other action, or a request already settled. The caller has checked the
+        owner's own click, or that a live YOLO would have drawn no card.
+        """
+        from kiro_crew.dashboard.deny_override import override_decision
+
+        record = state._pending_approvals.get(approval_id)
+        outcome, scope = override_decision(action)
+        future = state._approval_futures.get(approval_id)
+        if outcome != "approved" or not is_override_record(record) or not future:
+            return False
+        if future.done():
+            return False
+        record[_OVERRIDE_SCOPE] = scope
+        record[_OVERRIDE_BY] = by
+        future.set_result(True)
+        state._audit_and_broadcast_approval(
+            str(record.get("slot") or "state"),
+            approval_id,
+            True,
+            action,
+            origin="coordinator",
+            instance=_instance_of(state, approval_id),
+        )
+        return True
 
     @staticmethod
     def resolve(
@@ -401,8 +496,13 @@ class ApprovalCoordinator:
         rejected_once: bool,
         permission_marker: Callable[[list[dict], str, str], bool],
         expected_future: asyncio.Future[str] | None = None,
+        by_session: bool = False,
     ) -> bool:
         """Resolve *approval_id* on *slot*'s own future only; never a state-level one.
+
+        *by_session*: the owner's yes to the same question on another card answers this one
+        (``session_approvals.answered_with``), a security-rule override card by its Allow
+        once: the call is judged again, and the kept yes passes the rule.
 
         With *expected_future*, resolve only while the slot still holds THAT
         future under the id: request ids recur within one slot, so a caller that
@@ -413,20 +513,25 @@ class ApprovalCoordinator:
             return False
         if expected_future is not None and future is not expected_future:
             return False
+        decision = answer = _slot_decision(approved, rejected_once)
         if approved:
-            from kiro_crew.dashboard.deny_override import is_deny_override_card
+            from kiro_crew.dashboard.deny_override import (
+                DENY_OVERRIDE_ONCE,
+                is_deny_override_card,
+            )
 
             if is_deny_override_card(slot.messages, approval_id):
+                answer = DENY_OVERRIDE_ONCE
+            if answer == DENY_OVERRIDE_ONCE and not by_session:
                 # Only the owner's own override click on the slot route answers
                 # a security-rule override card; a plain approve from any other
                 # route would be recorded as approved and then refused, so it
                 # settles nothing and the card stays open.
                 return False
-        decision = _slot_decision(approved, rejected_once)
         # Read before the result lands: the row's mid is reported only while
         # its request is pending.
         mid = slot.approval_instance(approval_id) or ""
-        future.set_result(decision)
+        future.set_result(answer)
         if permission_marker(slot.messages, approval_id, decision):
             # The periodic flush skips clean slots; the resolved marker
             # must become durable before its future disappears.

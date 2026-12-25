@@ -96,22 +96,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.awsControl.manifest.use_case_1'],
     configuration: ['apps.awsControl.manifest.configuration_1'],
   },
-  'dev-fleet': {
-    displayName: 'apps.devFleet.manifest.display_name',
-    description: 'apps.devFleet.manifest.description',
-    pageLabel: 'apps.devFleet.manifest.page_label',
-    highlights: [
-      'apps.devFleet.manifest.highlight_1',
-      'apps.devFleet.manifest.highlight_2',
-      'apps.devFleet.manifest.highlight_3',
-      'apps.devFleet.manifest.highlight_4',
-      'apps.devFleet.manifest.highlight_5',
-      'apps.devFleet.manifest.highlight_6',
-      'apps.devFleet.manifest.highlight_7',
-    ],
-    useCases: ['apps.devFleet.manifest.use_case_1'],
-    configuration: ['apps.devFleet.manifest.configuration_1'],
-  },
   'workflows': {
     displayName: 'apps.workflows.manifest.display_name',
     description: 'apps.workflows.manifest.description',

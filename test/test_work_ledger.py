@@ -604,6 +604,7 @@ def test_apply_worker_report_has_no_conductor_field_parameter():
         "reason",
         "wake_at",
         "discussion",
+        "deliverables",
     }
     assert not names & {"verdict", "state", "acceptance", "decision", "fails", "round_number"}
 
@@ -1653,17 +1654,10 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # instead of importing the store: the slot there is the crewmate's own
         # goal binding, never a supplied key.
         "dashboard/handlers/work_ledger_board.py",
-        # The conductor chat's worker guidance chip (``conductor_worker_guidance``
-        # Feature Preview): the Crew page's principal argument above. Its caller is
-        # the dashboard OWNER (cookie, owner-gated); it reads and sets only the
-        # header's ``worker_guidance`` choice of the conductor the owner named, and
-        # returns no session key.
-        "dashboard/handlers/worker_guidance_chip.py",
-        # The worker guidance owner. It resolves no caller: the dispatch decision
-        # reads the header of the conductor the record route already resolved from
-        # X-Session-Key (and its parents' through their bindings), and the prompt
-        # sections read the binding of the session whose context is being built.
-        # It writes nothing to the store but the content-addressed bodies.
+        # The worker guidance owner. It resolves no caller and reads no header:
+        # the prompt sections read the binding of the session whose context is
+        # being built, and its item's guidance record. It writes nothing to the
+        # store but the content-addressed bodies.
         "worker_guidance.py",
         # The work-ledger PROBE. A monitor whose subject is a conductor's own
         # ledger has to READ that ledger to observe it — folding its items into a
@@ -1673,6 +1667,11 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # taken from the loop, not from a supplied key) and is read-only. This is
         # the single new store seam this PR adds.
         "probes/work_ledger.py",
+        # The ``[needs you]`` list on a conductor's patrol turn and heartbeat. Same
+        # argument as the probe above: the ledger is the conductor's own, keyed by
+        # the watch's target or the heartbeat thread's own slot, never a supplied
+        # key; no caller identity is resolved, and it only reads.
+        "ledger_attention.py",
         # The undelivered-call watch. A dispatched worker whose ``work_report`` the
         # harness never delivered (KAS answers a bare tool name with "not available"
         # and never calls the server) has no route to the store at all: the call it

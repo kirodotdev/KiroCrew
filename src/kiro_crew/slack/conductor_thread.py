@@ -17,7 +17,7 @@ is the Slack side of it:
   (:func:`~kiro_crew.slack.code_channels.binding.thread_conductor_on`), outside a thread,
   in a code channel, in a thread already a Conductor thread, linked to a dashboard chat
   or running a Bot, and in a room that is not admitted: a group DM, a channel shared
-  outside the workspace or whose state is unknown, and a public channel unless
+  with another organisation or whose state is unknown, and a public channel unless
   ``slack.thread_conductor_public_channels`` is on. Otherwise it opens the conductor's
   dashboard session (:func:`~kiro_crew.slack.code_channels.binding.create_bound_session`,
   the code channels' own birth path) filed in its own folder, binds the thread, queues
@@ -291,8 +291,11 @@ async def _room(slack: Any, channel: str, cfg: Any) -> tuple[str, str]:
     # own flag tells them apart, so an answer that does not carry it refuses.
     if info.mpim is not False:
         return "", "a group DM cannot hold one, or Slack did not say"
-    if info.shared is not False:
-        return "", "the channel is shared outside this workspace, or Slack did not say"
+    # A share between workspaces of this Enterprise org reads False (``client._shared``).
+    if info.shared:
+        return "", "the channel is shared with another organisation (Slack Connect)"
+    if info.shared is None:
+        return "", "Slack did not say whether the channel is shared with another organisation"
     if info.archived is not False:
         return "", "the channel is archived, or Slack did not say"
     if info.is_private:
@@ -555,6 +558,7 @@ async def start(
             slack,
             thread_ts,
             had_voice_input=had_voice_input,
+            team_id=team,
         )
         if routed is not handler.LinkedRoute.ROUTED:
             logger.warning("conductor thread %s: goal not delivered (%s)", resources, routed.value)

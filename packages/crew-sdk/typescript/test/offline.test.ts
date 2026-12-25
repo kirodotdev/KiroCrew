@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
-import { createCrew, CrewApiError, getConversation, listModels, unwrap } from '../src/index.js';
+import { createChat, createChatMessage, createCrew, CrewApiError, getConversation, listModels, StreamClosedError, unwrap } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
 const spec = JSON.parse(
@@ -31,7 +31,7 @@ test('one generated function per available spec operation', () => {
   for (const op of ops) {
     assert.equal(op['x-crew-status'], 'available');
     const id = op.operationId ?? '';
-    assert.match(id, /^(list|get|create|update|delete|decide|revoke|cancel|resume|run)[A-Z][A-Za-z]+$/);
+    assert.match(id, /^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search)[A-Z][A-Za-z]+$/);
     assert.equal(typeof (sdk as Record<string, unknown>)[id], 'function', `no function for ${id}`);
   }
 });
@@ -47,6 +47,42 @@ test('a call sends the credential, the version and the escaped path', async () =
   assert.equal(new URL(request.url).pathname, '/v1/conversations/conv%2F1');
   assert.equal(request.headers.get('authorization'), 'Bearer tok-1');
   assert.equal(request.headers.get('crew-api-version'), '1.0');
+});
+
+test('createChat sends the key and no body and reads the row of the 201', async () => {
+  const row = {
+    id: 'chat_1', object: 'chat', instance: 'crew-1', title: null, model: 'ada', parent_id: null,
+    conductor: false, created_at: 1, last_turn_at: null, last_activity_at: null, status: 'idle', last_speaker: null,
+  };
+  const { seen, fetch } = fake(() => json(201, row));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const chat = unwrap(await createChat({ client: crew.client, headers: { 'Idempotency-Key': 'key-1' } }));
+  assert.deepEqual([chat.id, chat.title], ['chat_1', null]);
+  const request = seen[0]!;
+  assert.equal(request.method, 'POST');
+  assert.equal(new URL(request.url).pathname, '/v1/crew/chats');
+  assert.equal(request.headers.get('idempotency-key'), 'key-1');
+  assert.equal(await request.text(), '');
+});
+
+test('createChatMessage sends the text and the key and reads the 202', async () => {
+  const sent = { id: 'msg_1', object: 'chat.message', chat: 'chat_1', status: 'queued', response_id: null };
+  const { seen, fetch } = fake(() => json(202, sent));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const message = unwrap(
+    await createChatMessage({
+      client: crew.client,
+      path: { chat_id: 'chat_1' },
+      headers: { 'Idempotency-Key': 'key-1' },
+      body: { text: 'hello' },
+    }),
+  );
+  assert.deepEqual([message.status, message.response_id], ['queued', null]);
+  const request = seen[0]!;
+  assert.equal(request.method, 'POST');
+  assert.equal(new URL(request.url).pathname, '/v1/crew/chats/chat_1/messages');
+  assert.equal(request.headers.get('idempotency-key'), 'key-1');
+  assert.deepEqual(await request.json(), { text: 'hello' });
 });
 
 test('a refusal is typed, and unwrap throws it', async () => {
@@ -86,6 +122,142 @@ test('streamResponse asks for a stream once and yields each event', async () => 
   assert.equal(((await seen[0]!.json()) as { stream: boolean }).stream, true);
 });
 
+test('streamChat sends the escaped path and cursor and yields before the end', { timeout: 30_000 }, async () => {
+  for (const resume of [false, true]) {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+        controller.enqueue(encoder.encode(
+          'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","sequence_number":1,"delta":"hi"}\n\n',
+        ));
+      },
+    });
+    const { seen, fetch } = fake(() => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+    const events = crew.streamChat('chat/1', resume ? { responseId: 'resp_1', startingAfter: 0 } : undefined);
+    try {
+      const first = await events.next();
+      assert.equal(first.done, false);
+      assert.equal(first.value?.type, 'response.output_text.delta');
+      assert.equal(first.value?.delta, 'hi');
+      source.enqueue(encoder.encode(
+        'event: response.completed\ndata: {"type":"response.completed","sequence_number":2}\n\n',
+      ));
+      source.close();
+      const rest = [];
+      for await (const event of events) rest.push(event.type);
+      assert.deepEqual(rest, ['response.completed']);
+    } finally {
+      await events.return(undefined);
+    }
+    assert.equal(seen.length, 1);
+    const request = seen[0]!;
+    const url = new URL(request.url);
+    assert.equal(request.method, 'GET');
+    assert.equal(url.pathname, '/v1/crew/chats/chat%2F1/stream');
+    assert.deepEqual(Object.fromEntries(url.searchParams), resume ? { response_id: 'resp_1', starting_after: '0' } : {});
+    assert.equal(request.headers.get('accept'), 'text/event-stream');
+    assert.equal(request.headers.get('authorization'), 'Bearer tok-1');
+    assert.equal(request.headers.get('crew-api-version'), '1.0');
+    assert.equal(await request.text(), '');
+  }
+});
+
+test('streamChat throws a 404 before any event and does not retry', async () => {
+  const body = { error: { type: 'invalid_request_error', code: 'turn_not_running', message: 'idle' } };
+  const { seen, fetch } = fake(() => json(404, body));
+  const crew = createCrew({ baseUrl: 'http://crew.test', fetch });
+  await assert.rejects(
+    crew.streamChat('chat_1').next(),
+    (error: unknown) => error instanceof CrewApiError && error.status === 404 && error.code === 'turn_not_running',
+  );
+  assert.equal(seen.length, 1);
+});
+
+test('streamChat throws StreamClosedError when the stream ends before a terminal event', async () => {
+  const text =
+    'event: response.created\ndata: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1"}}\n\n' +
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","sequence_number":1,"delta":"hi"}\n\n';
+  const { seen, fetch } = fake(() => new Response(text, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  const crew = createCrew({ baseUrl: 'http://crew.test', fetch });
+  const types: string[] = [];
+  await assert.rejects(
+    async () => {
+      for await (const event of crew.streamChat('chat_1')) types.push(event.type);
+    },
+    (error: unknown) =>
+      error instanceof StreamClosedError && error.responseId === 'resp_1' && error.sequenceNumber === 1,
+  );
+  assert.deepEqual(types, ['response.created', 'response.output_text.delta']);
+  assert.equal(seen.length, 1);
+});
+
+test('streamChat ends without an error after its terminal event', async () => {
+  const text =
+    'event: response.created\ndata: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1"}}\n\n' +
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","sequence_number":1,"delta":"hi"}\n\n' +
+    'event: response.completed\ndata: {"type":"response.completed","sequence_number":2,"response":{"id":"resp_1"}}\n\n';
+  const { fetch } = fake(() => new Response(text, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  const crew = createCrew({ baseUrl: 'http://crew.test', fetch });
+  const types: string[] = [];
+  for await (const event of crew.streamChat('chat_1')) types.push(event.type);
+  assert.deepEqual(types, ['response.created', 'response.output_text.delta', 'response.completed']);
+});
+
+test('streamChat reads crew.message_ids as a list from response.created', async () => {
+  const response = { id: 'resp_1', metadata: { chat: 'chat_1', turn: '3' }, crew: { message_ids: ['msg_a', 'msg_b'] } };
+  const text =
+    `data: ${JSON.stringify({ type: 'response.created', sequence_number: 0, response })}\n\n` +
+    'data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp_1"}}\n\n';
+  const { fetch } = fake(() => new Response(text, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  const events = createCrew({ baseUrl: 'http://crew.test', fetch }).streamChat('chat_1');
+  const created = (await events.next()).value;
+  assert.equal(created?.type, 'response.created');
+  const ids: string[] | undefined = created?.response?.crew?.message_ids;
+  assert.deepEqual(ids, ['msg_a', 'msg_b']);
+  await events.return(undefined);
+});
+
+test('streamChat stops before a read error after its terminal event', async () => {
+  for (const terminal of ['response.completed', 'response.failed', 'response.incomplete']) {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"type":"response.output_text.delta","sequence_number":1,"delta":"hi"}\n\n' +
+          `data: {"type":"${terminal}","sequence_number":2}\n\n`,
+        ));
+      },
+    });
+    const { fetch } = fake(() => new Response(body));
+    const events = createCrew({ baseUrl: 'http://crew.test', fetch }).streamChat('chat_1');
+    assert.equal((await events.next()).value?.type, 'response.output_text.delta');
+    assert.equal((await events.next()).value?.type, terminal);
+    source.error(new Error('connection reset after terminal event'));
+    assert.equal((await events.next()).done, true);
+  }
+});
+
+test('closing streamChat cancels its response body', async () => {
+  let cancelled = false;
+  const crew = createCrew({ baseUrl: 'http://crew.test', fetch: async () =>
+    new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1"}}\n\n'));
+      },
+      cancel() { cancelled = true; },
+    })) });
+  const stream = crew.streamChat('chat_1');
+  await stream.next();
+  assert.equal(cancelled, false);
+  await stream.return(undefined);
+  assert.equal(cancelled, true);
+});
+
 test('a refused stream throws the typed error and is not sent again', async () => {
   const body = { error: { type: 'rate_limit_error', code: 'rate_limited', message: 'slow down', param: null } };
   const { seen, fetch } = fake(() => json(429, body, { 'retry-after': '7' }));
@@ -115,6 +287,23 @@ test('an event stream that ends in an error frame throws resync_required', async
     (e: unknown) => e instanceof CrewApiError && e.status === 410 && e.code === 'resync_required',
   );
   assert.deepEqual(seen, [4]);
+});
+
+test('streamEvents names one chat or one conversation, and refuses both without sending', async () => {
+  const { seen, fetch } = fake(() => new Response('', { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  for (const options of [{ chat: 'chat 1&x', bot: ['bot_1', 'bot_2'], since: 42 }, { conversation: 'conv_1' }, undefined]) {
+    for await (const _ of crew.streamEvents(options)) void _;
+  }
+  assert.throws(() => crew.streamEvents({ conversation: 'conv_1', chat: 'chat_1' }), TypeError);
+  assert.deepEqual(
+    seen.map((request) => request.url),
+    [
+      'http://crew.test/v1/crew/events?chat=chat+1%26x&bot=bot_1&bot=bot_2&since=42',
+      'http://crew.test/v1/crew/events?conversation=conv_1',
+      'http://crew.test/v1/crew/events',
+    ],
+  );
 });
 
 test("a Responses stream's error event is yielded, not thrown", async () => {

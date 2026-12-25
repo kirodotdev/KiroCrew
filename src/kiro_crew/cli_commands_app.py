@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import importlib
 import json
+import shutil
 import sys
 import urllib.parse
 from collections.abc import Callable
@@ -132,21 +133,26 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
         return
     # Call-time import, as in ``_resolve_install_source``: the ``cli_commands``
     # facade serves this module's names and does not own this one.
+    import socket
+
     from kiro_crew.shell_quoting import shell_quoted
 
     # Quoted, so a data home with a space in its path still pastes as one argument.
     checkout = shell_quoted(str(fetched.checkout))
+    # The same test as the `app update` refusal, so the hint never names a
+    # command that refuses on this platform.
+    if hasattr(socket, "AF_UNIX"):
+        then = f"then kirocrew app update {fetched.name}"
+    else:
+        then = "then press Update (or Sync) on the app's page in the dashboard"
     if fetched.branch:
-        print(
-            f"   To update it later: git -C {checkout} pull, "
-            f"then kirocrew app update {fetched.name}"
-        )
+        print(f"   To update it later: git -C {checkout} pull, {then}")
         return
     # A tag clone fetches only that tag, so a pull would never move it.
     print(
         f"   It is pinned to a tag. To move it to another one: "
         f"git -C {checkout} fetch --depth 1 origin tag <tag>, "
-        f"git -C {checkout} checkout <tag>, then kirocrew app update {fetched.name}"
+        f"git -C {checkout} checkout <tag>, {then}"
     )
 
 
@@ -1231,6 +1237,11 @@ def _handle_app(args: argparse.Namespace) -> None:
 
         # Quoted, so a folder with a space in its path still pastes as one argument.
         if include_ui:
+            if shutil.which("npm") is None:
+                print(
+                    "   ⚠️  npm is not on PATH. The UI build needs Node.js and npm: "
+                    "install Node.js (npm comes with it) from https://nodejs.org"
+                )
             # One command per line: Windows PowerShell 5.1 rejects `&&`.
             print(f"   cd {shell_quoted(f'{app_dir}/ui')}")
             print("   npm install")

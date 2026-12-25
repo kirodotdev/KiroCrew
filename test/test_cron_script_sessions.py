@@ -203,6 +203,22 @@ class TestOpenSession:
             "model": "sonnet",
         }
 
+    def test_muted_is_sent_only_when_asked(self, ctx, gateway):
+        gateway.answers[("POST", "/api/chat/slots")] = {"key": "chat-79"}
+
+        ctx.open_session("Quiet", muted=True)
+        ctx.open_session("Loud")
+
+        sent = [json.loads(req.data) for req in gateway.seen]
+        assert [body.get("muted") for body in sent] == [True, None]
+
+    @pytest.mark.parametrize("value", ["true", 1, None])
+    def test_a_muted_that_is_not_a_bool_is_refused_before_any_request(self, ctx, gateway, value):
+        with pytest.raises(TypeError, match="muted must be True or False"):
+            ctx.open_session("Quiet", muted=value)
+
+        assert gateway.seen == []
+
     def test_omitted_fields_are_left_to_the_gateway(self, ctx, gateway):
         """An absent field takes the gateway default; an empty string must not pin one."""
         gateway.answers[("POST", "/api/chat/slots")] = {"key": "chat-77"}
@@ -505,6 +521,18 @@ class TestCrewLogAppend:
             ctx.crew_log_append("stock_check", {"price": 1})
 
 
+#: The member gate's text for a cron bound to a Bot; it names no call a script has.
+_MEMBER_SCOPE_DENIED = "This operation requires the owner. Use the member's scoped tools instead."
+
+
+def _member_scope_refusal(path: str) -> urllib.error.HTTPError:
+    """The 403 the member gate answers a cron bound to a Bot on *path*."""
+    body = json.dumps({"error": _MEMBER_SCOPE_DENIED, "code": "member_scope_denied"}).encode()
+    return urllib.error.HTTPError(
+        f"http://127.0.0.1:7788{path}", 403, "Forbidden", {}, io.BytesIO(body)
+    )
+
+
 class TestTheCronCredential:
     def test_an_http_refusal_carries_status_and_body(self, ctx, gateway):
         """A 403 body names the remedy; ``HTTP Error 403: Forbidden`` alone does not."""
@@ -542,6 +570,55 @@ class TestTheCronCredential:
 
         (req,) = gateway.seen
         assert req.get_header("X-session-key") == f"cron:{_JOB}"
+
+    @pytest.mark.parametrize(
+        "method,path,call",
+        [
+            ("POST", "/api/chat/slots", lambda c: c.open_session("Nightly", folder_id="f9")),
+            ("POST", "/api/chat?ws=1", lambda c: c.send_to_session("chat-77", "triage")),
+            ("POST", "/api/chat/mode", lambda c: c.set_session_mode("chat-77", "trust")),
+            ("DELETE", "/api/chat/slots/chat-77", lambda c: c.close_session("chat-77")),
+        ],
+        ids=["open_session", "send_to_session", "set_session_mode", "close_session"],
+    )
+    def test_a_bot_bound_cron_refusal_names_what_to_use_instead(
+        self, ctx, gateway, method, path, call
+    ):
+        """The gateway's ``member_scope_denied`` text names no call a script can make."""
+        gateway.answers[(method, path)] = _member_scope_refusal(path)
+
+        with pytest.raises(RuntimeError) as refused:
+            call(ctx)
+
+        assert "member_scope_denied" in str(refused.value)
+        assert "a cron bound to a Bot" in str(refused.value)
+        assert 'ctx.notify(text, session="origin")' in str(refused.value)
+
+    @pytest.mark.parametrize(
+        "method,path,call",
+        [
+            ("GET", "/api/chat/folders", lambda c: c.list_session_folders()),
+            ("GET", "/api/chat/slots", lambda c: c.list_sessions()),
+            ("POST", "/api/chat/folders", lambda c: c.create_session_folder("Ops")),
+            (
+                "POST",
+                "/api/agent-panel/dashboard/record",
+                lambda c: c.crew_log_append("stock_check", {"price": 1}),
+            ),
+        ],
+        ids=["list_session_folders", "list_sessions", "create_session_folder", "crew_log_append"],
+    )
+    def test_a_bot_bound_refusal_of_another_call_keeps_only_the_gateway_reason(
+        self, ctx, gateway, method, path, call
+    ):
+        """A call that is not a session call is not told to use ``notify()`` instead."""
+        gateway.answers[(method, path)] = _member_scope_refusal(path)
+
+        with pytest.raises(RuntimeError) as refused:
+            call(ctx)
+
+        assert _MEMBER_SCOPE_DENIED in str(refused.value)
+        assert "a cron bound to a Bot" not in str(refused.value)
 
     def test_a_transport_failure_raises(self, ctx, gateway):
         gateway.answers[("POST", "/api/chat/slots")] = OSError("connection refused")

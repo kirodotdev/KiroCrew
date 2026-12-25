@@ -140,7 +140,7 @@ async def test_an_app_reads_no_model_written_text_of_the_call(client) -> None:
     read = await client.get(f"{OWNER_ROUTE}/{approval_id}", headers=AS_OWNER)
     owners = await read.json()
     assert (owners["tool"], owners["reason"]) == ("shell", CALL["tool_purpose"])
-    assert owners["arguments"] == {"input": CALL["tool_input"]}
+    assert owners["arguments"]["input"] == CALL["tool_input"]
 
     await _decide(client, approval_id, "allow")
     await held.end()

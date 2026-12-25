@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
 
@@ -115,3 +115,21 @@ def test_relative_at_time_inside_the_range_still_saves(call_tool):
 
     assert "Added job" in result
     assert len(jobs) == 1
+
+
+def test_past_local_clock_time_is_refused_in_utc_on_a_host_with_no_zone_data(
+    call_tool, monkeypatch
+):
+    # With no zone data every ZoneInfo lookup fails, UTC included.
+    def no_zone(key):
+        raise ZoneInfoNotFoundError(f"No time zone found with key {key}")
+
+    monkeypatch.setattr("kiro_crew.mcp_cron.ZoneInfo", no_zone)
+    monkeypatch.setattr("kiro_crew.cron_service.schedule.ZoneInfo", no_zone)
+    try:
+        result, jobs = call_tool({"at_time": "2020-06-01 09:00", "timezone": "local"})
+    except ZoneInfoNotFoundError as exc:
+        pytest.fail(f"cron_add raised {exc!r}")
+
+    assert result == "Error: resolved time 09:00 AM UTC is in the past"
+    assert jobs == []

@@ -35,6 +35,7 @@ import { useAppSelector } from '../../store'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import { slotRowByKey } from '../../store/slotIndex'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { useHeldReadError } from '../../utils/queryReadFailed'
 import { NAV_ITEMS } from './navItems'
 import { surfaceLabel } from '../../surfaces/registry'
 import { NavToggle, SortableAppNavRow } from './appRail'
@@ -74,9 +75,17 @@ function useOpenMember(): string | null {
  * page row stands in only while the section is put away (`openIsDocked`).
  */
 export function useDockMates() {
-  const { data, isError, error, errorUpdatedAt, dataUpdatedAt, refetch } = useQuery(membersRosterQuery)
+  const read = useQuery(membersRosterQuery)
+  const { data, errorUpdatedAt, dataUpdatedAt, refetch } = read
+  // Held through the 30s re-read of a failed roster, which clears `error` while
+  // it runs: keyed on `isError`, the notice would blink out for each re-read,
+  // and the checks below would not know the failure being read again. The
+  // notice keys on the held error, not on `failed`: a rail mounted mid-re-read
+  // (a phone drawer) has not seen the error yet, so it cannot tell a guest's
+  // refusal from a failure and stays quiet until it does.
+  const { failed, error } = useHeldReadError(read)
   // A read the gateway's outage failed is the offline status's to say.
-  const outage = useOutageFailure(isError, errorUpdatedAt, refetch)
+  const outage = useOutageFailure(failed, errorUpdatedAt, refetch)
   // A guest session (Shared Crew, a presigned link) is refused the owner's roster.
   // That is "no mates to dock", not a failure: no rows, no notice. The client does
   // not journal it either (`jMembers`). A session-expiry 403 still shows the notice.
@@ -85,7 +94,7 @@ export function useDockMates() {
   const open = useOpenMember()
   const top = ordered.slice(0, DOCK_MATES_LIMIT)
   const pulledIn = open && !top.some(m => m.name === open) ? ordered.filter(m => m.name === open) : []
-  return { ordered, top, pulledIn, open, openIsDocked: !!open && ordered.some(m => m.name === open), loadFailed: isError && !outage && !notOwner && !isRelayHostOffline(error), loadError: error, errorUpdatedAt, dataUpdatedAt }
+  return { ordered, top, pulledIn, open, openIsDocked: !!open && ordered.some(m => m.name === open), loadFailed: !!error && !outage && !notOwner && !isRelayHostOffline(error), loadError: error, errorUpdatedAt, dataUpdatedAt }
 }
 
 function isNotOwnerRefusal(error: unknown): boolean {

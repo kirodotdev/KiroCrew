@@ -38,7 +38,7 @@ import { useSecondClock } from '../../hooks/useSecondClock'
 import {
   isTerminal, isRemoving, isRegistered, needsSignin, connectWaiting, isSsoLaunch, cancelCopy, signinSkipped, type SizeTier,
   tierLabel, tierWhy, gatewayIsDown, failureSentence, type SigninNotice, HOURS_PER_MONTH, SIZE_FLAG,
-  launchCardClosable,
+  launchCardClosable, hostIsGoing,
 } from './remoteCrewPanelModel'
 
 /** One selectable size card. Shared by the arm64 ladder and the x86 lane so the
@@ -161,6 +161,10 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
   // forward when it does not is a fresh one — never a second button that
   // silently restarts the login while the shown code is being typed in.
   const stale = !awaiting && !!signin
+  // Only a built-in crew is re-probed (the gateway asks over SSM). On another lane
+  // the recheck asks nothing and would answer "not signed in yet", so a stale code
+  // there offers the fresh one, through that lane's own sign-in.
+  const recheck = stale && job.provider_id === BUILTIN_PROVISIONER_ID
   // The gateway already holds the prompt for a job awaiting sign-in; making the
   // reader click to reveal it left them unable to tell what decided shown vs
   // hidden. Ask once on mount. The button stays as the retry for a fetch that
@@ -295,9 +299,9 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
               testId="signin-copy-error"
             />
           )}
-          {(stale || (awaiting && !signin) || (!awaiting && canRestart && !signin)) && (
+          {(recheck || (awaiting && !signin) || (!awaiting && canRestart && !recheck)) && (
           <div className="mt-2 flex items-center gap-3 flex-wrap" data-testid="signin-action-row">
-          {(stale || (awaiting && !signin)) && (
+          {(recheck || (awaiting && !signin)) && (
             // Two states, one call. `awaiting && !signin`: the prompt lives on the
             // gateway and a job already awaiting sign-in when this tab opened has
             // nothing to render until the dashboard asks. `stale`: the job is over
@@ -317,13 +321,14 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
             // tab that never came. The real link is the anchor beside the code,
             // which appears once this click has produced one.
             <Btn primary onClick={() => onFetch(job.id)} disabled={fetching}>
-                            {stale
+                            {recheck
                 ? i18nT('pages.settings.remoteCrewPanel.recheck_sign_in')
                 : i18nT('pages.settings.remoteCrewPanel.fetch_sign_in_code')}
             </Btn>
           )}
-          {!awaiting && canRestart && !signin && (
-            // The only sign-in there is when no code exists, so it is the primary.
+          {!awaiting && canRestart && !recheck && (
+            // The only sign-in there is when no code exists, or when a stale code
+            // cannot be rechecked on this lane, so it is the primary.
             // With a code on screen this action moves OUT of the row entirely —
             // see the hint below: the row there already holds the code chip, the
             // code's own page link and the recheck primary, and a fourth sibling
@@ -331,7 +336,9 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
             <Btn primary onClick={() => onRestart(job.id)} disabled={restarting}>
                             {restarting
                 ? i18nT('pages.settings.remoteCrewPanel.sign_in_starting_short')
-                : i18nT('pages.settings.remoteCrewPanel.start_sign_in')}
+                : signin
+                  ? i18nT('pages.settings.remoteCrewPanel.start_over_new_code')
+                  : i18nT('pages.settings.remoteCrewPanel.start_sign_in')}
             </Btn>
           )}
           {notice?.kind === 'not_signed_in_yet' && !fetching && (
@@ -381,7 +388,7 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
         <div className="mt-1.5 text-[12px] text-muted" data-testid="signin-recovery-hint">
           {awaiting
             ? i18nT('pages.settings.remoteCrewPanel.fetch_code_hint')
-            : signin
+            : recheck
               ? i18nT('pages.settings.remoteCrewPanel.recheck_hint')
               : i18nT('pages.settings.remoteCrewPanel.start_sign_in_hint')}
           {/* The replacement, as an inline text link inside the sentence that
@@ -390,7 +397,7 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
               the same label, so it keeps its name, its keyboard reachability and
               its disabled state while a restart is in flight; only its rank
               changed, from a peer of the primary to the sentence's own link. */}
-          {!awaiting && canRestart && signin && (
+          {canRestart && recheck && (
             <>
               {' '}
               <button
@@ -567,8 +574,9 @@ export function SettingUpRow({
   const stepsId = useId()
   // The launch is waiting on the reader, not on the machine. The code box sits
   // outside the disclosure: a reader who comes back to My Crews must see the
-  // code without first guessing that a "Setting up" pill hides it.
-  const waitingOnYou = job.status === 'awaiting_signin'
+  // code without first guessing that a "Setting up" pill hides it. A host that is
+  // going has nothing to approve a code for; its row stays until the job ends.
+  const waitingOnYou = job.status === 'awaiting_signin' && !hostIsGoing(job)
   // Kept while its instance is deleted, then for a while after (`cancelledRowShown`).
   const cancelled = job.status === 'cancelled'
   return (

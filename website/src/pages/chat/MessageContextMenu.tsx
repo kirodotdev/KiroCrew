@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, type ReactNode, type SyntheticEvent } from 'react'
 import { OverlayPortal } from '../../components/overlayRoot'
-import { ExternalLink, Image as ImageIcon, Link, Type } from 'lucide-react'
+import { ExternalLink, Image as ImageIcon, Link, Search, Type } from 'lucide-react'
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from '../../components/ui/context-menu'
 import { isTouchDevice } from '../../utils/isTouchDevice'
 import { copyImageElementNatively, copyImageFromUrl, copyToClipboard, nativeImageCopyAvailable } from '../../utils/clipboard'
@@ -63,11 +63,18 @@ function canWriteImages(): boolean {
   return !clipboardWriteBlockedByPolicy() || clipboardRelayAvailable()
 }
 
-/** Whether the page's selection is non-empty text inside `root`. */
-function selectionInside(root: HTMLElement): boolean {
+/** The page's selected text when it is non-empty and inside `root`, else ''. */
+function selectedTextInside(root: HTMLElement): string {
   const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0 || !selection.toString().trim()) return false
-  return root.contains(selection.getRangeAt(0).commonAncestorContainer)
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return ''
+  const text = selection.toString().trim()
+  return text && root.contains(selection.getRangeAt(0).commonAncestorContainer) ? text : ''
+}
+
+/** A Google search for `text`, its whitespace runs collapsed so a selection
+ *  across lines reads as one query. */
+function googleSearchUrl(text: string): string {
+  return `https://www.google.com/search?q=${encodeURIComponent(text.replace(/\s+/g, ' ').trim())}`
 }
 
 /**
@@ -106,6 +113,11 @@ function selectionInside(root: HTMLElement): boolean {
  * drawn pixels instead; in a plain browser the item is left out there and the
  * rest of the menu stays.
  *
+ * A gesture over a text selection inside the bubble adds Search with Google,
+ * the browser menu's web search for the selection (issue #52143). It opens
+ * the search in a new tab on the same `window.open` path as Open link in new
+ * tab.
+ *
  * `yieldToSelection`: a right-click on a bubble holding a text selection gets
  * the browser's own menu instead, so Copy, Search and the rest act on what
  * was selected rather than on the whole message. Read on pointerdown, before
@@ -117,6 +129,7 @@ export default function MessageContextMenu({ items, children, onOpenChange, onCo
   const [gesturePoint, setGesturePoint] = useState<{ x: number; y: number } | null>(null)
   const [copiedAt, setCopiedAt] = useState<{ x: number; y: number } | null>(null)
   const [selectionHeld, setSelectionHeld] = useState(false)
+  const [selectedText, setSelectedText] = useState('')
   const layer = useMenuOpensDialog()
   useEffect(() => {
     if (!copiedAt) return
@@ -133,10 +146,11 @@ export default function MessageContextMenu({ items, children, onOpenChange, onCo
     setImage(img)
     const native = event.nativeEvent
     setGesturePoint(img && native instanceof MouseEvent ? { x: native.clientX, y: native.clientY } : null)
+    setSelectedText(selectedTextInside(event.currentTarget))
   }
   const trackPointer = (event: SyntheticEvent<HTMLElement>) => {
     track(event)
-    if (yieldToSelection) setSelectionHeld(selectionInside(event.currentTarget))
+    if (yieldToSelection) setSelectionHeld(selectedTextInside(event.currentTarget) !== '')
   }
   const copy = (text: string) => {
     copyToClipboard(text).then(ok => { if (!ok) onCopyFailed?.() }, () => onCopyFailed?.())
@@ -162,6 +176,9 @@ export default function MessageContextMenu({ items, children, onOpenChange, onCo
       ...(link.text ? [{ id: 'copy-link-text', label: i18nT('pages.chat.messageContextMenu.copy_link_text'), icon: <Type size={14} />, onSelect: () => copy(link.text) }] : []),
     ] : []),
     ...(image && imageCopyable ? [{ id: 'copy-image', label: i18nT('components.markdownRenderer.copy_image'), icon: <ImageIcon size={14} />, onSelect: () => copyImage(image) }] : []),
+    // The browser's own menu has a web search for a selection; this one
+    // replaces it, so it keeps that search (issue #52143).
+    ...(selectedText ? [{ id: 'search-google', label: i18nT('pages.chat.messageContextMenu.search_with_google'), icon: <Search size={14} />, onSelect: () => { window.open(googleSearchUrl(selectedText), '_blank', 'noopener,noreferrer') } }] : []),
   ]
   const all = targetItems.length
     ? [...targetItems, { ...items[0], separatorBefore: true }, ...items.slice(1)]
