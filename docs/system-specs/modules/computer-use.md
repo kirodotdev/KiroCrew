@@ -1246,6 +1246,14 @@ and `policy.check_app` honours an entry that matched by name only when the drive
   checked on its own program file.
 - **macOS and Linux** keep the plain name match for now: the macOS driver will anchor a
   ref on its code signature, and Linux will anchor with the native Linux driver. The
+  macOS bundle id is read from the `Info.plist` of the nearest `.app` above the program.
+  A program with no `.app` above it, such as the administrator sign-in prompt's in
+  `SecurityAgent.bundle`, keeps an empty `bundle_id`; the id of the nearest `.bundle`
+  goes into `AppRef.program_bundle_id`, which only the deny paths read
+  (`policy.denied_rule_for`, and the `extra_denied_apps` step of `check_app`). Name
+  resolution, the launch lookup and the allow-list do not read it, and the app list
+  shows such a program by its name; a program a deny refuses by that id is left out of
+  the list, as any refused app is. So that id can only add a refusal. The
   `verify_anchor` default names those two platforms and refuses every other platform
   and every anchor kind it does not know. A backend with no driver
   (`UnsupportedBackend`, which is also what a built-in driver that fails to load leaves)

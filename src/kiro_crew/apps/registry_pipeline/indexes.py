@@ -435,6 +435,7 @@ async def _fetch_external_registry_index(
                 "--branch",
                 branch,
                 "--single-branch",
+                "--",
                 git_url,
                 tmp_root,
             ]

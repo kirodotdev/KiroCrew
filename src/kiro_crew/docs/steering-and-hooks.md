@@ -550,7 +550,9 @@ the transition produced (`added:<id>;` and `removed:<id>;`); in all four
 `matcher_mode` decides: `glob`, a case-insensitive `regex`, or `contains` as
 pipe-delimited substrings. A `regex` matcher reads a text of up to 1,000,000
 characters; a longer text, an invalid pattern or a match that takes over 2 seconds
-counts as no match and logs a warning.
+counts as no match and logs a warning. A `Stop` turn that ends on a tool call has
+an empty final text, and only a matcher that meets an empty text, such as `*`,
+runs on it.
 
 For a lane matcher that means a bare lane id matches NOTHING, because `glob`
 compares the whole string: write `*added:<id>;*` to catch a session entering that
