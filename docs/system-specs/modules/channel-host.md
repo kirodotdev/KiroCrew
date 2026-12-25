@@ -1335,6 +1335,9 @@ token-signing key, which agents cannot read.
 | the answer is no | untrusted |
 | not signed, changed, or moved from another chat | untrusted, and only when the policy permits `@crew-inbox` for the chat's agent, as for an inbox message |
 
+A wake that this gateway signed is the chat's own text, whatever the answer, so `@crew-inbox`
+is not asked for it: a policy that forbids wakes names the tool `wake_me`.
+
 So Trust or YOLO counts as it is when the wake comes, and a wake never has a right that the
 turn which set it lacked. The answer is yes for the owner's turn, and for the crew's own
 work while the Shared Crew preview is off. It is no for a channel, a card, an app, an inbox

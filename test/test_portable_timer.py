@@ -224,7 +224,7 @@ def test_a_file_of_the_first_release_is_upgraded_once(
         SqliteStore(path)
     with contextlib.closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA user_version").fetchone() == (100,)
-        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='timer'").fetchone()
+        assert not db.execute("PRAGMA table_info(timer)").fetchall()
         db.execute("INSERT INTO account(name) VALUES('alice')")
         db.execute("INSERT INTO inbox VALUES('a', 'alice', 'k')")
         db.commit()

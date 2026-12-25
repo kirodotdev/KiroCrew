@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -17,7 +18,12 @@ from test_trust_yolo_rule_table import (
 )
 
 from kiro_crew.channel_host import wake_rights
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import deny_override
+from kiro_crew.hooks import TOOL_DENY, HookManager, HooksConfig
+from kiro_crew.platform.bootstrap import build_default_context
+from kiro_crew.platform.context import reset_context, set_context
+from kiro_crew.platform.governance import parse_policy, sanitize_agent_config_governance
 
 __all__ = ["chat_of"]
 
@@ -193,3 +199,32 @@ async def test_a_wake_gets_the_answer_of_any_other_background_turn(
     assert untrusted != "ran"
     if command == "ls":
         assert background == ("card" if mode == "normal" else "ran")
+
+
+@pytest.mark.parametrize("denied", [True, False])
+def test_a_policy_that_names_the_tool_refuses_to_set_a_wake(
+    request: pytest.FixtureRequest, denied: bool
+) -> None:
+    """Also when the user approves every tool and the agent's own spec pre-allows this one."""
+    ref = "@kirocrew-core/wake_me"
+    policy = {
+        "version": 1,
+        "boot": {"fail_closed": True},
+        "mcp": {"mode": "deny", "deny": [ref if denied else "@crew-inbox"]},
+    }
+    base = build_default_context(KiroCrewConfig.load())
+    request.addfinalizer(reset_context)
+    set_context(dataclasses.replace(base, governance=parse_policy(policy)))
+    result = HookManager(HooksConfig(auto_approve_tools=["*"])).on_tool_call(
+        f"Running: {ref}",
+        session_key=CHAT,
+        mcp_server_name="kirocrew-core",
+        mcp_tool_name="wake_me",
+        mcp_identity_trusted=True,
+        raw_params={"action": "set", "text": "go", "in_seconds": 60},
+    )
+    assert (result.action == TOOL_DENY, result.tier == "governance") == (denied, denied)
+    # A pre-allowed tool raises no request for the gate to judge, so the grant goes.
+    spec: dict[str, Any] = {"allowedTools": [ref]}
+    sanitize_agent_config_governance(spec)
+    assert spec["allowedTools"] == ([] if denied else [ref])
