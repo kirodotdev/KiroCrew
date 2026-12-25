@@ -6,12 +6,14 @@
  */
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { AlertTriangle, RefreshCw, X } from 'lucide-react'
+import { motion } from 'framer-motion'
+import { useReducedMotion } from '../hooks/useReducedMotion'
 import type { InstanceView } from '../api/client'
 import { useAppSelector, type AppDispatch } from '../store'
 import { useQueryClient } from '@tanstack/react-query'
 import { setPaneReady } from '../store/instancesSlice'
 import ErrorNotice from './ErrorNotice'
-import { Btn } from './ui'
+import { Btn, IconButton } from './ui'
 import type { ErrorReport } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
 
@@ -169,52 +171,62 @@ export function KeptPaneCard({ name, connecting, error, report, onReconnect, onH
   onHandoff: () => void
 }) {
   // The card sits over the pane's top-right controls (the side panel's tabs and
-  // hide button), so the person can fold it into one small button on the
-  // pane's right edge, halfway down, where no control sits, and reach them.
-  // A new outage mounts it unfolded again.
+  // hide button), so the person can fold it into a small pill on the pane's
+  // right edge, halfway down, where no control sits, and reach them. One node
+  // moves between the two shapes (`layout`), and the pill keeps the card's
+  // words, so it reads as the same card. A new outage mounts it unfolded.
   const [folded, setFolded] = useState(false)
+  const reduce = useReducedMotion()
+  const move = reduce ? { duration: 0 } : { type: 'spring', damping: 30, stiffness: 340, mass: 0.6 } as const
+  const title = `${name} · ${i18nT(connecting ? 'components.instancesViewport.connecting' : 'components.offlineReading.tunnel_down')}`
   if (folded) {
     return (
-      <button
-        type="button"
+      <motion.div
+        layout
+        transition={move}
+        role="status"
         data-testid="instances-viewport-kept-pane-tunnel-folded"
-        onClick={() => setFolded(false)}
-        title={i18nT('components.offlineReading.show_card')}
-        aria-label={i18nT('components.offlineReading.show_card')}
-        className="absolute right-1 top-1/2 -translate-y-1/2 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-bg-elevated text-warn shadow-lg"
+        className="absolute right-1 top-[calc(50%_-_1rem)] z-10 rounded-full border border-border bg-bg-elevated shadow-lg"
       >
-        <AlertTriangle size={14} aria-hidden="true" />
-      </button>
+        <Btn
+          type="button"
+          onClick={() => setFolded(false)}
+          title={i18nT('components.offlineReading.show_card')}
+          className="h-8 max-w-[14rem] gap-1.5 rounded-full border-none px-2.5 py-0 text-xs font-medium"
+        >
+          <AlertTriangle size={14} className="shrink-0 text-warn" aria-hidden="true" />
+          <span className="truncate">{title}</span>
+        </Btn>
+      </motion.div>
     )
   }
   return (
     // In a short pane the card rises from the bottom only as far as fits, so
     // Reconnect stays on screen.
-    <div
+    <motion.div
+      layout
+      transition={move}
       role="status"
       data-testid="instances-viewport-kept-pane-tunnel"
       className="absolute right-3 bottom-[min(15rem,max(0.75rem,calc(100%_-_9rem)))] sm:bottom-auto sm:top-[3.75rem] z-10 flex max-h-[calc(100%_-_1.5rem)] w-[min(22rem,calc(100%-1.5rem))] flex-col gap-2 overflow-auto rounded-lg border border-border bg-bg-elevated p-3 text-xs shadow-lg"
     >
       <div className="flex items-center gap-2">
         <AlertTriangle size={14} className="shrink-0 text-warn" aria-hidden="true" />
-        <span className="min-w-0 flex-1 font-medium text-text">
-          {name} · {i18nT(connecting ? 'components.instancesViewport.connecting' : 'components.offlineReading.tunnel_down')}
-        </span>
+        <span className="min-w-0 flex-1 font-medium text-text">{title}</span>
         {/* Reconnects the tunnel only: the panel's Retry also reloads the pane,
             which would drop the page this card keeps readable. */}
         <Btn primary type="button" disabled={connecting} onClick={onReconnect} className="shrink-0 px-2.5 py-1 text-xs">
           <RefreshCw size={12} className={connecting ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" /> {i18nT('components.offlineReading.reconnect')}
         </Btn>
-        <button
-          type="button"
+        <IconButton
           data-testid="instances-viewport-kept-pane-tunnel-fold"
           onClick={() => setFolded(true)}
           title={i18nT('components.offlineReading.hide_card')}
           aria-label={i18nT('components.offlineReading.hide_card')}
-          className="shrink-0 rounded p-1 text-muted hover:text-text"
+          className="shrink-0"
         >
           <X size={14} aria-hidden="true" />
-        </button>
+        </IconButton>
       </div>
       {!connecting && error && (
         // Same hand-off as the panel. `onHandoff` shows Local, which hides the
@@ -229,6 +241,6 @@ export function KeptPaneCard({ name, connecting, error, report, onReconnect, onH
           testId="instances-viewport-kept-pane-error"
         />
       )}
-    </div>
+    </motion.div>
   )
 }

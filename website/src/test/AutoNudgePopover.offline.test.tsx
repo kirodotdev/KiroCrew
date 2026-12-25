@@ -4,7 +4,7 @@
  * reconnect.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import AutoNudgePopover from '../components/AutoNudgePopover'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
@@ -20,29 +20,19 @@ describe('AutoNudgePopover in an offline embedded pane', () => {
   })
   afterEach(() => { vi.unstubAllGlobals() })
 
-  it('refuses Start loop offline before any loop request is sent', async () => {
+  it('disables Start loop offline, so no loop request is sent', () => {
     const { store } = renderWithProviders(
       <AutoNudgePopover slotKey="chat-1-100" loop={null} open onOpenChange={() => {}} onChange={() => {}} onFired={() => {}} />,
     )
-    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    act(() => { store.dispatch(sseConnected()) })
     fireEvent.change(screen.getByPlaceholderText(/Describe what you want the agent to accomplish/i), { target: { value: 'ship it' } })
+    const start = screen.getByRole('button', { name: /Start loop/i }) as HTMLButtonElement
+    expect(start.disabled).toBe(false)
+    act(() => { store.dispatch(sseDisconnected()) })
     const fetchMock = vi.mocked(fetch)
     fetchMock.mockClear()
-    fireEvent.click(screen.getByRole('button', { name: /Start loop/i }))
-    // The refusal is shown in place: the press was handled.
-    await waitFor(() => expect(screen.getByText(/reconnect/i)).toBeTruthy())
-    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/autonudge') && !String(u).includes('/slot/'))).toBe(false)
-  })
-
-  it('refuses at once, so the editor never turns busy on a press made offline', () => {
-    const { store } = renderWithProviders(
-      <AutoNudgePopover slotKey="chat-1-100" loop={null} open onOpenChange={() => {}} onChange={() => {}} onFired={() => {}} />,
-    )
-    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
-    fireEvent.change(screen.getByPlaceholderText(/Describe what you want the agent to accomplish/i), { target: { value: 'ship it' } })
-    const start = screen.getByRole('button', { name: /Start loop/i })
+    expect(start.disabled).toBe(true)
     fireEvent.click(start)
-    expect(screen.getByText(/reconnect/i)).toBeTruthy()
-    expect((start as HTMLButtonElement).disabled).toBe(false)
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/autonudge') && !String(u).includes('/slot/'))).toBe(false)
   })
 })

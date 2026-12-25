@@ -1085,7 +1085,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
                 would refuse the resume anyway, and a live Play here would promise
                 one. Clear is the only way on; a new goal is set after it. */}
             <div className="flex items-center gap-2" data-testid="auto-nudge-controls">
-              <Btn type="button" className={ICON_BTN} onClick={pause} disabled={saving || writeDisabled || !loop.active} aria-label={i18nT('components.autoNudgePopover.pause_loop')} title={pauseName} {...uiLocation('composer.automation.pause')}>
+              <Btn type="button" className={ICON_BTN} onClick={pause} disabled={saving || writeDisabled || !loop.active || !paneOnline} aria-label={i18nT('components.autoNudgePopover.pause_loop')} title={pauseName} {...uiLocation('composer.automation.pause')}>
                 <Pause size={14} aria-hidden />
               </Btn>
               <Btn
@@ -1099,7 +1099,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
                    the only save path while a loop exists, and "due" can last a
                    whole in-flight turn; the write leg lands and a refused fire
                    shows inline. */
-                disabled={saving || writeDisabled || finished || !message.trim() || (loop.active && cycleAlreadyDue && !formDirty)}
+                disabled={saving || writeDisabled || !paneOnline || finished || !message.trim() || (loop.active && cycleAlreadyDue && !formDirty)}
                 aria-label={playName}
                 title={playName}
               >
@@ -1129,7 +1129,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
                 primary
                 className={ICON_BTN}
                 onClick={startNow}
-                disabled={saving || writeDisabled || !message.trim()}
+                disabled={saving || writeDisabled || !paneOnline || !message.trim()}
                 aria-label={playName}
                 title={playName}
               >

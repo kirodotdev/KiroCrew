@@ -426,6 +426,8 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
         const slot = s.chat.activeSlot
         if (!slot) return
         if (getChatPopouts().has(slot)) focusChatPopout(slot)
+        // A new window could not load its chat while offline; focusing one stays.
+        else if (offlineNow()) return
         else openChatPopout(slot, s.dashboard.slots.find(x => x.key === slot)?.title)
       }
       : undefined,

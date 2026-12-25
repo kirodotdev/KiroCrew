@@ -1,4 +1,5 @@
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
+import { readsOfflineNow } from '../lib/offlineReading'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
 import { switchSlot, openActivityToTab } from '../store/chatSlice'
@@ -892,6 +893,9 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     const kbSwitch = (key: string) => {
       // Inert under a remote Crew, whose local chat is hidden but still mounted.
       if (localCovered(appStore.getState())) return
+      // Offline a session row refuses the switch, so the chord does too: an
+      // unloaded session would replace the readable transcript with a failed load.
+      if (readsOfflineNow(appStore.getState().dashboard)) return
       // Release only on a REAL target change: a same-key switch (self-jump,
       // or a single-session bracket/arrow wrap) produces no autoFocusKey
       // transition, so ChatInput's effect would never consume the one-shot —
@@ -941,7 +945,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // With no open chat able to move a call (the background jobs preview off, or
     // another engine), the chord stays what it is without the feature.
     // Nor under a remote Crew, whose local chat is hidden but still mounted.
-    if (hit === 'move-to-background' && (!moveToBackgroundAnswered() || localCovered(appStore.getState()))) hit = null
+    if (hit === 'move-to-background' && (!moveToBackgroundAnswered() || localCovered(appStore.getState()) || readsOfflineNow(appStore.getState().dashboard))) hit = null
 
     if (ctrlDigits && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
       const jumpIdx = jumpIndexForCode(code)

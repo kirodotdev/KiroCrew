@@ -72,7 +72,9 @@ export function OfflineWatcher() {
       e.preventDefault()
       e.stopPropagation()
     }
-    const kinds = ['click', 'dblclick', 'pointerdown', 'mousedown', 'keydown', 'paste', 'drop'] as const
+    // `cut` and `beforeinput` catch edits that come with no key in the field
+    // (the browser's Edit menu, a context-menu Cut or Delete, dictation).
+    const kinds = ['click', 'dblclick', 'pointerdown', 'mousedown', 'keydown', 'paste', 'drop', 'cut', 'beforeinput'] as const
     for (const k of kinds) document.addEventListener(k, refuse, true)
     return () => { for (const k of kinds) document.removeEventListener(k, refuse, true) }
   }, [])

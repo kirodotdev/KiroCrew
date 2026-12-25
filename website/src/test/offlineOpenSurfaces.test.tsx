@@ -76,6 +76,17 @@ describe('surfaces open when the pane goes offline', () => {
     expect(left.defaultPrevented).toBe(false)
   })
 
+  it('refuses a Cut and a keyless edit in a held field', () => {
+    const { store } = renderWithProviders(<><OfflineWatcher /><OfflineInert><input aria-label="answer" defaultValue="kept" /></OfflineInert></>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const field = screen.getByLabelText('answer')
+    const cut = new Event('cut', { bubbles: true, cancelable: true })
+    const edit = new Event('beforeinput', { bubbles: true, cancelable: true })
+    field.dispatchEvent(cut); field.dispatchEvent(edit)
+    expect(cut.defaultPrevented).toBe(true)
+    expect(edit.defaultPrevented).toBe(true)
+  })
+
   it('refuses ArrowUp in a held date field and keeps moving between its parts', () => {
     const { store } = renderWithProviders(<><OfflineWatcher /><OfflineInert><input aria-label="day" type="date" defaultValue="2026-12-25" /></OfflineInert></>)
     act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
@@ -115,7 +126,7 @@ describe('surfaces open when the pane goes offline', () => {
     render(<KeptPaneCard name="Peer" connecting={false} error="" report={null} onReconnect={() => {}} onHandoff={() => {}} />)
     fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
     expect(screen.queryByTestId('instances-viewport-kept-pane-tunnel')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Show connection status' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Peer · Connection lost' }))
     expect(screen.getByTestId('instances-viewport-kept-pane-tunnel')).toBeTruthy()
   })
 
