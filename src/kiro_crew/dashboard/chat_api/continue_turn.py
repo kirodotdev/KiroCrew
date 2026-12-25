@@ -513,7 +513,6 @@ async def continue_slot_turn(
                 else {}
             )
             from kiro_crew.dashboard.deny_override import is_teammate_session
-
             from kiro_crew.shared_crew import turn_sender as _senders
 
             _teammate = bool(directive_teammate_origin) and is_teammate_session(slot)

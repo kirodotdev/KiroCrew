@@ -81,9 +81,9 @@ from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's im
     is_retracted_steer_row,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.shared_crew import turn_sender
 from kiro_crew.shared_crew.attribution import author_stamp, message_author
 from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
-from kiro_crew.shared_crew import turn_sender
 from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 from kiro_crew.slack.turn_requester import forget_turn_requester
 

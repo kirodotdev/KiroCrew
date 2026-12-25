@@ -64,8 +64,8 @@ from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
-from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
 from kiro_crew.shared_crew import turn_sender
+from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
 from kiro_crew.shared_crew.turn_sender import sender_of
 
 logger = logging.getLogger(__name__)
