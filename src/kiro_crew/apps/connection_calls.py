@@ -594,23 +594,38 @@ def audit_connection_call(
         slug = "<invalid>"
     if not is_tool_name(tool):
         tool = "<invalid>"
-    try:
-        from kiro_crew.sel import sel  # noqa: PLC0415
+    from kiro_crew.sel import sel, sel_is_warm  # noqa: PLC0415
 
-        sel().log_api_access(
-            caller=f"app:{app}",
-            operation="connection_call",
-            outcome=outcome,
-            source="apps",
-            resources=(
-                f"caller={caller} connection={slug} tool={tool} "
-                f"grant=connectionCalls:{entry(slug, tool)}"
-            ),
-            error=error,
-        )
-    except Exception as exc:  # noqa: BLE001 - the audit never changes the outcome
-        # Loud: a call with no row is a gap in the trail the operator must see.
-        logger.error("connection call audit row was not written (%s)", type(exc).__name__)
+    def _write() -> None:
+        try:
+            sel().log_api_access(
+                caller=f"app:{app}",
+                operation="connection_call",
+                outcome=outcome,
+                source="apps",
+                resources=(
+                    f"caller={caller} connection={slug} tool={tool} "
+                    f"grant=connectionCalls:{entry(slug, tool)}"
+                ),
+                error=error,
+            )
+        except Exception as exc:  # noqa: BLE001 - the audit never changes the outcome
+            # Loud: a call with no row is a gap in the trail the operator must see.
+            logger.error("connection call audit row was not written (%s)", type(exc).__name__)
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is None or sel_is_warm():
+        _write()
+        return
+    try:
+        # A cold log retries its init (file I/O) inside sel(), so off the event loop.
+        loop.run_in_executor(None, _write)
+    except RuntimeError:
+        # The loop's executor is shut down: write here rather than lose the row.
+        _write()
 
 
 async def _refuse_unapproved(app: str, slug: str, tool: str) -> ConnectionCallError:
