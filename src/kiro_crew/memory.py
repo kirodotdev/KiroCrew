@@ -273,13 +273,14 @@ def _unencodable_name(path: Path) -> str | None:
 
     A file name whose bytes are not valid UTF-8 (``notes-caf\\xe9.md``) reaches Python
     with a lone surrogate, and sqlite3 refuses to encode that as a bound parameter.
-    The escaped spelling is the only one safe to log: a raw surrogate in a log record
-    breaks the handler that writes it.
+    The escaped spelling (a quoted ``ascii()`` repr) is the only one safe to log: a raw
+    surrogate in a log record breaks the handler that writes it, and a newline in a
+    hand-made name would start a second log line.
     """
     try:
         str(path).encode("utf-8")
     except UnicodeEncodeError:
-        return str(path).encode("ascii", "backslashreplace").decode("ascii")
+        return ascii(str(path))
     return None
 
 

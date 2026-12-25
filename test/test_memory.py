@@ -516,13 +516,13 @@ class TestNonUtf8Tolerance:
         assert store.search("CLEAN_ENTRY")
 
     @staticmethod
-    def _list_unencodable_name(store, monkeypatch, *, first: bool):
+    def _list_unencodable_name(store, monkeypatch, *, first: bool, name="notes-caf\udce9.md"):
         """Make the history listing carry one lone-surrogate name, readable as on Linux.
 
         A real non-UTF-8 name cannot be created on APFS or Windows, so the listing
         and the two reads are substituted; everything after them is the real code.
         """
-        bad = store._history_dir / "notes-caf\udce9.md"
+        bad = store._history_dir / name
         files = store._files
         glob, read_text, read_entry = files.glob, files.read_text, files.read_entry
 
@@ -557,6 +557,31 @@ class TestNonUtf8Tolerance:
         # The name is logged escaped: a raw surrogate breaks the log handler.
         assert "notes-caf\\udce9.md" in caplog.text
         assert "\udce9" not in caplog.text
+
+    def test_unencodable_name_cannot_forge_a_log_line(self, tmp_path, monkeypatch, caplog):
+        """A name with a surrogate AND a newline logs as one escaped line.
+
+        The directory is agent-writable, so a hand-made name must not start a
+        second record in the gateway log.
+        """
+        store = MemoryStore(workspace=tmp_path)
+        store.init()
+        store.append_history("CLEAN_ENTRY")
+        name = "notes-caf\udce9\nERROR forged line.md"
+        with monkeypatch.context() as patch, caplog.at_level("WARNING", logger="kiro_crew.memory"):
+            self._list_unencodable_name(store, patch, first=False, name=name)
+            assert store.rebuild_index() >= 1
+        skipped = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.memory" and "forged line.md" in r.getMessage()
+        ]
+        assert len(skipped) == 1
+        assert "non-UTF-8 name" in skipped[0]
+        assert "\n" not in skipped[0]
+        assert "\udce9" not in skipped[0]
+        assert "\\udce9" in skipped[0]
+        assert "\\nERROR forged line.md" in skipped[0]
 
     def test_drift_scan_survives_unencodable_name(self, tmp_path, monkeypatch):
         """An out-of-band edit listed after a non-UTF-8 name is still found by search."""
