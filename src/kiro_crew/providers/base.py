@@ -219,7 +219,11 @@ class LLMProvider(ABC):
 
     @property
     def native_context_documents(self) -> dict[str, str]:
-        """Exact documents supplied at native startup, empty without evidence."""
+        """Exact documents supplied at native startup, empty without evidence.
+
+        A restored Claude session adds what its replayed history shows of the agent
+        prompt (``session_head.note_replayed``).
+        """
         return {}
 
     @property

@@ -2,9 +2,10 @@
 
 Adapter version floors, leaving a project-owned ``settings.local.json`` out of the
 setting sources (carrying its deny and ask rules inline instead), the ``_meta`` envelope
-of ``session/new``, a Side Chat session's sensitive-path deny rules, every session's
+of ``session/new``, a Side Chat session's sensitive-path deny rules, and every session's
 credential-path ask rules. The starting-mode pin is
-:mod:`kiro_crew.acp.client_claude_starting_mode`, and the model-substitution, fork and
+:mod:`kiro_crew.acp.client_claude_starting_mode`, the session's name is
+:mod:`kiro_crew.acp.client_claude_session_name`, and the model-substitution, fork and
 resolved-model re-issues are :mod:`kiro_crew.acp.client_claude_session_reissue`.
 
 Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` method: the
@@ -28,15 +29,17 @@ Instance fields written: ``_claude_exclusion_asks_left_out``, ``_claude_exclusio
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``, ``_claude_file_asks_incomplete``,
 ``_claude_respelled_asks``,
-``_claude_keeps_commands_in_own_sandbox``, ``_claude_process_loads_user_memory``,
-``_claude_project_settings_hold``, ``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
+``_claude_keeps_commands_in_own_sandbox``, ``_claude_named_as``, ``_claude_names_new_session``,
+``_claude_process_loads_user_memory``,
+``_claude_project_settings_hold``, ``_claude_project_settings_seed``,
+``_claude_stdin_settings_refused``,
 ``_claude_whole_settings_in_flag``, ``_claude_write_asks``, ``_governance_app``,
 ``_include_memory``, ``_model``,
 ``_permission_mode``, ``_session_agent_spec``, ``_session_id``, ``_session_key``,
 ``_session_mcp_cache``,
 ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_side_read_only``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_zero_tools``,
-``_work_dir``, ``memory_mode``.
+``_subagent_run``, ``_work_dir``, ``memory_mode``.
 """
 
 from __future__ import annotations
@@ -73,9 +76,13 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _own_ask_sets,
     _own_claude_file_asks,
 )
+from kiro_crew.acp.client_claude_session_name import takes_crew_name
 from kiro_crew.acp.client_permissions import _scrub_observed
 from kiro_crew.acp.harness import claude as claude_mod
-from kiro_crew.acp.harness_tool_names import CLAUDE_READ_ONLY_BUILTINS
+from kiro_crew.acp.harness_tool_names import (
+    CLAUDE_READ_ONLY_BUILTINS,
+    CLAUDE_TOOL_IDS_BY_KIRO_TOOL,
+)
 from kiro_crew.acp.kas_prompt import _KAS_FALLBACK_PROMPT, _KAS_FALLBACK_PROMPT_AGENTS
 from kiro_crew.acp.raw_sdk_tasks import session_meta_filter
 from kiro_crew.acp.spec_tools_allowlists import (
@@ -268,6 +275,25 @@ _CLAUDE_SIDE_READ_ONLY_ASK_RULES: tuple[str, ...] = (
 #: incognito or temporary session, and for a sub-agent spawned with
 #: ``include_memory=false``.
 _CLAUDE_DISABLE_AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+
+#: The built-ins a sub-agent run's session leaves out (``disallowedTools``), by the kind
+#: of run its start states (``agent_sdk.capabilities.SubagentRun``). No run's ``AskUserQuestion``
+#: reaches a person: a sub-agent's consumer never sets ``accepts_elicitation``, so each one
+#: is answered ``decline`` (``client_elicitation._handle_elicitation_request``). A focused
+#: run also leaves out ``Agent``/``Task`` and ``Workflow``, which create agents, because its
+#: task's ``_SYSTEM_PREFIX`` forbids that unless the task asks for helpers. Its ``[TOOL NAMES]``
+#: block sends one that does to Crew's own ``spawn_sub_agents``
+#: (``tool_names._CLAUDE_FOCUSED_HELPERS_LINE``); a named agent's prompt may ask for them. Never
+#: decided by the session key: a ``subagent:`` key also carries the dashboard turns of a
+#: workflow result tab linked to it, which put questions to a person.
+_CLAUDE_SUBAGENT_WITHHELD: dict[str, tuple[str, ...]] = {
+    "named": ("AskUserQuestion",),
+    "focused": (
+        *CLAUDE_TOOL_IDS_BY_KIRO_TOOL["use_subagent"],
+        "Workflow",
+        "AskUserQuestion",
+    ),
+}
 
 
 def _claude_side_read_deny_rules() -> tuple[str, ...]:
@@ -1155,8 +1181,8 @@ async def _prepare_claude_credential_asks(client: ClaudeAcpClient) -> None:
 
 
 async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
-    """Read the session's project-server holds, its Bot's held-limit asks and the
-    agent's own prompt off the loop.
+    """Read the session's name, its project-server holds, its Bot's held-limit asks and
+    the agent's own prompt off the loop.
 
     ``mate_held_rules.claude_ask_rules`` reads the migration ledger and the
     session's execution record from disk. Any session attributed to a Bot with
@@ -1167,6 +1193,7 @@ async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
     from kiro_crew import mate_held_rules
     from kiro_crew.agent_sdk.project_mcp_holds import project_hold
 
+    await self._prepare_claude_session_name()
     self._claude_user_memory_on_disk = await user_memory_at_start(self._work_dir)
     await _prepare_claude_project_settings_hold(self)
     hold = await asyncio.to_thread(project_hold, self.backend, self._agent, self._work_dir)
@@ -1331,6 +1358,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     A ``spawn_run`` sub-agent (session key ``subagent:<id>``) gets ``strictMcpConfig``
     too, for the same reason, and so does every session on a Bot's conductor agent or a
     conductor (a Bot's own chat, a conductor's chat), which run only Crew's servers.
+    A sub-agent run (``_subagent_run``) that mounts more than the read built-ins gets
+    ``disallowedTools`` naming the ones it has no use for
+    (:data:`_CLAUDE_SUBAGENT_WITHHELD`).
 
     A Side Chat session (``side_read_only``) also gets the read-only shape:
     ``tools`` limited to the read built-ins, ``strictMcpConfig``, bypass off,
@@ -1354,6 +1384,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     Every session's ``settings`` turn the adapter's own idle compaction off
     (:data:`_CLAUDE_ADAPTER_IDLE_COMPACTION_KEY`): Crew's ``session.idle_compaction``
     is the one idle compaction a claude chat runs.
+
+    A ``session/new`` names the session it creates with ``title``
+    (:mod:`kiro_crew.acp.client_claude_session_name`).
 
     Beside ``options``, a backend in ``ACP_BACKENDS_RAW_SDK_TASKS`` asks for the raw SDK
     messages of its background tasks and API retries, ``emitRawSDKMessages``
@@ -1551,6 +1584,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # native tools it keeps; a narrower list already set (``"tools": []``)
         # stays as narrow.
         options["tools"] = [t for t in options.get("tools", worker_tools) if t in worker_tools]
+    withheld = _CLAUDE_SUBAGENT_WITHHELD.get(getattr(self, "_subagent_run", ""), ())
+    if full_toolset and withheld:
+        # A sub-agent run has no use for these, and each schema costs every request of
+        # the session. The adapter appends its own to this list.
+        options["disallowedTools"] = sorted({*(options.get("disallowedTools") or ()), *withheld})
     if getattr(self, "_side_read_only", False):
         # A Side Chat session: only the read built-ins exist, so no allow rule
         # in the user's settings can pre-approve a write. No MCP server either
@@ -1672,6 +1710,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_local_memory_held = (
         shipped_hold is not None or "local" in _claude_held_setting_tiers(self)
     )
+    if getattr(self, "_claude_names_new_session", False) and takes_crew_name(self):
+        # A session/new only: a restored or forked session keeps the title it has.
+        options["title"] = self._claude_named_as
     claude_code: dict[str, Any] = {"options": options}
     raw_filter = session_meta_filter(self.backend)
     if raw_filter is not None:
@@ -1682,7 +1723,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     # Resolved off the loop before the envelope (_prepare_claude_own_prompt).
     own_prompt = getattr(self, "_claude_own_prompt", "") or ""
     # Read back by the provider and the shared runtime as the session's native
-    # documents, so the context builder leaves out the block this text already is.
+    # documents, so a new conversation's first message leaves out the block this text
+    # already is. Made anew with each envelope: what a load's replay adds to it
+    # (``session_head.note_replayed``) is true of that conversation only.
     self._harness_native_documents = (
         {native_prompt_key(str(agent)): own_prompt} if own_prompt else {}
     )
@@ -1853,11 +1896,13 @@ async def _pin_starting_mode(self: ClaudeAcpClient, resp: dict) -> None:
     The pin runs first and reports where it put the session, so a requested ``auto``
     it moved to ``default`` is still applied after the startup model. The response is
     retained for the Claude-owned drain override, the existing seam the shared start
-    reaches after that model step.
+    reaches after that model step. A title its chat got while the session was starting is
+    sent last (:meth:`_follow_claude_name`).
     """
     pinned = await self._pin_claude_starting_mode(resp)
     self._track_claude_starting_mode(resp, pinned)
     self._claude_start_response = resp
+    self._follow_claude_name()
 
 
 def _claude_live_session_asks_left_out(client: ClaudeAcpClient) -> bool:

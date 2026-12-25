@@ -946,6 +946,9 @@ def _save_slot_to_history(
                 )
             state.conversation_log._invalidate_cache(history_key)
             state.conversation_log.note_tab_id(history_key, tab_id)
+            from kiro_crew.session_names import title_stored
+
+            title_stored(history_key)
             return True
     except HistoryLockBusy:
         # A save that asked not to wait found the chat busy; its caller retries.

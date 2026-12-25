@@ -73,9 +73,14 @@ the sandbox tier, Kiro Crew does not hand out AWS credentials, and no sign-in
 changes that. The agent is told so, and asks you which way to AWS that host's
 administrator set up. You get no AWS confirm card for it.
 
-Each chat is also told this once, before any refusal, in an `[AWS ACCESS]` note
-on its first turn and again after a compaction. A Bot's own chat is told that
-its worker does AWS work.
+Each chat is also told the first steps once, before any refusal, in an
+`[AWS ACCESS]` note on its first turn and again after a compaction: run `aws`
+plainly, do not retry it, and ask once with `aws_access`. When that tool gives
+no access, its answer says what can hide your AWS files. An agent that does not
+have the tool is told all of this in the note. A Bot's own chat is told that
+its worker does AWS work. A dispatch-only conductor's chat (the goal, pipeline
+and security conductors) is told AWS work is a work item, with the plain-`aws`,
+profile, no-retry, `aws_access` and `aws login` rules.
 
 AWS keys set in the environment the gateway runs in are not passed to agents:
 the key id, the secret key, the session token and the older security token

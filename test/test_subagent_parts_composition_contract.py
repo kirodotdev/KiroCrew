@@ -234,6 +234,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_RSS_SAMPLES_TO_SETTLE", "value", "int"),
         ("_SETTLE_AFTER_SECS", "value", "int"),
         ("_SYSTEM_PREFIX", "value", "str"),
+        ("_NEXT_TASK_NOTE", "value", "str"),
     ),
     "run_output": (
         ("_redact", "function", "(text: 'str') -> 'str'"),
