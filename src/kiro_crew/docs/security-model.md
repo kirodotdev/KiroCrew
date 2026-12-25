@@ -503,6 +503,36 @@ that should drive the host-versus-container decision at the end.
   default-on network boundary: a network namespace or host firewall allowlist
   would close it.
 
+- **On Windows, a share path built from a variable, or a read given only a
+  server name, raises no card.** Opening a network share (`\\server\share`)
+  makes Windows sign in to the machine that serves it. Where someone can answer
+  the card, a read that writes the share path out asks first in Normal and Reads
+  mode, outside the places the
+  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#per-feature-status-on-windows)
+  lists. A turn with nobody to answer a card, such as a channel turn with no
+  approval buttons, runs the read with no card. Two kinds of read raise no card
+  even where someone can answer: a command that builds the share path from a
+  variable (such as `%NAME%`, `$env:NAME` or `$name`), and a read given only a
+  server name (`\\server`). Windows may then send your sign-in to that
+  machine. An approved card still opens the share. Windows settings outside
+  Kiro Crew narrow this. As an administrator, you can do one or both of these:
+  - Restrict outgoing NTLM. This limits which servers Windows sends your NTLM
+    sign-in to; it does not stop a share from opening. In Local Security
+    Policy (`secpol.msc`, on Windows Pro, Enterprise and Education), open
+    **Local Policies** → **Security Options**, set *Network security:
+    Restrict NTLM: Outgoing NTLM traffic to remote servers* to **Deny all**, and
+    list the servers you trust in *Network security: Restrict NTLM: Add remote
+    server exceptions for NTLM authentication*. On a managed machine, your
+    administrator sets this through Group Policy.
+  - Block SMB over TCP and WebDAV. In an administrator PowerShell, block
+    outbound TCP ports 445 and 139 and stop the WebClient service, which opens
+    a share over WebDAV:
+    `New-NetFirewallRule -DisplayName "Block outbound SMB" -Direction Outbound -Protocol TCP -RemotePort 445,139 -Action Block`,
+    then `Stop-Service WebClient` and `Set-Service WebClient -StartupType Disabled`.
+    This does not cover SMB over QUIC (UDP 443). It also blocks the shares you
+    reach over those ports, a home folder or Group Policy kept on a server
+    included, so use it only if you do not need them.
+
 - **The agent shares the host.** The OS sandbox hides specific directories and
   scrubs specific environment variables; it is not a container or a virtual
   machine. The agent subprocess runs under your user account and shares the

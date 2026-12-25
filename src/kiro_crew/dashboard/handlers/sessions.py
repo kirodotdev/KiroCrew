@@ -162,6 +162,7 @@ if TYPE_CHECKING:
         api_sessions_summarize,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (  # noqa: F401
+        _CLOSED_ROW_FLUSH_SECS,
         _CRON_RELEASE_ATTEMPTS,
         _CRON_RELEASE_BACKOFF_SECS,
         CRON_OWNERSHIP_UNKNOWN_CODE,
@@ -172,6 +173,7 @@ if TYPE_CHECKING:
         _HistoryDeleteClaim,
         _OwnerKeyUnreadable,
         _capture_history_delete_claim,
+        _closed_row_units,
         _cron_ownership_unknown_refusal,
         _cron_store_refusal,
         _delete_history_session,
@@ -186,6 +188,8 @@ if TYPE_CHECKING:
         _release_cron_ownership,
         _resolve_history_delete_claim,
         _rollback_ledger_exclusion,
+        _row_crew_log_slots,
+        _row_slot_spellings,
         _stranded_job_ids,
         _unstrand_shared_ledger_unit,
         _warn_stranded_cron_ownership,
@@ -377,7 +381,7 @@ if TYPE_CHECKING:
     from kiro_crew.sandbox import configured_sandbox_mode  # noqa: F401
     from kiro_crew.sandbox import scrub_agent_subprocess_env  # noqa: F401
     from kiro_crew.sandbox import wrap_argv  # noqa: F401
-    from kiro_crew.search_shown_text import shown_text  # noqa: F401
+    from kiro_crew.search_shown_text import installed_text, rules_added, shown_text  # noqa: F401
     from kiro_crew.security import redact  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401

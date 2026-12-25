@@ -31,6 +31,7 @@ from kiro_crew.apps.manager_records import (
     _approved_grants_snapshot,
     _card_approved_agent_tools,
     _consented_grant_entries,
+    _declared_grant_entries,
     _effective_approved_grants,
     _now_iso,
     _pending_session_approval_after_manifest_change,
@@ -85,6 +86,7 @@ def register_external_app(
     activation_permitted: bool | None = None,
     agent_tools_consent: list[str] | tuple[str, ...] = (),
     tools: Any = None,
+    hosts_consent: list[str] | tuple[str, ...] = (),
 ) -> AppResult:
     """Register a self-managed app with Kiro Crew's app system.
 
@@ -119,6 +121,9 @@ def register_external_app(
             Existing records retain their enabled state, subject to consent.
         agent_tools_consent: Entries the owner's install card disclosed. Only a
             fresh registration approves entries its manifest still declares.
+        hosts_consent: The ``hosts`` entries that card listed
+            (``hosts_grant.card_hosts_consent``). A fresh registration approves
+            ``permissions.hosts`` only when they are exactly what its manifest declares.
 
     Returns:
         AppResult indicating success or failure.
@@ -362,6 +367,13 @@ def register_external_app(
         approved_grants = _consented_grant_entries(new_permissions)
         approved_grants["agentTools"] = _card_approved_agent_tools(
             name, new_permissions, agent_tools_consent
+        )
+        # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.hosts_grant import GRANT_FAMILY as HOSTS  # noqa: PLC0415
+        from kiro_crew.apps.hosts_grant import approved_on_install  # noqa: PLC0415
+
+        approved_grants[HOSTS] = approved_on_install(
+            _declared_grant_entries(new_permissions), hosts_consent
         )
     if tools is None:
         # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.

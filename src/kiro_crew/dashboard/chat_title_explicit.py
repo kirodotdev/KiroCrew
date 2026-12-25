@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         record_rename_route_access,
         slot_not_found,
     )
+    from kiro_crew.transcript_witness import TranscriptWitness
 
 
 async def generate_manual_title(state: DashboardState, slot: _ChatSlot) -> str:
@@ -199,6 +200,7 @@ async def apply_manual_title(
     source: str = "",
     # A literal: a default is evaluated where this module defines it, not on the facade.
     origin: str = "user",
+    keeps: TranscriptWitness | None = None,
 ) -> bool:
     """Set *title* on *slot* as a final, manual name, persist it and broadcast it.
 
@@ -225,10 +227,13 @@ async def apply_manual_title(
     title restored over it. A caller that reports the outcome to someone who
     acts on it (``session_rename``) must say the title is live but not yet saved
     rather than report plain success.
+
+    *keeps* is the one exception: with it the save must land in the file the caller
+    found, and a chat deleted since gets its old name back before anything is broadcast.
     """
     if origin not in (_TITLE_ORIGIN_USER, _TITLE_ORIGIN_AGENT):
         raise ValueError(f"a manual title's origin is user or agent, not {origin!r}")
-    old_title = slot.title
+    old_title, was_titled, old_origin = slot.title, slot._titled, slot._title_origin
     slot.title = title
     slot._titled = True
     # A manual rename is final: a non-"auto" origin locks the background refresh
@@ -236,8 +241,16 @@ async def apply_manual_title(
     # background attempt stand down instead of clobbering this name.
     slot._title_origin = origin
     slot._title_epoch += 1
+    epoch = slot._title_epoch
     record_manual_rename(slot, old_title, route=route, caller=caller, source=source)
-    saved = await _persist_title(state, slot)
+    if keeps is None:
+        saved = await _persist_title(state, slot)
+    else:
+        saved = await _persist_title(state, slot, require_write=True, keeps=keeps)
+        if keeps.gone:
+            if slot._title_epoch == epoch:
+                slot.title, slot._titled, slot._title_origin = old_title, was_titled, old_origin
+            return False
     if not saved:
         logger.warning("Rename of slot %s is live but not yet saved", slot.key)
     # ``slot_title`` keeps every consumer's title current; the patch carries the

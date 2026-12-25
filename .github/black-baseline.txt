@@ -203,7 +203,6 @@ test/test_chat_slot_end_wait.py
 test/test_chat_title.py
 test/test_cli_desktop.py
 test/test_cli_lazy_imports.py
-test/test_cloud_ec2.py
 test/test_config_meta_stamp.py
 test/test_connections_kiro_spec_fields.py
 test/test_connections_l0_probe.py
@@ -459,7 +458,6 @@ test/test_skill_script_validator.py
 test/test_slack_dashboard_live_sync.py
 test/test_slack_linked_approval.py
 test/test_slack_pins_reactions.py
-test/test_slack_scope_probe.py
 test/test_slack_sessions_view.py
 test/test_slack_thread_session_binding.py
 test/test_slack_transport_integration.py

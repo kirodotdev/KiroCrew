@@ -1224,6 +1224,7 @@ def _write_structured_memory(
     # pass and either can arm the latch for the other.
     budget = _EmbedBudget(_EMBED_BUDGET_SECS_PER_PASS, self._logger)
 
+    from kiro_crew.consolidation_semantic_shape import read_delete_flags
     from kiro_crew.lesson_events import (
         LESSON_REMOVED,
         LESSON_SOURCE_CONSOLIDATION,
@@ -1236,6 +1237,7 @@ def _write_structured_memory(
         route_consolidation_by_kind,
     )
 
+    result = read_delete_flags(result, self._logger)
     result, withheld = _withhold_unseen_deletes(result, visible_keys, self._logger)
     # What the store held before this pass writes, read for the log only.
     routing = capture_prior(vector_store, route_consolidation_by_kind(result, self._logger))

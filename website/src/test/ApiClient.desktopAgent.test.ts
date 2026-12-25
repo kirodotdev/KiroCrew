@@ -78,6 +78,13 @@ describe('api desktop agent run controls', () => {
     expect(lastCall()).toMatchObject({ method: 'POST', body: {} })
     expect(lastCall().url).toContain(`/api/computer-use/desktop-agent${suffix}`)
   })
+
+  it('desktopAgentOpened posts the open id and whether the app showed it', async () => {
+    fetchMock.mockResolvedValue(res(200, { ok: true }))
+    await api.desktopAgentOpened('open-1', false)
+    expect(lastCall()).toMatchObject({ method: 'POST', body: { id: 'open-1', opened: false } })
+    expect(lastCall().url).toContain('/api/computer-use/desktop-agent/opened')
+  })
 })
 
 describe('desktopAgentAddressed', () => {
@@ -147,5 +154,18 @@ describe('desktopAgentAddressed under its deadline', () => {
     fetchMock.mockResolvedValueOnce(res(200, { answer: 'act' }))
     await expect(api.desktopAgentAddressed('open Notes', '', false)).resolves.toBe('act')
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('api.chatSlotDetail for a named conversation', () => {
+  it('names it on the newest page and on an older one, and on no other read', async () => {
+    fetchMock.mockResolvedValue(res(200, { messages: [], total: 0 }))
+    const asked = () => new URL(lastCall().url, 'http://localhost').searchParams.get('identity')
+    await api.chatSlotDetail('chat-1', 50, undefined, undefined, '9f')
+    expect(asked()).toBe('9f')
+    await api.chatSlotDetail('chat-1', 50, 10, undefined, '9f')
+    expect(asked()).toBe('9f')
+    await api.chatSlotDetail('chat-1', 50, 10)
+    expect(asked()).toBeNull()
   })
 })

@@ -58,6 +58,11 @@ def die_once_started():
     time.sleep(0.2)
     if ending == "sigkill":
         os.kill(os.getpid(), signal.SIGKILL)
+        # kill() can return before the kill lands: macOS may hand a signal sent
+        # to the process to another thread (the loop's), so an _exit right here
+        # can win and the stand-in ends with 1, not -9. Wait for it instead.
+        while True:
+            time.sleep(1)
     os._exit(1)
 
 if ending != "clean":

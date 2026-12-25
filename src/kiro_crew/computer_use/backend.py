@@ -374,9 +374,9 @@ class ComputerUseBackend(abc.ABC):
         is the whole refusal, returned to the model as final prose, so it names no
         desktop content. The default is no refusal. The native Windows and macOS
         drivers answer it, and so does the native Linux driver while the keystone asks
-        for the private desktop. Otherwise the native Linux driver and the upstream
-        driver refuse a session they cannot drive inside each of their own calls, before
-        they list a window; ``service.session_refusal`` adds the private desktop's offer
+        for the private desktop. The upstream driver answers it for the live view only.
+        Otherwise the native Linux driver and the upstream driver refuse a session they
+        cannot drive inside each of their own calls, before they list a window; ``service.session_refusal`` adds the private desktop's offer
         before either.
         """
         return None
@@ -820,8 +820,10 @@ def run_launch(
 
     *running_unread* is asked, when no window of the resolved identity was found
     before the spawn, whether that identity runs in an app the window list could not
-    read in full. Its answer is the refusal: such an app may hold the window, so a
-    spawn would make the second copy the already-running check exists to prevent.
+    read in full, or in a window the list leaves out (on Windows, a minimized window or
+    one on another virtual desktop). Its answer is the refusal: such an app may hold the
+    window, so a spawn would make the second copy the already-running check exists to
+    prevent.
 
     *window_timeout* and *window_poll_interval* bound the post-spawn window wait; they
     default to the production values and exist so tests can shrink the no-window wait.

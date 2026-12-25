@@ -90,6 +90,24 @@ describe('Run in terminal tells the chat it came from', () => {
     expect(window.location.href).toBe(before)
   })
 
+  it('sends nothing until the person clicks Run and confirms, however often the chat is drawn', async () => {
+    const card = <RunInTerminalOriginSlot.Provider value="member-atlas"><RunYourselfCard code="make deploy" /></RunInTerminalOriginSlot.Provider>
+    mount({ children: card }).unmount()
+    const { container } = mount({ children: card })
+    // What a reconnect or a restored page fires: none of it is a click.
+    act(() => {
+      setTerminalEnabledFlag(false)
+      setTerminalEnabledFlag(true)
+      for (const type of ['online', 'focus', 'pageshow', 'popstate']) window.dispatchEvent(new Event(type))
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(term.sent).toEqual([])
+    expect(note.calls).toEqual([])
+    await confirmIn(container)
+    expect(term.sent).toHaveLength(1)
+    expect(note.calls).toHaveLength(1)
+  })
+
   it('names the new tab only for a run, so the gateway can send its output back', () => {
     mount()
     run({ code: 'ls', reqId: 'r1', scope })

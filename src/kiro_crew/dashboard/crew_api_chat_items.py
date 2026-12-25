@@ -100,6 +100,7 @@ from kiro_crew.dashboard.crew_api_response_reads import _bad, _Invalid
 from kiro_crew.dashboard.crew_tool_data import FIELDS, META_KEY, SAVED, saved_fields, shown_id
 from kiro_crew.history import TranscriptBusy, TranscriptWithheld
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.superseded_steer_rows import hidden_superseded_steers
 
 logger = logging.getLogger(__name__)
 
@@ -365,12 +366,18 @@ def _items(
 
     items: list[dict[str, Any]] = []
     calls: dict[str, dict[str, Any]] = {}
+    superseded = hidden_superseded_steers(rows)
 
     def _id(prefix: str, row: dict[str, Any]) -> str:
         identity = f"{history_key}\n{_identity(row)}".encode("utf-8", "surrogatepass")
         return prefix + hmac.new(key, identity, hashlib.sha256).hexdigest()[:_ID_HEX]
 
-    for row in rows:
+    for index, row in enumerate(rows):
+        if index in superseded:
+            # The dashboard draws its text once, on the row of the turn that ran it.
+            # The mark keeps the id a page could already have ended on (:func:`_visible`).
+            items.append({"id": _id("msg_", row), "type": _HIDDEN})
+            continue
         role = row.get("role")
         meta = row.get("meta")
         # shortcut: a drained queued send's turn has no opener row, so an id it reuses
@@ -412,6 +419,31 @@ def _items(
     return items
 
 
+#: The ``type`` of the mark :func:`_items` leaves where a superseded steer row was.
+_HIDDEN: Final = "superseded_steer"
+
+
+def _visible(
+    items: list[dict[str, Any]], newest_first: bool, after: str | None
+) -> tuple[list[dict[str, Any]], str | None]:
+    """*items* without the marks of superseded steer rows, and the cursor to read on
+    from. A cursor naming a listed item stays, even when a mark has its id too. A
+    cursor naming only a mark reads on from the nearest item before it in page order,
+    or from the start: a page that ended on that row before its text ran again loses
+    no item and repeats none. Only the whole list moves a cursor onto another item:
+    a window :func:`_settles` accepts already lists the item the cursor names."""
+    shown = [item for item in items if item.get("type") != _HIDDEN]
+    if after is not None and all(item["id"] != after for item in shown):
+        ordered = items[::-1] if newest_first else items
+        ids = [item["id"] for item in ordered]
+        # The oldest item first, the newest first: as ``_page`` picks among equal ids.
+        at = ids.index(after) if after in ids else None
+        if at is not None and ordered[at].get("type") == _HIDDEN:
+            before = [item for item in ordered[:at] if item.get("type") != _HIDDEN]
+            after = before[-1]["id"] if before else None
+    return shown, after
+
+
 def _within_budget(
     items: list[dict[str, Any]], limit: int, newest_first: bool, after: str | None
 ) -> dict[str, Any]:
@@ -426,6 +458,7 @@ def _within_budget(
     said of a call never changes which items a page holds."""
     from kiro_crew.dashboard.chat_handlers import SLOT_DETAIL_PAGE_BYTE_BUDGET
 
+    items, after = _visible(items, newest_first, after)
     page = _page(items, limit, newest_first, after)
     data = page["data"]
     ids = [item["id"] for item in (items[::-1] if newest_first else items)]
@@ -596,6 +629,9 @@ def _settles(items: list[dict[str, Any]], page: Paging) -> bool:
     """Whether *page* of *items* (the newest items of a longer list, oldest first) is
     the page the whole list gives: the same items and the same ``has_more``."""
     limit, newest_first, after = page
+    # The cursor as sent: one that names only a mark is not in ``ids`` below, so the
+    # read widens until it is whole (:func:`_visible`).
+    items = [item for item in items if item.get("type") != _HIDDEN]
     ordered = items[::-1] if newest_first else items
     if after is None:
         # Oldest first from the start needs the oldest item; newest first needs one

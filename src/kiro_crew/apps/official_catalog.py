@@ -564,6 +564,7 @@ _DISCLOSED_PERMISSIONS = (
     "slack",
     "pods",
     "pullRequests",
+    "hosts",
 )
 
 

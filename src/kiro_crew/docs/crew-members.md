@@ -500,8 +500,9 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
 
 - **Heartbeat.** The first switch, off by default and only available once a goal
   is set. While it is on,
-  the Bot wakes in its own chat every 30 minutes, hour (the default),
-  2 hours or 4 hours, looks for what it can move forward toward its goals,
+  the Bot wakes in its own chat every 10 minutes, 30 minutes, hour (the
+  default), 2 hours or 4 hours, looks for what it can move forward toward
+  its goals,
   and does it. Under the interval, **Only between** limits the wakes to a
   window of whole hours (for example 08:00 to 20:00), in the zone the
   schedule runs in, so the Bot does not wake all night. The
@@ -544,6 +545,11 @@ memory, and the crew manager says so on the field when that is the case.
 holds, what is injected at the start of a conversation, and how backup and
 restore treat it.
 
+A bot also has its own knowledge library for longer documents, which other bots'
+knowledge searches leave out. The `knowledge.auto_add_documents` setting does not
+cover it: a bot can add documents there even when that setting is off. See
+[knowledge-library-how-it-works.md](knowledge-library-how-it-works.md).
+
 To give another Bot some of what one Bot remembers, select memories in its
 memory list or graph and press **Copy to…**, then pick the Bot. The gateway
 copies them a group at a time with no page open, and picks up again after a
@@ -582,7 +588,9 @@ runs on its memory and workspace but has no worker and no sub-agents, so the bot
 does that work in the chat itself. Abilities added to the bot are not available
 there, because they reach only its worker. A scheduled turn runs on its worker,
 so it cannot message other sessions; its result comes back to the bot's thread
-as a worker report. To hand work to another session at a set time, have the
+as a worker report. That report is the run's delivery, so the result is not
+also posted to your Slack DM; give the job a `channel` when it should post to
+Slack too. To hand work to another session at a set time, have the
 scheduled turn report back, and send the message from the bot's thread when
 that report arrives.
 
@@ -641,8 +649,9 @@ somewhere it does not belong.
 Triggers are comma-separated phrases. A phrase scores as the fraction of its own
 words present in the task text, and a Bot scores as its best phrase, so a
 specific multi-word phrase has to match more completely than a generic one-word
-phrase to reach the same score. Chinese, Japanese and Thai are written without
-spaces, so a trigger word in one of them matches anywhere inside the task text:
+phrase to reach the same score. Chinese, Japanese, Thai, Lao, Khmer and Burmese
+are written without spaces, so a trigger word in one of them matches anywhere
+inside the task text:
 `周报` matches "帮我总结一下这周的周报". A phrase prefixed with `!` is a negative: if all
 of its words appear, that Bot is excluded whatever else it scored.
 Negatives are applied after every positive, so the order you write them in

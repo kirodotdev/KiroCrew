@@ -227,24 +227,19 @@ class TestSelfProtectionKillTargetScoping:
             'kill $(pgrep -f "$(printf kiro)$(printf crew)")',
             'kill $(case x in x) :;; esac; pgrep -f "$(printf kiro)$(printf crew)")',
             'kill $(x=$(printf kiro); pgrep -f "${x}crew")',
-            "kill $(pgrep -f kiro{c..c}rew)",
-            "kill $(pidof kiro{,}crew)",
-            f"{_PK} -f kiro{{c..c}}rew",
             f'{_PK} -f "$(printf kiro)$(printf crew)"',
         ],
         ids=[
             "printed-halves",
             "printed-halves-after-esac",
             "printed-assignment",
-            "brace-sequence",
-            "pidof-brace-list",
-            "pkill-brace-sequence",
             "pkill-printed-halves",
         ],
     )
     def test_an_assembled_lookup_target_remains_residual(self, cmd):
         # A stated residual of this floor: a target the command assembles from what a
-        # substitution prints, or from a brace expansion, is not worked out.
+        # substitution prints is not worked out. A brace group is expanded
+        # (test_shell_floors_expansion_order.py).
         assert _denied_by(cmd) != _RULE_KILL, cmd
 
     def test_nested_shell_payload_bare_kill_allowed(self):

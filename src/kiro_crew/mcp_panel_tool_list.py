@@ -99,7 +99,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "number the gateway reads out of your crew log, which you cannot "
                 "write, and `agentic` for one you write yourself with "
                 "dashboard_write. An agentic field shows its full shape (the keys "
-                "each row must carry, the allowed values) and its current value; a "
+                "each row must carry, the allowed values), its current value and, "
+                "where this build marks out-of-date fields, its `stale_after_s`, "
+                "which a page you save with dashboard_save can set on the field "
+                "(`0` stops it being marked out of date); a "
                 "fold field shows one summary line. It also returns your own MISTAKE BOOK: the "
                 "writes of yours that were refused, grouped, with how many times "
                 "you made each one and the field name that worked instead. Those "
@@ -259,8 +262,14 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "a `label` and `description`. Read a whole array or object "
                             "in script; dashboard_types supplies row keys. A verified "
                             "project snapshot can use an agentic source, with its "
-                            "source and observation time shown on the page. Field "
-                            "names are lowercase letters, digits and underscores."
+                            "source and observation time shown on the page. An agentic "
+                            "field may carry `stale_after_s`: how many seconds a written "
+                            "value stays current (a day when left out). Where this build "
+                            "marks out-of-date fields, the page then marks it and a "
+                            "running wake job can start a turn asking you to write it; "
+                            "`0` never goes out of date, for a value whose work is "
+                            "finished. Field names are lowercase letters, digits and "
+                            "underscores."
                         ),
                     },
                     "view": {

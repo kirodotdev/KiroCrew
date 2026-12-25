@@ -11,6 +11,7 @@ be dead at runtime while all of them stayed green.
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from unittest.mock import MagicMock
 
@@ -815,6 +816,7 @@ async def test_read_only_policy_classifies_a_read_the_grant_also_matches():
         tool_kind="read",
         tool_name="fs_read",
         mcp_identity_trusted=True,
+        raw_tool_params={"path": os.path.abspath("README.md")},
     )
     provider = _ScriptedProvider(_permission_script(event))
 
@@ -917,6 +919,7 @@ def _read_only_event(**overrides) -> LLMEvent:
         title="Read README.md",
         request_id="r1",
         tool_kind="read",
+        raw_tool_params={"path": os.path.abspath("README.md")},
     )
     fields.update(overrides)
     return LLMEvent(**fields)

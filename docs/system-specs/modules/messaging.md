@@ -535,6 +535,8 @@ is the point — a channel-local store would have had to reimplement every one o
 
 **Deny-on-silence can be SPOKEN.** `open_approval(..., on_timeout=…)` takes an optional coroutine that `PendingApproval.wait` awaits when the window closes, before it returns `DENY`, so the channel can resolve the prompt still sitting on the user's screen: `approval.TIMEOUT_NOTICE` is the text. Without it the refusal is invisible: the turn moves on and a live-looking prompt remains, which a later `1` can no longer answer (it finds no open entry and gets `RECEIPT_EXPIRED`). It is a callback rather than a transport because this module never learns what a channel is, and only the renderer that posted the prompt knows which message to edit. It must not raise: the verdict is already `DENY`, and `_announce_timeout` logs and swallows anything but cancellation, because a notice that could not be posted must never become an approval. WhatsApp is the first channel wired onto it.
 
+**The typed-reply window is real time.** The entry's `deadline` is set when it opens, on `platform_compat.deadline_now()`, which counts a host suspend (the event loop's timers stop in one). `PendingApproval.wait` reads it again at least every 5 seconds, so a prompt that lapsed while the host slept is denied and announced soon after resume, and `deliver_verdict` checks it too, so a reply that lands before that gets `RECEIPT_EXPIRED` and grants nothing. `pending_for` returns a lapsed entry only when no live one is open, and a renderer drops its entry when its prompt fails or is cancelled before the decider waits on it. The widget awaiter and the other channels' deciders still time their windows on the event loop.
+
 **The dashboard composer answers the same prompts for a web chat slot.** `useToolApproval` (`website/src/components/chat-input/approval.ts`) owns the decision its approval bar submits: a trust verb goes to the slot-scoped `api.approveChatSlot` only when the composer has a slot; from an unattended source (`UNATTENDED_APPROVAL_SOURCES`: cron, heartbeat, taskrunner), whose Trust controls are withheld, it is deliberately downgraded to a one-shot `approve` on `api.decideApproval`; every other decision goes to `api.decideApproval` (bound to the card's owner-bound target, see `website/src/types/approvalTarget.ts`) through the shared fail-closed `toApiDecision` mapping (`website/src/utils/approvalDecision.ts`), which sends any verb that endpoint cannot honor as `reject`. `website/src/components/chat-input/ToolApprovalCard.tsx` renders the bar inside the composer (`ChatInput.tsx`), and `SpawnApprovalCard.tsx` beside the hook renders the slot's pending sub-agent spawns. The bar states the request as a status pill and a heading (with simplified tool names on, the agent's `tool_purpose` when the row carries one; otherwise, or without one, the tool label, with a differing `tool_purpose` as a second line under it; a heading cut at two lines offers a Show more button that opens it whole), names its kind, and shows the whole command once, in a bounded box that fades at whichever edge hides text; the Trust menu's exact-command row prints it whole again in its own such box, so the string a grant matches is readable where it is chosen, and the menu needs no placement of its own. The card's request region scrolls under a cap that keeps the card below the title overlay and the pane's top (`requestRegionCap.ts`). The bar takes input only when its request can be read: it is `inert` during its fade-in and fade-out (none under reduced motion); when the pane leaves too little room to show the request uncut it holds Allow once, Trust and Override, says why, and keeps Reject; and its Trust, Reject and Override menus are modal on touch too, so a tap beside an open menu only closes it. An allow, trust or reject made in the tab leaves one line under the verdict's pill saying what was granted and when it ends (an always-allow grant and a rule-override decision leave none); the card's pill moves into that line, sharing a layout id keyed on the slot and the request it answers. A bar that offers no standing grant (an unattended source, a coordinator or sub-agent request, no slot, or no server grant proof) keeps a disabled Trust control in the middle (`TrustUnavailable` in `TrustDropdown.tsx`), with the reason as its tooltip and accessible description, so every bar that offers Allow once keeps Reject, Trust and Allow once in one order and Reject never moves into the Trust menu's place beside Allow once. Allow once is the row's one filled control and the focus-approval chord's landing spot (`data-approval-primary`); the all-tools grant takes a second click. `ChatInput.approval.test.tsx` and `ChatInput.trustOneShot.test.tsx` pin the routing.
 
 ### Channel-neutral spawn-approval delivery (`spawn_approval_delivery.py`)
@@ -3660,6 +3662,13 @@ adapter, `_blocks_memory_reads`). The predicate there is **`is_temporary`, never
 write, so the combined predicate would take memory away from a mode meant to keep
 it, and it would do so silently.
 
+A turn no person sent runs in the same thread and passes the same kwarg. The turn
+that delivers a sub-agent's result into a channel parent with no open tab
+(`_inject_subagent_into_channel_parent`) restores the thread's durable record
+with `privacy_mode.hydrate_inbound`, then passes `blocks_reads=is_thread_temporary(parent_key)`:
+after a restart the trackers start empty, and a completion can land before any
+message restores them.
+
 The dashboard's `_is_restricted_session` / `_blocks_reads_session`
 (`dashboard/handlers/_shared_session_memory.py`) reach this through `is_channel_session_key(sk)`,
 not `sk.startswith("slack:")`. The narrow test made that branch structurally
@@ -3717,6 +3726,19 @@ default install no Slack session was ever LLM-titled.
   to the same session key — produce exactly one naming turn. A message arriving
   inside that window is intentionally skipped rather than double-titling.
   `TITLE_LRU_MAX` (10,000) bounds the tracker.
+- **A chat that states no topic stays cheap and stays nameable.** An exchange gets no
+  naming turn, and is not counted, when `label_guard.is_small_talk` reads the person's
+  text as only a greeting, thanks, a "you there?" or a goodbye, in any shipped UI
+  language. "ok", "yes" and "continue" do get one, because the reply to them may be the
+  work the chat is about. The first `TITLE_EAGER_TRIES` (5) exchanges that end without a
+  name each get a turn; after them only the 8th, 16th, 32nd ... does (`_try_is_due`), for
+  as long as the chat has no name. A chat that never states a topic then costs nine turns
+  in 64 exchanges. The count is in-process, in an LRU as bounded as the tracker, and
+  belongs to the pin's identity, so a replacement record under the key starts again at
+  one, and it is dropped when a title comes back or the record is gone. An empty reply
+  or a failure is not counted. Until a name lands, History and the dashboard tab show the
+  first message: Telegram stores no fallback title while a generated one may still come,
+  because the write guard would take it for a person's name.
 - **Whether the claim is released turns on WHOSE record the key still names, not
   on whether the turn succeeded.** The claim lives in a process-wide LRU, so one
   held on a key whose record is gone silences auto-titling for whatever takes
@@ -3724,10 +3746,12 @@ default install no Slack session was ever LLM-titled.
   somebody has already named bills a second naming turn on it. `release_claim`
   therefore runs when the pin is ABSENT — decided before the model turn, since a
   record that was not there to pin cannot be written whatever the turn produces —
-  when the title comes back empty (a SKIP verdict), on a timeout or any other
-  exception, and when the durable write is refused AND
+  when the exchange gets no turn (small talk, or one between two tries), when the
+  title comes back empty (a SKIP verdict), on a timeout or any other exception,
+  and when the durable write is refused AND
   `_key_no_longer_names_our_record` reads the key as gone or replaced. The claim
-  is KEPT when a title landed, when a manual rename won while the turn streamed,
+  is KEPT when a title landed, when a manual rename won while the turn
+  streamed,
   when the pin found a title on the record — decided before the model turn too,
   since the write guard would refuse it — when the refusal was the record
   already carrying a name, and whenever the state
@@ -3758,8 +3782,9 @@ default install no Slack session was ever LLM-titled.
   session and rebinds per event loop. The prompt is self-contained, so the turn
   passes `fresh_conversation=True`: where the provider swaps conversations in
   place it neither resends `_bg`'s earlier turns nor leaves its own for the next
-  caller; elsewhere `_bg` recycles as before (history.md, the dedupe and merge
-  judges).
+  caller; elsewhere it is a turn of the conversation `_bg`'s callers share, which
+  starts anew every few turns on a backend that can (session.md, *Context Overflow
+  Protection*).
 - **Each side of the exchange is wrapped as data.** `build_title_prompt` puts the
   user and assistant text in `<conv-{token}-user>` / `<conv-{token}-assistant>`
   tags, with a fresh `secrets.token_hex(8)` per call, and the instruction says the
@@ -6298,10 +6323,17 @@ single parse. `render_options_as_text` returns only the body, so every
 widget-capable renderer calls `split_options_trailer` rather than carrying a copy. A parse duplicated per channel
 drifts per channel and does it silently, because each copy reads correctly alone.
 
-Every reader splits the labels with `option_marker_scan.option_labels`: on `|`
-when the label text holds one, else on `,`. That is the web parser's `optionsOf`
-rule, so `[OPTIONS: A, B]` offers two choices on every surface, and a pipe keeps
-a comma inside a label whole. Slack's `extract_options`, the dashboard's
+Every reader splits the labels with `option_marker_scan.option_labels`, the web
+parser's `optionsOf` rule. `|` separates choices when the label text holds one.
+Otherwise the text splits at its commas only when every part starts with a
+capital letter and has at most 8 words (`COMMA_CHOICE_MAX_WORDS`, the
+option-label guidance's cap): `[OPTIONS: Merge, Rebase, Hold]` offers three
+choices, and `[OPTIONS: Updated it, check the install]` offers one. A choice is
+often a short sentence, and the plain comma split that #38929 brought to the
+channels showed such a choice as two pills, the second starting lower-case. A
+caseless script (Chinese, Japanese) has no capital, so its comma-only marker is
+one choice. `test/fixtures/option_label_corpus.json` pins the Python and web
+parsers to the same answers. Slack's `extract_options`, the dashboard's
 `_parse_options` and the same-line sibling check use the same function.
 
 `hide_partial` is the one thing the channels genuinely disagree about, so it is a

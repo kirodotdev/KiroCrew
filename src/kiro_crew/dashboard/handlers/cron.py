@@ -131,6 +131,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _candidate_sweepable_source,
         _classify_contradiction,
         _contradiction_verdict,
+        _lesson_sweep_notice_shown,
         _record_contradiction_notice,
         _resolve_and_supersede,
         _resolve_contradictions,

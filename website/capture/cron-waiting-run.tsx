@@ -7,9 +7,10 @@
  * with `waiting_until`), so stubbing that response renders the real page: real
  * classes, real Tailwind output, real theme tokens.
  *
- * Two scenes: `rows` is the job list with one job waiting to start, one
+ * Three scenes: `rows` is the job list with one job waiting to start, one
  * executing and one idle; `panel` is the job panel's banner in the waiting and
- * the executing state.
+ * the executing state; `backoff` is the job list with two failing jobs, one
+ * whose failure delay ends while the page is open and one still delayed.
  *
  * Theme via query string: ?theme=dark|light
  */
@@ -30,7 +31,7 @@ import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
 const theme = params.get('theme') === 'light' ? 'light' : 'dark'
-const scene = params.get('scene') === 'panel' ? 'panel' : 'rows'
+const scene = params.get('scene') ?? 'rows'
 localStorage.setItem('mc-theme', theme)
 localStorage.setItem('mc-color-theme', 'kiro')
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
@@ -61,7 +62,13 @@ const job = (id: string, name: string, extra: Record<string, unknown>) => ({
   ...extra,
 })
 
-const JOBS = [
+// `backoff`: one delay ends a second after the page opens, one is still ahead.
+const NOW = Math.floor(Date.now() / 1000)
+const failing = { last_status: 'error', last_run_ts: NOW - 540, consecutive_failures: 6 }
+const JOBS = scene === 'backoff' ? [
+  job('back0001', 'delay-just-ended', { ...failing, failure_backoff_until: NOW + 1, next_run_ts: NOW + 240 }),
+  job('back0002', 'delay-still-ahead', { ...failing, failure_backoff_until: NOW + 1800, next_run_ts: NOW + 1860 }),
+] : [
   job('wait0001', 'nightly-export', { is_running: true, running_since: DUE, waiting_until: STARTS_AT }),
   job('run00001', 'nightly-backup', { is_running: true, running_since: DUE }),
   job('idle0001', 'nightly-digest', { last_status: 'ok', last_run_ts: DUE - 86400 + 600 }),

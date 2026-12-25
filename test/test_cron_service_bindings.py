@@ -187,6 +187,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "get_job_async": ("function", True, "1d4cbf067060", "store_sync"),
     "is_running": ("function", False, "3da177de389d", "run_registry"),
     "claimed_run_count": ("function", False, "fa6cfecd5574", "run_registry"),
+    "claimed_job_ids": ("function", False, "602c14087aa8", "run_registry"),
     "hold_claims": ("function", False, "cf14dd8d49f4", "run_registry"),
     "claims_held": ("function", False, "a6632a57e602", "run_registry"),
     "_claims_held": ("data", False, "", ""),

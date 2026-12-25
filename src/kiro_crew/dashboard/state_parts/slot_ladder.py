@@ -10,7 +10,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_compact_command_turn``,
 ``_compaction_continue_retries``,
 ``_compaction_fail_cooldown_until``, ``_compaction_fail_streak``,
-``_compaction_failed_retries``, ``_empty_episode_productive``,
+``_compaction_failed_retries``, ``_empty_episode_productive``, ``_empty_episode_refused``,
 ``_empty_response_retries``, ``_end_wait_by``, ``_end_wait_request``,
 ``_fallback_candidate_idx``, ``_fallback_client_pick_epoch``, ``_fallback_pick_gen``,
 ``_fallback_primary_model``, ``_fallback_slot_model``, ``_fallback_walk_refused``,
@@ -24,7 +24,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_prestream_exhausted_cycles``, ``_prev_turn_ctx_session``, ``_prev_turn_ctx_used``, ``_prev_turn_ended_at``, ``_promise_only_retries``, ``_prompt_busy_retries``,
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
-``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_reports_held``, ``_held_reports``,
+``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_retry_wait_until``, ``_reports_held``, ``_held_reports``,
 ``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
 ``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
 ``_session_not_found_retry_used``, ``_stale_recovery_exhausted_emitted``,
@@ -50,12 +50,26 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 
 from __future__ import annotations
 
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+
+@contextmanager
+def retry_wait(slot: _ChatSlot, secs: float) -> Iterator[None]:
+    """Mark *slot* as waiting *secs* for a scheduled retry, for the enclosed wait."""
+    slot._retry_wait_until = time.monotonic() + max(0.0, secs)
+    try:
+        yield
+    finally:
+        # A wait cut short (a Stop) ends now, not at its planned time.
+        slot._retry_wait_until = min(slot._retry_wait_until, time.monotonic())
 
 
 def init_ladder_fields(self: _ChatSlot) -> None:
@@ -136,6 +150,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # start of the network-drop recovery window. Re-stamped whenever the
     # ladder starts from zero, so it needs no reset of its own.
     self._transient_ladder_started = 0.0
+    # time.monotonic() when the latest scheduled retry wait ends (``retry_wait``),
+    # read by session health so that a wait is not counted as a stall.
+    self._retry_wait_until = 0.0
     # Re-sends of the current user turn after a pre-output transient error,
     # by mechanism (``throttle`` / ``transient_5xx``). A plain count, not a
     # budget: _transient_5xx_retries is rewound by a fallback swap, this is
@@ -295,6 +312,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     self._empty_response_retries = 0
     # True once any turn of the CURRENT empty-turn episode was productive.
     self._empty_episode_productive = False
+    # True once a turn of that episode had a tool call blocked and was told why.
+    self._empty_episode_refused = False
     # First-token clock of the last top-level turn, reused by its recovery
     # turns until one saves the row (``chat_turn.turn_stats._turn_clock``).
     self._carried_ttft_clock = None

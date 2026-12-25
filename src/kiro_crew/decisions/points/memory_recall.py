@@ -131,7 +131,8 @@ from kiro_crew.credential_cut import MARK, cut_head
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.local_models import is_loopback_endpoint
-from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text
+from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text, clip_message
+from kiro_crew.decisions.scan_text import UNREAD, redact_readings
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -455,6 +456,11 @@ def scrubbed(text: object, limit: int) -> str:
     one old memory quoting an env file would then stop the point firing on that
     store for good. Replacing the match keeps the question answerable.
 
+    A memory can quote JSON text, so it is also read with its escapes undone
+    (``scan_text.redact_readings``). It runs under ``redaction_switch.always_scan``: the
+    decision model is not the owner, so a caller inside a chat turn's seam gets the same
+    result.
+
     Clipped AFTER redaction: clipping first can cut a secret into a fragment no
     redactor matches. A HEAD clip, since a memory's opening says what it is about.
     The clip is ``credential_cut.cut_head``, which never halves a key: the redactors
@@ -467,8 +473,10 @@ def scrubbed(text: object, limit: int) -> str:
         return ""
     try:
         from kiro_crew.security import redact
+        from kiro_crew.security.redaction_switch import always_scan
 
-        cleaned = redact(raw)
+        with always_scan():
+            cleaned = redact_readings(raw, lambda value: redact(value))
     except Exception:
         # A scan that did not complete cannot clear text for the wire. Dropping
         # the snippet is a worse question, not a worse outcome: the gate would
@@ -497,7 +505,7 @@ def screen_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str,
     or a duplicate id is DROPPED rather than repaired: the id is what maps an answer
     back to a memory, so a row that cannot carry one cannot be decided about, and it
     stays in the baseline block exactly as it is today. So does a row whose text the clip
-    leaves nothing of (one long run with no space).
+    leaves nothing of (one long run with no space, or one escaped too deep to read).
     """
     local = is_loopback_endpoint(_gate.configured_endpoint())
     cap = LOCAL_MAX_CANDIDATES if local else MAX_CANDIDATES
@@ -511,7 +519,7 @@ def screen_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str,
             continue
         seen.add(key)
         snippet = scrubbed(candidate.get("text", ""), MAX_SNIPPET_CHARS)
-        if snippet == MARK:
+        if snippet == MARK or not snippet.replace(UNREAD, "").strip():
             # Nothing of it can be sent, so nothing is asked and the memory is kept.
             continue
         rows.append({"key": key, "snippet": snippet})
@@ -546,7 +554,7 @@ def message_excerpt(text: str) -> str:
     cannot disagree: :func:`build_state` sends this and :func:`message_chars`
     measures the same call.
     """
-    return (text or "")[:MAX_MESSAGE_CHARS]
+    return clip_message(text, MAX_MESSAGE_CHARS)
 
 
 def message_chars(text: str) -> int:

@@ -1263,7 +1263,7 @@ def _turn_handle(begun: list, accept: bool = True) -> tuple[AcpSessionHandle, as
     queue: asyncio.Queue = asyncio.Queue()
     runtime._session_queues["s1"] = queue
 
-    async def answer_the_prompt(method, params):
+    async def answer_the_prompt(method, params, **_kwargs: object):
         if method == METHOD_PROMPT:
             queue.put_nowait(_prompt_answer())
         return _PROMPT_ID
@@ -1461,7 +1461,7 @@ async def test_a_carried_over_sign_in_is_not_restarted_by_a_mid_turn_status(monk
     _arrives_mid_turn(handle, queue, _status(_UNSIGNED))
     deliver_status = runtime.send_request
 
-    async def send_request(method, params):
+    async def send_request(method, params, **_kwargs: object):
         # The carried-over request started at turn start, then timed out
         # before the queued status still reports it unauthorized.
         assert begun == [("s1", "remote")]
@@ -1725,7 +1725,7 @@ def _initialized(events: list[AcpEvent]) -> list[tuple]:
 def _arrives_mid_turn(handle: AcpSessionHandle, queue: asyncio.Queue, *frames) -> None:
     """Put ``frames`` on the queue once the prompt is written, after the drain."""
 
-    async def send_request(method, params):
+    async def send_request(method, params, **_kwargs: object):
         for frame in frames:
             queue.put_nowait(frame)
         queue.put_nowait(_prompt_answer())

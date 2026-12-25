@@ -21,6 +21,7 @@ from kiro_crew.dashboard.chat_utils import (
     _live_child_instance,
     _redact_meta_for_role,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import TOOLS_WITHHELD_NOTICE_KIND
 from kiro_crew.dashboard.mcp_banner_dedupe import (
     forget_mcp_banner,
     rejected_banner_is_repeat,
@@ -356,7 +357,12 @@ async def _notice_unresolved_control_plane(
         if isinstance(cause, str) and cause:
             return
     append_and_surface(
-        state, slot, "notice", _unresolved_control_plane_notice(missing), "msg msg-warn"
+        state,
+        slot,
+        "notice",
+        _unresolved_control_plane_notice(missing),
+        "msg msg-warn",
+        meta={"kind": TOOLS_WITHHELD_NOTICE_KIND},
     )
 
 

@@ -962,10 +962,10 @@ units it reads. Its budget is `delta + K`, where `delta` is what the read answer
 
 Inside a pass, every read adds to the pass, so a digest check during a session resume is
 counted against that session fold. `resolve` stops reading at the last cited seq, so it
-costs the span. `get`, `page` and a `strict_seq=False` `iter_from` (`read_page`) on a
-unit of one segment bisect its bytes by seq first, so they cost about one 16 KiB span
-plus their answer; a unit of more segments, or a seek that cannot prove its window, reads
-from the top as before.
+costs the span. `get`, `page` and a `strict_seq=False` `iter_from` (`read_page`) start in
+the segment whose first seq is at or below the seq asked for, without opening the earlier
+segments, and bisect its bytes by seq, so they cost about one 16 KiB span plus their
+answer; a seek that cannot prove its window reads from the top as before.
 
 `K` is 256, the same number as `checkpoint.MIN_ADVANCE_ENTRIES`, from the busy host's numbers: session
 savepoints there never lagged their unit by more than 255 entries (16,372 files), a
@@ -1097,7 +1097,8 @@ cell held it resumes from the savepoint, as any other read does, and leaves no c
 
 **The session memo keeps the slot memo's discipline.** A cell is continued only from a
 bundle `fold_session` itself accepts as `since=` (same file, same origin, not ahead of the
-log), so the memo cannot hold a value a cold fold would not reach. A revision is minted
+log, and not cut since the bundle was folded), so the memo cannot hold a value a cold fold
+would not reach. A revision is minted
 from the one counter the slot memo uses, and a fold whose state the pass did not move --
 the same object, or an equal one after a resume from disk -- keeps its number, so it
 costs no frame. And the disk savepoint is still brought forward: `fold_session` writes
@@ -2082,8 +2083,21 @@ A bundle CACHED in this process (`fold_session(since=)`) carries the same positi
 extent, plus the cut count it was folded under (`SessionProjections.cuts`). While the
 extent holds and the count reads the same, that bundle has custody of its prefix, so
 an advance that earns a savepoint write persists the state it already holds instead of
-folding from disk; the eager warm path then costs the new entries alone. A bundle on a
-unit with no counter keeps the old rule and refolds from disk to earn a write.
+folding from disk; the eager warm path then costs the new entries alone.
+
+The same count decides whether the bundle is CONTINUED at all
+(`projection_session._fold_attempt`, the slot memo's rule in section 7.2). A cut
+reuses the seqs it frees, so a log cut back and grown past the bundle's seq looks
+appended to while holding other entries below that seq. Two settled counts that read the
+same continue the bundle; two that differ refuse it. Where either reading is missing -- a
+unit with no counter, a cut in flight, a bundle that lost custody -- nothing is proven,
+and the bundle is continued only over files nothing has touched (the extent, growth not
+allowed).
+The count is read before every pass and again after it, warm or cold, so a cut that
+lands while a pass reads is folded again from empty rather than served. A refused bundle
+costs the read a resume from the disk savepoint, or a cold fold, and never an answer. So
+a unit with no settled count resumes from disk on every read after an append, until a
+writer gives it a counter (section 7.2).
 
 The envelope is the projection kernel's (`kiro_crew.projection.checkpoint`), and this
 package supplies the two blocks inside it. The `identity` block holds the facts a
@@ -2141,7 +2155,7 @@ The value is still served, because refusing to render a session that exists is t
 worse answer.
 
 That after-check is only as good as the identity it compares, so `log_origin` reads
-BOTH signals from the file on disk: the file's device and inode, and its `createdAt`
+BOTH signals from the file on disk: the oldest segment's device and inode (stable across rollover), and its `createdAt`
 through `store.unit_header_created_at`, which parses the header line itself. Neither
 comes from the handle's own parsed header. That header is read once when the handle
 is opened, so a handle held across a recreation would keep reporting the retired
@@ -2938,12 +2952,6 @@ thread. The scanner guards its own state with a lock, so nothing further is need
 to share one instance between callers.
 
 ## 9. Deliberately not here
-
-- **A savepoint that survives a segment rollover.** `origin` carries the newest
-  segment's inode, so a log that rolls over retires its savepoints once. No writer
-  creates a second segment today, and whoever adds one has to revisit `log_origin`
-  anyway -- the in-memory bundle reuses the same identity and has the same
-  weakness. The cost of leaving it is one cold fold per rollover.
 
 - **An app-facing grant for the holder projection.** A `permissions.prHolders`
   key and an `AppContext` reach would be public app-kit schema: once released a

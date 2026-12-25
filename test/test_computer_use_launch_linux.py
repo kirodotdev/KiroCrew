@@ -93,6 +93,25 @@ def test_resolution_exact_prefix_ambiguous_and_near(monkeypatch: pytest.MonkeyPa
     assert "Text Editor" in err.value.near
 
 
+def test_a_shared_program_name_is_ambiguous_and_a_name_outranks_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Snap exports all run ``env`` and suites run one program with a mode flag, so a
+    program name picks an entry only when it is the one entry that runs it."""
+    monkeypatch.setattr(launch_linux, "resolve_program", lambda program: program)
+    catalog = (
+        _entry("Alpha", ("env", "BAMF_DESKTOP_FILE_HINT=x", "/snap/bin/alpha")),
+        _entry("Beta", ("env", "BAMF_DESKTOP_FILE_HINT=x", "/snap/bin/beta")),
+        _entry("Suite Base", ("suite", "--base"), desktop_id="suite-base"),
+        _entry("Suite", ("suite",), desktop_id="suite-startcenter"),
+        _entry("Gimp Image Editor", ("gimp",), desktop_id="org.gimp.GIMP"),
+    )
+    with pytest.raises(AmbiguousLaunchTarget):
+        launch_linux.resolve_target("env", catalog=catalog)
+    assert launch_linux.resolve_target("Suite", catalog=catalog)[0].split("\0")[1:] == ["suite"]
+    assert launch_linux.resolve_target("gimp", catalog=catalog)[1] == "Gimp Image Editor"
+
+
 def test_a_miss_on_a_nixos_host_names_the_layout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

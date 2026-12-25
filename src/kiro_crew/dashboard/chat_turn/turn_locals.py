@@ -133,6 +133,9 @@ class _ChatTurn:
     _sound_automation: "bool | None"
     # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
     _live_sender_key: "str"
+    # That key when it vouched as the turn opened, else empty: what a retry carries on,
+    # so Trust picked on the creator meanwhile does not speak for this turn's text.
+    _vouched_sender: "str"
     _outside_text: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
@@ -146,9 +149,9 @@ class _ChatTurn:
     # background-turn mode rule (``tool_approval``).
     _kas_wake: "bool"
     _kas_wake_mark: "tuple[str, tuple[int, int]] | None"
-    # That turn's event stream, closed in ``_run_chat``'s ``finally``: while it is
+    # The turn's event stream, closed in ``_run_chat``'s ``finally``: while it is
     # open the client holds back the next prompt (``agent_started``).
-    _agent_turn_stream: "Any"
+    _event_stream: "Any"
     # A Stop pressed while this turn was being prepared, owed to the agent's
     # cycle once its stream is open (``agent_started._send_owed_agent_cancel``).
     _agent_cancel_owed: "bool"
@@ -200,6 +203,8 @@ class _ChatTurn:
     _crew_log_turn_open: "bool"
     _current_recovery_provenance: "RecoveryProvenance | None"
     _current_replay_message: "dict[Any, Any] | None"
+    #: Rotation method named by the mid-turn notice, else ``""`` (set at admission).
+    _rotation_method: "str"
     _declined_grant_notices: "dict[str, str]"
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
@@ -309,12 +314,23 @@ class _ChatTurn:
     _pending_tool_inputs: "dict[str, dict | None]"
     _pending_tools: "dict[str, str]"
     _person_steered_turn: "bool"
+    # The turn took a steer in and no text followed yet: ``_on_text_chunk`` cuts the
+    # open segment before the next text. The number is how many chunks of
+    # ``_echo_held`` came before the steer; ``None`` when no cut is owed.
+    _steer_break_owed: "int | None"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
     # __init__ so a turn that dies before the fire reads False.
     _prompt_hooks_fired: "bool"
     # The permission request being decided had its PreToolUse hooks fired by the
     # gate and they passed; reset at the start of each request's decision.
     _pre_tool_hooks_fired: "bool"
+    # The (hook name, note) pairs the request's PreToolUse hooks left for the model
+    # (``_fire``), steered once the call is approved; reset with the flag above.
+    _pre_tool_hook_notes: "list[tuple[str, str]]"
+    # The request being decided is a sub-agent's (its own ``sub_session_id`` or a
+    # native child's call): its notes are not steered, since the steer would reach
+    # this turn's own session, not the child that asked.
+    _pre_tool_hook_note_child: "bool"
     _produced_visible_output: "bool"
     _pending_budget_notice_text: "str | None"
     _provider_budget_banner: "bool"
@@ -428,6 +444,7 @@ class _ChatTurn:
     _turn_landed: "bool"
     _turn_lands: "bool"
     _turn_model: "str"
+    _turn_reasoning_effort: "str | None"
     _turn_msg_boundary: "int"
     _turn_native_activity: "bool"
     _turn_priority: "StartPriority"
@@ -598,6 +615,7 @@ class _ChatTurn:
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._vouched_sender = ""
         self._outside_text = _outside_text
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
@@ -605,7 +623,7 @@ class _ChatTurn:
         self.monitor_completion = monitor_completion
         self._current_message = _current_message
         self._agent_started = _agent_started
-        self._agent_turn_stream = None
+        self._event_stream = None
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False

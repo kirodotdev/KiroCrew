@@ -77,7 +77,9 @@ const { cancelPendingTrayHide } = require("./hide-to-tray");
 const { exitImmersiveModes } = require("./blocking-prompt");
 const { createMetricsRecorder } = require("./perf-metrics");
 const { initMochi, shutdownMochi, setMochiContentProtection } = require("./mochi/index");
-const { borrowSessionToken, sessionCookieHeader } = require("./mochi-session-token");
+const {
+  borrowSessionToken, sessionCookieHeader, sessionPortShared, setSharedPortCheck,
+} = require("./mochi-session-token");
 const { createAppWindowHost } = require("./app-window-host");
 const { clearCacheOnUpgrade } = require("./upgrade-cache");
 const { waitWhileGatewayStarts } = require("./gateway-wait");
@@ -88,7 +90,9 @@ const {
   resumeCrewCompanion,
   setCrewCompanionContentProtection,
 } = require("./crew-companion/index");
-const { hostsDashboard, openDashboardSession } = require("./dashboard-session");
+const {
+  dashboardWindowFor, hostsDashboard, openDashboardRoute, openDashboardSession,
+} = require("./dashboard-session");
 // A session opened from outside the dashboard (a Crew Companion notification, an
 // app window) is a user-intent show: unhide the app a fullscreen tray-close hid,
 // then bring it in front, as the summon hotkey does.
@@ -131,6 +135,7 @@ const { createPetContentProtection } = require("./pet-content-protection");
 const { registerSignInAgain } = require("./sign-in-again");
 const { createGrantReadings, registerComputerUseGrant, watchRealInput } = require("./computer-use-grant");
 const { init: initDesktopAgent } = require("./runtime/desktop-agent/index");
+const { createOpenInApp } = require("./runtime/desktop-agent/open-in-app");
 const { createTrayFace } = require("./runtime/desktop-agent/tray-face");
 const { init: initPermissionGuide } = require("./runtime/permission-guide/index");
 const { createAskAppOpener } = require("./runtime/desktop-agent/ask-app");
@@ -363,6 +368,8 @@ let desktopAgent = null;
 let permissionGuide = null;
 // The kirocrew:// deep-link handler (armed by the single-instance winner below).
 let deepLinks = null;
+/** Whether a window's page has mounted its `navigate` listener (`installNavigateReady`). */
+let takesRoute = () => false;
 // The window a start-time update apply shows while its command runs.
 const installSplash = createInstallSplash({
   BrowserWindow,
@@ -568,13 +575,16 @@ if (!app.requestSingleInstanceLock()) {
     desktopAgent: {
       ask: (request) => desktopAgent?.ask(request) === true,
       askAppQuit: () => desktopAgent?.askAppQuit(),
+      // An LTS build shows no Feature Previews switch to open.
+      previewOff: () => !IS_LTS_BUILD && desktopAgent?.previewOff() === true,
+      reread: async () => desktopAgent?.refresh(),
     },
     frontApp: () => readFrontApp(),
     log: glog,
   });
   installDeepLinks({ app, handler: deepLinks, log: glog });
   // The close notice's click waits for the same ack (close-hide-notice.js).
-  installNavigateReady({
+  takesRoute = installNavigateReady({
     app,
     ipcMain,
     handler: {
@@ -671,6 +681,8 @@ const gateway = createGatewaySupervisor({
     windows?.menu.setSharingMenu(menuVisibility(state));
   },
 });
+// No borrowed session cookie goes to a `localhost` port the gateway reports as shared.
+setSharedPortCheck((url) => gateway.loopbackNameUncovered(url));
 
 // Windows shutdown, restart and sign-out emit `session-end` on the main window
 // and never `before-quit`, so the quit's stop below would never reach the
@@ -1112,6 +1124,7 @@ app.whenReady().then(async () => {
     backendUrl: BACKEND_URL,
     preloadPath: path.join(__dirname, "preload.js"),
     mintLocalToken: (url) => gateway.mintLocalToken(url),
+    holdsListener: (url) => readInternalSecret(url) !== "",
     assertLocalDashboard: ipcRegistrar.assertLocalDashboard,
     admitLocalSurface: ipcRegistrar.admitLocalSurface,
     isLocalSurface: (win) => windows.security.isGatewayLocalForWindow(win),
@@ -1130,6 +1143,12 @@ app.whenReady().then(async () => {
       platform: process.platform,
       appName: app.name,
       log: glog,
+    }),
+    openInApp: createOpenInApp({
+      getWindow: () => dashboardWindowFor(windows, BACKEND_URL),
+      base: BACKEND_URL,
+      openRoute: openDashboardRoute,
+      surface: { ...SURFACE_APP, takesRoute },
     }),
     openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
     openAskApp: askApp.open,
@@ -1255,7 +1274,7 @@ app.whenReady().then(async () => {
   });
   // Whether the desktop agent is offered is known once this app's gateway
   // serves: only then does a held `kirocrew://ask` show the panel, or open
-  // the agent's setup page.
+  // the agent's setup page or its preview's switch.
   await desktopAgent.refresh();
   deepLinks?.desktopAgentReady();
   // After the window's crew answers, so the host's first SSH use never races
@@ -1306,7 +1325,7 @@ app.whenReady().then(async () => {
       // whether it was enabled.
       fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
       glog,
-      getDashboardWindow: () => windows.focusedDashboardWindow() || null,
+      getDashboardWindow: () => dashboardWindowFor(windows, BACKEND_URL),
       surfaceApp: SURFACE_APP,
       userDataDir: app.getPath("userData"),
       displayMemoryPath: appWindowDisplays,
@@ -1321,11 +1340,12 @@ app.whenReady().then(async () => {
       backendUrl: BACKEND_URL,
       fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
       cookieHeader: sessionCookieHeader,
+      portShared: sessionPortShared,
       preloadPath: path.join(__dirname, "app-window-preload.js"),
       log: glog,
       displayMemoryPath: appWindowDisplays,
       showDashboardSession: (slotKey, crewId) => openDashboardSession(
-        windows.focusedDashboardWindow() || null, BACKEND_URL, slotKey, SURFACE_APP, crewId,
+        dashboardWindowFor(windows, BACKEND_URL), BACKEND_URL, slotKey, SURFACE_APP, crewId,
       ),
       openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
       // Which crew each app's windows show is this computer's choice, kept by the shell.

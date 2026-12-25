@@ -132,7 +132,7 @@ def test_only_allowed_senders_are_visible(tmp_path: Path) -> None:
     assert last == 2
 
 
-def test_a_bot_author_is_heard_only_when_listed_by_id(tmp_path: Path) -> None:
+def test_a_bot_author_is_heard_through_the_wildcard_or_its_own_id(tmp_path: Path) -> None:
     key, msg = message_update(
         {"type": "message", "channel": "C1", "ts": "1.0", "bot_id": "B9", "text": "hi"}, "UBOT"
     ) or ("", {})
@@ -149,11 +149,40 @@ def test_a_bot_author_is_heard_only_when_listed_by_id(tmp_path: Path) -> None:
     bot_post["message"]["is_bot"] = True
     everyone = _inbox(tmp_path, {"momo": ["*"]})
     everyone.events = [everyone._event(bot_post), everyone._event(_update(2))]
-    assert [e["data"]["user_id"] for e in everyone.visible("momo", 0)[0]] == ["alice"]
+    assert [e["data"]["user_id"] for e in everyone.visible("momo", 0)[0]] == ["B9", "alice"]
     assert everyone.events[0]["data"]["sender_is_bot"] == "true"
     listed = _inbox(tmp_path, {"momo": ["B9"]})
     listed.events = [listed._event(bot_post)]
     assert [e["data"]["user_id"] for e in listed.visible("momo", 0)[0]] == ["B9"]
+    # A bot that lists only a person does not hear the other bot.
+    person_only = _inbox(tmp_path)
+    person_only.events = [person_only._event(bot_post), person_only._event(_update(2))]
+    assert [e["data"]["user_id"] for e in person_only.visible("momo", 0)[0]] == ["alice"]
+
+
+def test_the_wildcard_never_hears_the_bot_s_own_post(tmp_path: Path) -> None:
+    """Under its user id, or under its bot id when Slack names no user."""
+    own_posts = [_update(1, "UBOT"), _update(2, "BSELF"), _update(3, "B9")]
+    for post in own_posts:
+        post["message"]["is_bot"] = True
+    pages = [own_posts]
+
+    async def fetch(offset: int) -> list[dict[str, Any]]:
+        if pages:
+            return pages.pop(0)
+        raise RuntimeError("end of the test feed")
+
+    box = Inbox(
+        "slack",
+        "main",
+        fetch,
+        {"momo": ["*"]},
+        tmp_path / "inbox.json",
+        frozenset({"UBOT", "BSELF"}),
+    )
+    with pytest.raises(RuntimeError, match="end of the test feed"):
+        anyio.run(box.run)
+    assert [e["data"]["user_id"] for e in box.events] == ["B9"]
 
 
 def test_a_flood_from_unheard_senders_does_not_evict_a_held_message(
@@ -1693,6 +1722,48 @@ def test_a_failing_gap_stays_saved_and_only_a_deleted_thread_is_dropped(tmp_path
     assert asked == ["D9", "D1", "C1", "101.0", "100.0"]
 
 
+def test_missing_scope_keeps_gap_starts_except_for_untracked_threads(tmp_path: Path) -> None:
+    from slack_sdk.errors import SlackApiError
+
+    asked: list[tuple[str, str]] = []
+    granted = False
+
+    def read(oldest: str, ts: str = "", **kw: Any) -> dict[str, Any]:
+        asked.append((ts, oldest))
+        if not granted:
+            raise SlackApiError("no", {"error": "missing_scope"})
+        offline = {"type": "message", "ts": "150.0", "text": "<@UBOT> offline"}
+        return {"messages": [] if ts else [offline]}
+
+    logs: list[tuple[str, dict[str, Any]]] = []
+    feed = _feed(tmp_path, log=lambda event, /, **kw: logs.append((event, kw)))
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=read, conversations_replies=read
+    )
+    kept = {("G1", ""): "100.0", ("G1", "100.0"): "110.0"}
+    feed.latest_thread[("G1", "100.0")] = "110.0"
+    for where, start in kept.items():
+        feed._keep_gap(where, start)
+    feed._keep_gap(("G1", "90.0"), "95.0")
+    expected = [("", "100.0"), ("100.0", "110.0")]
+    for extra in ([("90.0", "95.0")], []):
+        asked.clear()
+        assert feed.backfill(pin=False, seed=False)
+        assert sorted(asked) == sorted(expected + extra)
+        assert feed.gaps == kept == _feed(tmp_path).gaps
+        assert [kw for event, kw in logs if event == "backfill_dropped"] == [
+            {"kind": "replies", "conversation": "G1", "error": "missing_scope"}
+        ]
+
+    feed.latest["G1"] = "200.0"
+    granted = True
+    asked.clear()
+    assert feed.backfill(seed=False)
+    assert sorted(asked) == expected
+    assert [row["key"] for row in feed._rows] == ["message:G1:150.0"]
+    assert feed.gaps == {} == _feed(tmp_path).gaps
+
+
 def test_an_error_that_is_not_slack_s_ends_the_pass_and_its_rest_is_read_later(
     tmp_path: Path,
 ) -> None:
@@ -1756,8 +1827,8 @@ def test_reply_grants_open_only_for_the_bot_that_hears_the_sender() -> None:
             "files": "[]",
         }
 
-    grants.note(msg("BCI", "C1", is_bot=True))  # an integration's post opens nothing
-    assert not grants.allows("a", "send", "C1", "")
+    grants.note(msg("BCI", "C1", is_bot=True))  # another bot's post: heard through * only
+    assert grants.allows("a", "send", "C1", "") and not grants.allows("b", "send", "C1", "")
     grants.note(msg("alice", "C2"))
     assert grants.allows("a", "send", "C2", "") and grants.allows("b", "send", "C2", "")
     grants.note(msg("carol", "C3"))  # b does not hear carol

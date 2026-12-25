@@ -712,11 +712,12 @@ async def _spawn(self: AcpClient) -> None:
             except Exception:
                 logger.warning("Early descendant record failed", exc_info=True)
         if early_descendants:
-            self._child_pids = await _loop.run_in_executor(
+            captured = await _loop.run_in_executor(
                 subprocess_executor(),
                 runtime_process_tree._capture_child_records,
                 early_descendants,
             )
+            self._child_pids = runtime_process_tree._identified_children(captured)
             await _loop.run_in_executor(
                 subprocess_executor(), _track_child_pids, self._child_pids, self._pid or 0
             )
@@ -1480,10 +1481,10 @@ async def ensure_ready(self: AcpClient) -> None:
                 await self._cleanup_failed_live_spawn()
                 self._reset_state()
                 raise
-            except AcpNoModelProvider:
+            except AcpNoModelProvider as exc:
                 # Non-retryable for the same reason: a respawn reads the same
                 # missing provider. Before the generic handler, which would retry.
-                _startup_outcome = "auth_required"
+                _startup_outcome = exc.startup_outcome
                 await self._cleanup_failed_live_spawn()
                 self._reset_state()
                 raise

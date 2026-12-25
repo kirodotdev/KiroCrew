@@ -63,14 +63,16 @@ FEATURES: Final = (
     "webhooks",
     "file_uploads",
     "tool_call_details",
+    "chat_create",
+    "chat_edit",
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
 SERVED_FEATURES: Final[frozenset[str]] = frozenset(
-    {"background", "file_uploads", "tool_call_details"}
+    {"background", "chat_create", "chat_edit", "file_uploads", "tool_call_details"}
 )
 #: The served features only the machine owner's routes give: ``false`` to an app.
-OWNER_FEATURES: Final[frozenset[str]] = frozenset({"tool_call_details"})
+OWNER_FEATURES: Final[frozenset[str]] = frozenset({"chat_create", "chat_edit", "tool_call_details"})
 
 
 def _agent() -> dict[str, Any]:
@@ -100,6 +102,8 @@ async def _refusal(request: web.Request, path: str) -> web.Response | None:
 
 
 async def _capabilities(request: web.Request) -> web.Response:
+    from kiro_crew.dashboard.crew_api_chat_create import available_to
+
     denied = await _refusal(request, CAPABILITIES_PATH)
     if denied is not None:
         return denied
@@ -124,6 +128,8 @@ async def _capabilities(request: web.Request) -> web.Response:
     if credential is not None:
         limits["rate_limit_per_minute"] = request_limit(credential.rate_limit_per_minute)
     served = SERVED_FEATURES if credential is None else SERVED_FEATURES - OWNER_FEATURES
+    if "chat_create" in served and not await available_to(request):
+        served = served - {"chat_create"}
     return web.json_response(
         {
             "api_version": {"current": CREW_API_VERSION},

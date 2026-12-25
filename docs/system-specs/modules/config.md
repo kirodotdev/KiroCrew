@@ -65,6 +65,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_stt.py`, `config/sections_decisions.py`, `config/sections_telemetry.py` | Speech-to-text and its degradation rules; `decisions`; `telemetry` and `wakatime`. |
 | `config/sections_computer_use.py` | `computer_use`: `ComputerUseConfig`, the accessibility-walk and screenshot limits and the cursor overlay switch. The enable is not a field here (see [Computer use: no `enabled` field here](#computer-use-no-enabled-field-here)). |
 | `config/sections_pods.py` | `pods`: `PodsConfig`, `pods.sign_in` (`host` or `api_key`), how the pods `kirocrew pod up` starts sign in (see [Pod sign-in](#pod-sign-in-podssign_in)). |
+| `config/sections_app_hosts.py` | `app_hosts`: the owner's limits on the remote hosts an app launches through `ctx.hosts` (`max_live_per_app`, `lifetime_hours`, `sizes`), read by `apps/hosts_sdk.py` at each launch; `fail_closed_app_hosts`, called by `loader_pipeline` before schema validation, reads a malformed value as its tightest one; see [cloud.md](cloud.md#hosts-an-app-launches). |
 | `config/sections_files.py` | `files`: the file viewer's on-disk budgets (`files.diff_cache_max_bytes`, read by `dashboard/file_diff/cache.py` at each store; see [file-diff.md](file-diff.md)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
 | `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
@@ -73,7 +74,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/migration.py` | The write-back migration ids, the document transform `apply_document_migrations`, the one-shot `connections_ui` marker name and its pre-launch cohort test, the legacy `skills.lazy_load` cohort test, superseded-default reporting, and the in-memory half of an adoption. |
 | `config/resolution.py` | Raw overlay merging, top-level section classification, and degraded-input tracking. |
 | `config/validation.py`, `config/schema.py` | Schema validation with the validated-data cache, and the JSON schema and restart registry built from the DTOs. |
-| `config/paths.py`, `config/live.py`, `config/unstatable.py`, `config/superseded_defaults.py` | Pure path primitives, the one live-config watcher and applier registry, the watcher's warn-once for a config file that is listed but cannot be stat'ed, and the superseded-default registry with its acknowledgment ledger. |
+| `config/paths.py`, `config/live.py`, `config/unstatable.py`, `config/superseded_defaults.py`, `config/unparsed.py` | Pure path primitives, the one live-config watcher and applier registry, the watcher's warn-once for a config file that is listed but cannot be stat'ed, the superseded-default registry with its acknowledgment ledger, and `read_as_defaults`, which a pass that deletes by a setting asks before it acts on a loaded snapshot (the archive retention sweep, and the memory-backup rotation of the heartbeat and of `kirocrew memory backup` without `--keep`). |
 | `config/loader.py` and `config/loader_*.py` | The loader facade and its nine owners: `KiroCrewConfig` (load, serialize, save, model and provider resolution) and the load core, one responsibility per owner (see "The loader owners" below). |
 
 Imports run one way: `fields`, then the section owners (the `sections_*`
@@ -119,6 +120,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 |---|---|
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
 | `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
+| `config/bot_loss.py` | `holdings`: the Bots and named memory stores of a document, names only; `bot_loss` / `bot_loss_refusal`: whether a `config.json` write would drop every Bot or every named memory store |
 | `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock, the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
 | `config/write_provenance.py` | The record of the latest `config.json` / `config.local.json` / `refresh_chains.json` inode this gateway process published (read from the staged descriptor, held open), vouched for from each file of the bounded run of its own saves that led to it, with its per-process nonce, read by the Linux launcher's pin (security.md). Written by `write_config_atomically` and the refresh-token store; logs under `kiro_crew.config.loader`. |
 | `config/loader_builders.py` | The load-time field readers, the security clamp and its SEL event, the agent, session, telemetry and dashboard `_build_*` helpers, the harness-choice mapping (`_read_backend_choice`, `_stored_agent_dict`, `_restore_stored_harness_fields`), and the loop-stall and managed-launch readers. |
@@ -127,7 +129,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | `config/loader_writeback.py` | Write-back persistence: `_persist_config_migration`, the backup (taken only once the write may go ahead: a pending file is refused by `refuse_save_if_pending` before any `.bak` is copied), and the `_apply_document_migrations` seam that passes `record_adoptions` to the transform. |
 | `config/loader_config.py` | `KiroCrewConfig`: fields, `load`, `to_dict`, `save`, model, effort and credential resolution, and the provider factory. |
 | `config/loader_pipeline.py` | The load pipeline (`ConfigDocument`, `read_config_document`, `build_config`, `persist_write_back`) and the one-call loaders built on the class (`workspace_dir_for`, `default_project_dir`, `load_config_with_content_stamp`, `load_loop_stall_exit_after`). |
-| `config/syntax_report.py` | The person-facing report of a `config.json` / `config.local.json` that does not parse: `find_config_syntax_errors` reads each file as it is on disk (read-only, never repaired or moved, a FIFO or device refused through `loosening_provenance.read_regular_with_retry` as the loader refuses it) and returns the path, the line and column the loader stops at (line ends read as `read_config_text` reads them, so a lone CR ends a line), the parser's reason, one fix (a missing comma names the line it belongs at the end of, or its column when the line goes on; a comma is added only before a next value and removed only before a closing bracket, else the fix names the line and column) and the `<path>.bak` migration copy when one exists. It quotes no text of the file, so a credential on the broken line (quoted or not) never reaches the terminal, the log or the bell. A broken `config.local.json` says `config.json` still applies, since the loader drops only the overlay. Where the sandbox seals these files `loosening_provenance.reconcile` serves a parseable endorsed copy instead of the disk bytes (the report asks `reconcile` itself), so the report says the last approved settings are in effect and the fixed edit must be applied in Settings > Security or with `kirocrew config pending`, not that defaults run. The gateway prints it to stderr and the log once it is ready and keeps one critical `system.agent` bell note keyed `config-syntax-error` (`notifications/config_syntax_note.py`): a restart whose stored note carries the same body rings nothing, and the first start that finds the files parse removes it. The report's "will not save over the file" sentence rests on `save()` and `read_config_for_update()` refusing an unparseable file (above), and names the interactive writer that resets the reported file on purpose (`on_corrupt="reset"`): `kirocrew config set --local` for the overlay, `kirocrew config set --file` for `config.json`. |
+| `config/syntax_report.py` | The person-facing report of a `config.json` / `config.local.json` that does not parse: `find_config_syntax_errors` reads each file as it is on disk (read-only, never repaired or moved, a FIFO or device refused through `loosening_provenance.read_regular_with_retry` as the loader refuses it) and returns the path, the line and column the loader stops at (line ends read as `read_config_text` reads them, so a lone CR ends a line; for a file that is not UTF-8, those of the first byte that does not decode), the parser's reason, one fix (a missing comma names the line it belongs at the end of, or its column when the line goes on; a comma is added only before a next value and removed only before a closing bracket, else the fix names the line and column) and the `<path>.bak` migration copy when one exists. It quotes no text of the file, so a credential on the broken line (quoted or not) never reaches the terminal, the log or the bell. A broken `config.local.json` says `config.json` still applies, since the loader drops only the overlay. Where the sandbox seals these files `loosening_provenance.reconcile` serves a parseable endorsed copy instead of the disk bytes (the report asks `reconcile` itself), so the report says the last approved settings are in effect and the fixed edit must be applied in Settings > Security or with `kirocrew config pending`, not that defaults run. The gateway prints it to stderr and the log once it is ready and keeps one critical `system.agent` bell note keyed `config-syntax-error` (`notifications/config_syntax_note.py`): a restart whose stored note carries the same body rings nothing, and the first start that finds the files parse removes it. The report's "will not save over the file" sentence rests on `save()` and `read_config_for_update()` refusing an unparseable file (above), and names the interactive writer that resets the reported file on purpose (`on_corrupt="reset"`): `kirocrew config set --local` for the overlay, `kirocrew config set --file` for `config.json`. |
 
 **Sandbox-loosening content provenance.** `config/loosening_provenance.py` stores the exact
 bytes of every gateway write of `config.json` / `config.local.json` (at
@@ -177,15 +179,20 @@ running beside this one), and every change is on a short allow list (`_OLDER_WRI
 telemetry acknowledgments (`dashboard.privacy_acked` and the ack versions), and dashboard
 look-and-feel keys such as `dashboard.theme_mode` and `dashboard.language`); any other change,
 a key added later included, stays pending. The third exception:
-a save notes the digest of the copy it replaces in `config-provenance/inflight/config.json.sha256`
+a save of any protected file notes the digest of the copy it replaces in
+`config-provenance/inflight/<file>.sha256`
 before it endorses and removes the note once it is done, so a gateway stopped in between (a
 crash, a kill, a restart or an update mid-save) leaves the version endorsed before plus that
-note; the next start (`adopt_unendorsed`, then `adopt_interrupted_save`) endorses the file again
-when its bytes match the note, and drops the note once decided; all under the config
-writers' lock taken without waiting, so a save running beside the start keeps its own note,
-and a recovery that cannot be written keeps it too. So no restart, update or crash
+note; the next start (`adopt_interrupted_save`, before `cli_server._gateway` checks for or loads the config, and again last in `adopt_unendorsed`) endorses the file again
+when its bytes match the note, and drops the note once decided. A save that found no copy (a
+file's first save) notes the on-disk file or its absence instead, and the start then endorses the
+matching bytes, or removes the copy that save made when the file is missing or not one
+`adopt_unendorsed` takes. All of it runs under that file's
+writers' lock (`<file>.lock`, which every writer of the four holds; beside a link's target, except
+`computer_use.json`, whose save replaces the link) taken without waiting, so a save running beside the start keeps its own note,
+and a file that cannot be read, or a recovery or a failed save's rollback that cannot be written, keeps it too. So no restart, update or crash
 leaves every save refused. The fourth exception: a pod restart re-floors a pod's copy that its
-`config.json` no longer matches (below). Every other leaf and any other content stay pending (the accepted
+`config.json` no longer matches (below). Any other content stays pending (the accepted
 risk is in [security](../modules/security.md)). Any other file that differs from an existing copy is PENDING (`pending_changes`: leaf, on-disk signature,
 a changed-key diff with credential-bearing values withheld): it keeps loading as the endorsed
 copy until the owner applies or discards it in Settings > Security, or with `kirocrew config
@@ -1554,9 +1561,25 @@ or restart regenerates or resets it. The routine writers (dashboard PUTs, keyed
 `kirocrew config set`, setup, boot migrations) are locked delta
 read-modify-writes of the keys they own (`update_config_locked`), and the
 whole-document `KiroCrewConfig.save()` refuses to publish a snapshot of a file
-it could not read (see its API entry). Two explicit, user-invoked paths replace
+it could not read (see its API entry), and refuses to replace an existing
+`config.json` from an instance that was not read from one (`_base_read`; which file is not
+recorded, so a link pointed at another file since the load is not detected); it still
+creates a missing one. No write through `write_config_atomically` may drop every Bot at once: it
+compares the new `config.json` with the Bots and named stores of the prior document (`holdings`,
+names only, taken from the caller's read under the lock before the change; a direct write reads the
+file there, and one that cannot be read refuses the write) and refuses it when the file has two or more Bots and none is left (a Bot is matched by `member_id`, or by
+name while its row has none; the built-in `default`, `kirocrew` and `mate` rows count only with one,
+and only the rows the load keeps count, by the load's own rule in `path_component.py`),
+or has a named memory store and none of those names is left (`config/bot_loss.py`). It
+refuses before the endorsed copy or the file changes, and names a pending outside edit first,
+since `config edit` refuses while one is held. `config set --file` runs the same check before it
+records any acknowledged choice. Deleting the last Bot is one row,
+and its store record stays, so it is written. The writes that may drop them all are
+`kirocrew config edit` and the prune of uninstalled package Bots, which pass
+`allow_bot_loss=True`, and Apply or Discard of a pending change. A **Replace** import and a
+snapshot restore install the file directly, so this check does not run on them. Two explicit, user-invoked paths replace
 the document instead: `kirocrew config set --file` installs the given file
-whole (under the same lock, with `on_corrupt="reset"`, so it also overwrites a
+whole (under the same lock and the same Bot check, with `on_corrupt="reset"`, so it also overwrites a
 file that does not parse; one the read cannot open at all, an `OSError`, refuses
 instead and is left as it is; the reset keeps the unreadable bytes in `<file>.unreadable`,
 owner-only because the file can hold inline credentials and replaced by each later
@@ -2049,6 +2072,20 @@ unzipped and compressed again with Finder imports like the original. Both rules
 are `portability._skipped_on_import`, which the size check, the manifest lookup
 and the extraction share.
 
+**Preview counts.** The preview's `contents.workspace_files`, `skill_count`,
+`plan_memory_files` and `session_count` are counted from the archive's members, never
+read from its manifest, so a hand-built or edited archive previews what it holds
+(`portability_vetting._count_import_members`). Each count applies the rule a Merge into
+an empty home writes by: `_skipped_on_import`, the memory scope of a memory bundle, the
+agent config Merge holds back from `workspace/`, `skills/auto/`, and the dashboard chats
+`_merge_sessions` accepts. An SQLite database's `-wal` or hot `-journal` in the memory
+trees, and the `-shm` of a WAL-mode one, is not counted either: the import's own
+database check folds and deletes it. The preview reads only STORED and DEFLATE members,
+whose output `zipfile` bounds; a chat in another codec, or one that cannot be read, is
+not counted and does not refuse the archive. A memory
+bundle carries `workspace_files` only, and `session_count` stays absent when the archive
+has no chat and its manifest claims none.
+
 The dashboard export (`portability.create_export_zip`) carries every document a
 Settings choice is persisted in: `config.json`, `config.local.json`,
 `ui-prefs.json` and `notification_settings.json`. The snapshot `config`
@@ -2098,8 +2135,12 @@ other merge in the product, and it is honest about it
   preferences.
 
 **Replace** is the path that restores the archive's settings over this install's.
-It installs all four documents through `_do_replace`, which first backs up what
-it replaces into a `pre-restore-<ts>/` directory. The staged documents are
+It installs the four documents through `_do_replace`, except that a `config.json`,
+`config.local.json` or `hooks.json` already on this install stays unless the restore
+picks it (`--include-config`, the import dialog's checkbox); a missing one is still
+filled, but `config.local.json` is kept even when absent while `config.json` is kept,
+because that overlay outranks `config.json` (`_keeps_live_settings`). What it does
+install, it first backs up into a `pre-restore-<ts>/` directory. The staged documents are
 owner-only (except `notification_settings.json`, whose live writer uses the
 umask), so a replace never installs a config or ui-prefs document wider than its
 own writer writes. The swap runs inside `ui_prefs.replacing_file()` and
@@ -3221,6 +3262,10 @@ It **fails closed** and writes nothing (raises `ConfigReadError`) in two cases:
   the user's settings, and that holds even if the file has been repaired since.
 - `config.json` exists now and does not parse (read through
   `read_config_for_update()` under the same lock).
+
+It also writes nothing and raises `ConfigWriteRefused` when `config.json` exists and
+this object was not read from one, and when the write would remove every Bot or every
+named memory store (`config/bot_loss.py`).
 
 A missing file is still created, which is what the create-default callers rely
 on.
@@ -4467,6 +4512,7 @@ class MemoryConfig:
     persistence_enabled: bool = True # global switch: off = no automatic memory writes (lessons, consolidation, task-runner) AND no stored memory/lessons injected
     writes_enabled: bool = True      # off = the same automatic writers persistence_enabled stops, while injection and memory_recall continue (read-only memory)
     lesson_extraction_enabled: bool = True  # off = consolidation (default and member stores) and the task runner save no extracted lessons; other writes and learn_add continue
+    show_lesson_sweep_notice: bool = False  # on = the saving chat shows a line naming a lesson the contradiction sweep removed; the sweep and the agent's learn_add / learn_list notice run either way
     kind_routing: str = "enforce"    # off | enforce (default enforce since 2026-11-20): whether consolidation tags each project.* write with a kind (fact/event/state) in one separate label call and what it does with it; the consolidation prompt is the same under every mode; off makes no label call and writes every item, enforce labels them before the writes and skips state items; unknown values, including the removed shadow, read as enforce (memory_kind_routing.py)
     pref_kind_routing: str = "off"  # off | shadow | enforce: whether consolidation's pref.* / user.* creates and updates get kind routing's state label (same label call and rules, memory_pref_kind_routing.PREF_KIND_RULES swaps only the "always facts" line); enforce adds PROMPT_RULE to the consolidation prompt and drops a state item before the writes, shadow keeps off's prompt and writes and labels after the writes into a capped log (memory_pref_kind_log:); deletes, user_explicit writes and the preferences file are never routed; unknown values read as off (memory_pref_kind_routing.py)
     extraction_instructions: str = ""  # free text the consolidation prompt carries as one fenced block after the fixed rules (what to keep, what never to store); empty keeps today's prompt byte for byte; non-text reads as empty, a Unicode space separator (Zs) reads as a space and a line or paragraph separator (Zl, Zp) as a newline, every other character str.isprintable() refuses except newline and tab is dropped (control and format characters among them), text past 2000 characters is cut (memory_sections.extraction_instructions_from, history_consolidation_span._extraction_guidance_block)
@@ -4492,7 +4538,7 @@ class MemoryConfig:
 class KnowledgeConfig:
     # Knowledge Library ingestion toggles. Embedding/retrieval settings live
     # under MemoryConfig (shared via create_embedder_from_config).
-    auto_add_documents: bool = False                    # opt-in; agent adds documents it reads (aggregate "Auto-added" source); legacy spelling auto_ingest_doc_links accepted
+    auto_add_documents: bool = False                    # opt-in; agent adds documents it reads to the Global library, does not cover a bot's own library (aggregate "Auto-added" source); legacy spelling auto_ingest_doc_links accepted
     folder_ingest_chunk_budget: int = 300               # chunks per sweep for a folder source; per-source chunk_budget overrides; 0 = unbounded
     dedup_every_n_sweeps: int = 12                      # full dedup pass cadence; 0 disables
     auto_ingest_artifacts: bool = False                 # opt-in; ingest local artifacts into the KB (aggregate "Artifacts" source)
@@ -4566,6 +4612,12 @@ class BrowserConfig:               # config/sections_browser.py; Settings -> Bro
     live: BrowserLiveConfig        # enabled=True, quality="auto"|"high"|"medium"|"low", max_fps=60 (15|30|60; a digit string is accepted; a bool or junk reads as 60), mask_passwords=True; the screencast reads them when a stream starts
     credentials: BrowserCredentialsConfig  # enabled: bool | None = None (None follows the edition provider's default), domains: list[str] = [] (lowercase host names, at most 64; [] follows the provider's default); read by the supervisor at each Kiro Chromium start and before each agent navigation
     # The Preview tab's allowlist is dashboard.browser_local_origins (DashboardConfig): PATCH-editable as a str_list of at most BROWSER_LOCAL_ORIGINS_MAX (32) `host:port` entries (a loopback spelling or an owner-typed host name) matching BROWSER_LOCAL_ORIGIN_PATTERN; the loader's coerce_browser_local_origins drops anything else and caps the list at the same count.
+
+@dataclass
+class AppHostsConfig:              # config/sections_app_hosts.py; load-only (no Settings control)
+    max_live_per_app: int = 2      # DEFAULT_MAX_LIVE_PER_APP; clamped to [0, 20]; 0 refuses every app launch
+    lifetime_hours: int = 4        # DEFAULT_LIFETIME_HOURS; clamped to [1, 72]; stamped on each app launch as expires_at
+    sizes: list[str] = ["light", "light-x86"]  # DEFAULT_SIZES, the two cheapest EC2 tiers; unique non-empty keys, at most 32; one list for every lane, so the owner adds another lane's keys (that lane's own size keys) to it
 
 @dataclass
 class FilesConfig:                 # config/sections_files.py; load-only (no Settings control)
@@ -5178,7 +5230,9 @@ read by more than one enforcement mechanism, and `0` means
 
 On Windows a fourth mechanism applies: a Job object attached to each agent spawn
 (`sandbox.apply_windows_resource_ceiling`) enforces only `max_processes`
-(`ActiveProcessLimit`) and `max_memory_mb` (`JobMemoryLimit`). The other keys
+(`ActiveProcessLimit`) and `max_memory_mb` (`JobMemoryLimit`, which counts
+committed memory rather than resident, so the same value refuses a process that
+commits more than it touches sooner than `MemoryMax` would). The other keys
 (`cpu_weight`, `max_address_space_mb`, `max_cpu_percent`, `max_cpu_seconds`,
 `max_open_files`, `max_total_memory_mb`, `max_total_processes`,
 `max_user_processes`, `scope_memory_high_pct`, `slice_reclaim_trigger_pct`) are
@@ -5831,8 +5885,12 @@ languages, switch only when the user asks in the conversation, keep code and
 identifiers verbatim, and leave text written for other readers (commits, PR
 text, code comments, public posts) in the project's own language. The section
 says it outranks the levels' "user's language" line, which is written for the
-auto case. The frame renders `""` only when the level is `default` AND no
-language rule applies.
+auto case. A frame carries one language rule: Answer Only's own "Reply in the
+user's language." (`_ANSWER_ONLY_LANGUAGE_LINE`) closes its rules only when no
+`## Reply language` section renders, a set code or a stored Auto language
+being the more specific rule. Concise keeps its "Preserve the user's language"
+bullet, which is about content too. The frame renders `""` only when the level
+is `default` AND no language rule applies.
 
 Under Auto (no code set) a chat judges its language once, from the first real
 request its person typed that holds enough words (`reply_language.detect`,
@@ -5869,8 +5927,14 @@ Every follow-up turn that is not a post-compaction re-injection also carries a
 short frame (`sections.py::reply_language_refresh`): a one-line reminder of a
 non-default `dashboard.verbosity` level (`_REPLY_STYLE_REMINDERS`, headed
 `## Reply style: <level> (still on)`; none for `default`, none for a Bot whose
-Soul sets its voice) and `## Reply language`: `_reply_language_rule` when a
-language is set, the Auto line above otherwise. Without the style line a Bot's
+Soul sets its voice) and `## Reply language`: when a language is set, the
+rule's short form (`_reply_language_reminder`), the Auto line above otherwise.
+The short form keeps each instruction of `_reply_language_rule` (that language
+whatever messages, tool output or files use, another one only when the user
+asks, precedence over the `[UI LANGUAGE]` reply sentence, payload kept as
+written, the project's language for other readers) and leaves out its reason
+and its "rule above" referent; the session frame, re-sent at resume and after
+compaction, keeps the whole rule. Without the style line a Bot's
 Slack turns and worker reports after the first carried no style rule and ran
 long. Either body keeps the "only when the user
 asks" exception: a user who asks for another language mid-conversation is not
@@ -5883,11 +5947,15 @@ place every follow-up turn is built; the templates and tool output themselves
 are never translated. A worker reads the same line, and its prompt tells it to
 write `work_report` `summary` (shown on the goal board) in that language.
 
-A `subagent:` session is the one kind that does NOT receive the frame
-(`_response_preferences_apply`, resolved through the same runtime-source seam
-as `[RUNTIME]`): its final message is read by its parent agent, which needs the
-caveats and edge cases the `answer_only` level tells the writer to
-drop.
+A `subagent:` session and a workflow run's own (`wf:` and its siblings) are the
+kinds that do NOT receive the frame (`_response_preferences_apply` over
+`sections.AGENT_READ_SOURCES`, resolved through the same runtime-source seam
+as `[RUNTIME]`): the final message goes to a parent agent or to the run's script,
+which needs the caveats and edge cases the `answer_only` level tells the writer to
+drop. A workflow's result is also shown to the person who started the run, so its
+sessions get the reply language as one line outside the frame
+(`workflow_language_line`): the set language, or "Reply in the user's language."
+under Auto. It is sent at session start and with each later step of a named session.
 
 Session-start context is what compaction drops, so `build_message` re-injects
 the block on a continuing turn with `needs_reinjection` set, beside the skills
@@ -5923,6 +5991,19 @@ section stays while `browser_harness.ops.browsing_available()` holds, cannot be
 read, or finds an install an update broke (the first op repairs it), and becomes
 a short pointer otherwise, read at session start; see
 [browser.md](browser.md#capability-model).
+
+`{{SLACK_BEGIN}}` and `{{SLACK_END}}`, and each `{{PERSON_CHAT_BEGIN}}` and
+`{{PERSON_CHAT_END}}` pair, mark spans that follow who reads the session. Both go for
+a session no person reads (`sections.no_person_reads`): a sub-agent's, whose reader is
+its parent, and a workflow run's own, whose reader is its script. Slack's Resume can
+bind any other listed session to a thread ([slack-gateway](slack-gateway.md)). A key
+that a dashboard tab shows keeps the spans: the result tab of a workflow such a session
+started runs a person's turns on that key; see
+[context management § 3](../../architecture/context-management.md#3-sub-agent-sessions-spawn_run).
+The `{{AGENT_READER_BEGIN}}` and `{{AGENT_READER_END}}` pair marks the other reading,
+which a session renders exactly where it loses the person-chat spans.
+A kept span reads as if the file had no markers, and a marker without its partner
+is dropped with its text kept.
 
 The process-lifetime rule of `config/prompt.md` names a one-shot `command` cron
 job, which native Windows refuses at create
@@ -6109,6 +6190,23 @@ add; readers of copies (the pod seed and export bundles) and `agent._load_json` 
 `user_json.strip_utf8_bom` directly. Writers emit plain UTF-8, so a locked write
 removes the mark. `test/test_config_json_bom.py` walks the source by AST and
 allows a direct read of the live files only inside `read_config_text`.
+
+A file that is not UTF-8 raises `resolution.ConfigNotUtf8Error` there, a
+`UnicodeDecodeError` whose text is the path, the line and column of the first byte
+that does not decode, and the fix, and never text of the file. A file saved as UTF-16 or
+UTF-32 (Windows PowerShell 5.1's `>`, Notepad's "Unicode"), which
+`user_json.wide_encoding` recognises by its byte-order mark or its NUL pattern, is
+named as such at line 1, column 1, and the file stays ignored rather than decoded: its
+settings would otherwise take effect unreviewed. A refused save and the
+live watcher repeat that text. The loader and the agent-spec readers log it through
+`resolution.log_unread_config`, once in a process for each such place, and
+`syntax_report` reports the file at start as it reports a JSON syntax error. The loader
+does not know which settings are in effect, so its notice says only that the file is
+ignored, and a gateway's terminal drops it: the start report is the one message there at
+start, and the live watcher's warning when the file breaks later (its warning for a
+tear the gateway booted on and the start report named goes to `gateway.log` only). The
+history-index child drops its own copy. Other failures on the file stay on the terminal,
+their tracebacks in `gateway.log` only.
 
 These rules apply to `KiroCrewConfig.load()`; mutation helpers fail closed on a
 corrupt existing document as described above.

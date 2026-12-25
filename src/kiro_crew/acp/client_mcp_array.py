@@ -73,6 +73,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
+    ACP_BACKENDS_MATE_WORKER_KIT,
     ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS,
     ACP_BACKENDS_MEMBER_DISPATCH,
     ACP_BACKENDS_MEMBER_PANEL,
@@ -438,6 +439,11 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     # A crewmate's worker withholds exactly the entries its stubs replace, from
     # that one lookup: the by-name ``injection_server_names`` answers nothing for it.
     stubs = self._pooled_broker_stubs()
+    # A session of the default agent that no kirocrew-mate tool answers takes no stub
+    # of it, as on KAS (``member_mate_tools.session_uses_mate_tools``).
+    from kiro_crew.member_mate_tools import without_idle_mate_elements
+
+    stubs = without_idle_mate_elements(stubs, self._agent, self._session_key)
     # Every stub kept, without the per-tool grant (``whole_server_stubs``): a mirror
     # mounts a server ``tools`` names whole, so its stub lists what a declared one does.
     stubs = whole_server_stubs(stubs)
@@ -523,6 +529,8 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
 
         withdrawn = withdrawn_worker_stubs(projection.agent_spec or {}, worker_stubbed)
         out = _drop_withdrawn_stubs(out, withdrawn)
+    # Nor the element the spec declares for it.
+    out = without_idle_mate_elements(out, self._agent, self._session_key)
     from kiro_crew.acp.runtime_session_setup import withheld_not_delivered
 
     # Before the bridge and seed-lag steps below, which withhold for reasons of their
@@ -726,7 +734,6 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
     mounted = _predicted_dispatch_mount(self)
     try:
         from kiro_crew.acp.session_mcp import session_mcp_projection
-        from kiro_crew.bot_chat_app_tools import carries_app_tools
         from kiro_crew.mate_spec_policy import applies_spec_policy
 
         def project(session_control_mounted: bool | None) -> SessionMcpProjection:
@@ -739,9 +746,9 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
                 spec_policy_honoured=applies_spec_policy(self.backend),
                 # What this start mounts for a crewmate's worker, so its kit follows it.
                 session_control_mounted=session_control_mounted,
-                bot_app_tools_carried=carries_app_tools(
-                    self._agent, self._session_key or "", self.backend
-                ),
+                # A Bot's own chat gets its extra servers on a host that carries a
+                # per-session spec, whatever its agent (``_crewmate_conductor_spec``).
+                bot_app_tools_carried=self.backend in ACP_BACKENDS_MATE_WORKER_KIT,
             )
 
         projection = project(mounted)

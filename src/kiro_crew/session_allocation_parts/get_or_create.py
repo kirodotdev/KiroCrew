@@ -78,6 +78,7 @@ from kiro_crew.session_allocation_parts.cold_start_reads import (
     _crew_oauth_bridges_chat,
     _held_to_parent_denies,
     _is_crewmate_worker_key,
+    _is_desktop_chat_key,
     _resume_would_move_the_session,
     _session_masks_need_cold_start,
     _worker_tool_limited_servers,
@@ -997,6 +998,10 @@ async def _get_or_create_impl(
         # crewmate's own worker takes the member backend too, so it bypasses
         # for the same reason (an in-memory set lookup).
         pool_decision = "bypass_member"
+    elif _is_desktop_chat_key(key):
+        # A pooled child listed its tools with no session key, so it holds none of the
+        # desktop agent's session tools, and a client reads that list once.
+        pool_decision = "bypass_desktop_agent"
     elif app_launch_agent:
         # A pooled child was spawned as the pool's agent, never as this copy.
         pool_decision = "bypass_app_launch"
@@ -1723,6 +1728,7 @@ async def _get_or_create_impl(
                 session.required_pick = extra_factory_kwargs.get("required_pick")
                 session.app_launch_agent = app_launch_agent
                 session.include_memory = extra_factory_kwargs.get("include_memory") is not False
+                session.subagent_run = extra_factory_kwargs.get("subagent_run") or ""
                 session.extra_env = dict(caller_env) if caller_env else None
                 session.reasoning_effort_override = extra_factory_kwargs.get(
                     "reasoning_effort_override"
