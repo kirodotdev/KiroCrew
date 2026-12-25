@@ -253,9 +253,10 @@ def forward_argv(
     # The listener is named 127.0.0.1 already; the connection to the host takes any
     # address family, as the preflight's does, so an IPv6-only host gets its forward too.
     kept = [w for i, w in enumerate(base[:-1]) if "AddressFamily=inet" not in base[i : i + 2]]
-    # Ahead of the tunnel manager's own values, since ssh keeps the first it reads: a
-    # listener ssh cannot bind ends it, and its debug lines say when every listener is
-    # bound (:func:`_drain`), so the forward is ready only once ssh itself owns the port.
+    # Ahead of the tunnel manager's own values, since ssh keeps the first it reads: its
+    # debug lines say whether it bound this forward's listener (:func:`_drain`), so the
+    # forward is ready only once ssh itself owns the port. A listener of the alias's own
+    # ``LocalForward`` that is already held stays a warning, as for the tunnel manager.
     return [
         kept[0],
         *_FORWARD_PROOF,
@@ -268,11 +269,12 @@ def forward_argv(
     ]
 
 
-_FORWARD_PROOF = ["-o", "ExitOnForwardFailure=yes", "-o", "LogLevel=DEBUG1"]
+_FORWARD_PROOF = ["-o", "LogLevel=DEBUG1"]
 #: The line ssh writes as it binds the listener of a ``-L``, before the bind itself.
 _LISTENING = "Local forwarding listening on " + LOOPBACK + " port %d."
-#: The line ssh writes once every forward is set up, which under
-#: ``ExitOnForwardFailure=yes`` means every listener is bound.
+#: The line ssh writes when that bind fails.
+_BIND_FAILED = "bind [" + LOOPBACK + "]:%d: "
+#: The line ssh writes once it has tried every forward's listener.
 _SESSION = "Entering interactive session."
 #: The non-debug stderr lines a forward keeps for its failure text.
 _KEPT_LINES = 40
@@ -449,19 +451,23 @@ class SshPodForward:
             pass
 
 
-def _drain(stream: Any, local_port: int, bound: threading.Event, kept: list[str]) -> None:
+def _drain(
+    stream: Any, local_port: int, bound: threading.Event, refused: threading.Event, kept: list[str]
+) -> None:
     """Read a forward's stderr to its end: set *bound* once ssh has bound the listener
-    on *local_port* (its session starts after that bind), and keep the last non-debug
-    lines for a failure."""
-    wanted, binding = _LISTENING % local_port, False
+    on *local_port* (its session starts after it tried that bind), *refused* when that
+    bind failed, and keep the last non-debug lines for a failure."""
+    wanted, failed, binding = _LISTENING % local_port, _BIND_FAILED % local_port, False
     try:
         for raw in iter(stream.readline, b""):
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
             if wanted in line:
                 binding = True
-            elif binding and _SESSION in line:
+            elif binding and failed in line:
+                refused.set()
+            elif binding and _SESSION in line and not refused.is_set():
                 bound.set()
-            elif not line.startswith("debug"):
+            if not line.startswith("debug"):
                 kept.append(line)
                 del kept[:-_KEPT_LINES]
     except (OSError, ValueError):
@@ -529,10 +535,10 @@ class SshPodTransport:
             forward_argv(self.destination, self.port, local_port, remote_port, self.pinned)
         )
         forward = SshPodForward(proc, local_port)
-        bound, kept = threading.Event(), list[str]()
+        bound, refused, kept = threading.Event(), threading.Event(), list[str]()
         reader = threading.Thread(
             target=_drain,
-            args=(proc.stderr, local_port, bound, kept),
+            args=(proc.stderr, local_port, bound, refused, kept),
             name="kc-ssh-forward-stderr",
             daemon=True,
         )
@@ -544,6 +550,8 @@ class SshPodTransport:
             while time.monotonic() < deadline:
                 if bound.is_set():
                     return forward
+                if refused.is_set():
+                    raise PodTransportError("the forward's local port is held by another process")
                 if proc.poll() is not None:
                     reader.join(timeout=LOCAL_CALL_SECS)
                     text = "\n".join(kept)

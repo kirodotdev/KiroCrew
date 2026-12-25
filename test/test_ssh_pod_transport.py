@@ -387,10 +387,32 @@ def test_a_forward_whose_port_another_process_holds_is_refused(fake) -> None:
         local = int(squatter.getsockname()[1])
         with pytest.raises(PodTransportError):
             st.SshPodTransport(DEST).forward(6123, local_port=local, ready_secs=default_timeout())
-    (argv,) = calls(fake["log"])
-    options = [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
-    exits = [o for o in options if o.startswith("ExitOnForwardFailure=")]
-    assert exits[0] == "ExitOnForwardFailure=yes"
+        squatter.settimeout(0.2)
+        with pytest.raises(OSError):
+            squatter.accept()
+
+
+def test_a_held_localforward_of_the_alias_leaves_the_forward_working(fake, monkeypatch) -> None:
+    """A port the alias's own ``LocalForward`` cannot bind (another session holds it) is a
+    warning: the pod forward on its own free port still opens."""
+    remote, stop = _echo_server()
+    with socket.socket() as held, socket.socket() as probe:
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        probe.bind(("127.0.0.1", 0))
+        local = int(probe.getsockname()[1])
+        probe.close()
+        monkeypatch.setenv("FAKE_SSH_CONFIG_FORWARD", str(held.getsockname()[1]))
+        forward = st.SshPodTransport(DEST).forward(
+            remote, local_port=local, ready_secs=default_timeout()
+        )
+        try:
+            with socket.create_connection(("127.0.0.1", local), timeout=FALLBACK_TIMEOUT_SECS) as c:
+                c.sendall(b"hi")
+                assert c.recv(2) == b"hi"
+        finally:
+            forward.close()
+            stop.set()
 
 
 def test_a_forward_that_fails_says_why(fake, monkeypatch) -> None:

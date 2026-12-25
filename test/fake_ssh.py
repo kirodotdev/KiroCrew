@@ -82,6 +82,17 @@ if forward:
     _host, lport, _rhost, rport = forward.split(":")
     srv = socket.socket()
     debug = first("LogLevel").upper().startswith("DEBUG")
+    # ``FAKE_SSH_CONFIG_FORWARD``: a ``LocalForward`` the alias's config adds, on a port
+    # the test holds, so ssh can only warn about it.
+    extra = os.environ.get("FAKE_SSH_CONFIG_FORWARD")
+    if extra:
+        if debug:
+            sys.stderr.write("debug1: Local forwarding listening on 127.0.0.1 port %s.\n" % extra)
+        sys.stderr.write("bind [127.0.0.1]:%s: Address already in use\n" % extra)
+        sys.stderr.flush()
+        if first("ExitOnForwardFailure").lower() == "yes":
+            sys.stderr.write("Could not request local forwarding.\n")
+            sys.exit(255)
     if debug:
         sys.stderr.write("debug1: Local forwarding listening on 127.0.0.1 port %s.\n" % lport)
         sys.stderr.flush()
@@ -93,6 +104,9 @@ if forward:
         if first("ExitOnForwardFailure").lower() == "yes":
             sys.stderr.write("Could not request local forwarding.\n")
             sys.exit(255)
+        if debug:
+            sys.stderr.write("debug1: Entering interactive session.\n")
+            sys.stderr.flush()
         threading.Event().wait()
     srv.listen(8)
     if debug:
