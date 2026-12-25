@@ -25,6 +25,7 @@ clean for a retry.
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Collection
 from dataclasses import asdict
 from pathlib import Path
@@ -122,6 +123,46 @@ def _resolved_dirs(entries: Collection[WorkspaceConfig]) -> list[Path]:
     return resolved
 
 
+def _holds_anything(path: Path) -> bool:
+    """Whether *path* is on disk as anything but an empty directory, or cannot be listed."""
+    if not os.path.lexists(path):
+        return False
+    # A junction too, which publishing refuses as it refuses a link.
+    if platform_compat.is_link_or_junction(path) or not path.is_dir():
+        return True
+    try:
+        with os.scandir(path) as entries:
+            return next(entries, None) is not None
+    except OSError:
+        return True
+
+
+def _fresh_member_workspace(config, member: str, *, skip_leftovers: bool) -> str:
+    """The first free workspace name for *member*; past one whose folder already holds
+    files when *skip_leftovers* is set."""
+    from kiro_crew.cli_commands_workspace import _ws_dir_in_use
+
+    taken = set(config.workspaces) | {DEFAULT_WORKSPACE}
+    name = member_workspace_name(member, taken)
+    entry = WorkspaceConfig(dir=workspace_dir_name(name))
+    # A fresh name whose directory another entry already points at (an absolute
+    # ``dir`` spelled by hand) would silently share that tree; walk on instead.
+    # Disk identity decides when both folders exist (_ws_dir_in_use): on a
+    # case-insensitive disk ``WORKSPACE-MEMBER-ATLAS`` is this same folder. A
+    # folder already on disk that holds anything is walked past too, though no
+    # entry names it: a deleted Bot's workspace outlives its entry, and publishing
+    # adopts an existing folder untouched, so a namesake would start with that
+    # Bot's files. An empty one (a failed create's own) is taken as on main.
+    while (skip_leftovers and _holds_anything(workspace_dir_from_entry(entry))) or _ws_dir_in_use(
+        platform_compat.strip_extended_length_prefix(workspace_dir_from_entry(entry).resolve()),
+        map(str, _resolved_dirs(config.workspaces.values())),
+    ):
+        taken.add(name)
+        name = member_workspace_name(member, taken)
+        entry = WorkspaceConfig(dir=workspace_dir_name(name))
+    return name
+
+
 def provision_member_workspace(config, member: str) -> str:
     """Bind *member* to a workspace of its own in *config*; return the new name.
 
@@ -130,27 +171,20 @@ def provision_member_workspace(config, member: str) -> str:
     ``""`` is returned so the caller publishes nothing new. Nothing is written
     to disk here.
     """
-    from kiro_crew.cli_commands_workspace import _ws_dir_in_use
-
     agent = config.agents.get(member)
     if agent is None:
         raise MemberWorkspaceUnavailable("member_unknown", f"Bot {member!r} is not in the roster")
     if agent.workspace != AUTO_WORKSPACE:
         return ""
-    taken = set(config.workspaces) | {DEFAULT_WORKSPACE}
-    name = member_workspace_name(member, taken)
+    try:
+        name = _fresh_member_workspace(config, member, skip_leftovers=True)
+    except MemberWorkspaceUnavailable as exc:
+        if exc.code != "workspace_name_exhausted":
+            raise
+        # Every suffixed name has a leftover folder: pick as main does, so a create
+        # main allows is never refused here.
+        name = _fresh_member_workspace(config, member, skip_leftovers=False)
     entry = WorkspaceConfig(dir=workspace_dir_name(name))
-    # A fresh name whose directory another entry already points at (an absolute
-    # ``dir`` spelled by hand) would silently share that tree; walk on instead.
-    # Disk identity decides when both folders exist (_ws_dir_in_use): on a
-    # case-insensitive disk ``WORKSPACE-MEMBER-ATLAS`` is this same folder.
-    while _ws_dir_in_use(
-        platform_compat.strip_extended_length_prefix(workspace_dir_from_entry(entry).resolve()),
-        map(str, _resolved_dirs(config.workspaces.values())),
-    ):
-        taken.add(name)
-        name = member_workspace_name(member, taken)
-        entry = WorkspaceConfig(dir=workspace_dir_name(name))
     agent.workspace = name
     config.workspaces[name] = entry
     return name
