@@ -76,15 +76,17 @@ def _zsh_start_env(token: str, env: Mapping[str, str]) -> dict[str, str]:
 
 
 def _zsh_copies(data: bytes) -> bool:
-    """Whether *data* redirects one output twice, in one command or in two. In one command
-    (``>log >/dev/tty``) zsh copies it with a helper that it does not wait for, so the last
-    of it can come after the prompt."""
-    # A number that is a word of its own says which output; ``&>`` and ``>&file`` are both.
-    redirect = rb"(?:(?<![^\s;|&(){}])(\d)|(&))?>>?(&(?!\s*[\d-]))?"
-    sent: list[bytes] = []
-    for number, both, both_too in re.findall(redirect, data):
-        sent += [b"1", b"2"] if both or both_too else [number or b"1"]
-    return len(sent) != len(set(sent))
+    """Whether one command in *data* redirects the same output twice (``>log >/dev/tty``).
+    zsh copies it with a helper that it does not wait for, so the last of it can come after
+    the prompt."""
+    quoted = rb"""'[^'\n]*'|"(?:[^"\\\n]|\\.)*"|\$\([^()]*\)|\\\n"""
+    text = re.sub(quoted, b"_", data).replace(b">|", b">")
+    text = re.sub(rb"&>|>&(?!\s*[\d-])", b" 1>_ 2>", text)  # both outputs
+    for command in re.split(rb"[;|\r\n]|&&", text):
+        sent = [n or b"1" for n in re.findall(rb"(?:(?<![^\s(){}])(\d))?>>?", command)]
+        if len(sent) != len(set(sent)):
+            return True
+    return False
 
 
 def _zsh_output(sess: _TerminalSession, at: int, said: bytes) -> bytes | None:

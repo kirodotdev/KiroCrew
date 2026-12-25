@@ -7033,7 +7033,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | State | For |
   |---|---|
   | The text may leave work behind: a lone `&`, `>(`, `<(` | the run |
-  | The text redirects one output twice, in one command or in two (for `>log >/dev/tty` zsh copies it with a helper it does not wait for) | the run |
+  | One command in the text redirects the same output twice (`>log >/dev/tty`: zsh copies it with a helper it does not wait for) | the run |
   | The command changed `$!` (a function that starts a job) | the rest of the tab |
   | The shell's own output or errors go elsewhere (`exec >file`) | the rest of the tab |
   | Paste marks are off (`unset zle_bracketed_paste`, `unsetopt zle`): nothing tells the typed line from the output, and as before no turn starts | the rest of the tab |

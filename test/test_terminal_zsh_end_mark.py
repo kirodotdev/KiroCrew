@@ -124,12 +124,6 @@ TABLE = [
     ("> >()", "make > >(tee l)", "m{off}\n{C}a\n{2}" + NEXT, NO),
     (">&1 >file", "make >&1 >l; :", "m{off}\n{C}a\n{2}" + NEXT, (True, None, "a")),
     (">file >/dev/tty", "seq 9 >l >/dev/tty; :", "m{off}\n{C}a\n{0}" + NEXT, (True, None, "a")),
-    (
-        "two files",
-        "for i in 1; do a >x; b >>y 2>&1; done",
-        "m{off}\n{C}{2}" + NEXT,
-        NO,
-    ),
     ("2>&1 is no copy", "make 2>&1 | cat", "m{off}\n{C}a\n{2}" + NEXT, (True, 2, "a")),
     (
         "each output sent once",
@@ -278,6 +272,42 @@ async def test_a_bash_tab_knows_nothing_of_zshs_marks(instant):
     assert sess.run_marks == 1
     assert terminal.lines_to_mark(b"make >&1 >l\n") == 1
     assert terminal.lines_to_mark(b"make >&1 >l\n", zsh=True) == 0
+
+
+EVERYDAY = [
+    "cmd > log 2>&1",
+    "cmd 2>/dev/null > out",
+    "cmd < in > out",
+    "cmd &> log",
+    "a 2>/dev/null | b 2>/dev/null",
+    "a 2>&1 | tee log > /dev/null",
+    "a > x && b > y || echo no >&2",
+    "for f in *; do a $f > $f.out 2>&1; b >> all; done > sum",
+    "echo $(a 2>/dev/null) > x 2>/dev/null",
+    "awk '$1 > 5' f > out",
+    'echo "it\'s > $x" > "my file" 2>&1',
+    "cat > f <<E\nx > y\nE",
+    "{ a > x; b 2>&1; } > y",
+]
+COPIED = [
+    "a >l >/dev/tty",
+    "a >l>/dev/tty",
+    "a >/dev/tty >/dev/tty",
+    "a >l \\\n >&1",
+    "a >&2 >l",
+    "a >'x;y' >&1",
+    "a >|l >&1",
+    "a &>l >/dev/tty",
+    "a >$(echo l) >&1",
+    "ls; a >>l >&1 | b",
+]
+
+
+@pytest.mark.parametrize("command", EVERYDAY + COPIED)
+def test_only_an_output_one_command_redirects_twice_costs_the_mark(command):
+    lines = command.count("\n") + 1
+    marks = terminal.lines_to_mark(command.encode() + b"\n", zsh=True)
+    assert marks == (0 if command in COPIED else lines)
 
 
 # -- the start file ------------------------------------------------------------------

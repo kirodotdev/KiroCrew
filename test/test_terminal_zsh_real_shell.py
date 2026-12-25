@@ -54,6 +54,8 @@ async def _ready(tab) -> None:
         ("f() {\necho in f\n}\nf\n\n(exit 5)", 5, "in f"),
         ("echo a \\\n b", 0, "a b"),
         ("echo a\n)\necho b", 0, "a\nzsh: parse error near `)'\nb"),
+        ("ls /nope > log 2>&1; cat < log > out 2>/dev/null; wc -l < out; (exit 4)", 4, "1"),
+        ("x=$(ls /nope 2>&1 | wc -l) && echo $x 2>&1 | cat 2>/dev/null", 0, "1"),
         ("echo x!y; false", 1, "zsh: event not found: y"),
     ],
 )
@@ -376,7 +378,11 @@ async def test_a_slow_browser_does_not_end_a_block_half_way(real_tab, monkeypatc
         assert (out.done, out.exit_code, out.text) == (True, 5, "a\nb")
 
 
-async def test_a_command_typed_before_the_start_files_are_done_is_marked(real_tab):
+async def test_a_command_typed_before_the_start_files_are_done_is_marked(real_tab, monkeypatch):
+    marks = []
+    _watch_marks(monkeypatch, lambda _sess, _data, found: marks.extend(found or ()))
     async with real_tab("sleep 1") as tab:
         out = await tab.run("for i in 1; do echo EA''RLY; done; (exit 5)")
         assert (out.done, out.exit_code, out.text) == (True, 5, "EARLY")
+        await tab.ws.send_bytes(b"echo NE''XT; (exit 6)\n")
+        await async_wait_until(lambda: marks[-1][1:] == (6, True))
