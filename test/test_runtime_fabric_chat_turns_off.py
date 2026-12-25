@@ -645,11 +645,11 @@ _MAIN_OFF_DIGESTS = {
         _keep,
     ),
     ("dashboard/chat_turn/turn_failures.py", "_on_error"): (
-        "6cae1ac92cc6e8d636779e01e88e79bd7156fa7f70308f4dfec8e492ee2c6607",
+        "dd88a69376ce1f3724c82978976fff9474cf16fc718cffab8ef8822b369e8674",
         _keep,
     ),
     ("dashboard/server.py", "start_dashboard"): (
-        "e575ef7857e915e7fb0324b37a34cf82eefd1f3439f66802ed150adef8eb570f",
+        "84e59c530d15eef05131320a3b6a3569416755e6ff725e2778416ef251faf013",
         _other_lanes_boot_lines,
     ),
 }

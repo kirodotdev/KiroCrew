@@ -151,7 +151,7 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 # Main's lists at MAIN_BASE, each sha256(json.dumps(<module>._list_tools(), sort_keys=True))
 # with KIROCREW_HOME and HOME both empty folders and KIRO_HOME / XDG_* unset.
 MAINS_LIST_SHAS = {
-    "mcp_core_tool_list": "fac71249bcdfacfe60d35b40a8fd84b9332365b882b3456eec0feed03d7d9c4d",
+    "mcp_core_tool_list": "6dd2ecbedb453a6a55427ca1a04cb8cd6330657d80094b001cd8223b0457e98a",
     "mcp_dashboard_tool_list": "62486ad9f96b46117775b2d21365891890048dc3eb76f839bc02e14b0a17feb1",
     "mcp_work_tool_list": "97a6ab709dfee31b37295060793032bb921c7a9d8811ff80d5079330fcf91509",
 }
