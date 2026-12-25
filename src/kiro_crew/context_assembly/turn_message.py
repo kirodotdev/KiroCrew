@@ -1110,14 +1110,29 @@ def build_message(
     # mapping excludes and an unmapped custom agent cannot receive a block
     # its session-start context never contained.
     if (not is_new_session or reinject_on_resume) and needs_reinjection:
+        from kiro_crew.config import load_memo
+
+        _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         # The agent prompt points at this line as its clock, and a Bot's as the zone of
         # each time it reports. A resume or an agent switch has sent it above.
         if not is_new_session and not _switched:
             parts.append(_session_start.current_date_block())
+        # A resume has sent this one above too.
+        if not is_new_session:
+            parts.append(_session_start.language_part(_cfg, session_key, runtime_source))
         if not minimal_context:
             # The notice naming what the caller withheld went with the session start
             # too. The caller's own groups: the notice is about its choice alone.
             parts.append(ctx._build_context_scope_section(context_groups))
+            for _, part in _session_start.orientation_parts(
+                _cfg,
+                agent=agent,
+                workspace=workspace,
+                context_groups=context_groups,
+                store_groups=store_groups,
+            ):
+                # Scrubbed as the session start scrubs them: the profile holds typed text.
+                parts.append(_markers._neutralize_context_payload(part))
         parts.extend(
             _turn.post_compaction_parts(
                 self,
@@ -1172,10 +1187,8 @@ def build_message(
         # How a member's DM chat hands work to a worker is session-start text too.
         # Ahead of the member section, as at session start; a minimal start has none.
         if not minimal_context:
-            from kiro_crew.config import load_memo
-
             _mode_block = _member.operating_mode_part(
-                load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
+                _cfg,
                 mode=mode,
                 session_key=session_key,
                 dispatch_mounted=member_dispatch_mounted,
