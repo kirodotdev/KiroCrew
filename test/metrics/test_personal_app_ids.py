@@ -304,7 +304,8 @@ def test_a_store_that_cannot_be_written_warns_once_per_streak(monkeypatch, caplo
         pa.ids_for({"a": "t1"})  # saved: the streak ends
         monkeypatch.setattr(pa, "atomic_write", fail_write)
         pa.ids_for({"a": "t1", "b": "t2"})
-    assert sum("not written" in r.getMessage() for r in caplog.records) == 2
+    warned = [r for r in caplog.records if r.name == pa.logger.name and "not written" in r.message]
+    assert len(warned) == 2
 
 
 def test_an_unread_record_keeps_its_stored_id():
