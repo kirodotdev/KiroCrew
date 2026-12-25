@@ -65,6 +65,10 @@ if TYPE_CHECKING:
 # it reads as "could not establish", never as agreement.
 _TOOL_SURFACE_PROBE_TIMEOUT_SECS = 10.0
 
+#: ``forward_from_stub(call_meta=...)`` default: the forward looks the edition's
+#: call meta up itself.
+LOOK_UP_CALL_META: Any = object()
+
 
 # Upper bound on a single stub's pending-delivery inbox. Backend->stub frames
 # are enqueued by the stdout pump without awaiting the stub's socket drain, so
@@ -320,7 +324,7 @@ async def forward_from_stub(
     caller: Optional[CallerContext] = None,
     tenant_nonce: str = "",
     admitted: Optional[Callable[[], bool]] = None,
-    eligible: Optional[Callable[[], str]] = None,
+    call_meta: Any = LOOK_UP_CALL_META,
 ) -> None:
     """Forward one JSON-RPC message from ``stub_uuid`` to the backend.
 
@@ -351,10 +355,11 @@ async def forward_from_stub(
     written and the request's pending entry dropped. Every other method, the
     subscription lease paths above included, ignores it.
 
-    ``eligible`` is the caller's own routing check (why this backend may no longer
-    take a new frame, or ``""``), asked again after the edition's call-meta lookup:
-    the caller ran it before this forward, and the lookup awaits. A reason raises
-    the same never-sent refusal as a backend that went away.
+    ``call_meta`` is the edition's answer for a ``tools/call`` to this backend
+    (:func:`~kiro_crew.mcp_gateway.backend_wire._edition_call_meta` with
+    ``self.launch_hash``), looked up by a caller that runs its routing checks after
+    the lookup's await, so none of them is stale when the frame is written. Left as
+    :data:`LOOK_UP_CALL_META`, the forward looks it up itself.
     """
     from kiro_crew.mcp_gateway import (
         backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
@@ -387,15 +392,12 @@ async def forward_from_stub(
         if await _scope_hooks.answer_discover(self, stub_uuid, msg):
             return
 
-    # The edition's call meta is looked up HERE, before the call is registered as
-    # pending, so no await sits between that registration and the write. Every
-    # routing decision taken before the lookup is taken again after it: a backend
-    # that went away, was retired, or lost the caller's eligibility meanwhile refuses
-    # the call unsent, so the connection retries it on the replacement. The hook is
-    # given the launch this process was spawned from (``Backend.launch_hash``), not
-    # the one the stub asked for: a name-only mapping can serve another launch.
-    call_meta: Any = None
-    if method == "tools/call":
+    # A caller that did not look the edition's call meta up does it HERE, before the
+    # call is registered as pending, so no await sits between that registration and
+    # the write; the checks above are taken again after it. The hook is given the
+    # launch this process was spawned from (``Backend.launch_hash``), not the one
+    # the stub asked for: a name-only mapping can serve another launch.
+    if method == "tools/call" and call_meta is LOOK_UP_CALL_META:
         call_meta = await _edition_call_meta(
             self.pool_key.server_name,
             caller.session_key if caller is not None else "",
@@ -403,7 +405,7 @@ async def forward_from_stub(
         )
         if self._gone_broadcast:
             raise _scope_hooks.gone_before_send(self._dead_reason or "backend is not alive")
-        refused = _scope_hooks.refusal(self, stub_uuid, msg) or (eligible() if eligible else "")
+        refused = _scope_hooks.refusal(self, stub_uuid, msg)
         if refused:
             raise _scope_hooks.gone_before_send(refused)
 

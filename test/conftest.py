@@ -347,11 +347,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     forget_home_bound_caches,
 )
 
-# Per-test resets of process-global kiro_crew.mcp_gateway state.
-from conftest_resets_mcp_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
-    _no_call_meta_provider_kept,
-)
-
 # Per-test resets of process-global kiro_crew.acp state.
 from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_abandoned_load_barriers_of_closed_loops,
@@ -551,6 +546,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _fresh_backend_tmp_socket_room_warnings,
     _fresh_kas_env_left_out_marks,
     _no_backend_sandbox,
+    _no_call_meta_provider_kept,
     _no_first_sight_measure,
     _no_mcp_auto_share,
     _project_mcp_walk_stays_in_basetemp,

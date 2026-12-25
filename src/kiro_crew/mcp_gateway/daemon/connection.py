@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import json
 import time
 from collections import deque
@@ -31,7 +30,7 @@ from kiro_crew.mcp_gateway.backend import (
     has_recyclable_in_flight,
 )
 from kiro_crew.mcp_gateway.backend_stubs import _relabel_stub
-from kiro_crew.mcp_gateway.backend_wire import ForwardWithdrawn
+from kiro_crew.mcp_gateway.backend_wire import ForwardWithdrawn, _edition_call_meta
 from kiro_crew.mcp_gateway.daemon import logger, session_describe
 from kiro_crew.mcp_gateway.daemon.admission_protocol import (
     _LEGACY_SPAWN_WAIT_SECS,
@@ -78,6 +77,7 @@ from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.start_priority import priority_from_wire
 
 if TYPE_CHECKING:
+    from kiro_crew.mcp_caller import CallerContext
     from kiro_crew.mcp_gateway import gatewayd as facade
 else:
     from kiro_crew.mcp_gateway.daemon import facade
@@ -294,11 +294,19 @@ def _admission(conn: _StubConn, backend: Optional[Backend]) -> Callable[[], bool
     return lambda: not _barred(conn, backend)
 
 
-def _owner_port_refusal(backend: Backend) -> str:
-    """Why *backend* may no longer take a frame under the owner port, or ``""``."""
-    if bound_to_owner_port(backend):
-        return ""
-    return f"bound to owner port {backend.owner_port}, which is now {facade._OWNER_PORT}"
+async def _call_meta_for(backend: Backend, msg: Any, caller: Optional[CallerContext]) -> Any:
+    """The edition's call meta for *msg* to *backend*, or ``None`` for a frame not a ``tools/call``.
+
+    Looked up before the routing checks of the forward it goes with, so the lookup's
+    await leaves none of them stale (``forward_from_stub(call_meta=...)``).
+    """
+    if not isinstance(msg, dict) or msg.get("method") != "tools/call":
+        return None
+    return await _edition_call_meta(
+        backend.pool_key.server_name,
+        caller.session_key if caller is not None else "",
+        backend.launch_hash,
+    )
 
 
 def _drop_if_confined(conn: _StubConn, backend: Optional[Backend]) -> bool:
@@ -1023,21 +1031,24 @@ async def _handle_connection(
             # A write that failed may still have delivered the call.
             unsent = True
             try:
+                # Before every routing check below, so its await leaves none stale.
+                call_meta = await _call_meta_for(backend, msg, caller)
                 if restart_for_agent:
                     restart_for_agent = False
                     agent_rebind_initialize = msg.get("method") == "initialize"
                     raise BackendGone("its declaring agent was bound after it started")
-                stale_port = _owner_port_refusal(backend)
-                if stale_port:
+                if not bound_to_owner_port(backend):
                     # The owner announced a new port after this connection
                     # attached (``control._apply_owner_port``). The pool hands
                     # this backend to no one else, but this connection still
                     # holds it, and it dials the old port. Replaced through the
                     # respawn below BEFORE the forward, so neither this frame
                     # nor the caller block it would carry reaches a process
-                    # bound to a port that another process can now bind. The
-                    # forward asks again after its own awaits (``eligible``).
-                    raise _scope_hooks.gone_before_send(stale_port)
+                    # bound to a port that another process can now bind.
+                    raise _scope_hooks.gone_before_send(
+                        f"bound to owner port {backend.owner_port}, "
+                        f"which is now {facade._OWNER_PORT}"
+                    )
                 if _drop_if_confined(conn, backend):
                     return
                 if _should_leave_unshareable(backend, stub_uuid, msg):
@@ -1058,7 +1069,7 @@ async def _handle_connection(
                     caller=forward_caller,
                     tenant_nonce=conn.tenant_nonce,
                     admitted=_admission(conn, backend),
-                    eligible=functools.partial(_owner_port_refusal, backend),
+                    call_meta=call_meta,
                 )
             except ForwardWithdrawn:
                 # Never written: confinement landed while the call waited.
@@ -1158,7 +1169,6 @@ async def _handle_connection(
                             caller=forward_caller,
                             tenant_nonce=conn.tenant_nonce,
                             admitted=_admission(conn, replacement),
-                            eligible=functools.partial(_owner_port_refusal, replacement),
                         )
                     except ForwardWithdrawn:
                         _drop_if_confined(conn, replacement)
@@ -1190,7 +1200,6 @@ async def _handle_connection(
                             caller=_caller_for_backend(replacement, caller, conn),
                             tenant_nonce=conn.tenant_nonce,
                             admitted=_admission(conn, replacement),
-                            eligible=functools.partial(_owner_port_refusal, replacement),
                         )
                     except ForwardWithdrawn:
                         _drop_if_confined(conn, replacement)

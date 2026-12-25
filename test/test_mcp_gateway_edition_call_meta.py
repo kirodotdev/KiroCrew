@@ -75,55 +75,38 @@ async def test_a_call_carries_the_key_the_edition_sets_for_its_session(monkeypat
     ]
 
 
-def test_the_launch_hash_is_the_mapping_the_daemon_spawned(monkeypatch) -> None:
-    """A stub asking for launch A, with no mapping keyed by A, is served by the bare
-    name's mapping B; the backend's launch identity is B's, never A's."""
-    import dataclasses
+@pytest.mark.asyncio
+async def test_a_caller_that_looked_the_meta_up_first_is_not_awaited_again(monkeypatch) -> None:
+    """The connection looks the meta up before its routing checks and hands the
+    answer in, so the forward runs no lookup of its own; the answer still replaces
+    what the stub sent, and a failed lookup still fails closed."""
+    from kiro_crew.mcp_gateway import backend_wire
 
-    from mcp_gateway_backend_coverage_helpers import _pool_key
-
-    from kiro_crew.mcp_gateway.daemon.launch import approved_launch_hash
-    from kiro_crew.mcp_gateway.hashing import hash_command
-
-    key = dataclasses.replace(_pool_key(), command_args_hash=hash_command("a-mcp", []))
-    name = "KIROCREW_MCP_TARGET_EXAMPLE_MCP"
-    monkeypatch.delenv(name, raising=False)
-    monkeypatch.delenv(name + "__" + key.command_args_hash, raising=False)
-    assert approved_launch_hash(key) == ""
-    monkeypatch.setenv(name, "b-mcp --stdio")
-    assert approved_launch_hash(key) == hash_command("b-mcp", ["--stdio"])
-    monkeypatch.setenv(name + "__" + key.command_args_hash, "a-mcp")
-    assert approved_launch_hash(key) == key.command_args_hash
-    monkeypatch.setenv(name + "__" + key.command_args_hash, "a-mcp 'unclosed")
-    assert approved_launch_hash(key) == ""
+    seen = _install(monkeypatch, _per_session)
+    backend = _make_backend()
+    a = CallerContext(session_key="dashboard:a", session_type="dashboard")
+    await backend.forward_from_stub("s1", _call({KEY: "forged"}), caller=a, call_meta={KEY: "x"})
+    failed = backend_wire._NO_LOOKUP
+    await backend.forward_from_stub(
+        "s1", _call({KEY: "forged", "o": 1}), caller=a, call_meta=failed
+    )
+    first, second = _frames(backend)
+    assert first["params"]["_meta"] == {KEY: "x"}
+    assert second["params"]["_meta"] == {"o": 1}
+    assert seen == []
 
 
 @pytest.mark.asyncio
-async def test_a_backend_that_lost_eligibility_during_the_lookup_is_never_written(
-    monkeypatch,
-) -> None:
-    """The caller's routing check (an owner-port change) is asked again after the
-    lookup's await; a backend that failed it refuses the call unsent, for a retry."""
-    from kiro_crew.mcp_gateway import backend_caller_scope
+async def test_the_connection_asks_with_the_backends_spawned_launch(monkeypatch) -> None:
+    from kiro_crew.mcp_gateway.daemon.connection import _call_meta_for
 
+    seen = _install(monkeypatch, _per_session)
     backend = _make_backend()
-    moved = []
-
-    def hook(self, server, session_key, command_args_hash):
-        moved.append(True)
-        return {KEY: "rcv-a"}
-
-    monkeypatch.setattr(DefaultMcpToolingProvider, "mcp_call_meta", hook, raising=False)
+    backend.launch_hash = "spawned"
     a = CallerContext(session_key="dashboard:a", session_type="dashboard")
-    with pytest.raises(Exception) as caught:
-        await backend.forward_from_stub(
-            "s1", _call(), caller=a, eligible=lambda: "port moved" if moved else ""
-        )
-    assert backend_caller_scope.never_sent(caught.value)
-    assert "port moved" in str(caught.value)
-    assert _frames(backend) == [] and backend._pending_requests == {}
-    await backend.forward_from_stub("s1", _call(), caller=a, eligible=lambda: "")
-    assert _frames(backend)[0]["params"]["_meta"][KEY] == "rcv-a"
+    assert await _call_meta_for(backend, _call(), a) == {KEY: "rcv-a"}
+    assert await _call_meta_for(backend, {"method": "tools/list", "id": 2}, a) is None
+    assert seen == [("example-mcp", "dashboard:a", "spawned")]
 
 
 @pytest.mark.asyncio

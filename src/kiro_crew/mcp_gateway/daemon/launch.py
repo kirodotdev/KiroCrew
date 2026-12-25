@@ -805,22 +805,6 @@ def _target_spec(pool_key: PoolKey) -> str:
     )
 
 
-def approved_launch_hash(pool_key: PoolKey) -> str:
-    """``hash_command`` of the mapping :func:`_target_spec` selects for *pool_key*.
-
-    That mapping is the launch :func:`env_target_resolver` approved and spawned; it
-    differs from ``pool_key.command_args_hash`` when no entry is keyed by the stub's
-    hash and the bare server-name entry is used. Taken before any launcher
-    substitution (``resolve_once_resolver``), which keeps the launch's identity.
-    ``""`` when no mapping is set or it does not parse.
-    """
-    try:
-        parts = shlex.split(_target_spec(pool_key))
-    except ValueError:
-        return ""
-    return hash_command(parts[0], parts[1:]) if parts else ""
-
-
 def _target_unknown_reason(pool_key: PoolKey) -> str:
     """The ``_TargetUnknown`` text for a resolver that found no target for *pool_key*.
 

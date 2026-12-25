@@ -7607,7 +7607,10 @@ opt-in servers are `opt_in`, `_spawns_own_control_plane` asks
 which skips only the `opt_in` emission disqualifier; a closed `spec_gate` still
 yields no invocation, and therefore no token. The stub-strip in
 `backend._strip_caller_meta` removes the whole caller block, so a stub cannot
-forge a `sessionToken` either. A gateway-injected caller also marks the backend
+forge a `sessionToken` either. Right after that strip the forward applies the
+edition's call meta (`McpToolingProvider.mcp_call_meta`, see
+`platform-context.md`): keys of the form `prefix/name` the gateway alone sets
+per caller and per spawned launch, so a stub cannot forge those either. A gateway-injected caller also marks the backend
 as gateway-hosted: when its dial to the gateway is refused it reports the
 outage, whereas the attended CLI's own identity (`kirocrew chat` with no gateway
 — no injected caller AND a session key `infer_use_case` classes as `cli` — whose

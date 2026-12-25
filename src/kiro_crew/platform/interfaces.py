@@ -828,13 +828,15 @@ class McpToolingProvider(Protocol):
         """``params._meta`` keys the gateway sets on a ``tools/call`` to *server* for *session_key*.
 
         *command_args_hash* is the receiving backend's launch identity
-        (``hashing.hash_command(command, args)``, the pool key's): two declarations
-        may share a server name with different commands, so an edition that binds a
-        value to its own server compares this with the hash of its own launch.
+        (``Backend.launch_hash``: ``hashing.hash_command`` of the command and args
+        its spawn ran): two declarations may share a server name with different
+        commands, so an edition that binds a value to its own server compares this
+        with the hash of its own launch.
 
         WIRED: ``mcp_gateway.backend_stubs`` forwards every ``tools/call`` through
         ``backend_wire._apply_edition_call_meta`` right after the caller-identity
-        strip. Each key returned here belongs to the gateway alone: it is first
+        strip; the daemon's connection handler looks the answer up before its
+        routing checks and hands it in. Each key returned here belongs to the gateway alone: it is first
         removed from what the stub sent, then set when its value is a non-empty
         string, so a stub can never name its own value. Every key must have the
         form ``prefix/name``; an answer with any other key is malformed and, like a

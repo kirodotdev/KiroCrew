@@ -84,6 +84,7 @@ from kiro_crew.mcp_gateway.backend_tmp import (
     tmp_env,
 )
 from kiro_crew.mcp_gateway.backend_wire import _keep_stderr_line, _PendingRequest
+from kiro_crew.mcp_gateway.hashing import hash_command
 from kiro_crew.mcp_gateway.image_budget import (  # noqa: F401
     line_may_carry_image_block,
     parse_image_bearing_frame,
@@ -168,10 +169,11 @@ class Backend:
     # announces a different port, the pool retires a backend whose value differs
     # and never hands it out again (``launch.bound_to_owner_port``).
     owner_port: int = 0
-    # ``hash_command`` of the approved launch this process was spawned from
-    # (``launch.approved_launch_hash``): the stub's ``pool_key.command_args_hash``
-    # names the launch it asked for, which a name-only target mapping may serve
-    # with another. Empty when the gateway cannot name it (a custom resolver).
+    # ``hash_command`` of the command and args :func:`spawn_backend` ran, taken from
+    # the same resolved target that spawned the process: the stub's
+    # ``pool_key.command_args_hash`` names the launch it asked for, which a
+    # name-only target mapping may serve with another. Empty for a backend no
+    # spawn made (a test double).
     launch_hash: str = ""
     _shutdown_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # --- Sharing boundary state (Milestone 2) -------------------------------
@@ -936,6 +938,7 @@ async def spawn_backend(
         initialize_timeout_secs=_effective_initialize_timeout_secs(initialize_timeout_secs),
         backend_generation_id=generation_id,
         attempt_id=attempt_id,
+        launch_hash=hash_command(command, list(args)),
     )
     backend._last_ping_response_mono = now  # cold-start: not insta-stale
     backend._stderr_task = stderr_task
