@@ -68,6 +68,7 @@ def test_the_user_scope_query_asks_the_user_manager_for_the_fixed_properties(sys
         "ExecStart",
         "Environment",
         "EnvironmentFiles",
+        "UnsetEnvironment",
     ]
     assert argv[3:-1] == [word for prop in wanted for word in ("-p", prop)]
     assert kwargs["env"] == {"XDG_RUNTIME_DIR": "/run/user/1"}

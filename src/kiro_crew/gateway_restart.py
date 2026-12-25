@@ -71,6 +71,7 @@ def _systemd_show(user: bool) -> dict[str, list[str]]:
         "ExecStart",
         "Environment",
         "EnvironmentFiles",
+        "UnsetEnvironment",
     ):
         argv += ["-p", prop]
     argv.append(f"{common.SERVICE_NAME}.service")
