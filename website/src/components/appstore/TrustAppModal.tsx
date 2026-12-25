@@ -128,6 +128,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   pullRequests?: boolean
   /** The app declares `permissions.hosts`: it launches and removes its own remote hosts, inside the owner's limits. */
   hosts?: boolean
+  /** The app declares `permissions.webhookConnections`: it makes webhook tokens for its own Bots and chats. */
+  webhookConnections?: boolean
   /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
   hostData?: string[]
   /**
@@ -1295,6 +1297,18 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.hosts_desc', appHostCost())}
+              </p>
+            </div>
+          )}
+          {/* Declared too: webhook tokens it makes for its own Bots and chats. */}
+          {app.webhookConnections && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-webhook-connections">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Webhook size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.webhook_connections_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.webhook_connections_desc')}
               </p>
             </div>
           )}

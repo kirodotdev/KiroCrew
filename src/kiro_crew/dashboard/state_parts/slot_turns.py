@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
 from kiro_crew.dashboard.slot_queue_repository import EMPTY_QUEUE_SIGNATURE, SlotQueueRepository
 from kiro_crew.dashboard.state_parts.transcript_rows import row_mid
+from kiro_crew.external_message_contract import is_out_of_memory, with_out_of_memory
 from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
@@ -912,11 +913,13 @@ def enqueue_or_run_prompt(
     ADMISSION for the drain to read later -- ``session_control.send_to_target``
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
-    immediately has no queue entry and no later drain to tell anything to. The two
+    immediately has no queue entry and no later drain to tell anything to. The three
     exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
     row carries it on either arm, so a regenerate or continue of that row stays
-    an untrusted turn; and the delivery id
-    (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for. The
+    an untrusted turn; the delivery id
+    (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for; and
+    the out-of-memory mark of a *gateway_prompt_kind* prompt, which its row carries on
+    either arm. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
 
@@ -1023,6 +1026,7 @@ def enqueue_or_run_prompt(
                 "injectKind": GATEWAY_PROMPT_INJECT_KINDS[gateway_prompt_kind],
                 **({CARD_ORIGIN_META_KEY: True} if from_card else {}),
                 **({MESSAGE_AUTHOR_META_KEY: dict(author)} if author else {}),
+                **(with_out_of_memory(None) if is_out_of_memory({"meta": extra_meta}) else {}),
             },
         )
         run_chat_coro = functools.partial(run_chat_coro, _current_message=row)
@@ -1050,6 +1054,17 @@ def enqueue_or_run_prompt(
     return True
 
 
+def _retry_meta(slot: _ChatSlot, kind: str, meta: dict | None) -> dict | None:
+    """*meta* of an entry about to join the queue: a retry of a turn that may save nothing
+    to memory carries that on (``external_message_contract``), for it is the same turn."""
+    if not slot._turn_out_of_memory:
+        return meta
+    # circular import: the queue kinds' module reads the state facade
+    from kiro_crew.dashboard.chat_utils_injected_rows import is_synthetic_recovery_item
+
+    return with_out_of_memory(meta) if is_synthetic_recovery_item({"kind": kind}) else meta
+
+
 def queue_append(
     self: _ChatSlot,
     content: str,
@@ -1061,6 +1076,7 @@ def queue_append(
     directive_owner_origin: bool = False,
     source_channels: tuple[str, ...] = (),
 ) -> str:
+    meta = _retry_meta(self, kind, meta)
     return self._queue_repository.queue_append(
         self,
         content,
@@ -1091,6 +1107,7 @@ def queue_insert(
     directive_owner_origin: bool = False,
     source_channels: tuple[str, ...] = (),
 ) -> str:
+    meta = _retry_meta(self, kind, meta)
     return self._queue_repository.queue_insert(
         self,
         index,

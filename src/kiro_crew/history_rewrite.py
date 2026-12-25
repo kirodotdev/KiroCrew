@@ -15,13 +15,17 @@ import codecs
 import contextlib
 import contextvars
 import hashlib
+import io
+import itertools
 import json
 import logging
 import os
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import (
     TRANSCRIPT_REPLACE_BUDGET_SECONDS,
     atomic_write,
@@ -32,7 +36,12 @@ from kiro_crew.atomic_write import (
 )
 from kiro_crew.history_files import _start_cleanup
 from kiro_crew.history_metadata_line import ROWS_BEFORE_WINDOW_KEY
-from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
+from kiro_crew.owner_only_files import (
+    OWNER_ONLY_FILE_MODE,
+    mkdirs_owner_only,
+    owner_only_opener,
+)
+from kiro_crew.transcript_count import message_row
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -61,6 +70,186 @@ def rewrite_transcript(path: Path, content: str | bytes) -> None:
         fsync=True,
         mode=OWNER_ONLY_FILE_MODE,
         replace_budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS,
+    )
+
+
+#: Infix of the byte-exact copy :func:`_keep_original` keeps of a transcript
+#: whose bytes are not all UTF-8: ``transcript.undecodable-<stamp>``.
+UNDECODABLE_COPY_INFIX = ".undecodable-"
+#: The copy's name before the infix. The folder already names the chat, so the
+#: copy's name stays short however long the chat's file name is.
+_COPY_STEM = "transcript"
+
+
+def undecodable_copies(path: Path) -> list[Path]:
+    """The byte-exact copies :func:`_keep_original` kept of the transcript *path*."""
+    from kiro_crew.chat_attachments import attachments_dir
+
+    adir = attachments_dir(path.parent, path.stem)
+    prefix = f"{_COPY_STEM}{UNDECODABLE_COPY_INFIX}"
+    # scandir, not glob: glob reads a folder it cannot list as empty, and a
+    # caller deciding whether a copy exists must see that failure.
+    try:
+        with os.scandir(adir) as entries:
+            return sorted(adir / e.name for e in entries if e.name.startswith(prefix))
+    except FileNotFoundError:
+        return []
+
+
+def is_utf8_file(path: Path) -> bool:
+    """Whether every byte of *path* is UTF-8, read one chunk at a time."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        with open(path, "rb") as src:
+            while chunk := src.read(_STREAM_CHUNK):
+                decoder.decode(chunk)
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def repair_undecodable(log: ConversationLog, key: str) -> None:
+    """Rewrite *key*'s transcript as UTF-8 when its rows are not, keeping its original first.
+
+    For a writer that rebuilds the file from text read strictly (the dashboard
+    save). Every line stays where it was, a bad byte read as U+FFFD as the full
+    read gives it, so a row count the caller took still names the same rows;
+    the original goes to a byte-exact copy first. A file whose damage is in line
+    0 alone is the save's own corrupt-line heal, and one whose metadata line
+    cannot be read is left for the caller, as before. The caller holds *key*'s
+    transcript lock.
+    """
+    path = log._path(key)
+    if not path.exists() or is_utf8_file(path):
+        return
+    data = path.read_bytes()
+    _head, _newline, rest = data.partition(b"\n")
+    try:
+        rest.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    else:
+        return
+    metadata, readable = log.get_metadata_status(key)
+    if not readable or not metadata:
+        return
+    prev_mtime = _history_facade()._safe_mtime(path)
+    before = _file_identity(path)
+    kept: Path | None = None
+    try:
+        kept = _keep_original(path, data)
+        rewrite_transcript(path, data.decode("utf-8", errors="replace").encode("utf-8"))
+    except Exception:
+        _drop_unlanded_archive(kept, path, before)
+        raise
+    _report_kept(key, "repairing", kept)
+    _history_facade()._restore_mtime(path, prev_mtime)
+    log._invalidate_cache(key)
+
+
+def _keep_undecodable_copy(path: Path, data: bytes) -> Path:
+    """Write *data* to a new owner-only file in *path*'s chat folder, synced.
+
+    The folder is the chat's attachments directory, so the copy lives and dies
+    with the chat: a delete, a move to trash, a restore and Session Storage
+    already take that folder with the transcript. ``/api/file-raw`` serves only
+    image types from it, so it never serves the copy.
+
+    Raises when the copy cannot be made durable, so the caller rewrites nothing:
+    until the copy is on disk the transcript holds the only copy of its bytes.
+    """
+    from kiro_crew.chat_attachments import attachments_dir
+
+    adir = attachments_dir(path.parent, path.stem)
+    if platform_compat.is_link_or_junction(adir):
+        # A link would carry the chat's bytes outside the session store, where
+        # its delete never reaches them.
+        raise OSError(f"{adir} is a link; not keeping a copy there")
+    mkdirs_owner_only(adir)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    for n in itertools.count():
+        suffix = f"-{n}" if n else ""
+        candidate = adir / f"{_COPY_STEM}{UNDECODABLE_COPY_INFIX}{stamp}{suffix}"
+        try:
+            handle = open(candidate, "xb", opener=owner_only_opener)
+        except FileExistsError:
+            continue
+        break
+    try:
+        with handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        fsync_dir(adir)
+        fsync_dir(path.parent)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(candidate)
+        raise
+    return candidate
+
+
+def _read_for_rewrite(path: Path) -> tuple[str, bytes | None]:
+    """``(path.read_text(encoding="utf-8"), None)``, except bytes that are not UTF-8.
+
+    Those read as U+FFFD, as every transcript reader reads them, so one damaged
+    row costs only itself, and the file's bytes come back second. A rewrite of
+    that text writes U+FFFD where each byte was, so the caller hands those bytes
+    to :func:`_keep_original` before it replaces the file.
+
+    The caller checks the metadata line first (:func:`_require_readable_metadata`).
+    """
+    data = path.read_bytes()
+    try:
+        data.decode("utf-8")
+        original = None
+    except UnicodeDecodeError:
+        original = data
+    # Universal newlines, as read_text gives them.
+    with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace") as text:
+        return text.read(), original
+
+
+def _require_readable_metadata(log: ConversationLog, key: str, original: bytes | None) -> None:
+    """Refuse a repairing rewrite of a file whose metadata line cannot be read.
+
+    Compaction and rotation write a new line 0 carrying the old one's
+    ``memory_mode``. When ``get_metadata_status`` finds no metadata record on that
+    line (bytes that are not UTF-8, cut JSON, a ``\r`` joining it to the next row,
+    a blank line, a legacy row) the mode is unknown, and a rebuilt line would read
+    a private chat as persistent. So such a file is left as it is, as every file
+    that was not UTF-8 was left before.
+    """
+    if original is None:
+        return
+    metadata, readable = log.get_metadata_status(key)
+    # A readable line that holds no metadata record (a blank line, a legacy
+    # row) also leaves the mode unknown: a later line could still be the record.
+    if not readable or not metadata:
+        raise ValueError(
+            f"{key}: bytes that are not UTF-8 and a metadata line that cannot be read; "
+            "leaving the transcript as it is"
+        )
+
+
+def _keep_original(path: Path, original: bytes | None) -> Path | None:
+    """Keep *original* byte for byte in the chat's folder before a rewrite replaces it."""
+    if original is None:
+        return None
+    return _keep_undecodable_copy(path, original)
+
+
+def _report_kept(key: str, action: str, kept: Path | None) -> None:
+    """Say, once the rewrite landed, that a repair replaced bytes and where the original is."""
+    if kept is None:
+        return
+    _HISTORY_LOGGER.warning(
+        "history: %s %s: bytes that are not UTF-8 were written back as U+FFFD; "
+        "the original file is kept as %s",
+        action,
+        key,
+        kept,
     )
 
 
@@ -234,7 +423,8 @@ def _drop_unlanded_archive(
     """Remove *archived* when the rewrite of *path* that just raised did not land.
 
     The transcript is unchanged when its identity still equals *before*, so the
-    archive is a second copy of rows it still holds. Removing it keeps a lasting
+    archive (or the byte-exact copy :func:`_keep_original` made) is a second
+    copy of rows it still holds. Removing it keeps a lasting
     rewrite fault (a full disk) from adding one more copy on every retry. A
     rewrite that replaced the file before raising keeps the archive: it is then
     their only copy.
@@ -313,11 +503,16 @@ def _consolidated_rows(metadata_line: str) -> int | None:
 
 def _first_line(path: Path) -> str:
     """*path*'s first line (its metadata line when it has one), or ``""``."""
+    # Bytes, then only this line decoded: a text read decodes ahead, so a bad
+    # byte in a later row would hide a readable metadata line.
     try:
-        with open(path, encoding="utf-8") as handle:
-            line = handle.readline()
+        with open(path, "rb") as handle:
+            line = handle.readline().decode("utf-8")
     except (OSError, ValueError):
         return ""
+    if (cr := line.find("\r")) >= 0:
+        # A "\r" or "\r\n" ends the line, as a text read's universal newlines do.
+        line = line[:cr] + "\n"
     return line if '"_type"' in line else ""
 
 
@@ -453,10 +648,25 @@ def _stage_streamed(path: Path, build: MetadataLineBuild) -> tuple[str | None, o
     return staged, seen
 
 
+def _whole_file_content(build: MetadataLineBuild, path: Path, data: bytes | None) -> bytes | None:
+    """:func:`_whole_file_build` on *data*, keeping rows that are not UTF-8 byte for byte."""
+    # Lazy: history_projection imports this module.
+    from kiro_crew.history_projection import _head_and_undecodable_rows
+
+    split = _head_and_undecodable_rows(data) if data else None
+    if split is None:
+        return _whole_file_build(build, path, _as_text(data))
+    head, rest = split
+    rows = rest.decode("utf-8", errors="replace").splitlines()
+    new_head = build(path, head, lambda: sum(1 for ln in rows if ln.strip()))
+    return None if new_head is None else new_head + rest
+
+
 def _as_text(data: bytes | None) -> str | None:
     # What Path.read_text() returns (UTF-8 with universal newlines), except a
     # first line that is not UTF-8 becomes a blank placeholder, so a metadata
-    # write can rebuild that line instead of raising. Later rows decode strictly.
+    # write can rebuild that line instead of raising. Later rows decode strictly;
+    # _whole_file_content takes rows that are not UTF-8 before this is reached.
     if data is None:
         return None
     # Lazy: history_projection imports this module.
@@ -526,7 +736,7 @@ def rewrite_metadata_line(
         else:
             data = _snapshot(path)
             seen = _digest(data)
-            content = _whole_file_build(build, path, _as_text(data))
+            content = _whole_file_content(build, path, data)
             del data
             if content is not None:
                 # Owner-only on every root, as rewrite_transcript writes it.
@@ -558,7 +768,7 @@ def rewrite_metadata_line(
                     discard_replacement(staged)
                     staged = None
                 path = current_path
-                content = _whole_file_build(build, path, _as_text(_snapshot(path)))
+                content = _whole_file_content(build, path, _snapshot(path))
                 if content is None:
                     return
                 prev_mtime = facade._safe_mtime(path)
@@ -667,12 +877,16 @@ class HistoryRewriteCoordinator:
         prev_mtime = _history_facade()._safe_mtime(path)
         before = _file_identity(path)
         archived: Path | None = None
+        original: bytes | None = None
 
         # Archive only rows the rewrite drops.  Normalized JSON comparison
         # keeps the decision insensitive to object key order while preserving a
         # malformed row in the archive rather than silently deleting it.
         if path.exists():
-            old_lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            old_text, original = _read_for_rewrite(path)
+            _require_readable_metadata(self._log, key, original)
+            old_lines = old_text.splitlines(keepends=True)
+            del old_text
             if old_lines and '"_type"' in old_lines[0]:
                 old_lines = old_lines[1:]
             kept_serialized = {json.dumps(message, sort_keys=True) for message in messages}
@@ -724,11 +938,15 @@ class HistoryRewriteCoordinator:
         # Synced before the rename (rewrite_transcript): the dropped rows are only
         # in the archive now, and an unsynced replacement can come back empty after
         # a power loss, taking the kept rows with it.
+        kept_copy: Path | None = None
         try:
+            kept_copy = _keep_original(path, original)
             rewrite_transcript(path, "".join(lines))
         except Exception:
             _drop_unlanded_archive(archived, path, before)
+            _drop_unlanded_archive(kept_copy, path, before)
             raise
+        _report_kept(key, "compacting", kept_copy)
         _history_facade()._restore_mtime(path, prev_mtime)
         self._log._invalidate_cache(key)
 
@@ -810,15 +1028,39 @@ class HistoryRewriteCoordinator:
         # Rotation follows a genuine append.  Keep that append's mtime instead
         # of restamping the session when the retained tail is rewritten.
         prev_mtime = _history_facade()._safe_mtime(path)
+        data = path.read_bytes()
+        try:
+            data.decode("utf-8")
+            original: bytes | None = None
+        except UnicodeDecodeError:
+            original = data
+        _require_readable_metadata(self._log, key, original)
         # Read untranslated, so a line's size here is its size on disk (CRLF on
         # Windows), the unit of the byte budget; rows are kept as a text read
-        # gives them.
-        with open(path, encoding="utf-8", newline="") as handle:
+        # gives them. Bytes that are not UTF-8 read as U+FFFD, as the full read
+        # gives them, and the original is kept before the rewrite below.
+        with io.TextIOWrapper(
+            io.BytesIO(data), encoding="utf-8", errors="replace", newline=""
+        ) as handle:
             text = handle.read()
-        crlf = "\r" in text
-        disk_lines = text.splitlines(keepends=True)
+        del data
+        if original is not None:
+            # The metadata record the check above read whole, cut at its own
+            # "\n" and written back escaped: a U+2028 inside one of its strings
+            # must not split it the way splitlines() splits the rows below. Only
+            # the rows the full read keeps follow it: a row the damage broke is
+            # in the copy, and in an archive segment it would make the strict
+            # archive reader refuse the whole segment.
+            head, newline, body = text.partition("\n")
+            disk_lines = [head + newline] + [
+                line for line in body.splitlines(keepends=True) if message_row(line) is not None
+            ]
+            lines = [json.dumps(json.loads(head)) + "\n"] + [_lf(line) for line in disk_lines[1:]]
+        else:
+            crlf = "\r" in text
+            disk_lines = text.splitlines(keepends=True)
+            lines = [_lf(line) for line in disk_lines] if crlf else disk_lines
         del text
-        lines = [_lf(line) for line in disk_lines] if crlf else disk_lines
         metadata_line = lines[0] if lines and '"_type"' in lines[0] else ""
         message_lines = lines[1:] if metadata_line else lines[:]
         if not message_lines:
@@ -983,11 +1225,15 @@ class HistoryRewriteCoordinator:
 
         # Synced before the rename, as compaction is: an unsynced replacement can
         # come back empty after a power loss, and the kept rows are in no archive.
+        kept_copy: Path | None = None
         try:
+            kept_copy = _keep_original(path, original)
             rewrite_transcript(path, metadata_line + "".join(kept))
         except Exception:
             _drop_unlanded_archive(archived, path, before)
+            _drop_unlanded_archive(kept_copy, path, before)
             raise
+        _report_kept(key, "rotating", kept_copy)
         _history_facade()._restore_mtime(path, prev_mtime)
         self._log._invalidate_cache(key)
         # Recorded only after the rewrite above took these rows out of the live
@@ -998,7 +1244,7 @@ class HistoryRewriteCoordinator:
         _HISTORY_LOGGER.info(
             "Rotated session file %s (%d → %d lines)",
             path.name,
-            len(lines),
+            len(message_lines) + (1 if metadata_line else 0),
             len(kept) + (1 if metadata_line else 0),
         )
         return len(dropped)

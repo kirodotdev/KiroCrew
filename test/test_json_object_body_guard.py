@@ -594,6 +594,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/wakes.py::api_wakes": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # empty or an empty object: every field is refused
     "crew_api_chat_create.py::_create": ("BODY_MAX", _BOUNDED_EXPLICIT),
+    # a label, a target, an instruction of at most 2,000 characters and one switch
+    "crew_api_inbound_webhooks.py::_body": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a folder, one of two file names, a server name and one server entry
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),
@@ -678,6 +680,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers_channel.py::_json_object": ("None", _UNBOUNDED_USER_CONTENT),
     # Hook/webhook control fields, capped at the external webhook's own ceiling.
     "handlers/hooks_webhook_intake.py::_json_object": ("_HOOK_BODY_MAX_BYTES", _BOUNDED_EXPLICIT),
+    "handlers/webhook_connections.py::api_webhook_token_rotate": (
+        "hooks._HOOK_BODY_MAX_BYTES",
+        _BOUNDED_EXPLICIT,
+    ),
     # A trash selection of up to _MAX_SELECTION uids, sized from the uid grammar.
     "handlers/session_storage.py::_json_body": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
     # Artifact content (25 MiB) plus envelope: the module's existing cap, which

@@ -181,7 +181,7 @@ it a message with `POST /v1/crew/chats/{chat_id}/messages` (proposed amendment, 
 
 #### 3.1 The Public endpoints
 
-There are 49 Public operations, counted by method and path, and six more below (`POST /v1/crew/github/commands/{command_id}`, amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111, `GET /v1/crew/chats/{chat_id}/items`, proposed amendment, 2026-12-15, `GET /v1/crew/chats/{chat_id}/stream`, proposed amendment, 2026-12-15, `POST /v1/crew/chats`, proposed amendment, 2026-12-23, `PATCH /v1/crew/chats/{chat_id}`, proposed amendment, 2026-12-23, and `POST /v1/crew/chats/{chat_id}/messages`, proposed amendment, 2026-12-23). Each belongs to one phase:
+There are 49 Public operations, counted by method and path, and ten more below (`POST /v1/crew/github/commands/{command_id}`, amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111, `GET /v1/crew/chats/{chat_id}/items`, proposed amendment, 2026-12-15, `GET /v1/crew/chats/{chat_id}/stream`, proposed amendment, 2026-12-15, `POST /v1/crew/chats`, proposed amendment, 2026-12-23, `PATCH /v1/crew/chats/{chat_id}`, proposed amendment, 2026-12-23, `POST /v1/crew/chats/{chat_id}/messages`, proposed amendment, 2026-12-23, and the four `/v1/crew/inbound-webhooks` operations, proposed amendment, 2026-12-25). Each belongs to one phase:
 
 1. **Phase 1a** (18 operations): what every integration needs. Turns, conversations, events,
    approvals, `/v1/models`, capabilities, instance information and the app's own grant.
@@ -249,6 +249,10 @@ There are 49 Public operations, counted by method and path, and six more below (
 | GET | `/v1/crew/webhooks` | `webhooks:manage` | — | 3 | List webhook subscriptions |
 | POST | `/v1/crew/webhooks` | `webhooks:manage` | — | 3 | Subscribe to event types |
 | DELETE | `/v1/crew/webhooks/{id}` | `webhooks:manage` | — | 3 | Delete a subscription |
+| GET | `/v1/crew/inbound-webhooks` | machine owner only (no scope) | — | 1b, preview | The inbound webhooks: tokens that send text to one chat or Bot, or to a new chat for each message. Never a secret (proposed amendment, 2026-12-25) |
+| POST | `/v1/crew/inbound-webhooks` | machine owner only (no scope) | — | 1b, preview | Creates one. This answer alone holds its token and its signing secret (proposed amendment, 2026-12-25) |
+| DELETE | `/v1/crew/inbound-webhooks/{webhook_id}` | machine owner only (no scope) | — | 1b, preview | Deletes one; its token is refused from then on (proposed amendment, 2026-12-25) |
+| POST | `/v1/crew/inbound-webhooks/{webhook_id}/rotate` | machine owner only (no scope) | — | 1b, preview | Gives one a new token. `overlap_seconds`, at most 3600, keeps the previous one working for that long. One that has expired is 409 `inbound_webhook_expired` (proposed amendment, 2026-12-25) |
 
 `DELETE /v1/responses/{id}` and `POST /v1/conversations/{id}/items` return 405: a turn is part of a
 conversation's history, and inserting items without running a turn would show the agent a
@@ -283,7 +287,8 @@ none of it is accepted text.
    `GET /v1/crew/chats/{chat_id}/items`, `GET /v1/crew/chats/{chat_id}/stream`, the chat events of the
    instance stream and the `chat` parameter of `GET /v1/crew/events` accept it (proposed amendments,
    2026-12-15 and 2026-12-23; chat event stream amendment, 2026-12-15, proposed).
-   `POST /v1/crew/chats/{chat_id}/messages` accepts it too (proposed amendment, 2026-12-23).
+   `POST /v1/crew/chats/{chat_id}/messages` accepts it too (proposed amendment, 2026-12-23), and so
+   does the `target` of `POST /v1/crew/inbound-webhooks` (proposed amendment, 2026-12-25).
 5. The chat list is newest first by default, by `created_at` and then `id`. One ETag covers the
    whole list the caller may see, after every filter.
 6. Before the owner gives `chats:list`, the consent page shows up to three titles of the newest chats
@@ -625,12 +630,13 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `cron_disabled` | Proposed, 2026-12-18: on `POST /v1/crew/schedules`, this machine's policy turns scheduled jobs off (`capabilities.cron`); nothing is written. Not 429: waiting does not help |
 | 403 | `permission_error` | `conversation_limit_reached` | On `POST /v1/conversations`: the app's grant keeps 1,000 conversations with no turn in them. A turn in one or a delete makes room. Not 429: waiting does not help |
 | 403 | `permission_error` | `file_storage_full` | Proposed, 2026-12-16: on `POST /v1/files`, the grant's files hold 512 MiB, the ceiling of one dashboard upload, each file counting at least 64 KiB. A delete makes room. Not 429: waiting does not help |
+| 403 | `permission_error` | `inbound_webhook_limit_reached` | Proposed, 2026-12-25: on `POST /v1/crew/inbound-webhooks`, this Kiro Crew keeps 100 webhook tokens, the dashboard's own limit. A delete makes room. Not 429: waiting does not help |
 | 403 | `permission_error` | `channel_limit_reached` | Planned, proposed amendment, 2026-12-16: on `POST /v1/crew/channels`, the app's grant keeps 1,000 channels it created. Not 429: waiting does not help |
 | 403 | `permission_error` | `not_bound` | Planned, proposed amendment, 2026-12-16: a worker reported on a work-ledger item it is not bound to |
-| 403 | `permission_error` | `lts_gate_closed` | Proposed, 2026-12-19: on `/v1/crew/owner/cards` and `/v1/crew/owner/cards/{card_id}/decision` (proposed, 2026-12-23: and on every route under `/v1/crew/chats`), an LTS build whose Kiro sign-in was lost while it runs refuses every route but sign-in until the owner signs in again |
+| 403 | `permission_error` | `lts_gate_closed` | Proposed, 2026-12-19: on `/v1/crew/owner/cards` and `/v1/crew/owner/cards/{card_id}/decision` (proposed, 2026-12-23: and on every route under `/v1/crew/chats`; proposed, 2026-12-25: and under `/v1/crew/inbound-webhooks`), an LTS build whose Kiro sign-in was lost while it runs refuses every route but sign-in until the owner signs in again |
 | 403 | `permission_error` | `origin_not_allowed` | Proposed, 2026-12-23: on `POST /v1/crew/chats` and `POST /v1/crew/chats/{chat_id}/messages`, the `Host` header, or the `Origin` of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. On the web address of an app or of a relayed Crew, and for a request the HTTP server itself refuses, the answer is not this error object |
 | 404 | `not_found_error` | `not_found`, `model_not_found` | Missing, or the caller may not know it exists |
-| 404 | `not_found_error` | `idempotency_result_gone` | Proposed, 2026-12-03: the first result of this `Idempotency-Key` is no longer kept; it is not run again |
+| 404 | `not_found_error` | `idempotency_result_gone` | Proposed, 2026-12-03: the first result of this `Idempotency-Key` is no longer kept; it is not run again. Proposed, 2026-12-25: on the two `POST`s under `/v1/crew/inbound-webhooks` it is never kept, since it holds a secret |
 | 405 | `invalid_request_error` | `method_not_supported` | A method this API does not support |
 | 409 | `conflict_error` | `response_in_progress` | The conversation already has a turn running |
 | 409 | `conflict_error` | `chat_read_only` | Proposed, 2026-12-23: on `POST /v1/crew/chats/{chat_id}/messages`, the chat shows a finished record and takes no message |
@@ -639,6 +645,7 @@ concurrency or wake limit was hit).
 | 409 | `conflict_error` | `crewmate_harness_unavailable`, `chat_read_only` | Proposed, 2026-12-23: on `PATCH /v1/crew/chats/{chat_id}`, the engine of the Bot's chat cannot run, or the chat has no saved file of its own: it continues another transcript, only shows a saved run, was never saved, or was deleted. Waiting does not help; a new chat that was never saved needs a message first |
 | 409 | `conflict_error` | `approval_already_resolved` | Someone answered first; the body's `final` carries the result |
 | 409 | `conflict_error` | `changed_since_preview`, `changed_since_apply`, `stale_revision`, `card_busy`, `file_pending_review`, `undo_incomplete` | Proposed, 2026-12-18: on `POST /v1/crew/owner/cards/{card_id}/decision`, what the card changes is no longer what it showed (nothing was written), what it wrote was changed afterwards (its undo is refused), the card was revised after the revision sent, another step of it is running, a step's write waits on a settings-file edit the owner has not reviewed, or an undo ran but what it removes is still there |
+| 409 | `conflict_error` | `inbound_webhook_expired` | Proposed, 2026-12-25: on `POST /v1/crew/inbound-webhooks/{webhook_id}/rotate`, its `expires_at` has passed. Nothing is changed; delete it and make another. A retry gains nothing |
 | 409 | `conflict_error` | `idempotency_key_in_use` | Proposed, 2026-12-03: a request with the same `Idempotency-Key` and the same body is still running; with `Retry-After`. On `POST /v1/responses` the body's `response_id` names the turn once it can be read back |
 | 409 | `conflict_error` | `grant_request_already_resolved` | Owner tier only: the grant request named on `POST /v1/crew/owner/grant-requests/{request_id}/decision` was already answered |
 | 409 | `conflict_error` | `ambiguous_slug` | Owner tier only, proposed amendment, 2026-12-18: several Bots share the slug in the path of `/v1/crew/owner/bots/{slug}`; the `member` query parameter names the one meant |
@@ -648,7 +655,7 @@ concurrency or wake limit was hit).
 | 409 | `conflict_error` | `name_taken` | Proposed, 2026-12-16: on `POST /v1/crew/bot-messaging/channels`, a Kiro bot messaging channel of that name exists |
 | 410 | `resync_required_error` | `resync_required` | The event cursor is stale or untrustworthy; the body carries `oldest_seq` and `latest_seq` |
 | 413 | `invalid_request_error` | `payload_too_large` | Input too large |
-| 415 | `invalid_request_error` | `unsupported_media_type`, `unsupported_content_encoding` | Proposed, 2026-12-23: on `POST /v1/crew/chats` and `POST /v1/crew/chats/{chat_id}/messages`, a body whose `Content-Type` is not JSON, or a compressed body; on `PATCH /v1/crew/chats/{chat_id}`, the first only; on `POST /v1/crew/owner/bots/{slug}/wake` (Owner tier; amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713), a body not declared `application/json` |
+| 415 | `invalid_request_error` | `unsupported_media_type`, `unsupported_content_encoding` | Proposed, 2026-12-23: on `POST /v1/crew/chats` and `POST /v1/crew/chats/{chat_id}/messages`, a body whose `Content-Type` is not JSON, or a compressed body; on `PATCH /v1/crew/chats/{chat_id}` (proposed, 2026-12-25: and on the `POST`s under `/v1/crew/inbound-webhooks`), the first only; on `POST /v1/crew/owner/bots/{slug}/wake` (Owner tier; amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713), a body not declared `application/json` |
 | 422 | `invalid_request_error` | `idempotency_key_reused` | The same `Idempotency-Key` with a different body |
 | 422 | `capability_error` | `capability_unavailable` | The agent or this Kiro Crew cannot do it |
 | 422 | `invalid_request_error` | `entitlement_not_requested`, `entitlement_not_held` | Owner tier only, proposed amendment, 2026-12-07: a decision gives an entitlement the app did not ask for, or an update adds one the grant does not hold |
@@ -659,7 +666,7 @@ concurrency or wake limit was hit).
 | 429 | `rate_limit_error` | `notification_limited` | The grant's notification limit is reached; with `Retry-After` |
 | 500 | `server_error` | `internal_error` | Gateway error. Retry with the same `Idempotency-Key` |
 | 503 | `server_error` | `instance_unavailable` | The user's Kiro Crew is offline |
-| 503 | `server_error` | `prune_in_progress` | Only on endpoints that read the Bot roster: the gateway is still tidying it after a start. Proposed, 2026-12-23: also on a `POST` under `/v1/crew/chats` |
+| 503 | `server_error` | `prune_in_progress` | Only on endpoints that read the Bot roster: the gateway is still tidying it after a start. Proposed, 2026-12-23: also on a `POST` under `/v1/crew/chats`. Proposed, 2026-12-25: also on a `POST` or `DELETE` under `/v1/crew/inbound-webhooks` |
 | 503 | `server_error` | `audit_unavailable` | Owner tier only, proposed amendment, 2026-12-18: on `PATCH /v1/crew/owner/bots/{slug}`, a change that gives the Bot more trust could not be recorded, so it was not made |
 
 Both `type` and `code` are open sets: a client treats an unknown `code` by its HTTP status.
@@ -779,6 +786,12 @@ On `POST /v1/crew/chats`, a retry with the same key gets the same chat only with
 request's arrival and while the gateway has not stopped. After 24 hours the same key makes another chat. A
 gateway that stops before it keeps the answer can leave an empty chat, and a retry after the restart makes
 another (proposed amendment, 2026-12-23).
+
+On the two `POST`s under `/v1/crew/inbound-webhooks` the answer holds a token, so the gateway keeps that
+the key's request ran and never the answer. A retry with the same key within 24 hours changes nothing and is
+404 `idempotency_result_gone`: the caller finds the webhook in the list and rotates it, with a new key. A
+gateway that stops before the first request ends can leave a webhook whose token nobody has, and a retry
+after the restart makes another (proposed amendment, 2026-12-25).
 
 ### 5. Event stream
 

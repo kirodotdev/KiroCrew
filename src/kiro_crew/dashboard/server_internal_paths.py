@@ -195,6 +195,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # fall through to cookie auth and are refused before the handler's own
         # session recognition can run.
         "/api/resource-subscriptions",
+        # MCP-only: the ``webhook_connection`` tool. A browser owner uses
+        # /api/webhooks/tokens.
+        "/api/webhook-connections",
         # MCP-only (the four kirocrew-work tools); no browser caller. Prefix
         # matching covers "/record", "/brief" and "/report". Without this entry
         # the tools' internal-secret calls fall through to cookie auth and are

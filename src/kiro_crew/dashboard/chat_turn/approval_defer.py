@@ -34,6 +34,7 @@ from kiro_crew.deny_notice import (
     host_reject_kwargs,
     steer_notice_into_refused_turn,
 )
+from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.tool_row_prefix import tool_row
 
 if TYPE_CHECKING:
@@ -556,7 +557,12 @@ async def _pass_on_answer(
                 **marks.run_kwargs(),
             ),
             state,
-            extra_meta={EXPANSIONS_OFF_META_KEY: True, **marks.entry_meta()},
+            extra_meta={
+                EXPANSIONS_OFF_META_KEY: True,
+                **marks.entry_meta(),
+                # The call is the asking turn's, whatever the person wrote since.
+                **(with_out_of_memory(None) if turn._saves_nothing is True else {}),
+            },
             author=marks.author,
             gateway_prompt_kind=APPROVAL_ANSWERED_PROMPT_KIND,
         )

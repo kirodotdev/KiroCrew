@@ -947,12 +947,12 @@ def test_a_theme_route_link_names_a_real_settings_control() -> None:
 
 
 def test_a_preview_flag_links_to_feature_previews() -> None:
-    assert all_settings.descriptor(_BY_PATH["dashboard.feature_previews.webhooks"]) == {
+    assert all_settings.descriptor(_BY_PATH["dashboard.feature_previews.artifact_deploy"]) == {
         "mode": "control",
         "page": {"tab": "developer", "sub": "feature-previews"},
     }
     # Its curated rule (the Feature Previews toggle's writer) stays; no generic one is added.
-    assert all_settings.generic_spec("dashboard.feature_previews.webhooks") is None
+    assert all_settings.generic_spec("dashboard.feature_previews.artifact_deploy") is None
 
 
 @pytest.mark.parametrize(

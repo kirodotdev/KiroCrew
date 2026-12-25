@@ -231,6 +231,7 @@ def test_the_owner_still_passes_and_other_sessions_still_do_not() -> None:
     [
         ("POST", "/api/webhooks/tokens"),
         ("DELETE", "/api/webhooks/tokens/t1"),
+        ("POST", "/api/webhooks/tokens/t1/rotate"),
         ("POST", "/api/apps/register"),
         ("POST", "/api/apps/notes/token"),
         ("GET", "/api/secrets"),

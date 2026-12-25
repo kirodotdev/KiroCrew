@@ -278,10 +278,47 @@ describe('TipCard (pill that opens into a card)', () => {
     )
   })
 
+  it('renders an http(s) doc_link as a Learn more link that opens in a new tab', () => {
+    renderOpen(
+      <TipCard
+        tip={{ ...mockTip, doc: '', doc_link: 'https://example.com/guide', docLinkUrlAllowed: true }}
+        onDismiss={onDismiss}
+      />,
+    )
+    const link = screen.getByRole('link', { name: /learn more/i }) as HTMLAnchorElement
+    expect(link.href).toBe('https://example.com/guide')
+    expect(link.target).toBe('_blank')
+    expect(link.rel).toContain('noopener')
+    expect(link.rel).toContain('noreferrer')
+  })
+
+  it('renders no URL link when the gateway did not vouch for doc_link URLs (older gateway)', () => {
+    const { unmount } = renderOpen(
+      <TipCard tip={{ ...mockTip, doc: '', doc_link: 'https://example.com/guide' }} onDismiss={onDismiss} />,
+    )
+    expect(screen.queryByRole('link', { name: /learn more/i })).toBeNull()
+    unmount()
+    renderOpen(<TipCard tip={{ ...mockTip, doc: '', doc_link: 'skills.md' }} onDismiss={onDismiss} />)
+    const link = screen.getByRole('link', { name: /learn more/i }) as HTMLAnchorElement
+    expect(link.href).toMatch(/\/skills\.md$/)
+  })
+
+  it('keeps doc a filename only: a URL in doc renders no link', () => {
+    renderOpen(<TipCard tip={{ ...mockTip, doc: 'https://example.com/guide' }} onDismiss={onDismiss} />)
+    expect(screen.queryByRole('link', { name: /learn more/i })).toBeNull()
+  })
+
   it('omits the Learn more link when doc_link is present but invalid (no silent doc fallback)', () => {
-    for (const doc_link of ['../secrets/keys.md', 'https://evil.example/x.md']) {
+    for (const doc_link of [
+      '../secrets/keys.md',
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'ftp://example.com/x.md',
+      '//evil.example/x.md',
+      'https://user:pw@evil.example/x',
+    ]) {
       const { unmount } = renderOpen(
-        <TipCard tip={{ ...mockTip, doc: '', doc_link }} onDismiss={onDismiss} />,
+        <TipCard tip={{ ...mockTip, doc: '', doc_link, docLinkUrlAllowed: true }} onDismiss={onDismiss} />,
       )
       expect(screen.queryByRole('link', { name: /learn more/i })).toBeNull()
       unmount()
@@ -419,6 +456,34 @@ describe('useTipTrigger', () => {
     )
     expect(screen.getByTestId('tip-out').textContent).toBe('none')
   })
+
+  function FlagHarness() {
+    const { tip } = useTipTrigger(true, false, 'slot-a', false, TURN_ID)
+    return <div data-testid="tip-out">{tip ? `${tip.title}|${String(tip.docLinkUrlAllowed)}` : 'none'}</div>
+  }
+
+  for (const [label, response, expected] of [
+    ['doc_link_urls=true marks the tip docLinkUrlAllowed', { tip: mockTip, glow: true, doc_link_urls: true }, 'true'],
+    ['a response without doc_link_urls (older gateway) does not', { tip: mockTip, glow: true }, 'false'],
+  ] as const) {
+    it(label, async () => {
+      const { api: mockApi } = await import('../api/client')
+      ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockResolvedValue(response)
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      render(
+        <QueryClientProvider client={qc}>
+          <FlagHarness />
+        </QueryClientProvider>,
+      )
+      await act(async () => {
+        vi.advanceTimersByTime(11000)
+      })
+      await act(async () => {
+        await vi.runOnlyPendingTimersAsync()
+      })
+      expect(screen.getByTestId('tip-out').textContent).toBe(`${mockTip.title}|${expected}`)
+    })
+  }
 
   it('hook suppressed=true hides tip (never fetches)', async () => {
     const { api: mockApi } = await import('../api/client')

@@ -85,7 +85,7 @@ def test_every_operation_name_is_a_listed_verb_then_a_noun() -> None:
     assert len(NAMES) == len(set(NAMES.values()))
     assert {op.spec_id: op.id for op in api.OPERATIONS.values()} == NAMES
     for new in NAMES.values():
-        assert re.match(r"^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search)[A-Z][A-Za-z]+$", new), new
+        assert re.match(r"^(list|get|create|update|delete|decide|revoke|cancel|resume|run|search|rotate)[A-Z][A-Za-z]+$", new), new
 
 
 @pytest.mark.parametrize(("where", "name", "example"), _examples(), ids=lambda v: v if isinstance(v, str) else "")
@@ -346,6 +346,45 @@ def test_a_chat_message_sends_the_text_and_the_key_and_reads_the_202() -> None:
     assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/messages")
     assert request.headers["idempotency-key"] == "key-1"
     assert json.loads(request.content) == {"text": "hello"}
+
+
+def test_an_inbound_webhook_is_created_and_rotated_and_the_secrets_are_read() -> None:
+    seen: list[httpx.Request] = []
+    webhook = {
+        "id": "wht_1",
+        "object": "inbound_webhook",
+        "label": "CI",
+        "url": "http://127.0.0.1:5476/api/hooks/send",
+        "target": {"kind": "new", "id": None, "label": None},
+        "instruction": "",
+        "enabled": True,
+        "require_signature": False,
+        "created_by": "owner",
+        "created_at": 1,
+        "last_used_at": None,
+        "expires_at": None,
+        "rotated_at": None,
+        "previous_token_expires_at": None,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        status = 200 if request.url.path.endswith("/rotate") else 201
+        body = {"webhook": webhook, "token": f"tok-{status}", "signing_secret": None}
+        return httpx.Response(status, json=body)
+
+    crew = _crew(handler, token="tok-1")
+    sent = {"label": "CI", "target": {"kind": "new"}}
+    made = api.create_inbound_webhook(crew, sent, idempotency_key="key-1")
+    assert (made.token, made.webhook.id, made.webhook.target.kind) == ("tok-201", "wht_1", "new")
+    rotated = api.rotate_inbound_webhook(crew, "wht_1", {"overlap_seconds": 60})
+    assert rotated.token == "tok-200"
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("POST", "/v1/crew/inbound-webhooks"),
+        ("POST", "/v1/crew/inbound-webhooks/wht_1/rotate"),
+    ]
+    assert seen[0].headers["idempotency-key"] == "key-1"
+    assert json.loads(seen[0].content) == sent
 
 
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:

@@ -229,7 +229,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "start_reaper": ("function", False, "bbb4b664cf76", "run_teardown"),
     "status": ("function", False, "16d9fe32838b", "store_sync"),
     "stop": ("function", True, "b60c5fea256e", "service_lifecycle"),
-    "trigger_run": ("function", False, "96acc9d1f063", "run_registry"),
+    "trigger_run": ("function", False, "446ba011cc28", "run_registry"),
     "unack_job": ("function", False, "6bfa9f8fda21", "job_writes"),
     "unack_job_async": ("function", True, "6bfa9f8fda21", "job_writes"),
     "update_job": ("function", False, "b04f778a42dc", "job_writes"),
