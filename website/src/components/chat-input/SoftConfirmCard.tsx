@@ -9,6 +9,8 @@ import { Btn } from '../ui'
 import { MORE_BELOW_MASK } from '../ModelEffortDropdown'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { offlineMenuRow } from '../../utils/offline'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem
 } from '../ui/dropdown-menu'
@@ -33,8 +35,11 @@ type Tier = SoftConfirmAllowScope | 'rule'
 /** One tier row: its label and the commands it allows. */
 function TierItem({ tier, label, detail, onSelect }: { tier: Tier; label: string; detail: string; onSelect: () => void }) {
   const [attachDetail, detailEdges] = useScrollEdgesY<HTMLSpanElement>()
+  // A menu left open as an embedded pane went offline: the tier writes Settings
+  // and approves the call, so it is refused rather than saving half of that.
+  const online = usePaneOnline()
   return (
-    <DropdownMenuItem className="flex-col items-start" onSelect={onSelect} data-testid={`soft-confirm-always-${tier}`}>
+    <DropdownMenuItem className="flex-col items-start" {...offlineMenuRow(online, i18nT('utils.offline.change_approval_modes'), label, onSelect)} data-testid={`soft-confirm-always-${tier}`}>
       <span className="text-[12px]">{label}</span>
       {/* A whole rule can cover dozens of commands: the list scrolls, never cut short,
           and fades at the bottom while more of it is below (see MORE_BELOW_MASK). */}
@@ -80,7 +85,9 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessi
   // else `owner_only`), so a teammate's view does not offer them. Display only.
   const { notOwner } = useViewerIsNotOwner()
   const [saving, setSaving] = useState(false)
+  const paneOnline = usePaneOnline()
   const allow = (tier: Tier) => {
+    if (!paneOnline) return
     setSaving(true)
     const write: Promise<SoftConfirmData> = tier === 'rule'
       ? api.setSoftConfirmRow(rule, false)
