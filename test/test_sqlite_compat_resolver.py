@@ -177,6 +177,7 @@ STDLIB_CONNECT_SITES = {
         "the skill's ledger, in its own process"
     ),
     "onboarding_scan.py": "a private snapshot of another agent's database",
+    "portable_events/store.py": "the inbox database, which only this store opens",
     "research_lab_state.py": (
         "Research Lab's old campaigns database, copied once into the app's data directory"
     ),

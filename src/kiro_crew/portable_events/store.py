@@ -107,7 +107,7 @@ class SqliteStore:
         # SQLite hands its write lock to whichever caller polls at the right moment,
         # so under load one thread can wait until its timeout. This lock takes turns.
         self._turn = threading.Lock()
-        self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.path.parent.mkdir(mode=0o700, exist_ok=True)
         try:
             os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         except FileExistsError:

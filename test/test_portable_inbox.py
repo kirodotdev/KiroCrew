@@ -6,6 +6,7 @@ import contextlib
 import http.client
 import json
 import logging
+import os
 import sqlite3
 import subprocess
 import sys
@@ -250,6 +251,15 @@ def test_a_file_that_is_no_database_is_left_alone(tmp_path: Path) -> None:
     path.write_bytes(b"my notes " * 200)
     assert fault(SqliteStore, path=path) == "incompatible_database"
     assert path.read_bytes() == b"my notes " * 200
+
+
+def test_the_store_makes_its_own_folder_only_and_owner_only(tmp_path: Path) -> None:
+    SqliteStore(tmp_path / "new" / "inbox.db")
+    if os.name == "posix":
+        assert (tmp_path / "new").stat().st_mode & 0o777 == 0o700
+        assert (tmp_path / "new" / "inbox.db").stat().st_mode & 0o777 == 0o600
+    with pytest.raises(FileNotFoundError):
+        SqliteStore(tmp_path / "missing" / "deeper" / "inbox.db")
 
 
 def test_a_file_that_went_away_does_not_come_back_empty(store: SqliteStore) -> None:
