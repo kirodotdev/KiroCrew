@@ -39,10 +39,10 @@ import os
 import socket
 import subprocess
 import sys
-import urllib.parse
 from pathlib import Path
 from typing import Callable, Final, Optional, Protocol
 
+from kiro_crew.dbus_client import DBusAddressError, parse_address
 from kiro_crew.platform_compat import trusted_system_bin_quiet
 
 #: The OS item's service name (the Secret Service ``service`` attribute).
@@ -113,10 +113,20 @@ class LibsecretStore:
 
     backend = "Secret Service"
 
-    def __init__(self, account: str, *, runner: Runner = _run, tool: str = "secret-tool") -> None:
+    def __init__(
+        self,
+        account: str,
+        *,
+        runner: Runner = _run,
+        tool: str = "secret-tool",
+        bus_reachable: Optional[Callable[[], bool]] = None,
+    ) -> None:
         self._account = account
         self._run = runner
         self._tool = tool
+        #: Asked again when a ``secret-tool`` call fails, so a bus that went away
+        #: after this store was built is named as such, not as a locked keyring.
+        self._bus_reachable = bus_reachable
 
     @classmethod
     def for_account(cls, account: str) -> "LibsecretStore":
@@ -128,8 +138,13 @@ class LibsecretStore:
                 "this computer has no Secret Service tool (secret-tool from libsecret)"
             )
         if not _session_bus_reachable():
-            raise ProtectionUnavailable("this login has no session bus for the Secret Service")
-        return cls(account, tool=tool)
+            raise ProtectionUnavailable(_NO_SESSION_BUS)
+        return cls(account, tool=tool, bus_reachable=_session_bus_reachable)
+
+    def _unavailable(self, reason: str) -> ProtectionUnavailable:
+        if self._bus_reachable is not None and not self._bus_reachable():
+            return ProtectionUnavailable(_NO_SESSION_BUS)
+        return ProtectionUnavailable(reason)
 
     def _attrs(self) -> list[str]:
         return ["service", SERVICE, "account", self._account]
@@ -144,7 +159,7 @@ class LibsecretStore:
             return _parse_key(out, self.backend)
         if code in (0, 1) and not out.strip() and not err.strip():
             return None
-        raise ProtectionUnavailable("the Secret Service is locked or not answering")
+        raise self._unavailable("the Secret Service is locked or not answering")
 
     def save(self, key: bytes) -> None:
         hexkey = _check_key(key)
@@ -153,40 +168,41 @@ class LibsecretStore:
             stdin=hexkey.encode("ascii"),
         )
         if code != 0:
-            raise ProtectionUnavailable("the Secret Service did not store the key")
+            raise self._unavailable("the Secret Service did not store the key")
         try:
             back = self.load()
         except ProtectionUnavailable as exc:
-            raise ProtectionUnavailable("the Secret Service did not keep the key") from exc
+            raise self._unavailable("the Secret Service did not keep the key") from exc
         if back != bytes(key):
             raise ProtectionUnavailable("the Secret Service did not keep the key")
+
+
+_NO_SESSION_BUS: Final = "this login has no session bus for the Secret Service"
 
 
 def _session_bus_reachable() -> bool:
     """Whether a session bus for ``secret-tool`` answers a connect.
 
-    With ``DBUS_SESSION_BUS_ADDRESS`` set: true when one ``unix:path=`` socket
-    answers, or when an entry is a transport this does not dial (abstract, tcp,
-    ...), which counts as a bus as before. Without it, only ``$XDG_RUNTIME_DIR/bus``
-    is checked, as before. A path that names no listening socket
-    (a regular file, a dead address, a bus whose daemon is gone) is no bus, so the
-    refusal names the missing bus and not a locked keyring.
+    With ``DBUS_SESSION_BUS_ADDRESS`` set: true when one of its ``unix:path=``
+    sockets (:func:`kiro_crew.dbus_client.parse_address`) answers, or when it has
+    an entry this does not dial (abstract, tcp, a listening form, a malformed
+    entry), which counts as a bus. Without it, only ``$XDG_RUNTIME_DIR/bus`` is
+    checked. A path that names no listening socket (a regular file, a dead
+    address, a bus whose daemon is gone) is no bus, so the refusal names the
+    missing bus and not a locked keyring.
     """
     address = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "")
     if not address:
         runtime = os.environ.get("XDG_RUNTIME_DIR", "")
         return bool(runtime) and _socket_answers(os.path.join(runtime, "bus"))
-    for entry in address.split(";"):
-        transport, _, params = entry.partition(":")
-        if not entry.strip():
-            continue
-        values = dict(param.partition("=")[::2] for param in params.split(","))
-        if transport != "unix" or "path" not in values:
-            return True
-        decoded = urllib.parse.unquote_to_bytes(values["path"])
-        if decoded and b"\0" not in decoded and _socket_answers(os.fsdecode(decoded)):
-            return True
-    return False
+    try:
+        entries = parse_address(address)
+    except DBusAddressError:
+        return True
+    paths = [value for kind, value in entries if kind == "path"]
+    if len(paths) < len([entry for entry in address.split(";") if entry.strip()]):
+        return True
+    return any(_socket_answers(path) for path in paths)
 
 
 def _socket_answers(path: str) -> bool:
@@ -195,7 +211,8 @@ def _socket_answers(path: str) -> bool:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.setblocking(False)
             err = sock.connect_ex(path)
-    except (OSError, AttributeError) as exc:
+    except (OSError, AttributeError, ValueError) as exc:
+        # ValueError: a decoded path holding a NUL byte names no socket.
         err = getattr(exc, "errno", None) or errno.EIO
     return err in (0, errno.EAGAIN, errno.EINPROGRESS)
 

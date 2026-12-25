@@ -149,9 +149,36 @@ class TestSessionBus:
             monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
             assert ps.LibsecretStore.for_account("acct")._tool == "/usr/bin/secret-tool"
 
-    def test_a_transport_with_no_path_counts_as_a_bus(self, monkeypatch):
-        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=/tmp/dbus-x,guid=0")
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "unix:abstract=/tmp/dbus-x,guid=0",
+            "unix:path=/nonexistent/bus;tcp:host=localhost,port=1",
+        ],
+    )
+    def test_an_entry_this_does_not_dial_counts_as_a_bus(self, monkeypatch, address):
+        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", address)
         assert ps._session_bus_reachable() is True
+
+    def test_a_failed_lookup_names_a_bus_that_went_away(self):
+        """A store built while the bus answered asks again when secret-tool fails."""
+        failed = (1, b"", b"Cannot autolaunch D-Bus")
+        gone = ps.LibsecretStore(
+            "acct",
+            runner=_Runner([failed]),
+            tool="/usr/bin/secret-tool",
+            bus_reachable=lambda: False,
+        )
+        with pytest.raises(ProtectionUnavailable, match="no session bus"):
+            gone.load()
+        live = ps.LibsecretStore(
+            "acct",
+            runner=_Runner([failed]),
+            tool="/usr/bin/secret-tool",
+            bus_reachable=lambda: True,
+        )
+        with pytest.raises(ProtectionUnavailable, match="locked or not answering"):
+            live.load()
 
     def test_a_regular_file_named_bus_is_no_bus(self, monkeypatch, tmp_path):
         (tmp_path / "bus").write_text("", encoding="utf-8")
@@ -173,6 +200,8 @@ class _Listening:
     """A listening ``AF_UNIX`` socket at *path* for the length of a ``with`` block."""
 
     def __init__(self, path) -> None:
+        if not hasattr(socket, "AF_UNIX"):
+            pytest.skip("this Python has no AF_UNIX sockets")
         if len(str(path)) > 100:
             pytest.skip(f"tmp_path too long for an AF_UNIX socket: {path}")
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
