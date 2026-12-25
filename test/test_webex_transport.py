@@ -323,7 +323,10 @@ class TestUnmentionedGroupAudit:
 
     @staticmethod
     async def _receive(
-        inbound: WebexInbound, client: object, audit_error: Exception | None = None
+        inbound: WebexInbound,
+        client: object,
+        audit_error: Exception | None = None,
+        warm: bool = True,
     ) -> tuple[list[WebexInbound], list[InboundMessage], list[dict]]:
         dispatched: list[WebexInbound] = []
         seen: list[InboundMessage] = []
@@ -340,10 +343,22 @@ class TestUnmentionedGroupAudit:
         )
         authorize = t.authorize
         t.authorize = lambda msg: seen.append(msg) or authorize(msg)  # type: ignore[method-assign]
-        with patch("kiro_crew.webex.transport.sel") as mock_sel:
-            mock_sel().log_api_access.side_effect = audit_error
+        # ``create=True``: the audit-log accessor must not even be asked for while
+        # the log is not warm, and that has to read as a failed assertion, not as
+        # a missing name, on a tree that lacks the check.
+        with (
+            patch("kiro_crew.webex.transport.sel") as mock_sel,
+            patch("kiro_crew.webex.transport.sel_is_warm", create=True, return_value=warm),
+        ):
+            mock_sel.return_value.log_api_access.side_effect = audit_error
             await t.receive(inbound)
-        return dispatched, seen, [c.kwargs for c in mock_sel().log_api_access.call_args_list]
+        if not warm:
+            assert mock_sel.call_count == 0, "sel() was called while the audit log is not warm"
+        return (
+            dispatched,
+            seen,
+            [c.kwargs for c in mock_sel.return_value.log_api_access.call_args_list],
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mentioned", [(), ("SOMEONE_ELSE",)])
@@ -410,6 +425,17 @@ class TestUnmentionedGroupAudit:
     ) -> None:
         inbound = _space_message()
         dispatched, _, lines = await self._receive(inbound, client)
+        assert lines == []
+        assert dispatched == [inbound]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mentioned", [(), ("SOMEONE_ELSE",)])
+    async def test_a_cold_audit_log_is_not_built_on_the_loop_and_the_message_is_dispatched(
+        self, mentioned: tuple[str, ...]
+    ) -> None:
+        """Building the log reads files; on the event loop that stalls every session."""
+        inbound = _space_message(mentioned_people=mentioned)
+        dispatched, _, lines = await self._receive(inbound, _client_with_bot_id(_BOT), warm=False)
         assert lines == []
         assert dispatched == [inbound]
 

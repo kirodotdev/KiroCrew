@@ -35,7 +35,7 @@ from kiro_crew.messaging.transport import (
     MessagingTransport,
     TransportCapabilities,
 )
-from kiro_crew.sel import sel
+from kiro_crew.sel import sel, sel_is_warm
 from kiro_crew.webex.cards import MAX_CARD_ACTIONS
 from kiro_crew.webex.client import WEBEX_MAX_TEXT, WebexClient, WebexInbound
 
@@ -469,14 +469,16 @@ class WebexTransport(MessagingTransport):
         """Record a space message Webex delivered without the bot's @mention.
 
         Records only, enforces nothing: the caller dispatches the message either
-        way. A card press carries no mentions and an unknown bot id proves
-        nothing, so neither is recorded.
+        way. Not recorded: a card press (it carries no mentions), an unknown bot
+        id (it proves nothing), and anything while the audit log is not warm
+        (building it here would read files on the event loop).
         """
         try:
             bot_id = getattr(self._client, "bot_person_id", None)
-            if inbound.card_inputs is not None or not bot_id:
+            if inbound.card_inputs is not None or not bot_id or bot_id in inbound.mentioned_people:
                 return
-            if bot_id in inbound.mentioned_people:
+            if not sel_is_warm():
+                logger.debug("webex: unmentioned-group audit not written: SEL not warm")
                 return
             sel().log_api_access(
                 caller="webex",

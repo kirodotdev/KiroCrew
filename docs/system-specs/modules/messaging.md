@@ -5620,7 +5620,8 @@ passed the room gate and the sender allow-list, and whose `mentionedPeople` lack
 the bot's own person id, writes one `webex_transport.receive` audit row with the
 outcome `delivered_without_bot_mention` (room type and room id; no text, no sender)
 and is dispatched like any other message. No row is written while the bot's person
-id is unknown, and a failed write never stops the dispatch.
+id is unknown or while the audit log is not warm (`sel_is_warm()`: building it there
+would read files on the event loop), and a failed write never stops the dispatch.
 
 **Files.** `files_inbound` and `files_outbound` are both live. Inbound: a message
 arrives on the `share` verb (not `post`), so the accepted-verb set is what makes
