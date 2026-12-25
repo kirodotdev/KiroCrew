@@ -18462,7 +18462,24 @@ folder. Four more `hostData` entries give it: `export.snapshot` is `snapshot()`,
 snapshot `kirocrew snapshot` builds with every default component but `app-data`, then always redacted by the snapshot format's own egress
 pass (`snapshot.redacted_bundle_copy`: credentials and exfiltration URLs through the
 tool-output redactor's shared pair and then the active credential policy (`snapshot_redact.for_app_policy`,
-`apps.app_redaction.redacted_for_app`), the signing key and salt dropped, and a file that cannot
+`apps.app_redaction.redacted_for_app`), the signing key and salt dropped. A file that cannot
+be shown clean, such as a picture, is left out of this copy and never sent unchecked: the
+answer counts the paths in `leftOut` (a folder that could not be read is one, for everything
+in it) and lists the first 200 in `leftOutNames` (an app's backup runs
+with nobody there to choose, and one picture would stop it for good, where the upload path
+refuses). A file past the pass's read limit is left out the same way,
+and so is one that the snapshot's build could not read (`lost_in_staging`). The archive's manifest names
+every one (`left_out_names`), and the copy is refused when it cannot. When the copy
+is left with no file of the memory component, the manifest does not declare `memory`, so a restore
+brings the rest; a Replace still stops when it would clear memory of this home
+(`without_memory`). A Replace from it would
+remove the live file at such a path and put nothing there, so it is refused before anything
+moves while the home still has one in a folder it replaces (`snapshot_left_out.why_not_replace`),
+with the `-wal` and `-journal` beside it, naming the first 12 (not a file that this Replace leaves alone or puts back); on a new computer there is none and it runs as from any bundle. A dry run gives the same answer. The dashboard's import takes no such copy
+(it is a tar archive). A file manager's own
+file (`.DS_Store`) stops nothing. Merge removes nothing, so it is never refused for this. A file or folder whose path holds
+a credential is not left out: it refuses the whole export as `redaction_failed`, the message giving each path with the credential masked
+(`snapshot_redact.CredentialInPath`). A database the snapshot exists to carry that cannot
 be shown clean refuses the whole export as `redaction_failed`, its message naming the files
 and no remedy: the upload's advice, `--components` and the backup directory's switch, is
 added only on the upload path, `_redacted_upload_copy`), whatever the operator's upload
