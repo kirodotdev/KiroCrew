@@ -268,6 +268,8 @@ test/test_update_restart_round3_review.py::TestUntrackedCollisionReplacements::t
 test/test_update_restart_round3_review.py::TestUntrackedCollisionReplacements::test_an_untracked_symlink_to_a_directory_inside_it_is_still_named
 test/test_vendor_manifest.py::TestDivergenceDetection::test_a_symlink_is_refused_not_skipped
 test/test_vendor_manifest.py::TestDivergenceDetection::test_write_refuses_a_symlinked_tree_too
+test/test_work_ledger_projection_rebuild_store_changing.py::test_a_lock_link_to_a_missing_directory_answers_as_unreadable_crew_log_data
+test/test_work_ledger_projection_rebuild_store_changing.py::test_a_lock_link_to_a_missing_directory_beside_a_segment_fails_a_read
 
 # Create a real symlink in the test body (a linked home, staging dir, or vault
 # subdir the code under test must refuse). Without symlink privilege the setup

@@ -370,23 +370,35 @@ class CrewLog:
     def _settle_tail(cls, kind: str, unit_id: str) -> tuple[list[Path], _Tail]:
         """Choose the newest nonempty segment and settle its tail under the append lock."""
         lock = _lock_path(kind, unit_id)
+        path: Path | None = None
         # Opening a missing unit must not create its directory or lock file.
         if lock.parent.is_dir():
-            with _open_lock(lock):
-                segments = _readable_segments(kind, unit_id)
-                if segments:
-                    path = segments[-1]
-                    tail = _scan_tail(path)
-                    if tail.torn_offset is not None:
-                        dropped = path.stat().st_size - tail.torn_offset
-                        _truncate(path, tail.torn_offset)
-                        logger.warning(
-                            "dropped %d torn trailing byte(s) from %s crew log %r",
-                            dropped,
-                            kind,
-                            unit_id,
-                        )
-                    return segments, tail
+            try:
+                with _open_lock(lock):
+                    segments = _readable_segments(kind, unit_id)
+                    if segments:
+                        path = segments[-1]
+                        tail = _scan_tail(path)
+                        if tail.torn_offset is not None:
+                            dropped = path.stat().st_size - tail.torn_offset
+                            _truncate(path, tail.torn_offset)
+                            logger.warning(
+                                "dropped %d torn trailing byte(s) from %s crew log %r",
+                                dropped,
+                                kind,
+                                unit_id,
+                            )
+                        return segments, tail
+            except FileNotFoundError as exc:
+                # Under a held listing that names the unit, the segment being read, or
+                # every segment before one is chosen, going away is the store changing
+                # (retention unlinks segments, then the rest of the unit). A missing file
+                # beside a segment that is still there is not.
+                if _held_for(kind, unit_id) is None:
+                    raise
+                if path.exists() if path is not None else segment_paths(kind, unit_id):
+                    raise
+                raise _unread_listed(unit_id, "segment", exc) from None
         raise CrewLogError(f"no {kind} crew log for {unit_id!r}", code=CODE_NO_LEDGER, field="id")
 
     def repair_interrupted_turn(self, *, child_gone: "Callable[[str], bool] | None" = None) -> int:
@@ -1191,14 +1203,22 @@ class CrewLog:
         lock = _lock_path(self._kind, self._id)
         if not lock.parent.is_dir():
             return [], None
-        with _open_lock(lock):
-            paths = _readable_segments(self._kind, self._id)
-            while paths:
-                try:
-                    return paths, paths[-1].stat().st_size
-                except FileNotFoundError:
-                    # Whole-unit removal holds the lease, not the append lock.
-                    paths.pop()
+        try:
+            with _open_lock(lock):
+                paths = _readable_segments(self._kind, self._id)
+                while paths:
+                    try:
+                        return paths, paths[-1].stat().st_size
+                    except FileNotFoundError:
+                        # Whole-unit removal holds the lease, not the append lock.
+                        paths.pop()
+                return [], None
+        except FileNotFoundError:
+            # Whole-unit removal unlinks the lock too. Under a held listing that names the
+            # unit, no segment left means the unit is gone, which the listing check then
+            # answers. A read outside one, or a segment still there, keeps the error.
+            if _held_for(self._kind, self._id) is None or segment_paths(self._kind, self._id):
+                raise
             return [], None
 
     def _iter_segments(self) -> Iterator[Entry]:
