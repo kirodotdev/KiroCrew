@@ -824,16 +824,27 @@ def stop_job(unit_name: str, name: str, *, if_active: bool = False) -> None:
     pid = _detached_pid(unit_name, name)
     if not pid:
         return
+    # The job leads a session and group of its own (POSIX host), its git commands in it.
+    # The stop waits for the whole group, not the job alone: a command that outlives the
+    # job gets the group's ``SIGKILL``. The group keeps the job's number while it has a
+    # member, so no later process is signalled by it.
     for sig, wait in ((signal.SIGTERM, STOP_SECS), (signal.SIGKILL, 2)):
-        try:
-            os.killpg(pid, sig)  # the job leads a session of its own (POSIX host)
-        except (ProcessLookupError, PermissionError):
+        if not _signal_group(pid, sig):
             return
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
-            if not _detached_pid(unit_name, name):
+            if not _signal_group(pid, 0):
                 return
             time.sleep(0.2)
+
+
+def _signal_group(pgid: int, sig: int) -> bool:
+    """Send *sig* (0 only probes) to the group *pgid*; ``False`` once it has no member."""
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
 
 
 def reset_job(unit_name: str, name: str) -> None:
