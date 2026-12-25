@@ -25,6 +25,7 @@ from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.config.sections_channels import build_channel_servers_config
 from kiro_crew.dashboard import chat_runner, session_deliver
 from kiro_crew.dashboard.chat_handlers import RESERVED_ROW_META_KEYS
+from kiro_crew.dashboard.chat_turn import turn_marker
 from kiro_crew.portable_events import worker
 from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import dispatch_one
@@ -308,9 +309,7 @@ async def test_each_not_now_keeps_the_row_first_and_says_why(crew: Crew, reason:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "when", ["memory stopped", "memory failed", "store failed", "gateway stopping"]
-)
+@pytest.mark.parametrize("when", ["memory stopped", "memory failed", "gateway stopping"])
 async def test_a_gateway_that_would_refuse_the_turn_keeps_the_message(
     crew: Crew, when: str
 ) -> None:
@@ -319,77 +318,37 @@ async def test_a_gateway_that_would_refuse_the_turn_keeps_the_message(
     crew.send("one")
     with crew.patch.context() as patch:
         if when == "gateway stopping":
-            patch.setattr(chat_runner, "_gateway_shutdown_requested", lambda state: True)
+            patch.setattr(turn_marker, "_gateway_shutdown_requested", lambda state: True)
         else:
             startup = memory_startup.MemoryStartup()
             patch.setattr(memory_startup, "_active", startup)
             if when == "memory stopped":
                 startup.stop()
-            elif when == "memory failed":
-                startup.fail(OSError("disk"))
             else:
-                startup.fail_store("default", OSError("damaged"))
-                assert startup.complete()
+                startup.fail(OSError("disk"))
         assert await crew.step() is False
         assert crew.turns == []
-        assert crew.first()["reason"] == (
-            "the session's agent or memory cannot be loaded"
-            if when == "store failed"
-            else "the gateway is not ready to run a turn"
-        )
+        assert crew.first()["reason"] == "the gateway is not ready to run a turn"
     assert await crew.step() is True and len(crew.turns) == 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "kind, member_id, store, runs",
-    [
-        ("member", "m-1", "default", True),
-        ("member", None, "default", False),
-        ("template", None, "other", False),
-    ],
-)
-async def test_a_failed_store_is_judged_as_the_turn_resolves_it(
-    crew: Crew, kind: str, member_id: str | None, store: str, runs: bool
+async def test_a_turn_the_session_refuses_shows_it_in_the_chat_and_is_delivered(
+    crew: Crew,
 ) -> None:
-    """A Bot runs without its learned memory, in any tab, unless it is an old one with no
-    id; another chat needs the store its agent resolves to."""
-    crew.open()
+    """Whether a started turn can run is the session's to say, as for any message."""
+    slot = crew.open()
     crew.send("one")
-    startup = memory_startup.MemoryStartup()
-    crew.patch.setattr(memory_startup, "_active", startup)
-    startup.fail_store(store, OSError("damaged"))
-    assert startup.complete()
-    bindings = SimpleNamespace(
-        selection_kind=kind, memory_store_name=store, execution_context=None, resolved_alias="momo"
-    )
-    crew.patch.setattr(
-        "kiro_crew.execution_context.resolve_member_execution",
-        lambda *args, **kwargs: SimpleNamespace(member_id=member_id),
-    )
-    crew.patch.setattr(
-        "kiro_crew.session_agent_selection.resolve_session_agent_bindings",
-        lambda *args, **kwargs: bindings,
-    )
-    assert await crew.step() is runs and len(crew.turns) == int(runs)
 
+    async def refuse(_state: Any, slot: Any, prompt: str, **kwargs: Any) -> None:
+        crew.turns.append(prompt)
+        slot.append("error", "Memory recovery failed", "msg msg-err")
 
-@pytest.mark.asyncio
-async def test_a_store_is_judged_only_once_memory_is_prepared(crew: Crew) -> None:
-    """Startup records a failed store and then completes: an answer from before is no answer."""
-    crew.open()
-    crew.send("one")
-    startup = memory_startup.MemoryStartup()
-    crew.patch.setattr(memory_startup, "_active", startup)
-    log, real = crew.state.conversation_log, crew.state.conversation_log.read_newest_first
-
-    def search(*args: Any, **kwargs: Any) -> Any:
-        startup.fail_store("default", OSError("damaged"))
-        startup.complete()
-        return real(*args, **kwargs)
-
-    crew.patch.setattr(log, "read_newest_first", search)
-    assert await crew.step() is False and crew.turns == []
+    crew.patch.setattr(chat_runner, "_run_chat", refuse)
+    assert await crew.step() is True
+    crew.now += 3600
+    assert await crew.step() is None and len(crew.turns) == 1
+    assert [row["role"] for row in slot.messages] == ["user", "error"]
 
 
 @pytest.mark.asyncio

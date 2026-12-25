@@ -77,42 +77,12 @@ def _message_text(name: str, message: Message) -> str:
 
 
 def _turns_admitted(state: Any) -> bool:
-    """Whether the gateway would run a turn started now: a refused one would leave a taken
-    message with no answer. A stop ends memory before it ends this worker."""
-    from kiro_crew.dashboard.chat_runner import _gateway_shutdown_requested
-    from kiro_crew.memory_startup import memory_prepared
+    """Whether the queue's own drain would start a turn now, asked of its functions. What
+    else can refuse a turn is the session's to decide and to show in the chat."""
+    from kiro_crew.dashboard.chat_turn.queue_drain import _parked_queue_drain_admitted
+    from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
 
-    return memory_prepared() and not _gateway_shutdown_requested(state)
-
-
-def _store_failed(session_key: str, binding: tuple[str, str, str, str]) -> bool:
-    """Whether the turn would be refused for its memory store, which stays failed until a
-    restart. Resolved as the turn does it: a Bot with an id runs without its learned memory.
-    Blocking; ask only once memory is prepared, which is when every failure is known."""
-    from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
-    from kiro_crew.execution_context import resolve_member_execution
-    from kiro_crew.memory_startup import memory_store_startup_error
-    from kiro_crew.session_agent_selection import resolve_session_agent_bindings
-
-    agent, kind, project, app = binding
-    try:
-        cfg = KiroCrewConfig.load()
-        found = resolve_session_agent_bindings(
-            resolve_agent_bindings,
-            cfg,
-            session_key,
-            agent or None,
-            project or None,
-            agent_kind=kind,
-        )
-        execution: Any = found.execution_context
-        if execution is None and found.selection_kind == "member":
-            execution = resolve_member_execution(cfg, found.resolved_alias, app=app)
-    except ValueError:
-        return True
-    if execution is not None and execution.member_id is not None:
-        return False
-    return bool(memory_store_startup_error(found.memory_store_name))
+    return _parked_queue_drain_admitted() and not _gateway_shutdown_requested(state)
 
 
 def _grant_holds(orch: Any, slot: Any) -> bool:
@@ -157,10 +127,6 @@ async def _receive(
             audited["answer"] = (*asked, allowed)
         if not allowed:
             return NotNow("the policy does not permit it for this session's agent")
-        if not _turns_admitted(state):
-            return NotNow("the gateway is not ready to run a turn")
-        if not slot.blocks_reads and await asyncio.to_thread(_store_failed, session_key, binding):
-            return NotNow("the session's agent or memory cannot be loaded")
         if await deliver_to_session(
             lambda: orch.dashboard_state,
             session_key,
