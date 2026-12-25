@@ -164,6 +164,15 @@ def _bundled_kiro_cli_targets_cached(bundled_kiro_dir: str) -> tuple[str, ...]:
     return _bundled_root_spellings(bundled_kiro_dir)
 
 
+@functools.lru_cache(maxsize=1)
+def _shared_dashboard_dist_targets_cached(package_dir: str) -> tuple[str, ...]:
+    """Both spellings of the universal macOS app's shared dashboard bundle, or empty."""
+    from kiro_crew.served_dist import shared_dist_dir
+
+    shared = shared_dist_dir(Path(package_dir))
+    return _bundled_root_spellings(str(shared)) if shared is not None else ()
+
+
 def _resolved_install_root_targets() -> list[str]:
     """The running gateway's packaged install tree, sealed read-only for every
     sandboxed child -- plus the desktop app's staged KAS engine root and bundled kiro-cli
@@ -193,6 +202,11 @@ def _resolved_install_root_targets() -> list[str]:
     ``KIRO_NO_AUTO_UPDATE=1``, so kiro-cli never rewrites its own tree; the app's own
     update replaces the bundle from outside every sandbox.
 
+    The universal macOS app's shared dashboard bundle (``backend-dist/dashboard-dist``,
+    :func:`served_dist.shared_dist_dir`) is the package's ``static/dist`` moved out of
+    both backends, so it gets the seal ``static/dist`` has inside the package directory:
+    the gateway serves its scripts on its own origin.
+
     Computed once per process: no location moves under a running gateway, and
     caching keeps the ``realpath`` calls off every later spawn. Never raises.
     """
@@ -215,6 +229,10 @@ def _resolved_install_root_targets() -> list[str]:
         targets.extend(
             _bundled_kiro_cli_targets_cached(os.environ.get(BUNDLED_KIRO_DIR_ENV, "").strip())
         )
+    except Exception:
+        pass
+    try:
+        targets.extend(_shared_dashboard_dist_targets_cached(_gateway_package_dir()))
     except Exception:
         pass
     return list(dict.fromkeys(targets))

@@ -390,13 +390,26 @@ KiroCrew.app/Contents/
 ├── MacOS/ + Frameworks/…                 ← fat binaries (arm64 + x86_64)
 └── Resources/backend-dist/
     ├── kirocrew-backend-arm64/           ← full PBS bundle, arm64
-    └── kirocrew-backend-x64/             ← full PBS bundle, x86_64
+    ├── kirocrew-backend-x64/             ← full PBS bundle, x86_64
+    └── dashboard-dist/                   ← the dashboard bundle, once for both
 ```
 
 The build runs the normal backend steps twice: natively for
 `kirocrew-backend-arm64/`, then again with an x86_64 PBS interpreter
 (`uv python install cpython-3.12-macos-x86_64-none`, executed under Rosetta)
-for `kirocrew-backend-x64/`. The frontend is built once (arch-independent).
+for `kirocrew-backend-x64/`. The frontend is built once (arch-independent) and
+staged once: `stage_dashboard_dist` copies `website/dist` to
+`backend-dist/dashboard-dist/` as plain files (a symlink or hardlink fails the
+build, because the signing service refuses one, #21842/#22016), and neither
+backend carries its own `kiro_crew/static/dist`. A second copy cost about
+42 MB of the update zip. The backend serves the shared copy only when its own
+package has no `static/dist` and sits under `backend-dist`
+(`kiro_crew.served_dist`); the shell names it in
+`KIROCREW_BUNDLED_DASHBOARD_DIST_DIR` (`gateway-env.js`,
+`bundledDashboardDistEnvironment`), and a terminal start of the bundled launcher
+finds the same directory beside its backend. The sandbox seals it read-only as it
+seals the package directory. Single-arch macOS, Linux and Windows builds keep the
+bundle inside their one backend.
 Each backend passes the same self-containment gate as a per-arch build — the
 x64 gate doubles as proof the bundle runs under Rosetta. In
 `website/electron/package.json`, `build.mac.x64ArchFiles` lists the Mach-O
