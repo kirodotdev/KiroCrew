@@ -18588,6 +18588,8 @@
       },
       "notificationsPanel": {
         "smart_notification": "Notificaciones inteligentes",
+        "smart_sound": "Llamada a la puerta (notificaciones inteligentes)",
+        "category_all_smart_note": "Las notificaciones inteligentes están activadas, así que este sonido solo se usa para Dictado interrumpido. Si eliges Silencioso aquí, tampoco suena la llamada a la puerta.",
         "smart_notification_hint": "La campana solo muestra lo que te espera en todos los chats, como aprobaciones, preguntas y opciones. Puedes responder a la mayoría allí mismo. Lo que un trabajo envía por sí mismo a una app de chat sigue llegando.",
         "smart_notification_hides": "Oculta y silencia todo lo que no necesita nada de ti, incluidos los trabajos programados y las tareas que fallan. Los fallos se siguen viendo en las páginas Programación y Task Runner, y al desactivarlo vuelven a aparecer las notificaciones ocultas.",
         "smart_notification_save_failed": "No se pudieron guardar las notificaciones inteligentes. Inténtalo de nuevo.",

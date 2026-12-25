@@ -438,6 +438,19 @@ below) passes `silent: true`, so the OS toast never adds its own system chime
 on top of the WebAudio tone. A browser that
 ignores `silent` degrades to the prior double-sound behavior and no worse.
 
+### Smart notification's sound
+
+While Smart notification is on, every notification that sounds waits on the person, so they share
+one sound: `SMART_SOUND` (`knock`), two short knocks and a bright note, 440 ms. `presetForKind`
+picks it for every kind with no sound of its own, never for `dictation`; it replaces a category's
+built-in default too (`BUILTIN_CATEGORY_DEFAULTS`, the approval `pulse`). The order is: a category's
+own sound; else nothing when **All** is `none`; else `knock`. On Settings > Notifications >
+Per-category sounds a row that plays it reads **Knock (Smart notification)** instead of **Use
+default**, so "default" always means the **Default** row, and that row says what still plays its
+sound. `knock` is not in `SOUND_PRESETS`, the list crew avatars offer and the gateway checks, so it
+is not a sound to pick for a category either. A theme pack's sound wins over it, as over any other
+built-in tone. `useNotificationSound.test.ts` pins the order.
+
 ### Theme pack sounds
 
 An active Level-2 theme pack whose sounds are on and audible (consented, not

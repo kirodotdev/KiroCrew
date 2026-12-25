@@ -19832,6 +19832,8 @@
       },
       "notificationsPanel": {
         "smart_notification": "Akıllı bildirimler",
+        "smart_sound": "Kapı tıklaması (akıllı bildirimler)",
+        "category_all_smart_note": "Akıllı bildirimler açık, bu yüzden bu sesi yalnızca Kesintiye uğrayan dikte çalar. Burada Sessiz seçilirse kapı tıklaması da çalmaz.",
         "smart_notification_hint": "Zil yalnızca tüm sohbetlerde sizi bekleyenleri, örneğin onayları, soruları ve seçimleri gösterir. Çoğunu orada yanıtlayabilirsiniz. Bir görevin kendisinin sohbet uygulamasına gönderdiği yine de ulaşır.",
         "smart_notification_hides": "Başarısız olan zamanlanmış görevler ve diğer görevler dahil, sizden bir şey beklemeyen her şeyi gizler ve sessize alır. Hatalar Zamanlama ve Task Runner sayfalarında görünmeye devam eder; bunu kapattığınızda gizlenen bildirimler yeniden görünür.",
         "smart_notification_save_failed": "Akıllı bildirimler kaydedilemedi. Tekrar deneyin.",
