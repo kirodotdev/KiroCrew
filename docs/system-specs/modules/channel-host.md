@@ -736,10 +736,20 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   other without end, the gateway (`deliver` in `channel_host/boot.py`) counts, per
   bot and thread, the turns in a row started by bots whose id the list does not
   name; the top level of a conversation counts as one thread. At
-  `slack.trusted_bot_turn_limit` (5 by default, the built-in Slack's own loop
+  `slack.trusted_bot_turn_limit` (200 by default, the built-in Slack's own loop
   guard) the next such post is taken off the queue and starts no turn, until a
-  person's plain message there starts the count again (a reaction or a button
-  press does not). The count is kept in memory, a
+  person's message is delivered there (a reaction or a button press does not
+  reset the count). The first post dropped since the count last started again
+  tells people, once (`tell_bot_turn_limit`): a dashboard notification
+  (`bot_turn_limit_paused`) names the Bot, and on Slack the receiving bot posts one
+  line where the count is kept, the thread or the conversation's top level,
+  through its own `reply_in_thread` or `send_message` (`ChannelHost.bot_call`, the
+  bot's own action key, so the server's posting and conversation checks judge it).
+  Both notices ask a person to mention the bot where the count is kept, so
+  a mentions-only app receives the message. For a top-level pause this means
+  posting a new channel message rather than replying in a thread. A failed Slack
+  line is retried on the next drop without repeating the dashboard notification.
+  After a successful line, drops stay silent until counted turns resume. The count is kept in memory, a
   held message is counted only once its turn starts, and a bot listed by id is
   not counted, nor is an event that does not say who posted it (another chat
   app's server that marks no bot). A bot's live message, listed by id or heard through `"*"` in a

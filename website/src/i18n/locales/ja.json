@@ -4749,6 +4749,8 @@
       "systemNote": {
         "bot_limits_held_title": "Bot が一部の操作の前に確認するようになりました",
         "bot_limits_held_body": "{{name}} に設定した制限の一部をそのまま適用できませんでした。その制限に関わる操作の前には毎回あなたに確認し、この確認はずっと続きます。確認されるたびに承認か拒否を選んでください。",
+        "bot_turn_limit_paused_title": "スレッドでリストにないボットの投稿を一時停止しました",
+        "bot_turn_limit_paused_body": "同じスレッドまたはチャンネルでリストにないボットからの連続投稿が上限（{{limit}}）に達したため、{{name}} はそこでそれらのボットの投稿を無視します。人が同じ場所でボットにメンションすると、カウントがリセットされます。",
         "turn_limit_title": "会話を一時停止しました：ターン上限",
         "turn_limit_body": "{{surface}} の会話がターン上限に達したため、一時停止しました。続けるにはダッシュボードからリセットしてください。",
         "default_model_applied_title": "デフォルトモデルを適用しました",
@@ -20380,7 +20382,7 @@
       "bot_channels_senders": "誰の話を聞くか",
       "bot_channels_senders_hint": "Slack メンバー ID またはプロフィールのリンクをカンマで区切って入力します。自分の ID だけにすると、あなたの話だけを聞きます。Slack でプロフィールを開き、More メニューから Copy member ID か Copy link to profile を選びます。",
       "bot_channels_senders_trust_hint": "{{trust}} では、ここに登録した Slack ボットは、登録した人と同じように確認なしでツールを実行できます。* を使うと、下に登録したチャンネルとグループ DM にいるすべての人とボットも同じことができます。1 対 1 の DM は含まれません。",
-      "bot_channels_senders_bot_limit_hint": "* を使う場合、ID で登録していないボットは 1 つのスレッドで連続して数ターンだけ応答され（既定では 5 ターン）、その後は人がそこに書き込むまで待ちます。",
+      "bot_channels_senders_bot_limit_hint": "* を使う場合、ID で登録していないボットは 1 つのスレッドで連続して決まった数のターンだけ応答され（既定では 200 ターン）、その後は人がそこに書き込むまで待ちます。",
       "bot_channels_conversations": "どのチャンネルで聞くか",
       "bot_channels_conversations_hint": "空にすると、アプリが参加しているすべてのチャンネルで聞きます。1 対 1 のダイレクトメッセージは常に届きます。先にアプリを招待します。チャンネルで /invite @ とアプリ名を入力してください。チャンネル ID はチャンネル名をクリックし、About の下にあります。",
       "bot_channels_relay_conversations_hint": "チャンネル ID を 1 つ以上入力してください。Bot はそのチャンネルでだけ聞き、ダイレクトメッセージは受け取りません。",

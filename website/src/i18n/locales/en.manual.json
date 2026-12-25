@@ -2675,6 +2675,8 @@
       "systemNote": {
         "bot_limits_held_title": "A Bot now asks before some actions",
         "bot_limits_held_body": "Some limits set for {{name}} could not be applied as written. It now asks you before each action they cover, and it keeps asking. Approve or decline each one when it asks.",
+        "bot_turn_limit_paused_title": "Posts from unlisted bots paused in a thread",
+        "bot_turn_limit_paused_body": "{{name}} reached the limit of posts in a row from unlisted bots in one thread or channel ({{limit}}), so it now ignores their posts there. A person's message in that same place that mentions the bot starts the count again.",
         "turn_limit_title": "Conversation paused: turn limit",
         "turn_limit_body": "A {{surface}} conversation reached its turn ceiling and is paused. Reset it from the dashboard to continue.",
         "default_model_applied_title": "Default model applied",
@@ -12051,7 +12053,7 @@
       "bot_channels_senders": "Who it listens to",
       "bot_channels_senders_hint": "Slack member IDs or profile links, separated by commas. Put only your own ID to keep it to you. In Slack, open a profile, click the More menu and choose Copy member ID or Copy link to profile.",
       "bot_channels_senders_trust_hint": "On {{trust}}, a Slack bot you list here can run tools without asking, like a person you list. * lets every person and bot in the channels and group DMs below do the same, never in a one-to-one DM.",
-      "bot_channels_senders_bot_limit_hint": "With *, a bot you did not list by ID gets only a few turns in a row in one thread (5 by default), then waits until a person writes there.",
+      "bot_channels_senders_bot_limit_hint": "With *, a bot you did not list by ID gets a limited number of turns in a row in one thread (200 by default), then waits until a person writes there.",
       "bot_channels_conversations": "Which channels it listens in",
       "bot_channels_conversations_hint": "Empty means every channel the app is in; one-to-one DMs always get through. Invite the app first: type /invite @ and its name in the channel. To copy a channel ID, click its name and scroll down in About.",
       "bot_channels_relay_conversations_hint": "List at least one channel ID: the Bot hears only those channels, never direct messages.",

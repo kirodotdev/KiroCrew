@@ -4749,6 +4749,8 @@
       "systemNote": {
         "bot_limits_held_title": "Bot이 이제 일부 작업 전에 먼저 묻습니다",
         "bot_limits_held_body": "{{name}}에 설정한 제한 일부를 그대로 적용할 수 없었습니다. 그 제한에 해당하는 작업 전에는 매번 먼저 물어보며, 이 확인은 계속됩니다. 물어볼 때마다 승인하거나 거절하세요.",
+        "bot_turn_limit_paused_title": "스레드에서 목록에 없는 봇의 게시물 일시 중지",
+        "bot_turn_limit_paused_body": "한 스레드나 채널에서 목록에 없는 봇의 연속 게시물 수가 한도({{limit}})에 도달해 {{name}}이(가) 이제 그곳에서 해당 봇들의 게시물을 무시합니다. 사람이 같은 곳에 메시지를 보내면서 봇을 멘션하면 횟수가 초기화됩니다.",
         "turn_limit_title": "대화 일시중지됨: 턴 한도",
         "turn_limit_body": "{{surface}} 대화가 턴 한도에 도달해 일시중지되었습니다. 계속하려면 대시보드에서 재설정하세요.",
         "default_model_applied_title": "기본 모델 적용됨",
@@ -20380,7 +20382,7 @@
       "bot_channels_senders": "누구의 말을 듣는지",
       "bot_channels_senders_hint": "쉼표로 구분한 Slack 멤버 ID 또는 프로필 링크입니다. 내 말만 듣게 하려면 내 ID만 넣으세요. Slack에서 프로필을 열고 More 메뉴를 클릭해 Copy member ID 또는 Copy link to profile을 선택하세요.",
       "bot_channels_senders_trust_hint": "{{trust}}에서는 여기에 등록한 Slack 봇도 등록한 사람처럼 묻지 않고 도구를 실행할 수 있습니다. *를 쓰면 아래 채널과 그룹 DM에 있는 모든 사람과 봇도 마찬가지이며, 1:1 DM은 절대 포함되지 않습니다.",
-      "bot_channels_senders_bot_limit_hint": "*를 쓰면 ID로 등록하지 않은 봇은 한 스레드에서 연속으로 몇 턴만 받고(기본값 5턴), 그 뒤에는 사람이 그 스레드에 글을 쓸 때까지 기다립니다.",
+      "bot_channels_senders_bot_limit_hint": "*를 쓰면 ID로 등록하지 않은 봇은 한 스레드에서 연속으로 정해진 수의 턴만 받고(기본값 200턴), 그 뒤에는 사람이 그 스레드에 글을 쓸 때까지 기다립니다.",
       "bot_channels_conversations": "어느 채널에서 듣는지",
       "bot_channels_conversations_hint": "비워 두면 앱이 들어가 있는 모든 채널에서 듣고, 일대일 다이렉트 메시지는 항상 전달됩니다. 먼저 앱을 초대하세요: 채널에서 /invite @와 앱 이름을 입력합니다. 채널 ID는 채널 이름을 클릭하고 About 아래쪽에 있습니다.",
       "bot_channels_relay_conversations_hint": "채널 ID를 하나 이상 입력하세요. Bot은 그 채널에서만 듣고 다이렉트 메시지는 받지 않습니다.",

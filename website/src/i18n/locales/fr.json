@@ -4919,6 +4919,8 @@
       "systemNote": {
         "bot_limits_held_title": "Un Bot demande maintenant avant certaines actions",
         "bot_limits_held_body": "Certaines limites définies pour {{name}} n’ont pas pu être appliquées telles quelles. Il te demande donc avant chaque action qu’elles couvrent, et cela reste ainsi. Accepte ou refuse chaque action quand il te le demande.",
+        "bot_turn_limit_paused_title": "Messages des bots hors liste en pause dans un fil",
+        "bot_turn_limit_paused_body": "{{name}} a atteint la limite de messages consécutifs de bots hors liste dans un fil ou un canal ({{limit}}) et y ignore désormais leurs messages. Si une personne mentionne le bot dans un message au même endroit, le compteur repart à zéro.",
         "turn_limit_title": "Conversation en pause : limite de tours",
         "turn_limit_body": "Une conversation {{surface}} a atteint sa limite de tours et est en pause. Réinitialise-la depuis le tableau de bord pour continuer.",
         "default_model_applied_title": "Modèle par défaut appliqué",
@@ -21344,7 +21346,7 @@
       "bot_channels_senders": "Qui il écoute",
       "bot_channels_senders_hint": "ID de membres ou liens de profil Slack, séparés par des virgules. Mets seulement ton ID pour qu’il n’écoute que toi. Dans Slack, ouvre un profil, clique sur More et choisis Copy member ID ou Copy link to profile.",
       "bot_channels_senders_trust_hint": "Avec {{trust}}, un bot Slack que tu indiques ici peut lancer des outils sans te demander, comme une personne que tu indiques. * permet à toutes les personnes et à tous les bots des canaux et messages directs de groupe ci-dessous d’en faire autant, jamais dans un message direct à deux.",
-      "bot_channels_senders_bot_limit_hint": "Avec *, un bot que tu n’as pas indiqué par son ID n’a droit qu’à quelques tours de suite dans un fil (5 par défaut), puis attend qu’une personne y écrive.",
+      "bot_channels_senders_bot_limit_hint": "Avec *, un bot que tu n’as pas indiqué par son ID n’a droit qu’à un nombre limité de tours de suite dans un fil (200 par défaut), puis attend qu’une personne y écrive.",
       "bot_channels_conversations": "Dans quels canaux il écoute",
       "bot_channels_conversations_hint": "Vide signifie tous les canaux où se trouve l’app  ; les messages directs en tête-à-tête passent toujours. Invite d’abord l’app  : tape /invite @ et son nom dans le canal. Pour copier un ID de canal, clique sur son nom et descends dans About.",
       "bot_channels_relay_conversations_hint": "Indique au moins un ID de canal : le Bot n’écoute que ces canaux, jamais les messages directs.",
