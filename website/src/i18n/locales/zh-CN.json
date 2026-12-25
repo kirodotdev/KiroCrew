@@ -4892,6 +4892,8 @@
         "skill_set_aside_body": "它与内置技能“{{name}}”不一致，因此内置版本使用了这个名称。你的副本已移到 {{path}}，不再加载。要再次使用它，请把该文件夹重命名为任何内置技能都没有使用的名称，并去掉开头的点。",
         "kas_telemetry_unconfirmed_title": "{{productName}} 已请求 KAS 关闭遥测",
         "kas_telemetry_unconfirmed_body": "kiro-cli 遥测已关闭，因此 {{productName}} 请求 KAS 引擎也关闭其遥测。KAS 不会对此作出确认，所以 {{productName}} 无法检查是否已生效。",
+        "unattended_tasks_on_kas_title": "应用的无人值守任务现在使用 Kiro Agent",
+        "unattended_tasks_on_kas_body": "{{app}} 等应用在无人值守时运行任务，会使用 Kiro Agent，不使用“设置 → 代理运行框架”中选择的代理。聊天仍使用所选代理。",
         "bots_follow_settings_harness_title": "Bot 现在使用 {{harness}}",
         "bots_follow_settings_harness_body": "Bot 现在使用“设置 → 代理运行框架”中选择的代理（{{harness}}），不再使用 Kiro Agent，除非某个 Bot 设置了自己的代理。Bot 的下一条消息会开启新对话。要让某个 Bot 继续使用 Kiro Agent，请在 Bot 页面打开它的“资料 → 设置”，设置“代理运行框架”。",
         "terminal_exited_title": "终端异常退出",

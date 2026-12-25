@@ -4892,6 +4892,8 @@
         "skill_set_aside_body": "組み込みスキル「{{name}}」と一致しなかったため、その名前は組み込み版が使うことになりました。あなたのコピーは {{path}} に移動され、読み込まれなくなりました。もう一度使うには、そのフォルダーの名前を、どの組み込みスキルも使っていない名前に変更し、先頭のドットを外してください。",
         "kas_telemetry_unconfirmed_title": "{{productName}} が KAS にテレメトリをオフにするよう依頼しました",
         "kas_telemetry_unconfirmed_body": "kiro-cli のテレメトリがオフになっているため、{{productName}} は KAS エンジンにも、自身のテレメトリをオフにするよう依頼しました。KAS はこれに対する確認を返さないため、{{productName}} は反映されたかどうかを確かめられません。",
+        "unattended_tasks_on_kas_title": "アプリが無人で実行するタスクは Kiro Agent を使うようになりました",
+        "unattended_tasks_on_kas_body": "{{app}} などのアプリが無人で実行するタスクは、「設定 → エージェントハーネス」で選んだエージェントではなく、Kiro Agent を使います。チャットは選んだエージェントのままです。",
         "bots_follow_settings_harness_title": "Bot は {{harness}} を使うようになりました",
         "bots_follow_settings_harness_body": "Bot は、専用のエージェントが設定されていない限り、Kiro Agent ではなく「設定 → エージェントハーネス」で選んだエージェント（{{harness}}）を使うようになりました。Bot の次のメッセージから新しい会話が始まります。Bot を Kiro Agent のままにするには、Bot ページでその Bot の「プロフィール → 設定」にある「エージェントハーネス」を設定してください。",
         "terminal_exited_title": "ターミナルが異常終了しました",

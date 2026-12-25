@@ -5068,6 +5068,8 @@
         "skill_set_aside_body": "Ela não correspondia à habilidade integrada \"{{name}}\", então a versão integrada ficou com esse nome. Sua cópia foi movida para {{path}} e não é mais carregada. Para usá-la de novo, renomeie essa pasta com um nome que nenhuma habilidade integrada use, sem o ponto inicial.",
         "kas_telemetry_unconfirmed_title": "O {{productName}} pediu ao KAS para desativar a telemetria",
         "kas_telemetry_unconfirmed_body": "A telemetria do seu kiro-cli está desativada, então o {{productName}} pediu ao mecanismo KAS para também desativar a própria telemetria. O KAS não confirma isso, então o {{productName}} não consegue verificar se isso teve efeito.",
+        "unattended_tasks_on_kas_title": "As tarefas sem acompanhamento dos apps agora usam o Kiro Agent",
+        "unattended_tasks_on_kas_body": "As tarefas sem acompanhamento de {{app}} e de outros apps usam o Kiro Agent, e não o agente escolhido em Configurações → Harness do agente. Seus chats mantêm esse agente.",
         "bots_follow_settings_harness_title": "Os Bots agora usam {{harness}}",
         "bots_follow_settings_harness_body": "Os Bots agora usam o agente escolhido em Configurações → Harness do agente ({{harness}}), e não o Kiro Agent, a menos que um bot tenha um agente próprio. A próxima mensagem de um bot inicia uma nova conversa. Para manter um bot no Kiro Agent, defina Harness do agente no Perfil → Configurações dele na página Bots.",
         "terminal_exited_title": "O terminal foi encerrado de forma anormal",

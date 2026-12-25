@@ -6304,6 +6304,8 @@
         "trust_turned_off_by_restart_title": "Güven modu yeniden başlatma nedeniyle kapatıldı",
         "turn_limit_body": "Bir {{surface}} konuşması tur üst sınırına ulaştı ve duraklatıldı. Devam etmek için panodan sıfırlayın.",
         "turn_limit_title": "Konuşma duraklatıldı: tur sınırı",
+        "unattended_tasks_on_kas_body": "{{app}} ve diğer uygulamaların gözetimsiz görevleri, Ayarlar → Ajan Altyapısı bölümünde seçilen ajanı değil, Kiro Agent'ı kullanır. Sohbetleriniz seçtiğiniz ajanda kalır.",
+        "unattended_tasks_on_kas_title": "Gözetimsiz uygulama görevleri artık Kiro Agent kullanıyor",
         "cron_deny_refused_title": "{{job}} zamanlanmış görevi reddedildi",
         "cron_deny_refused_offer_body": "{{rule}} kuralı reddetti: {{command}}. İzin vermek için görevde inceleyin.",
         "cron_deny_refused_offer_body_about": "{{rule}} kuralı reddetti: {{command}}. Bu kural hakkında: {{about}}. İzin vermek için görevde inceleyin.",
