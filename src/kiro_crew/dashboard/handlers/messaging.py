@@ -40,6 +40,7 @@ from kiro_crew.constants import (  # noqa: F401
     MAX_SHORT_STRING,
     SUBAGENT_COMPLETION_META_KEY,
 )
+from kiro_crew.credential_cut import cut_head  # noqa: F401
 from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable  # noqa: F401
 from kiro_crew.dashboard.app_token_refusal import (  # noqa: F401 -- read by messaging_api.run_control
     app_token_refusal,

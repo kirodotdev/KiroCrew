@@ -42,10 +42,12 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
+    LIVE_SENDER_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
     SOURCE_CHANNELS_KEY,
     source_channels_of,
+    stamp_live_sender,
 )
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 
@@ -559,6 +561,8 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             _requeue_user_origin = True
         # When it was sent rides the entry, not its meta (``dequeue_waiting_run``).
         _sent = _meta.pop(responsive_chat.SENT_KEY, None)
+        # So does the verified creator that sent it, which must never reach the file.
+        _live_sender = _meta.pop(LIVE_SENDER_KEY, "")
         # A channel hand-off's admission names the channels admission judges the
         # text by (``channel_handoff``). They belong on the entry, not its meta,
         # which the drain unions onto the row, and are on it when it joins the queue.
@@ -577,6 +581,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             directive_owner_origin=_owner and _requeue_user_origin,
             **_channels,
         )
+        stamp_live_sender(slot, qid, _live_sender)
         if _wake is not None:
             # The turn this entry drains into carries the loop's wake, so its fault
             # is charged to that loop; not a durable queue key, so never persisted.
@@ -1071,6 +1076,11 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     # peer's or app's never does. Consumed means what the settle released:
     # registered before, gone after.
     _consumed = [_s for _s in _steers_before_settle if _s not in slot._pending_steers]
+    if _consumed:
+        # The text so far answers the message before the steer. _on_text_chunk cuts
+        # it off at the next text, when the steer's own row is normally written. Text
+        # held after a quiet end is old too: it is replayed right after this.
+        turn._steer_break_owed = len(turn._echo_held) + len(turn._held_after_terminal)
     turn._user_authority_text, _authority_overflowed = extend_user_authority(
         turn._user_authority_text, (_s for _s in _user_steers if _s in _consumed)
     )

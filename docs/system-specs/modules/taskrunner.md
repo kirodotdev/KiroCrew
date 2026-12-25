@@ -424,6 +424,12 @@ reader.
 A YAML plan with no workflow name, no `# ` line and no path is named after its first
 step's title (`auto_name`'s `first_step`), not after its first line, a YAML key such as
 `agents:`.
+Credentials are taken out of the spec and the step title before a line is chosen
+(`credential_cut.without_credentials`), and the name is cut by `credential_cut.cut_head`
+at 60 characters. A long run with no space (a file name, a link), which that cut drops
+whole, keeps its first 60 characters instead: it was already cleaned with the whole
+text. A spec with no usable line gives an empty name, and a run is then shown by its task
+id or spec file name.
 
 ### Data Types
 
@@ -1115,7 +1121,8 @@ a different command; a list with an empty-string element is malformed too, and
 loads as empty without a warning.
 
 The exit status alone is the verdict. `run_tests` keeps only the tail of a
-failing log, so output text never decides it. A runner that exits 0 without
+failing log (2,000 characters, cut by `credential_cut.cut_tail` in a worker thread, so
+the kept end holds no part of a credential), so output text never decides it. A runner that exits 0 without
 running a test (pytest with every test skipped, for example) therefore reads
 `passed`; choose a command that fails on zero tests. A `failed` verdict takes the
 existing bounded retry path (`MAX_RETRIES`, loop detection).
@@ -1383,7 +1390,7 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - Redacts the reviewer's `issue` (`platform.redact_via_context`, so a companion's credential policy applies) before it reaches `task.error`, the log or the run's blockers, because it can quote a secret from the diff
 - Separate session = no bias from having written the code
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
-- **Fails closed.** A review that raises, a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
+- **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
 - Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
@@ -1534,7 +1541,8 @@ reading, no clarifying questions — just a fast spec rewrite.
 only job is to produce a better-written spec from the user's input.
 
 **WS events**: `refine` type with `{status, text, error}` fields. A refine whose turn the
-backend never finished (stop reason `timeout` or `stale_recover`) ends with status `error`
+backend never finished (stop reason `timeout` or `stale_recover`) or cut at a limit
+(`max_tokens` or `max_turn_requests`) ends with status `error`
 and an error that names the stop reason, with the partial text still sent beside it, so it
 cannot pass for a finished spec. However the turn ends, the final `refine` event and the GET
 status carry the text without kiro-cli's complete `[STEERING steer-…]` acks

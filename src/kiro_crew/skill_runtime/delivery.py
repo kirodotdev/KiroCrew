@@ -13,9 +13,13 @@ opted out. Matching itself (``SkillsLoader.get_triggered_skills``) lives in
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import logging
 import re
+import sys
 import time
+from collections.abc import Collection
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -33,6 +37,12 @@ _SKIPPED_PROJECT_KEYS_MAX_CHARS = 2000
 #: Characters of each skipped key the warning keeps; the notice keeps whole keys,
 #: since a cut key cannot be read back.
 _SKIPPED_PROJECT_KEY_LOG_CHARS = 200
+
+#: Packaged skills a row would tell a reader nothing about: a deprecated alias of
+#: ``goal-conductor``, and the helper code ``living-ui`` says when to read.
+_ROWLESS_SKILLS = ("goal-ledger-conductor", "living-ui-blocks")
+#: Packaged skills whose procedure needs a macOS host.
+_MACOS_SKILLS = ("ios-simulator-preview",)
 
 
 class SkippedProjectSkills:
@@ -338,6 +348,7 @@ def get_context(
     discovery_only: bool = False,
     required_parts_out: list[str] | None = None,
     index_counts_out: dict[str, int] | None = None,
+    unlisted: Collection[str] = (),
 ) -> str:
     """Build a bounded directory over the agent's resolved available set.
 
@@ -358,6 +369,10 @@ def get_context(
     the model by name (the pinned bodies above are injected whole and not counted).
     The dashboard's Context budget screen reads it, so the figure it shows is the
     one admission arithmetic that renders the block, not a second estimate.
+    *total* counts a gated row too: a whole-catalog render (*only* None) leaves out
+    the packaged skills :func:`_listed` gates, the caller's *unlisted* keys among them,
+    and every other route to a gated skill (search, list, read, ``$key``, triggers)
+    stays as it was. A mapped render lists its whole mapping.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
@@ -509,6 +524,7 @@ def get_context(
     )
     optional: list[str] = []
     on_demand = [s for s in all_skills if s["key"] not in pinned]
+    listable = on_demand if only is not None else [s for s in on_demand if _listed(s, unlisted)]
     if on_demand and discovery_only:
         pointer = (
             "## Skill discovery\n\n"
@@ -520,7 +536,7 @@ def get_context(
         )
         # Equal usage ranks fall back to key order so the eight names shown
         # do not depend on directory iteration order.
-        in_key_order = sorted(on_demand, key=lambda s: s["key"])
+        in_key_order = sorted(listable, key=lambda s: s["key"])
         named: set[str] = set()
         for skill in loader._user_first(sorted(in_key_order, key=loader._rank_key, reverse=True))[
             : sk._INDEX_HEAD_SLOTS
@@ -546,7 +562,7 @@ def get_context(
         # all listed spends the budget saying nothing and can crowd out a
         # family that is genuinely unreachable. A name that did not fit is
         # still hidden, so only an admitted one is excluded here.
-        groups = _family_line([s for s in on_demand if str(s["key"]) not in named])
+        groups = _family_line([s for s in listable if str(s["key"]) not in named])
         if groups:
             line = f"More families: {groups}\n"
             if len(wrap([pointer + line])) <= optional_budget:
@@ -560,7 +576,7 @@ def get_context(
             index_counts_out["listed"] = len(named) if optional else 0
             index_counts_out["total"] = len(on_demand)
     elif on_demand:
-        ranked = loader._user_first(sorted(on_demand, key=loader._rank_key, reverse=True))
+        ranked = loader._user_first(sorted(listable, key=loader._rank_key, reverse=True))
         # The key read is offered only when every row shows its key (see _index_row).
         by_key = not any(_is_package_key(str(s["key"])) for s in ranked)
         header = _index_header(by_key)
@@ -584,7 +600,7 @@ def get_context(
         candidates = [_index_row(s, loader._short_desc(s["description"])) for s in ranked]
         # An allowance the instructions would fill on their own gets the shorter form,
         # so it still lists a skill.
-        one_row = len(wrap([summary([], ranked)])) + min(map(len, candidates)) + 1
+        one_row = len(wrap([summary([], ranked)])) + min(map(len, candidates), default=0) + 1
         if min(one_row, len(wrap([summary(candidates, [])]))) > optional_budget:
             by_key = False
             header = _index_header(by_key)
@@ -628,7 +644,7 @@ def get_context(
             optional.append(block)
         if index_counts_out is not None:
             index_counts_out["listed"] = len(lines) if admitted_block else 0
-            index_counts_out["total"] = len(ranked)
+            index_counts_out["total"] = len(on_demand)
     else:
         # Nothing to list, but the user can still name a skill that was held back.
         alone = f"## Available Skills\n\n{user_only_hint}\n"
@@ -639,6 +655,47 @@ def get_context(
             index_counts_out["total"] = 0
 
     return notice + (required if required_parts_out is None else "") + wrap(optional)
+
+
+def _listed(skill: dict, unlisted: Collection[str]) -> bool:
+    """Whether a whole-catalog index gives *skill* a row of its own.
+
+    Not for one of :data:`_ROWLESS_SKILLS`, one of :data:`_MACOS_SKILLS` on another
+    host, or a key the caller names in *unlisted*. Each is left out for what the
+    packaged skill does, so a skill the user wrote in that folder, or edited there,
+    keeps its row.
+    """
+    key = str(skill["key"])
+    left_out = (
+        key in unlisted
+        or key in _ROWLESS_SKILLS
+        or (key in _MACOS_SKILLS and sys.platform != "darwin")
+    )
+    return not (left_out and _is_packaged_file(skill))
+
+
+def _is_packaged_file(skill: dict) -> bool:
+    """Whether the row's ``SKILL.md`` is byte for byte the one the package ships.
+
+    Read off the digest the row carries. The builtin sync's provenance marker cannot
+    tell: it stays beside an installed copy the user then edits.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    digest = skill.get("content_digest")
+    return bool(digest) and digest == _packaged_digest(sk._BUILTIN_SKILLS_DIR / str(skill["key"]))
+
+
+@functools.lru_cache(maxsize=32)
+def _packaged_digest(folder: Path) -> str:
+    """SHA-256 of the packaged ``SKILL.md`` in *folder*, or ``""`` when there is none.
+
+    Read once per process, as the packaged tree does not change while it runs.
+    """
+    try:
+        return hashlib.sha256((folder / "SKILL.md").read_bytes()).hexdigest()
+    except OSError:
+        return ""
 
 
 def _legacy_context(

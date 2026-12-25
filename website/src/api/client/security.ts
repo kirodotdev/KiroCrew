@@ -367,6 +367,9 @@ export interface PostureControl {
   items: PostureItem[]
   /** True when this control's detail could not be resolved; the rest still render. */
   unavailable: boolean
+  /** Why the security log is dropping events right now. Sent on `audit_surfaces`
+   *  only, and only while it is; a gateway that predates the field never sends it. */
+  recording_problem?: string
 }
 
 /** What the process sandbox does to a new session's process, as the gateway's

@@ -77,6 +77,14 @@ from kiro_crew.slack.code_channels.workspace.remote import (  # noqa: F401 - pub
     RepoRef,
     parse_remote,
 )
+from kiro_crew.slack.code_channels.workspace.skips import (  # noqa: F401 - re-exported
+    _MAX_BIND_ATTEMPTS,
+    _SETTLED_SKIPS,
+    WORKTREE_REFUSED,
+    SkipRecheck,
+    skip_for,
+    worktree_settled,
+)
 from kiro_crew.slack.code_channels.workspace.store import (
     REPAIRED,
     WorkspaceRecord,
@@ -127,41 +135,6 @@ _CHANNEL_DISABLING_ERRORS = frozenset(
         "app_not_installed_on_team",
     }
 )
-
-#: ``worktree_skipped`` reasons that describe the project or host, so a later
-#: bind would decide the same. Any other reason is a git error and is retried,
-#: at most :data:`_MAX_BIND_ATTEMPTS` times in all. The ``git_*`` and
-#: ``broken_gitfile`` reasons are git refusing to open the project folder at all.
-WORKTREE_REFUSED = "worktree_refused"  # git_ops.WorktreeRefused: the repository refuses one
-_SETTLED_SKIPS = frozenset(
-    {
-        "",
-        "no_project",
-        "project_missing",
-        "not_a_repo",
-        "broken_gitfile",
-        "git_dubious_ownership",
-        "git_permission_denied",
-        "git_probe_failed",
-        "sensitive_path",
-        "sandbox_unavailable",
-        WORKTREE_REFUSED,
-    }
-)
-_MAX_BIND_ATTEMPTS = 3
-
-
-def worktree_settled(record: WorkspaceRecord) -> bool:
-    """Whether the channel's session can run now: it has its worktree, its
-    project needs none (a settled skip), or every bind attempt failed. A git
-    error is unsettled only while a retry is left: once the attempts are spent
-    no later turn could get a worktree, so the session runs in its project."""
-    return (
-        bool(record.worktree)
-        or record.worktree_skipped in _SETTLED_SKIPS
-        or record.bind_attempts >= _MAX_BIND_ATTEMPTS
-    )
-
 
 #: What a refresh publishes and so writes back; every other field is the bind's.
 #: The channel's own PR as the last read found it (``refresh_pr``).
@@ -655,7 +628,7 @@ def dashboard_project_setter(state_getter: Callable[[], Any]) -> ProjectSetter:
     return _set
 
 
-class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
+class WorkspaceService(BoardCache, CodeTab, SkipRecheck, WorkerPrs, WorkerStatus):
     """Owns every code channel's workspace. One instance per gateway."""
 
     def __init__(
@@ -714,6 +687,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         self._read_board = read_board
         self._publish_board = publish_board
         self._clock = clock or time.monotonic
+        #: ``channel key -> when git was last asked again`` about a refused project folder.
+        self._rechecked: dict[str, float] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: dict[str, asyncio.Future[None]] = {}
         self._binds: dict[str, asyncio.Future[WorkspaceRecord | None]] = {}
@@ -786,6 +761,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 fresh = record is None or not await asyncio.to_thread(
                     self._record_matches, record, binding
                 )
+                if record is not None and not fresh:
+                    fresh = await self._skip_outdated(record, binding)  # a fixed folder
                 task = self._binds.get(key) if fresh else None
                 if fresh and task is None:
                     task = asyncio.ensure_future(self._bind_and_store(binding, key))
@@ -1007,7 +984,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         if not root:
             # git's reason, so /create-pr can name it. Redact the whole line, then
             # clip: a clip first can cut a credential URL before redaction sees it.
-            record.worktree_skipped = "not_a_repo" if refusal == "not_a_git_repository" else refusal
+            record.worktree_skipped = skip_for(refusal)
             _audit(
                 "code_channel_worktree",
                 "denied",
@@ -1371,6 +1348,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             self._bar_base_keys,
             self._bar_states,
             self._sent_bar,
+            self._rechecked,
         ):
             table.pop(key, None)
         self._crowded.discard(key)

@@ -819,6 +819,27 @@ def read_scoped_skill(
     ).content
 
 
+def key_of_row_file(
+    loader: SkillsLoader,
+    key: str,
+    *,
+    only: list[str] | None = None,
+    project_dir: str | Path | None = None,
+) -> str:
+    """The catalog key of the skill whose file *key* is, else *key* unchanged.
+
+    A startup index row shows a skill's key and its file, and a model at times passes the
+    file. The path is compared with the files of the scope's own rows and never opened, so
+    it admits nothing its key does not. A confined project row shows no file and is not
+    matched.
+    """
+    path = Path(key)
+    if path.name != "SKILL.md":
+        return key
+    entries = loader._scoped_entries(project_dir, only)
+    return next((e.key for e in entries if e.project_root is None and e.path == path), key)
+
+
 def read_scoped_skill_page(
     self,
     key: str,

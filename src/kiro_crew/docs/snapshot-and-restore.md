@@ -304,6 +304,8 @@ When it is on:
   that restores complete.
 - Databases are rewritten value-by-value through SQL rather than over their bytes, and
   every outbound database is rebuilt afterwards so no old value survives in page slack.
+- A Python cache file (`.pyc`) is left out when its script stands beside its folder. It
+  is not text, and Python writes it again. The report says how many were left out.
 - A pass that cannot complete **refuses the send**. "Could not redact" never falls through
   to "send it unredacted", so a redaction failure costs you that upload, not your secrets.
 - Content that cannot be proven safe is refused rather than shipped: a file whose bytes are

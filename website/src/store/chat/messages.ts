@@ -712,8 +712,13 @@ export const messageReducers = {
       const idx = mid
         ? msgs.findIndex(m => m.meta?.mid === mid)
         : msgs.findIndex(m => m.ts === ts)
-      if (idx < 0) return
-      const target = msgs[idx]
+      // The reply a turn ended at may be one this page built from chunks, with no id yet. That
+      // turn sends no other sign of its end while a queued message waits. It is the newest row
+      // but for the ones that wait; any other row there is not the one that is named.
+      const last = idx < 0 && meta?.turn_end === true ? msgs.findLastIndex(m => m.role !== 'queued' && !m.meta?.queuedEntryId) : -1
+      const at = last >= 0 && (msgs[last].role === 'streaming' || msgs[last].role === 'assistant') && !msgs[last].meta?.mid ? last : idx
+      if (at < 0) return
+      const target = msgs[at]
       if (meta) target.meta = { ...(target.meta || {}), ...meta }
       if (content !== undefined) target.content = content
     }

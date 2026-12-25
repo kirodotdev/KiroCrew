@@ -160,7 +160,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
-    _close_agent_turn_stream,
+    _close_event_stream,
     _send_owed_agent_cancel,
     agent_origin_meta,
     is_agent_started_row,
@@ -231,8 +231,9 @@ from kiro_crew.dashboard.chat_turn.model_fallback import (  # noqa: F401
     _on_acp_model_access,
     _sync_served_model,
 )
-from kiro_crew.dashboard.chat_turn.native_cards import (
+from kiro_crew.dashboard.chat_turn.native_cards import (  # noqa: F401
     _expect_background_draw,
+    _native_card_feed,
     _on_subagent_activity,
     _on_subagent_list,
 )
@@ -1161,10 +1162,10 @@ async def _run_chat(
     # ``session_send``. ``None`` lets the structural actor decide; a queue drain
     # passes True or False because its per-entry all() outranks the batch actor.
     _sound_automation: bool | None = None,
-    # The caller slot key the gateway resolved for a peer's live ``session_send``
-    # that starts this turn now (``session_deliver._deliver_peer``). In memory only:
-    # a queued, recovered or restored turn never carries it. Read once at the turn's
-    # start (``background_tasks.creator_vouches``).
+    # The caller slot key the gateway resolved for the peer ``session_send`` this turn
+    # runs, started now (``session_deliver._deliver_peer``) or drained from the queue
+    # (``slot_queue_repository.LIVE_SENDER_KEY``). In memory only: a restored turn never
+    # carries it. Read once at the turn's start (``background_tasks.creator_vouches``).
     _live_sender_key: str = "",
     # The owner's crew did not write the text: the turn takes no chat mode
     # (``deny_override.opener_is_outside``).
@@ -1382,7 +1383,7 @@ async def _run_chat(
         # re-apply build_message's provenance so only the user's text is upgraded.
         if _agent_started:
             _note_kas_wake(state, slot, turn, client)
-            event_stream = turn._agent_turn_stream = client.stream_unsolicited()
+            event_stream = client.stream_unsolicited()
         elif turn._kas_observe:
             # Reads the turn KAS started on this session itself; sends nothing.
             event_stream = client.stream_observe()
@@ -1415,6 +1416,7 @@ async def _run_chat(
             if not is_slash:
                 event_stream = _disarming_first_event_notice(turn, event_stream)
                 _arm_first_event_notice(turn)
+        turn._event_stream = event_stream
         # Admission, the session claim, the prompt build and every gate are
         # behind this turn, so the session's background helpers (title, tags)
         # cannot delay it from here on: this is the mark they wait for.
@@ -1581,10 +1583,11 @@ async def _run_chat(
             elif event.kind == EVENT_CLEAR_STATUS:
                 _clear_is_ours = await _on_clear_status(turn, event)
                 if _clear_is_ours:
-                    from kiro_crew.dashboard import stop_report_hold
+                    from kiro_crew.dashboard import stop_report_hold, terminal_run_output
 
                     # The sub-agent reports a Stop held go with the cleared conversation.
                     stop_report_hold.drop(state, slot)
+                    terminal_run_output.drop(state, slot)
                     await _keep_cleared_turns(turn)
                 _replay_pending = turn._replay_pending
             elif event.kind == EVENT_AGENT_SWITCHED:
@@ -1772,7 +1775,7 @@ async def _run_chat(
             turn_timing.emit("no_visible")
         else:
             turn_timing.resume(_timing_hidden)
-        await _close_agent_turn_stream(turn)
+        _held_close_cancel = await _close_event_stream(turn)
         clear_live_thinking(slot)
         # An interrupted or unexecuted proposal must not survive into a turn
         # whose backend may reuse its call id. Executed walker work is separate.
@@ -1826,11 +1829,12 @@ async def _run_chat(
         # completion: a cancel landing inside the tail (a turn deadline during
         # the deferred-reset consume) is deferred until the hand-off ran, then
         # re-raised, so the queue is never left behind a finished task. A cancel
-        # the file-change flush in _turn_flush_file_changes held resurfaces here,
-        # once the hand-off has run, for the same reason.
+        # the stream's close or the file-change flush held resurfaces here, once the
+        # hand-off has run, for the same reason.
         await run_to_completion(_end_turn_tail(state, slot, turn_exit))
-        if _held_flush_cancel is not None:
-            raise _held_flush_cancel
+        _held_cancel = _held_flush_cancel or _held_close_cancel
+        if _held_cancel is not None:
+            raise _held_cancel
 
 
 # Every function the owners define runs on this module's globals, so a patch of

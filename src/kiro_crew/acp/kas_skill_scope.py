@@ -65,6 +65,7 @@ from contextvars import ContextVar
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import skill_glob
 from kiro_crew.acp.kas_permissions import _MAX_PATTERN_LENGTH, _MAX_PATTERNS_PER_RULE
 
@@ -713,33 +714,6 @@ def _spec_globs(
     if agent in WHOLE_CATALOG_TEMPLATES:
         return None
     return inherited_skill_globs(work_dir) if can_inherit_skills(spec) else []
-
-
-def session_reach(
-    agent: str,
-    spec: dict[str, Any],
-    *,
-    agents_dir: Path,
-    work_dir: str | Path | None,
-    session_dir: str | Path | None,
-) -> SkillReach:
-    """The one :class:`~kiro_crew.acp.kas_user_only_skills.SkillReach` a session's copies
-    and rules share."""
-    from kiro_crew.acp.kas_user_only_skills import SkillReach
-
-    path, project = agents_dir / f"{agent}.json", session_dir or work_dir
-    # The turn's scope (``session_skill_globs``), which gives a KAS session no inherited tree.
-    scope = _spec_globs(agent, spec, path, project)
-    if scope and not _resource_globs(spec, path, project):
-        scope = []
-    return SkillReach(
-        scope=scope,
-        agent=agent,
-        spec=spec,
-        project=project,
-        workspaces=(project, work_dir),
-        resources=_resource_globs(spec, path, work_dir),
-    )
 
 
 def scope_globs(
@@ -1422,13 +1396,17 @@ def _unsafe_to_copy(opened: str) -> bool:
 
 #: What :func:`_skill_facts` learned of each skill file, kept across session starts
 #: under the identity the file had just before it was read (:func:`_identity`), so a
-#: new chat does not screen and parse an unchanged tree again.
+#: new chat does not screen and parse an unchanged tree again. Nothing is kept on
+#: Windows (:data:`_CTIME_IS_CREATION`).
 _SKILL_FACTS: dict[str, tuple[tuple[int, ...], SkillFacts]] = {}
 # shortcut: cleared whole when full; the next start reads every file again, never a wrong answer.
 _SKILL_FACTS_MAX = 4 * _MAX_SKILL_FILES
 #: A file changed this recently is not kept: a kernel with coarse timestamps can give
 #: a second same-size write within one tick the same identity.
 _SETTLED_NS = 2_000_000_000
+#: Windows reports creation time as ``st_ctime_ns``, so an in-place write does not move
+#: it and a same-size edit that puts the mtime back keeps the identity.
+_CTIME_IS_CREATION = platform_compat.IS_WINDOWS
 
 
 def _identity(st: os.stat_result) -> tuple[int, ...]:
@@ -1454,8 +1432,8 @@ def _skill_facts(path: Path) -> SkillFacts | None:
     read refuses it.
 
     Kept across session starts while the file keeps the identity it had when it
-    was read. No text is kept and a refusal is not kept: a copy is always made from
-    a fresh screened read.
+    was read, except on Windows, where the identity cannot see an edit. No text is
+    kept and a refusal is not kept: a copy is always made from a fresh screened read.
     """
     from kiro_crew.acp.kas_user_only_skills import is_user_only
 
@@ -1483,7 +1461,7 @@ def _skill_facts(path: Path) -> SkillFacts | None:
         authored if _literal(authored) else None,
         is_user_only(text),
     )
-    if seen - max(st.st_mtime_ns, st.st_ctime_ns) >= _SETTLED_NS:
+    if not _CTIME_IS_CREATION and seen - max(st.st_mtime_ns, st.st_ctime_ns) >= _SETTLED_NS:
         if len(_SKILL_FACTS) >= _SKILL_FACTS_MAX:
             _SKILL_FACTS.clear()
         _SKILL_FACTS[str(path)] = (_identity(st), facts)

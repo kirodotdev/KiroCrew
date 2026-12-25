@@ -81,7 +81,8 @@ class SkillReach:
     *scope* is the session's mapped skills, ``None`` for the whole catalog, *project* the
     folder Crew reads them in, and *agent*'s *spec* what the turn adds to them.
     *workspaces* are the folders whose ``.kiro/skills`` KAS may have been matched in, and
-    *resources* the paths of the spec's ``skill://`` entries.
+    *resources* the paths of the spec's ``skill://`` entries. *crew_delivers* is
+    ``False`` where Crew loads no skill for the agent, so KAS keeps each one.
     """
 
     def __init__(
@@ -93,12 +94,16 @@ class SkillReach:
         spec: dict[str, Any] | None = None,
         workspaces: Iterable[str | Path | None] = (),
         resources: Iterable[str] = (),
+        crew_delivers: bool = True,
     ) -> None:
         self._scope = scope
         self._project = str(project) if project else None
         self._agent, self._spec = agent, spec or {}
         self._workspaces = list(dict.fromkeys(str(w) for w in workspaces if w))
         self._resource_globs = list(resources)
+        self._crew_delivers = crew_delivers
+        #: Whether Crew took any skill from KAS here, so a sub-agent's rules would differ.
+        self.took_any = False
 
     @cached_property
     def _served(self) -> set[str]:
@@ -106,6 +111,8 @@ class SkillReach:
         from kiro_crew.build_reuse import reuse
         from kiro_crew.skill_runtime.served import readable_user_only_files
 
+        if not self._crew_delivers:
+            return set()
         if self._agent and not _has_skill_search(self._agent, self._spec):
             return set()
         scope = None if self._scope is None else tuple(self._scope)
@@ -139,7 +146,9 @@ class SkillReach:
         target = os.path.realpath(match)
         if Path(target).is_relative_to(os.path.realpath(replica_dir())):
             return False
-        return target in self._served
+        served = target in self._served
+        self.took_any |= served
+        return served
 
     def kas_loads(self, match: str) -> bool:
         """Whether KAS loads the file at *match* under its own name. True when the file
@@ -156,6 +165,72 @@ class SkillReach:
         ):
             return facts.loads_native
         return facts.loads_resource
+
+
+def session_reach(
+    agent: str,
+    spec: dict[str, Any],
+    *,
+    agents_dir: Path,
+    work_dir: str | Path | None,
+    session_dir: str | Path | None,
+    kas_subagent: bool = False,
+) -> SkillReach:
+    """The one :class:`SkillReach` a session's skill copies and rules share.
+
+    A *kas_subagent* runs inside its parent's session, so Crew answers its
+    ``skill_search`` in the parent's scope, and one KAS mounts by default has no Crew
+    server at all. Crew delivers neither of them its own skills.
+    """
+    from kiro_crew.acp.kas_skill_scope import _resource_globs, _spec_globs
+
+    path, project = agents_dir / f"{agent}.json", session_dir or work_dir
+    # The turn's scope (``session_skill_globs``), which gives a KAS session no inherited tree.
+    scope = _spec_globs(agent, spec, path, project)
+    if scope and not _resource_globs(spec, path, project):
+        scope = []
+    return SkillReach(
+        scope=scope,
+        agent=agent,
+        spec=spec,
+        project=project,
+        workspaces=(project, work_dir),
+        resources=_resource_globs(spec, path, work_dir),
+        crew_delivers=not kas_subagent,
+    )
+
+
+def as_subagent_parent(
+    entry: dict[str, Any],
+    own: tuple[dict[str, Any], ...],
+    subagent: tuple[tuple[dict[str, Any], ...], tuple[str, ...]],
+) -> dict[str, Any]:
+    """The session agent's *entry* in a session that registers sub-agents beside it.
+
+    KAS judges a sub-agent's call by both entries and a deny on either one refuses it, so
+    a skill denied to the session agent is lost to its sub-agents, whatever their own
+    entries say. They have no ``skill_search`` of their own to read it with. So the skill
+    rules Crew gave the session agent (*own*) give way to a sub-agent's, and the copies a
+    sub-agent gets join (*subagent*, both of one ``_skill_scope`` with ``kas_subagent``).
+    A rule the entry's author wrote stays, one equal to Crew's included: Crew's come last.
+    """
+    rules, copies = subagent
+    if rules == own and not copies:
+        return entry
+    permissions = entry.get("permissions")
+    block = dict(permissions) if isinstance(permissions, dict) else {}
+    held = block.get("rules")
+    kept = list(held) if isinstance(held, list) else []
+    for rule in own:
+        for index in range(len(kept) - 1, -1, -1):
+            if kept[index] == rule:
+                del kept[index]
+                break
+    declared = entry.get("resources")
+    resources = list(declared) if isinstance(declared, list) else []
+    added = [copy for copy in copies if copy not in resources]
+    out = {**entry, "permissions": {**block, "rules": [*kept, *rules]}}
+    return {**out, "resources": [*resources, *added]} if added else out
 
 
 def _matches_any(path: str, globs: Iterable[str]) -> bool:

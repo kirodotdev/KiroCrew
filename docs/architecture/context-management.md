@@ -63,15 +63,16 @@ begin on its own line; the assembly newline-terminates the caller's
 
 | # | Block | Fed by | Condition |
 |--:|---|---|---|
-| 1 | `[AGENT SYSTEM PROMPT]` | `config/prompt.md` (on the Claude Code backend with `kiro-cli` respelled `claude code`, nothing else renamed; on a KAS session whose agent mounts the engine's sub-agent tool, the `kas_subagents` feature preview, its one `spawn_sub_agents` sentence names that tool instead (`replace`), read once per session like the browse gate: `_engine_subagent_gates`, `kas_engine_subagents.contract_engine_subagent_mode`); `_load_agent_prompt` for a custom agent | skipped on a slim resume (unless the chat started with a session head its resumed session no longer holds), and at a session start on a KAS known to apply that exact text as the agent's prompt (`template://<agent>#prompt`, recorded through kiro-cli 2.33.1 or later, or on Kiro Crew's own engine from KAS 0.66.58; a custom agent's prompt with Crew's placeholders is sent there as this block renders it) or holding it in its session head (`session_head.py`) |
-| 2 | `[CRITICAL RULES]` | `_critical_rules_for` (runtime-conditional) | unless the agent sets `includeCrewContext: false`, or the session head holds this exact text |
-| 3 | `[CURRENT DATE]` | `session_start.current_date_block`: `get_local_tz` + `KiroCrewConfig.timezone`, the zone's abbreviation followed by its IANA name (`18:26 PST (America/Los_Angeles)`) unless the abbreviation is the name (`UTC`) | always |
-| 4 | `[CURRENT AGENT]` / `[RUNTIME]` | `_runtime_display_name`, trusted `runtime_source` from the dispatcher | when a session key exists |
-| 4a | `[TOOL NAMES]` | `context_assembly/tool_names.py` → `tool_names_block` | Selected by `provider_type`, one block per harness naming that harness's own loader: kiro-cli `tool_search` by `<server>::<tool>` id, Claude Code `ToolSearch` with `select:mcp__<server>__<tool>`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks (Codex defers every MCP tool for a model that supports tool search), a one-line no-loading note on every other harness that lists its tools directly, and for KAS the text below; an unknown or absent label gets none. Prompts and skills point at this block instead of naming a loader. Also in a minimal start and re-sent after compaction; left out of a full session start when the session head holds this exact text. On KAS, direct calls use active definitions, with qualified-name examples and recovery for legacy loaders that return only bare names. The KAS block also follows the session's agent: `memory_recall` is a direct-call example only for an agent whose `JOB_TOOLS` row keeps it direct, and every other agent is told to call it directly only when its active tool definitions list it, to load it first when the current catalogue lists it, and that it is not available when neither does. Loader inputs copy exact catalogue IDs; executor calls preserve the returned ID and never use the direct-call fallback |
+| 1 | `[AGENT SYSTEM PROMPT]` | `config/prompt.md` (on the Claude Code backend with `kiro-cli` respelled `claude code`, nothing else renamed; on a KAS session whose agent mounts the engine's sub-agent tool, the `kas_subagents` feature preview, its one `spawn_sub_agents` sentence, and the order to start a helper the person asks for, name that tool instead (`replace`), read once per session like the browse gate: `_engine_subagent_gates`, `kas_engine_subagents.contract_engine_subagent_mode`; its Slack, person-chat and agent-reader spans follow the session key and whether a dashboard tab shows it, see §2, item 5); `_load_agent_prompt` for a custom agent | skipped on a slim resume (unless the chat started with a session head its resumed session no longer holds, or, on the Claude Code backend, the restored history does not show a named agent's prompt as it is now: `session_head.history_holds`), and at a session start on a KAS known to apply that exact text as the agent's prompt (`template://<agent>#prompt`, recorded through kiro-cli 2.33.1 or later, or on Kiro Crew's own engine from KAS 0.66.58; a custom agent's prompt with Crew's placeholders is sent there as this block renders it), on Claude Code whose session envelope carries it (same record), or holding it in its session head (`session_head.py`) |
+| 2 | `[CRITICAL RULES]` | `_critical_rules_for` (runtime-conditional: the dashboard, channel or sub-agent variant, the last for a workflow step too; a dashboard or channel one is its `*_ASK_HELD` twin, a one-line pointer in place of `ASK_CORE`, when row 1's block in this message holds `ASK_CORE`, or on KAS when the agent is a crew kind (`ASK_AT_AGENT_RANK_AGENTS`) whose `template://<agent>#prompt` record holds it) | unless the agent sets `includeCrewContext: false`, or the session head holds this exact text |
+| 3 | `[CURRENT DATE]` | `session_start.current_date_block`: `get_local_tz` + `KiroCrewConfig.timezone`, the zone's abbreviation followed by its IANA name (`18:26 PST (America/Los_Angeles)`) unless the abbreviation is the name (`UTC`) | always; again after a resume, an agent switch and a compaction |
+| 4 | `[CURRENT AGENT]` / `[RUNTIME]` | `_runtime_display_name`, trusted `runtime_source` from the dispatcher (`sections.runtime_identity_block`; the `[RUNTIME]` line is `runtime_head`, one spelling for this block, the minimal start and the follow-up refresh) | when a session key exists. A sub-agent's or a workflow step's block is the two lines alone: no person reads it, so the sentence about suggesting another interface to a user is left out |
+| 4a | `[TOOL NAMES]` | `context_assembly/tool_names.py` → `tool_names_block` | Selected by `provider_type`, one block per harness naming that harness's own loader: kiro-cli `tool_search` by `<server>::<tool>` id, Claude Code `ToolSearch` with `select:mcp__<server>__<tool>`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks (Codex defers every MCP tool for a model that supports tool search), a one-line no-loading note on every other harness that lists its tools directly, and for KAS the text below; an unknown or absent label gets none. Prompts and skills point at this block instead of naming a loader: `config/prompt.md` says to load a deferred tool as this block says and quotes only the refusals that mean deferred (a tool that "does not exist", `This tool is deferred`, `has not been loaded yet`). Also in a minimal start and re-sent after compaction; left out of both a full session start and that re-send when the session head holds this exact text. The kiro-cli and Claude Code blocks quote their harness's own refusal of a bare name (`A tool with the name … does not exist`, `No such tool available: …`) as deferred, not missing; the Claude one names `browser` by its full name, because a small model does not find that name from a pattern alone and tells the person the browser is not set up. On Claude Code a sub-agent's or a workflow step's block ends with one more line, to pass `run_in_background: false` in every `Agent` call (`_CLAUDE_RUN_HELPERS_LINE`), or, for a run told to start no agents unless its task asks for them, that it has no `Agent` and starts helpers with `spawn_sub_agents` (`_CLAUDE_FOCUSED_HELPERS_LINE`; claude-code-provider, *The built-ins a sub-agent run leaves out*). On KAS, direct calls use active definitions, with qualified-name examples and recovery for legacy loaders that return only bare names. The KAS block also follows the session's agent: `memory_recall` is a direct-call example only for an agent whose `JOB_TOOLS` row keeps it direct, and every other agent is told to call it directly only when its active tool definitions list it, to load it first when the current catalogue lists it, and that it is not available when neither does. The direct-call examples follow the same row: a row that holds a `kirocrew-work` tool shows the three work examples, any other row one tool of its own (the default agent's `memory_recall`), so no example names a server the agent does not mount; an example teaches the spelling and does not say the tool is in the session. The KAS block, not `prompt.md`, names the loader pair (`load_resource` or `tool_load`, by engine build) and says a loader that is itself not available means the other loader, not the direct-call fallback; it spells one ID out (`browser` is `tool::kirocrew-core::browser`), and for a Bot's chat a second (`session_create`, which hands work to a worker and which that chat's `JOB_TOOLS` row leaves behind the loader), because a small model that has the bare name alone looks for a command of that name in the shell; both quote the engine's two answers for a deferred tool (`This tool is deferred`, `has not been loaded yet`), and `prompt.md` reads them as deferred only where the session's tool list has the loader its block names. Loader inputs copy exact catalogue IDs; executor calls preserve the returned ID and never use the direct-call fallback |
 | 4b | `[ACTIVE MODEL]` | `context_assembly/sections.py` → `active_model_block`, from the live provider's `served_model` (the accessor the dashboard's model label reads); the harness gate in `agent_sdk/served_model_identity.py` | goose sessions only (`crew_states_served_model`: goose's own system prompt names no model, kiro-cli's does), when the session reports a model; also in a minimal start and a slim resume, and restated every follow-up (§2). Without it a model asked which model it is answers from training priors |
-| 5 | `[CREW MEMBER OPERATING MODE]` | constant prose | member DM slot, and `_member_dispatch_held`: the live session's `member_dispatch_mounted` (whether its composer actually appended the session-control entry), falling back to `_member_backend_can_dispatch` only when no provider evidence reached the build |
+| 5 | `[CREW MEMBER OPERATING MODE]` | constant prose | member DM slot, and `_member_dispatch_held`: the live session's `member_dispatch_mounted` (whether its composer actually appended the session-control entry), falling back to `_member_backend_can_dispatch` only when no provider evidence reached the build. `member.operating_mode_part` is the one gate for the session start and the first turn after a compaction |
 | 6 | `[MEMBER IDENTITY]` … | `_build_member_section` (see §5) | V1 member sessions |
 | 7 | `[UI LANGUAGE]` | `_build_ui_language_section`, the configured language | only when set explicitly |
+| 7a | the reply-language line | `sections.workflow_language_line`: `dashboard.preferred_language`, else "Reply in the user's language." | a workflow run's own session only, in place of row 20; also in a minimal start, a slim resume and each later step of a named session |
 | 8 | `[CONTEXT SCOPE]` | `_build_context_scope_section` | a parent withheld a group (§3) |
 | 9 | `[USER PROFILE]` | onboarding answers in config | non-empty, `lessons` group |
 | 10 | `[WORKSPACE IDENTITY]` | `workspace_dir_for` | `kirocrew` agent only |
@@ -84,7 +85,7 @@ begin on its own line; the assembly newline-terminates the caller's
 | 17 | `[Learned corrections …]`, then `[Learned experience …]` | vector `get_lessons_context`, else `lessons.jsonl` | `lessons` group; standing rules in the first block, `on_topic` past findings in the second, which a request overlapping none of them leaves as a notice only |
 | 18 | `## Recent Session Context` | `conversation_log.recent_with_provenance` | `memory` group; left out on the first turn after a conversation reset (`/clear`, Reset conversation), when the dashboard turn passes `conversation_reset=True`, because its snippets would be the forgotten turns |
 | 19 | `[FOLDER STEERING …]` | `context_assembly/inclusion.py` → `_render_folder_steering_section`, bounded by `_STEERING_CAP` (a fixed allowance, not a share of the base) | every provider; non-member chat, `project` group, not a minimal run; a slim resume re-sends it under the post-compaction gate, unless the provider reports compaction (a member's envelope carries it instead) |
-| 20 | `[RESPONSE PREFERENCES]` | `_build_response_preferences_section` | reply-style level set; a Bot whose own Focus has its reply-style switch on (`member.member_soul`) gets the reply language only |
+| 20 | `[RESPONSE PREFERENCES]` | `_build_response_preferences_section` | reply-style level set; a Bot whose own Focus has its reply-style switch on (`member.member_soul`) gets the reply language only; not a sub-agent or a workflow step (`sections.AGENT_READ_SOURCES`) |
 | 21 | `[CONVERSATION HISTORY …]` | outer replay, `build_session_replay`; its header names what a text replay omits (tool calls, their results, unwritten reasoning) | compressed history passed |
 
 **The session head moves rows 1, 2 and 4a out of the message on KAS.** For a
@@ -94,9 +95,15 @@ first message, so its prompt cache serves them on every later chat; every other 
 stays in the message (`session_head.py`; decision
 `docs/request-for-change/rfc-kas-session-head-in-agent-prompt.md`; wire and records:
 [providers](../system-specs/modules/providers.md)). A block whose record differs
-from the render by one byte is sent here as before. A held block keeps its protected
-charge (`ContextParts.charge_held`), so memory admission is the same as when it was
-in the message.
+from the render by one byte is sent here as before. The engine keeps its first message
+through its own summary, so the turn after a compaction reads the same records. A held
+block keeps its protected charge (`ContextParts.charge_held`), so memory admission is
+the same as when it was in the message.
+
+**A heartbeat's row 1 is the prompt of the agent its session runs.** The build names
+that agent in `prompt_agent` and not in `agent`, so every other row, the skills rows
+included, stays the default agent's
+([heartbeat](../system-specs/modules/heartbeat.md), Session Identity).
 
 **A Memory V2 member is the one exception to this order.** Its essentials
 envelope (`_build_v2_essentials`) is not a row in the table: the last step of
@@ -269,7 +276,7 @@ one where it is defined:
 | Name | Constant |
 |---|---|
 | Standing-rule block at session start (window-independent) | `_LESSONS_STARTUP_CAP` |
-| `[Skills:]` startup index (the `_SKILLS_CAP` default on every window; `skills.index_budget_chars`, or the security policy's `skill_budgets.index_budget_chars` which wins over it, sets another value, clamped to 5% of the session's model window in characters and never below the default; the only path a skill's name and description have to the model at session start, so a 15% share of the pinned base named about 25 skills and dropped the rest of a large library without notice; an authored block, so it is not charged to the pool and the memory blocks are not charged for it; the index says how many skills it lists of how many, and Customize → Skills → Context budget shows the same counts) | `_SKILLS_CAP` |
+| `[Skills:]` startup index (the `_SKILLS_CAP` default on every window; `skills.index_budget_chars`, or the security policy's `skill_budgets.index_budget_chars` which wins over it, sets another value, clamped to 5% of the session's model window in characters and never below the default; the only path a skill's name and description have to the model at session start, so a 15% share of the pinned base named about 25 skills and dropped the rest of a large library without notice; an authored block, so it is not charged to the pool and the memory blocks are not charged for it; the index says how many skills it lists of how many, and Customize → Skills → Context budget shows the same listed count, against a total that also counts the gated skills (§4, item 5)) | `_SKILLS_CAP` |
 | `[FOLDER STEERING …]` section (window-independent; every document in it is an every-session rule, and on a harness that does not load `.kiro/steering` itself it is the only path those trees have) | `_STEERING_CAP` |
 | Confined project skill bodies | `PROJECT_SKILL_BODY_CAP` in `skills_body_reads.py` is each body's read limit; the total a trusted project's `always: true` bodies share is `caps.project_skill_bodies`, that same value by default and set by `skills.project_always_budget_chars` or the policy's `skill_budgets.project_always_budget_chars`, clamped like the index |
 | Episodic block on a new session | `_EPISODIC_INJECT_CAP` |
@@ -302,7 +309,8 @@ build's query embed stops it at the model's next step and runs first
 - **The model-safe ceiling** on protected content is
   `max(3 × the base, window_tokens × 4.0 × 0.125)` (`_PROTECTED_CONTEXT_FLOOR` is
   the base tripled; `_PROTECTED_CONTEXT_CHARS_PER_TOKEN` and
-  `_PROTECTED_CONTEXT_WINDOW_FRACTION` are the two factors). Over it,
+  `_PROTECTED_CONTEXT_WINDOW_FRACTION` are the two factors), and it holds for the
+  text as it is sent, where an em dash is `--`. Over it,
   `refit_lessons` re-renders the lessons into the room the ceiling leaves (the
   standing-rule block is already bounded by `_LESSONS_STARTUP_CAP`),
   highest-ranked complete entries first;
@@ -378,19 +386,19 @@ it adds:
 
 | Block | Source | When |
 |---|---|---|
-| `[RUNTIME]` refresh | trusted `runtime_source` | every follow-up; a channel turn also re-asserts the diff-block mandate. At the wire the line is sent as the reply-format rules are (below), in `RUNTIME_SLOT`: a turn on another surface changes its text, so it goes out; the diff-block mandate goes out on every channel turn |
+| `[RUNTIME]` refresh | trusted `runtime_source` | every follow-up; on a channel the line brings the diff-block mandate, which says itself that it holds until another interface is named. At the wire the line, the mandate included, is sent as the reply-format rules are (below), in `RUNTIME_SLOT`: a turn on another surface changes its text, so it goes out, and the session start's (or a resume's) `[RUNTIME]` header counts for the line, so the first follow-up on the start's surface is not sent it. On a channel the header counts only when its message also states the channel's diff rule |
 | `[ACTIVE MODEL]` refresh | the live provider's `served_model` | every follow-up on a goose session that reports a model, because a live `set_model` keeps the conversation and the session-start line would name the old model. Inside one turn, a retry loop that switches the model before re-sending the prompt it built (`stream_and_collect`, the sub-agent ladder) sends it through `ActiveModelLine` (`llm_helpers_parts/model_fallback.py`), which rewrites the line to the model now serving. The dashboard restates it the same way after its start-of-turn restore probe and Jev routing (`_turn_dispatch_gates`); its throttle swap re-queues the user's text, so that prompt is rebuilt |
 | Channel history | `channel_history.context_for` | group-channel turns, except a thread turn that carries `[SLACK THREAD REPLIES]` |
-| `[SLACK THREAD CONTEXT]` | thread parent / metadata | Slack threads |
+| `[SLACK THREAD CONTEXT]` | thread parent / metadata | Slack threads. At the wire the form that only names the thread (`turn.thread_ids_block`) is sent as the reply-format rules are (below), in `THREAD_SLOT`: another thread changes its text, so it goes out. The form with the thread's first message, and the one that says it was withheld, go out with every message that carries them |
 | `[SLACK THREAD REPLIES]` | `slack/thread_replies.py`, fenced as untrusted | a Slack thread turn with replies it has not seen |
 | `[PROJECT]` | the slot's project dir (`turn.project_line`) | every turn, `project` group. At the wire the line is sent as the reply-format rules are (below), in `PROJECT_SLOT`: another project changes its text, so it goes out |
 | `[BOARD]` | slot board tags, sanitized ids | slot carries tags |
 | `[DASHBOARD]` | `dashboard_agentic.root_session_dashboard_block` → `session_turn_block`, the Bot block keyed by the session's own store key: the page line (and, on a board page, the board lines), no field-write lines (no `kirocrew-panel`) | a dashboard chat that is a ROOT session (`is_root_session`) running the conductor template (conductor mode; not a Bot, `agent_kind != "member"`), not a Bot DM, and whose page has been ADOPTED (a Bot's block rides in its member section instead) |
 | `[RESOURCES]` | `resource_status.probe` | host memory tight/critical, or the agent slice within `_SLICE_TASKS_TIGHT_RATIO` of its cgroup `pids.max`, or a macOS kernel memory-pressure level of WARN or worse |
 | `[MCP SERVERS]` | `context_assembly/mcp_servers.py` → `turn_block`, from the session's MCP report (`SessionMcpReport.not_ready`) through the gateway's `mcp_states_for_session` | the session has a server it cannot use: every turn while one is still connecting (the turn can wait for it with `mcp_server_wait`), once per change for settled states (failed, needs a sign-in, switched off, held back for a `secret://` env reference, left out by a registry; under `agent.mcp_registry_mode` the held-back rule names no Share fix and says no `secret://` reference is resolved for the user's own servers while the mode is on), and once, by name, a server an earlier block listed that the report now holds as connected (never one that only stopped being listed). A rebuilt window (a new conversation, the first turn after a compaction) is told again, since what the old window was told is not in it. The prompt is written after the context is built, so both transports read the block again right before the write (`acp/mcp_block_refresh.py`) and send the one true of the session then: a server that connected in between is not named as still starting. Names only, screened and fenced, up to 256 on the still-starting row (every name the session's report holds) and twelve on a settled one, then a count; never a failure reason. A session whose report left servers out at its bound gets one more row, once per count: how many servers are not tracked, and that one of them may be the server the request needs. Not in a minimal context, and not for a sub-agent child, whose spawn names its servers |
-| `[AWS ACCESS]` | `context_assembly/aws_access.py` → `turn_block`, from fixed text (the lines `deny_guidance.py` also puts in the AWS refusal advice) | once per context window: a new conversation and the first turn after a compaction. It says to run `aws` plainly, when a profile flag applies, what each sandbox tier shows of `~/.aws`, what a failed lookup means, and Kiro Crew's own route after one (the `aws_access` tool, which a person confirms). The text names every tier, because no code that builds a prompt is handed the tier a session got. One more sentence rides when `aws.project_profiles` binds any folder. A Bot's own chat gets one line instead: its worker does AWS work. The session counts as told only once a turn settles as landed (`aws_access.settle`, called from `rollback_skill_bodies` / `commit_skill_bodies`); until then every build carries the note, so a caller that never settles sends it each turn. Not in a minimal context, not for the guest agent, not for a turn with no session key, and not for a sub-agent child, whose first message carries one line from its spawn (`subagent_line`) |
+| `[AWS ACCESS]` | `context_assembly/aws_access.py` → `turn_block`, from fixed text (the lines `deny_guidance.py` also puts in the AWS refusal advice) | once per context window: a new conversation and the first turn after a compaction. A chat gets the first steps (`chat_note`): run `aws` plainly, when a profile flag applies, no retry after a failed lookup, one call of Kiro Crew's own route (the `aws_access` tool, which a person confirms) and the `aws login` hand-out. What each sandbox tier shows of `~/.aws` and what a failed lookup means ride that tool's refusal (`mcp_tools/aws_access.py`). An agent without the tool sees no such refusal, so its note holds both (`note_text`). `_has_access_tool` reads that from the agent's spec and what a spawn on its harness adds, and any doubt counts as without. The text names every tier, because no code that builds a prompt is handed the tier a session got. One more sentence rides either note when `aws.project_profiles` binds any folder. A Bot's own chat gets one line instead: its worker does AWS work. A dispatch-only conductor (`agent_files.DISPATCH_ONLY_CONDUCTORS`: the goal conductor, its ledger alias, the pipeline and the security conductor, whose charters say they never do a work item's work) gets a shorter line, `conductor_note`: AWS work is a work item to dispatch, `aws` run plainly where its charter lets it, the profile rule, no retry, the `aws_access` tool once and the `aws login` hand-out. The worker's chat gets a chat's note, so the bound-folder sentence rides there. The session counts as told only once a turn settles as landed (`aws_access.settle`, called from `rollback_skill_bodies` / `commit_skill_bodies`); until then every build carries the note, so a caller that never settles sends it each turn. Not in a minimal context, not for the guest agent and not for a turn with no session key. A sub-agent's or a workflow step's session gets `subagent_line` on the same rail on its fresh (not resumed) first message, with no told record (`turn_block(child_window=...)`): nothing re-injects its context |
 | `[WORKER MCP]` | `context_assembly/worker_mcp.py` → `turn_block`, from the worker's spec (`kirocrew-worker.json` for a conductor, `mate_worker.member_worker_spec` for a Bot's own chat) | once per context window and again when the worker's rows (name and description) change. Every server the worker can call (`mate_capability_catalog.callable_servers`), Kiro Crew's own left out, up to 40 rows and a count of the rest, with one description each, capped at 60 characters and cut to a character set with no bracket, angle or line break; Kiro Crew's own servers left out; nothing for an empty list. Only for `kirocrew-conductor`, `kirocrew-ledger-conductor` and the mate conductor; not in a minimal context, not for a sub-agent child or a turn with no session key. Settled like `[AWS ACCESS]` |
-| `[APPROVAL MODE]` | `context_assembly/turn.py` → `approval_mode_part`, fixed text; the dashboard passes `auto_approves` from `decisions_hooks._session_auto_approves` (`_slot_is_trusted`, or a live YOLO that `yolo_reaches` the slot: the helpers the tool gate decides by) | every turn a person sent on a dashboard chat while YOLO or "Trust all tools" answers its tool approvals, and on no other turn, so it is gone on the first turn after the mode is turned off. It tells the model not to ask in prose to confirm a step (deletes, sends and pushes included), to act and report, that this outranks the ask cases (a)-(e), and that a step needing a sign-in, credential or permission only the person holds is reported as blocked. A step the person asked in the chat to be asked about is still asked. Never on a cron, loop wake, sub-agent, app, gateway or card turn, a reply typed in a linked channel thread, a peer send, a minimal context or a sub-agent session. Minted after the prefix scrub; a copy of the opener in any untrusted source becomes `[marker-removed]`. It grants nothing: the tool gate, denied commands and the sandbox decide as before |
+| `[APPROVAL MODE]` | `context_assembly/turn.py` → `approval_mode_part`, fixed text; the dashboard passes `auto_approves` from `decisions_hooks._session_auto_approves` (`_slot_is_trusted`, or a live YOLO that `yolo_reaches` the slot: the helpers the tool gate decides by) | every turn a person sent on a dashboard chat while YOLO or "Trust all tools" answers its tool approvals, and on no other turn, so it is gone on the first turn after the mode is turned off. At the wire its first line, which gives the instruction and its one exception, a step the person said to ask about, goes out on every such turn, and the rest is sent as the reply-format rules are (below), in `APPROVAL_SLOT`. It tells the model not to ask in prose to confirm a step (deletes, sends and pushes included), to act and report, that this outranks the ask cases (a)-(e), and that a step needing a sign-in, credential or permission only the person holds is reported as blocked. Never on a cron, loop wake, sub-agent, app, gateway or card turn, a reply typed in a linked channel thread, a peer send, a minimal context or a sub-agent session. Minted after the prefix scrub; a copy of the opener in any untrusted source becomes `[marker-removed]`. It grants nothing: the tool gate, denied commands and the sandbox decide as before |
 | `[SLACK SENDER -- written by Kiro Crew, not by a person]` | `slack/sender_label.py` → `sender_block`, built from the people record and the permission store only (`slack/people.py`, `slack/permission_store.py`); `turn_sender` looks the sender up and `delivery_records.slack_sender_due` decides when it is due | only on a turn a Slack message from a person the owner shares Slack access with opened (`build_message`'s `slack_sender`, which only the Slack doors pass), ahead of that turn's `[CURRENT USER]` line: on the sender's first message in the session, when the block differs from the one the session last took for that sender (role, own lines, the `everyone` lines, the switch to "cannot check"), and in a new context window (a new or resumed session, the turn after a compaction). A guest's block lists every saved line and the sentence to refuse with; a member's holds no line; a store that cannot be read gives a guest's block with no line and the "cannot check" sentence, never the refusal. The record is a digest per session and sender, counted once the turn landed. Written after every scrub; a copy of its head or end in any untrusted source becomes `[marker-removed]` on every channel. The owner gets no block, and no other turn carries one |
 | `[FOLDER]` | sidebar ancestry | once per session, and after a move |
 | `[THEME PERSONA]` / `$skill` bodies | `request_prefix_context` | dashboard-generated; scrubbed like every prefix, so a dashed `--- USER MESSAGE BEGIN ---` quoted in a skill body reaches the model as `[marker-removed]` |
@@ -402,7 +410,7 @@ it adds:
 | `[CURRENT USER] <name>` | the sender's display name (for example WeCom `allowed_users[].name`) | a channel turn that carries a display name, and a dashboard turn that runs a Slack message the linked-thread route handed over, where the line is `<name> (Slack id <id>, <role>)` (`slack/sender_label.py`). While the owner shares Slack access with someone, every turn a Slack message opened carries that form with the role word `owner`, `member` or `guest` (`sender_label.turn_sender`), and a listed person's line is followed by one rule sentence (`sender_label.RULE_SENTENCE`): only the newest `[SLACK SENDER]` block with their id says what they may ask for, and with none in view no change work starts. On a dashboard turn a person typed on a Shared Crew (`memory_changes.crew_is_shared`), one line saying a stored fact about a person may be about someone else (`speaker.TURN_NOTE`) sits where this line goes |
 | `[Task checklist — automatic recovery]` | `todo_recovery_prompt`, prepended to the message by `dashboard/chat_turn/prompt_assembly.py`; task text inside the untrusted TODO fence | a cold start without provider history, or a recovery still pending; it settles on the provider's first event. Never on a harness that keeps its checklist itself (`SessionCapabilities.keeps_own_checklist`, claude), which has no `todo_list` tool |
 | `[Task checklist — person edited]` | `todo_sync_prompt`, prepended the same way | a warm turn with person edits not yet stated to the agent; marked stated on the provider's first event. Never on a harness that keeps its checklist itself, as above |
-| `[REPLY FORMAT RULES]` + guidance | `_interactive_guidance` | interactive sessions, in every built message. At the wire, on a harness whose compaction Kiro Crew sees (kiro, kas, codex, claude), a chat with a crew member included: once per engine conversation, and again after anything that can drop it. Everywhere else: every message |
+| `[REPLY FORMAT RULES]` + guidance | `_interactive_guidance`; its `ask_question` and `suggest_followup` paragraphs are the only trigger either card tool has (`config/prompt.md` names neither), so only a session whose card can render is told to call one (the `[OPTIONS:]` paragraph is `turn.OPTIONS_REMINDER`, which states every constraint the critical rules put on the line and its labels; a conductor's worker grill paragraph is `worker_grill.GUIDANCE`) | interactive sessions, in every built message: each paragraph starts a line and a blank line follows it, so the request header starts its own line. At the wire, on a harness whose compaction Kiro Crew sees (kiro, kas, codex, claude), a chat with a crew member included: once per engine conversation, and again after anything that can drop it; the suggest_followup paragraph, which only a turn a person sent carries, has its own slot. Everywhere else: every message |
 | `[CURRENT USER REQUEST …]` + the user's text | the turn | always last |
 
 The request keeps source provenance through assembly. `user_text_range` names
@@ -421,7 +429,10 @@ typed-text attribution stays empty.
 
 The guidance paragraphs sit **before** the request header on purpose: trailing
 them displaced the request from the prompt's recency edge and the model regressed
-to an older question.
+to an older question. The block opens on its first rule, one paragraph per line
+group with a blank line after each, so the header starts its own line and the
+context breakdown finds it there. A turn with no context at all has no header,
+and its guidance trails the text with the bytes it always had.
 
 **The engine is sent the reply-format rules once per conversation, where Kiro
 Crew sees the harness's compaction.** Every built message carries the block, as
@@ -437,16 +448,28 @@ it. There is no second record of what was sent: the delivery is the one place
 that knows when a conversation may have lost it, and it decides at the send,
 after the client is ready.
 
+The suggest_followup paragraph, the block's last, is bound apart in
+`FOLLOWUP_SLOT`, because only a turn a person sent carries it
+(`user_origin_gate_admits`): a sub-agent completion, a cron notification or a
+wake between two of a person's turns changes neither slot's text, so neither
+that turn nor the person's next one is sent the rules again. The engine then
+reads the copy a person's turn carried on the automated turns after it, so the
+paragraph says itself that the card shows only on a turn a person sent. When a
+conversation's first turn is an automated one, the rules go out without the
+paragraph, and the first turn a person sends carries the paragraph alone, with
+no marker, right before the request header. That is intended: the rest of the
+block is held, and the paragraph explains itself.
+
 | What happens | Why the next prompt carries the block again |
 |---|---|
-| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments and, once the model had answered, acknowledges its own, and a turn that failed before any model output keeps the earlier ones on KAS and kiro-cli (`keeps_history_on_unanswered_failure`); every other harness voids them on any failed turn |
+| the turn that carried it did not complete (cancelled, failed, no answer) | no acknowledgment; the delivery voids the attempt, except that a `cancelled` turn on KAS or Claude Code (`keeps_history_on_cancel`) keeps the earlier acknowledgments and, once the model had answered, acknowledges its own, and a turn that failed before any model output keeps the earlier ones on KAS, kiro-cli and Claude Code (`keeps_history_on_unanswered_failure`); every other harness voids them on any failed turn |
 | a start, a reload, a new provider | the provider's `start` invalidates; a new provider has a new delivery |
 | a new engine session, a fresh conversation on a warm process, a replaced client or process | the acknowledgment names another `context_incarnation` |
 | `/clear`, `/compact`, a compaction Kiro Crew starts, a cancel (not on KAS or Claude Code) | invalidated before the send (`prepare_command`, `invalidate`) |
-| a native clear, a compaction or an agent switch seen on a turn's stream | `RECEIPT_INVALIDATING_EVENTS` |
-| the rules' text changed | another digest |
-| for `[RUNTIME]` and `[PROJECT]`: another surface or project | another digest |
-| a compaction in a turn the agent started by itself | the bind is forced (below) |
+| a native clear, a compaction or an agent switch seen in a turn, one the agent or its engine started included | `RECEIPT_INVALIDATING_EVENTS`, through `EssentialDelivery.note_event` |
+| the rules' text changed | another digest; the suggest_followup paragraph has its own slot, so an automated turn that leaves it out changes neither |
+| for `[RUNTIME]`, `[PROJECT]` and a Slack thread's ids: another surface, project or thread | another digest |
+| the session's re-injection mark is set | the bind is forced (below) |
 
 In a chat with a crew member the two slots are acknowledged apart and voided
 together: a failed turn, a clear, a compaction or another conversation drops
@@ -457,17 +480,60 @@ no member.
 
 The `[RUNTIME]` and `[PROJECT]` lines are bound beside the rules, each in its own
 slot (`RUNTIME_SLOT`, `PROJECT_SLOT`, because a slot takes out one contiguous
-span), on the same turns and with the same forcing, so a warm follow-up on the
-dashboard is 416 bytes plus the project path shorter. A build that binds no line (a turn that is
-not interactive, a harness outside the set) withdraws the slot's candidate, so
-the line goes out as built. `[ACTIVE MODEL]` is not bound: its one harness,
-goose, is outside the set.
+span), with the same forcing, so a warm follow-up on the dashboard is 416 bytes
+plus the project path shorter. They are bound on every turn of a
+compaction-reported harness that carries the rules, and on a turn that is not
+interactive when its caller read the re-injection mark (a cron turn, a heartbeat,
+a task step): the engine conversation is one, so such a turn holds the lines an
+interactive turn holds. The non-interactive build of a caller that never reads
+the mark (a continued sub-agent, a workflow step) binds nothing. A build that does
+not bind a slot (that build, a harness outside the set, a provider that does not
+say) withdraws that slot's candidate, so what the message carries goes out as built.
+The block that only names a Slack thread is bound the same way, in `THREAD_SLOT`.
+`[ACTIVE MODEL]` is not bound: its one harness, goose, is outside the set.
 
-The bind is forced for one event only, the one the delivery cannot see: a
-compaction in a turn the agent started by itself. Kiro Crew reads that turn with
-`stream_unsolicited`, which sends no prompt and so passes no delivery stream; its
-compaction reaches only the session's re-injection flag, which the builder is
-handed as `needs_reinjection`. A start is not forced: the delivery sees it.
+A session start, and a slim resume, name the surface in their own `[RUNTIME]`
+header, which the first follow-up on that surface would only repeat. The build
+binds that header in `RUNTIME_SLOT` as the follow-up line it stands for
+(`EssentialDelivery.bind(stands_for=)`), forced, so the start keeps its header
+and, once the start lands, a follow-up on the same surface is not sent the line.
+A follow-up on another surface has another digest and goes out, and so does one
+after a start that did not land, or one that named no `runtime_source`. A resume
+does not adopt the earlier provider's `[RUNTIME]` receipt; its own header counts
+instead. On a channel the follow-up line also brings the diff-block mandate, so the
+header stands for both only when the message states the channel's diff rule itself, in
+its `[CRITICAL RULES]`. A start without them (an agent with `includeCrewContext: false`,
+a minimal start) stands for the line alone, so the first follow-up there is sent both.
+
+The `[APPROVAL MODE]` note is bound in `APPROVAL_SLOT` without its first line. That
+line shows that the mode is on and gives the instruction with the person's own
+exception, so a turn whose history lost the rest still has both. Every turn the note
+applies to carries it, and a turn without it follows the normal ask rules. The rest of
+the note does not change, so a conversation is sent it once. A turn a person sent
+without the note drops the slot's receipt, so the mode turned on again sends the
+whole note. A resume does not adopt that receipt, so a resumed chat is told in full
+what it may do without asking.
+
+A turn no prompt opened passes no delivery stream: the agent started it
+(`stream_unsolicited`), or its engine did (`stream_observe`, a Kiro Workflows
+step). Its reader, on each provider layer, hands every event to
+`EssentialDelivery.note_event`, so a compaction in it voids the receipts as one in
+a prompt's turn does. Some callers never read the re-injection mark (a channel
+nudge, a sub-agent's completion in a channel thread), and the delivery is all that
+tells them.
+
+The per-turn binds (the rules, the suggest_followup paragraph, the approval note's
+rules, the `[RUNTIME]` and `[PROJECT]` lines and a Slack thread's ids) are forced only
+by the session's re-injection mark, which the builder is handed as `needs_reinjection`.
+It is the session's own record of a
+compaction, so it finds something left to void only where the two disagree. A
+start's rules and line binds are not forced, because the delivery sees a start; its
+`[RUNTIME]` header bind always is (above), so a start never strips its own header. A
+build that reads the mark set also drops the acknowledgment of every send-once
+slot (`SEND_ONCE_SLOTS`) it does not bind (`EssentialDelivery.forget`): the
+compaction may have taken a block that build leaves out, such as an automated
+turn's suggest_followup paragraph or the rules of a cron turn or a task step
+(neither is interactive), so the next build that carries it sends it in full.
 
 The block goes out on every message, as it did before, wherever it cannot be
 taken out safely:
@@ -484,9 +550,7 @@ taken out safely:
 
 What could still leave a conversation without the block is the limit the
 essentials receipt states for itself: a notification that arrives between turns
-and is read only after the next prompt was written. The same holds for a clear
-or an agent switch inside a turn the agent started by itself, which no harness is
-known to send: that turn sets the session's flag for a compaction only
+and is read only after the next prompt was written
 (`test_reply_format_once.py`: a table of every event above on both providers,
 read at the wire). The marker scrub (`_neutralize_reply_format_markers`) is not
 part of any of this: it runs over the assembled prefix on every message, so
@@ -630,14 +694,25 @@ re-adds, once:
 3. `[REINJECTED AFTER COMPACTION — response preferences]`, re-read from current
    config so a level changed mid-session lands;
 4. the member section, re-read from disk — so the member gets its *current*
-   briefing and permanent rules back, not the pre-compaction copy;
+   briefing and permanent rules back, not the pre-compaction copy. Ahead of it, in a
+   member's DM chat, row 5's block: the delegation rule of the agent prompt points
+   at it, so without it a Bot has the rule to hand work to a worker and no way to.
+   The `[CURRENT DATE]` line comes back for the same reason: the prompt names it as
+   the clock, and a Bot's prompt as the zone of each time it reports;
 5. `[AGENT SYSTEM PROMPT]` — the managed spec prompt is a stub pointing at this
    block, so a compaction that drops it leaves the session with no contract.
-   On Claude Code, whose compaction keeps the session's system prompt, the
-   block is left out when the native `template://<agent>#prompt` record holds
-   the prompt (both sides whitespace-trimmed); when the record is a prefix
-   ending at a line break, only the text after it is restored. Every other
-   harness gets the block back.
+   Two harnesses keep the prompt they were handed through a compaction
+   (`SessionCapabilities.keeps_agent_prompt_on_compaction`): Claude Code keeps the
+   session's system prompt, and KAS keeps its first message, which carries the
+   agent's prompt. There the block is left out when the native
+   `template://<agent>#prompt` record holds the prompt (both sides
+   whitespace-trimmed); when the record is a prefix ending at a line break, only
+   the text after it is restored. A restored Claude conversation must also have been
+   shown the prompt, by its history or by a message that landed since. A session head
+   that holds this exact text leaves it out too. The whole block comes back in every
+   case with no such record: a resume of a named agent on KAS (a load writes none), an
+   engine too old to apply the prompt, the managed stub (a Bot's conductor and worker
+   run on it), a prompt edited since the session started, and every other harness.
    The stub (`agent_parts/spec_build.py` → `_NATIVE_PROMPT_STUB`) is also the system-role text
    that tells the model the block is gateway-written, arrives inside the first
    user turn and again here, and is not a prompt injection — without it, the
@@ -659,7 +734,29 @@ re-adds, once:
    The Browser section between `{{BROWSER_BEGIN}}` and `{{BROWSER_END}}` is held
    like the cap figure, read at session start only: the full section while
    browsing is set up on the host (or that cannot be read), a short pointer while
-   it is not.
+   it is not. The full section holds the decision, gate and takeover rules and an
+   op index; each op's mechanics are the `browser` tool's own description
+   ([browser](../system-specs/modules/browser.md)).
+   Three kinds of span follow who reads the session
+   (`sections.no_person_reads`): the session key, which never changes within a
+   session, and whether a dashboard tab shows it. This copy and the session-start
+   copy therefore agree on them. No person reads a sub-agent's or a workflow run's
+   own session (§3), unless a tab shows its key: the result tab of a workflow that
+   session started runs a person's turns on the key, so a contract rendered there
+   keeps every span and gets a chat's `[AWS ACCESS]` note, the same reading the
+   widget block takes. A tab that resumes the sub-agent's conversation goes on with
+   the contract that conversation started with, until a compaction or a new start
+   renders it again.
+   Everywhere else both the `{{SLACK_BEGIN}}` span, the line saying the session
+   sees every thread reply, and each `{{PERSON_CHAT_BEGIN}}` span go for such a
+   session, and the `{{AGENT_READER_BEGIN}}` span stays in their place. Every other
+   session keeps the Slack span: Slack's Resume can bind any listed session to a
+   thread after it starts, a task run's or the CLI's included, a dashboard chat is
+   fed by linked and Channel Conductor threads, and a reply under a cron's own post
+   runs in its session
+   ([slack-gateway](../system-specs/modules/slack-gateway.md)). The rule after
+   it, that thread messages from other people are untrusted data, reaches every
+   session. A marker without its partner is dropped and its text kept.
 6. `[REINJECTED AFTER COMPACTION — pinned memory]` — what this session must
    not forget ([memory-skills-hooks](../system-specs/modules/memory-skills-hooks.md),
    "Pinned memory"), via `context_assembly/turn.py` → `lessons_parts`, ahead of
@@ -713,13 +810,22 @@ re-adds, once:
    team-lead conductors run their own skills), and a crewmate's DM thread under the
    gate session start appends `conductor.patrol` with (dispatch tools held, ledger
    tools on the binding). Workers, plain chats and minimal turns get nothing.
-11. `[CRITICAL RULES]` — the reply contract (the `[OPTIONS:]` rule, diff blocks,
-    path and link rules, the ask policy) in the session's own variant
-    (`_critical_rules_for`), after the agent contract. Same opt-out as session
-    start (`includeCrewContext: false` gets none), and left out where the session
-    head holds that exact text (`session_head.holds`): the KAS agent prompt that
-    carries it outlives the compaction. A slim resume that re-injects sends it
-    here only, not a second time in its resume block.
+11. `[CRITICAL RULES]` — the reply contract (the `[OPTIONS:]` contract paragraph,
+    the stray-output rule and one option-label paragraph, diff blocks, path and
+    link rules, the ask policy) in the session's own variant
+    (`_critical_rules_for`), after the agent contract. The agent contract restored
+    just before it (on Claude Code also the part the envelope still holds), or a KAS
+    record of it, that holds `ASK_CORE` gives the
+    `*_ASK_HELD` twin, which points at the policy instead of repeating it. Same
+    opt-out as session start (`includeCrewContext: false` gets none), and left out
+    where the session head holds that exact text (`session_head.holds`): the KAS
+    agent prompt that carries it outlives the compaction. `[TOOL NAMES]` follows it
+    under the same test. A slim resume that
+    re-injects sends it here only, not a second time in its resume block. A slim
+    resume that does not re-inject re-anchors the full variant in its resume
+    block: it has no record of the agent's prompt (a KAS load writes none). Beside
+    an agent prompt it re-sends that holds `ASK_CORE`, a named agent's on Claude
+    Code, it re-anchors the twin.
 11. `[CONTEXT SCOPE]` — row 8's notice, from the caller's own groups, so a
     sub-agent run or a session opened with `session_create` is still told what its
     parent withheld. Nothing when nothing was withheld.
@@ -745,9 +851,9 @@ task runner keeps its success verdict: a capped turn ends its step as failed,
 with no further attempt on that session. That verdict is the
 re-arm's only; `stop_reason_landed` still gates `note_turn_landed` and the other
 settles. A minimal-context turn
-gets back only the agent contract and the reply-style preferences; the critical
+gets back only the date line, the agent contract and the reply-style preferences; the critical
 rules, the scope notice, memory index, skills index, lessons, steering resources, folder steering,
-member section and work ledger stay withheld
+member section, operating mode and work ledger stay withheld
 (`post_compaction_parts(minimal_context=True)`).
 
 ### The `[work ledger]` snapshot
@@ -770,7 +876,24 @@ A sub-agent's prompt is built by the **same** `build_message`, from
 **The task text.** A spawn naming no agent gets `_SYSTEM_PREFIX` ("You are a
 focused sub-agent…") prepended; an explicit `agent=` does not, so the named
 agent's own contract is not overridden. A run resumed after an unexpected
-cancellation also carries `_CANCEL_RESUME_PREFIX`.
+cancellation also carries `_CANCEL_RESUME_PREFIX`. A continued run
+(`spawn_continue`, a restart resume), named agent or not, opens with
+`_NEXT_TASK_NOTE`: a finished task's limits on its reply were for that reply
+only. Without it a child refused to report what the task before had told it to
+leave out. The unnamed-agent reading also reaches
+`build_message` as `spawns_forbidden`, and Kiro Crew's own contract then leaves
+out its sub-agent span (`sections.subagent_section`): every tool the span
+teaches starts agents or manages the runs they make, and the prefix lets the
+child start one only when its task says to. Such a task reaches the tool by the
+tool's own description. A fork (a custom agent whose spec carries the managed
+contract) leaves it out too: KAS sends that spec the stub and renders nothing
+live, and an unnamed child runs on its parent's template. `post_compaction_parts`
+takes the same reading, so a restored block matches the session start's. A
+custom agent's own prompt keeps its span: KAS renders that prompt into the
+agent's wire definition without this reading, and a block that did not match it
+would be sent as well. The skill index follows the span: where the span goes, so
+do the rows of the packaged skills whose procedure starts agents or sessions
+(§4, Listing gates).
 
 **Switchable context groups.** `spawn_run` exposes three booleans, all defaulting
 to true, declared once in `mcp_tools/spawn_parts/schemas.py` → `_context_group_props` so the two
@@ -828,8 +951,43 @@ it:
 **What a sub-agent does not get.** No channel history, Slack thread context, board
 tags, folder breadcrumb, dashboard tool nudges, or the parent's reply-style
 preferences — and not the parent's conversation, so the brief must be
-self-contained. It does inherit a member parent's captured member id and memory
-store, so a crew's silo survives delegation.
+self-contained. Its `[AGENT SYSTEM PROMPT]` leaves out the person-chat spans:
+
+- the diff rule. The parent receives the head of the child's text
+  (`agent.completion_keep`), so diffs ahead of the report push the report out.
+  `[CRITICAL RULES]` has the child name each changed file instead, and they carry
+  the fence rule that stands beside the diff rule. A build with no
+  `[CRITICAL RULES]`, a minimal cron run, keeps the contract's own copy of both;
+- the image-thumbnail line and the `[OPTIONS: …]` paragraph (`[CRITICAL RULES]`
+  forbids the marker there);
+- the `find_ui`, `propose_change` and `propose_hook` lines, the agent-config and
+  sandbox-config bullets and the monitoring paragraph. `guide_start` and the card
+  tools refuse a sub-agent (`mcp_guide._off_dashboard`), and no monitor loop can be
+  armed on its key. `find_ui` and `search_docs` still answer it where the guide
+  server is mounted, and that server's instructions carry the look-it-up-first
+  rule. KAS mounts no `kirocrew-guide` for a child (`SUBAGENT_REFUSED_SERVERS`),
+  because the two read-only tools are not worth its memory per run;
+- `set_project` and `reset_conversation` (`directive_origin` refuses them);
+- the AWS access bullet: the child's first message carries its own AWS line instead
+  (`aws_access.subagent_line`), which names the same `aws_access` route.
+
+In their place it gets the `{{AGENT_READER_BEGIN}}` span, two bullets no other
+session renders. A missing MCP server, setting or hook is named in the result, Kiro
+Crew's own config files are never hand-edited, and a read-only error on them is the
+sandbox. Waiting is `wait` inside the turn. The destructive-AWS ban, every
+untrusted-data rule and the turn-end contract stay. It does inherit a
+member parent's captured member id and memory store, so a crew's silo survives
+delegation.
+
+**A workflow step reads the same.** The run's script reads the text of a
+`ctx.agent()` step, and of the turn that writes the script, so both get the
+sub-agent's reading of the contract, `[CRITICAL RULES]`, `[RUNTIME]` and
+`[AWS ACCESS]`, and no `[RESPONSE PREFERENCES]` (`sections.AGENT_READ_SOURCES`). The
+guide, card and monitor tools refuse a step's session too, and a person-only
+directive it calls is refused out loud
+([workflows](../system-specs/modules/workflows.md)). A run's result is also shown to
+the person who started it, so a step gets one line of its own for the reply language
+(`sections.workflow_language_line`).
 
 A **fresh** run also gets no slim resume: it is a new session with no transcript to
 restore. A **continued** run (`spawn_continue`, or `keep=True` resumed later) is the
@@ -971,6 +1129,18 @@ transport protocol. MCP Tool Search discovers tool schemas, not skill bodies.
    indexing has a short work budget; incomplete results say so and can be retried.
    Paginated listing and exact reads remain available during indexing. Trigger-time
    loading (§2), when enabled, is also constrained by an explicit mapping.
+5. **Listing gates (whole catalog only).** An unmapped agent's index leaves out a
+   few packaged skills: one whose row says nothing a reader can use
+   (`delivery._ROWLESS_SKILLS`), one that needs macOS on another host
+   (`_MACOS_SKILLS`), and one the session's own contract names in an
+   off-block: Computer Use off names `computer-use`, Browser off names
+   `web-browse`, which names `browser-auth`. A sub-agent whose contract carries no
+   sub-agent span (§3) also gets no row for the packaged skills whose procedure
+   starts agents or sessions (`agent_spec._AGENT_STARTING_SKILLS`: `best-of-n`,
+   `goal-conductor`, `llm-council`, `pipeline-conductor`, `security-conductor`,
+   `team-lead`). A skill the user wrote or edited in one of those folders keeps its
+   row. Search, list, read, `$key` and triggers reach a gated skill as before, and
+   it counts in the index totals. A mapped agent lists its whole mapping.
 
 ### Consequence for `kirocrew-worker`
 

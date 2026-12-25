@@ -3236,7 +3236,13 @@ archived instead of being permanently deleted:
 - **Retention**: configurable via `session.archive_retention_days` (default 30
   days; `-1` or `null` disables cleanup so the user manages deletion manually).
   `_cleanup_old_archives()` reads the value from config when called with no
-  explicit `retention_days`, and is rate-limited to once per hour. Session
+  explicit `retention_days`, and is rate-limited to once per hour. While
+  `config.json` or `config.local.json` does not read or parse (a link whose target
+  is gone included), or the load raises, the
+  value reads as `-1` (`config.unparsed.read_as_defaults`): the defaults' 30
+  may stand in for an owner's `-1`, so no expired segment and no crew log is
+  deleted (a deleted chat's staged segments still go), and the first sweep after
+  the file is fixed catches up. Session
   search reads the `rotate` segments, and every search cache is keyed on the
   live file, which retention does not touch, so the sweep deletes segments
   through `history_archive_text.remove_expired_segments`, one chat at a time
@@ -3334,6 +3340,8 @@ this one changed, and the failure is silent and destructive: the pairing misses,
 and a caller deleting "the session" removes one half and leaves the other behind.
 
 - `set_title(key, title)` — persists a title into the session's metadata line (first line of JSONL)
+
+Each writer of a stored title (`update_metadata`, `update_metadata_if`, the dashboard slot save) then calls `session_names.title_stored`, and the chat's running session, on a harness that takes its name from Crew, reads the stored title and is renamed when it is another ([claude-code-provider](claude-code-provider.md), *The adapter's session title*). It never fails the write.
 
 ### A Bot's own DM thread is never auto-titled
 
@@ -3858,7 +3866,8 @@ spent allowance, such as Kiro's overage limit) or `throttle` (a rate limit),
 environment backoff (`_CONSOLIDATION_BACKOFF_BASE_SECS` doubling, capped at
 `_CONSOLIDATION_BACKOFF_MAX_SECS`, 24 h) and keeps its attempt count, so a quota
 outage of any length abandons nothing; the span is retried once the limit lifts.
-Every other billed failure still counts.
+Every other billed failure still counts, a reply cut at `max_tokens` or
+`max_turn_requests` included: it is a failed attempt, never a parsed answer.
 
 **An abandoned span is announced.** When a failed attempt reaches
 `_CONSOLIDATION_MAX_ATTEMPTS`, the abandon path logs a WARNING, marks the
@@ -4070,8 +4079,12 @@ wall-clock corrections cannot expire a working lease; no wall-clock stamp is
 written. `_CONSOLIDATION_LEASE_CEILING_SECS` (1 h) bounds silence between
 heartbeats. Every writer stamps the monotonic heartbeat, so a record without a
 readable finite one is malformed and reads as free, like a record without a
-PID. A future monotonic stamp with inconclusive identity is retained until its
-clock catches up. The ceiling
+PID. A stamp more than one ceiling ahead of the current monotonic clock was
+written in an earlier boot (one boot shares one clock), so it reads as free
+unless the stored incarnation matches the live one (the same process, its clock
+offset, such as by a Linux time namespace); a smaller future lead with inconclusive identity
+is retained, since it may be another interpreter's clock source. After a restart
+a stale lease therefore excludes peers for at most two ceilings. The ceiling
 is not a timeout for the pass — expiry stops excluding peers; a subsequent
 renewal detects a replacement claim and cancels the old holder.
 

@@ -360,6 +360,88 @@ def test_lookup_reads_the_second_layout_and_falls_back_for_shared_keys() -> None
     assert km.lookup(XK_CYRILLIC_EF, group=0) is None
 
 
+@pytest.mark.parametrize(
+    ("keysym", "char"),
+    [
+        (0x1A3, "\u0141"),  # Lstroke
+        (0x1B9, "\u0161"),  # scaron
+        (0x1EC, "\u011b"),  # ecaron
+        (0x1F8, "\u0159"),  # rcaron
+        (0x2B9, "\u0131"),  # idotless
+        (0x2BB, "\u011f"),  # gbreve
+        (0x3BA, "\u0113"),  # emacron
+        (0x4B1, "\u30a2"),  # kana_A
+        (0x4DC, "\u30ef"),  # kana_WA
+        (0x4DD, "\u30f3"),  # kana_N
+        (0x4DF, "\u309c"),  # semivoicedsound
+        (0x5C7, "\u0627"),  # Arabic_alef
+        (0x5F2, "\u0652"),  # Arabic_sukun
+        (0x6A3, "\u0451"),  # Cyrillic_io
+        (0x6A7, "\u0457"),  # Ukrainian_yi
+        (0x6AD, "\u0491"),  # Ukrainian_ghe_with_upturn
+        (0x6AF, "\u045f"),  # Cyrillic_dzhe
+        (0x6B0, "\u2116"),  # numerosign
+        (0x6B3, "\u0401"),  # Cyrillic_IO
+        (0x6BF, "\u040f"),  # Cyrillic_DZHE
+        (0x6C0, "\u044e"),  # Cyrillic_yu
+        (XK_CYRILLIC_EF, "\u0444"),
+        (XK_CYRILLIC_EF_UPPER, "\u0424"),
+        (0x6FF, "\u042a"),  # Cyrillic_HARDSIGN
+        (0x7AB, "\u038f"),  # Greek_OMEGAaccent
+        (0x7AF, "\u2015"),  # Greek_horizbar
+        (0x7B1, "\u03ac"),  # Greek_alphaaccent
+        (0x7BB, "\u03ce"),  # Greek_omegaaccent
+        (0x7D2, "\u03a3"),  # Greek_SIGMA
+        (0x7D4, "\u03a4"),  # Greek_TAU
+        (0x7E1, "\u03b1"),  # Greek_alpha
+        (0x7F2, "\u03c3"),  # Greek_sigma
+        (0x7F3, "\u03c2"),  # Greek_finalsmallsigma
+        (0x7F9, "\u03c9"),  # Greek_omega
+        (0x8B0, "\u23ac"),  # rightmiddlecurlybrace
+        (0x8C5, "\u2207"),  # nabla
+        (0x8C9, "\u2243"),  # similarequal
+        (0x8D6, "\u221a"),  # radical
+        (0x8DF, "\u2228"),  # logicalor
+        (0x8F6, "\u0192"),  # function
+        (0x8FE, "\u2193"),  # downarrow
+        (0xAAA, "\u2013"),  # endash
+        (0xAAE, "\u2026"),  # ellipsis
+        (0xABB, "\u2012"),  # figdash
+        (0xAC9, "\u2122"),  # trademark
+        (0xACF, "\u25af"),  # emopenrectangle
+        (0xAD9, "\u271d"),  # latincross
+        (0xAE6, "\u2022"),  # enfilledcircbullet
+        (0xAF1, "\u2020"),  # dagger
+        (0xAFE, "\u201e"),  # doublelowquotemark
+        (0xCE0, "\u05d0"),  # hebrew_aleph
+        (0xDA1, "\u0e01"),  # Thai_kokai
+        (0x13BD, "\u0153"),  # oe
+        (0x20AC, "\u20ac"),  # EuroSign
+    ],
+)
+def test_lookup_finds_a_character_the_map_lists_by_its_legacy_keysym(
+    keysym: int, char: str
+) -> None:
+    km = xi.Keymap(min_keycode=8, max_keycode=8, per_keycode=2, keysyms=(keysym, 0x21))
+    wanted = xi.char_keysym(char)
+    assert wanted is not None
+    assert km.lookup(wanted) == (8, False)
+    assert km.lookup(keysym) == (8, False)
+
+
+def test_legacy_keysyms_leave_every_other_keysym_alone() -> None:
+    assert not set(xi._LEGACY_KEYSYMS) & set(xi.KEYSYMS.values())
+    # One legacy keysym a character, and none for a Latin-1 one.
+    assert len(set(xi._LEGACY_KEYSYMS.values())) == len(xi._LEGACY_KEYSYMS)
+    assert min(xi._LEGACY_KEYSYMS.values()) > 0x010000FF
+
+
+def test_lookup_fills_a_lone_legacy_letter_with_its_capital() -> None:
+    km = xi.Keymap(min_keycode=8, max_keycode=8, per_keycode=2, keysyms=(XK_CYRILLIC_EF, 0))
+    assert km.lookup(0x01000444) == (8, False)
+    assert km.lookup(0x01000424) == (8, True)
+
+
 def test_lookup_keypad_follows_num_lock() -> None:
     km = us_keymap()
     assert km.lookup(XK_KP_1) == (87, True)
@@ -1132,6 +1214,21 @@ def test_type_chars_holds_shift_only_for_the_character_that_needs_it(
     ]  # fmt: skip
     assert display.held_keys == set()
     assert display.modifiers == 0
+
+
+def test_type_chars_types_letters_the_active_layout_lists_by_legacy_keysym(
+    display: FakeDisplay, server: FakeXServer, conn: xw.X11Connection
+) -> None:
+    track_modifiers(server, display)
+    display.set_keysyms(12, 0x1B9, 0x33)  # A Czech number-row key: scaron, 3.
+    display.modifiers = 1 << 13
+    assert type_text(conn, "\u0444\u0424\u0161") == 3
+    p, r = xw.KEY_PRESS, xw.KEY_RELEASE
+    assert key_events(display) == [
+        (p, 38), (r, 38),
+        (p, 50), (p, 38), (r, 38), (r, 50),
+        (p, 12), (r, 12),
+    ]  # fmt: skip
 
 
 def test_type_chars_sends_return_and_tab_for_line_feed_and_tab(

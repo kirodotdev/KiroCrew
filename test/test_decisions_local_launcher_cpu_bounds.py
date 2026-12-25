@@ -31,6 +31,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.decisions import local_models
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 _SERVERS = Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "decisions" / "local_servers"
@@ -79,6 +80,10 @@ def _statement_index(tree: ast.Module, needle: str) -> int:
         if needle in ast.unparse(node):
             return i
     raise AssertionError(f"launcher has no module-level statement containing {needle!r}")
+
+
+def _names(node: ast.AST, ctx: type | tuple[type, ...]) -> set[str]:
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ctx)}
 
 
 @pytest.mark.parametrize("launcher", [_PLUMB, _LAYA, _STRANDS], ids=lambda p: p.stem)
@@ -767,3 +772,78 @@ def test_module_constants_match_the_strands_launcher() -> None:
         assert "QUEUE_WAIT_SECS = 1.0" in launcher.read_text(encoding="utf-8")
     # Laya's read-ahead refuses only what Laya itself would (its MAX_BODY_BYTES).
     assert "_BODY_AHEAD_MAX_BYTES = 2 * 1024 * 1024" in _LAYA.read_text(encoding="utf-8")
+
+
+def _module_constant(path: Path, name: str) -> Any:
+    for node in _tree(path).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"{path.name} has no module-level {name}")
+
+
+def test_laya_answers_eleven_or_more_options_at_temperature_one() -> None:
+    assert _module_constant(_LAYA, "CHOICE_11_PLUS_TEMPERATURE") == 1.0
+    lock = (_SERVERS / "laya.requirements.txt").read_text(encoding="utf-8").splitlines()
+    assert "laya==0.3.22" in lock, "laya bumped: recheck that it reads choice:11+ per request"
+    assert (
+        local_models.get("laya").revision == "55cf4c4ebb4ebe31b2550e8bdf3bd21b99753851"
+    ), "checkpoint bumped: recheck its shipped choice:11+ temperature"
+    namespace: dict = {"Any": Any, "CHOICE_11_PLUS_TEMPERATURE": 1.0}
+    set_temperature = _load(_LAYA, {"_set_choice_11_plus_temperature"}, namespace)[
+        "_set_choice_11_plus_temperature"
+    ]
+    shipped = {
+        "choice:3-5": 1.7601518630981445,
+        "choice:6-10": 1.0000158548355103,
+        "score:3-5": 1.2514300346374512,
+        "noul:2": 1.983399510383606,
+        "choice:11+": 0.5,
+        "choice:2": 1.9063563346862793,
+    }
+    agent = SimpleNamespace(temperature_by_options=dict(shipped))
+
+    set_temperature(agent)
+
+    assert agent.temperature_by_options == {**shipped, "choice:11+": 1.0}
+
+
+def test_laya_launcher_sets_the_temperature_before_it_serves() -> None:
+    tree = _tree(_LAYA)
+    app = _statement_index(tree, "create_app(router)")
+    applied = _statement_index(tree, "_set_choice_11_plus_temperature(router.load(")
+    serve = _statement_index(tree, "uvicorn.run(")
+    read_back = _statement_index(
+        tree, "router.load('english').temperature_by_options['choice:11+']"
+    )
+    logged = _statement_index(tree, "laya choice:11+ temperature=")
+    assert (
+        app < applied < read_back < logged < serve
+    ), "set, read back and log the temperature after create_app and before uvicorn.run"
+    assert "_set_choice_11_plus_temperature(router.load('english'))" in ast.unparse(
+        tree.body[applied]
+    )
+    assert "file=sys.stderr" in ast.unparse(tree.body[logged])
+    stmt = tree.body[read_back]
+    assert isinstance(stmt, (ast.Assign, ast.AnnAssign)), "read-back must bind a name"
+    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+    assert len(targets) == 1 and isinstance(targets[0], ast.Name), "read-back must bind one name"
+    served = targets[0].id
+    assert (
+        ast.unparse(stmt.value) == "router.load('english').temperature_by_options['choice:11+']"
+    ), "read-back must be the bare served value"
+    rebinds = (ast.Store, ast.Del)
+    assert served in _names(tree.body[logged], ast.Load), "the log must print the read-back"
+    assert not any(
+        served in _names(n, rebinds) for n in tree.body[read_back + 1 : logged]
+    ), "the read-back is rebound before the log"
+    between = tree.body[applied + 1 : serve]
+    assert not any(
+        {"app", "router"} & _names(n, rebinds) for n in between
+    ), "app or router is rebound before uvicorn.run"
+    assert not any(
+        "router" in _names(n, ast.Load)
+        for i, n in enumerate(between, applied + 1)
+        if i != read_back
+    ), "router is used after the setter outside the read-back"

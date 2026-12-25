@@ -118,6 +118,7 @@ from kiro_crew.context_management import (
     apply_completion_keep,
     evict_completed_agents,
 )
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.dashboard.side_readonly_spec import readonly_base_name
 from kiro_crew.effort import effort_settings_key, model_supports_effort
 from kiro_crew.executors import maintenance_executor, subprocess_executor
@@ -401,6 +402,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     _MAX_CONCURRENT,
     _MAX_CREDITS,
     _MAX_SPAWN_DEPTH,
+    _NEXT_TASK_NOTE,
     _ON_DONE_TIMEOUT,
     _PRESSURE_EPISODE_MAX_GAP_SECS,
     _PRESSURE_HOLD_PRUNE_FACTOR,
@@ -782,6 +784,7 @@ _COMPONENT_GLOBAL_BINDINGS = (
     redact_credentials,
     redact_exfiltration_urls,
     run_in_embed_pool,
+    cut_head,
     sel,
     settle_delivered_batch,
     single_completion_meta,

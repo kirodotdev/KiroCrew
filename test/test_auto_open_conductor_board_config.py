@@ -36,7 +36,7 @@ def test_a_config_that_never_sets_it_loads_on(cfg_file):
 
 
 def test_off_round_trips_through_save_and_load(cfg_file):
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     setattr(cfg.dashboard, FIELD, False)
     cfg.save()
 

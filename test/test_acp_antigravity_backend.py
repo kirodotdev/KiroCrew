@@ -309,6 +309,32 @@ def test_antigravity_probe_does_not_replace_the_spawn_cache(
     assert backend_install._probe_antigravity().restart_required is True
 
 
+def test_a_moved_antigravity_pair_is_resolved_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def pair(folder: Path) -> AntigravityResolution:
+        return AntigravityResolution(str(folder / "server"), str(folder / "helper"), "")
+
+    for name in ("server", "helper"):
+        (tmp_path / name).write_bytes(b"x")
+    stale, moved = pair(tmp_path / "gone"), pair(tmp_path)
+    found = [AntigravityResolution(None, None, ""), moved]
+    monkeypatch.setattr(antigravity_mod, "_cache", stale)
+    monkeypatch.setattr(antigravity_mod, "_resolve_antigravity_runtime", lambda: found.pop(0))
+
+    # A miss is this spawn's answer only: cached, it would outlive the reinstall.
+    assert resolve_antigravity_runtime().server is None
+    assert antigravity_mod.antigravity_cached_resolution() is stale
+    assert resolve_antigravity_runtime() is moved
+    assert resolve_antigravity_runtime() is moved
+    assert not found
+
+    # Half a pair is a cached miss, which waits for Check again even when its file is gone.
+    half = AntigravityResolution(stale.server, None, "")
+    monkeypatch.setattr(antigravity_mod, "_cache", half)
+    assert resolve_antigravity_runtime() is half
+
+
 def test_antigravity_recheck_fences_a_resolution_already_in_flight(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

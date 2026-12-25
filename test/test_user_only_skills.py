@@ -26,7 +26,14 @@ from kiro_crew import agent as agent_mod
 from kiro_crew import skill_trust
 from kiro_crew import skills as skills_mod
 from kiro_crew.acp import kas_skill_scope
-from kiro_crew.acp.kas_user_only_skills import user_only_names
+from kiro_crew.acp.harness.kas import KasHarness
+from kiro_crew.acp.kas_engine_subagent_target import KAS_HELPER_AGENT
+from kiro_crew.acp.kas_engine_subagents import KAS_SUBAGENTS_PREVIEW
+from kiro_crew.acp.kas_user_only_skills import (
+    as_subagent_parent,
+    session_reach,
+    user_only_names,
+)
 from kiro_crew.agent_discovery import session_skill_globs
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
@@ -530,7 +537,7 @@ def test_the_session_folder_decides_what_crew_reads(monkeypatch, kas_skill_home)
     session = home.checkout.parent / "session"
     session.mkdir()
     (home.checkout / "marker").mkdir()  # only the runtime's folder has it
-    reach = kas_skill_scope.session_reach(
+    reach = session_reach(
         "kirocrew-worker",
         {"tools": ["*"], **CORE},
         agents_dir=paths_mod.kiro_agents_dir(),
@@ -561,7 +568,7 @@ async def test_a_skill_the_turn_leaves_out_stays_with_kas(
         "permissions": {"rules": [allow]},
     }
     _kas_agent("mapped", spec)
-    reach = kas_skill_scope.session_reach(
+    reach = session_reach(
         "mapped",
         {"name": "mapped", **CORE, **spec},
         agents_dir=paths_mod.kiro_agents_dir(),
@@ -594,7 +601,7 @@ def test_kas_loses_a_skill_only_where_the_turn_finds_it(
     )
     found = bool(turn.resolve_dollar_skills("$held", home.checkout, only=only))
 
-    reach = kas_skill_scope.session_reach(
+    reach = session_reach(
         agent,
         spec,
         agents_dir=paths_mod.kiro_agents_dir(),
@@ -675,6 +682,53 @@ async def test_a_switch_off_outside_the_agent_leaves_the_skill_to_kas(
     assert ("handoff" not in offered) is hidden
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mount", ["listed", "own", "helper"])
+async def test_an_agent_kas_runs_inside_a_session_keeps_the_skill(
+    monkeypatch, kas_skill_home, mount  # noqa: F811
+):
+    """Such an agent has no ``skill_search`` of its own scope: a listed one is answered in
+    its parent's, and the two kinds the default agent mounts have no Crew server. KAS refuses
+    such an agent what either entry denies, so the parent keeps the skill too. A deny the
+    parent's author wrote stays."""
+    home = kas_skill_home
+    _in_catalog(monkeypatch, home)
+    home.skill("handoff", FLAG)
+    home.skill("barred", "")
+    parent = "lead" if mount == "listed" else "kirocrew"
+    child = KAS_HELPER_AGENT if mount == "helper" else "poet"
+    resources = [f"skill://{home.skills}/*/SKILL.md"]
+    _kas_agent("poet", {"tools": ["*"], "resources": resources})
+    barred = {"capability": "skill", "match": ["barred"], "effect": "deny"}
+    spec: dict[str, Any] = {"tools": ["*"], "permissions": {"rules": [barred]}}
+    if mount == "listed":
+        spec["resources"] = resources
+        spec["toolsSettings"] = {"subagent": {"availableAgents": ["poet"]}}
+    _kas_agent(parent, spec)
+    if mount != "listed":
+        KiroCrewConfig.load().dashboard.feature_previews = {KAS_SUBAGENTS_PREVIEW: True}
+
+    extras = await KasHarness().session_extras(
+        parent, work_dir=str(home.checkout), session_key="dashboard:t1"
+    )
+    entries = {entry["id"]: entry for entry in extras.custom_agents}
+
+    assert kas_offers(home, entries[parent]) == {"handoff"}
+    assert "handoff" in kas_offers(home, entries[child])
+
+
+def test_only_crews_own_skill_rules_give_way_beside_sub_agents():
+    deny = {"capability": "skill", "match": ["held"], "effect": "deny"}
+    shell = {"capability": "shell", "match": ["rm *"], "effect": "deny"}
+    entry = {"id": "kirocrew", "permissions": {"mode": "x", "rules": [deny, shell, deny]}}
+
+    seen = as_subagent_parent(entry, (deny,), ((), ("skill:///copy/SKILL.md",)))
+
+    assert seen["permissions"] == {"mode": "x", "rules": [deny, shell]}
+    assert seen["resources"] == ["skill:///copy/SKILL.md"]
+    assert as_subagent_parent(entry, (deny,), ((deny,), ())) is entry
+
+
 @pytest.mark.parametrize("mapped", ["summary", "handoff"])
 def test_a_project_agent_of_the_same_name_can_leave_the_skill_to_kas(
     monkeypatch, kas_skill_home, mapped  # noqa: F811
@@ -719,9 +773,14 @@ async def test_a_hidden_skill_kas_refuses_does_not_free_the_name(
     assert rule["match"] == ["shared"]
 
 
-@pytest.mark.parametrize(("size", "delivered"), [(98_000, True), (99_500, False)])
-def test_a_body_too_large_to_load_whole_is_not_delivered(tmp_path, size, delivered):
-    _create_skill(tmp_path / "own", "held", HELD.format("held", FLAG) + "x" * size)
+@pytest.mark.parametrize(
+    ("line", "count", "delivered"),
+    [(1_000, 98, True), (1_000, 100, False), (27_000, 1, True), (29_000, 1, False)],
+)
+def test_a_body_crew_cannot_deliver_whole_is_not_delivered(tmp_path, line, count, delivered):
+    """By its size for ``$name``, or by one line for a KAS page, which holds whole lines."""
+    body = ("x" * (line - 1) + "\n") * count
+    _create_skill(tmp_path / "own", "held", HELD.format("held", FLAG) + body)
 
     files = readable_user_only_files(None, [str(tmp_path / "own" / "*" / "SKILL.md")])
 

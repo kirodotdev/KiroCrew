@@ -1,5 +1,6 @@
 """Readers for the steer requests: ``_session/steering`` (whether it is advertised, and
-its answer) and the goose frames its own steer request depends on.
+its answer), claude-agent-acp's prompt queue, and the goose frames its own steer
+request depends on.
 
 ``acp/types.py`` re-exports them, which is the import path callers use.
 """
@@ -48,6 +49,19 @@ def steering_advertised(init_resp: object) -> bool:
     meta = init_resp.get("_meta") if isinstance(init_resp, dict) else None
     steering = meta.get("steering") if isinstance(meta, dict) else None
     return isinstance(steering, dict) and steering.get("supported") is True
+
+
+def prompt_queueing_advertised(init_resp: object) -> bool:
+    """Whether an ``initialize`` result advertises claude-agent-acp's prompt queue.
+
+    claude-agent-acp advertises ``agentCapabilities._meta.claudeCode.promptQueueing``:
+    a ``session/prompt`` sent while a turn runs is queued for Claude Code instead
+    of refused. Only a literal ``true`` counts.
+    """
+    caps = init_resp.get("agentCapabilities") if isinstance(init_resp, dict) else None
+    meta = caps.get("_meta") if isinstance(caps, dict) else None
+    claude = meta.get("claudeCode") if isinstance(meta, dict) else None
+    return isinstance(claude, dict) and claude.get("promptQueueing") is True
 
 
 def goose_announced_run(params: object) -> tuple[bool, str | None]:
@@ -138,12 +152,26 @@ class ClaudeSteerRuns:
         #: How many frames of output Claude's own cycle has sent, as :meth:`observe`
         #: judges them: a sub-agent's or a Workflow agent's tool call does not count.
         self.own_output = 0
+        #: The receipt judged last (:meth:`judge`), with whether its steer was read.
+        self._verdict: tuple[object, bool] | None = None
 
     def start_turn(self, workflows: TurnWorkflows) -> None:
         """Start a turn with nothing noted; *workflows* is what its tool calls are
         judged by (:meth:`observe`)."""
         self.reset()
+        self._verdict = None
         self._workflows = workflows
+
+    def judge(self, receipt: object, read: bool) -> None:
+        """Note whether the steer *receipt* reports was read, for a receipt that can
+        still be held (``failure_text_hold.hold_read_receipts``). One is kept: a
+        receipt judged while its turn goes on is sent again at once, which settles it."""
+        self._verdict = (receipt, read)
+
+    def verdict(self, receipt: object) -> bool | None:
+        """What :meth:`judge` noted for *receipt*, or None for one not judged last."""
+        judged = self._verdict
+        return judged[1] if judged is not None and judged[0] is receipt else None
 
     def landed(self, wrapped: str) -> None:
         """Note an ``injected`` answer for *wrapped*, read at this point of the turn."""

@@ -1120,6 +1120,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.chat_tags_vocabulary import (  # noqa: F401
         _audit_tag_update_denied,
         _project_agent_tag,
+        _refuse_non_owner_session,
         api_chat_tag_adopt,
         api_chat_tag_create,
         api_chat_tag_delete,

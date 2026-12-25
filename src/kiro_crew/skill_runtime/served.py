@@ -72,7 +72,8 @@ def _delivered(loader: SkillsLoader, project_dir: str | None, only: list[str] | 
 
     Each one is read, because a listed skill can still be refused: by its size, its key or
     its ``repo_scope``. One over the size ``$name`` loads whole does not count: only an agent
-    with ``skill_search`` could page it. Nor does one that no ``$`` token starts.
+    with ``skill_search`` could page it. Nor does one with a line longer than a KAS page,
+    which holds whole lines only, or one that no ``$`` token starts.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this package
     from kiro_crew import skills_body_reads
@@ -104,6 +105,10 @@ def _delivered(loader: SkillsLoader, project_dir: str | None, only: list[str] | 
                     sk.PROJECT_SKILL_BODY_CAP if entry.project_root else sk.PINNED_SKILL_BODIES_CAP
                 ),
             )
-            if read.content is not None:
+            line_bound = skills_body_reads.kas_read_capacity(entry.key, sk.PINNED_SKILL_BODIES_CAP)
+            if read.content is not None and all(
+                len(line.encode("utf-8")) <= line_bound
+                for line in read.content.splitlines(keepends=True)
+            ):
                 readable.add(os.path.realpath(entry.path))
     return readable

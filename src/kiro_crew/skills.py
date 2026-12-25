@@ -27,6 +27,7 @@ import stat
 import sys as _sys
 import threading
 from collections import OrderedDict
+from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable, Iterator, Literal, NamedTuple
@@ -98,6 +99,7 @@ from kiro_crew.skill_runtime import catalog as _catalog
 from kiro_crew.skill_runtime import delivery as _delivery
 from kiro_crew.skill_runtime import listing as _listing
 from kiro_crew.skill_runtime import read_credit as _read_credit
+from kiro_crew.skill_runtime import scoped_memo as _scoped_memo
 from kiro_crew.skill_runtime import search as _search
 from kiro_crew.skill_runtime import served as _served  # noqa: F401
 from kiro_crew.skill_runtime import shared_walk as _shared_walk  # noqa: F401
@@ -331,6 +333,25 @@ _DOLLAR_SKILL_PATTERN = re.compile(r"(?<![\w$])\$([a-z0-9][a-z0-9/_-]*)")
 _MAX_DOLLAR_SKILLS = 5
 
 
+def prune_pending_by_ttl(loader: SkillsLoader) -> int:
+    """Prune *loader*'s pending queue by ``skills.pending_ttl_days``, read from config here.
+
+    Returns the count pruned. Removes nothing while the load stands in for a ``config.json``
+    or ``config.local.json`` that did not read or parse
+    (:func:`kiro_crew.config.unparsed.read_as_defaults`): the owner may keep candidates
+    longer than the TTL such a load holds, so none leaves by age on it; the next call
+    on an unmarked load prunes by the configured TTL as before.
+    """
+    # Deferred so importing this module does not load ``kiro_crew.config.unparsed``.
+    from kiro_crew.config.unparsed import read_as_defaults
+
+    cfg = KiroCrewConfig.load()
+    if read_as_defaults(cfg):
+        logger.info("pending skills: a config file does not read or parse, pruning nothing")
+        return 0
+    return loader.prune_pending(cfg.skills.pending_ttl_days)
+
+
 class SkillContextCapacityError(ValueError):
     """Required instructions cannot fit; never silently cut a required skill."""
 
@@ -474,6 +495,9 @@ class SkillsLoader:
             int,
             tuple[list[tuple[str, Path, str | None]], tuple[frozenset[str], frozenset[str]], list],
         ] = {}
+        #: ``id(catalog list) -> what skill scoping keeps for it``; see
+        #: ``skill_runtime.scoped_memo``.
+        self._scoped_memo: dict[int, _scoped_memo.ScopedListMemo] = {}
         #: ``(path, fingerprint) -> resolves into a shipped root``; see
         #: ``skills_selection._is_user_authored``.
         self._shipped_root_memo: dict[tuple[str, str], bool] = {}
@@ -1322,6 +1346,7 @@ class SkillsLoader:
         discovery_only: bool = False,
         required_parts_out: list[str] | None = None,
         index_counts_out: dict[str, int] | None = None,
+        unlisted: Collection[str] = (),
     ) -> str:
         """Build a bounded directory over the agent's resolved available set.
 
@@ -1339,6 +1364,7 @@ class SkillsLoader:
             discovery_only=discovery_only,
             required_parts_out=required_parts_out,
             index_counts_out=index_counts_out,
+            unlisted=unlisted,
         )
 
     def _legacy_context(

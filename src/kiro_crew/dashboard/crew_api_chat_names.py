@@ -25,6 +25,10 @@ EDIT_OPERATION_ID: Final = "patch_v1_crew_chats_chat_id"
 ITEMS_PATH: Final = "/v1/crew/chats/{chat_id}/items"
 #: The OpenAPI ``operationId`` of that path's ``GET``.
 ITEMS_OPERATION_ID: Final = "get_v1_crew_chats_chat_id_items"
+#: The path a message is sent to one chat with (``crew_api_chat_send``), the machine owner only.
+MESSAGES_PATH: Final = "/v1/crew/chats/{chat_id}/messages"
+#: The OpenAPI ``operationId`` of that path's ``POST``.
+MESSAGES_OPERATION_ID: Final = "post_v1_crew_chats_chat_id_messages"
 #: The scope a delegated credential needs to call it.
 SCOPE: Final = "chats:list"
 #: The OpenAPI schema of one row.

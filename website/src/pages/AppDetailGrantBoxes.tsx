@@ -181,7 +181,7 @@ export function SlackStaged() {
 export function PodsStaged() {
   return (
     <div className="text-[13px]" data-testid="pods-staged">
-      {i18nT('pages.appDetailPage.grants_reconsent_pods')} {i18nT('pages.appDetailPage.grants_reconsent_pods_lifecycle')}
+      {i18nT('pages.appDetailPage.grants_reconsent_pods')} {i18nT('pages.appDetailPage.grants_reconsent_pods_lifecycle')} {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
     </div>
   )
 }

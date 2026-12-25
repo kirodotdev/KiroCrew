@@ -224,7 +224,8 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
         ),
         "apps/app_redaction.py": (
             "redacted_for_app: the output of a gh command the gateway ran for an app, the "
-            "reply an app's agent turn hands back, a pooled turn's tool title and a pull "
+            "reply an app's agent turn hands back, the error a failed one raises, a pooled "
+            "turn's tool title and a pull "
             "request an app reads through ctx.source go to the app's own code, never the "
             "owner alone"
         ),

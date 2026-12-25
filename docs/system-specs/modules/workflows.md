@@ -268,6 +268,15 @@ first turn, `withhold` builds with `CHILD_GROUPS_WITHOUT_MEMORY`. Only a `True` 
 fingerprint. Memory is injected when a session starts, so a named `session=` is scoped
 to it (`<name>#memory`, after any `@<backend>`). The author turn always loads memory.
 
+A step's text goes to the script, and the author turn's to the runner, so both
+sessions read the rules a sub-agent reads (`sections.AGENT_READ_SOURCES`, by the
+`runtime_source="workflow"` that `WorkflowScope.prompt` passes and by the session key).
+There is no reply style, no order to print a diff, no `[OPTIONS: …]` rule, no card,
+guide or monitor-loop route, and the AWS note is one line. One line keeps
+`dashboard.preferred_language`, because a run's result is also shown to the person who
+started it. See
+[context management § 3](../../architecture/context-management.md#3-sub-agent-sessions-spawn_run).
+
 > Open question: the per-call `nudge` dict is part of the frozen signature and
 > reaches `opts`, but neither shipped `agent_fn` reads it, so today it has no
 > effect. Either wire it or document it as reserved.
@@ -794,7 +803,9 @@ fenced ` ```json ` block, and JSON wrapped in prose. Prose recovery delegates to
 the shared `llm_helpers._extract_json_of_type` scanner (stdlib `raw_decode` over
 successive `{` / `[` offsets), so a stray brace or bracket in the prose does not
 corrupt recovery, and a prose-wrapped array still yields the outer array, not an
-inner object. When the text up to the first later fence is not JSON, a fenced
+inner object. A reply that ends inside its JSON value (cut at the output limit)
+is a parse failure, never its first complete nested element.
+When the text up to the first later fence is not JSON, a fenced
 reply whose fence body opens with one JSON value followed only by the closing
 fence parses to that value, so a string field holding its own code block is not
 cut. `coerce_and_validate` derives a prefer predicate from the schema's
@@ -1515,7 +1526,11 @@ saved workflow only when the owner allowed it for apps. The record then holds
 `library.apps_may_run` is true only while that is still the current revision of a
 saved Python workflow. `WorkflowService.start_definition(..., apps_only=True)`, the Crew API's start, judges it
 on the same read that supplies the source, so an edit
-between the check and the start cannot run. The run's execution context names the grant
+between the check and the start cannot run. The grant, its scope and its entitlement are
+judged again just before the start and just after it. An app that lost any of them before
+the start is refused as its next one would be. When it lost them while the run started, the
+run is cancelled and the start is answered as made, 202 with that run and no error text, so
+its `Idempotency-Key` keeps the answer and starts no second run. The run's execution context names the grant
 as its app (`local-grant:<grant>`, read through `apps.app_workflows.run_app`); only that
 grant's app lists, reads and cancels it there. Every app run is `temporary`, regardless
 of the grant's memory setting, so it reads and writes no memory. It is never written
