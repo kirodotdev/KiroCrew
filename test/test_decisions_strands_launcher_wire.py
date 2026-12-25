@@ -94,13 +94,17 @@ def test_the_client_sends_an_option_with_no_rubric_as_null() -> None:
     assert wire["model"] == "strands-decider-2b"
 
 
-def _dtype(cpuinfo: str | None, float32_fits: bool = True) -> str:
+def _cpuinfo_open(cpuinfo: str | None) -> Any:
     def fake_open(path: str, *_args: Any, **_kwargs: Any) -> io.StringIO:
         if path != "/proc/cpuinfo" or cpuinfo is None:
             raise FileNotFoundError(path)
         return io.StringIO(cpuinfo)
 
-    namespace = _load({"open": fake_open})
+    return fake_open
+
+
+def _dtype(cpuinfo: str | None, float32_fits: bool = True) -> str:
+    namespace = _load({"open": _cpuinfo_open(cpuinfo)})
     namespace["_float32_fits"] = lambda: float32_fits
     namespace["_float32_headroom"] = lambda: True
     return namespace["_dtype"]("cpu")
@@ -138,6 +142,27 @@ def test_any_other_cpu_is_float32_when_it_fits_and_bfloat16_when_not(
     assert _dtype(cpuinfo, float32_fits=False) == "bfloat16"
 
 
+@pytest.mark.parametrize(
+    ("cpuinfo", "flags"),
+    [
+        pytest.param(
+            _AMX + _NO_BF16,
+            [{"avx2", "amx_bf16", "amx_tile"}, {"fpu", "sse2", "avx2", "avx512f", "avx512bw"}],
+            id="hybrid",
+        ),
+        pytest.param("Features\t: fp asimd bf16\n", [], id="aarch64"),
+        pytest.param(None, [], id="no-cpuinfo"),
+    ],
+)
+def test_the_gateway_reads_each_cpus_flags(
+    monkeypatch: pytest.MonkeyPatch, cpuinfo: str | None, flags: list[set[str]]
+) -> None:
+    from kiro_crew.decisions import local_dtype
+
+    monkeypatch.setattr(local_dtype, "open", _cpuinfo_open(cpuinfo), raising=False)
+    assert local_dtype._x86_cpu_flags() == flags
+
+
 _GIB = 1 << 30
 _ROOMY_CGROUP = {
     "/proc/self/cgroup": "0::/user.slice/strands.scope\n",
@@ -146,9 +171,7 @@ _ROOMY_CGROUP = {
 }
 
 
-def _float32_fits(
-    ram_gib: float, platform: str, files: dict[str, str], sysconf: bool = True
-) -> bool:
+def _host(ram_gib: float, files: dict[str, str], sysconf: bool) -> tuple[Any, Any]:
     def fake_open(path: str, mode: str = "r", **_kwargs: Any) -> Any:
         if path not in files:
             raise FileNotFoundError(path)
@@ -159,8 +182,31 @@ def _float32_fits(
     fake_os: Any = SimpleNamespace()
     if sysconf:
         fake_os.sysconf = lambda name: {"SC_PHYS_PAGES": pages, "SC_PAGE_SIZE": 4096}[name]
+    return fake_open, fake_os
+
+
+def _float32_fits(
+    ram_gib: float, platform: str, files: dict[str, str], sysconf: bool = True
+) -> bool:
+    fake_open, fake_os = _host(ram_gib, files, sysconf)
     namespace = _load({"open": fake_open, "os": fake_os, "sys": SimpleNamespace(platform=platform)})
     return namespace["_float32_fits"]()
+
+
+def _gateway_float32_fits(
+    monkeypatch: pytest.MonkeyPatch,
+    ram_gib: float,
+    platform: str,
+    files: dict[str, str],
+    sysconf: bool = True,
+) -> bool:
+    from kiro_crew.decisions import local_dtype
+
+    fake_open, fake_os = _host(ram_gib, files, sysconf)
+    monkeypatch.setattr(local_dtype, "open", fake_open, raising=False)
+    monkeypatch.setattr(local_dtype, "os", fake_os)
+    monkeypatch.setattr(local_dtype, "sys", SimpleNamespace(platform=platform))
+    return local_dtype._float32_fits()
 
 
 @pytest.mark.parametrize(
@@ -172,9 +218,10 @@ def _float32_fits(
     ],
 )
 def test_float32_fits_a_machine_that_holds_one_float32_peak(
-    ram_gib: float, platform: str, files: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch, ram_gib: float, platform: str, files: dict[str, str]
 ) -> None:
     assert _float32_fits(ram_gib, platform, files)
+    assert _gateway_float32_fits(monkeypatch, ram_gib, platform, files)
 
 
 @pytest.mark.parametrize(
@@ -216,14 +263,19 @@ def test_float32_fits_a_machine_that_holds_one_float32_peak(
     ],
 )
 def test_float32_does_not_fit_below_one_float32_peak_or_an_unread_limit(
-    ram_gib: float, platform: str, files: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch, ram_gib: float, platform: str, files: dict[str, str]
 ) -> None:
     assert not _float32_fits(ram_gib, platform, files)
+    assert not _gateway_float32_fits(monkeypatch, ram_gib, platform, files)
 
 
-def test_float32_does_not_fit_where_memory_cannot_be_read() -> None:
+def test_float32_does_not_fit_where_memory_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     assert not _float32_fits(64, "win32", {}, sysconf=False)
     assert not _float32_fits(64, "linux", _ROOMY_CGROUP, sysconf=False)
+    assert not _gateway_float32_fits(monkeypatch, 64, "win32", {}, sysconf=False)
+    assert not _gateway_float32_fits(monkeypatch, 64, "linux", _ROOMY_CGROUP, sysconf=False)
 
 
 _SCOPE = "/sys/fs/cgroup/user.slice/strands.scope"
