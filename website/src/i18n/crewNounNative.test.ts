@@ -1,8 +1,8 @@
 /**
  * The generic noun "crew" is written in the catalog's own script in Bengali,
- * Hindi, Japanese, Korean, Simplified Chinese and Russian, not left in Latin
+ * Hindi, Japanese, Korean, Simplified Chinese, Russian and Ukrainian, not left in Latin
  * letters beside the native word (#37161, #36383). Each of these catalogs words
- * it one way (ক্রু, क्रू, クルー, 크루, 团队, команда).
+ * it one way (ক্রু, क्रू, クルー, 크루, 团队, команда in both Cyrillic catalogs).
  *
  * What stays Latin and is not counted here: the product names, the
  * `~/.kiro/crew` data path, `{{placeholders}}`, code in backticks, the
@@ -14,7 +14,7 @@ import { describe, it, expect } from 'vitest'
 
 import { CATALOGS } from './catalogs'
 
-const LOCALES = ['bn', 'hi', 'ja', 'ko', 'zh-CN', 'ru']
+const LOCALES = ['bn', 'hi', 'ja', 'ko', 'zh-CN', 'ru', 'uk']
 
 const VERBATIM = [
   'Kiro Crew',

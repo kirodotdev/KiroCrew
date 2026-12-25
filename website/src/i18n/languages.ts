@@ -10,6 +10,7 @@
  *   5. mirror the code in the backend lists that name every UI language and in
  *      the count pins and per-locale test arrays, which
  *      `website/docs/i18n-catalog.md` lists
+ *   6. the script and quote tables that doc lists, when the language needs them
  *
  * `catalogParity.test.ts` derives its cases from this list and reads catalogs
  * from the `CATALOGS` map in `src/i18n/catalogs.ts` — the map registration is
@@ -67,6 +68,7 @@ export const SUPPORTED_LANGUAGES: readonly LanguageEntry[] = [
   { code: 'tr', label: 'Türkçe' },
   { code: 'ko', label: '한국어' },
   { code: 'it', label: 'Italiano' },
+  { code: 'uk', label: 'Українська' },
   /**
    * Pseudolocale, not a language. Every string is accented, padded to the IBM/W3C
    * expansion budget and bracketed, so in an `en-XA` build any plain-Latin text on

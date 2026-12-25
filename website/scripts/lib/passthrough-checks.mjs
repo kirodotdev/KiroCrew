@@ -65,6 +65,7 @@ export const TARGET_SCRIPTS = {
   ja: ['Hiragana', 'Katakana', 'Han'],
   ko: ['Hangul'],
   ru: ['Cyrillic'],
+  uk: ['Cyrillic'],
   'zh-CN': ['Han'],
 }
 

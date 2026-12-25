@@ -109,7 +109,7 @@ Catalogs live in `src/i18n/locales/`:
 | `en-XA.json` | generated pseudolocale, dev-only. Not a language. |
 
 Shipped languages, ordered by global speaker count (which is also the picker
-order): `en`, `zh-CN`, `hi`, `es`, `fr`, `bn`, `pt`, `ru`, `de`, `ja`, `tr`, `ko`, `it`.
+order): `en`, `zh-CN`, `hi`, `es`, `fr`, `bn`, `pt`, `ru`, `de`, `ja`, `tr`, `ko`, `it`, `uk`.
 
 **Right-to-left languages (Arabic, Urdu) are intentionally not shipped.** The
 layout is built from physical-direction utilities (`pl-*`, `left-*`, `text-left`)
@@ -157,6 +157,14 @@ language takes these edits, all in one commit:
    with `git grep -nE "'hi'.*'bn'|'bn'.*'hi'" -- src`), and the shipped-language
    lists in this doc, `docs/system-specs/modules/config.md` and
    `docs/ci/i18n-gates.md`.
+8. The script and quote tables, when the language needs them. No test catches a
+   missing row, so check them by hand: a language written in a non-Latin script
+   joins `expectedScripts` (`src/utils/toolLabel.ts`), or the dashboard hides every
+   tool-call purpose written in it, and `TARGET_SCRIPTS`
+   (`scripts/lib/passthrough-checks.mjs`); `QUOTE_PAIRS` and
+   `OPERAND_QUOTE_PAIRS` (`scripts/lib/qa-checks.mjs`) when the language does not
+   quote with `“…”`, and `EXCALIDRAW_LANG` (`src/components/SketchDialog.tsx`) when
+   Excalidraw ships the language.
 
 The parity tests generate their cases from `SUPPORTED_LANGUAGES` and read catalogs
 from the `CATALOGS` map in `src/i18n/catalogs.ts` (the map registration is fed
@@ -194,7 +202,7 @@ Catalog values never hardcode the displayed product name. They interpolate
 `interpolation.defaultVariables` with the stock value `Kiro Crew`, so the stock
 build renders exactly what a literal would. The indirection exists for
 downstream editions: overriding one variable rebrands every catalog string,
-instead of forking 13 locale files through every upstream sync (see
+instead of forking every locale file through every upstream sync (see
 [extension-seams](extension-seams.md)).
 
 A catalog-wide test in `productName.test.ts` pins that no value outside the
@@ -423,7 +431,7 @@ prose, byte for byte.
    `use_case_1..N`, `configuration_1..N`) with values **identical** to the manifest.
 3. Add the entry to `APP_MANIFEST_KEY`, with one key per `highlights`, `useCases`,
    and `configuration` item.
-4. Translate into the other twelve catalogs — `catalogParity.test.ts` is all-or-nothing.
+4. Translate into every other shipped catalog — `catalogParity.test.ts` is all-or-nothing.
 5. Run `npm run i18n:check`.
 
 Two traps worth knowing before you debug them:
@@ -454,7 +462,7 @@ English, and names its copy with `NotificationPayload.i18n`, which `noteText`
 keys under `components.notifications.systemNote`. Give a new producer an entry in
 both maps (when the body is the user's own text, as for `heartbeat_result`, the title
 map alone plus its branch in `noteText`, which shows the stored body), keys in
-`en.manual.json` whose English matches the note's, and the twelve translations; a body
+`en.manual.json` whose English matches the note's, and a translation in every other shipped catalog; a body
 that repeats a transcript row's sentence maps to that row's `pages.chat.gatewayNotice`
 key instead of a second copy. The spec is `docs/system-specs/modules/app-notifications.md`
 § Localized copy.
@@ -466,7 +474,7 @@ document keeps one English title and blurb per card, and
 every field it carries; otherwise it renders as published, so a reworded field never
 shows a stale translation. When the catalog publishes a new collection or rewords
 one, add its English to `EDITORIAL_COPY_KEY`, the keys to `en.manual.json` with the
-same English, and the twelve translations. The decision is
+same English, and a translation in every other shipped catalog. The decision is
 `docs/decisions/2026-11-23-a-discover-cards-curator-copy-reads-in-the-dashboard-language-when-known.md`.
 
 A curated feature tip follows it too. `src/kiro_crew/data/tips_curated.json` keeps its
@@ -478,7 +486,7 @@ field, the English that copy holds, so an edition's tip pool or a generated tip 
 reuses a curated id keeps its own text. To add or edit a curated tip: edit the JSON,
 give `en.manual.json` the same English (`{{productName}}` for the product name), add the
 id to the title and body maps (and to the action map when the tip has a button), and
-translate into the twelve catalogs. `src/test/TipCard.test.tsx` fails while a curated
+translate into every other shipped catalog. `src/test/TipCard.test.tsx` fails while a curated
 tip has no copy, its two English copies differ, or the catalog keeps copy for a tip the
 JSON no longer has.
 
