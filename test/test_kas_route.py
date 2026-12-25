@@ -113,7 +113,7 @@ class TestKiroCliSignedOut:
 class TestCrewSignInStartsSpawn:
     def test_a_usable_crew_sign_in_starts_the_spawn(self, tmp_path, monkeypatch):
         selection = lts_sign_in.Selection(lts_sign_in.Source.VAULT, "arn")
-        monkeypatch.setattr(lts_sign_in, "resolve", lambda **k: selection)
+        monkeypatch.setattr(lts_sign_in, "vault_selection", lambda **k: selection)
         assert kas_route.crew_sign_in_starts_spawn(environ={}, home=tmp_path) is True
 
     def test_no_usable_crew_sign_in_does_not(self, tmp_path, monkeypatch):
@@ -124,7 +124,7 @@ class TestCrewSignInStartsSpawn:
                 lts_sign_in.Source.VAULT,
             )
 
-        monkeypatch.setattr(lts_sign_in, "resolve", _lapsed)
+        monkeypatch.setattr(lts_sign_in, "vault_selection", _lapsed)
         assert kas_route.crew_sign_in_starts_spawn(environ={}, home=tmp_path) is False
 
 
@@ -139,12 +139,12 @@ class TestBundleRouteLacksSignIn:
 
     def test_a_usable_crew_sign_in_never_asks(self, tmp_path, monkeypatch):
         selection = lts_sign_in.Selection(lts_sign_in.Source.VAULT, "arn")
-        monkeypatch.setattr(lts_sign_in, "resolve", lambda **k: selection)
+        monkeypatch.setattr(lts_sign_in, "vault_selection", lambda **k: selection)
         assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is False
 
     def test_signed_out_it_asks_whatever_kiro_cli_holds(self, tmp_path, monkeypatch):
         """The engine runs no kiro-cli, so kiro-cli's own sign-in cannot start the chat."""
-        monkeypatch.setattr(lts_sign_in, "resolve", self._signed_out)
+        monkeypatch.setattr(lts_sign_in, "vault_selection", self._signed_out)
         monkeypatch.setattr(
             kas_route, "kiro_cli_signed_out", lambda **k: pytest.fail("read kiro-cli's sign-in")
         )
@@ -165,7 +165,7 @@ class TestBundleRouteLacksSignIn:
         neither the chat nor a Bot is asked to sign in. The dashboard asks on a
         timer, so the check is told not to log at WARNING."""
         asked: list[tuple[dict[str, str], bool]] = []
-        monkeypatch.setattr(lts_sign_in, "resolve", self._signed_out)
+        monkeypatch.setattr(lts_sign_in, "vault_selection", self._signed_out)
         monkeypatch.setattr(
             "kiro_crew.auth.bridge.api_key_sign_in_applies",
             lambda environ, *, warn=True: asked.append((dict(environ), warn)) or key_signs_in,
@@ -177,7 +177,7 @@ class TestBundleRouteLacksSignIn:
     @pytest.mark.parametrize("pin", ["", "kas", "kiro"])
     def test_a_bot_pin_changes_nothing(self, tmp_path, monkeypatch, pin):
         """Every KAS spawn takes Crew's sign-in, so a Bot's pin gets the same answer."""
-        monkeypatch.setattr(lts_sign_in, "resolve", self._signed_out)
+        monkeypatch.setattr(lts_sign_in, "vault_selection", self._signed_out)
         monkeypatch.setattr(
             "kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ, *, warn=True: False
         )
@@ -187,7 +187,7 @@ class TestBundleRouteLacksSignIn:
         def _broken(**kwargs):
             raise OSError("store unreadable")
 
-        monkeypatch.setattr(lts_sign_in, "resolve", _broken)
+        monkeypatch.setattr(lts_sign_in, "vault_selection", _broken)
         assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is False
 
     def test_machine_mode_never_asks(self, tmp_path, monkeypatch):
@@ -195,7 +195,7 @@ class TestBundleRouteLacksSignIn:
         monkeypatch.setattr(
             "kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: object()
         )
-        monkeypatch.setattr(lts_sign_in, "resolve", lambda **k: pytest.fail("vault read"))
+        monkeypatch.setattr(lts_sign_in, "vault_selection", lambda **k: pytest.fail("vault read"))
         assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is False
 
 
@@ -239,7 +239,7 @@ class TestCrewSignInLapsed:
         )
         monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda **k: stored)
         monkeypatch.setattr("kiro_crew.workload_identity.active", lambda env=None: workload)
-        monkeypatch.setattr(lts_sign_in, "resolve", _resolve)
+        monkeypatch.setattr(lts_sign_in, "vault_selection", _resolve)
         assert kas_route.crew_sign_in_lapsed() is expected
 
     def test_a_key_put_first_takes_no_stored_sign_in(self, monkeypatch):
@@ -253,7 +253,7 @@ class TestCrewSignInLapsed:
                 "expired", lts_sign_in.CAUSE_SIGN_IN_UNUSABLE, lts_sign_in.Source.VAULT
             )
 
-        monkeypatch.setattr(lts_sign_in, "resolve", _lapsed)
+        monkeypatch.setattr(lts_sign_in, "vault_selection", _lapsed)
         assert kas_route.crew_sign_in_lapsed() is False
 
     @pytest.mark.parametrize("pins", [{""}, {"kiro"}, {"", "kiro"}])

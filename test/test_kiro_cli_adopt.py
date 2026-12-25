@@ -521,3 +521,36 @@ def test_a_start_url_that_is_not_one_is_not_offered(vault, kiro_cli) -> None:
     kiro_cli(start_url="https://company.awsapps.com/start x")
 
     assert adopt.offer(vault) is None
+
+
+def test_a_signed_out_owner_poll_reads_the_kiro_cli_store_once(
+    vault, kiro_cli, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.dashboard.handlers import kas_bundle, kas_login_kiro_cli
+
+    path = kiro_cli()
+    monkeypatch.setattr("kiro_crew.lts_sign_in._kiro_cli_store", lambda: path)
+    monkeypatch.setattr(kas_login_kiro_cli, "_store", lambda: vault)
+    monkeypatch.setattr(kas_bundle, "_status_payload", lambda app: {})
+    monkeypatch.setattr(
+        "kiro_crew.config.loader.KiroCrewConfig.load",
+        lambda *a, **k: SimpleNamespace(agent=SimpleNamespace(acp_backend=ACP_BACKEND_KAS)),
+    )
+    monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda *a, **k: False)
+    monkeypatch.setattr("kiro_crew.acp.kas_route.sign_in.vault_selection", lambda warn: None)
+    reads: list[str] = []
+
+    def audit(read_id, outcome):
+        reads.append(read_id)
+        return True
+
+    monkeypatch.setattr("kiro_crew.hooks.emit_internal_read_audit", audit)
+
+    reply = kas_bundle._reply_fields({}, owner=True, host_owner=True, notice_owner=True)
+
+    assert reply["chat_needs_sign_in"] is True
+    assert reply["kiro_cli_sign_in_offered"] is True
+    assert reads == [adopt.READ_ID]
