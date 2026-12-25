@@ -167,6 +167,17 @@ def neutralize_knowledge_title(title: str) -> str:
     return neutralize_untrusted_text(" ".join(title.split()))
 
 
+def knowledge_hit_is_untrusted(result: dict) -> bool:
+    """Whether a knowledge hit goes inside :func:`untrusted_knowledge_document`.
+
+    An agent wrote it (``source_type`` ``agent``, ``agent_source.AGENT_SOURCE_TYPE``),
+    or it is a local hit naming its ``source`` whose source lookup found nothing (the
+    source was deleted mid-search, or the lookup failed), so who wrote it is unknown.
+    """
+    source_type = result.get("source_type")
+    return source_type == "agent" or (not source_type and bool(result.get("source")))
+
+
 def untrusted_knowledge_document(body: str) -> str:
     """*body*, a knowledge hit an agent wrote, in its labelled fence (:func:`neutralize_untrusted_text`)."""
     return (

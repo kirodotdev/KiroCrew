@@ -17,6 +17,7 @@ from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig, coerce_config_field, data_home, read_config_text
 from kiro_crew.context_assembly.markers import (
+    knowledge_hit_is_untrusted,
     neutralize_knowledge_title,
     neutralize_untrusted_text,
     untrusted_knowledge_document,
@@ -42,7 +43,7 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
 )
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.knowledge import audience
-from kiro_crew.knowledge.agent_source import AGENT_SOURCE_TYPE, add_agent_document
+from kiro_crew.knowledge.agent_source import add_agent_document
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
 
@@ -90,7 +91,7 @@ def _build_context_card(result: dict, content: str, tokens: int) -> dict:
     # An agent wrote this hit, title included: ``prompt`` is its whole entry, heading
     # inside the untrusted fence, which the chat sends instead of a heading plus
     # ``content``. ``title`` and ``content`` stay as written, for display.
-    written = result.get("source_type") == AGENT_SOURCE_TYPE
+    written = knowledge_hit_is_untrusted(result)
     prompt = agent_card_content(_agent_heading(result), plain) if written else None
     safe_content = plain
     return {
@@ -224,7 +225,7 @@ async def search_for_context(request: web.Request) -> web.Response:
         # An agent-written hit is sent as its fenced entry (``agent_card_content``),
         # so that whole entry is what the budget counts; the shown text is not changed.
         fence = 0
-        if r.get("source_type") == AGENT_SOURCE_TYPE:
+        if knowledge_hit_is_untrusted(r):
             fence = len(agent_card_content(_agent_heading(r), ""))
             # Neutralizing can lengthen the body: the sent length is what is measured.
             sent = fence + len(neutralize_untrusted_text(content))

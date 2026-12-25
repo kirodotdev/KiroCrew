@@ -235,6 +235,11 @@ def _search(
     # and the per-document locator (file_path for folders, artifact_slug +
     # artifact_name for artifacts) are attached by HybridRetriever
     # (_attach_citation_sources).
+    from kiro_crew.context_assembly.markers import (
+        knowledge_hit_is_untrusted,
+        untrusted_knowledge_document,
+    )
+
     lines = [
         "\U0001f4da Knowledge Library "
         "(supplementary reference \u2014 extract only what's relevant to the question):"
@@ -256,7 +261,7 @@ def _search(
         lines.append("\n---")
         # An agent wrote this hit, its title and its link included: all of it goes
         # inside the untrusted fence, and the link is named as the writer's.
-        written = source_type == "agent"
+        written = knowledge_hit_is_untrusted(r)
         hit = [f"## {title}"]
         if source:
             # Citation: [type] name, then section + line range when present.
@@ -283,8 +288,6 @@ def _search(
                 hit.append(f"**Link (writer-supplied):** {uri}" if written else f"**Link:** {uri}")
         hit.append(f"\n{content}")
         if written:
-            from kiro_crew.context_assembly.markers import untrusted_knowledge_document
-
             lines.append(untrusted_knowledge_document("\n".join(hit)))
         else:
             lines.extend(hit)
