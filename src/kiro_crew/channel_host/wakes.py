@@ -180,22 +180,32 @@ class Wakes:
         crew = signed is True
         data = message.event["data"] if signed is not None else {}
         tab = data.get("tab", "")
+        born = data.get("born", "")
+        now = await asyncio.to_thread(_born, state, data["history"]) if born else ""
+        if now and now != born:
+            logger.info("wakes: %s is another chat now, so an old wake is dropped", chat)
+            return None
         if signed is not None:
             # What the signature covers names the turn. A store that hands the same wake
             # over under another delivery id starts no second one.
             message = replace(message, delivery_id=f"wake-{message.event['id']}")
         line = wake_line(message, crew=crew, now=time.time())
-        left = await inbox_worker._receive(
-            self._orch,
-            "wake",
-            chat,
-            audited,
-            message,
-            own_text=line,
-            signed=signed is not None,
-            crew=crew,
-            tab=tab,
-        )
+        if born and not now:
+            # Its transcript is not there: deleted, or not to be read at the moment. A new
+            # chat may have the name already.
+            left: NotNow | None = NotNow(inbox_worker.NOT_OPEN)
+        else:
+            left = await inbox_worker._receive(
+                self._orch,
+                "wake",
+                chat,
+                audited,
+                message,
+                own_text=line,
+                signed=signed is not None,
+                crew=crew,
+                tab=tab,
+            )
         if left is None or left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
         history = data.get("history", "")
@@ -251,8 +261,11 @@ class Wakes:
             safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
             log = self._orch.dashboard_state.conversation_log
             saved = history if history and log is not None and log.has_log(history) else ""
+            if saved and not log.get_metadata_status(saved)[1]:
+                raise Fault("unavailable")  # Which conversation this is must be known.
+            born = _born(self._orch.dashboard_state, saved)
             event = wake_rights.wake_event(
-                chat, event_id, at, safe, follows=follows, history=saved, tab=tab
+                chat, event_id, at, safe, follows=follows, history=saved, tab=tab, born=born
             )
             try:
                 sent = port.send(address=address, event=event, at=at)
@@ -323,6 +336,14 @@ def _slot_key(chat: str) -> str:
     from kiro_crew.dashboard.resource_wakes import slot_key_for
 
     return slot_key_for(chat)
+
+
+def _born(state: Any, history: str) -> str:
+    """When the conversation of the transcript *history* began, by its own first line. ""
+    when there is none or it cannot be read. Blocking."""
+    if state is None or state.conversation_log is None or not history:
+        return ""
+    return str(state.conversation_log.get_metadata_status(history)[0].get("created_at") or "")
 
 
 def _was_deleted(state: Any, history: str) -> bool:

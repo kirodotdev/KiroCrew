@@ -26,8 +26,9 @@ WAKE_TYPE = "crew.wake"
 #: Under a label of its own, so no other signature made with the key reads as a wake.
 _MAC_LABEL = b"kirocrew/wakes/v1"
 #: What of a wake's data is signed. ``tab`` is the tab that set it: two can run on one
-#: session, each with a mode of its own.
-_SIGNED = {"text": str, "follows": bool, "history": str, "tab": str}
+#: session, each with a mode of its own. ``born`` is when its conversation began: a new
+#: chat can take the name of a deleted one.
+_SIGNED = {"text": str, "follows": bool, "history": str, "tab": str, "born": str}
 
 
 def _key() -> bytes | None:
@@ -66,12 +67,20 @@ def wake_event(
     follows: bool,
     history: str = "",
     tab: str = "",
+    born: str = "",
 ) -> dict[str, Any]:
     """The event of a wake that *tab* sets for its session *chat*, whose saved transcript
-    is *history* if it has one. Blocking: the key may be read from disk."""
+    is *history* if it has one, and which began at *born*. Blocking: the key may be read
+    from disk."""
     key = _key()
     follows = follows is True and key is not None
-    data: dict[str, Any] = {"text": text, "follows": follows, "history": history, "tab": tab}
+    data: dict[str, Any] = {
+        "text": text,
+        "follows": follows,
+        "history": history,
+        "tab": tab,
+        "born": born,
+    }
     if key is not None:
         data["mac"] = _mac(key, chat, event_id, due, data)
     return {"id": event_id, "type": WAKE_TYPE, "data": data}

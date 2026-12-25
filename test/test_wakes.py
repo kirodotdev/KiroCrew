@@ -439,6 +439,62 @@ async def test_a_wake_of_a_closed_tab_waits_though_its_session_has_another(night
 
 
 @pytest.mark.asyncio
+async def test_no_wake_is_set_while_the_chats_transcript_cannot_be_read(night: Night) -> None:
+    night.open().append("user", "hello", "msg msg-u")
+    night.state.flush_slot_now(night.state.get_slot("case"))
+    log = night.state.conversation_log
+    night.patch.setattr(log, "get_metadata_status", lambda _key: ({}, False))
+    with pytest.raises(Fault, match="unavailable"):
+        await night.wakes.set(KEY, "x", night.now + 10, follows=True, history=KEY, tab="case")
+    assert night.left() == []
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.asyncio
+async def test_a_new_chat_with_the_name_of_a_deleted_one_does_not_get_its_wake(
+    night: Night, closed: bool
+) -> None:
+    def talk(began: str) -> Any:
+        slot = night.open()
+        slot.append("user", "hello", "msg msg-u")
+        slot.created_at = began
+        return slot
+
+    async def set_wake(text: str, secs: float) -> None:
+        await night.wakes.set(KEY, text, night.now + secs, follows=True, history=KEY, tab="case")
+
+    night.state.flush_slot_now(talk("2026-01-01T00:00:00+00:00"))
+    await set_wake("of the old chat", 60)
+    # A restart opens the same chat again: it is still the same one.
+    await night.wakes.stop()
+    night.start()
+    assert not night.open().created_at.startswith("2026-01-01")
+    await night.run()._find
+    await set_wake("of the same chat", 10)
+    night.later(10)
+    await async_wait_until(lambda: len(night.turns) == 1 and night.left()[0]["waiting"] == 0)
+    # The chat is deleted, and a new one takes its name.
+    night.state.conversation_log._path(KEY).unlink()
+    night.start()
+    night.wakes._orch = night.orch
+    new = talk("2026-02-02T00:00:00+00:00")
+    night.later(50)
+    await async_wait_until(lambda: night.left()[0]["waiting"] == 1)
+    # The new one is not saved, so nothing says yet who it is.
+    event = wake_rights.wake_event(
+        KEY, "e", night.now, "x", follows=True, history=KEY, tab="case", born="2026-01-01"
+    )
+    left = await night.wakes._receive(KEY, Message("d", "crew", event, night.now), audited={})
+    assert left is not None and left.reason == inbox_worker.NOT_OPEN and len(night.turns) == 1
+    night.state.flush_slot_now(new)
+    if closed:
+        night.start()
+        night.wakes._orch = night.orch
+    await night.idle()
+    assert len(night.turns) == 1 and night.left() == []
+
+
+@pytest.mark.asyncio
 async def test_a_wake_with_no_tab_or_another_one_asks(night: Night) -> None:
     """One that was stored before a wake named its tab, and one whose tab was changed."""
     night.open()
