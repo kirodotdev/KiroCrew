@@ -566,6 +566,14 @@ def cmd_classify(args: argparse.Namespace) -> int:
 
 def cmd_prompt(args: argparse.Namespace) -> int:
     plan = json.loads(_read(os.path.join(args.out, "plan.json")))
+    memory = os.path.abspath(os.path.join(args.out, "memory.md"))
+    if os.path.isfile(memory):
+        # By name: the prompt is one command-line argument, which Linux caps at 128 KiB.
+        print(
+            f"\nPROJECT MEMORY: before anything else, read `{memory}` in full. It lists what "
+            "this repository already decided and is building near this change, and it says how "
+            "to use that. Follow it.\n"
+        )
     first = os.path.join(args.out, f"{args.lane}-first-review.md")
     if plan["mode"] == "first" and os.path.isfile(first):
         print(_read(first))

@@ -24,6 +24,17 @@ claims about severity, reachability, and consequence. Verify against
 code you open yourself. Open the `file:line` each finding names and the
 code it actually calls into — nothing else. Do not sweep the diff.
 
+A recorded decision is the one thing that settles a finding before THE
+TEST. When a PROJECT MEMORY section follows this contract and the text of a
+`docs/decisions/` entry there decided the very behaviour the finding calls a
+defect, return DOWNGRADE with
+`reason=recorded-decision:<file name of the record>`, and quote the sentence
+that decided it above the footer. Read the records its row names first: where
+a later one changed that behaviour, the later one holds. A project, or an
+entry whose row says "superseded", settles nothing: name the later entry.
+When the record is only about a similar subject, or the code does something
+the record does not say, ignore it and weigh the finding.
+
 ══════════════════════════════════════════════════════════════════
 THE TEST — harm prevented vs remedy cost
 ══════════════════════════════════════════════════════════════════
@@ -158,6 +169,10 @@ you can only fail to be understood.
   disproportionate-remedy  DOWNGRADE — the real fix's cost, including
                            permanent maintenance load, clearly exceeds
                            the harm prevented.
+  recorded-decision:<file name of the record>
+                           DOWNGRADE — that record in the PROJECT MEMORY
+                           section decided the behaviour the finding calls
+                           a defect.
   harm-warrants-remedy     UPHOLD — the harm survives the weighing.
   unrecoverable-loss       UPHOLD — irreversible or silent loss or
                            corruption; not weighed.

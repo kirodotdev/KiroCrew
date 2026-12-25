@@ -521,6 +521,9 @@ jobs:
           git show "$BASE_SHA:scripts/scope_redact.py" > "$round/scope_redact.py" \
             || { echo "::error::Could not read scripts/scope_redact.py from the base commit ($BASE_SHA); failing closed."; exit 1; }
           printf '%s\n\n%s\n' "$TITLE" "$BODY" > "$round/intent.txt"
+          for f in scripts/project_memory.py review-prompts/project-memory.md; do
+            git show "$BASE_SHA:.github/$f" > "$round/${f##*/}" 2>/dev/null || true
+          done
           . "$round/review-round.sh"
           round_plan "$round" gpt "<!-- codex-ai-review -->" "$round/intent.txt"
 
@@ -631,6 +634,14 @@ jobs:
             s/<source\b[^>]*>//gi;
             s{^\s*https?://\S*user-attachments/\S+\s*$}{[media removed]}gim;
           ' 2>/dev/null || true)"
+          # The recorded decisions near the change, chosen by the text the reviewer gets,
+          # before the cap. A base commit without the function gives a review without them.
+          round="$RUNNER_TEMP/review-round"
+          if [ -f "$round/review-round.sh" ]; then
+            printf '%s\n' "$intent" > "$round/description.txt"
+            . "$round/review-round.sh"
+            ! declare -F round_memory > /dev/null || round_memory "$round" "$round/description.txt"
+          fi
           # Cap AFTER filtering, and if we actually truncated, say so explicitly:
           # a silently cut description could otherwise read as "complete" and
           # produce a FALSE mismatch finding for scope documented past the cutoff.
@@ -1490,6 +1501,7 @@ jobs:
             #     a-file-size-limit-is-linux-only,
             #     a-many-git-test-stubs-the-hook-scan,
             #     a-later-review-round-only-shrinks-the-list,
+            #     reviews-read-recorded-decisions-from-the-base,
             #     an-agent-record-quotes-the-persons-permission, and the
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
@@ -1546,6 +1558,11 @@ jobs:
           # echo it.
           cp .review-prompts-gpt/gpt-block-adjudication.md .review-adjudication/prompt.md
           sed -i "s/__HEAD_SHA__/$HEAD/g" .review-adjudication/prompt.md
+          memory="$RUNNER_TEMP/review-round/memory.md"
+          if [ -s "$memory" ]; then
+            cat "$memory" >> .review-adjudication/prompt.md
+            echo "memory=true" >> "$GITHUB_OUTPUT"
+          fi
 
           {
             echo "count=$count"
@@ -1705,7 +1722,8 @@ jobs:
           IDS: ${{ steps.adj_input.outputs.ids }}
           FENCED_IDS: ${{ steps.adj_input.outputs.fenced_ids }}
           AT: ${{ steps.adj_input.outputs.at }}
-          REASONS: disproportionate-remedy|harm-warrants-remedy|unrecoverable-loss|security-class|autosde-blocking-rule|evidence-incomplete
+          MEMORY: ${{ steps.adj_input.outputs.memory }}
+          REASONS: disproportionate-remedy|recorded-decision:[^[:space:]]+|harm-warrants-remedy|unrecoverable-loss|security-class|autosde-blocking-rule|evidence-incomplete
         run: |
           set -uo pipefail
           # Every branch below that is not a fully reconciled clearance sets
@@ -1831,10 +1849,21 @@ jobs:
             fi
             rows="$(grep -E "$vline" "$parse" || true)"
             lines="$(num "$(grep -cE "$vline" "$parse" || true)")"
-            # A DOWNGRADE may carry exactly one reason. Every other code in the
+            # A DOWNGRADE may carry one of two reasons. Every other code in the
             # enum is an UPHOLD code, so a DOWNGRADE wearing one means the
-            # contract was not followed and nothing here can be relied on.
-            bad_dwn="$(num "$(grep -E '^DOWNGRADE F[0-9]+ ' "$parse" | grep -cvE 'reason=disproportionate-remedy$' || true)")"
+            # contract was not followed and nothing here can be relied on. A recorded
+            # decision counts only when this run gave the adjudicator the records.
+            may="disproportionate-remedy"
+            if [ "${MEMORY:-}" = true ]; then
+              # The row names a record that can settle a finding: a decision entry that this
+              # run was given and that no later one supersedes.
+              while IFS= read -r name; do
+                may="$may|recorded-decision:(docs/decisions/)?${name//./\\.}"
+              done < "$RUNNER_TEMP/review-round/memory/settles.txt" || true
+            fi
+            bad_dwn="$(num "$(grep -E '^DOWNGRADE F[0-9]+ ' "$parse" | grep -cvE " reason=($may)$" || true)")"
+            bad_uph="$(num "$(printf '%s\n' "$rows" | grep -cE '^UPHOLD .* reason=(disproportionate-remedy|recorded-decision:.*)$' || true)")"
+            recorded="$(num "$(printf '%s\n' "$rows" | grep -c 'reason=recorded-decision:' || true)")"
             if [ -z "$total" ]; then
               note="The adjudication footer for $HEAD is malformed (no total/uphold/downgrade counts), so GPT's verdict stands."
             elif [ "$total" -ne "$adjudicable" ]; then
@@ -1849,7 +1878,9 @@ jobs:
               seen="$(printf '%s\n' "$rows" | awk '{print $2, $3}' | tr '\n' ' ')"
               note="Adjudication ruled on [${seen% }], but was asked about [$AT], so GPT's verdict stands."
             elif [ "$bad_dwn" -gt 0 ]; then
-              note="A DOWNGRADE carries a reason other than disproportionate-remedy, which the contract does not allow, so GPT's verdict stands."
+              note="A DOWNGRADE carries a reason other than ${may/|/ or }, which this run does not allow, so GPT's verdict stands."
+            elif [ "$bad_uph" -gt 0 ]; then
+              note="An UPHOLD carries a reason of a DOWNGRADE, so the ruling contradicts itself and GPT's verdict stands."
             else
               actual_uph="$(num "$(grep -cE '^UPHOLD F[0-9]+ ' "$parse" || true)")"
               if [ "$actual_uph" -ne "$uph" ]; then
@@ -1863,8 +1894,12 @@ jobs:
                 note="$((fenced - flagged)) of $count blocking finding(s) are security-class and were not released, so the blocking verdict stands."
               else
                 decision="cleared"
-                note="Adjudication downgraded all $total blocking finding(s): the remedy each one requires is disproportionate to the harm it prevents."
-                [ "$flagged" -eq 0 ] || note="Adjudication released all $count blocking finding(s): $total downgraded, because the remedy costs more than the harm it prevents, and $flagged security-class, reachable only in an extreme case."
+                why="the remedy each one requires is disproportionate to the harm it prevents"
+                [ "$recorded" -eq 0 ] || why="a recorded decision settles $recorded, and the remedy of the other $((total - recorded)) is disproportionate to the harm it prevents"
+                [ "$recorded" -ne "$total" ] || why="a recorded decision settles the behavior each one reports"
+                note="Adjudication downgraded all $total blocking finding(s): $why."
+                [ "$flagged" -eq 0 ] || note="Adjudication released all $count blocking finding(s): $total downgraded, because $why, and $flagged security-class, reachable only in an extreme case."
+                [ "$total" -gt 0 ] || note="Adjudication released all $count blocking finding(s): each is security-class and reachable only in an extreme case."
               fi
               if [ "$actual_uph" -eq "$uph" ] && [ "$fenced_ok" = true ]; then
                 settled=true

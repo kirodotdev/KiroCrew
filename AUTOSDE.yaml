@@ -2517,6 +2517,27 @@ custom-rules:
 
       Allowed (do NOT flag): a missing or unreadable memory line leading to a
       full first review; the fallback for a base commit without the scripts.
+  - id: reviews-read-recorded-decisions-from-the-base
+    blocking: true
+    file-patterns:
+      - ".github/scripts/project_memory.py"
+      - ".github/scripts/review-round.sh"
+      - ".github/review-prompts/project-memory.md"
+      - ".github/workflows/*review*.yml"
+    rule: |
+      `project_memory.py` picks the recorded decisions and running projects near
+      a change, and the GPT finder and its adjudicator get them. See
+      "Project memory" in docs/ci/ci-and-reviews.md.
+
+      - FLAG a change that takes a record, the script or the guide from the pull
+        request instead of the base commit. A pull request that can write its
+        own record can switch off the finding against it.
+      - FLAG a change that lets a record settle a finding the adjudication
+        fence withholds (security, a crash, data loss, a removed guard).
+      - FLAG a change that shows a `draft` as a decision, or an entry that a
+        newer one names on its `Supersedes:` line without that newer one, in the
+        list or in the RFC status list of First Principles (`--linked`).
+      - FLAG a change that makes a review fail because the list is missing.
   - id: an-agent-record-quotes-the-persons-permission
     blocking: true
     file-patterns:
