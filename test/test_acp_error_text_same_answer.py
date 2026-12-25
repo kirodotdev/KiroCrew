@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from kiro_crew.acp.runtime_models import (
+    _MODEL_SUBSTITUTION_ADVISORY_RE,
     _is_model_substitution_advisory,
     _substitute_model_from_advisory,
 )
@@ -180,6 +181,16 @@ def test_the_request_id_pattern_starts_at_the_bracket(space: str) -> None:
     assert found is not None
     assert found.start() == text.index("(")
     assert _provider_detail(text) == "Something broke"
+
+
+def test_the_restricted_pattern_ends_at_its_own_phrase() -> None:
+    """The pattern holds no gap, so a match never scans on for the second phrase; the
+    check searches for that one itself, once, after the first match."""
+    text = "Model x is  restricted by policy.\nUsing y instead."
+    found = _MODEL_SUBSTITUTION_ADVISORY_RE.search(text)
+    assert found is not None
+    assert found.group() == "is  restricted"
+    assert _is_model_substitution_advisory({"code": -32603, "data": text}) is True
 
 
 def test_the_advisory_check_gives_the_answer_of_the_one_pattern_spelling() -> None:
