@@ -28,34 +28,37 @@ Bot messaging keeps its own `guard.py` and `posture.py` for now.
 
 ## The WeCom server (`kirocrew_channel_wecom`)
 
-Issue [#51563](https://github.com/kirodotdev/KiroCrew/issues/51563). One process per
+Part of [#51563](https://github.com/kirodotdev/KiroCrew/issues/51563). One process per
 WeCom AI bot (智能机器人), on the kit, under its own Feature Preview `wecom_v2`
-(off by default; needs `mcp_events`). The built-in WeCom channel is unchanged.
+(off by default; needs `mcp_events`). One-to-one chats only: each Bot's own WeCom
+AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged.
 
-- **Connection.** The built-in channel's own client (`kiro_crew.wecom.client.WeComClient`):
-  subscribe with the Bot ID and Secret, ping, back off 1 to 30 s on a drop, media
-  upload and decrypt. The server imports it lazily, as the Slack server imports
-  the scrub. `send_proactive` and `send_file_proactive` take `chat_type` (default 1,
-  a single chat, as the built-in sends) so a group gets 2.
-- **Conversations.** A single chat is `u:<user id>`, a group its chat id
-  (`settings._DM_PREFIX["wecom"]`), so a direct message is told by its id alone and
-  a push knows its `chat_type` after a restart. WeCom sends a group message to an
-  AI bot only when it is @mentioned, so every event reads `is_mention: true`.
-  `GROUPS_NEED_LIST`: a WeCom Bot with no conversation list takes single chats
-  only; a group must be listed. The host logs an unlisted conversation's id once,
-  which is how an owner learns a group's id.
-- **Senders.** WeCom sends a plain user id only when the company's super admin
-  created the AI bot; otherwise a coded one. The server logs each sender no Bot
-  hears once (`dropped_sender`, with the id), capped at 200.
-- **Replies.** `reply_to_message` sends one finished stream bubble on the
-  message's own `req_id` for 23 hours (WeCom takes replies for 24); after that, or
-  for a message from before a restart, it is a push (`aibot_send_msg`) to the same
-  chat. WeCom answers a refused frame and not an accepted one, so a reply waits 2 s
-  for a refusal, and a refused one is sent as a push. Only the first reply to a
-  message goes on its `req_id`; a later one is a push, since WeCom's answer names
-  only the `req_id` and a late refusal of the first could read as the second's.
-  The messages kept for a reply are the last 5,000 within the window. `send_message` is a push, which WeCom delivers only into a chat that wrote
-  to the bot first.
+- **Connection.** The built-in channel's own client (`kiro_crew.wecom.client.WeComClient`),
+  unchanged: subscribe with the Bot ID and Secret, ping, back off 1 to 30 s on a
+  drop, media upload and decrypt. The server imports it lazily, as the Slack server
+  imports the scrub.
+- **Conversations.** A one-to-one chat is `u:<user id>` (`settings._DM_PREFIX`). A
+  group's message (or one of no known chat type) is refused in the server before
+  anything is fetched, kept or queued (`dropped_group`); a tool that names anything
+  but `u:<user id>` is refused.
+- **Senders.** A one-to-one chat needs the sender's own id in the Bot's list; `*`
+  never admits one, and the Bots page refuses `*` for WeCom. WeCom sends a plain
+  user id only when the company's super admin created the AI bot, otherwise a
+  coded one, so the server logs each sender it drops once (`dropped_sender`, with
+  the id), capped at 200.
+- **Trust.** None: a WeCom sender's turn never follows the Bot chat's grants, so its
+  tool calls always ask on the dashboard. The trusted path is Slack's own, by the
+  host's `channel_type` (`boot.TRUSTED_LIVE_MEMBERS`; docs/decisions 2026-12-18 and
+  2026-12-21), and the owner's label rides only on such a turn, so a WeCom entry
+  holds no owner id either.
+- **Messages.** `send_message` is a push (`aibot_send_msg`, chat_type 1) that WeCom
+  confirms on its own `req_id`; an error means it was not delivered. There is no
+  reply on the callback's `req_id`. WeCom's push has the same limit as a reply (30
+  messages a minute and 1,000 an hour per chat, shared; developer.work.weixin.qq.com
+  document 101463) and reaches only a chat that wrote to the bot first.
+- **Policy.** The live conversation policy (`channels.posture.wecom.allowed_channel_ids`)
+  is asked before a message's files are fetched or anything is kept;
+  `allowed_bot_ids` pins the bots the server may sign in as.
 - **Files.** An allowed sender's file is fetched and decrypted as its message
   arrives (WeCom's link lives about 5 minutes; a Bot is often busy longer) into the
   server's own store (`kirocrew_channel_wecom/store.py`, `<state>/media/`, named by
@@ -63,36 +66,43 @@ WeCom AI bot (智能机器人), on the kit, under its own Feature Preview `wecom
   `WECOM_MEDIA_TOTAL_MAX_BYTES` (500 MB), each deleted 24 hours after it arrived
   (the tool's help says so). The fetch is the built-in `download_media`: https on
   443, every resolved address public, the connection pinned, no redirect, the size
-  capped while reading. A fetch that fails or is too large keeps the message: its
-  text gets `(file not fetched) <name>: <why>`. A stranger's file is never fetched,
-  nor one from a group no Bot that hears the sender lists (the host hands the
-  server each Bot's list as `CHANNEL_GROUP_LISTS`).
+  capped while reading; a fake run reads loopback to its end under the same cap. A
+  fetch that fails or is too large keeps the message: its text gets
+  `(file not fetched) <name>: <why>`. A stranger's file is never fetched.
   `download_file` copies the stored file into `received/`
-  (`kit.files.write_received`), under a `safe_name`. One lock holds the store's writes, sweeps and
-  reads; the server sweeps at start and every hour, and a sweep also removes what a
-  crash left. Messages of one chat reach the inbox in the order they arrived, so a
-  slow file never lets the next message overtake it. The event's size is the one
-  kept.
+  (`kit.files.write_received`) under a `safe_name`. One lock holds the store's
+  writes, sweeps and reads; the server sweeps at start and every hour, and a sweep
+  also removes what a crash left. Messages of one chat reach the inbox in the order
+  they arrived (a per-chat lock, counted, so it is dropped only when no callback
+  holds or waits on it), so a slow file never lets the next message overtake it.
+  `upload_file` refuses a destination that is not `u:<user id>` first, then passes
+  the file gate, the upload handshake and one push: each file is its own message.
+  The client answers a refusal and a lost confirmation alike, so a send's error
+  says WeCom did not confirm it, not that it was lost.
 - **Proxy.** The host hands the WeCom server (and no other) the gateway's
   `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` (`host._PROXY_MEMBERS`),
-  which the built-in client and the file fetch read. `upload_file` passes the file gate, then the
-  upload handshake, then one push: each file is its own message.
+  which the built-in client and the file fetch read.
 - **Takeover.** WeCom keeps one connection per bot; a new one gets the bot and the
   old one is told `disconnected_event`. The client then stops for good and the
   server writes `status.json` (`{"state": "taken_over"}`) in its state folder; the
   Bots page row says so and offers its restart button. A start clears it. Nothing
   reconnects in a loop. A Bot ID or Secret WeCom refuses writes
-  `credentials_rejected` the same way, so the row does not read "Connected".
-- **Owner.** The owner id on the Bot's card names the owner's messages
-  (`app_previews.wecom_owner`, asked from `channel_boot._channel_owner`): the
-  sender id as written, on a message whose server proved the bot it signed in as.
-- **The built-in on the same bot.** `channel_host/app_previews.held_back` does not
-  start a WeCom entry whose Bot ID (a `secret://` reference is read) is the one the
-  built-in WeCom runs on while it is enabled: the two would take the bot from each
-  other. The Bots page row names the two ways out.
+  `credentials_rejected` the same way, so the row does not read "Connected". A
+  reconnect that keeps failing for `UNREACHABLE_AFTER_S` (60 s) writes
+  `unreachable` ("Can't reach WeCom. Trying again."); a shorter drop writes nothing.
+  The next good connection clears any of the three but a takeover, which ends the
+  client. Slack's row has no such state: it reads "Connected" while its server
+  listens, whatever Slack's own connection does.
+- **One WeCom AI bot, one connection.** `channel_host/app_previews.held_back` does not
+  start a WeCom entry whose Bot ID (a `secret://` reference is read) the built-in
+  WeCom runs on while it is enabled (`builtin_same_bot`), or that another Bot's
+  WeCom entry already uses (`same_bot_twice`: the running entry keeps the bot, so a
+  save never takes it from the Bot that has it; else the first name); WeCom entries are
+  never run as one server (`grouping.NEVER_GROUPED`), in every Slack transport.
+  The Bots page row says which, and what to do; a restart of a held row answers 409.
+  The server itself refuses to start an entry with more than one Bot: one Bot's named
+  sender would reach the other through its `*`.
 - **Approvals.** On the dashboard card only; WeCom gets no card.
-- **Posture.** `channels.posture.wecom.allowed_bot_ids` pins the bots it may sign
-  in as; `allowed_channel_ids` every conversation a tool names.
 
 ### Each chat app's own preview
 
@@ -1725,11 +1735,14 @@ the Bots page reads) and `test/test_channel_host_auto_events.py` (the
 auto events shim: both detections, the decision table, the spec shim's cursor, the
 supervisor); `test/channel_slack/` for the Slack server, and the crate's own
 `cargo test` for its Rust build. `test/channel_wecom/test_channel_wecom_states.py`
-runs the WeCom server's state table (a DM, a group, a stranger, an unlisted group,
-a dropped connection, an expired bubble, a file in, a file out, a takeover)
-against `test/channel_wecom/fake_wecom.py`, a loopback WeCom;
-`test/test_channel_host_app_previews.py` covers each app's preview, the built-in
-on the same bot, what the Bots page reads and WeCom's group rule. Kiro bot messaging: `test/channel_bot_messaging/`
+runs the WeCom server's state table end to end through the host: the real server
+against `test/channel_wecom/fake_wecom.py`, a loopback WeCom, its events handed to
+the host's own delivery gate (a DM and its turn's grants, a refused send, a group,
+a stranger, `*`, the policy, a refused Secret, a reconnect, files in, in order,
+too large, dead, expired and out, a takeover);
+`test/channel_wecom/test_channel_wecom_store.py` the store;
+`test/test_channel_host_app_previews.py` each app's preview, the built-in or
+another Bot on the same AI bot, what the Bots page reads and the proxy. Kiro bot messaging: `test/channel_bot_messaging/`
 (the store and feed, and the server over real HTTP: two bots and a person, a
 removed bot refused, `set_posting`, a second process on one store),
 `test/test_channel_host_bot_messaging.py` (the previews, routing and queues, the channel

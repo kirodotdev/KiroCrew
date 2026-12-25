@@ -843,10 +843,13 @@ def test_the_bot_turn_limit_is_the_built_in_slack_s_own_and_never_under_one(
         {"allow_senders": ("*",)},
         # A loopback stand-in for Slack: whatever answers on its port is heard.
         {"env": {}},
+        # Another chat app: the recorded rule is Slack's own (boot.TRUSTED_LIVE_MEMBERS).
+        {"channel_type": "chat"},
     ],
     ids=[
         "the id heard only through the wildcard",
         "an entry that does not talk to real Slack",
+        "a chat app other than Slack",
     ],
 )
 async def test_a_live_message_follows_the_grants_only_from_a_named_sender_on_real_slack(
@@ -867,7 +870,6 @@ async def test_a_live_message_follows_the_grants_only_from_a_named_sender_on_rea
 #: The owner's own id where the gateway does not name it the owner's.
 _NOT_NAMED_OWNER = {
     "no owner id is saved": ({"owner_id": ""}, _message(OWNER)),
-    "the same id on another chat app": ({"channel_type": "chat"}, _message(OWNER)),
     "the id in another workspace": ({}, _message(OWNER, workspace="T0ELSEWHERE")),
     "a server that proved no workspace": ({}, _message(OWNER, workspace="")),
 }

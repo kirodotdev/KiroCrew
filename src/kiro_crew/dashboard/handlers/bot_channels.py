@@ -509,6 +509,9 @@ async def api_bot_channel_restart(request: web.Request) -> web.Response:
         return _refuse("denied", "the channels policy turns this connection off", 409)
     if row.get("refused"):
         return _refuse(row["refused"], "the shared connection could not be started", 409)
+    if row.get("held"):
+        # Held back (another entry has its bot, or its preview is off): nothing started.
+        return _refuse(row["held"], "the host holds this connection back", 409)
     if row["restart_needed"]:
         # The host says it does not listen, or the Bot has no key file (written
         # when it listens): the server did not come back, on a refused token, say.

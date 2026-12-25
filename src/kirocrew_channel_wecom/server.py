@@ -14,7 +14,8 @@ Environment (all set by the channel host):
   Without it, ``WECOM_WS_URL`` must be a loopback ``ws://`` fake.
 * ``CHANNEL_TYPE``: on real WeCom it must be ``wecom``.
 * The ``CHANNEL_*`` set, as for the Slack server; senders are WeCom user ids, and a
-  conversation is ``u:<user id>`` (a single chat) or a group's chat id.
+  conversation is ``u:<user id>``: one-to-one chats only. A group's message is
+  refused before anything is fetched or queued.
 
 WeCom keeps one live connection per AI bot. When another connection takes the bot
 over, WeCom tells this one ``disconnected_event``: the client stops and does not
@@ -24,16 +25,15 @@ its state folder for the Bots page, until a person restarts it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import sys
 import time
 import urllib.parse
-from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +52,7 @@ from kirocrew_channel_kit.harness import (
     read_env_file,
     redactor,
 )
-from kirocrew_channel_kit.inbox import Inbox, _hears
+from kirocrew_channel_kit.inbox import Inbox
 from kirocrew_channel_kit.posture import PostureGate
 from kirocrew_channel_kit.push_queue import PushQueue
 from kirocrew_channel_wecom import store as media_store
@@ -63,40 +63,30 @@ REAL_URL = "wss://openws.work.weixin.qq.com"
 _TOKEN_NAMES = ("WECOM_BOT_SECRET",)
 #: The posture leaf naming the AI bots this channel may sign in as.
 BOT_LEAF = "allowed_bot_ids"
-#: WeCom's ``chat_type`` on a push: 1 a single chat, 2 a group.
-CHAT_SINGLE, CHAT_GROUP = 1, 2
 #: A single chat's conversation id is this before the person's user id, so a direct
 #: message is told from a group by its id alone (``settings._DM_PREFIX``).
 DM_PREFIX = "u:"
-#: A reply goes on the message's own req_id only this long after it arrived: WeCom
-#: takes replies to a callback for 24 hours (developer.work.weixin.qq.com, document
-#: 101463, "回复普通消息"). Each reply is one finished bubble, so its 10-minute
-#: stream limit never applies. Later, it is a push to the same chat.
-REPLY_WINDOW_S = 23 * 3600.0
-#: The most messages kept for a reply; an older one is answered with a push.
-_SEEN_MAX = 5000
-#: How long a reply waits for WeCom to refuse it before it counts as sent.
-REPLY_REFUSAL_WAIT_S = 2.0
-#: The reply window's clock; a test moves it on.
-_now = time.monotonic
 #: The most distinct unheard senders the log names, so an owner can list one.
 _UNHEARD_LOG_MAX = 200
 #: The state-folder file the Bots page reads when the connection stopped for good.
 STATUS_FILE = "status.json"
 TAKEN_OVER = "taken_over"
 CREDENTIALS_REJECTED = "credentials_rejected"
+UNREACHABLE = "unreachable"
+#: How long the reconnect must keep failing before the Bots page says WeCom cannot be
+#: reached: a short drop that heals on its own changes nothing there.
+UNREACHABLE_AFTER_S = 60.0
 INSTRUCTIONS = (
-    "WeCom (企业微信). A conversation is u:<user id> for a single chat, or a group's "
-    "chat id, as the message you got names it. In a group WeCom sends you only the "
-    "messages that @mention you. reply_to_message answers one message in its chat; "
-    "send_message posts into a chat that has written to this bot before (WeCom delivers "
-    "nowhere else). Text is markdown, at most {max_bytes} bytes. "
+    "WeCom (企业微信), one-to-one chats only. A conversation is u:<user id>, as the "
+    "message you got names it. send_message posts into a chat that has written to this "
+    "bot before (WeCom delivers nowhere else); WeCom confirms each one. Text is markdown, "
+    "at most {max_bytes} bytes. "
     "A person's attached file shows as a (file) line with its id; download_file saves "
     "it in your work dir's received/ folder, for {keep_hours} hours after the message. A "
     "(file not fetched) line names a file that could not be kept, and why. upload_file "
     "posts one file from your work dir, the outbox or the workspace as its own message; "
     "a file holding a credential is refused. "
-    "There are no edits, reactions, threads or history here."
+    "There are no groups, edits, reactions, threads or history here."
 )
 
 
@@ -109,42 +99,6 @@ def _vet_url(url: str, real: bool) -> str:
     if parsed.scheme != "ws" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit("WECOM_WS_URL must be a loopback ws:// fake unless CHANNEL_REAL=1")
     return url
-
-
-@dataclass
-class _Seen:
-    """What a callback leaves for the tools: its req_id and chat, and its files."""
-
-    req_id: str
-    conversation: str
-    at: float
-    #: A reply already went on this req_id: the next one is a push.
-    used: bool = False
-
-
-class Chats:
-    """The messages this process has seen, for replies.
-
-    shortcut: in memory only, so after a restart a reply goes out as a push; persist
-    beside the inbox if that matters. Files are kept in the store (``store.py``),
-    which outlives a restart.
-    """
-
-    def __init__(self) -> None:
-        self.messages: OrderedDict[str, _Seen] = OrderedDict()
-        #: One reply at a time per req_id: WeCom's refusal names only the req_id.
-        self.locks: dict[str, anyio.Lock] = {}
-
-    def note(self, msgid: str, seen: _Seen) -> None:
-        """Keep *seen* for a reply; drop what is past the window, and the oldest past the cap."""
-        self.messages[msgid] = seen
-        self.messages.move_to_end(msgid)
-        while self.messages:
-            first, oldest = next(iter(self.messages.items()))
-            if len(self.messages) <= _SEEN_MAX and seen.at - oldest.at <= REPLY_WINDOW_S:
-                break
-            del self.messages[first]
-            self.locks.pop(oldest.req_id, None)
 
 
 def _write_status(state_dir: Path | None, state: str) -> None:
@@ -160,11 +114,11 @@ def _write_status(state_dir: Path | None, state: str) -> None:
     os.replace(part, path)
 
 
-def chat_of(conversation: str) -> tuple[str, int]:
-    """WeCom's ``chatid`` and ``chat_type`` for a conversation id."""
-    if conversation.startswith(DM_PREFIX):
-        return conversation[len(DM_PREFIX) :], CHAT_SINGLE
-    return conversation, CHAT_GROUP
+def chat_of(conversation: str) -> str:
+    """WeCom's ``chatid`` for a single chat's conversation id; a group's is refused."""
+    if not conversation.startswith(DM_PREFIX) or len(conversation) == len(DM_PREFIX):
+        raise ToolError("this WeCom channel takes one-to-one chats (u:<user id>) only")
+    return conversation[len(DM_PREFIX) :]
 
 
 def _text(text: str, max_bytes: int) -> str:
@@ -178,8 +132,7 @@ def _text(text: str, max_bytes: int) -> str:
 
 def client_log() -> None:
     """The built-in client's own log lines go to stderr, the host's server.log, each
-    with its time: a refusal WeCom sends after a reply's wait ("WeCom stream ACK
-    error") is matched to that reply's ``reply_sent`` line by it.
+    with its time.
 
     Process-wide, so only the server's own process entry (``__main__``) calls it.
     """
@@ -217,14 +170,18 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     if not bot_secret or not bot_id:
         raise SystemExit("WECOM_BOT_ID and WECOM_BOT_SECRET must be set (env or WECOM_ENV_FILE)")
     url = _vet_url(env.get("WECOM_WS_URL", ""), real)
+    # Real WeCom always asks the policy's posture; a fake run asks it when the host
+    # names a gate, so its conversation check runs in tests too.
     posture = (
-        PostureGate(kit_files.file_gate(env.get("CHANNEL_POSTURE_GATE", ""))) if real else None
+        PostureGate(kit_files.file_gate(env.get("CHANNEL_POSTURE_GATE", "")))
+        if real or env.get("CHANNEL_POSTURE_GATE")
+        else None
     )
     if posture is not None and not posture.admit_account({BOT_LEAF: bot_id}):
         # The administrator's channels.posture.wecom ceiling names the AI bots this
         # channel may sign in as; this one is not among them.
         raise SystemExit("this WeCom bot is not permitted by the channels policy")
-    if posture is not None:
+    if posture is not None and real:
         posture.exit_when_account_revoked()
     keys = Keys(json_env(env, "CHANNEL_ACTION_KEYS"), json_env(env, "CHANNEL_EVENT_KEYS"))
     posting = Posting(
@@ -241,25 +198,15 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         str(b): [str(u) for u in users]
         for b, users in json_env(env, "CHANNEL_ALLOW_SENDERS").items()
     }
-    hears = [frozenset(users) for users in allow.values()]
-    #: Each bot's group list (the host's ``CHANNEL_GROUP_LISTS``): a group's files are
-    #: fetched only when a bot that lists it hears the sender. Unset: every group.
-    group_lists = (
-        {
-            str(b): frozenset(map(str, ids))
-            for b, ids in json_env(env, "CHANNEL_GROUP_LISTS").items()
-        }
-        if "CHANNEL_GROUP_LISTS" in env
-        else None
-    )
+    if len(set(allow) | {str(b) for b in json_env(env, "CHANNEL_ACTION_KEYS").values()}) > 1:
+        # One Bot per WeCom AI bot: with two, one Bot's named sender would reach the
+        # other through its "*", and both would share one file store.
+        raise SystemExit("a WeCom entry serves one Bot: give each Bot its own WeCom AI bot")
 
-    def takes_files(conversation: str, user: str) -> bool:
-        if conversation.startswith(DM_PREFIX) or group_lists is None:
-            return True
-        return any(
-            conversation in ids and _hears(frozenset(allow.get(bot, ())), {"user_id": user})
-            for bot, ids in group_lists.items()
-        )
+    def named(user: str) -> bool:
+        """Whether a bot lists *user* by id: a one-to-one chat needs that, and ``*``
+        never admits one."""
+        return any(user in users for users in allow.values())
 
     state_dir = Path(env["CHANNEL_STATE_DIR"]) if env.get("CHANNEL_STATE_DIR") else None
     if state_dir:
@@ -269,7 +216,6 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     file_dirs = kit_files.work_dirs(env.get("CHANNEL_WORK_DIRS", ""))
     file_gate = kit_files.file_gate(env.get("CHANNEL_FILE_GATE", ""))
     file_max = int(env.get("CHANNEL_FILE_MAX_BYTES") or kit_files.DEFAULT_MAX_BYTES)
-    chats = Chats()
     # The server's own folder, which no Bot writes: an allowed sender's files are
     # fetched into it as each message arrives (WeCom's link lives about 5 minutes).
     store = (
@@ -301,43 +247,51 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     #: One message at a time per chat, in arrival order: the client starts each
     #: callback as its own task, and a file's fetch must not let a later message of
     #: the same chat reach the Bot first. Taken before any await, and anyio's lock
-    #: wakes its waiters in the order they came.
-    order: dict[str, anyio.Lock] = {}
+    #: wakes its waiters in the order they came. Each entry counts the callbacks that
+    #: hold or wait on it and is dropped only when none does.
+    order: dict[str, tuple[anyio.Lock, int]] = {}
 
     async def on_message(m: WeComInbound) -> None:
         key = m.chatid or m.userid
-        lock = order.setdefault(key, anyio.Lock())
-        async with lock:
-            await admit(m)
-        if not lock.statistics().tasks_waiting and order.get(key) is lock:
-            del order[key]
+        lock, users = order.get(key, (anyio.Lock(), 0))
+        order[key] = (lock, users + 1)
+        try:
+            async with lock:
+                await admit(m)
+        finally:
+            lock, users = order[key]
+            if users == 1:
+                del order[key]
+            else:
+                order[key] = (lock, users - 1)
 
     async def admit(m: WeComInbound) -> None:
-        group = m.chattype != CHAT_TYPE_SINGLE
-        if group and m.chattype != "group":
-            log("dropped_chat_type")  # neither a single chat nor a group: fail closed
+        if m.chattype != CHAT_TYPE_SINGLE:
+            # One-to-one chats only: a group's message (or one of no known type) is
+            # refused here, before anything is fetched, kept or queued.
+            log("dropped_group")
             return
-        conversation = m.chatid if group else DM_PREFIX + m.userid
-        if not m.userid or not conversation or not m.msgid:
+        conversation = DM_PREFIX + m.userid
+        if not m.userid or not m.msgid:
             return
-        # The inbox drops a sender no bot hears; it is kept out of the client's
-        # redelivery window too, which must not fill with traffic nobody reads.
-        if not any(_hears(h, {"user_id": m.userid}) for h in hears):
+        # A one-to-one chat needs the sender listed by id. The client's redelivery
+        # window is kept free of traffic nobody reads.
+        if not named(m.userid):
             # Named once each: WeCom sends a coded id unless the bot's creator is the
             # super admin, and the log is where an owner finds the id to list.
             if m.userid not in unheard and len(unheard) < _UNHEARD_LOG_MAX:
                 unheard.add(m.userid)
                 log("dropped_sender", user=m.userid)
             return
+        if posting.conversation_ok is not None and not await posting.conversation_ok(conversation):
+            # The administrator's posture refuses this chat: nothing from it is kept.
+            log("dropped_by_policy")
+            return
         if client.already_delivered(m.msgid):
             return
-        if m.req_id:
-            chats.note(m.msgid, _Seen(m.req_id, conversation, _now()))
         rows = []
         missed = ""
-        # A group no bot takes is dropped by the host; its files are never fetched.
-        files = m.attachments if takes_files(conversation, m.userid) else []
-        for n, (att, aeskey) in enumerate(files[: kit_files.MAX_FILES_PER_MESSAGE]):
+        for n, (att, aeskey) in enumerate(m.attachments[: kit_files.MAX_FILES_PER_MESSAGE]):
             fid = f"{m.msgid}-{n}"
             name = kit_files.safe_name(att.name)
             kept = await keep_file(fid, conversation, name, att.mimetype, att.url, aeskey)
@@ -356,8 +310,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 "message_id": m.msgid,
                 "text": m.text + missed,
                 "files": rows,
-                # A single chat is addressed to the bot; WeCom delivers a group
-                # message to an AI bot only when it is mentioned.
+                # A single chat is addressed to the bot.
                 "mentions_bot": True,
                 "kind": "message",
                 "is_bot": False,
@@ -398,15 +351,41 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 log("media_sweep_failed", error=type(exc).__name__)
             await anyio.sleep(media_store.SWEEP_S)
 
+    #: The state status.json holds now, and the pending "cannot reach" mark.
+    shown = {"state": ""}
+    unreachable_mark: list[asyncio.TimerHandle] = []
+
+    def show(state: str) -> None:
+        for handle in unreachable_mark:
+            handle.cancel()
+        unreachable_mark.clear()
+        shown["state"] = state
+        _write_status(state_dir, state)
+
+    def mark_unreachable() -> None:
+        unreachable_mark.clear()
+        # A takeover or a refused Secret says more than "cannot reach": it stays.
+        if not shown["state"]:
+            show(UNREACHABLE)
+
     def on_status(healthy: bool, reason: str) -> None:
+        # Called on the client's loop; the client reports each change once.
         log("wecom_connected" if healthy else "wecom_disconnected", reason=reason)
-        if "disconnected_event" in reason:
+        if healthy:
+            # Connected again: whatever the page said (a past refusal included) is over.
+            # A refused Secret is answered right after this, and is shown again.
+            show("")
+        elif "disconnected_event" in reason:
             # Another connection took this bot over. The client stopped and will not
             # fight it; a person decides, from the Bots page.
-            _write_status(state_dir, TAKEN_OVER)
+            show(TAKEN_OVER)
         elif "credentials rejected" in reason:
             # WeCom refused the Bot ID or Secret: the Bots page says so, not "Connected".
-            _write_status(state_dir, CREDENTIALS_REJECTED)
+            show(CREDENTIALS_REJECTED)
+        elif not unreachable_mark and not shown["state"]:
+            unreachable_mark.append(
+                asyncio.get_running_loop().call_later(UNREACHABLE_AFTER_S, mark_unreachable)
+            )
 
     client.on_status = on_status
 
@@ -420,8 +399,11 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             try:
                 yield {}
             finally:
+                # Closed before the scope is cancelled: an await inside a cancelled
+                # scope raises, and that would replace whatever ended the lifespan.
+                with anyio.CancelScope(shield=True):
+                    await client.close()
                 tg.cancel_scope.cancel()
-                await client.close()
 
     schemas: dict[str, tuple[str, frozenset[str]]] = {}
     mcp: MCPServer[Any] = MCPServer(
@@ -435,65 +417,24 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     )
 
     async def push(conversation: str, text: str) -> None:
-        chatid, chat_type = chat_of(conversation)
-        if not chatid or not await client.send_proactive(chatid, text, chat_type=chat_type):
+        # Every message is a push WeCom confirms: its own req_id, its own answer. The
+        # built-in client sends it as a single chat (chat_type 1).
+        if not await client.send_proactive(chat_of(conversation), text):
+            # The client answers False for a refusal and for a lost confirmation alike.
             raise ToolError(
-                "WeCom did not take the message: not connected, refused, or this chat has "
-                "not written to the bot yet"
+                "WeCom did not confirm the message: it was refused, the bot is not "
+                "connected, or the confirmation was lost. It may still have arrived; "
+                "do not send it again unless the person says it did not"
             )
 
     @mcp.tool(
-        description="Post a markdown message into a WeCom chat that has written to this bot before."
+        description="Post a markdown message into a WeCom one-to-one chat that has written "
+        "to this bot before. An error means WeCom did not confirm it, not that it was lost."
     )
     async def send_message(ctx: Context, conversation: str, text: str) -> dict[str, Any]:
         model_bot(keys, ctx)
         await push(conversation, _text(text, WECOM_MAX_REPLY_BYTES))
         return {"conversation": conversation}
-
-    @mcp.tool(description="Answer one WeCom message in its chat.")
-    async def reply_to_message(
-        ctx: Context, conversation: str, message_id: str, text: str
-    ) -> dict[str, Any]:
-        model_bot(keys, ctx)
-        content = _text(text, WECOM_MAX_REPLY_BYTES)
-        seen = chats.messages.get(message_id)
-        if (
-            seen is None
-            or seen.used
-            or seen.conversation != conversation
-            or _now() - seen.at > REPLY_WINDOW_S
-        ):
-            # No bubble to answer in (a restart, WeCom closed it, or one reply went
-            # on it already): a push reaches the same chat. One reply per req_id,
-            # because WeCom's answer names only the req_id: a late refusal of a first
-            # reply would otherwise read as the second's and send it twice.
-            await push(conversation, content)
-            return {"conversation": conversation, "reply_to": message_id, "as": "push"}
-        # One finished bubble on the message's own req_id. WeCom answers a refused
-        # frame (rate limit, a closed callback) and is not documented to answer an
-        # accepted one, so the reply waits a moment for a refusal, one at a time per
-        # req_id since the refusal names only that, and a refused one is pushed.
-        seen.used = True
-        lock = chats.locks.setdefault(seen.req_id, anyio.Lock())
-        async with lock:
-            stream_id = f"kc-{message_id[-24:]}-{time.time_ns()}"
-            if not await client.send_stream(seen.req_id, stream_id, content, finish=True):
-                raise ToolError("WeCom is not connected right now")
-
-            def turned_down() -> bool:
-                return client.stream_had_rejection(stream_id) or client.stream_is_dead(stream_id)
-
-            with anyio.move_on_after(REPLY_REFUSAL_WAIT_S):
-                while not turned_down():
-                    await anyio.sleep(0.05)
-            refused = turned_down()
-        if refused:
-            await push(conversation, content)
-            return {"conversation": conversation, "reply_to": message_id, "as": "push"}
-        # Not refused within the wait: written and not turned down, which WeCom
-        # does not confirm further. A later refusal is the client's own log line.
-        log("reply_sent", message_id=message_id)
-        return {"conversation": conversation, "reply_to": message_id, "as": "reply"}
 
     def folder_of(bot: str) -> Path:
         folder = file_dirs.get(bot)
@@ -514,6 +455,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         if file_gate is None:
             raise ToolError("no file check is configured (CHANNEL_FILE_GATE), so no uploads")
         gate = file_gate
+        # Before any byte leaves: a group or unknown chat is refused here, not after upload.
+        chatid = chat_of(conversation)
 
         def read() -> tuple[Path, bytes]:
             # A relative path is the work dir's; an absolute one stays as it is. The
@@ -528,11 +471,11 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             media_id = await client.upload_media(data, "file", target.name)
         except WeComUploadError as exc:
             raise ToolError(str(exc)) from None
-        chatid, chat_type = chat_of(conversation)
-        if not chatid or not await client.send_file_proactive(
-            chatid, media_id, chat_type=chat_type
-        ):
-            raise ToolError("WeCom did not take the file message")
+        if not await client.send_file_proactive(chatid, media_id):
+            raise ToolError(
+                "WeCom did not confirm the file message; it may still have arrived, so do "
+                "not send it again unless the person says it did not"
+            )
         log("file_upload", size=len(data))
         return {"name": target.name, "size": len(data), "conversation": conversation}
 
@@ -602,9 +545,16 @@ async def _media(url: str, aeskey: str, real: bool, max_bytes: int, proxy: str |
             async with session.get(url, allow_redirects=False) as resp:
                 if resp.status != 200:
                     raise WeComMediaError(f"media download returned HTTP {resp.status}")
-                blob = await resp.content.read(cap + 1)
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    total += len(chunk)
+                    if total > cap:
+                        break
+                    chunks.append(chunk)
+                blob = b"".join(chunks)
     except aiohttp.ClientError as exc:
         raise WeComMediaError(f"media download failed: {type(exc).__name__}") from None
-    if len(blob) > cap:
+    if total > cap:
         raise WeComMediaError(f"media object exceeds {cap} bytes")
     return await anyio.to_thread.run_sync(decrypt_media, blob, key)

@@ -66,6 +66,10 @@ def _digest(*parts: str) -> bytes:
     return h.digest()
 
 
+#: Chat apps whose entries are never run as one server.
+NEVER_GROUPED = frozenset({"wecom"})
+
+
 def _identity(spec: ServerSpec, resolve: Resolve) -> tuple[bytes, frozenset[bytes]] | None:
     """*spec*'s whole start as one digest, and one digest per credential it holds.
 
@@ -73,6 +77,10 @@ def _identity(spec: ServerSpec, resolve: Resolve) -> tuple[bytes, frozenset[byte
     one that reads its tokens from a file), or one whose reference does not resolve:
     such an entry is never grouped.
     """
+    if spec.policy_member in NEVER_GROUPED:
+        # One WeCom AI bot per Bot: a second entry on the same bot is refused instead
+        # (``app_previews.held_back``), so a group never forms over it.
+        return None
     if spec.env.get("SLACK_RUST_SERVER") == "1":
         logger.warning(
             "channel host: server %r runs the Rust Slack server, which has no conversation "

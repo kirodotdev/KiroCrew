@@ -1,16 +1,20 @@
-"""The WeCom server's state table, one row per case, each against the fake WeCom.
+"""The WeCom server's state table, one row per case, end to end through the host.
 
-The rows are the plan's table (docs/system-specs/modules/channel-host.md, "WeCom
-channel server"): what happens to a DM, a group, a stranger, an unlisted group, a
-dropped connection, an expired bubble, a file in, a file out and a takeover. The
-host's rows (owner, approvals, the built-in sharing a bot) are its own tests.
+Each row runs the real WeCom server against the fake WeCom on loopback, and hands
+what the server's ``events_poll`` gives to the host's own delivery gate
+(``boot.start_channel_host``'s ``deliver``), as the events shim does once it has
+checked the server's MAC. So a row shows what reaches the Bot's chat, and whether
+its turn follows the chat's grants, not only what the server queued. The rows are
+channel-host.md's "WeCom channel server" table: one-to-one chats only.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,6 +23,9 @@ import anyio
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from kiro_crew import bot_channels
+from kiro_crew.channel_host import boot, deliver
+from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 from kirocrew_channel_kit import files as kit_files
 from kirocrew_channel_wecom import server as wecom_server
@@ -29,23 +36,88 @@ from fake_wecom import BOT_ID, SECRET, FakeWeCom, encrypt_media, text_body  # no
 
 MODEL = SimpleNamespace(headers={"authorization": "Bearer act"})
 HARNESS = SimpleNamespace(headers={"authorization": "Bearer ev"})
+SERVER = "wecom-momo"
+SESSION = "dashboard:chat-1-momo"
+
+
+def _entry(senders: list[str]) -> dict[str, Any]:
+    """The Bots page's entry for Bot Momo, as the host reads it."""
+    return {
+        "command": [sys.executable, "-P", "-m", "kirocrew_channel_wecom"],
+        "env": {"CHANNEL_REAL": "1", "WECOM_BOT_ID": BOT_ID, "WECOM_BOT_SECRET": "secret://s"},
+        "account": "momo",
+        "channel_type": "wecom",
+        "managed_by": bot_channels.MANAGED_BY,
+        "bots": {"momo": {"bot": "Momo", "allow_senders": senders}},
+    }
+
+
+@asynccontextmanager
+async def _host(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, senders: list[str]
+) -> AsyncIterator[SimpleNamespace]:
+    """The gateway's start for Momo's WeCom entry, with a host that only parks: its
+    ``deliver`` gate, and each ``(session, trusted, text)`` it handed a chat."""
+    captured: dict[str, Any] = {}
+    release = asyncio.Event()
+
+    class FakeHost:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            captured["args"] = args
+
+        async def run(self) -> None:
+            await release.wait()
+
+        async def stop_shims(self, name: str) -> None:
+            pass
+
+        async def apply_server(self, name: str, spec: Any) -> None:
+            pass
+
+        def server(self, name: str) -> None:
+            return None
+
+    delivered: list[tuple[str, bool, str]] = []
+
+    async def deliver_to_session(get_state: Any, session_key: str, text: str, **kw: Any) -> bool:
+        delivered.append((session_key, bool(kw.get("trusted")), text))
+        return True
+
+    cfg = KiroCrewConfig()
+    cfg.dashboard.feature_previews = {"wecom_v2": True, "mcp_events": True}
+    cfg.channel_servers.servers = {SERVER: _entry(senders)}
+    monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", FakeHost)
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
+    monkeypatch.setattr(
+        "kiro_crew.mcp_gateway.secret_uri.resolve_secret_uris",
+        lambda env, home, subject: ({k: "v" for k in env}, set()),
+    )
+    monkeypatch.setattr(
+        "kiro_crew.channel_host.posture_gate.conversation_permitted", lambda m, c: True
+    )
+    monkeypatch.setattr(
+        "kiro_crew.channel_host.bot_grant._bot_chat_session", lambda cfg, bot: SESSION
+    )
+    monkeypatch.setattr(deliver, "deliver_to_session", deliver_to_session)
+    monkeypatch.setattr(deliver, "event_text", lambda server, event, **kw: event["data"]["text"])
+    monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: None)
+    monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda *a, **k: cfg)
+    orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
+    await boot.start_channel_host(orch, lambda member: True)
+    try:
+        yield SimpleNamespace(deliver=captured["args"][2], delivered=delivered)
+    finally:
+        release.set()
+        await asyncio.wait_for(orch._channel_host_task, 30)
+        await boot.stop_channel_host(orch)
 
 
 class Run:
-    """One server against one fake, with its tools called as the host and model do."""
+    """One server against one fake, its events handed to the host's gate."""
 
-    def __init__(
-        self,
-        fake: FakeWeCom,
-        mcp: Any,
-        state: Path,
-        work: Path,
-        mp: pytest.MonkeyPatch,
-        gated: list[Path],
-    ):
-        self.fake, self.mcp, self.state, self.work, self.mp = fake, mcp, state, work, mp
-        #: Each path the file gate was asked about.
-        self.gated = gated
+    def __init__(self, fake: FakeWeCom, mcp: Any, host: Any, tmp: Path, mp: Any, gated: list):
+        self.fake, self.mcp, self.host, self.mp, self.gated = fake, mcp, host, mp, gated
+        self.state, self.work = tmp / "state", tmp / "work"
         self.cursor = "0"
 
     async def tool(self, name: str, ctx: Any = MODEL, **args: Any) -> Any:
@@ -56,108 +128,27 @@ class Run:
         self.cursor = page["cursor"]
         return page["events"]
 
-    async def next_event(self) -> dict[str, Any]:
-        [event] = await self.poll(wait_ms=10_000)
-        return event["data"]
+    async def delivered(self, count: int = 1) -> list[tuple[str, bool, str]]:
+        """The next *count* events, through the host's gate, as the shim hands them."""
+        start = len(self.host.delivered)
+        while len(self.host.delivered) < start + count:
+            for event in await self.poll(wait_ms=10_000):
+                # The shim's own marks, once it has checked the server's MAC, on a
+                # copy: the event itself is still the server's.
+                marked = {
+                    **event,
+                    "data": {**event["data"], "live": "true"},
+                    "vouched": lambda: True,
+                }
+                await self.host.deliver(SERVER, "momo", SESSION, marked)
+        return self.host.delivered[start:]
 
-
-def _env(fake: FakeWeCom, tmp_path: Path, **over: str) -> dict[str, str]:
-    env = {
-        "WECOM_BOT_ID": BOT_ID,
-        "WECOM_BOT_SECRET": SECRET,
-        "WECOM_WS_URL": fake.url,
-        "CHANNEL_ACTION_KEYS": json.dumps({"act": "momo"}),
-        "CHANNEL_EVENT_KEYS": json.dumps({"ev": "momo"}),
-        "CHANNEL_ALLOW_SENDERS": json.dumps({"momo": ["alice"]}),
-        "CHANNEL_STATE_DIR": str(tmp_path / "state"),
-        "CHANNEL_WORK_DIRS": json.dumps({"momo": str(tmp_path / "work")}),
-        "CHANNEL_FILE_GATE": json.dumps({"argv": [sys.executable], "env": {}}),
-    }
-    env.update(over)
-    return env
-
-
-async def dm(run: Run) -> None:
-    rid = await run.fake.callback(text_body("m1", "你好"))
-    data = await run.next_event()
-    assert (data["user_id"], data["conversation_id"], data["text"]) == ("alice", "u:alice", "你好")
-    out = await run.tool("reply_to_message", conversation="u:alice", message_id="m1", text="hi")
-    assert out["as"] == "reply"
-    await async_wait_until(lambda: run.fake.sent("aibot_respond_msg"))
-    [reply] = run.fake.sent("aibot_respond_msg")
-    assert reply["headers"]["req_id"] == rid
-    assert reply["body"]["stream"]["finish"] is True
-    assert reply["body"]["stream"]["content"] == "hi"
-    # A second answer to the same message is a push: one reply per req_id.
-    again = await run.tool("reply_to_message", conversation="u:alice", message_id="m1", text="2")
-    assert again["as"] == "push" and len(run.fake.sent("aibot_respond_msg")) == 1
-
-
-async def reply_refused(run: Run) -> None:
-    run.fake.refuse["aibot_respond_msg"] = 846608  # WeCom: the bubble is closed
-    await run.fake.callback(text_body("m16", "hi"))
-    await run.next_event()
-    out = await run.tool("reply_to_message", conversation="u:alice", message_id="m16", text="ok")
-    # Refused, so it went out as a push the platform confirmed.
-    assert out["as"] == "push"
-    [push] = run.fake.sent("aibot_send_msg")
-    assert push["body"]["markdown"]["content"] == "ok"
-
-
-def _status(run: Run) -> str:
-    try:
-        raw = (run.state / wecom_server.STATUS_FILE).read_text(encoding="utf-8")
-        return str(json.loads(raw)["state"])
-    except (OSError, ValueError, KeyError):
-        return ""
-
-
-async def secret_refused(run: Run) -> None:
-    # WeCom refuses the Secret: the Bots page reads why, not "Connected".
-    await async_wait_until(lambda: _status(run) == wecom_server.CREDENTIALS_REJECTED, off_loop=True)
-
-
-async def group(run: Run) -> None:
-    await run.fake.callback(text_body("m2", "@bot status", chattype="group", chatid="wrGRP"))
-    data = await run.next_event()
-    # WeCom hands an AI bot a group message only when it is @mentioned.
-    assert (data["conversation_id"], data["is_mention"]) == ("wrGRP", "true")
-    await run.tool("send_message", conversation="wrGRP", text="all green")
-    [push] = run.fake.sent("aibot_send_msg")
-    assert (push["body"]["chatid"], push["body"]["chat_type"]) == ("wrGRP", 2)
-
-
-async def stranger(run: Run) -> None:
-    await run.fake.callback(text_body("m3", "spam", user="mallory"))
-    await run.fake.callback(text_body("m4", "mine"))
-    assert (await run.next_event())["message_id"] == "m4"
-
-
-async def unlisted_group(run: Run) -> None:
-    await run.fake.callback(text_body("m5", "@bot hi", chattype="group", chatid="wrOTHER"))
-    await run.fake.callback(text_body("m6", "@bot hi", chattype="group", chatid="wrMINE"))
-    assert (await run.next_event())["conversation_id"] == "wrMINE"
-
-
-async def reconnect(run: Run) -> None:
-    await run.fake.drop()
-    # The client backs off and subscribes again; a message after that arrives.
-    await async_wait_until(lambda: run.fake.subscribes == 2)
-    await run.fake.callback(text_body("m7", "back"))
-    assert (await run.next_event())["message_id"] == "m7"
-
-
-async def bubble_expired(run: Run) -> None:
-    await run.fake.callback(text_body("m8", "slow one"))
-    await run.next_event()
-    # A day on: past the window WeCom takes a reply on the message's own req_id.
-    later = wecom_server._now() + wecom_server.REPLY_WINDOW_S + 60
-    run.mp.setattr(wecom_server, "_now", lambda: later)
-    out = await run.tool("reply_to_message", conversation="u:alice", message_id="m8", text="late")
-    assert out["as"] == "push"
-    [push] = run.fake.sent("aibot_send_msg")
-    assert (push["body"]["chatid"], push["body"]["chat_type"]) == ("alice", 1)
-    assert not run.fake.sent("aibot_respond_msg")
+    def status(self) -> str:
+        try:
+            raw = (self.state / wecom_server.STATUS_FILE).read_text(encoding="utf-8")
+            return str(json.loads(raw)["state"])
+        except (OSError, ValueError, KeyError):
+            return ""
 
 
 def _file(
@@ -175,74 +166,131 @@ def _file(
     )
 
 
+async def dm(run: Run) -> None:
+    await run.fake.callback(text_body("m1", "你好"))
+    [(session, trusted, text)] = await run.delivered()
+    # The Bot's own chat; a WeCom sender's turn never follows the chat's grants.
+    assert (session, trusted, text) == (SESSION, False, "你好")
+    out = await run.tool("send_message", conversation="u:alice", text="hi")
+    assert out == {"conversation": "u:alice"}
+    [push] = run.fake.sent("aibot_send_msg")
+    assert (push["body"]["chatid"], push["body"]["chat_type"]) == ("alice", 1)
+    assert push["body"]["markdown"]["content"] == "hi"
+    # Every message is a confirmed push: no reply on the message's req_id.
+    assert not run.fake.sent("aibot_respond_msg")
+
+
+async def send_refused(run: Run) -> None:
+    run.fake.refuse["aibot_send_msg"] = 45009
+    await run.fake.callback(text_body("m2", "hi"))
+    await run.delivered()
+    with pytest.raises(ToolError, match="did not confirm"):
+        await run.tool("send_message", conversation="u:alice", text="x")
+
+
+async def group_refused(run: Run) -> None:
+    body = _file(run, "m3", "x.pdf", b"%PDF", chattype="group", chatid="wrGRP")
+    await run.fake.callback(body)
+    await run.fake.callback(text_body("m4", "after"))
+    # The group's message never reached the queue, and its file was never fetched.
+    [(_, _, text)] = await run.delivered()
+    assert text == "after" and run.fake.media_gets == []
+    with pytest.raises(ToolError, match="one-to-one"):
+        await run.tool("send_message", conversation="wrGRP", text="x")
+
+
+async def stranger(run: Run) -> None:
+    await run.fake.callback(_file(run, "m5", "x.pdf", b"%PDF", user="mallory"))
+    await run.fake.callback(text_body("m6", "mine"))
+    [(_, _, text)] = await run.delivered()
+    assert text == "mine" and run.fake.media_gets == []
+
+
+async def star_is_no_dm(run: Run) -> None:
+    # "*" never admits a one-to-one chat: the sender's own id is needed.
+    await run.fake.callback(_file(run, "m7", "x.pdf", b"%PDF", user="mallory"))
+    await run.fake.callback(text_body("m8", "mine"))
+    [(_, _, text)] = await run.delivered()
+    assert text == "mine" and run.fake.media_gets == []
+
+
+async def policy_refused(run: Run) -> None:
+    # The live conversation policy is asked before anything is fetched or kept.
+    await run.fake.callback(_file(run, "m9", "x.pdf", b"%PDF", user="bob"))
+    await run.fake.callback(text_body("m10", "mine"))
+    [(_, _, text)] = await run.delivered()
+    assert text == "mine" and run.fake.media_gets == []
+
+
+async def secret_refused(run: Run) -> None:
+    await async_wait_until(lambda: run.status() == wecom_server.CREDENTIALS_REJECTED, off_loop=True)
+
+
+async def reconnect(run: Run) -> None:
+    await run.fake.drop()
+    await async_wait_until(lambda: run.fake.subscribes == 2)
+    await run.fake.callback(text_body("m11", "back"))
+    [(_, _, text)] = await run.delivered()
+    # A short drop that healed changed nothing on the Bots page.
+    assert text == "back" and run.status() == ""
+
+
+async def unreachable(run: Run) -> None:
+    run.mp.setattr(wecom_server, "UNREACHABLE_AFTER_S", 0.2)  # flake-ok: polled below
+    run.fake.down = True
+    await run.fake.drop()
+    # Retrying past the wait: the Bots page reads "cannot reach", not "Connected".
+    await async_wait_until(lambda: run.status() == wecom_server.UNREACHABLE, off_loop=True)
+    run.fake.down = False
+    await async_wait_until(lambda: run.status() == "", off_loop=True)
+    await run.fake.callback(text_body("m17", "back"))
+    [(_, _, text)] = await run.delivered()
+    assert text == "back"
+
+
 async def file_in(run: Run) -> None:
-    await run.fake.callback(_file(run, "m9", "report.pdf", b"%PDF report"))
-    data = await run.next_event()
-    [row] = json.loads(data["files"])
-    # The size is the one kept: WeCom's callback names none.
-    assert (row["id"], row["name"], row["size"]) == ("m9-0", "report.pdf", len(b"%PDF report"))
+    await run.fake.callback(_file(run, "m12", "report.pdf", b"%PDF report"))
+    [(_, _, text)] = await run.delivered()
+    assert f"m12-0 report.pdf application/pdf {len(b'%PDF report')} bytes" in text
     # The link dies about 5 minutes on; the Bot asks later and gets the kept copy.
     run.fake.media.clear()
-    got = await run.tool("download_file", file_id="m9-0")
+    got = await run.tool("download_file", file_id="m12-0")
     assert Path(got["path"]).read_bytes() == b"%PDF report"
     assert Path(got["path"]).parent == run.work / kit_files.RECEIVED
-    assert run.fake.media_gets == ["m9"]
 
 
-async def file_then_text(run: Run) -> None:
-    # A slow download must not let the next message of the chat overtake its file.
+async def in_order(run: Run) -> None:
+    # A, then B with a slow file, then C: the Bot gets them in that order.
     run.fake.media_open.clear()
-    await run.fake.callback(_file(run, "m17", "doc.pdf", b"%PDF"))
-    await run.fake.callback(text_body("m18", "summarize that document"))
-    await async_wait_until(lambda: run.fake.media_gets == ["m17"])
+    await run.fake.callback(text_body("ma", "A"))
+    await run.fake.callback(_file(run, "mb", "b.pdf", b"%PDF"))
+    await run.fake.callback(text_body("mc", "C"))
+    await async_wait_until(lambda: run.fake.media_gets == ["mb"])
     run.fake.media_open.set()
-    seen: list[str] = []
-    while len(seen) < 2:
-        seen += [e["data"]["message_id"] for e in await run.poll(wait_ms=10_000)]
-    assert seen == ["m17", "m18"]
+    seen = [text for _, _, text in await run.delivered(3)]
+    assert [t.split("\n")[0] for t in seen] == ["A", "", "C"] and "b.pdf" in seen[1]
 
 
 async def file_too_big(run: Run) -> None:
-    await run.fake.callback(_file(run, "m11", "big.bin", b"x" * 100))
-    data = await run.next_event()
+    await run.fake.callback(_file(run, "m13", "big.bin", b"x" * 100))
+    [(_, _, text)] = await run.delivered()
     # The message arrives; the Bot reads which file is missing and why.
-    assert json.loads(data["files"]) == []
-    assert "(file not fetched) big.bin:" in data["text"]
+    assert "(file not fetched) big.bin:" in text
     with pytest.raises(ToolError, match="no file"):
-        await run.tool("download_file", file_id="m11-0")
+        await run.tool("download_file", file_id="m13-0")
 
 
 async def file_link_dead(run: Run) -> None:
-    body = _file(run, "m12", "gone.pdf", b"%PDF")
+    body = _file(run, "m14", "gone.pdf", b"%PDF")
     run.fake.media.clear()
     await run.fake.callback(body)
-    data = await run.next_event()
-    assert "(file not fetched) gone.pdf: media download returned HTTP 403" in data["text"]
-
-
-async def file_from_stranger(run: Run) -> None:
-    await run.fake.callback(_file(run, "m13", "x.pdf", b"%PDF", user="mallory"))
-    await run.fake.callback(text_body("m14", "mine"))
-    assert (await run.next_event())["message_id"] == "m14"
-    # A stranger's file is never fetched.
-    assert run.fake.media_gets == []
-
-
-async def file_in_unlisted_group(run: Run) -> None:
-    body = _file(run, "m19", "x.pdf", b"%PDF", chattype="group", chatid="wrOTHER")
-    await run.fake.callback(body)
-    await run.fake.callback(_file(run, "m20", "y.pdf", b"%PDF", chattype="group", chatid="wrMINE"))
-    seen: list[dict[str, Any]] = []
-    while len(seen) < 2:
-        seen += [e["data"] for e in await run.poll(wait_ms=10_000)]
-    # The host drops wrOTHER, which no Bot lists; its file is never fetched.
-    assert run.fake.media_gets == ["m20"]
-    assert [json.loads(d["files"]) != [] for d in seen] == [False, True]
+    [(_, _, text)] = await run.delivered()
+    assert "(file not fetched) gone.pdf: media download returned HTTP 403" in text
 
 
 async def file_expired(run: Run) -> None:
     await run.fake.callback(_file(run, "m15", "old.pdf", b"%PDF"))
-    await run.next_event()
+    await run.delivered()
     later = media_store._now() + media_store.KEEP_S + 60
     run.mp.setattr(media_store, "_now", lambda: later)
     with pytest.raises(ToolError, match="deleted"):
@@ -250,8 +298,8 @@ async def file_expired(run: Run) -> None:
 
 
 async def file_out(run: Run) -> None:
-    await run.fake.callback(text_body("m10", "send it"))
-    await run.next_event()
+    await run.fake.callback(text_body("m16", "send it"))
+    await run.delivered()
     out = await run.tool("upload_file", conversation="u:alice", path="out.txt")
     assert out["size"] == len(b"checked bytes")
     # An absolute path (the outbox) reaches the host's file gate as it is.
@@ -270,52 +318,58 @@ async def file_out(run: Run) -> None:
     )
     first, _second = run.fake.sent("aibot_send_msg")
     assert first["body"]["msgtype"] == "file" and first["body"]["file"] == {"media_id": "media-1"}
+    # A group is refused before any byte leaves: no further upload frame.
+    with pytest.raises(ToolError, match="one-to-one"):
+        await run.tool("upload_file", conversation="wrGRP", path="out.txt")
+    assert len([f for f in run.fake.frames if f["cmd"].startswith("aibot_upload_media")]) == 6
 
 
 async def takeover(run: Run) -> None:
     await run.fake.kick()
-    status = run.state / wecom_server.STATUS_FILE
-
-    def state() -> str:
-        try:
-            return str(json.loads(status.read_text(encoding="utf-8"))["state"])
-        except (OSError, ValueError, KeyError):
-            return ""
-
     # Written once the client's reconnect loop has ended: it will not fight.
-    await async_wait_until(lambda: state() == wecom_server.TAKEN_OVER, off_loop=True)
+    await async_wait_until(lambda: run.status() == wecom_server.TAKEN_OVER, off_loop=True)
     assert run.fake.subscribes == 1
 
 
+#: A posture gate that refuses Bob's one-to-one chat and admits everything else.
+_GATE = (
+    "import json, sys\n"
+    "for line in sys.stdin:\n"
+    "    ids = json.loads(line)['ids']\n"
+    "    print(json.dumps({'ok': ids.get('allowed_channel_ids') != 'u:bob'}), flush=True)\n"
+)
+
 Scenario = Callable[[Run], Awaitable[None]]
-ROWS: list[tuple[str, dict[str, str], Scenario]] = [
-    ("dm", {}, dm),
-    ("reply_refused", {}, reply_refused),
-    ("secret_refused", {"WECOM_BOT_SECRET": "wrong"}, secret_refused),
-    ("group", {}, group),
-    ("stranger", {}, stranger),
-    ("unlisted_group", {"CHANNEL_CONVERSATIONS": json.dumps({"momo": ["wrMINE"]})}, unlisted_group),
-    ("reconnect", {}, reconnect),
-    ("bubble_expired", {}, bubble_expired),
-    ("file_in", {}, file_in),
-    ("file_then_text", {}, file_then_text),
-    ("file_too_big", {"CHANNEL_FILE_MAX_BYTES": "50"}, file_too_big),
-    ("file_link_dead", {}, file_link_dead),
-    ("file_from_stranger", {}, file_from_stranger),
-    ("file_expired", {}, file_expired),
+#: (name, Momo's senders, server env over the default, scenario)
+ROWS: list[tuple[str, list[str], dict[str, str], Scenario]] = [
+    ("dm", ["alice"], {}, dm),
+    ("send_refused", ["alice"], {}, send_refused),
+    ("group_refused", ["alice"], {}, group_refused),
+    ("stranger", ["alice"], {}, stranger),
+    ("star_is_no_dm", ["*", "alice"], {}, star_is_no_dm),
     (
-        "file_in_unlisted_group",
-        {"CHANNEL_GROUP_LISTS": json.dumps({"momo": ["wrMINE"]})},
-        file_in_unlisted_group,
+        "policy_refused",
+        ["alice", "bob"],
+        {"CHANNEL_POSTURE_GATE": json.dumps({"argv": [sys.executable, "-c", _GATE], "env": {}})},
+        policy_refused,
     ),
-    ("file_out", {}, file_out),
-    ("takeover", {}, takeover),
+    ("secret_refused", ["alice"], {"WECOM_BOT_SECRET": "wrong"}, secret_refused),
+    ("reconnect", ["alice"], {}, reconnect),
+    ("unreachable", ["alice"], {}, unreachable),
+    ("file_in", ["alice"], {}, file_in),
+    ("in_order", ["alice"], {}, in_order),
+    ("file_too_big", ["alice"], {"CHANNEL_FILE_MAX_BYTES": "50"}, file_too_big),
+    ("file_link_dead", ["alice"], {}, file_link_dead),
+    ("file_expired", ["alice"], {}, file_expired),
+    ("file_out", ["alice"], {}, file_out),
+    ("takeover", ["alice"], {}, takeover),
 ]
 
 
-@pytest.mark.parametrize(("name", "env", "scenario"), ROWS, ids=[r[0] for r in ROWS])
+@pytest.mark.parametrize(("name", "senders", "env", "scenario"), ROWS, ids=[r[0] for r in ROWS])
 def test_state_table(
     name: str,
+    senders: list[str],
     env: dict[str, str],
     scenario: Scenario,
     tmp_path: Path,
@@ -333,15 +387,41 @@ def test_state_table(
         fake = FakeWeCom()
         await fake.start()
         try:
-            mcp = wecom_server.create_server(_env(fake, tmp_path, **env))
-            async with mcp.settings.lifespan(mcp):
-                await mcp._tool_manager.get_tool("set_posting").fn(HARNESS, allowed=True)
-                if name != "secret_refused":
-                    with anyio.fail_after(default_timeout()):
-                        await fake.subscribed.wait()
-                run = Run(fake, mcp, tmp_path / "state", tmp_path / "work", monkeypatch, gated)
-                await scenario(run)
+            server_env = {
+                "WECOM_BOT_ID": BOT_ID,
+                "WECOM_BOT_SECRET": SECRET,
+                "WECOM_WS_URL": fake.url,
+                "CHANNEL_ACTION_KEYS": json.dumps({"act": "momo"}),
+                "CHANNEL_EVENT_KEYS": json.dumps({"ev": "momo"}),
+                "CHANNEL_ALLOW_SENDERS": json.dumps({"momo": senders}),
+                "CHANNEL_STATE_DIR": str(tmp_path / "state"),
+                "CHANNEL_WORK_DIRS": json.dumps({"momo": str(tmp_path / "work")}),
+                "CHANNEL_FILE_GATE": json.dumps({"argv": [sys.executable], "env": {}}),
+                **env,
+            }
+            mcp = wecom_server.create_server(server_env)
+            async with _host(monkeypatch, tmp_path / "home", senders) as host:
+                async with mcp.settings.lifespan(mcp):
+                    await mcp._tool_manager.get_tool("set_posting").fn(HARNESS, allowed=True)
+                    if name != "secret_refused":
+                        with anyio.fail_after(default_timeout()):
+                            await fake.subscribed.wait()
+                    await scenario(Run(fake, mcp, host, tmp_path, monkeypatch, gated))
         finally:
             await fake.stop()
 
     anyio.run(main)
+
+
+def test_an_entry_with_two_bots_does_not_start(tmp_path: Path) -> None:
+    # One Bot's named sender would reach the other Bot through its "*".
+    env = {
+        "WECOM_BOT_ID": BOT_ID,
+        "WECOM_BOT_SECRET": SECRET,
+        "WECOM_WS_URL": "ws://127.0.0.1:9",
+        "CHANNEL_ACTION_KEYS": json.dumps({"a1": "momo", "a2": "nova"}),
+        "CHANNEL_ALLOW_SENDERS": json.dumps({"momo": ["alice"], "nova": ["*"]}),
+        "CHANNEL_STATE_DIR": str(tmp_path / "state"),
+    }
+    with pytest.raises(SystemExit, match="one Bot"):
+        wecom_server.create_server(env)

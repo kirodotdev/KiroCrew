@@ -172,8 +172,8 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     retry: false,
   })
   const hasChannel = channelsOn && (channels?.connections.length ?? 0) > 0
-  // The hint names the chat app: Slack's when the Bot has a Slack connection.
-  const wecomOnly = hasChannel && !channels?.connections.some((c) => c.channel_type !== 'wecom')
+  // The hint is Slack's rule: only a Slack connection's senders follow this permission.
+  const hasSlack = hasChannel && !!channels?.connections.some((c) => c.channel_type === 'slack')
   // The crewmate's own harness can be another harness's member route: its model is
   // `harness_model`, not the configured backend's `model`.
   const resolved = served?.harness_model === undefined ? served : { ...served, model: served.harness_model }
@@ -498,8 +498,8 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
             ? t('pages.membersPage.profile_mode_reads_desc', { name })
             : t('pages.membersPage.profile_mode_trust_desc', { name }),
       })),
-      caption: hasChannel
-        ? t(wecomOnly ? 'pages.membersPage.profile_permissions_channels_hint_wecom' : 'pages.membersPage.profile_permissions_channels_hint', { name, trust: modeLabel('trust') })
+      caption: hasSlack
+        ? t('pages.membersPage.profile_permissions_channels_hint', { name, trust: modeLabel('trust') })
         : undefined,
     },
     {

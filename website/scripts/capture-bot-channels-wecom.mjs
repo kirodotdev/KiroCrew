@@ -2,11 +2,13 @@
  * A Bot's WeCom connection and the WeCom v2 Settings row (#51563): evidence frames.
  *
  *   00-connect-row-<theme>      the Channels group before any connection: Connect WeCom
- *   01-connect-form-<theme>     the Connect WeCom dialog: Bot ID, Secret, the WeCom
- *                               hints for senders, groups and the owner id
+ *   01-connect-form-<theme>     the Connect WeCom dialog: Bot ID, Secret and senders;
+ *                               no conversation list and no owner id (DMs only)
  *   02-running-<theme>          a connected WeCom row with its restart button
  *   03-builtin-same-bot-<theme> held back: the built-in WeCom uses this AI bot
  *   04-taken-over-<theme>       stopped: another connection took the bot over
+ *   07-same-bot-twice-<theme>   held back: another Bot's WeCom connection uses this bot
+ *   08-unreachable-<theme>      WeCom has not answered for about a minute; still trying
  *   06-credentials-rejected-<theme> WeCom refused the Bot ID or Secret
  *   05-settings-row-<theme>     Feature previews: the WeCom v2 row (MCP events off)
  *
@@ -26,7 +28,7 @@ mkdirSync(OUT, { recursive: true })
 
 const ROW = {
   entry: 'wecom-momo', server: 'wecom-momo', channel_type: 'wecom', managed: true, valid: true,
-  allow_senders: ['zhangsan'], allow_conversations: ['wrkSFfCgAA'], restart_needed: false,
+  allow_senders: ['zhangsan'], allow_conversations: [], restart_needed: false,
   has_bot_id: true, has_secret: true, held: '', taken_over: false,
 }
 const read = (connections) => ({ preview: true, live: true, channel_types: ['wecom'], connections })
@@ -64,6 +66,8 @@ for (const theme of ['dark', 'light']) {
   await page.getByTestId('bot-channel-dialog').waitFor()
   check(`${theme} form: Bot ID`, (await page.getByTestId('bot-channel-bot_id').count()) === 1)
   check(`${theme} form: Secret`, (await page.getByTestId('bot-channel-secret').count()) === 1)
+  check(`${theme} form: no conversations`, (await page.getByTestId('bot-channel-allow_conversations').count()) === 0)
+  check(`${theme} form: no owner id`, (await page.getByTestId('bot-channel-owner_id').count()) === 0)
   await shot(page, `01-connect-form-${theme}`)
   await page.close()
 
@@ -81,6 +85,13 @@ for (const theme of ['dark', 'light']) {
   await shot(page, `03-builtin-same-bot-${theme}`)
   await page.close()
 
+  page = await botPage(theme, read([{ ...ROW, held: 'same_bot_twice' }]))
+  const twice = page.getByTestId('bot-channel-wecom')
+  await twice.waitFor()
+  check(`${theme} same bot twice: says so`, /another Bot's WeCom connection uses this WeCom AI bot/.test(await twice.textContent()))
+  await shot(page, `07-same-bot-twice-${theme}`)
+  await page.close()
+
   page = await botPage(theme, read([{ ...ROW, taken_over: true }]))
   const taken = page.getByTestId('bot-channel-wecom')
   await taken.waitFor()
@@ -93,6 +104,13 @@ for (const theme of ['dark', 'light']) {
   await refused.waitFor()
   check(`${theme} credentials: says so`, /refused this Bot ID or Secret/.test(await refused.textContent()))
   await shot(page, `06-credentials-rejected-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([{ ...ROW, unreachable: true }]))
+  const away = page.getByTestId('bot-channel-wecom')
+  await away.waitFor()
+  check(`${theme} unreachable: says so`, /Can't reach WeCom/.test(await away.textContent()))
+  await shot(page, `08-unreachable-${theme}`)
   await page.close()
 
   page = await browser.newPage({ viewport: { width: 900, height: 1400 }, deviceScaleFactor: 1 })

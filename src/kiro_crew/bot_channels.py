@@ -106,6 +106,9 @@ class ChannelType:
     owner_id: re.Pattern[str]
     #: Set on every entry of this type.
     fixed_env: tuple[tuple[str, str], ...] = ()
+    #: Whether a Bot lists the conversations it listens in. WeCom's Bot takes its
+    #: one-to-one chats only, so it lists none.
+    conversations: bool = True
 
 
 CHANNEL_TYPES: dict[str, ChannelType] = {
@@ -135,10 +138,13 @@ CHANNEL_TYPES: dict[str, ChannelType] = {
         ),
         # A WeCom user id (the account name the admin console shows).
         user_id=re.compile(r"^[A-Za-z0-9_.@-]{1,64}$"),
-        # A group's chat id; a single chat (``u:<user id>``) always passes.
-        conversation_id=re.compile(r"^[A-Za-z0-9_-]{1,64}$"),
-        owner_id=re.compile(r"^[A-Za-z0-9_.@-]{1,64}$"),
+        # No conversation list: the Bot takes its one-to-one chats (``u:<user id>``).
+        conversation_id=re.compile(r"^$"),
+        # No owner id: a WeCom turn never follows the chat's grants, and the owner's
+        # label rides only on one that does (``boot.deliver``).
+        owner_id=re.compile(r"^$"),
         fixed_env=(("CHANNEL_REAL", "1"),),
+        conversations=False,
     ),
 }
 
@@ -255,6 +261,10 @@ def parse_request(
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
     # Only a missing key is "left out": a null is refused like any other non-list.
     conversations = body.get("allow_conversations")
+    if not ct.conversations and conversations:
+        raise ChannelRequestError(
+            "invalid_allow_conversations", f"a {ct.name} Bot lists no conversations"
+        )
     if "allow_conversations" in body and not isinstance(conversations, list):
         raise ChannelRequestError(
             "invalid_allow_conversations", "allow_conversations must be a list"
@@ -564,6 +574,7 @@ def connections_for(
             stopped = _stopped(server_dir(state_dir, row["server"]))
             row["taken_over"] = stopped == "taken_over"
             row["credentials_rejected"] = stopped == "credentials_rejected"
+            row["unreachable"] = stopped == "unreachable"
             if group:
                 row["shared_with"] = list(group["with"])
                 row["direct_messages"] = str(group["direct"])
@@ -582,7 +593,8 @@ def connections_for(
 
 def _stopped(folder: Path) -> str:
     """Why the server in *folder* stopped talking to its chat app, "" when it did not:
-    ``taken_over`` or ``credentials_rejected`` (``kirocrew_channel_wecom``'s status)."""
+    ``taken_over``, ``credentials_rejected`` or ``unreachable`` (``kirocrew_channel_wecom``'s
+    status; ``unreachable`` while it keeps retrying)."""
     try:
         raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):

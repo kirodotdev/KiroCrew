@@ -213,6 +213,7 @@ class TestCatalog:
                 "restart_needed": True,
                 "taken_over": False,
                 "credentials_rejected": False,
+                "unreachable": False,
                 "has_bot_token": True,
                 "has_app_token": True,
                 "needs_tokens": False,
@@ -726,6 +727,7 @@ class TestRoute:
             ("not_listening", 502, "not_listening"),
             ("shared_conversation", 409, "shared_conversation"),
             ("shared_no_list", 409, "shared_no_list"),
+            ("same_bot_twice", 409, "same_bot_twice"),
         ],
     )
     async def test_restart_follows_the_entry_when_its_server_changes(
@@ -740,6 +742,8 @@ class TestRoute:
             "denied": outcome == "denied",
             "restart_needed": outcome == "not_listening",
             "refused": outcome if outcome.startswith("shared_") else "",
+            # Held back: the host started nothing, so a restart is no success.
+            "held": outcome if outcome == "same_bot_twice" else "",
         }
         payload = {"connections": [] if outcome == "removed" else [after]}
         with (

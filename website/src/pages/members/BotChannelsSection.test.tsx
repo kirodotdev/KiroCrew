@@ -58,15 +58,19 @@ describe('BotChannelsSection', () => {
       const dialog = await screen.findByTestId('bot-channel-dialog')
       expect(within(dialog).getByTestId('bot-channel-bot_id')).toBeTruthy()
       expect(within(dialog).getByTestId('bot-channel-secret')).toBeTruthy()
-      expect(dialog.textContent).toContain(i18nT('pages.membersPage.bot_channels_wecom_conversations_hint'))
+      // One-to-one chats only: no conversation list, and none of Slack's Trust hints.
+      expect(within(dialog).queryByTestId('bot-channel-allow_conversations')).toBeNull()
+      expect(dialog.textContent).not.toContain(i18nT('pages.membersPage.bot_channels_senders_trust_hint', { trust: i18nT('components.approvalModePicker.trust_label') }))
       // The built-in Slack's owner id is no WeCom id: not offered here.
       expect(within(dialog).queryByTestId('bot-channel-owner-use-saved')).toBeNull()
     })
 
     it.each([
       [{ held: 'builtin_same_bot' as const }, 'pages.membersPage.bot_channels_status_builtin_same_bot', false],
+      [{ held: 'same_bot_twice' as const }, 'pages.membersPage.bot_channels_status_same_bot_twice', false],
       [{ taken_over: true }, 'pages.membersPage.bot_channels_status_taken_over', true],
       [{ credentials_rejected: true }, 'pages.membersPage.bot_channels_status_credentials_rejected', true],
+      [{ unreachable: true }, 'pages.membersPage.bot_channels_status_unreachable', true],
     ])('says why a connection is not running: %o', async (over, key, restartable) => {
       setPreviewFlag(PREVIEW_WECOM_V2, true)
       vi.mocked(api.botChannels).mockResolvedValue({

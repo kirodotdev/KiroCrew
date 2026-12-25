@@ -34,7 +34,7 @@ from typing import Any, BinaryIO
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
-from kiro_crew.channel_host.settings import GROUPS_NEED_LIST, BotSpec, ServerSpec
+from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
 
 logger = logging.getLogger(__name__)
@@ -442,12 +442,6 @@ class ServerProcess:
         )
         if self.spec.shared:
             env["CHANNEL_CONVERSATIONS"] = json.dumps(
-                {b.name: list(b.allow_conversations) for b in self.spec.bots}
-            )
-        if self.spec.policy_member in GROUPS_NEED_LIST:
-            # Each bot's group list, so the server fetches a file only from a group
-            # some bot takes (``settings.GROUPS_NEED_LIST``; one-to-one chats pass).
-            env["CHANNEL_GROUP_LISTS"] = json.dumps(
                 {b.name: list(b.allow_conversations) for b in self.spec.bots}
             )
         env.update(self.host_env)

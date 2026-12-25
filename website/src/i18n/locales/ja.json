@@ -21083,18 +21083,14 @@
       "bot_channels_wecom_bot_id_where": "WeCom 管理コンソールで「安全与管理 > 管理工具 > 智能机器人」を開き、ボットを選んで「API 模式」の「长连接」をオンにし、Bot ID をコピーします。",
       "bot_channels_wecom_secret_where": "同じページで Secret をコピーします。そこでリセットもできます。",
       "bot_channels_wecom_senders_hint": "WeCom のユーザー ID をカンマ区切りで入力します。自分の ID だけにすると自分専用になります。WeCom がそのままのユーザー ID を送るのはスーパー管理者が作った AI ボットだけで、それ以外は暗号化された ID を送ります。チャネルのログに、破棄した ID が 1 つずつ記録されます。",
-      "bot_channels_wecom_conversations_hint": "グループチャットの ID をカンマ区切りで入力します。空欄ならグループは受けず、1 対 1 のチャットだけ届きます。グループではボットに @メンションしたメッセージだけ届きます。ログに破棄したグループが記録されるので、一度そこでボットに @メンションすると ID がわかります。",
-      "bot_channels_wecom_owner": "オーナーの WeCom ID",
-      "bot_channels_wecom_owner_hint": "あなた自身の WeCom ユーザー ID（WeCom がこの AI ボットに送るもの）。受け付ける相手にも入れてください。",
       "bot_channels_wecom_err_ids": "WeCom ID に使えるのは英字、数字と . _ @ - だけです。",
       "bot_channels_status_builtin_same_bot": "未接続：組み込みの WeCom（設定 > メッセージングチャネル）がこの WeCom AI ボットを使っています。この Bot に別の WeCom AI ボットを与えるか、そこで組み込みの WeCom をオフにしてから再起動してください。",
       "bot_channels_status_preview_off": "未接続：このチャットアプリの機能プレビューをオンにして再起動してください。",
       "bot_channels_status_taken_over": "停止中：別のプログラムがこの WeCom AI ボットを引き継ぎました。たとえば組み込みの WeCom や、同じボットを使う別の {{productName}} です。それを止めてから、この接続を再起動してください。",
-      "bot_channels_wecom_conversations": "どのグループを聞くか",
-      "bot_channels_wecom_senders_trust_hint": "{{trust}} では、ここに入れた人は確認なしでツールを実行できます。* にすると下のグループの全員が同じようにできますが、1 対 1 のチャットでは決してできません。",
       "bot_channels_status_credentials_rejected": "未接続：WeCom がこの Bot ID または Secret を拒否しました。両方を確認して保存してください。",
       "bot_channels_live_list_caption": "変更は保存するとすぐに反映されます。",
-      "profile_permissions_channels_hint_wecom": "{{trust}} では、{{name}} の「誰の話を聞くか」に入れた人からのリアルタイムの WeCom メッセージは、確認なしでツールを実行できます。* にすると、そのグループの誰でも同じです。それ以外の WeCom メッセージはできません。"
+      "bot_channels_status_same_bot_twice": "未接続：別の Bot の WeCom 接続がこの WeCom AI ボットを使っています。Bot ごとに専用の WeCom AI ボットを与えてください。",
+      "bot_channels_status_unreachable": "WeCom に接続できません。再試行しています。"
     },
     "tasksCapacityCard": {
       "title": "タスクと処理能力",

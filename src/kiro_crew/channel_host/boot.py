@@ -34,6 +34,9 @@ BUILTIN_DIRNAME = "builtin"
 #: ``dashboard.feature_previews.<this>``: the host's on/off switch, read at start.
 #: It runs only while ``mcp_events`` is on too (``FEATURE_PREVIEW_REQUIRES``).
 PREVIEW_NAME = "slack_v2"
+#: The chat apps, by the host's own ``channel_type``, whose listed senders' live
+#: messages follow a Bot chat's Trust: the recorded rule is Slack's alone.
+TRUSTED_LIVE_MEMBERS = frozenset({"slack"})
 #: The host's name among :mod:`kiro_crew.pre_exec_stops`.
 PRE_EXEC_NAME = "channel-host"
 
@@ -67,8 +70,6 @@ host_shared: dict[str, dict[str, Any]] = {}
 _apply: Callable[[Collection[str]], Awaitable[list[str]]] | None = None
 #: Set while a host runs: whether its server of that name listens now.
 _listens: Callable[[str], bool] | None = None
-#: The most distinct unlisted conversations one host logs a drop for.
-_UNLISTED_LOG_MAX = 1000
 #: How long :func:`apply_config` waits for a server it touched to listen: a little
 #: over one start's own wait (``host.START_WAIT_SECS``). A start that fails ends it sooner.
 APPLY_WAIT_SECS = 35.0
@@ -472,7 +473,7 @@ async def _start_channel_host(
                 )
                 specs = [s for s in specs if s.name not in tokenless]
         nonlocal held
-        held = await asyncio.to_thread(held_back, specs, on, PREVIEW_NAME, orch)
+        held = await asyncio.to_thread(held_back, specs, on, PREVIEW_NAME, orch, set(running))
         specs = [s for s in specs if s.name not in held]
         denied = await asyncio.to_thread(
             lambda: {s.name for s in specs if not permitted(s.policy_member)}
@@ -634,6 +635,9 @@ async def _start_channel_host(
         conversation the Bot's ``allow_conversations`` lists: never a one-to-one
         direct message, and nobody while that list is empty.
         """
+        if members.get(server) not in TRUSTED_LIVE_MEMBERS:
+            # Another chat app's listed senders get no Trust, so their tool calls ask.
+            return False
         named = listed.get((server, bot), frozenset())
         conversation = str(event["data"].get("conversation_id") or "")
         everyone = "*" in named and bots[(server, bot)].lists_channel(conversation, members[server])
@@ -644,9 +648,6 @@ async def _start_channel_host(
     #: Per shared server, the last direct message no bot of it took: logged once,
     #: however many of its bots were handed it.
     unclaimed: dict[str, str] = {}
-    #: The (server, conversation) pairs a "not listed" drop was logged for, once
-    #: each: the log is how an owner learns a group's id to list it.
-    unlisted_logged: set[tuple[str, str]] = set()
     #: Per bot and thread, the turns in a row that bots heard only through ``*``
     #: started (``deliver``). Kept in memory: a restart starts each count again.
     wild_bot_turns = TrustedBotTurnLedger()
@@ -671,22 +672,6 @@ async def _start_channel_host(
                 "channel host: %s: no Bot takes direct messages on this shared connection; "
                 "dropped",
                 server,
-            )
-        elif (
-            event_id
-            and not is_direct_message(conversation, members[server])
-            # Taken by another Bot of this shared server: nothing to add.
-            and not any(spec.takes(b, conversation) for b in spec.bots)
-            and (server, conversation) not in unlisted_logged
-            and len(unlisted_logged) < _UNLISTED_LOG_MAX
-        ):
-            unlisted_logged.add((server, conversation))
-            logger.info(
-                "channel host: %s: a message in conversation %s, which Bot %s does not list, "
-                "was dropped; add it to the Bot's conversation list to take it",
-                server,
-                conversation,
-                bot,
             )
         return False
 

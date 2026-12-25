@@ -6,8 +6,9 @@ named in :data:`APP_PREVIEWS` follows Slack's, as every entry did before WeCom h
 Each requires ``mcp_events`` (``config.sections_dashboard.FEATURE_PREVIEW_REQUIRES``).
 
 An entry is also held back when it would share one WeCom AI bot with the built-in
-WeCom channel: WeCom keeps one live connection per bot, so the two would take the
-bot from each other. The Bots page says which, and what to do.
+WeCom channel, or with another Bot's WeCom entry: WeCom keeps one live connection
+per bot, so the two would take the bot from each other. The Bots page says which,
+and what to do.
 """
 
 from __future__ import annotations
@@ -26,16 +27,7 @@ APP_PREVIEWS = {"wecom": "wecom_v2"}
 #: Why an entry is held back, as the Bots page reads it.
 PREVIEW_OFF = "preview_off"
 BUILTIN_SAME_BOT = "builtin_same_bot"
-
-
-def wecom_owner(user_id: str, workspace: str, entry_owner: str) -> bool:
-    """Whether a WeCom sender is the Crew owner: the owner id the Bot's own entry
-    holds, on a message whose server proved the bot it signed in as (*workspace*).
-
-    A WeCom user id names one person in one company, and an AI bot belongs to one
-    company, so the id is matched as written. Words for the model only.
-    """
-    return bool(workspace) and bool(entry_owner) and user_id == entry_owner
+SAME_BOT_TWICE = "same_bot_twice"
 
 
 def preview_for(member: str, host_preview: str) -> str:
@@ -69,17 +61,39 @@ def _bot_id(env: dict[str, str]) -> str:
 
 
 def held_back(
-    specs: Collection[ServerSpec], on: frozenset[str], host_preview: str, orch: Any
+    specs: Collection[ServerSpec],
+    on: frozenset[str],
+    host_preview: str,
+    orch: Any,
+    running: Collection[str] = (),
 ) -> dict[str, str]:
-    """``{entry name: why}`` for each of *specs* the host does not start now. Blocking."""
+    """``{entry name: why}`` for each of *specs* the host does not start now. Blocking.
+
+    Of two entries on one WeCom AI bot, the one in *running* keeps it, so a save never
+    takes the bot from the Bot that has it; else the first by name.
+    shortcut: a restart forgets who ran, so name order decides then; keep a record of
+    the owner if that ever matters."""
     builtin_bot = str(getattr(orch, "_wecom_bot_id", "") or "")
     builtin_on = bool(getattr(orch, "_wecom_enabled", False)) and bool(builtin_bot)
     held: dict[str, str] = {}
-    for spec in specs:
+    #: WeCom bot id -> the entry that runs it: one connection per AI bot.
+    taken: dict[str, str] = {}
+    for spec in sorted(specs, key=lambda s: (s.name not in running, s.name)):
         member = spec.policy_member
+        bot_id = _bot_id(spec.env) if member == "wecom" else ""
         if preview_for(member, host_preview) not in on:
             held[spec.name] = PREVIEW_OFF
-        elif member == "wecom" and builtin_on and _bot_id(spec.env) == builtin_bot:
+        elif member == "wecom" and bot_id and bot_id in taken:
+            # A second Bot on one WeCom AI bot would take it from the first, in every
+            # Slack transport: it is refused, never grouped (``grouping.NEVER_GROUPED``).
+            held[spec.name] = SAME_BOT_TWICE
+            logger.warning(
+                "channel host: not starting %s: %s already uses the same WeCom AI bot; "
+                "give each Bot its own",
+                spec.name,
+                taken[bot_id],
+            )
+        elif member == "wecom" and builtin_on and bot_id == builtin_bot:
             held[spec.name] = BUILTIN_SAME_BOT
             logger.warning(
                 "channel host: not starting %s: the built-in WeCom channel uses the same AI "
@@ -87,4 +101,6 @@ def held_back(
                 "the built-in WeCom off",
                 spec.name,
             )
+        elif bot_id:
+            taken[bot_id] = spec.name
     return held

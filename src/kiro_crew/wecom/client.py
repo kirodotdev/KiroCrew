@@ -506,7 +506,7 @@ class WeComClient:
             logger.warning("WeCom stream send failed: %s", exc)
             return False
 
-    async def send_proactive(self, chat_id: str, content: str, *, chat_type: int = 1) -> bool:
+    async def send_proactive(self, chat_id: str, content: str) -> bool:
         """Push a message into a conversation with no inbound request to answer.
 
         ``aibot_send_msg`` is the long connection's unsolicited-push command. It
@@ -519,8 +519,8 @@ class WeComClient:
         (single) because the documented default when it is ABSENT prefers group,
         which would mis-route a DM. There is no group parameter: group traffic is
         refused inbound, so a group push has no conversation it could legitimately
-        answer. *chat_type* 2 (a group) is for the WeCom channel server
-        (``kirocrew_channel_wecom``), whose groups have their own sessions and list.
+        answer. It arrives with group support, together with the sessions and
+        allow-list that make a group safe to write to.
 
         This carries the dashboard mirror, cron delivery and threshold notices.
         """
@@ -535,7 +535,7 @@ class WeComClient:
                 "chatid": chat_id,
                 # Never omitted: absent is documented to prefer GROUP, which would
                 # deliver a DM to the wrong place.
-                "chat_type": chat_type,
+                "chat_type": 1,
                 "msgtype": "markdown",
                 "markdown": {"content": truncate_utf8(content or "…", WECOM_MAX_REPLY_BYTES)},
             },
@@ -655,7 +655,7 @@ class WeComClient:
         return media_id
 
     async def send_file_proactive(
-        self, chat_id: str, media_id: str, *, media_type: str = "file", chat_type: int = 1
+        self, chat_id: str, media_id: str, *, media_type: str = "file"
     ) -> bool:
         """Push a media object into a conversation with no inbound request (cmd
         ``aibot_send_msg``).
@@ -675,7 +675,7 @@ class WeComClient:
             "headers": {"req_id": req_id},
             "body": {
                 "chatid": chat_id,
-                "chat_type": chat_type,
+                "chat_type": 1,
                 "msgtype": media_type,
                 media_type: {"media_id": media_id},
             },

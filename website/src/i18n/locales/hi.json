@@ -21591,18 +21591,14 @@
       "bot_channels_wecom_bot_id_where": "WeCom एडमिन कंसोल में “安全与管理 > 管理工具 > 智能机器人” पर जाओ, बॉट खोलो, “API 模式” में “长连接” (लंबा कनेक्शन) चालू करो और उसका Bot ID कॉपी करो।",
       "bot_channels_wecom_secret_where": "उसी पेज पर Secret कॉपी करो। वहीं इसे रीसेट भी कर सकते हो।",
       "bot_channels_wecom_senders_hint": "WeCom यूज़र ID, कॉमा से अलग। सिर्फ़ अपना ID डालो ताकि यह सिर्फ़ तुम्हारी सुने। WeCom असली यूज़र ID तभी भेजता है जब AI बॉट सुपर एडमिन ने बनाया हो; वरना वह कोड किए हुए ID भेजता है, और चैनल का लॉग हर छोड़े गए ID को लिखता है।",
-      "bot_channels_wecom_conversations_hint": "ग्रुप चैट ID, कॉमा से अलग। खाली का मतलब कोई ग्रुप नहीं: सिर्फ़ आमने-सामने की चैट आती हैं। ग्रुप में बॉट सिर्फ़ वही मैसेज सुनता है जिनमें उसे @मेंशन किया गया हो। लॉग छोड़े गए ग्रुप को लिखता है, तो उसका ID जानने के लिए वहाँ बॉट को एक बार @मेंशन करो।",
-      "bot_channels_wecom_owner": "मालिक का WeCom ID",
-      "bot_channels_wecom_owner_hint": "तुम्हारा अपना WeCom यूज़र ID, जैसा WeCom इस AI बॉट को भेजता है। इसे सुनने वालों में भी डालो।",
       "bot_channels_wecom_err_ids": "WeCom ID में सिर्फ़ अक्षर, अंक और . _ @ - होते हैं।",
       "bot_channels_status_builtin_same_bot": "कनेक्ट नहीं: बिल्ट-इन WeCom (सेटिंग्स > मैसेजिंग चैनल) यही WeCom AI बॉट इस्तेमाल कर रहा है। इस Bot को दूसरा WeCom AI बॉट दो, या वहाँ बिल्ट-इन WeCom बंद करके रीस्टार्ट करो।",
       "bot_channels_status_preview_off": "कनेक्ट नहीं: इस चैट ऐप का फ़ीचर प्रीव्यू चालू करके रीस्टार्ट करो।",
       "bot_channels_status_taken_over": "रुका हुआ: किसी दूसरे प्रोग्राम ने यह WeCom AI बॉट ले लिया, जैसे बिल्ट-इन WeCom या उसी बॉट वाला दूसरा {{productName}}। उसे रोको, फिर यह कनेक्शन रीस्टार्ट करो।",
-      "bot_channels_wecom_conversations": "यह किन ग्रुप में सुनता है",
-      "bot_channels_wecom_senders_trust_hint": "{{trust}} में, यहाँ लिखा गया व्यक्ति बिना पूछे टूल चला सकता है। * नीचे के ग्रुप में सबको ऐसा करने देता है, आमने-सामने की चैट में कभी नहीं।",
       "bot_channels_status_credentials_rejected": "कनेक्ट नहीं: WeCom ने यह Bot ID या Secret नहीं माना। दोनों जाँचो, फिर सेव करो।",
       "bot_channels_live_list_caption": "बदलाव सेव होते ही लागू हो जाता है।",
-      "profile_permissions_channels_hint_wecom": "{{trust}} में, {{name}} के “यह किसकी सुनता है” में लिखे किसी भी व्यक्ति का लाइव WeCom मैसेज तुमसे पूछे बिना टूल चला सकता है। * से उसके ग्रुप में कोई भी। बाकी WeCom मैसेज नहीं।"
+      "bot_channels_status_same_bot_twice": "कनेक्ट नहीं: किसी दूसरे Bot का WeCom कनेक्शन यही WeCom AI बॉट इस्तेमाल कर रहा है। हर Bot को उसका अपना WeCom AI बॉट दो।",
+      "bot_channels_status_unreachable": "WeCom तक नहीं पहुँच पा रहे। फिर से कोशिश हो रही है।"
     },
     "tasksCapacityCard": {
       "title": "कार्य और क्षमता",

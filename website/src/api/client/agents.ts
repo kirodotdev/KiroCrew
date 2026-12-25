@@ -86,12 +86,14 @@ export interface BotChannelConnection {
   /** The host does not run this entry as it is now. */
   restart_needed: boolean
   /** Why the host held this entry back: its chat app's preview is off, or the
-   *  built-in WeCom uses the same bot. '' when it did not. */
-  held?: '' | 'preview_off' | 'builtin_same_bot'
+   *  built-in WeCom or another Bot's entry uses the same WeCom AI bot. '' when not. */
+  held?: '' | 'preview_off' | 'builtin_same_bot' | 'same_bot_twice'
   /** WeCom: another connection took the bot over, so this one stopped until a restart. */
   taken_over?: boolean
   /** WeCom: WeCom refused the saved Bot ID or Secret; a save with the right ones fixes it. */
   credentials_rejected?: boolean
+  /** WeCom: the server has failed to reach WeCom for about a minute and keeps trying. */
+  unreachable?: boolean
   /** The other Bots on this chat app's one connection; absent when the Bot has its own. */
   shared_with?: string[]
   /** On a shared connection: the Bot that takes direct messages, '' when none does. */

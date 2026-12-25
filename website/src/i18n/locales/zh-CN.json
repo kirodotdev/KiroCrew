@@ -21083,18 +21083,14 @@
       "bot_channels_wecom_bot_id_where": "在企业微信管理后台进入“安全与管理 > 管理工具 > 智能机器人”，打开该机器人，开启“API 模式”并选择“长连接”，然后复制它的 Bot ID。",
       "bot_channels_wecom_secret_where": "在同一页面复制 Secret。也可以在那里重置。",
       "bot_channels_wecom_senders_hint": "企业微信用户 ID，用逗号分隔。只填你自己的 ID，就只听你的。若智能机器人不是超级管理员创建，企业微信会发加密 ID；频道日志会写出每个被丢弃 ID。",
-      "bot_channels_wecom_conversations_hint": "群聊 ID，用逗号分隔。留空表示不接群聊，只接单聊。在群里机器人只收到 @它 的消息。日志会写出被丢弃的群，所以先在群里 @机器人一次，就能知道群 ID。",
-      "bot_channels_wecom_owner": "所有者的企业微信 ID",
-      "bot_channels_wecom_owner_hint": "你自己的企业微信用户 ID，即企业微信发给这个智能机器人的那个。也要把它填进允许的人里。",
       "bot_channels_wecom_err_ids": "企业微信 ID 只能包含字母、数字和 . _ @ -。",
       "bot_channels_status_builtin_same_bot": "未连接：内置企业微信（设置 > 聊天平台）正在使用这个企业微信智能机器人。给这个 Bot 换一个智能机器人，或者在那里关闭内置企业微信，然后重启。",
       "bot_channels_status_preview_off": "未连接：打开这个聊天应用的功能预览后重启。",
       "bot_channels_status_taken_over": "已停止：另一个程序接管了这个企业微信智能机器人，比如内置企业微信，或用同一机器人的另一台 {{productName}}。先停掉它，再重启这个连接。",
-      "bot_channels_wecom_conversations": "它听哪些群",
-      "bot_channels_wecom_senders_trust_hint": "在 {{trust}} 下，你在这里列出的人可以直接运行工具，不先问你。* 让下面这些群里的所有人也可以这样，但从不包括单聊。",
       "bot_channels_status_credentials_rejected": "未连接：企业微信拒绝了这个 Bot ID 或 Secret。检查两者后保存。",
       "bot_channels_live_list_caption": "保存后，改动立即生效。",
-      "profile_permissions_channels_hint_wecom": "在 {{trust}} 下，只要是 {{name}} 在“它听谁的消息”里列出的人，发来实时企业微信消息就可以直接运行工具，不先问你。用了 *，它群里的任何人也可以。其他企业微信消息不行。"
+      "bot_channels_status_same_bot_twice": "未连接：另一个 Bot 的企业微信连接正在使用这个企业微信智能机器人。给每个 Bot 各配一个智能机器人。",
+      "bot_channels_status_unreachable": "无法连接企业微信，正在重试。"
     },
     "tasksCapacityCard": {
       "title": "任务与容量",

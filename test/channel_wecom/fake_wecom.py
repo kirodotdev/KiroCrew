@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
-import os
 import uuid
 from typing import Any
 
@@ -27,9 +27,13 @@ def encrypt_media(plain: bytes) -> tuple[bytes, str]:
     from cryptography.hazmat.primitives import padding
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-    key = os.urandom(32)
+    # A key from the bytes themselves: the same input gives the same frames every run.
+    key = hashlib.sha256(plain).digest()
     padder = padding.PKCS7(256).padder()
     padded = padder.update(plain) + padder.finalize()
+    # The fake encrypts with the SAME construction the platform uses, or it would
+    # not be testing the protocol the server receives.
+    # nosemgrep: python.cryptography.security.mode-without-authentication.crypto-mode-without-authentication  # noqa: E501
     enc = Cipher(algorithms.AES(key), modes.CBC(key[:16])).encryptor()
     return enc.update(padded) + enc.finalize(), base64.b64encode(key).decode().rstrip("=")
 
@@ -49,6 +53,8 @@ class FakeWeCom:
         self.subscribes = 0
         #: cmd -> errcode the fake answers it with.
         self.refuse: dict[str, int] = {}
+        #: While set, every new connection is refused, as an outage would.
+        self.down = False
         self._runner: web.AppRunner | None = None
         self.port = 0
 
@@ -99,7 +105,9 @@ class FakeWeCom:
             frame["body"] = body
         await ws.send_json(frame)
 
-    async def _socket(self, request: web.Request) -> web.WebSocketResponse:
+    async def _socket(self, request: web.Request) -> web.StreamResponse:
+        if self.down:
+            return web.Response(status=503)
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         async for msg in ws:

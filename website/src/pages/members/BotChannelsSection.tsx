@@ -43,18 +43,13 @@ type ChannelForm = {
   label: (t: TFn) => string
   tokens: TokenForm[]
   createAppUrl?: (name: string) => string
-  /** A user id's and a conversation id's shape, as placeholders. */
+  /** A user id's shape, as the placeholder. */
   idExample?: string
-  conversationExample?: string
   sendersHint?: (t: TFn) => string
-  /** What a listed sender may do on Trust; *trust* is that mode's label. */
-  sendersTrustHint?: (t: TFn, trust: string) => string
-  /** Whether other bots post here, so the bot turn limit applies (Slack). */
-  botsPost?: boolean
-  conversationsLabel?: (t: TFn) => string
-  conversationsHint?: (t: TFn) => string
-  ownerLabel?: (t: TFn) => string
-  ownerHint?: (t: TFn) => string
+  /** Slack: its listed senders follow the Bot chat's Trust, other bots post there
+   *  (the bot turn limit), and the Bot lists its channels. Another chat app has none
+   *  of these, so the dialog shows none of their fields or hints. */
+  slackRules?: boolean
   /** What a refused id reads as, for senders, owner and conversations alike. */
   idError?: (t: TFn) => string
 }
@@ -63,7 +58,7 @@ const CHANNEL_FORMS: Record<string, ChannelForm> = {
   slack: {
     label: (t) => t('pages.membersPage.bot_channels_slack'),
     createAppUrl: slackChannelCreateAppUrl,
-    botsPost: true,
+    slackRules: true,
     // Where each token is found: the Slack setup wizard's own steps.
     tokens: [
       { id: 'bot_token', label: (t) => t('pages.membersPage.bot_channels_bot_token'), where: (t) => t('pages.settings.slackWizard.bot_token_body'), prefix: 'xoxb-' },
@@ -76,16 +71,9 @@ const CHANNEL_FORMS: Record<string, ChannelForm> = {
       { id: 'bot_id', label: (t) => t('pages.membersPage.bot_channels_wecom_bot_id'), where: (t) => t('pages.membersPage.bot_channels_wecom_bot_id_where'), prefix: '' },
       { id: 'secret', label: (t) => t('pages.membersPage.bot_channels_wecom_secret'), where: (t) => t('pages.membersPage.bot_channels_wecom_secret_where'), prefix: '' },
     ],
-    // Shapes, not values: a name that looks real reads as one already saved.
+    // A shape, not a value: a name that looks real reads as one already saved.
     idExample: 'user_id',
-    conversationExample: 'chat_id',
     sendersHint: (t) => t('pages.membersPage.bot_channels_wecom_senders_hint'),
-    // WeCom hands an AI bot only what people write: no other bot posts to it.
-    sendersTrustHint: (t, trust) => t('pages.membersPage.bot_channels_wecom_senders_trust_hint', { trust }),
-    conversationsLabel: (t) => t('pages.membersPage.bot_channels_wecom_conversations'),
-    conversationsHint: (t) => t('pages.membersPage.bot_channels_wecom_conversations_hint'),
-    ownerLabel: (t) => t('pages.membersPage.bot_channels_wecom_owner'),
-    ownerHint: (t) => t('pages.membersPage.bot_channels_wecom_owner_hint'),
     idError: (t) => t('pages.membersPage.bot_channels_wecom_err_ids'),
   },
 }
@@ -176,9 +164,11 @@ function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: 
   if (c.denied) return t('pages.membersPage.bot_channels_status_denied')
   // WeCom keeps one connection per AI bot: the built-in's, or another that took it.
   if (c.held === 'builtin_same_bot') return t('pages.membersPage.bot_channels_status_builtin_same_bot')
+  if (c.held === 'same_bot_twice') return t('pages.membersPage.bot_channels_status_same_bot_twice')
   if (c.held === 'preview_off') return t('pages.membersPage.bot_channels_status_preview_off')
   if (c.taken_over) return t('pages.membersPage.bot_channels_status_taken_over')
   if (c.credentials_rejected) return t('pages.membersPage.bot_channels_status_credentials_rejected')
+  if (c.unreachable) return t('pages.membersPage.bot_channels_status_unreachable')
   // Bots on one Slack app share its connection. Two that would both take one
   // channel are not started: a save fixes that, a restart does not.
   if (c.refused === 'shared_conversation') {
@@ -575,7 +565,7 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
   )
   // The owner id goes out on a create, and on an edit only when it changed: as with
   // the channels, an id saved from another tab since this dialog opened is kept.
-  const ownerSent = creating || ownerId.trim() !== (connection?.owner_id ?? '').trim()
+  const ownerSent = form.slackRules && (creating || ownerId.trim() !== (connection?.owner_id ?? '').trim())
   const conversationIds = new Set(senderList(conversations))
   const ids = (text: string) => (kind === 'slack' ? senderIds(text) : senderList(text))
   const canSave = !busy && !missingToken && ids(senders).length > 0 && (!relay || relayListens(conversationIds))
@@ -594,7 +584,8 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
     ...(ownerSent ? { owner_id: ownerId.trim() } : {}),
     // An edit that leaves the set of ids unchanged sends no list, so the stored
     // one is kept: a list saved from another tab since this dialog opened survives.
-    ...(creating || conversationsChanged ? { allow_conversations: senderList(conversations) } : {}),
+    // Only Slack lists conversations: another chat app's Bot takes its one-to-one chats.
+    ...(form.slackRules && (creating || conversationsChanged) ? { allow_conversations: senderList(conversations) } : {}),
   })
   const error = save.error ?? remove.error
   // Remove asks in this same dialog, as its second step: a second modal over a
@@ -677,44 +668,48 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
                 value={senders}
                 spellCheck={false}
                 placeholder={form.idExample ?? ID_EXAMPLE}
-                aria-describedby={form.botsPost ? 'bot-channel-senders-hint bot-channel-senders-trust-hint bot-channel-senders-bot-limit-hint' : 'bot-channel-senders-hint bot-channel-senders-trust-hint'}
+                aria-describedby={form.slackRules ? 'bot-channel-senders-hint bot-channel-senders-trust-hint bot-channel-senders-bot-limit-hint' : 'bot-channel-senders-hint'}
                 onChange={(e) => { save.reset(); setSenders(e.target.value) }}
                 data-testid="bot-channel-allow_senders"
               />
               <span id="bot-channel-senders-hint" className="text-[12px] text-muted">{form.sendersHint ? form.sendersHint(t) : t('pages.membersPage.bot_channels_senders_hint')}</span>
-              <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">
-                {form.sendersTrustHint
-                  ? form.sendersTrustHint(t, t('components.approvalModePicker.trust_label'))
-                  : t('pages.membersPage.bot_channels_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') })}
-              </span>
-              {form.botsPost && <span id="bot-channel-senders-bot-limit-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_bot_limit_hint')}</span>}
+              {/* Slack's rules only: another chat app's listed senders get no Trust (their
+                  tool calls always ask on the dashboard), and no other bot posts there. */}
+              {form.slackRules && (
+                <>
+                  <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') })}</span>
+                  <span id="bot-channel-senders-bot-limit-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_bot_limit_hint')}</span>
+                </>
+              )}
             </label>
             {connection?.senders && <SavedSenders senders={connection.senders} />}
+            {form.slackRules && (
             <label className="flex flex-col gap-1">
-              <span className="text-[13px] text-text">{form.conversationsLabel ? form.conversationsLabel(t) : t('pages.membersPage.bot_channels_conversations')}</span>
+              <span className="text-[13px] text-text">{t('pages.membersPage.bot_channels_conversations')}</span>
               <Input
                 value={conversations}
                 spellCheck={false}
-                placeholder={form.conversationExample ?? CHANNEL_ID_EXAMPLE}
+                placeholder={CHANNEL_ID_EXAMPLE}
                 aria-describedby="bot-channel-conversations-hint"
                 onChange={(e) => { save.reset(); setConversations(e.target.value) }}
                 data-testid="bot-channel-allow_conversations"
               />
               <span id="bot-channel-conversations-hint" className="text-[12px] text-muted" data-testid="bot-channel-conversations-hint">
-                {relay
-                  ? t('pages.membersPage.bot_channels_relay_conversations_hint')
-                  : form.conversationsHint ? form.conversationsHint(t) : t('pages.membersPage.bot_channels_conversations_hint')}
+                {relay ? t('pages.membersPage.bot_channels_relay_conversations_hint') : t('pages.membersPage.bot_channels_conversations_hint')}
               </span>
             </label>
+            )}
+            {/* Slack's owner id only: another chat app's turn never follows the chat's
+                grants, and the owner's label rides only on one that does. */}
             {/* A div, not a label: the Use button must not be the label's first
                 labelable element, or a click on the label text would press it. */}
+            {form.slackRules && (
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="bot-channel-owner-input" className="text-[13px] text-text">
-                  {form.ownerLabel ? form.ownerLabel(t) : t('pages.membersPage.bot_channels_owner')}
+                  {t('pages.membersPage.bot_channels_owner')}
                 </label>
-                {/* The saved owner id is the built-in Slack's: offered on Slack only. */}
-                {kind === 'slack' && savedOwnerId && ownerId.trim() !== savedOwnerId && (
+                {savedOwnerId && ownerId.trim() !== savedOwnerId && (
                   <Btn
                     type="button"
                     className="border-0 bg-transparent hover:bg-transparent px-0 py-0 text-[12px] text-accent hover:underline"
@@ -729,13 +724,14 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
                 id="bot-channel-owner-input"
                 value={ownerId}
                 spellCheck={false}
-                placeholder={form.idExample ?? ID_EXAMPLE}
+                placeholder={ID_EXAMPLE}
                 aria-describedby="bot-channel-owner-hint"
                 onChange={(e) => { save.reset(); setOwnerId(e.target.value) }}
                 data-testid="bot-channel-owner_id"
               />
-              <span id="bot-channel-owner-hint" className="text-[12px] text-muted">{form.ownerHint ? form.ownerHint(t) : t('pages.membersPage.bot_channels_owner_hint')}</span>
+              <span id="bot-channel-owner-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_owner_hint')}</span>
             </div>
+            )}
             {/* No hand-off: the tokens typed above live only in this dialog, and
                 the hand-off navigates to /chat and would discard them. */}
             <ErrorNotice
