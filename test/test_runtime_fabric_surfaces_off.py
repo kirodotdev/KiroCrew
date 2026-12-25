@@ -217,9 +217,8 @@ def test_the_listen_backlog_is_aiohttp_s_default_off(monkeypatch, fabric) -> Non
 
 def test_off_the_post_bind_tab_index_warm_starts_nothing(monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    from kiro_crew.dashboard.server_runtime.maintenance import _kick_tab_index_warm
-
     from kiro_crew import history_projection_reads_fabric
+    from kiro_crew.dashboard.server_runtime.maintenance import _kick_tab_index_warm
 
     warm = MagicMock()
     monkeypatch.setattr(history_projection_reads_fabric, "warm_tab_id_index", warm)
