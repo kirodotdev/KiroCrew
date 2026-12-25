@@ -266,7 +266,8 @@ def _register_config_watch(
         state.push_refresh("agents")
 
     def _recheck_owner_wakes(change: ConfigChange) -> None:
-        # A Bot that was deleted or lost its approval mode ends the wakes it holds.
+        # A Bot that was deleted, lost its approval mode or has another chat now ends the
+        # wakes it holds.
         from kiro_crew.dashboard.crew_api_owner_bot_wake import recheck
 
         recheck(state)

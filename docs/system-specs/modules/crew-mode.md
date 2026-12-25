@@ -2046,7 +2046,10 @@ restart does not free it -- in `crew_pause.holds_slot`, the session-create refus
 and the paused-root Continue refusal. Hidden wakes wait: `mate_thread_wakes._flush`
 takes nothing while the thread is held (`wake_held`), a goal-setup nudge waits on
 the same hold (`goal_setup`), `mate_welcome.dispatch_hidden_turn` starts nothing, an
-app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. Its
+app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. What
+asks `wake_held` waits while that Resume runs too (`crew_pause.resume_running`), so the stopped turn is
+continued before them, and the flush is scheduled when the route ends, also when it was
+cancelled or failed. Its
 Heartbeat and goal check-ins record `skipped: the Bot is paused`
 (`goal_reminder.fire`), and a schedule that runs as this Bot alone skips too,
 leaving its last outcome and failure count as they were (`learn-cron-dashboard`);
