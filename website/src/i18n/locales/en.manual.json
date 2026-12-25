@@ -11780,6 +11780,8 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
         "visual_refresh": "Visual refresh",
         "visual_refresh_desc": "An in-progress new look for the dashboard. Nothing is restyled yet.",
+        "link_peeks": "Link peeks",
+        "link_peeks_desc": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
         "background_compaction": "Summarize long Kiro Agent chats ahead of time",
         "background_compaction_desc": "{{productName}} writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
         "background_compaction_cost": "Each summary is one extra request on the chat's model, which uses credits.",

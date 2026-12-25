@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import { downloadFileName, partialDownloadName } from '../utils/fileReadUrl'
 import { saveBlob } from '../utils/download'
 import { fetchFileRead, fileReadQueryKey, partialReadCause, type PartialCause } from '../utils/fileReadQuery'
+import { filePeekPathKey } from './markdown/filePeekRead'
 import { documentBodyEpochNow } from '../hooks/usePanelTabs'
 import { copyToClipboard } from '../utils/clipboard'
 import { i18nT } from '../i18n/t'
@@ -208,9 +209,16 @@ export function useMarkdownPanelDisk({ filePath, content, binary, partial, place
   /** Drop the `['file-read', path]` cache entry rather than rewrite it, so a
    *  reopen inside its 10 s window refetches instead of rehydrating a body a
    *  disk read has just proven stale -- open, then save within the window, is
-   *  exactly that. Every read this panel makes drops it, restamped or not. */
+   *  exactly that. Every read this panel makes drops it, restamped or not.
+   *
+   *  Reset every peek window for the path through the host's shared client,
+   *  the same client that `useFilePeek` names. Peekable links keep mounted,
+   *  disabled observers, so removing their entries would leave those observers
+   *  holding old data; a reset clears it without reading while the peek is
+   *  closed, and an open peek refetches. */
   const evictFileRead = useCallback(() => {
     qc.removeQueries({ queryKey: fileReadQueryKey(filePath), exact: true })
+    void qc.resetQueries({ queryKey: filePeekPathKey(filePath) })
   }, [qc, filePath])
 
   /** Apply a disk read to the tab: buffer, saved baseline and verdict together,
