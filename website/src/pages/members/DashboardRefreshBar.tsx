@@ -7,7 +7,7 @@ import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
 import { api } from '../../api/client'
-import type { DashboardRefreshSource } from '../../api/client/agents'
+import type { DashboardRefreshSource, DashboardRefreshState } from '../../api/client/agents'
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import { timeAgo } from '../../utils/timeAgo'
 import { reportForError } from '../../utils/errorReport'
@@ -35,6 +35,17 @@ function pressStarted(err: unknown): boolean {
  *  other step. */
 function hasNotice(source: DashboardRefreshSource): boolean {
   return Boolean(source.changed || source.missing || source.failed_at)
+}
+
+/** The seconds a refused press says to wait (`wait_s`), 0 when it names none. */
+function pressWait(err: unknown): number {
+  if (!(err instanceof ApiError)) return 0
+  try {
+    const wait = (JSON.parse(err.body) as { wait_s?: unknown }).wait_s
+    return typeof wait === 'number' && wait > 0 ? wait : 0
+  } catch {
+    return 0
+  }
 }
 
 /** The refusals a press that started nothing names (`refresh_refused`), each once, in
@@ -111,7 +122,11 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   const state = useQuery({
     queryKey: key,
     queryFn: () => api.memberDashboardRefreshState(slug, member),
-    refetchInterval: POLL_MS,
+    // An older gateway has no refresh route (`null`): no bar, and no more reads.
+    refetchInterval: (query) => (query.state.data === null ? false : POLL_MS),
+    // Read again on return and remount (a job turned on in Schedule meanwhile), but
+    // never again from a gateway with no refresh route.
+    staleTime: (query) => (query.state.data === null ? Infinity : 0),
   })
   // A failed read stays said through its next poll, which clears `error` while it
   // runs: the notice and its hand-off do not blink out (or drop focus) until a read works.
@@ -136,12 +151,23 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       // The gateway's own remainder, 0 included; 30 s only when it sent none.
       setWaitUntil(Date.now() + (data.wait_s ?? 30) * 1000)
       setNow(Date.now())
-      queryClient.setQueryData(key, data)
+      // Read again rather than take the answer's rows: a page applied while the press
+      // ran is newer than the rows the press read.
+      void queryClient.invalidateQueries({ queryKey: key })
       // The scripts land their records a moment later; read the ages again then.
       window.setTimeout(() => { void queryClient.invalidateQueries({ queryKey: key }) }, 5000)
     },
     onError: (err) => {
       const code = apiErrorCode(err)
+      // Held at once, as the refusal says, while the state read below catches up.
+      const wait = pressWait(err)
+      if (code === 'refresh_too_soon' && wait > 0) {
+        setWaitUntil(Date.now() + wait * 1000)
+        setNow(Date.now())
+      }
+      if (code === 'refresh_bot_paused' || code === 'refresh_not_recording') {
+        queryClient.setQueryData<DashboardRefreshState | null>(key, (old) => old && (code === 'refresh_bot_paused' ? { ...old, paused: true } : { ...old, recording: false }))
+      }
       if (code === 'refresh_state_unreadable' && pressStarted(err)) {
         // The scripts started; only the read after them failed. The press is spent,
         // so the button waits out the gateway's hold, and the state read's own
@@ -213,7 +239,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           {/* A greyed button says why: every refresh waits to be turned on or restored. */}
           {/* All off wins over the countdown: when it ends the button still waits. */}
           {!held && allOff && canTurnOn && <span data-testid="dashboard-refresh-all-off">{t('pages.membersPage.dashboardRefresh.all_off')}</span>}
-          <Btn type="button" disabled={held || allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
+          <Btn type="button" disabled={held || allOff || waitS > 0} busy={press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
             {t('pages.membersPage.dashboardRefresh.button')}
           </Btn>
         </span>

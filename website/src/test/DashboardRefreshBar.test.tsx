@@ -5,7 +5,7 @@
  */
 import type React from 'react'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { renderWithProviders } from './helpers'
@@ -43,11 +43,47 @@ describe('DashboardRefreshBar', () => {
     expect(screen.queryByTestId('dashboard-refresh-bar')).toBeNull()
   })
 
+  it('draws nothing and no failure against a gateway that has no refresh route', async () => {
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue(null)
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    await waitFor(() => expect(read).toHaveBeenCalled())
+    expect(screen.queryByTestId('dashboard-refresh-bar')).toBeNull()
+    expect(screen.queryByTestId('dashboard-refresh-read-failed')).toBeNull()
+  })
+
+  it.each([
+    ['keeps reading a gateway that has the route', { sources: [source('ci')], wait_s: 0 }, true],
+    ['stops reading a gateway that has no refresh route', null, false],
+  ])('%s', async (_name, answer, polls) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue(answer)
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    const afterMount = read.mock.calls.length
+    expect(afterMount).toBeGreaterThan(0)
+    // Two poll periods: a gateway with the route is read again, one without it never is.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * 60_000 + 100) })
+    if (polls) expect(read.mock.calls.length).toBeGreaterThan(afterMount)
+    else expect(read.mock.calls.length).toBe(afterMount)
+  })
+
+  it.each([
+    ['an uncoded 404 (no such route) reads as no bar', new Response('404: Not Found', { status: 404, headers: { 'Content-Type': 'text/plain' } }), null],
+    ['a coded 404 is still an error', new Response(JSON.stringify({ error: 'no such Bot', code: 'member_not_found' }), { status: 404, headers: { 'Content-Type': 'application/json' } }), 'member_not_found'],
+  ])('the state read from an older gateway: %s', async (_name, answer, code) => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(answer)))
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const read = api.memberDashboardRefreshState('ada', 'Ada')
+    if (code === null) await expect(read).resolves.toBeNull()
+    else await expect(read).rejects.toMatchObject({ status: 404 })
+  })
+
   it('shows each source and holds the button after a press', async () => {
-    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
-      sources: [source('ci', { at: '2026-01-01T00:00:00Z' }), source('tickets'), source('alarms', { off: true }), source('deploys', { failed_at: '2026-01-01T00:00:00Z', last_error: 'upstream 503' })],
-      wait_s: 0,
-    })
+    const rows = [source('ci', { at: '2026-01-01T00:00:00Z' }), source('tickets'), source('alarms', { off: true }), source('deploys', { failed_at: '2026-01-01T00:00:00Z', last_error: 'upstream 503' })]
+    // Before the press nothing waits; the read after it says what is left of the window.
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: rows, wait_s: 30 })
+    read.mockResolvedValueOnce({ sources: rows, wait_s: 0 })
     const press = vi.spyOn(api, 'memberDashboardRefresh').mockResolvedValue({ sources: [source('ci')], wait_s: 30, started: 1 })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     // The owner's rows and button come only once the owner query has answered.
@@ -66,6 +102,57 @@ describe('DashboardRefreshBar', () => {
     fireEvent.click(button)
     await waitFor(() => expect(press).toHaveBeenCalledWith('ada', 'Ada'))
     await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
+  })
+
+  it("a press's answer does not replace the rows: the bar reads them again", async () => {
+    // A page applied while the press ran: the read after it is newer than the rows the
+    // press itself read.
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('tickets')], wait_s: 30 })
+    read.mockResolvedValueOnce({ sources: [source('ci')], wait_s: 0 })
+    vi.spyOn(api, 'memberDashboardRefresh').mockResolvedValue({ sources: [source('ci')], wait_s: 30, started: 1 })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    fireEvent.click(await screen.findByTestId('dashboard-refresh-button'))
+    await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-source').map((l) => l.textContent)).toEqual(['tickets · no data yet']))
+  })
+
+  it('reads the state again when the bar comes back, as after turning a job on in Schedule', async () => {
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    const Host = ({ on }: { on: boolean }) => (on ? <DashboardRefreshBar slug="ada" member="Ada" /> : null)
+    // The app's own default: a cached answer never goes stale on its own.
+    const { rerender } = renderWithProviders(<Host on />, { queryDefaults: { staleTime: Infinity } })
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    rerender(<Host on={false} />)
+    rerender(<Host on />)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  })
+
+  it.each([
+    ['too soon', { error: 'x', code: 'refresh_too_soon', wait_s: 20 }, 429, 'dashboard-refresh-button', /20/],
+    ['the Bot is paused', { error: 'x', code: 'refresh_bot_paused', wait_s: 0 }, 409, 'dashboard-refresh-bot-paused', null],
+    ['nothing records', { error: 'x', code: 'refresh_not_recording', wait_s: 0 }, 409, 'dashboard-refresh-not-recording', null],
+  ])('a refused press (%s) holds the button at once, before the state read answers', async (_name, body, status, testId, countdown) => {
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    vi.spyOn(api, 'memberDashboardRefresh').mockRejectedValue(new ApiError(status, 'x', JSON.stringify(body)))
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const button = await screen.findByTestId('dashboard-refresh-button')
+    // The read after the refusal never answers here: the hold comes from the refusal.
+    read.mockReturnValue(new Promise(() => {}))
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-button')).toBeDisabled())
+    expect(screen.getByTestId(testId)).toBeInTheDocument()
+    if (countdown) expect(screen.getByTestId('dashboard-refresh-actions')).toHaveTextContent(countdown)
+  })
+
+  it('a pending press keeps the button focusable and says it is busy', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci')], wait_s: 0 })
+    vi.spyOn(api, 'memberDashboardRefresh').mockReturnValue(new Promise(() => {}))
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const button = await screen.findByTestId('dashboard-refresh-button')
+    button.focus()
+    fireEvent.click(button)
+    await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'true'))
+    expect(button).not.toBeDisabled()
+    expect(document.activeElement).toBe(button)
   })
 
   it('a source with a notice gets one repair line: no row tail, no turn-on link', async () => {

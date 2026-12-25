@@ -767,11 +767,13 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
         { method: 'POST' },
       ).then(j) as Promise<{ dashboard?: string; read: { [key: string]: unknown } } | null>,
     /** The Refresh button's state: each refresh script of the page in force, with
-     *  when its data last landed, and `wait_s` until a press is accepted again. */
+     *  when its data last landed, and `wait_s` until a press is accepted again.
+     *  `null` from an older gateway, which has no such route (its 404 carries no JSON
+     *  body); a coded 404 such as `member_not_found` is still an error. */
     memberDashboardRefreshState: (slug: string, member: string) =>
       fetch(
         '/api/members/' + encodeURIComponent(slug) + '/dashboard/refresh?member=' + encodeURIComponent(member),
-      ).then(j) as Promise<DashboardRefreshState | null>,
+      ).then(r => (r.status === 404 && !(r.headers.get('content-type') ?? '').includes('application/json') ? null : j(r))) as Promise<DashboardRefreshState | null>,
     /** The person's Refresh press: run the page's refresh scripts now, no model turn.
      *  429 `refresh_too_soon` inside 30 s of the last press. */
     memberDashboardRefresh: (slug: string, member: string) =>
