@@ -43,14 +43,16 @@ and `timezone` to a zone Settings accepts. A value Settings would refuse is
 not written: the command prints the same message Settings gives and exits 1,
 with `--local` too.
 
-Save `config.json` and `config.local.json` as UTF-8. A file in another encoding
-is ignored, not decoded, and the load log, the start report and a refused save
-name the line and column of the first bad byte; a file saved as UTF-16 or
-UTF-32 (Windows PowerShell 5.1's `>`, Notepad's "Unicode") is named as such, with
-the fix: choose UTF-8 as the encoding in a text editor. A file that names a key
-twice (a section pasted in twice) still loads, but only the last copy of each
-repeated key is read: the load log warns, naming each repeated key by its dotted
-path (up to ten), never its value. On Windows, a `kirocrew config` command whose
+Save `config.json` and `config.local.json` as UTF-8. A file whose bytes do not
+decode as UTF-8 is ignored, not decoded, and the load log, the start report and
+a refused save name the line and column of the first bad byte; a file saved as
+UTF-16 or UTF-32 with a byte-order mark (Windows PowerShell 5.1's `>`, Notepad's
+"Unicode") is named as such, with the fix: choose UTF-8 as the encoding in a
+text editor. A file that names a key twice (a section pasted in twice) still
+loads, but only the last copy of each repeated key is read: for a file up to
+256 KiB the load log warns, naming each repeated key by its dotted path (up to
+ten), never its value. A larger file is not checked for repeats: the log says
+only, at INFO, that it was not checked. On Windows, a `kirocrew config` command whose
 file another program holds open says the file could not be read or written
 because another program may have it open, or you may not have permission, rather
 than calling the file corrupt.
@@ -1399,7 +1401,7 @@ The decision model and the provider it calls; see [Decisions](decisions.md).
 
 ### Resource limits
 
-OS resource limits applied to processes the gateway spawns. Each is unset by default. The four `RLIMIT_*` keys set POSIX rlimits on each spawned process: unset, `max_open_files` applies a built-in 1024 and the other three leave the inherited limit. The cgroup keys (every other key but `xdist_auto_cap`) size the systemd scope each agent runtime runs in and the agents slice they share (Linux; `max_processes` and `max_memory_mb` also fill the Windows Job object): unset, they use the module defaults each row names.
+OS resource limits applied to processes the gateway spawns. Each is unset by default. The four `RLIMIT_*` keys set POSIX rlimits on each spawned process: unset, `max_open_files` applies a built-in 1024 and the other three leave the inherited limit. The cgroup keys (every other key but `xdist_auto_cap`) size the systemd scope each agent runtime runs in and the agents slice they share (Linux; `max_processes` and `max_memory_mb` also fill the Windows Job object): unset, they use the module defaults each row names. On Linux they apply only where cgroup-v2 scopes work: a pure cgroup-v2 mount, the `memory` and `pids` controllers delegated to your user slice, `systemd-run` and a reachable systemd user manager. When any of those is missing, no scope or slice limit is set, the per-scope and slice ceilings below included, and the gateway log warns. `cpu_weight` and `max_cpu_percent` also need the `cpu` controller delegated; without it neither is emitted.
 
 | Key | Description | Default |
 |-----|-------------|---------|
@@ -1409,7 +1411,7 @@ OS resource limits applied to processes the gateway spawns. Each is unset by def
 | `resource_limits.max_cpu_seconds` | RLIMIT_CPU: CPU-seconds per spawned process. 0 leaves the inherited limit unchanged (the default). Not used by the cgroup path, which throttles with CPUWeight/CPUQuota instead of killing. | unset |
 | `resource_limits.max_processes` | Per-scope TASK budget: the cgroup TasksMax on Linux, which counts TASKS (threads), and the Job object ActiveProcessLimit on Windows. 0 is rejected by systemd, so 0 or unset means the module default. It sets no POSIX rlimit; the per-user process cap is the separate `max_user_processes`. Accepted up to 4294967295 (the Windows field's width); a larger value uses the module default. | unset |
 | `resource_limits.max_memory_mb` | Per-scope memory ceiling. On Linux it is the cgroup MemoryMax, which counts resident memory. On Windows it is the Job object JobMemoryLimit, which counts COMMITTED memory, so an allocation is refused once commitments pass the limit even when little of it is in RAM. 0 is rejected by systemd, so 0 or unset means the host-proportional module default. It sets no POSIX rlimit; the virtual address-space cap is the separate `max_address_space_mb`. Accepted up to 17592186044415 (2^44 - 1, the Windows field's width in MB); a larger value uses the module default. | unset |
-| `resource_limits.max_total_memory_mb` | cgroup MemoryMax for the whole agents SLICE: how much every agent tree may claim together, independent of the per-scope ceiling. 0 or unset uses the host-proportional module default; the aggregate ceiling is never left unset where a systemd user manager is available (Linux); not enforced on Windows/macOS. | unset |
+| `resource_limits.max_total_memory_mb` | cgroup MemoryMax for the whole agents SLICE: how much every agent tree may claim together, independent of the per-scope ceiling. 0 or unset uses the host-proportional module default; the aggregate ceiling is set wherever cgroup-v2 scopes work (above) and not otherwise; not enforced on Windows/macOS. | unset |
 | `resource_limits.max_total_processes` | cgroup TasksMax for the whole agents SLICE, counting tasks (threads) across every agent tree. 0 or unset sizes it from the host: 512 tasks for every 512 MB of the slice's memory ceiling plus one scope ceiling, so legitimate load reaches `max_total_memory_mb` first. Capped at half the tightest of `kernel.pid_max`, `kernel.threads-max` and the user slice's TasksMax, but never below 32768 unless that tightest limit is itself lower; `kirocrew doctor` shows the value and its inputs. Not enforced on Windows/macOS. | unset |
 | `resource_limits.cpu_weight` | cgroup CPUWeight for the agent scope: relative CPU share under contention, not a cap. Accepted range 1-10000; unset or out of range uses the module default. Emitted only when the cpu controller is delegated to the user manager. | unset |
 | `resource_limits.max_cpu_percent` | cgroup CPUQuota: a HARD CPU cap, opt-in. Unset or 0 emits no CPUQuota property at all, because a hard cap slows legitimate builds. May exceed 100 on a multi-core host (150 = 1.5 cores). | unset |
