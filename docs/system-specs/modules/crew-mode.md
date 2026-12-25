@@ -7043,7 +7043,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | No `zsh/system` or no `/dev/urandom` | the tab |
 
   Known limits: an output sent to two places where the text does not show it (in a function,
-  by a file pattern) can lose its last part. A job a prompt hook starts does not count as
+  a file pattern, a variable, `eval`) can lose its last part. A job a prompt hook starts does not count as
   the command's. A `preexec` hook that puts itself last at every prompt and prints text adds
   that text to the output; the end and the exit code stay right (powerlevel10k's is such a
   hook and prints none). Their `DEBUG` trap fires for our hooks. `set` shows the id.
