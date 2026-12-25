@@ -734,6 +734,35 @@ describe('isModelDowngrade / normalizeModelId (GPT review on #3582)', () => {
     expect(isModelDowngrade('sonnet', 'claude-sonnet-5.5')).toBe(false)
   })
 
+  it('does not flag a bare family request served any version of its own family', () => {
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-opus-4-8[1m]')).toBe(false)
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-opus-5-5[1m]')).toBe(false)
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-opus-5-6[1m]')).toBe(false)
+    expect(isModelDowngrade('opus', 'claude-opus-5.6')).toBe(false)
+    expect(isModelDowngrade('opus', 'claude-opus-4-8-20251101')).toBe(false)
+    expect(isModelDowngrade('sonnet', 'global.anthropic.claude-sonnet-5-6[1m]')).toBe(false)
+  })
+
+  it('still flags a bare family request served another family', () => {
+    // The family is read off the served id itself: the Sonnet row lists
+    // claude-haiku-4.5, not a Sonnet.
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-sonnet-5-5[1m]')).toBe(true)
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-haiku-5-5[1m]')).toBe(true)
+    expect(isModelDowngrade('sonnet', 'claude-haiku-4.5')).toBe(true)
+  })
+
+  it('gives a bare haiku or fable request no any-version rule (opus/sonnet only)', () => {
+    // Only a requested bare opus/sonnet carries the any-version rule; a bare
+    // haiku or fable keeps the registry's own verdict (origin/main's answer).
+    expect(isModelDowngrade('haiku', 'claude-haiku-4.5')).toBe(true)
+    expect(isModelDowngrade('fable', 'claude-haiku-4.5')).toBe(true)
+  })
+
+  it('still flags a versioned request served another version', () => {
+    expect(isModelDowngrade('claude-opus-5-5', 'global.anthropic.claude-opus-5-6[1m]')).toBe(true)
+    expect(isModelDowngrade('claude-opus-5-5', 'claude-opus-4-8')).toBe(true)
+  })
+
   it('does not flag a pin vs its provider-prefixed canonical served id', () => {
     // The false positive the reviews caught: a config pin (dotted
     // `claude-opus-4.8`) and the id the adapter serves for the SAME registry

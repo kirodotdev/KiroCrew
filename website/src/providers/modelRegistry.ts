@@ -126,6 +126,14 @@ export function isFamilyAliasOf(id: string, key: string): boolean {
   )
 }
 
+/** The Claude family (`opus`, `sonnet`, `haiku`, `fable`) a versioned id names,
+ *  or `null`. Read off the id itself, not a registry row's alias list; mirrors
+ *  `model_registry._claude_family`. */
+export function claudeFamily(id: string): string | null {
+  const folded = (id || '').trim().toLowerCase().replace(ROUTING_PREFIX_RE, '').replace(/\./g, '-')
+  return /^claude-(opus|sonnet|haiku|fable)-\d/.exec(folded)?.[1] ?? null
+}
+
 /** Registry-declared effort support, or `null` when the row declares none or
  *  the id is unregistered; mirrors `model_registry.supports_effort`. */
 export function supportsEffort(name: string): boolean | null {

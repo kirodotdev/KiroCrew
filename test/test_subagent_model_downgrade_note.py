@@ -60,6 +60,56 @@ class TestTheSameModelRuleMatchesTheCard:
     def test_a_different_model_is_a_downgrade(self, requested, served):
         assert is_model_downgrade(requested, served) is True
 
+    @pytest.mark.parametrize(
+        ("requested", "served"),
+        [
+            ("opus", "global.anthropic.claude-opus-4-8[1m]"),
+            ("opus", "global.anthropic.claude-opus-5-5[1m]"),
+            ("opus", "global.anthropic.claude-opus-5-6[1m]"),
+            ("opus", "claude-opus-5.6"),
+            ("opus", "claude-opus-4-8-20251101"),
+            ("sonnet", "global.anthropic.claude-sonnet-5-6[1m]"),
+        ],
+    )
+    def test_a_bare_family_request_is_no_downgrade_on_any_served_version(self, requested, served):
+        assert is_model_downgrade(requested, served) is False
+
+    @pytest.mark.parametrize(
+        ("requested", "served"),
+        [
+            ("opus", "global.anthropic.claude-sonnet-5-5[1m]"),
+            ("opus", "global.anthropic.claude-haiku-5-5[1m]"),
+            # The family is read off the served id itself: the Sonnet row lists
+            # claude-haiku-4.5, not a Sonnet.
+            ("sonnet", "claude-haiku-4.5"),
+        ],
+    )
+    def test_a_bare_family_request_served_another_family_is_a_downgrade(self, requested, served):
+        assert is_model_downgrade(requested, served) is True
+
+    @pytest.mark.parametrize(
+        ("requested", "served"),
+        [
+            ("claude-opus-5-5", "global.anthropic.claude-opus-5-6[1m]"),
+            ("claude-opus-5-5", "claude-opus-4-8"),
+        ],
+    )
+    def test_a_versioned_request_served_another_version_is_a_downgrade(self, requested, served):
+        assert is_model_downgrade(requested, served) is True
+
+    @pytest.mark.parametrize(
+        ("requested", "served"),
+        [
+            # Only a requested bare opus/sonnet carries the any-version rule; a
+            # bare haiku or fable keeps the registry's own verdict (origin/main's
+            # answer).
+            ("haiku", "claude-haiku-4.5"),
+            ("fable", "claude-haiku-4.5"),
+        ],
+    )
+    def test_a_bare_haiku_or_fable_request_gets_no_any_version_rule(self, requested, served):
+        assert is_model_downgrade(requested, served) is True
+
 
 class TestTheRunRecordNamesIt:
     @pytest.mark.parametrize(

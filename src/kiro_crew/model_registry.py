@@ -1591,7 +1591,23 @@ def _is_family_alias_of(model_id: str, key: str) -> bool:
     alias = (model_id or "").strip().lower()
     if not alias or any(ch in "0123456789" for ch in alias):
         return False
-    return any(a.lower() == alias for a in _REGISTRY.get(key, {}).get("aliases", []))
+    row = _REGISTRY.get(key, {})
+    return any(
+        a.lower() == alias for a in (*row.get("aliases", []), *row.get("claude_code_aliases", []))
+    )
+
+
+_CLAUDE_FAMILY_RE = re.compile(r"claude-(opus|sonnet|haiku|fable)-\d")
+
+
+def _claude_family(model_id: str) -> str | None:
+    """The Claude family a versioned id names, read off the id itself, else ``None``.
+
+    Mirrors ``claudeFamily`` in ``website/src/providers/modelRegistry.ts``.
+    """
+    folded = _ROUTING_PREFIX_RE.sub("", (model_id or "").strip().lower()).replace(".", "-")
+    m = _CLAUDE_FAMILY_RE.match(folded)
+    return m[1] if m else None
 
 
 _VERSION_TAIL_RE = re.compile(r"(?::\d+|-v\d+(?::\d+)?|-\d{6,})$", re.ASCII)
@@ -1608,7 +1624,8 @@ def is_model_downgrade(requested: str, served: str) -> bool:
     decide, and a bare family alias listed on the other side's row is the same
     model. Otherwise both raw folds are compared, and a difference that is only
     a routing prefix or a version tail is inconclusive, because a missed
-    downgrade is safer than a false one.
+    downgrade is safer than a false one. A bare family request (``opus``) matches
+    any served version of that family.
     """
     req = (requested or "").strip()
     res = (served or "").strip()
@@ -1616,6 +1633,8 @@ def is_model_downgrade(requested: str, served: str) -> bool:
         return False
     req_fold = req.lower().replace(".", "-")
     if req_fold in ("auto", "default"):
+        return False
+    if req_fold in SESSION_PICKED_ALIASES and _claude_family(res) == req_fold:
         return False
     req_canon = canonical_key(req.lower())
     res_canon = canonical_key(res.lower())
