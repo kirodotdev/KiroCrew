@@ -8,8 +8,9 @@ the old gateway. Both lookups restart makes -- the bare ``argv[0]`` one in
 ``_own_console_script`` and the PATH fallback in ``_spawn_detached_gateway`` --
 must hand ``Popen`` the true spelling.
 
-Windows is forced only inside the casing helper: forcing ``IS_WINDOWS`` for the
-whole spawn would switch the detach flags and other platform branches too.
+Tests that spawn force Windows only inside the casing helper: forcing
+``IS_WINDOWS`` for the whole spawn would switch the detach flags and other
+platform branches too.
 """
 
 from __future__ import annotations
@@ -84,3 +85,51 @@ def test_an_unrepairable_path_is_spawned_unchanged(tmp_path, monkeypatch, window
         spawned = cli_server._spawn_detached_gateway()
     assert spawned is proc
     assert popen.call_args.args[0] == [raw, "gateway"]
+
+
+def test_absolute_argv0_without_its_extension_resolves_to_the_script(
+    tmp_path, monkeypatch, windows_casing
+):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    actual = bin_dir / "kirocrew.cmd"
+    actual.write_text("@echo off\n", encoding="utf-8")
+    actual.chmod(0o755)
+    argv0 = str(bin_dir / "kirocrew")
+    raw = str(bin_dir / "kirocrew.CMD")
+    monkeypatch.setattr(sys, "argv", [argv0, "restart"])
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    with patch(
+        "kiro_crew.cli_server.shutil.which", side_effect=lambda cmd: raw if cmd == argv0 else None
+    ):
+        assert cli_server._own_console_script() == str(actual)
+
+
+def test_absolute_argv0_without_its_extension_prefers_the_sibling_exe(
+    tmp_path, monkeypatch, windows_casing
+):
+    actual, _raw = _shim(tmp_path)
+    shim = Path(actual).with_suffix(".cmd")
+    shim.write_text("@echo off\n", encoding="utf-8")
+    shim.chmod(0o755)
+    argv0 = str(Path(actual).with_suffix(""))
+    monkeypatch.setattr(sys, "argv", [argv0, "restart"])
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    with patch("kiro_crew.cli_server.shutil.which", return_value=str(shim)):
+        assert cli_server._own_console_script() == actual
+
+
+def test_absolute_argv0_finds_a_sibling_exe_in_any_extension_casing(
+    tmp_path, monkeypatch, windows_casing
+):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    actual = bin_dir / "kirocrew.EXE"
+    shim = bin_dir / "kirocrew.cmd"
+    for script in (actual, shim):
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
+        script.chmod(0o755)
+    monkeypatch.setattr(sys, "argv", [str(bin_dir / "kirocrew"), "restart"])
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    with patch("kiro_crew.cli_server.shutil.which", return_value=str(shim)):
+        assert cli_server._own_console_script() == str(actual)

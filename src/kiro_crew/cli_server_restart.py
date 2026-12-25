@@ -138,7 +138,8 @@ def _own_console_script() -> str | None:
     """Absolute path of the console script *this* CLI process was invoked as.
 
     Returns ``None`` unless ``sys.argv[0]`` is an existing executable file
-    basenamed ``kirocrew``.
+    basenamed ``kirocrew``, or on Windows names one once ``.exe`` or, failing
+    that, a ``PATHEXT`` extension is added.
 
     :func:`_spawn_detached_gateway` prefers this over ``shutil.which("kirocrew")``
     so a restart replaces the gateway with the *same* entry point that asked for
@@ -158,9 +159,14 @@ def _own_console_script() -> str | None:
     if not argv0 or _basename_stem(argv0) != "kirocrew":
         return None
     path = Path(argv0)
-    if not path.is_absolute():
-        # argv[0] may be a bare name found on PATH ("kirocrew") or a relative
-        # path; resolve it the way the shell did.
+    if platform_compat.IS_WINDOWS and path.is_absolute() and not path.is_file():
+        exe = Path(resolved_command_casing(str(path.with_suffix(".exe"))))
+        if exe.is_file():
+            path = exe
+    if not path.is_absolute() or (platform_compat.IS_WINDOWS and not path.is_file()):
+        # argv[0] may be a bare name found on PATH ("kirocrew"), a relative
+        # path, or on Windows an absolute path with no ``.exe`` beside it;
+        # resolve it the way the shell did.
         # ``resolved_command_casing``: on Windows ``which`` spells the appended
         # extension as PATHEXT does (``kirocrew.EXE``), and a launcher shim that
         # dispatches on its own basename refuses that spelling.
