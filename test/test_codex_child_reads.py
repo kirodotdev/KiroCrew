@@ -251,8 +251,8 @@ async def test_reads_mode_approves_a_rebuilt_child_read(command):
 
 @pytest.mark.asyncio
 async def test_without_the_rebuild_reads_mode_shows_the_unverified_card():
-    # Since #56881 Trust approves the unrebuilt request; Reads mode still judges
-    # its title alone and shows the UNVERIFIED card.
+    # Trust approves the unrebuilt request; Reads mode judges its title alone
+    # and shows the UNVERIFIED card.
     event, _, _ = _read_event()
     approved, _, cards, unverified = await _outcome(_child(event, "r1"), _MODES["reads"])
     assert (approved, cards, unverified) == (0, 1, True)
