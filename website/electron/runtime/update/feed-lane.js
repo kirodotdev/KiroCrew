@@ -13,7 +13,7 @@ const {
   withinFreshnessBound,
   createFreshnessGate,
 } = require("./freshness-gate");
-const { noteRelaunch } = require("../../relaunch-intent");
+const { isRelaunching, noteRelaunch } = require("../../relaunch-intent");
 const { verifyLinuxUpdate: defaultVerifyLinuxUpdate } = require("./linux-manifest");
 const { shellQuote } = require("../../sandbox-profile");
 
@@ -684,26 +684,36 @@ function createFeedLane({
 
   // Windows deliberately uses isSilent=false. The assisted NSIS installer has
   // update-only hooks in build/installer.nsh that skip every decision page,
-  // leave the native extraction progress visible, then relaunch and close on
-  // completion. Passing /S hid that only useful feedback for several minutes,
-  // making a healthy update look exactly like a crash. The installer also
+  // leave the native extraction progress visible, then close on completion
+  // (relaunching only for a restart, see below). Passing /S hid that only useful
+  // feedback for several minutes, making a healthy update look exactly like a crash. The installer also
   // converts /S back to this visible update mode for clients released before
   // this change, so the first upgrade into the fix is covered too.
   //
   // The user's own quit is the only point an install runs, and the app is not
-  // brought back by it: isForceRunAfter is false, so the next start is the
-  // user's. (Squirrel.Mac relaunches after its swap whatever this says; that is
-  // the platform's behavior, not ours.)
-  // The one exception is a restart the user asked for (relaunch below): that is
-  // their restart, so the app comes back after the install.
+  // brought back by it, so the next start is the user's. The one exception is a
+  // quit that is itself a relaunch: the app comes back after the install. For
+  // Restart now (below) the installer's launch is the only one. The GPU-crash
+  // fallback has already called app.relaunch() by now; its launch can meet the
+  // installer mid-swap, so the installer still brings the app back after it.
+  //
+  // With isSilent=false electron-updater ignores the isForceRunAfter argument
+  // and reads `autoRunAppAfterInstall` (default true) instead, so the property
+  // is what decides. It stays true on macOS: Squirrel.Mac relaunches after its
+  // swap anyway, and MacUpdater hands the staged update to Squirrel only when
+  // it is true; with false it just quits the app.
   function quitAndInstall() {
-    autoUpdater.quitAndInstall(false, relaunchAfterInstall);
+    const runAfter = relaunchAfterInstall || isRelaunching();
+    autoUpdater.autoRunAppAfterInstall = osPlatform === "darwin" || runAfter;
+    autoUpdater.quitAndInstall(false, runAfter);
   }
 
   /**
-   * Restart now (D-d): a plain quit and relaunch. An armed stage is installed by
-   * the quit this triggers, and the installer then relaunches the app (the one
-   * quit-time install that does); with nothing armed it is app.relaunch().
+   * Restart now (D-d): a plain quit and relaunch. A stage, armed or not, belongs
+   * to the quit this triggers: the installer relaunches the app after the
+   * install, and relaunchIfAsked() does when the quit does not install it.
+   * Calling app.relaunch() here as well would start the app during the install.
+   * With nothing staged it is app.relaunch().
    */
   function relaunch({ unattended = false } = {}) {
     // The overnight restart owns its own retry: an earlier Restart now's
@@ -714,12 +724,12 @@ function createFeedLane({
         log.error("[update] could not drop the start-time retry record", err);
       }
     }
-    if (updateReady && stagedArmed) {
+    if (updateReady) {
       relaunchAfterInstall = true;
       // The overnight restart: nobody is at the machine, and no update window
       // opens by itself (docs/decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md).
       unattendedInstall = unattended === true;
-      // The installer relaunches the app, so this quit is a restart, not a Quit.
+      // The app comes back, so this quit is a restart, not a Quit.
       noteRelaunch();
       app.quit();
       return;

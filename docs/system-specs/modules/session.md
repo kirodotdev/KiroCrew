@@ -62,13 +62,36 @@ them). A turn of 499 or more tool rows pushes its own request out of the 500-row
 window, and `is_turn_interrupted` still reads a trailing error row there as an
 interruption, so the bulk Resume offers the chat. An error row or notices alone
 over older rows stay refused with `slot_empty`. `continue_slot_turn` applies the
-same guard and reads that request from the saved rows off the loop
-(`card_send.older_request_is_card`) only for its Dashboard-card mark, which the
-continuation keeps. On a window with no floor, a request the read does not find
-(a heartbeat prompt opened the turn, or the request is more than
-`PROMPT_ABOVE_SCAN_ROWS` rows up) is taken as a card's, so the continuation never
-gets a person's authority the request may not have had. When the read fails or an
-older-row count moved before the guard runs, the window alone decides. The slot
+same guard and reads that request from the saved rows off the loop, only for its
+Dashboard-card mark and for whether its turn took no chat mode, which the
+continuation keeps (`archived_prefix.RequestMarks`). The request is the prompt that
+opened the turn (`archived_prefix.is_opener_row`): a steer (`meta.steer`) belongs to
+the turn it went into, and neither it nor a sub-agent completion stored under `user`
+stands for the request. The older rows are read when the window holds no such prompt.
+Window and older rows are read as one run, newest first, down to that prompt. A card's
+mark on any prompt or steer in it counts. The newest row that says whether its run took
+the chat's mode answers for the second, so a crew row (a loop's, a cron delivery's) that
+says it did is not overridden by an older one; without any, the prompt's author does.
+A tab with no archive is read a page at a time by the same rule
+(`archived_prefix._live_marks_before`). For a tab with an archive the order is each
+file's live rows, then its archive, then the file before it. On a window with no
+floor, a chat with no request at all (a heartbeat prompt opened the turn) is taken
+as a card's, so the continuation never gets a person's authority the request may not
+have had. When the read fails or an older-row count moved before the guard runs, the
+window alone decides whether there is something to continue. The marks a read found
+stand. A request that cannot be found takes both, except that a crew row that says its
+run took the chat's mode still answers. It cannot be found when the read fails, when the
+files keep changing, when it ends first (in a tab with no archive, more than
+`PROMPT_ABOVE_SCAN_ROWS` rows up; else, no such prompt in the whole tab), when the
+walk comes to a segment that is gone or shorter than it was written, and when a file of
+the tab was deleted while the tab was open, even one written again since: it may have held
+the request. The slot notes each file its rows were read from or saved to, with the
+file's `created_at` (`_disk_tab_files`, `restored_rows.note_files`), so a rotation or
+an append is no loss. A file that joined the tab later and went unread is known from the
+delete itself (`ConversationLog.deleted_tab_files`), which is noted only while a slot of
+the tab is open (`watch_tab`). No request is taken
+from beyond such a gap: a window does not reach over one either
+(`restored_rows.archive_gap`), and a short segment gives out none of its rows. The slot
 row carries the guard's answer as `has_conversation`, which
 `selectContinuable` takes when the rows the tab loaded hold no floor, and the bulk
 Resume's notice gives `slot_empty` a sentence of its own.
@@ -6232,7 +6255,7 @@ so absence clears it.
 - **A second run of a saved request keeps the first run's answer.** Each run writes on the
   request's row whether it took no mode (`outside_text.note_row`), and a steer that ended the
   turn's mode marks its own row. Continue adds no words, so it reads that
-  (`outside_text.request_is_outside`, over the older saved rows when the window no longer
+  (`archived_prefix.request_marks`, over the older saved rows when the window no longer
   holds the request): a continuation of such a request takes no mode whoever presses it, one
   another person or an app presses takes none either, and one no person pressed (a usage limit
   that reset, Resume all, `kirocrew resume`) follows as the request did while the Shared Crew

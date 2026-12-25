@@ -365,11 +365,21 @@ def _member_normalized_view(text: str) -> str:
 
     Every pass leaves an ASCII character as it is (no ASCII character is
     ignorable, none is in ``_MULTIBYTE_TABLE``, and ``-`` is the only ASCII
-    ``Pd``), so only the non-ASCII characters of the NFKC form are visited.
+    ``Pd``), so only the non-ASCII characters of the NFKC form are folded. The
+    fold of a character does not depend on its neighbours, so each distinct
+    one is folded once and its reading is reused at every later position.
     """
     if text.isascii():
         return text
-    return _VIEW_SPECIAL_RE.sub(_member_view_fold, unicodedata.normalize("NFKC", text))
+    folds: dict[str, str] = {}
+
+    def fold(match: re.Match[str]) -> str:
+        char = match.group()
+        if char not in folds:
+            folds[char] = _member_view_fold(match)
+        return folds[char]
+
+    return _VIEW_SPECIAL_RE.sub(fold, unicodedata.normalize("NFKC", text))
 
 
 def _member_view_fold(match: re.Match[str]) -> str:
@@ -381,6 +391,31 @@ def _member_view_fold(match: re.Match[str]) -> str:
         "-" if unicodedata.category(folded) == "Pd" else folded
         for folded in ch.translate(_MULTIBYTE_TABLE)
     )
+
+
+def _member_view_without_marks_is_clean(text: str) -> bool:
+    """Whether *text* holds no combining mark and no member marker as the span scan reads it.
+
+    The span scan (``_member_marker_spans``) reads a base character together
+    with its combining marks. In text without a mark every such sequence is one
+    character, so the scan's view is *text* with each non-ASCII character
+    replaced by the normalized view of that character alone. That is one
+    translated copy, and when no marker pattern matches it the scan has no span
+    to return. Text that holds a mark, or whose copy matches a pattern, answers
+    False and is left to the scan. A mark is looked for before any character is
+    folded, so text that holds one costs at most one category call for each of
+    its distinct non-ASCII characters here.
+    """
+    outside = [char for char in set(text) if not char.isascii()]
+    if any(unicodedata.category(char).startswith("M") for char in outside):
+        return False
+    view = text.translate(
+        {
+            ord(char): _VIEW_SPECIAL_RE.sub(_member_view_fold, unicodedata.normalize("NFKC", char))
+            for char in outside
+        }
+    )
+    return not any(pattern.search(view) for pattern in _MEMBER_MARKER_RES)
 
 
 def _scrub_member_payload(text: str) -> str:
@@ -405,7 +440,9 @@ def _scrub_member_payload(text: str) -> str:
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
-    scrubbed = _apply_marker_spans(text, ctx._member_marker_spans(text))
+    scrubbed = text
+    if text.isascii() or not _member_view_without_marks_is_clean(text):
+        scrubbed = _apply_marker_spans(text, ctx._member_marker_spans(text))
     residue = _member_normalized_view(scrubbed)
     if any(pattern.search(residue) for pattern in _MEMBER_MARKER_RES):
         for pattern in _MEMBER_MARKER_RES:

@@ -1263,7 +1263,12 @@ def _iter_visible(
     are unchanged. A flat skill can also name its app in an
     ``app:`` frontmatter line; an out-of-band edit of that line is seen when the
     catalog next revalidates (``_CATALOG_REVALIDATE_AFTER_SECS``) and publishes a
-    new list.
+    new list. A retargeted link is seen on the next read: the kept rows are served
+    only while every flat row considered by the gate still resolves to the file it
+    did when they were filtered (:func:`_visible_identities`). While an app is
+    disabled or released, a Windows or UNC-shaped row that identity screen
+    refuses stays out of frontmatter priming, the app gate, and the visible
+    result; with neither, the rows are served unfiltered.
     """
     disabled_apps = loader._get_disabled_app_names()
     if not disabled_apps:
@@ -1275,12 +1280,24 @@ def _iter_visible(
     gates = (disabled_apps, released_apps)
     memo = loader._visible_memo.get(id(rows))
     if memo is not None and memo[0] is rows and memo[1] == gates:
-        return memo[2]
+        if _visible_identities(memo[2]) == memo[4]:
+            return memo[3]
     first = _first_per_key(rows)
-    _prime_gate_frontmatter(loader, first)
-    visible = [r for r in first if not _hidden_by_app(loader, r, disabled_apps, released_apps)]
+    # Taken before priming and the gate run, so a refused Windows or UNC-shaped
+    # row cannot trigger a path read. A retarget landing during the filter is
+    # seen as a change on the next read rather than stored as the kept answer.
+    identities = _visible_identities(first)
+    screened = [
+        row
+        for row, identity in zip(first, identities, strict=True)
+        if identity != _REFUSED_VISIBLE_IDENTITY
+    ]
+    _prime_gate_frontmatter(loader, screened)
     if len(rows) > _VISIBLE_MEMO_MAX_ROWS:
-        return visible
+        return [r for r in screened if not _hidden_by_app(loader, r, disabled_apps, released_apps)]
+    visible = [
+        row for row in screened if not _hidden_by_app(loader, row, disabled_apps, released_apps)
+    ]
     # Holding `rows` keeps its id from being reused while the entry lives; a
     # rebuilt catalog is a new list, so a stale entry is never matched. Only the
     # lists `_iter` still serves are kept (a superseded generation is dropped
@@ -1296,9 +1313,58 @@ def _iter_visible(
             if held + len(entry[0]) <= _VISIBLE_MEMO_MAX_ROWS:
                 kept[key] = entry
                 held += len(entry[0])
-    kept[id(rows)] = (rows, gates, visible)
+    kept[id(rows)] = (rows, gates, first, visible, identities)
     loader._visible_memo = kept
     return visible
+
+
+_REFUSED_VISIBLE_IDENTITY: tuple[()] = ()
+_VisibleIdentity = tuple[int, int, int] | tuple[()] | None
+
+
+def _visible_identities(
+    rows: list[tuple[str, Path, str | None]],
+) -> tuple[_VisibleIdentity, ...]:
+    """The identity of the ``SKILL.md`` each flat operator row resolves to.
+
+    A flat row's app gate is decided from ``realpath`` of its ``SKILL.md``, so a
+    link anywhere on that path retargeted to another app's skill must be seen
+    before the kept rows are served again. A retarget makes the path name another
+    file, so the followed ``stat`` answers another device and inode; the change
+    time also tells a file created in a freed inode from the one it replaced. One
+    ``stat`` per row costs far less than the ``realpath`` walk the gate takes.
+    Windows and UNC-shaped paths pass through the link and network-path screen
+    before the followed stat, judged by the canonical gate so a worker thread's
+    read makes no ``mc-pathres`` submission. Any decline, including a check
+    that did not complete, has its own identity: the row is kept out of the
+    gate for this read, and the next read screens it again, so an admitted path
+    invalidates the memo. Namespaced rows keep ``None``,
+    since their owner is the key's first segment and no path is read; so do
+    project rows, whose tree is never probed before consent.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    identities: list[_VisibleIdentity] = []
+    for name, skill_file, within in rows:
+        if within is not None or "/" in name:
+            identities.append(None)
+            continue
+        stat_path: str | Path = skill_file
+        try:
+            if os.name == "nt" or sk.hooks_module.is_unc_shape(str(skill_file)):
+                screened = sk.hooks_module.screen_file_path(
+                    str(skill_file), canonical_gate=True, classify_sensitive=True
+                )
+                if not isinstance(screened, str):
+                    identities.append(_REFUSED_VISIBLE_IDENTITY)
+                    continue
+                stat_path = screened
+            st = os.stat(stat_path)
+        except (OSError, ValueError):
+            identities.append(None)
+            continue
+        identities.append((st.st_dev, st.st_ino, st.st_ctime_ns))
+    return tuple(identities)
 
 
 def _alias_selected(
@@ -1476,7 +1542,15 @@ def _scoped_entries(
     selected: list[_ScopedSkillEntry] = []
     selected_keys: set[str] = set()
     for entry in scoped_memo.live_mapped_candidates(
-        loader, entries, chosen, only, project_dir, selection_gates, match_inputs
+        loader,
+        entries,
+        chosen,
+        only,
+        project_dir,
+        selection_gates,
+        match_inputs,
+        loader_roots,
+        real_roots,
     ):
         if entry.key in selected_keys:
             continue
