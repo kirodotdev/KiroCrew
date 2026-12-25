@@ -387,11 +387,7 @@ def build_session_context(
     if active_model:
         append_required(active_model)
 
-    # Crew-member operating mode: only for a member's pinned DM session, and
-    # only where the backend can mount the session_* tools the block teaches.
-    # circular import: this file sits below kiro_crew.members in the layering.
     from kiro_crew.config import load_memo
-    from kiro_crew.members import DM_SLOT_MODE as _member_mode
 
     # One config read per build, shared by every gate below.
     _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
@@ -403,23 +399,17 @@ def build_session_context(
     # a parent's per-spawn choice, not the operator's standing config.
     effective_groups = ctx._config_scoped_groups(store_groups, _cfg)
 
-    from kiro_crew.crewmate_harness import crewmate_for_session
-
-    _crewmate_key = crewmate_for_session(_cfg, session_key)
-    if mode == _member_mode and ctx._member_dispatch_held(
-        member_dispatch_mounted, _cfg, _crewmate_key
-    ):
-        from kiro_crew.member_mate_tools import binding_has_ledger_tools
-
-        _crewmate = _cfg.agents.get(_crewmate_key)
-        # A crewmate's chat runs on the shared conductor template, so
-        # ``agent_label`` names that template. The block must name the crewmate,
-        # by the same name its [MEMBER IDENTITY] block uses: the config key, not
-        # the slug-like ``member_id``.
-        _crewmate_name = _crewmate_key or agent_label
-        append_required(
-            _member.operating_mode_block(_crewmate_name, ledger=binding_has_ledger_tools(_crewmate))
-        )
+    # Crew-member operating mode: only for a member's pinned DM session, and
+    # only where the backend can mount the session_* tools the block teaches.
+    _mode_block = _member.operating_mode_part(
+        _cfg,
+        mode=mode,
+        session_key=session_key,
+        dispatch_mounted=member_dispatch_mounted,
+        agent_label=agent_label,
+    )
+    if _mode_block:
+        append_required(_mode_block)
 
     # Legacy member-DM identity. Private V2 has already derived its owner
     # from the memory binding and reserved its separate envelope. Four
