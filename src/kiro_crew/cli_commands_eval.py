@@ -255,7 +255,7 @@ async def _judge_results(
         for sr in result.sessions:
             for tr in sr.turns:
                 if tr.error:
-                    # Its assertions already failed with the turn; there is no reply to judge.
+                    # Its assertions already failed with the turn: no finished reply to judge.
                     continue
                 for idx, (a, _) in enumerate(tr.assertion_results):
                     if a.type == AssertionType.JUDGE:
