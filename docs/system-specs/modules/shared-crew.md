@@ -956,11 +956,15 @@ there again. A chat Crew's automation opened (a schedule, a webhook, a Bot's tur
 channel opened, with an empty list, keeps what main gives it: a channel sender is no
 teammate. Every path that brings a teammate's words to a run with no row of theirs in its
 chat adds them to that list, and saves it, before delivery (`deny_override.note_asking`:
-a run's steer, follow-up, retry and continuation, a spawn by API, a workflow's launch;
+a run's steer, follow-up, retry and continuation, a spawn by API, a workflow's launch,
+each Kiro Workflows route that sends a run a teammate's words or orders;
 a refusal to save delivers nothing, `teammate_note_unsaved`); a workflow run's end that
 reaches a chat counts them unnamed (`turn_sender.note_unnamed`). Limits: a teammate who
 wrote or steered in the chat, a refused steer included, makes its continuations ask after
-a restart; a workflow run's end is saved at the chat's next flush, not before the text.
+a restart; a workflow run's end is saved at the chat's next flush, not before the text;
+a hidden scheduled job (no chat tab) has no list, so its sub-agent continued after a
+restart asks, and with nobody there the card's window closes and the call is declined, as
+for an unattended job on main.
 
 | Kept in | Reader | Owner lowers the mode | Restart |
 |---|---|---|---|
