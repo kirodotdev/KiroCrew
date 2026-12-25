@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 255 | 42 | 157 | 11 | 22 | 23 |
+| **All features** | 254 | 42 | 156 | 11 | 22 | 23 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -44,7 +44,6 @@ under `scenarios/` says how the lane checks it.
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
 | Apps & App Store (`apps`) | 10 | 3 | 4 | 0 | 2 | 1 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
-| Dev Fleet (`dev-fleet`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
 | Headless API surfaces (`api`) | 5 | 0 | 0 | 0 | 0 | 5 |
 | Inbound webhooks (`webhooks`) | 2 | 0 | 2 | 0 | 0 | 0 |
@@ -62,7 +61,7 @@ under `scenarios/` says how the lane checks it.
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 152 · P3 56. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 151 · P3 56. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -146,7 +145,7 @@ Priorities: P0 10 · P1 37 · P2 152 · P3 56. Deduped from 387 raw records.
 
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
-| P2 | `shell-update-overlay-and-pill` | As a user, I want clear update progress, so that I know when the gateway is restarting. | `/chat` | minimal | nightly | 3 |
+| P2 | `shell-update-overlay-and-pill` | As a user, I want to see an update is out without anything popping up, so that my work is not interrupted. | `/chat` | minimal | nightly | 3 |
 | P2 | `topbar-feedback-pill-request-feature` | As a user, I want a one-click feature request, so that the agent files it for me. | `/chat` | minimal | nightly | 2 |
 | P2 | `topbar-readout-capsule-metrics-usage` | As a user, I want CPU/mem/disk and credit usage in the header, so that I can watch resource pressure while working. | `/chat` | minimal | nightly | 4 |
 
@@ -252,12 +251,6 @@ Priorities: P0 10 · P1 37 · P2 152 · P3 56. Deduped from 387 raw records.
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
 | P1 | `taskrunner-projects` | As a user, I want autonomous multi-step runs from a spec -- compose, refine, plan, run, then follow one run's steps, gates and approvals -- so that large tasks proceed without babysitting. | `/projects` | rich | smoke | 5 |
-
-## Dev Fleet (`dev-fleet`)
-
-| Priority | Id | User story | Start URL | Seed | Runnable | Steps |
-|---|---|---|---|---|---|---|
-| P2 | `dev-fleet-page` | As a developer, I want to see worktrees and agent pods, so that I can coordinate parallel work. | `/dev-fleet` | multi-workspace | nightly | 4 |
 
 ## Schedule (cron jobs) (`schedule`)
 
@@ -437,7 +430,7 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | native-only | `chat-browser-panel` | browser-panel | Live browser card in the chat | The frames come from a real browser the gateway drives; on the fake-ACP, no-network target the card never leaves its empty state, so only the Settings > Browser surface is web-renderable here. |
 | native-only | `settings-channels-imessage-configure` | channels | Configure iMessage channel (enable, allowed handles, service, DB path) | Requires the macOS Messages database; form rendering is degradable to web-only but the channel cannot start on Linux. |
 | native-only | `standalone-crash-report-notice` | notifications | Crash report notice | Driven by Electron IPC (crash-reports:get/reveal) and the OS file manager; the target has no Electron shell, so the banner never appears and there is no web-only degradation. |
-| native-only | `computer-use-live-view-pip` | computer-use | Live view PiP mirrors screenshots the agent already read | Depends on a macOS/Windows accessibility capture and a model that invokes computer_get_state; neither exists on the Linux fake-ACP target. |
+| native-only | `computer-use-live-view-pip` | computer-use | Live view card in the chat mirrors screenshots the agent already read | Depends on a macOS/Windows accessibility capture and a model that invokes computer_get_state; neither exists on the Linux fake-ACP target. |
 | native-only | `settings-computer-use-enable-toggle` | computer-use | Enable computer use and tune screenshot/tree options | Persistence is web-testable (degradable) but the capability only functions with the desktop accessibility layer. |
 | native-only | `popout-chat` | popout | Popout chat window | Opening an OS window is Electron behaviour, so native-only; degradable to a web-only check by loading /popout/chat/<slug> directly and asserting the chrome-less frame. Two popout records merged. |
 | native-only | `popout-terminal-window` | popout | Pop the terminal out and re-dock it | Requires a second window and a PTY; Electron-first, so native-only. Degradable: load /popout/terminal directly and assert the frame. Moved the feature-map popout-terminal record from the chat bucket (docked terminal is … |

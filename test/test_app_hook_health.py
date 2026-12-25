@@ -64,12 +64,19 @@ def _arm_startup(
 
 class TestStartupPublishesHookHealth:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param("raise RuntimeError('kaboom')\n", id="raises"),
+            pytest.param("import sys\nsys.exit('kaboom')\n", id="exits"),
+        ],
+    )
     async def test_failed_route_hook_reason_survives_startup(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
     ) -> None:
-        """A route hook that cannot be imported leaves a readable reason behind."""
+        """A route hook that cannot be imported, or exits, leaves a readable reason behind."""
         app_dir = tmp_path / "apps" / "broken-app"
-        _write_app(app_dir, "backend.routes", "raise RuntimeError('kaboom')\n")
+        _write_app(app_dir, "backend.routes", body)
         _arm_startup(
             monkeypatch,
             tmp_path,
@@ -77,7 +84,10 @@ class TestStartupPublishesHookHealth:
             _app_info("broken-app", "backend.routes:register"),
         )
 
-        await hooks_mod.on_gateway_startup()
+        try:
+            await hooks_mod.on_gateway_startup()
+        except SystemExit as exc:
+            pytest.fail(f"one app's route module ended gateway startup: {exc!r}")
 
         health = hooks_mod.get_all_hook_health().get("broken-app")
         assert health is not None, (

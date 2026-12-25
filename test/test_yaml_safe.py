@@ -11,7 +11,7 @@ from yaml_helpers import load_with
 from kiro_crew.acp.kas_skill_scope import _kas_yaml_loader
 from kiro_crew.agent_spec_format import _FrontmatterLoader
 from kiro_crew.user_json import MAX_DOCUMENT_NESTING
-from kiro_crew.yaml_safe import NoAliasSafeLoader
+from kiro_crew.yaml_safe import NestingCappedSafeLoader, NoAliasSafeLoader
 
 
 def test_an_alias_is_refused_where_it_appears() -> None:
@@ -20,6 +20,10 @@ def test_an_alias_is_refused_where_it_appears() -> None:
 
     assert caught.value.problem == "found alias, which is not allowed"
     assert (caught.value.problem_mark.line, caught.value.problem_mark.column) == (1, 3)
+
+
+def test_the_nesting_base_keeps_an_alias() -> None:
+    assert load_with(NestingCappedSafeLoader, "a: &a 1\nb: *a\n") == {"a": 1, "b": 1}
 
 
 def test_a_lone_anchor_loads_as_its_plain_value() -> None:
@@ -39,8 +43,8 @@ def test_a_subclass_constructor_does_not_reach_the_base() -> None:
 
 @pytest.mark.parametrize(
     "loader",
-    [NoAliasSafeLoader, _FrontmatterLoader, _kas_yaml_loader()],
-    ids=["shared-base", "agent-spec-frontmatter", "kas-skill-scope"],
+    [NestingCappedSafeLoader, NoAliasSafeLoader, _FrontmatterLoader, _kas_yaml_loader()],
+    ids=["nesting-base", "shared-base", "agent-spec-frontmatter", "kas-skill-scope"],
 )
 def test_a_collection_nested_past_the_cap_is_refused_as_it_starts(loader: type) -> None:
     """Over-nesting is a YAMLError at the cap, not a RecursionError at the stack limit.

@@ -393,6 +393,28 @@ async def test_handle_declines_an_unrenderable_request_even_with_a_consumer() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["absent", None, "", "   "])
+async def test_a_url_ask_with_no_message_is_still_put_to_the_person(message: Any) -> None:
+    """MCP makes ``message`` required, but a server or gateway can leave it out of
+    a URL ask; the card names the server, host and link, so it is not declined."""
+    handle, runtime = _handle()
+    handle.accepts_elicitation = True
+    msg = _kas_url()
+    if message == "absent":
+        del msg.params["elicitation"]["message"]
+    else:
+        msg.params["elicitation"]["message"] = message
+    event = await handle._handle_elicitation_request(msg)
+    assert event is not None and event.title == ""
+    assert event.elicitation and event.elicitation["url"] == "https://example.com/confirm"
+    runtime.send_response.assert_not_awaited()
+    other = _kas_url(rid=9)
+    other.params["elicitation"]["message"] = 7
+    assert await handle._handle_elicitation_request(other) is None
+    runtime.send_response.assert_awaited_once_with(9, {"action": "decline"})
+
+
+@pytest.mark.asyncio
 async def test_handle_yields_the_event_and_sends_the_validated_answer() -> None:
     handle, runtime = _handle()
     handle.accepts_elicitation = True
@@ -462,7 +484,7 @@ class _OneTurnRuntime(_Runtime):
         )
         self.send_request = self._end_turn_at_once
 
-    async def _end_turn_at_once(self, method: str, params: dict) -> int:
+    async def _end_turn_at_once(self, method: str, params: dict, **_kwargs) -> int:
         self.wire.append(("q", method))
         self._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "end_turn"}))
         return 1

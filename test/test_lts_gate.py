@@ -77,7 +77,7 @@ def test_gate_clearing_an_absent_reason_changes_nothing() -> None:
     assert gate.is_open
 
 
-@pytest.mark.parametrize("reason", ["", "Login", "has space", "x" * 65, None])
+@pytest.mark.parametrize("reason", ["", "Login", "has space", "login_required\n", "x" * 65, None])
 def test_gate_refuses_a_malformed_reason(reason: Any) -> None:
     gate = LtsGate()
     with pytest.raises(ValueError):
@@ -392,6 +392,35 @@ async def test_closed_gate_denies_an_api_route_and_allows_login(lts: None) -> No
         # Method-scoped: shutdown is allowed as POST only.
         assert (await client.post("/api/shutdown")).status == 200
         assert (await client.get("/api/shutdown")).status == 403
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_closed_gate_answers_the_card_and_bot_routes_in_the_crew_api_shape(lts: None) -> None:
+    client = await _client(_gated_app(FakeLogin()))
+    try:
+        for method, path in (
+            ("GET", "/v1/crew/owner/cards"),
+            ("POST", "/v1/crew/owner/cards/cc_x/decision"),
+            ("GET", "/v1/crew/owner/bots/scout"),
+            ("PATCH", "/v1/crew/owner/bots/scout"),
+            ("DELETE", "/v1/crew/owner/bots/scout"),
+            ("POST", "/v1/crew/owner/bots/scout/avatar"),
+            ("GET", "/v1/crew/chats"),
+            ("POST", "/v1/crew/chats"),
+        ):
+            resp = await client.request(method, path)
+            assert resp.status == 403, path
+            body = await resp.json()
+            assert body["error"]["code"] == "lts_gate_closed", body
+            assert body["error"]["type"] == "permission_error"
+            assert resp.headers["X-Request-Id"] == body["error"]["request_id"]
+            assert resp.headers["Crew-API-Version"]
+        # Every other route keeps the shape the gate gives it.
+        assert (await (await client.get("/v1/models")).json())["code"] == "lts_gate_closed"
+        goals = await client.get("/v1/crew/owner/bots/scout/goals")
+        assert (await goals.json())["code"] == "lts_gate_closed"
     finally:
         await client.close()
 
@@ -780,3 +809,8 @@ def test_no_websocket_route_is_allowlisted() -> None:
     for method, canonical in _route_table():
         if canonical.endswith("/ws") or "/ws/" in canonical:
             assert not gate_mw.allowed_while_closed(method, _sample_path(canonical))
+
+
+def test_pwa_icon_allowlist_rejects_trailing_newline() -> None:
+    assert gate_mw.allowed_while_closed("GET", "/icon-192.png")
+    assert not gate_mw.allowed_while_closed("GET", "/icon-192.png\n")

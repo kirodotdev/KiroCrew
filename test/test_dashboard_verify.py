@@ -1845,6 +1845,24 @@ def test_a_real_page_that_throws_on_its_data_is_reported_with_its_line(real_brow
     assert "rows.map is not a function" in v.errors[0].message
 
 
+def test_a_real_page_whose_subscriber_throws_on_its_data_is_reported_with_its_line(
+    real_browser,
+):
+    """The frame catches a callback's throw so the others still run; the check's hook
+    reports it, so the page fails on the callback's own line as a top-level throw does."""
+    page = (
+        "<p>data</p>\n<script>\n  window.kirocrew.subscribe('boards', function (b) {\n"
+        "    b.forEach(String);\n  });\n</script>"
+    )
+    read = dashboard_frame.read_payload({"boards": None}, seq=1)
+
+    v = _ran(dashboard_verify.verify_page(page, read))
+
+    assert v.status == STATUS_FAILED
+    assert [(e.kind, e.line) for e in v.errors] == [("exception", 4)]
+    assert "forEach" in v.errors[0].message
+
+
 def test_a_real_page_that_crashes_only_on_a_null_field_crashes_on_the_copy_too(real_browser):
     """The copy keeps a null a null, so what the record's null breaks, the copy's breaks.
 

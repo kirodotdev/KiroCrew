@@ -22,7 +22,7 @@ import os
 import stat
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
@@ -30,6 +30,7 @@ from typing import BinaryIO
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.history_derivation import TRANSCRIPT_HEADER_MAX_BYTES
+from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
 from kiro_crew.user_json import exceeds_nesting, strip_utf8_bom
 
 #: The largest ``config.json`` or manifest this reads, as the import's settings cap.
@@ -120,16 +121,44 @@ def archive_home(staged: Path) -> tuple[str, ...] | None:
 def _archive_paths(staged: Path) -> list[str]:
     """Every absolute path the rewrite would look at, for :func:`archive_home`."""
     found = [p for name in _PATH_FILES if (p := _read_path_file(staged / name))]
+    found += _project_paths(staged).values()
+    return [p for p in found if p.startswith("/")]
+
+
+def _project_paths(staged: Path) -> dict[str, str]:
+    """Each config's ``dashboard.default_project`` and each chat's ``project``, as saved.
+
+    Keyed by the staged file that saves it: the config's file name, or the chat's
+    transcript name (as :attr:`PathRewrite.cleared_chats` names it).
+    """
+    found: dict[str, str] = {}
     for name in _CONFIG_FILES:
         config = _read_json_object(staged / name)
         dashboard = config.get("dashboard") if config else None
         if isinstance(dashboard, dict) and isinstance(dashboard.get("default_project"), str):
-            found.append(dashboard["default_project"])
+            found[name] = dashboard["default_project"]
     for transcript in _transcripts(staged):
         header = _read_header(transcript)
         if header is not None and isinstance(header[0].get("project"), str):
-            found.append(header[0]["project"])
-    return [p for p in found if p.startswith("/")]
+            found[transcript.name] = header[0]["project"]
+    return found
+
+
+def unmoved_folders(folders: Iterable[str]) -> set[str]:
+    """The saved project *folders* that name no folder on this computer.
+
+    For an install whose home is unknown (Windows), where nothing is moved; asked once
+    the import has restored its trees, so a folder it restored is found. Each folder is
+    looked up once. A share path outside this gateway's own folders is neither looked
+    up nor kept: a lookup would open a connection to the host it names.
+    """
+    return {
+        value
+        for value in set(folders)
+        if value
+        and not (is_unc_shape(value) and not unc_probe_allowed(value))
+        and not os.path.isdir(os.path.expanduser(value))
+    }
 
 
 def _new_value(value: str, old_homes: tuple[str, ...], new_home: str) -> str | None:

@@ -191,6 +191,7 @@ class TestUninstallHandlerStopsAndObservesTheBackend:
         live_port: int | None,
         recorded_port: int | None = 9137,
         declares_backend: bool = True,
+        left_by_hand: tuple[str, ...] = (),
     ) -> tuple[dict[str, Any], list[str], MagicMock]:
         """Drive the handler and return (response body, call order, deregister mock)."""
         calls: list[str] = []
@@ -228,7 +229,11 @@ class TestUninstallHandlerStopsAndObservesTheBackend:
             patch("kiro_crew.apps.routes.get_app", return_value=fake_app),
             patch(
                 "kiro_crew.apps.routes.uninstall_app",
-                return_value=MagicMock(ok=True, to_dict=lambda: {"ok": True, "name": "test-app"}),
+                return_value=MagicMock(
+                    ok=True,
+                    warnings=left_by_hand,
+                    to_dict=lambda: {"ok": True, "name": "test-app"},
+                ),
             ),
             patch("kiro_crew.apps.routes._deregister_crons_with_retry", side_effect=_crons),
             patch("kiro_crew.apps.routes.recorded_backend_port", side_effect=_recorded),
@@ -319,6 +324,19 @@ class TestUninstallHandlerStopsAndObservesTheBackend:
 
         assert any("9137" in w for w in body["warnings"])
         assert "9137" in body["uninstall_log"]
+
+    async def test_a_kept_work_folder_reaches_the_dashboards_warnings(self) -> None:
+        """The dashboard's uninstall shows ``warnings`` and never ``message``, so what
+        the uninstall left for the owner to do by hand (a kept Crew API work folder, a
+        grant record that could not be withdrawn) is in ``warnings`` too."""
+        kept = "'test-app''s Crew API work folder was kept at /ws/apps/test-app."
+        withdrawn = "Its grant could not be withdrawn: delete /records/test-app first."
+        body, _, _ = await self._run(
+            resources="gateway", live_port=None, left_by_hand=(kept, withdrawn)
+        )
+
+        assert kept in body["warnings"] and withdrawn in body["warnings"]
+        assert any("/ws/apps/test-app" in w for w in body["warnings"])
 
     async def test_a_silent_port_produces_no_warning(self) -> None:
         body, _, _ = await self._run(resources="gateway", live_port=None)

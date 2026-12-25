@@ -26,11 +26,12 @@ Who may call it, in order, like the live card's routes (``handlers/browser_live.
 
 It never starts the browser: with none running, or no tab bound to the session, it
 answers 409 ``no_tab``. While the person has taken the tab over it answers
-``user_in_control`` and touches nothing. It takes the same gateway-wide op lock and the
-same per-session takeover fence the agent's ops do
-(``browser_ops._OP_LOCK``), queueing for it through one gateway-wide media gate so
-however many media requests arrive, at most one waits ahead of an agent op; it switches the daemon to the session's own tab without
-raising it, and runs the walker's ``media`` method in the isolated world
+``user_in_control`` and touches nothing. It takes the lock of the session's own
+window and the same per-session takeover fence the agent's ops do
+(``windows.window_lock``), queueing for it through that window's media gate so
+however many media requests arrive, at most one waits ahead of the chat's next op, and
+another chat's window is never waited on; it makes the session's own tab its window's
+current tab without raising it, and runs the walker's ``media`` method in the isolated world
 (``browser_harness/media.py``). The page is judged first, so one off the app's
 pages is blanked and refused.
 """
@@ -45,14 +46,14 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.apps import browser_sites
-from kiro_crew.browser_harness import media, recipes
+from kiro_crew.browser_harness import media, recipes, windows
 from kiro_crew.browser_harness.budgets import LOCK_WAIT_S, OP_TIMEOUT_S
 from kiro_crew.browser_harness.governance import DASHBOARD_SURFACE_KEY
 from kiro_crew.browser_harness.live_hub import get_live_hub
+from kiro_crew.browser_harness.retiring_lock import RetiringLock, busy, lock_for
 from kiro_crew.dashboard.handlers import browser_live, browser_ops
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
-from kiro_crew.loop_lock import LoopBoundLock
 
 logger = logging.getLogger(__name__)
 
@@ -93,40 +94,52 @@ def _running_supervisor() -> Any:
     return sup.get_supervisor(config_dir())
 
 
-#: One media request at a time, gateway-wide, may wait in ``_OP_LOCK``'s queue. Every
-#: agent op and tab close waits on that lock too, so without this gate a page could fire
-#: a thousand GETs or POSTs, over one session key or many, and an agent op arriving next
-#: would wait behind all of them until ``browser_busy``. With it, an agent op waits
-#: behind at most the one media request already queued (and the one running). Media
-#: requests already ran one at a time on ``_OP_LOCK``; both locks are FIFO, so they still
-#: run in arrival order.
-_MEDIA_GATE = LoopBoundLock()
+#: Per chat window, one media request at a time may wait in the window's queue. Every
+#: agent op and tab close of that window waits on the window's lock too
+#: (``windows.window_lock``), so without this gate a page could fire a thousand GETs
+#: or POSTs over its session key and the chat's next op would wait behind all of them
+#: until ``browser_busy``. With it, that op waits behind at most the one media request
+#: already queued (and the one running). Both locks are FIFO, so media requests still
+#: run in arrival order. Another chat's window is never touched.
+#: A gate leaves the dict once no media request holds or awaits it (``RetiringLock``).
+_MEDIA_GATES: dict[str, RetiringLock] = {}
 
 
-async def _acquire_op_lock() -> bool:
-    """Take ``_OP_LOCK`` through ``_MEDIA_GATE``; ``False`` once ``LOCK_WAIT_S`` passed.
+def media_gate(key: str) -> RetiringLock:
+    """The media gate of *key*'s window (see :data:`_MEDIA_GATES`)."""
+    return lock_for(_MEDIA_GATES, key)
+
+
+def gate_busy(key: str) -> bool:
+    """Whether a media request holds *key*'s media gate now. Makes no gate."""
+    return busy(_MEDIA_GATES, key)
+
+
+async def _acquire_op_lock(key: str) -> bool:
+    """Take *key*'s window lock through its media gate; ``False`` once ``LOCK_WAIT_S`` passed.
 
     One deadline from arrival covers both waits, so a media request answers
     ``browser_busy`` no later than it does without the gate. The gate is let go as soon
-    as ``_OP_LOCK`` is held (or the wait ends), so the next media request can queue
-    while this one runs, as it did before the gate.
+    as the window lock is held (or the wait ends), so the next media request can queue
+    while this one runs.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + LOCK_WAIT_S
+    gate = media_gate(key)
     try:
-        await asyncio.wait_for(_MEDIA_GATE.acquire(), timeout=LOCK_WAIT_S)
+        await asyncio.wait_for(gate.acquire(), timeout=LOCK_WAIT_S)
     except TimeoutError:
         return False
     try:
         # A 1 ms floor: ``wait_for(timeout=0)`` cancels the acquire before it runs, so
         # a lock that is free at the deadline would still answer ``browser_busy``.
         await asyncio.wait_for(
-            browser_ops._OP_LOCK.acquire(), timeout=max(0.001, deadline - loop.time())
+            windows.window_lock(key).acquire(), timeout=max(0.001, deadline - loop.time())
         )
     except TimeoutError:
         return False
     finally:
-        _MEDIA_GATE.release()
+        gate.release()
     return True
 
 
@@ -182,8 +195,8 @@ async def api_browser_media(request: web.Request) -> web.Response:
         # The person holds this tab: a read or a click now could blank or move the
         # page under their hands.
         return _error("user_in_control", "you are using this browser tab", 409)
-    if not await _acquire_op_lock():
-        return _error("browser_busy", "another chat is using the browser", 409)
+    if not await _acquire_op_lock(key):
+        return _error("browser_busy", windows.BUSY_TEXT, 409)
     try:
         # The takeover's fence (``LiveHub.op_fence``), as every agent op takes it: a
         # claim waits for this to leave, and one that landed first is seen here.
@@ -226,7 +239,10 @@ async def api_browser_media(request: web.Request) -> web.Response:
         logger.warning("browser media %s failed: %s", action, type(exc).__name__)
         result = {"ok": False, "code": "browser_error", "error": "the browser did not answer"}
     finally:
-        browser_ops._OP_LOCK.release()
+        windows.window_lock(key).release()
+    if result.get("ok"):
+        # A player page driving or reading its media is the window in use.
+        windows.touch(key)
     # A ``state`` read changes nothing and a player page polls it, so it writes no
     # row: one per poll would crowd real events out of the size-capped log.
     if action != "state":

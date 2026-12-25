@@ -45,6 +45,11 @@ if TYPE_CHECKING:
 #: The map's own logger: this code logs under ``kiro_crew.session_map``.
 logger = logging.getLogger("kiro_crew.session_map")
 
+#: The gateway's owner-DM mark on a Slack link (``owner_dm_mark``). Stored with the
+#: coordinates it was minted for, in the same write, and dropped by every write that
+#: changes or clears them.
+_SLACK_MARK = "slack_owner_dm_mark"
+
 
 class ConversationOwnershipConflict(RuntimeError):
     """Raised when a second session tries to bind a conversation already held.
@@ -179,6 +184,7 @@ def _evict_rival_claimants(self: SessionMap, key: str, thread_ts: str) -> list[s
     evicted: list[str] = []
     for other_key, other_entry in self._data.items():
         if other_key != key and other_entry.get("slack_thread_ts") == thread_ts:
+            other_entry.pop(_SLACK_MARK, None)
             other_entry.pop("slack_thread_ts", None)
             other_entry.pop("slack_channel_id", None)
             evicted.append(other_key)
@@ -193,7 +199,14 @@ def _evict_rival_claimants(self: SessionMap, key: str, thread_ts: str) -> list[s
 
 
 @_guarded
-def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str | None) -> None:
+def set_slack_link(
+    self: SessionMap,
+    key: str,
+    thread_ts: str,
+    channel_id: str | None,
+    *,
+    owner_dm_mark: str = "",
+) -> None:
     """Link a session to a Slack thread. Creates entry if needed.
 
     A thread has at most one owner: a non-derived claim evicts every other
@@ -219,6 +232,8 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
     """
     key = canonical_key(key)
     entry = self._data.get(key)
+    # *owner_dm_mark* is the gateway's mark for the new link, minted only by
+    # ``dashboard.chat_slack.link_slot_to_slack``; it lands in the same write.
     evicted = self._evict_rival_claimants(key, thread_ts) if thread_ts else []
     if entry:
         if (
@@ -240,11 +255,15 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
         # REBIND: the mute belonged to the binding being replaced, so it goes
         # with it rather than carrying onto a thread the user never muted.
         entry.pop("slack_paused", None)
+        # A changed link never keeps the mark of the one it replaces.
+        entry.pop(_SLACK_MARK, None)
+        if thread_ts and owner_dm_mark:
+            entry[_SLACK_MARK] = owner_dm_mark
         old_ts = entry.get("slack_thread_ts")
         if old_ts and old_ts != thread_ts:
             self._thread_to_session.pop(old_ts, None)
-        entry["slack_thread_ts"] = thread_ts
-        entry["slack_channel_id"] = channel_id
+        # One step: get_slack_link reads the pair without the lock.
+        entry.update(slack_thread_ts=thread_ts, slack_channel_id=channel_id)
     else:
         self._data[key] = {
             "sid": "",
@@ -252,6 +271,8 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
             "slack_channel_id": channel_id,
         }
         entry = self._data[key]
+        if thread_ts and owner_dm_mark:
+            entry[_SLACK_MARK] = owner_dm_mark
     # A NEW binding (this branch is only reached when the coordinates changed
     # or the entry is new) gets its own identity; the clear sentinel carries
     # none. See ``_new_binding_nonce``.
@@ -277,10 +298,16 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
         self._note_bind(key)
 
 
-@_guarded
 def get_slack_link(self: SessionMap, key: str) -> tuple[str | None, str | None]:
-    """Return (thread_ts, channel_id) for a session."""
-    entry = self._data.get(canonical_key(key))
+    """Return (thread_ts, channel_id) for a session.
+
+    Lock-free, like the other single-key probes (the class docstring's threading
+    contract): it reads one copy of the entry. A rebind writes the pair in one step,
+    so a read never pairs one binding's thread with another's channel; a clear pops
+    the thread first, so a read in the middle of it answers no thread, as the clear
+    leaves it.
+    """
+    entry = _copy(self._data.get(canonical_key(key)))
     if not entry:
         return None, None
     return entry.get("slack_thread_ts"), entry.get("slack_channel_id")
@@ -425,12 +452,23 @@ def clear_slack_link(self: SessionMap, key: str) -> bool:
     entry.pop("slack_thread_ts", None)
     entry.pop("slack_channel_id", None)
     entry.pop("slack_link_nonce", None)
+    entry.pop(_SLACK_MARK, None)
     # The mute dies with the binding it muted. A marker left behind would
     # silently re-mute whatever link the user establishes next.
     was_paused = entry.pop("slack_paused", None) is not None
     if had_link or was_paused:
         self._save()
     return had_link
+
+
+@_guarded
+def slack_owner_dm_mark(self: SessionMap, key: str) -> str:
+    """The gateway's owner-DM mark on *key*'s Slack link, ``""`` when it carries none."""
+    entry = self._data.get(canonical_key(key))
+    if not entry or not entry.get("slack_thread_ts"):
+        return ""
+    mark = entry.get(_SLACK_MARK)
+    return mark if isinstance(mark, str) else ""
 
 
 @_guarded
@@ -681,18 +719,38 @@ def _mirror_key(self: SessionMap, key: str) -> str:
     binding on the canonical key always wins, so a rebind supersedes the
     legacy row rather than being shadowed by it.
     """
+    return _mirror_row(self, key)[0]
+
+
+def _mirror_row(sessions: SessionMap, key: str) -> tuple[str, dict | None]:
+    """``(key, a copy of its row)`` for the row :func:`_mirror_key` names, read without the lock.
+
+    It only reads: at most three ``dict.get`` calls on the map, each row copied in
+    one step. When the canonical row holds no binding, it is read again after the
+    legacy row: a rebind that lands between the two reads then answers its new
+    binding, and a clear pops the legacy row first, so no read returns the
+    superseded legacy binding a locked read could not.
+    """
+    data = sessions._data
     canon = canonical_key(key)
-    entry = self._data.get(canon)
+    entry = _copy(data.get(canon))
+    if (entry and entry.get("mirror") is not None) or not is_channel_session_key(canon):
+        return canon, entry
+    legacy_key = legacy_dashboard_mirror_key(canon)
+    legacy = _copy(data.get(legacy_key))
+    entry = _copy(data.get(canon))
     if entry and entry.get("mirror") is not None:
-        return canon
-    if is_channel_session_key(canon):
-        legacy = self._data.get(legacy_dashboard_mirror_key(canon))
-        if legacy and legacy.get("mirror") is not None:
-            return legacy_dashboard_mirror_key(canon)
-    return canon
+        return canon, entry
+    if legacy and legacy.get("mirror") is not None:
+        return legacy_key, legacy
+    return canon, entry
 
 
-@_guarded
+def _copy(entry: dict | None) -> dict | None:
+    """One-step copy of a map row, so its fields are read as they stood at one moment."""
+    return entry.copy() if entry else None
+
+
 def get_mirror_link(self: SessionMap, key: str) -> ChannelLink | None:
     """Return a session's outbound mirror target as a channel-neutral link.
 
@@ -715,8 +773,11 @@ def get_mirror_link(self: SessionMap, key: str) -> ChannelLink | None:
     link projection and the containment probe read this method too and would
     each have needed one. The thread, not the channel type, is what separates
     a binding from bookkeeping: a real Slack mirror always names its thread.
+
+    Lock-free, like :func:`get_slack_link`: it reads one copy of the row
+    :func:`_mirror_row` picks.
     """
-    entry = self._data.get(self._mirror_key(key))
+    entry = _mirror_row(self, key)[1]
     if not entry:
         return None
     raw = entry.get("mirror")
@@ -898,7 +959,9 @@ def clear_mirror_link(
         rows.append(legacy_dashboard_mirror_key(canon))
     lost: list[tuple[str, ChannelLink]] = []
     cleared = False
-    for row_key in rows:
+    # The legacy row first: a lock-free read between the two pops still answers the
+    # canonical binding, never the legacy one it superseded (see _mirror_row).
+    for row_key in reversed(rows):
         entry = self._data.get(row_key)
         if not entry or entry.get("mirror") is None:
             continue
@@ -912,7 +975,7 @@ def clear_mirror_link(
             lost.append((row_key, inbound))
     if cleared:
         self._save()
-        for row_key, inbound in lost:
+        for row_key, inbound in reversed(lost):
             self._note_inbound_unbind(row_key, inbound, reason)
         return True
     # No explicit ``mirror`` on either spelling: the only mirror left to clear

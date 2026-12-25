@@ -291,7 +291,7 @@ class TestRefusalReason:
         assert _root._refusal_reason(["systemctl", "--user", "daemon-reload"])
 
     def test_an_absolute_path_is_matched(self) -> None:
-        """``dev_fleet._run_cmd`` rewrites argv[0] to a trusted absolute path."""
+        """``gateway_cutover.host_tools.run_tool`` rewrites argv[0] to a trusted absolute path."""
         assert _root._refusal_reason(["/usr/bin/systemctl", "--user", "stop", "x"])
 
     def test_a_read_only_query_is_allowed(self) -> None:
@@ -544,7 +544,7 @@ class TestXdgRedirect:
         A test that forgets to stub it must not be able to name the
         operator's real unit directory.
         """
-        from kiro_crew.apps.builtins.dev_fleet import server as mod
+        from kiro_crew.gateway_cutover import service as mod
 
         dropin = mod._dropin_path().resolve()
         real = (pathlib.Path.home() / ".config" / "systemd" / "user").resolve()

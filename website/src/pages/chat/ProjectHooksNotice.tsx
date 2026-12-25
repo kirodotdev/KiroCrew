@@ -8,7 +8,12 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { ChatMessage } from '../../types'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import NoticeCard from './NoticeCard'
-import { projectHookCommands, type ProjectHooksMeta } from './projectHooksNoticeMatch'
+import {
+  projectHookCommands,
+  projectHooksClaudePrints,
+  projectHooksTier,
+  type ProjectHooksMeta,
+} from './projectHooksNoticeMatch'
 
 /** How often a blocked card asks the gateway again whether the file reads now. */
 const BLOCKED_RECHECK_MS = 15_000
@@ -25,7 +30,20 @@ function refusalSentence(err: unknown): string {
     case 'project_hooks_consent_invalid_body':
       return i18nT('pages.chat.projectHooksNotice.err_folder')
     case 'project_hooks_consent_changed':
+      // The folder's KAS hooks changed between the row and the click; re-ask.
       return i18nT('pages.chat.projectHooksNotice.err_changed')
+    case 'project_hooks_config_changed':
+      // The config's bytes changed between the card being shown and the click. A reload
+      // would re-render the SAME stale card; the fresh card comes from a new session, so
+      // say to start a new chat in this folder, not to reload. Distinct from the KAS
+      // hooks-changed message above.
+      return i18nT('pages.chat.projectHooksNotice.err_config_changed')
+    case 'project_hooks_config_blocked':
+      // The config cannot be vouched for at all (too many files, oversize, unreadable);
+      // no yes can cover it. The gateway's reason rides under Details.
+      return i18nT('pages.chat.projectHooksNotice.err_blocked')
+    case 'project_hooks_consent_stale':
+      return i18nT('pages.chat.projectHooksNotice.err_stale')
     default:
       return i18nT('pages.chat.projectHooksNotice.err_other')
   }
@@ -104,6 +122,25 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
   const folder = String(meta.project_hooks_folder)
   const chat = typeof meta.project_hooks_chat === 'string' ? meta.project_hooks_chat : ''
   const fingerprint = typeof meta.project_hooks_fingerprint === 'string' ? meta.project_hooks_fingerprint : ''
+  // Which part of the folder's one choice this card reads back: the opencode / MiMo
+  // project-config row sets `harness`; a KAS folder-hooks row leaves it unset (`kas`).
+  // The tier this card reads back and writes on Turn on, so the owner's yes records ONLY
+  // the fingerprint of the code this card showed (KAS hooks, Claude settings files, or
+  // the harness project config), never another's.
+  const cardTier = projectHooksTier(meta)
+  // A Claude card answers for the files its row listed, not every file of the folder.
+  const rowFiles = cardTier === 'claude' ? Object.keys(projectHooksClaudePrints(meta)).sort().join(',') : ''
+  // The one backend a harness row speaks for, so the read-back reports that backend's
+  // state when a folder holds both opencode and MiMo.
+  const backend = typeof meta.project_hooks_backend === 'string' ? meta.project_hooks_backend : undefined
+  // The digest of the config this card is showing, carried back on Turn on so a mid-air
+  // edit re-asks instead of being approved unseen.
+  const digest = typeof meta.project_hooks_digest === 'string' ? meta.project_hooks_digest : undefined
+  // Non-empty when a HARNESS config cannot be vouched for at all (too many files,
+  // oversize, unreadable): no yes can cover it, so the card shows the reason in its text
+  // and omits the Turn-on action. Distinct from the KAS `blocked` state below, which is a
+  // hook file that could not be read.
+  const harnessBlocked = typeof meta.project_hooks_blocked === 'string' && meta.project_hooks_blocked !== ''
   const startedOn = meta.project_hooks !== 'off'
   const savedText = typeof meta.project_hooks_saved_text === 'string' ? meta.project_hooks_saved_text : ''
   const onText = typeof meta.project_hooks_on_text === 'string' ? meta.project_hooks_on_text : ''
@@ -137,7 +174,12 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
   const readBack = useCallback(async () => {
     const mine = ++seq.current
     try {
-      const now = await api.getProjectHooksConsent(folder)
+      const now =
+        cardTier === 'harness'
+          ? await api.getProjectHooksConsent(folder, cardTier, backend)
+          : rowFiles
+            ? await api.getProjectHooksConsent(folder, cardTier, undefined, rowFiles.split(','))
+            : await api.getProjectHooksConsent(folder, cardTier)
       if (mine !== seq.current) return
       setIsOn(now.enabled === true || now.blocked === true)
       setBlocked(now.blocked === true)
@@ -148,7 +190,7 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
       // Unread: the card keeps what it last knew, and says it could not check.
       setReadError({ report: reportForError(err) })
     }
-  }, [folder])
+  }, [folder, cardTier, backend, rowFiles])
   useEffect(() => {
     void readBack()
   }, [readBack])
@@ -173,14 +215,23 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
     setState('saving')
     setError(null)
     try {
-      // The row's own chat, so that chat does not repeat this click's result as a row.
-      // When the row carries its fingerprint, a Turn on names the hooks this row was
-      // drawn from, so it never turns on hooks that changed since.
-      await (enable && fingerprint
-        ? api.setProjectHooksConsent(folder, enable, chat || undefined, fingerprint)
-        : chat
-          ? api.setProjectHooksConsent(folder, enable, chat)
-          : api.setProjectHooksConsent(folder, enable))
+      // Every card sends its own tier. A harness card also names its backend and, when
+      // turning ON, the config digest its row showed (as a one-entry `prints` map, the
+      // shape the sibling Claude card shares). A KAS card turning ON names the hooks
+      // `fingerprint` its row was drawn from, so it never turns on hooks that changed
+      // since (409). A Turn off needs no mid-air check. `chat` is the row's own chat, so
+      // that chat does not repeat this click's result as a row.
+      const opts: { prints?: Record<string, string>; backend?: string; chat?: string; fingerprint?: string } = {}
+      if (cardTier === 'harness' && backend) {
+        opts.backend = backend
+        if (enable && digest) opts.prints = { [backend]: digest }
+      }
+      // A Claude card turning ON names the settings digests its row showed (409 once
+      // a file differs).
+      if (cardTier === 'claude' && enable) opts.prints = projectHooksClaudePrints(meta)
+      if (chat) opts.chat = chat
+      if (cardTier === 'kas' && enable && fingerprint) opts.fingerprint = fingerprint
+      await api.setProjectHooksConsent(folder, enable, cardTier, opts)
       setIsOn(enable)
       setState('saved')
       void readBack()
@@ -220,7 +271,9 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
           notice. Blocked (a hook file could not be read, so the folder's tool calls
           are refused) changes its tone in place and draws the failed read as an
           ErrorNotice inside the card: announced as an alert, with the agent
-          hand-off, and Turn off after it, the one way out. */}
+          hand-off, and Turn off after it, the one way out. A HARNESS config that cannot
+          be vouched for (`harnessBlocked`) shows its reason in the card text and omits
+          Turn on, without the KAS blocked tone. */}
       <div data-testid={showBlocked ? 'project-hooks-notice-blocked' : undefined} className="contents">
         <NoticeCard
           tone={showBlocked ? 'blocked' : undefined}
@@ -261,7 +314,7 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
           }
           action={
             <span className="inline-flex flex-wrap items-center gap-2">
-              {!(showBlocked && recordBlocked) && toggle}
+              {!(showBlocked && recordBlocked) && !harnessBlocked && toggle}
               {commandsControl}
               {saved}
             </span>
@@ -271,7 +324,13 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
       </div>
       <ErrorNotice
         variant="inline"
-        title={i18nT('pages.chat.projectHooksNotice.save_failed')}
+        // The heading names what this card changes: a Claude card's settings files,
+        // else the folder's project hooks.
+        title={i18nT(
+          cardTier === 'claude'
+            ? 'pages.chat.projectHooksNotice.save_failed_claude'
+            : 'pages.chat.projectHooksNotice.save_failed',
+        )}
         message={state === 'failed' && error ? error.sentence : null}
         report={state === 'failed' && error ? error.report : undefined}
         askAgent={askAgent}

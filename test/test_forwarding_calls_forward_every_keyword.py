@@ -33,18 +33,17 @@ _ALLOWED_DROPS: dict[tuple[str, str, str, str], str] = {
         "native_documents",
     ): "the essentials read native_documents only with native_envelope_out, not asked here",
     (
-        "src/kiro_crew/vector_memory_runtime/episodic_search.py",
-        "search_episodic",
-        "search_episodic",
-        "recall_query",
-    ): "the branch has checked the query's identity and searches by its vector; passing the"
-    " query on would re-enter the same branch",
-    (
         "src/kiro_crew/platform/governance_parts/evaluator.py",
         "gate_decision",
         "gate_decision",
         "shell_command",
     ): "the as-before re-judge passes the command as a Running: title instead",
+    (
+        "src/kiro_crew/acp/kas_subagent_targets.py",
+        "_project_target",
+        "stamp_with_env_shadows",
+        "notices",
+    ): "the session's own stamp already reported an unreadable mcp.json; a target repeats it",
 }
 
 #: Real drops whose fix is open: key -> the issue. Not stale-checked (see module doc).

@@ -986,15 +986,20 @@ class TestRepoControlledGitHooksDoNotExecuteHostSide:
         )
 
     def test_the_direct_push_calls_are_also_hardened(self) -> None:
-        """The driver's push helper (`_push_with_rebase`) builds its push argv inline, not
-        through `_git`, and `git push` runs the `pre-push` hook — so it must carry the config
-        too, on both the first attempt and the post-rebase retry."""
+        """The driver's push helper (`_push_with_rebase`) pushes through `_push_object`, which
+        builds its push argv inline, not through `_git`, and `git push` runs the `pre-push`
+        hook — so that argv must carry the config too, and both the first attempt and the
+        post-rebase retry must go through it."""
         import inspect
 
+        from kiro_crew.apps.builtins.auto_improvement.spine import driver_publish
         from kiro_crew.apps.builtins.auto_improvement.spine.driver import Driver
 
         src = inspect.getsource(Driver._push_with_rebase)
-        assert src.count("_GIT_SAFE_CONFIG") >= 2, (
+        assert src.count("_push_object(") >= 2, "a push in `_push_with_rebase` skips the helper"
+        assert "subprocess.run" not in src, "a push in `_push_with_rebase` is built inline"
+        helper = inspect.getsource(driver_publish._push_object)
+        assert "*_GIT_SAFE_CONFIG" in helper and "*hook_off_args(" in helper, (
             "a direct `git push` bypasses the hook/fsmonitor overrides — a repo pre-push hook "
             "would execute host-side"
         )

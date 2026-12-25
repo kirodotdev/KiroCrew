@@ -44,13 +44,13 @@ def notice_text(title: str, body: str) -> str:
 async def post_to_origin_tab(state: Any, session_key: str, text: str, task_id: str = "") -> bool:
     """Append *text* to the open dashboard tab showing *session_key*; whether it landed.
 
-    *text* is already redacted by the sink. A key no tab shows is left alone.
+    *text* is already redacted by the sink. A key no tab shows is left alone. The tab
+    is asked for, never derived by folding the key: a Task Runner result chat and a
+    workflow result tab are named apart from their key's fold.
     """
-    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-    from kiro_crew.dashboard.state import load_window_off_loop
+    from kiro_crew.dashboard.state import _displaying_slot, load_window_off_loop
 
-    slot_key = dashboard_slot_key(session_key)
-    slot = state.get_slot(slot_key) if slot_key else None
+    slot = _displaying_slot(state, session_key)
     if slot is None:
         return False
     # A tab the restart restored but nobody opened yet still has its window on disk.

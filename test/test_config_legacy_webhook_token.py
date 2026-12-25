@@ -210,7 +210,7 @@ class TestConfigEndpointWire:
             assert _LEGACY not in json.dumps(body)
 
             # The whole masked view goes back, as a careless client would send it.
-            body["agent"] = {"subagent_max_turns": 10}
+            body["agent"] = {"max_subagents": 8}
             put = await client.put("/api/config/kirocrew", json=body)
             assert put.status == 200, await put.text()
             assert _LEGACY not in await put.text()

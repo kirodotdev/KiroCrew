@@ -1,6 +1,6 @@
 ---
 name: artifacts
-description: Persist, version, and iterate on LLM-generated UI (widgets, HTML, markdown). Load for Dynamic Dashboards on long workflows and conductor runs, or when saving, finding or updating a previously-rendered widget.
+description: "Load when saving, finding or updating a rendered widget, or for Dynamic Dashboards on long workflows and conductor runs: persist, version and iterate on LLM-generated UI (widgets, HTML, markdown)."
 triggers: artifact, save widget, save this, iterate, iterate on, update the widget, change the widget, widget version, library, find widget, iterate again, redo the
 ---
 
@@ -133,7 +133,7 @@ about style when the user delegated that choice.
 | `artifact_reply_comment` | Reply in an existing thread |
 | `artifact_mark_review` | Advance a thread to REVIEW — addressed, awaiting human check |
 | `artifact_delete_comment` | Delete a thread you demonstrably applied; requires a reason |
-| `deploy_artifact` | Preview-only deploy of a static artifact (`widget`/`html`/`markdown`) or a local built directory; a `kind=webapp` slug is rejected |
+| `deploy_artifact` | Preview-only deploy of a static artifact (`widget`/`html`/`markdown`) or a local built directory; a `kind=webapp` slug deploys its app's static root, refused with `webapp_root_unavailable` when that root cannot be resolved |
 
 All under the `@kirocrew-core` MCP server.
 
@@ -230,6 +230,9 @@ The user says "iterate on artifact <slug> — change X". Flow:
 2. Modify the HTML to address the change
 3. `artifact_update(slug, content=new_html)` → version bumps to vN+1
 4. Re-emit the same widget body in chat (so the user sees the result inline)
+
+A `content: masked` line in the reply means stop after step 1: saving that copy
+writes placeholders over the hidden values. Tell the user.
 
 ### Companion chat sessions
 
@@ -356,7 +359,9 @@ way.
 - To roll back, call `artifact_revert(slug, target_version=N)`. It reads version
   N and writes it as the new live state, creating a fresh snapshot tagged
   `reverted` so the activity timeline shows the rollback. Do not hand-roll a
-  rollback with `artifact_get` + `artifact_update`.
+  rollback with `artifact_get` + `artifact_update`. A version whose read masked
+  a credential or a link is refused and nothing is written: tell the user it
+  cannot be restored automatically.
 
 ## Tags and kinds
 
@@ -382,8 +387,8 @@ There is one more store-level kind, `image`, and you cannot create it with
 these tools: raster artifacts are registered by the backend when your finalized
 message embeds `![alt](/absolute/path.png)`. So to keep a generated diagram,
 chart or screenshot, embed it that way rather than passing `kind="image"` —
-which the tool does not offer and which would store your text under an image
-label.
+which every save (the tool, `POST /api/artifacts`, `kirocrew artifact save`)
+refuses.
 
 ## Theme safety (widget / html kinds)
 

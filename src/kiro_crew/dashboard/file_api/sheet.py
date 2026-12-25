@@ -195,6 +195,10 @@ def _parse_workbook_grid(data: bytes) -> dict:
                 ws_v.reset_dimensions()
                 ws_f.reset_dimensions()
             raw: list[list[object]] = []
+            # [row, col] of each cell showing its formula because the file
+            # stores no value for it. A text cell that starts with "=" is not
+            # one, so the client cannot tell them apart without this list.
+            formula_cells: list[list[int]] = []
             rows_truncated = False
             cols_truncated = False
             paired = zip(ws_v.iter_rows(values_only=True), ws_f.iter_rows(values_only=True))
@@ -209,9 +213,13 @@ def _parse_workbook_grid(data: bytes) -> dict:
                 if len(vrow) > _SHEET_MAX_COLS:
                     cols_truncated = True
                 out: list[object] = []
-                for vv, fv in list(zip(vrow, frow))[:_SHEET_MAX_COLS]:
+                for ci, (vv, fv) in enumerate(list(zip(vrow, frow))[:_SHEET_MAX_COLS]):
                     ftxt = _sheet_formula_text(fv)
-                    cell = ftxt if (vv is None and ftxt) else _sheet_cell_json(vv)
+                    if vv is None and ftxt:
+                        cell: object = ftxt
+                        formula_cells.append([len(raw), ci])
+                    else:
+                        cell = _sheet_cell_json(vv)
                     if isinstance(cell, str):
                         text_chars += len(cell)
                         if text_chars > _SHEET_MAX_TEXT_CHARS:
@@ -241,6 +249,8 @@ def _parse_workbook_grid(data: bytes) -> dict:
                     "rows": rows,
                     "truncated_rows": rows_truncated,
                     "truncated_cols": cols_truncated,
+                    # The trim above drops only empty cells, so these stay valid.
+                    "formula_cells": formula_cells,
                 }
             )
         return {

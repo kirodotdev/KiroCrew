@@ -15,7 +15,7 @@
  */
 import { useEffect, useState } from 'react'
 import { safeHttpUrl } from './safeUrl'
-import { registerModuleStateReset } from './moduleStateReset'
+import { registerModuleStateReset, settleInThisTest } from './moduleStateReset'
 
 export interface LinkMeta {
   url: string
@@ -143,8 +143,9 @@ async function requestLinkMeta(url: string): Promise<CacheEntry> {
 function load(url: string): Promise<CacheEntry> {
   const pending = inflight.get(url)
   if (pending) return pending
-  const p = requestLinkMeta(url)
-    .catch(() => null)
+  // Fenced: a fetch a test reset made stale never settles, so neither the cache
+  // nor any caller hears of it.
+  const p = settleInThisTest(requestLinkMeta(url).catch(() => null))
     .then((v) => {
       if (cache.size >= MAX_ENTRIES) {
         const oldest = cache.keys().next()

@@ -57,6 +57,7 @@ CARD_FIELDS = (FIELD_GRANTABLE, FIELD_REF, FIELD_REFUSAL, FIELD_LAUNCHES)
 REFUSAL_ASKS_EVERY_TIME = "asks_every_time"
 REFUSAL_SET_ELSEWHERE = "set_elsewhere"
 REFUSAL_CREW_OWNED = "crew_owned"
+REFUSAL_LAUNCHES_UNREADABLE = "launches_unreadable"
 
 #: Characters ``fnmatch`` reads as a pattern: a name holding one would be a
 #: wildcard grant, never exactly this tool.
@@ -168,11 +169,17 @@ def refusal_for(ref: str) -> str:
     return ""
 
 
-def grant_launches(server: str, *, resolved_agent: str, work_dir: str = "") -> tuple[str, ...]:
+def grant_launches(
+    server: str, *, resolved_agent: str, work_dir: str = "", session_key: str = ""
+) -> tuple[str, ...]:
     """The launch ids a grant for *server* binds: every definition the session sees (blocking I/O).
 
     The definitions are those of ``grant_agent(resolved_agent)``, the agent the
-    gate checks the grant against. No agent to read binds nothing (an unbound grant).
+    gate checks the grant against (for a Crew Bot's worker, its merged spec on
+    *session_key*). No agent to read binds nothing (an unbound grant). A read
+    that fails, or a definition source that exists but cannot be read, raises
+    :class:`GrantRefused` (``launches_unreadable``): an unbound
+    grant would approve any server of that name, so none is written over it.
     """
     from kiro_crew.tool_grant_launch_audit import grant_agent, session_launch_ids
 
@@ -180,19 +187,29 @@ def grant_launches(server: str, *, resolved_agent: str, work_dir: str = "") -> t
         agent = grant_agent(resolved_agent)
         if not agent:
             return ()
-        return tuple(sorted(session_launch_ids(server, agent=agent, work_dir=work_dir)))
-    except Exception:
+        return tuple(
+            sorted(
+                session_launch_ids(
+                    server, agent=agent, work_dir=work_dir, session_key=session_key, strict=True
+                )
+            )
+        )
+    except Exception as exc:
         logger.debug("could not read the launches of %s for a grant", server, exc_info=True)
-        return ()
+        raise GrantRefused(
+            REFUSAL_LAUNCHES_UNREADABLE, "the server's launches could not be read"
+        ) from exc
 
 
-def card_fields(event: Any, *, resolved_agent: str = "") -> dict[str, str]:
+def card_fields(event: Any, *, resolved_agent: str = "", session_key: str = "") -> dict[str, str]:
     """The pending card's grant fields for *event* (blocking I/O: run off the loop).
 
     Empty when the call has no grantable identity, so the option is not shown.
     The launches the grant would bind are read now, for the agent that serves
     the session (*resolved_agent*, ``read_effective_agent``), and stamped on the
-    card, so the grant binds what that session mounted.
+    card, so the grant binds what that session mounted (*session_key* names a
+    Crew Bot worker's merged spec). Launches that cannot be read refuse the
+    option (``launches_unreadable``); Allow once still works.
     """
     ref = event_tool_ref(event)
     if not ref:
@@ -201,11 +218,15 @@ def card_fields(event: Any, *, resolved_agent: str = "") -> dict[str, str]:
     if refusal:
         return {FIELD_REFUSAL: refusal}
     fields = {FIELD_GRANTABLE: "1", FIELD_REF: ref}
-    launches = grant_launches(
-        str(getattr(event, "mcp_server_name", "") or ""),
-        resolved_agent=resolved_agent,
-        work_dir=str(getattr(event, "spec_write_cwd", "") or ""),
-    )
+    try:
+        launches = grant_launches(
+            str(getattr(event, "mcp_server_name", "") or ""),
+            resolved_agent=resolved_agent,
+            work_dir=str(getattr(event, "spec_write_cwd", "") or ""),
+            session_key=session_key,
+        )
+    except GrantRefused as exc:
+        return {FIELD_REFUSAL: exc.code}
     if launches:
         fields[FIELD_LAUNCHES] = ",".join(launches)
     return fields

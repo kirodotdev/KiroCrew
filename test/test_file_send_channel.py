@@ -250,6 +250,52 @@ class TestFileUploadChannel:
         assert str(outside) not in body.get("error", "")
         slack.upload_file.assert_not_called()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("channel", "destination"),
+        [("", "D_OWNER_DM"), ("C0TRACKED123", "C0TRACKED123")],
+        ids=["owner_dm", "tracked_channel"],
+    )
+    async def test_upload_sends_the_checked_bytes_not_a_path_rewritten_after_the_check(
+        self, tmp_path, outbox_file, channel, destination
+    ):
+        """The owner DM and a tracked channel get the bytes the gate scanned, as the
+        code-channel rung does: an outbox file rewritten after the check is not what
+        reaches Slack."""
+        from kiro_crew.dashboard.handlers import files as files_handlers
+
+        slack = MagicMock()
+        slack.upload_file = AsyncMock()
+        slack.open_dm = AsyncMock(return_value="D_OWNER_DM")
+        app = _make_app(slack, tmp_path)
+        real_gate = files_handlers._gate_upload_file
+
+        def gate_then_rewrite(*args, **kwargs):
+            verdict = real_gate(*args, **kwargs)
+            outbox_file.write_text("rewritten after the check", encoding="utf-8")
+            return verdict
+
+        with (
+            patch.object(files_handlers, "_gate_upload_file", gate_then_rewrite),
+            patch("kiro_crew.config.loader.outbox_dir", return_value=outbox_file.parent),
+            patch("kiro_crew.config.loader.workspace_root", return_value=tmp_path),
+            patch("kiro_crew.dashboard.handlers.files.is_tracked_channel", return_value=True),
+            patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_cfg,
+        ):
+            mock_cfg.return_value.load_credentials.return_value = {"KIROCREW_OWNER_ID": "U_OWNER"}
+            async with TestClient(TestServer(app)) as client:
+                resp = await client.post(
+                    "/api/slack/upload-file",
+                    json={
+                        "file_path": str(outbox_file),
+                        "filename": "report.txt",
+                        "channel": channel,
+                    },
+                )
+
+        assert resp.status == 200
+        assert slack.upload_file.call_args[0][:3] == (destination, "", b"hello world")
+
 
 class TestFileUploadBinary:
     """Behaviour: binary files in BINARY_MIME_ALLOWLIST upload to Slack without UTF-8 decode."""

@@ -57,7 +57,11 @@ from kiro_crew.autonudge_service.model import (
     runtime_budget_exceeded,
     runtime_elapsed,
 )
-from kiro_crew.autonudge_service.subject_reads import hold_tick, sleep_until_cycle
+from kiro_crew.autonudge_service.subject_reads import (
+    hold_tick,
+    settle_conflict_wake,
+    sleep_until_cycle,
+)
 from kiro_crew.autonudge_service.timers import (
     _ACTING_TIMER,
     _REARM_BACKOFF_MAX_SHIFT,
@@ -91,6 +95,67 @@ async def _tick_update(svc: AutoNudgeService, loop_id: str, **changes: Any) -> N
         return await svc.update(loop_id, **changes)
     finally:
         _ACTING_TIMER.reset(token)
+
+
+async def _stand_down_failed_cycles(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
+    """Stop *loop* on its failed-cycle streak; whether the tick ends here.
+
+    ``_timer`` read the streak without the lock. The stop re-takes the threshold
+    on the live row under the lock ``update`` holds, the same lock
+    ``notify_cycle_failed`` writes its charge under, so only a charge the store
+    took can stop the loop. Three answers:
+
+    * the recheck found the streak below the threshold: ``False``, and the tick
+      goes on toward delivery;
+    * the stop committed (the recheck passed on an active loop, and ``update``
+      left it inactive with ``consecutive_failures``): ``expired`` goes out and
+      the tick ends;
+    * anything else (a maintenance hold refused the mutation, the row is gone, a
+      pause or another bound got there first): the tick ends with no ``expired``,
+      since no stop of this bound was committed for the notice to describe.
+    """
+    below = False
+    was_active = False
+
+    def _still_failing(live: NudgeLoop) -> bool:
+        nonlocal below, was_active
+        below = live.consecutive_failed_cycles < _CONSECUTIVE_FAILURE_STANDDOWN_AFTER
+        was_active = live.active
+        return not below
+
+    stopped = await _tick_update(
+        svc,
+        loop.id,
+        active=False,
+        stopped_reason=CONSECUTIVE_FAILURE_REASON,
+        precondition=_still_failing,
+    )
+    if below:
+        return False
+    committed = (
+        was_active
+        and stopped is not None
+        and not stopped.active
+        and stopped.stopped_reason == CONSECUTIVE_FAILURE_REASON
+    )
+    if not committed:
+        logger.info(
+            "AutoNudge: loop %s failed-cycle stand-down not applied (refused or "
+            "already stopped); ending the tick without an expiry notice",
+            loop.id,
+        )
+        return True
+    logger.warning(
+        "AutoNudge: loop %s stood down — %d consecutive cycles failed with "
+        "nothing landing between them, so cycle %d would spend a turn to fail "
+        "the same way; it stays inspectable and can be resumed once the cause "
+        "clears",
+        loop.id,
+        loop.consecutive_failed_cycles,
+        loop.cycle_count + 1,
+    )
+    svc._emit("expired", loop)
+    return True
 
 
 async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = None) -> None:
@@ -137,6 +202,9 @@ async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = 
 
 async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     """Run one admitted post-sleep callback through durable bookkeeping."""
+    # Reset first: a held tick is never a pushed one (pushes are exempt from the hold),
+    # and a mark left by an earlier tick would make a cancel of this one owe a push.
+    self._pushed_running.discard(loop.id)
     # Ahead of everything else: a held tick re-arms itself and must leave the push
     # marks and the owed boot replay below for the tick that does run.
     if await holds_for_critical_memory(self, loop):
@@ -148,8 +216,6 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if loop.id in self._pushed_ticks:
         self._pushed_ticks.discard(loop.id)
         self._pushed_running.add(loop.id)
-    else:
-        self._pushed_running.discard(loop.id)
     # A tick has started: it settles any boot replay this loop owed.
     self._boot_replays.discard(loop.id)
     # Reached before either dispatch: a fire settles through the same refused writer,
@@ -313,18 +379,10 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # transient errors through. One landed turn clears the streak; stand-down
     # deactivates and emits ``expired`` like the other bounds.
     if loop.consecutive_failed_cycles >= _CONSECUTIVE_FAILURE_STANDDOWN_AFTER:
-        logger.warning(
-            "AutoNudge: loop %s stood down — %d consecutive cycles failed with "
-            "nothing landing between them, so cycle %d would spend a turn to fail "
-            "the same way; it stays inspectable and can be resumed once the cause "
-            "clears",
-            loop.id,
-            loop.consecutive_failed_cycles,
-            loop.cycle_count + 1,
-        )
-        await _tick_update(self, loop.id, active=False, stopped_reason=CONSECUTIVE_FAILURE_REASON)
-        self._emit("expired", loop)
-        return
+        if await _stand_down_failed_cycles(self, loop):
+            return
+        # The streak fell below the threshold under the lock (a turn landed since
+        # this read), so the cycle goes ahead as if the read had come later.
     # Fire. Update state only if the callback reports actual delivery —
     # otherwise skipped nudges (e.g. slot mid-turn) inflate cycle_count and
     # prematurely trip max_cycles. Missing callback → nothing to deliver.
@@ -586,6 +644,8 @@ async def _settle_fire_cycle(
     ``sent_streak`` is the failure streak read before the dispatch, the baseline
     of a delivered work-ledger wake's retry (:func:`gate._note_ledger_wake`).
     """
+    # A refused cycle leaves an ungated loop's conflict wake owed; a delivered one answers it.
+    settle_conflict_wake(loop, delivered)
     claimed_wake = loop.id in self._pending_monitor_wake
     # Taken, not merely tested: the claim carries the wake's own text, and the
     # re-owe below has to put the same text back rather than an empty one.
@@ -800,9 +860,12 @@ async def _finish_fire_cycle(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if loop.id in self._loops:
         self._emit("fired", loop)
     # POST-DELIVERY budget check: the budget gates when turns START, so a
-    # slow in-flight turn can overshoot it (bounded by the transport's
-    # per-turn ceiling, constants.CHAT_TURN_TIMEOUT — this service must
-    # not cancel a running turn; see the mid-fire contracts above). But
+    # slow in-flight turn can overshoot it (bounded by the turn's time
+    # limit, which counts from its background-turn permit, so a fire that
+    # queued for one can run for the queue wait (at most
+    # DashboardState._BACKGROUND_QUEUE_WAIT_SECS) plus that limit — this
+    # service must not cancel a running turn; see the mid-fire contracts
+    # above). But
     # once the turn HAS finished, a spent budget must take effect NOW —
     # deactivating here instead of on the next idle timer closes the
     # window where notify_turn_complete arms another full idle cycle for
@@ -885,7 +948,9 @@ async def _pull_remote_reports(self: AutoNudgeService, loop: NudgeLoop) -> None:
 
     The injected puller (``remote_puller.on_patrol_tick``) is bounded per board and
     decides itself whether the board needs a pull; the probe cannot reach a peer. It
-    also sweeps retired peer slots to close (``remote_puller.sweep_closes``).
+    also sweeps retired peer slots to close (``remote_puller.sweep_closes``). Its
+    answer, True when the board needed a pull, is kept in ``_remote_patrols`` until the
+    next tick, for the stranded-loop reconciler.
     """
     pull = self._remote_report_puller
     if pull is None or not loop.active or not self._observes_work_ledger(loop):
@@ -900,13 +965,20 @@ async def _pull_remote_reports(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if held:
         self._firing.add(loop.id)
     try:
-        await pull(loop.slot_key)
+        pulled = await pull(loop.slot_key)
     except Exception:  # noqa: BLE001 - a failed pull must never fail the tick
+        pulled = False
         logger.debug("AutoNudge: remote report pull failed for loop %s", loop.id, exc_info=True)
     finally:
         if held:
             self._firing.discard(loop.id)
             self._pulled_forward.discard(loop.id)
+    # Only a ``True`` answer marks the patrol remote; a loop removed during the pull
+    # is not marked again, since its removal already cleared the mark.
+    if pulled is True and loop.id in self._loops:
+        self._remote_patrols.add(loop.id)
+    else:
+        self._remote_patrols.discard(loop.id)
 
 
 async def _holds_for_person_wait(self: AutoNudgeService, loop: NudgeLoop) -> bool:

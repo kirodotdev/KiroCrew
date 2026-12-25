@@ -56,6 +56,7 @@
  * Pure: no store, no side effect. The paste side-table write the bubble needs
  * on history load is returned as `storedPaste` for the host to perform.
  */
+import { sliceCodePoints } from '../../utils/codePoints'
 import { prepareSendPayload, serializeDirTokens } from '../../utils/fileTokens'
 import { appendSessionRefLinks, type SessionRef } from '../../utils/sessionRefs'
 import { expandAll, pruneBlocks, type PasteBlock } from '../../utils/pasteTokens'
@@ -151,7 +152,7 @@ export function knowledgeMeta(block: KnowledgeBlock): KnowledgeMeta {
     items: block.items.length,
     tokens: block.totalTokens,
     titles: block.items.map(i => i.title),
-    content: block.items.map(i => ({ title: i.title, text: i.content.slice(0, 2000) })),
+    content: block.items.map(i => ({ title: i.title, text: sliceCodePoints(i.content, 0, 2000) })),
     envelope: knowledgeEnvelopeMark(expandKnowledgeBlock(block)),
   }
 }

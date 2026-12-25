@@ -14,7 +14,7 @@ import logging
 import math
 import struct
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_NORMAL
 
@@ -192,9 +192,13 @@ def try_embed(
                 logger.debug("Discarding an embedding produced across a space change")
                 return None
             # Log only the size of the text: memory content is user data and
-            # must not reach the log, even truncated.
+            # must not reach the log, even truncated. Every store embed that
+            # returns a vector logs here, a cache hit and a backend that logs
+            # no timing line included.
             if result:
-                logger.debug("Embedded for migration: dim=%d text_len=%d", len(result), len(text))
+                logger.debug(
+                    "Store embed: dim=%d text_len=%d query=%s", len(result), len(text), query
+                )
             else:
                 logger.debug("Embed returned None for text_len=%d", len(text))
             return (
@@ -206,6 +210,25 @@ def try_embed(
             logger.debug("Embed failed for text_len=%d", len(text), exc_info=True)
             return None
     return None
+
+
+def bind_embed_fn_where_unset(
+    stores: Iterable[VectorMemoryStore], embed_fn: Callable[..., list[float] | None]
+) -> int:
+    """Bind *embed_fn* on each store that has a factory and no function; return the count.
+
+    A store opened while the embedding model file was missing wires only its
+    factory. The code that learns the file has arrived calls this on the open
+    stores, so they stop ranking by keyword without waiting for a caller to reach
+    the lazy rebind in :func:`try_embed`. The condition is that rebind's, without
+    its probe: binding loads no model and embeds nothing.
+    """
+    bound = 0
+    for store in stores:
+        if store.embed_fn is None and store.embed_fn_factory is not None:
+            store.embed_fn = embed_fn
+            bound += 1
+    return bound
 
 
 def embed_bulk_row(
@@ -252,7 +275,8 @@ def embed_bulk_row(
     from kiro_crew import embeddings
 
     priority = PRIORITY_BULK if pace else PRIORITY_NORMAL
-    started = vector_memory.time.monotonic()
+    # perf_counter, as in ``ingestion_rebuild._embed_row_paced``.
+    started = vector_memory.time.perf_counter()
     vec = store._try_embed(text, priority)
     # An embed that met an unloaded shared model only started its load: wait for
     # it and try once more, rather than count the row failed and page past it.
@@ -261,11 +285,11 @@ def embed_bulk_row(
         and store.embed_fn is embeddings.make_sync_embed_fn()
         and embeddings.wait_for_cold_shared_embedder(_COLD_LOAD_RETRY_SECS, should_stop)
     ):
-        started = vector_memory.time.monotonic()  # pace on the inference, not the load
+        started = vector_memory.time.perf_counter()  # pace on the inference, not the load
         vec = store._try_embed(text, priority)
     if not pace:
         return vec
-    delay = vector_memory.bulk_pace_delay(vector_memory.time.monotonic() - started)
+    delay = vector_memory.bulk_pace_delay(vector_memory.time.perf_counter() - started)
     if delay > 0:
         vector_memory.time.sleep(delay)
     return vec

@@ -38,6 +38,7 @@ from kiro_crew.memory_stores import (
     is_host_local_store_state,
     memory_store_namespace_lock,
 )
+from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 from kiro_crew.snapshot_archive import (
     _bundle_carries_named_stores,
     _recorded_skips,
@@ -46,6 +47,7 @@ from kiro_crew.snapshot_archive import (
 )
 from kiro_crew.snapshot_components import (
     _BOM_TOLERANT_JSON_OBJECTS,
+    _BYTES_PARSED_JSON_OBJECTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
     _FLAT_DOCUMENT_VALIDATORS,
@@ -62,6 +64,7 @@ from kiro_crew.snapshot_components import (
     CORE_FILES,
     CORE_FILES_FLAT,
     CRONS_HOME_FILE,
+    SETTINGS_PICK_FILES,
     UnsafeComponentRoot,
     _facade,
     _want,
@@ -350,6 +353,82 @@ def _components_absent_from_bundle(snap: Path, names: list[str]) -> list[str]:
     return absent
 
 
+def _keeps_live_settings(
+    mc: Path, f: str, include_settings: bool, *, config_was_live: bool | None = None
+) -> bool:
+    """True when Replace leaves the live settings document *f* alone.
+
+    Only an EXISTING live file is kept; a name with nothing at it is still filled from the
+    archive, so a fresh machine restores as before. The one exception is ``config.local.json``
+    beside a kept ``config.json``: that overlay outranks ``config.json``, so installing the
+    archive's would apply its settings anyway, and it is kept (left absent) too.
+
+    *config_was_live* is whether ``config.json`` existed BEFORE the replace began. A caller
+    that mutates files (``_backup_and_copy``) passes it, because once the loop has installed
+    ``config.json`` the live check would wrongly read it as a kept file; None reads it now.
+    """
+    if include_settings or f not in SETTINGS_PICK_FILES:
+        return False
+    if os.path.lexists(mc / f):
+        return True
+    if config_was_live is None:
+        config_was_live = os.path.lexists(mc / "config.json")
+    return f == "config.local.json" and config_was_live
+
+
+def _settings_kept_by_replace(
+    snap: Path, mc: Path, components: list[str] | None, include_settings: bool
+) -> list[str]:
+    """The settings documents the archive carries that a Replace will leave in place.
+
+    Only files this install HAS: a file left absent is in `_settings_withheld_by_replace`.
+    """
+    if not _want(components, "config"):
+        return []
+    return [
+        f
+        for f in SETTINGS_PICK_FILES
+        if (snap / f).is_file()
+        and _keeps_live_settings(mc, f, include_settings)
+        and os.path.lexists(mc / f)
+    ]
+
+
+def _settings_withheld_by_replace(
+    snap: Path, mc: Path, components: list[str] | None, include_settings: bool
+) -> list[str]:
+    """The settings documents a Replace does not install although this install lacks them.
+
+    That is the ``config.local.json`` overlay beside a kept ``config.json``: it outranks
+    that config, so installing it would apply the archive's settings anyway.
+    """
+    if not _want(components, "config"):
+        return []
+    return [
+        f
+        for f in SETTINGS_PICK_FILES
+        if (snap / f).is_file()
+        and _keeps_live_settings(mc, f, include_settings)
+        and not os.path.lexists(mc / f)
+    ]
+
+
+def _settings_installed_by_replace(
+    snap: Path, mc: Path, components: list[str] | None, include_settings: bool
+) -> list[str]:
+    """The settings documents the archive carries that a Replace will install.
+
+    Those are the picked ones and the ones whose live file is absent.
+    """
+    if not _want(components, "config"):
+        return []
+    return [
+        f
+        for f in SETTINGS_PICK_FILES
+        if (snap / f).is_file() and not _keeps_live_settings(mc, f, include_settings)
+    ]
+
+
 def _db_sidecars(name: str) -> tuple[str, ...]:
     """SQLite's own files beside core database *name*, which move aside WITH it.
 
@@ -369,6 +448,7 @@ def _backup_and_copy(
     *,
     allow_unpinned: bool = False,
     installed: set[str] | None = None,
+    include_settings: bool = False,
 ) -> None:
     """Move the live core files aside, then restore the archive's, destination pinned.
 
@@ -386,6 +466,8 @@ def _backup_and_copy(
     caller explicitly marks one installable for its checked import. The others name
     paths on the machine that made the archive, so this install's copy stays.
     """
+    # Read before any file moves: the keep rule for the overlay depends on it.
+    config_was_live = os.path.lexists(mc / "config.json")
     installable = host_local_installable.get()
     host_local = frozenset(f for f in COMPONENTS[component].host_local if f not in installable)
     for f in host_local:
@@ -396,6 +478,17 @@ def _backup_and_copy(
                 f"that made it){kept}."
             )
     files = [f for f in CORE_FILES.get(component, ()) if f not in host_local]
+    # A kept settings document is skipped before anything moves, so it is never recorded
+    # in the rollback ledger and recovery leaves the live copy alone.
+    files = [
+        f
+        for f in files
+        if not _keeps_live_settings(mc, f, include_settings, config_was_live=config_was_live)
+    ]
+    # The unpicked settings documents that got past the filter had no live file then. They
+    # are only ever FILLED: a file that has appeared since belongs to whoever saved it, so
+    # it is left where it is, never moved to the backup, and never recorded for rollback.
+    fill_only = frozenset(f for f in files if f in SETTINGS_PICK_FILES and not include_settings)
     if not _facade()._staging_is_pinned(
         allow_unpinned=allow_unpinned, what=f"restore of {component!r}"
     ):
@@ -410,6 +503,8 @@ def _backup_and_copy(
                     print(f"⚠️  Skipping symlinked file from snapshot: {snap / f}")
                 continue
             live = mc / f
+            if f in fill_only and os.path.lexists(live):
+                continue  # saved since the keep check: kept, not moved aside
             # Both directories exist BEFORE the name is recorded: a mkdir that fails must
             # not leave a file in the ledger that this run never touched, or recovery
             # would delete the live copy.
@@ -421,7 +516,9 @@ def _backup_and_copy(
             if installed is not None:
                 installed.add(f)
             try:
-                if live.is_symlink() or pinned_fs.is_reparse_point(live):
+                if f in fill_only:
+                    pass  # nothing to move aside; the create below is exclusive
+                elif live.is_symlink() or pinned_fs.is_reparse_point(live):
                     print(f"⚠️  Moving symlinked core file aside during backup: {live}")
                     shutil.move(str(live), str(backup / f))
                 elif live.is_file():
@@ -449,6 +546,12 @@ def _backup_and_copy(
                     on_skip=pinned_fs.fatal_skip_reporter(f"restore of {f!r}"),
                 )
             except FileExistsError as exc:
+                if f in fill_only:
+                    # Created by someone else between the check and this create: theirs
+                    # stays, and nothing of ours was written, so recovery must not touch it.
+                    if installed is not None:
+                        installed.discard(f)
+                    continue
                 raise pinned_fs.PinnedPathRefusal(
                     f"refusing to restore {f!r}: its name was recreated while the restore "
                     "was running, so writing it would overwrite that file. The previous "
@@ -473,7 +576,9 @@ def _backup_and_copy(
                 for parent, names in groups.items():
                     if parent == ".":
                         fds = (src_fd, dst_fd, backup_fd)
-                        _restore_files_at(mc, snap, component, fds, names, installed, _db_sidecars)
+                        _restore_files_at(
+                            mc, snap, component, fds, names, installed, _db_sidecars, fill_only
+                        )
                         continue
                     # A core file one directory down (the cron store). Absent from the
                     # bundle: nothing to restore there, as for an absent top-level file.
@@ -493,7 +598,9 @@ def _backup_and_copy(
                             )
                         )
                         fds = (sub[0], sub[1], sub[2])
-                        _restore_files_at(mc, snap, component, fds, names, installed, _db_sidecars)
+                        _restore_files_at(
+                            mc, snap, component, fds, names, installed, _db_sidecars, fill_only
+                        )
                     finally:
                         for fd in sub:
                             os.close(fd)
@@ -621,7 +728,7 @@ def _refuse_corrupt_source_databases(
         assert mc_for_merge is not None
         if rel in _MERGE_NEVER_INSTALLS_FILES:
             return False  # merge never installs it, so its bundle copy cannot refuse
-        if rel == CRONS_HOME_FILE:
+        if rel in (CRONS_HOME_FILE, SKILL_USAGE_FILENAME):  # the ledger: parsed, never copied
             return True
         if rel == "memory_index.db":
             return not (mc_for_merge / "memory.db").exists()
@@ -663,6 +770,8 @@ def _refuse_corrupt_source_databases(
                 # the bundle's file verbatim when the destination is ABSENT (the fresh
                 # machine case), and a JSON array there makes the cron loader read zero jobs.
                 will_install = mc_for_merge is None or not (mc_for_merge / name).is_file()
+                if mc_for_merge is not None and name == SKILL_USAGE_FILENAME:
+                    will_install = False  # merged per skill, never copied
                 _refuse_unless_json_object(src, name, installed=will_install)
                 if will_install and name in _FLAT_DOCUMENT_VALIDATORS:
                     _refuse_unless_valid_tree_document(src, name, _FLAT_DOCUMENT_VALIDATORS[name])
@@ -758,11 +867,11 @@ def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> Non
     Only structure is checked, not schema: field-level checks would duplicate each
     consumer's validation and refuse bundles those consumers accept. For the same reason
     a leading byte-order mark is accepted where the file's readers accept one, and
-    `hooks.json` is parsed from its bytes as the hook store parses it, so UTF-16 and
-    UTF-32 pass there too.
+    `hooks.json` and `crons.json` are parsed from their bytes as the hook store and the
+    scheduler parse them, so UTF-16 and UTF-32 pass there too.
     """
     try:
-        if src.name == "hooks.json":
+        if src.name in _BYTES_PARSED_JSON_OBJECTS:
             parsed = json.loads(src.read_bytes())
         else:
             text = src.read_text(encoding="utf-8")
@@ -918,7 +1027,12 @@ def _discard_partial_rollback(*dirs: Path | None) -> None:
 
 
 def _do_replace(
-    snap: Path, mc: Path, components: list[str] | None, *, allow_unpinned: bool = False
+    snap: Path,
+    mc: Path,
+    components: list[str] | None,
+    *,
+    allow_unpinned: bool = False,
+    include_settings: bool = False,
 ) -> None:
     """Replace the selected components, with a complete rollback set taken first.
 
@@ -1075,6 +1189,8 @@ def _do_replace(
                 # Saved only when phase two will REPLACE it (the archive carries the tree);
                 # otherwise a rollback could overwrite a dashboard write to an unopened tree.
                 if d.is_dir() and (snap / dirname).is_dir():
+                    # `app-data` trees are NESTED (`apps/<name>/data`).
+                    (backup / dirname).parent.mkdir(parents=True, exist_ok=True)
                     _backup_tree_or_refuse(d, backup / dirname, allow_unpinned=allow_unpinned)
         phase_one_done = True
 
@@ -1107,6 +1223,7 @@ def _do_replace(
                     mem_roots,
                     installed,
                     allow_unpinned=allow_unpinned,
+                    include_settings=include_settings,
                 )
         except BaseException as e:
             # `BaseException`, not `Exception`: `PinnedPathRefusal` and `KeyboardInterrupt`
@@ -1258,6 +1375,7 @@ def _do_replace_mutations(
     installed: set[str],
     *,
     allow_unpinned: bool = False,
+    include_settings: bool = False,
 ) -> None:
     """Every mutation replace mode performs, so one handler can revert all of them.
 
@@ -1276,7 +1394,13 @@ def _do_replace_mutations(
     for comp in _CORE_FILE_COMPONENTS:
         if _want(components, comp):
             facade._backup_and_copy(
-                mc, backup, snap, comp, allow_unpinned=allow_unpinned, installed=installed
+                mc,
+                backup,
+                snap,
+                comp,
+                allow_unpinned=allow_unpinned,
+                installed=installed,
+                include_settings=include_settings,
             )
             print(f"  ✅ {comp}")
 
@@ -1329,6 +1453,9 @@ def _do_replace_mutations(
                 installed.add(dirname)
                 if d.is_dir():
                     _rmtree_or_raise(d)
+                # An app the target has not installed yet keeps its data folder there
+                # until it is: its install keeps a `data/` it finds.
+                d.parent.mkdir(parents=True, exist_ok=True)
                 # Skips are fatal: the live tree is gone. `must_create` refuses a root
                 # recreated between the rmtree and the copy.
                 facade._copytree_safe(

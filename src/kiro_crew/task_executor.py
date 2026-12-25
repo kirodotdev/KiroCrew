@@ -22,6 +22,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_CLASS_RECOVERING,
     STOP_CLASS_STALLED,
     STOP_RECOVERY_MAX_RETRIES,
+    AcpTimeoutError,
     RefusalHopText,
     classify_stop_reason,
     continue_timed_out_calls,
@@ -30,6 +31,7 @@ from kiro_crew.agent_sdk.mcp_problems import (
     UNATTENDED_MCP_WAIT_SECS,
     missing_mcp_notice,
     session_mcp_problems,
+    session_mcp_report_blank,
     wait_for_declared_mcp,
 )
 from kiro_crew.agent_sdk.spec_hooks import (
@@ -45,6 +47,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly import inclusion
 from kiro_crew.context_assembly.budget import window_for_provider_client
+from kiro_crew.credential_cut import cut_tail
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.hooks import (
     fire_tool_hooks,
@@ -68,7 +71,7 @@ from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.parent_turns import note_turn_landed
-from kiro_crew.platform import redact_log_via_context
+from kiro_crew.platform import redact_log_via_context, redact_via_context
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -86,6 +89,7 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
 from kiro_crew.task_models import (
@@ -102,13 +106,14 @@ from kiro_crew.task_models import (
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_review_verdict import read_review_verdict
 from kiro_crew.task_status_file import fail_on_declared_failure
-from kiro_crew.task_test_program import _test_command_start_problem, windows_batch_argv
+from kiro_crew.task_test_program import _test_command_start_problem
 from kiro_crew.task_unattended import (
     HEADLESS_DENY_REASON,
     HEADLESS_RUNG,
     fail_on_unattended_refusals,
 )
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.windows_programs import windows_batch_argv
 from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
@@ -174,6 +179,11 @@ def _step_mcp_problems(provider: object) -> str:
         if problems and never_reported
         else problems or never_reported
     )
+
+
+def _held_mcp_reading(provider: object, held: str) -> str:
+    """The step's MCP line as its report reads now, or *held* once a reset blanked it."""
+    return held if session_mcp_report_blank(provider) else _step_mcp_problems(provider)
 
 
 async def _reset_session_quietly(sessions: "SessionManager", session_key: str) -> None:
@@ -428,7 +438,7 @@ async def execute_single_task(
         elif not review_ok:
             if committed and run.branch_name:
                 try:
-                    await git_coord.revert_step(run)
+                    await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
             task.status = TaskStatus.FAILED
@@ -507,12 +517,12 @@ class _RunTrust:
         if not getattr(self._run, "auto_approve", False):
             return None
         scope = f"{SESSION_PREFIX}:{self._run.task_id}:autoapprove"
-        if safety_override().is_scope_active(scope):
-            # Slide the grant forward on activity so an actively progressing run
-            # does not lose trust at the base TTL; still hard-capped at the 24h
-            # ceiling from first grant, so an abandoned (idle) run lapses as
-            # intended.
-            safety_override().renew_scoped(scope, source="dashboard")
+        # Slide a live grant forward on activity so an actively progressing run does not
+        # lose trust at the base TTL; still hard-capped at the 24h ceiling from first
+        # grant, so an abandoned (idle) run lapses as intended. A grant that ended between
+        # the check and the slide is not renewed, and lapses below.
+        override = safety_override()
+        if override.is_scope_active(scope) and override.renew_scoped(scope, "dashboard").renewed:
             return tool_permission.Hit("run_auto_approve", tool_permission.Evidence.NONE)
         # Grant lapsed / absent -- clear BOTH trust representations together
         # (intent flag + scoped grant, idempotent) and fall through to interactive /
@@ -679,6 +689,10 @@ async def execute_task(
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
     recoveries = 0
+    # The shared-death streak stands in for ``recoveries`` and must share its
+    # lifecycle: a re-run or resume of this step reuses the session key, so a
+    # streak a given-up attempt left would otherwise spend the fresh budget.
+    runtime_death.clear_shared_deaths(session_key)
     compactions = 0
     stop_recoveries = 0
     dependency_waits = 0
@@ -773,10 +787,10 @@ async def execute_task(
         # survives the loop, so reading it directly would attribute this
         # attempt's death to a runtime it never used.
         _turn_provider: object | None = None
-        # This attempt's MCP problem line as read when its session opened. The
-        # failure handlers reset the session before the finally runs, and a
-        # reset replaces the provider's report with an empty one.
-        _mcp_at_open = ""
+        # This attempt's MCP problem line as last read from a live report: at
+        # the open, and again by each handler before its reset, which replaces
+        # the provider's report with a blank one before the finally runs.
+        _mcp_held = ""
         try:
             from kiro_crew.context import inherit_session_memory
 
@@ -809,7 +823,7 @@ async def execute_task(
                 # first prompt waits (bounded) for the agent spec's servers.
                 await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
                 own_switch = ""  # the grant stamp: a new session runs the step's own agent
-            _mcp_at_open = _step_mcp_problems(client)
+            _mcp_held = _step_mcp_problems(client)
 
             task_prompt = await build_task_prompt(run, task, attempt, work_dir)
             if ctx:
@@ -871,11 +885,13 @@ async def execute_task(
                 # chat shows at session start.
                 spec_keys_noticed = True
                 try:
-                    await on_notify(
-                        f"Note: Task {task.index}: agent settings not applied",
-                        spec_keys_notice(_spec_agent, list(_spec.lost)),
-                        run=run,
-                    )
+                    _keys_text = spec_keys_notice(_spec_agent, list(_spec.lost))
+                    if _keys_text:
+                        await on_notify(
+                            f"Note: Task {task.index}: agent settings not applied",
+                            _keys_text,
+                            run=run,
+                        )
                 except Exception:
                     logger.debug("spec keys notice failed", exc_info=True)
             # The step's permission ladder, rebuilt when a mode switch changes
@@ -951,15 +967,15 @@ async def execute_task(
                 elif event.kind == EVENT_TOOL_CALL:
                     _attempt_emitted = True
                     # Fire PreToolUse hooks for auto-approved tools (informational only).
-                    # On a gated turn this frame precedes the call's permission request,
-                    # so nothing has approved it yet.
+                    # This frame precedes the call's permission request on every turn, so
+                    # it records the call, not a decision; the permission path logs the verdict.
                     sel().log_tool_invocation(
                         session_key=session_key,
                         agent=agent or "kirocrew",
                         source="taskrunner",
                         tool_name=event.title,
                         tool_kind=event.tool_kind,
-                        outcome="invoked" if _spec.gated else "auto_approved",
+                        outcome="invoked",
                         metadata={"task": task.index, "task_id": run.task_id},
                     )
                     # A gated turn runs them on the permission request instead.
@@ -1003,7 +1019,9 @@ async def execute_task(
                 )
             sessions.record_success(session_key)
             # Per-interaction telemetry, as every landed-turn engine reports it.
-            record_interaction_event(client, session_key, "task")
+            record_interaction_event(
+                client, session_key, "task", usage=getattr(_complete_event, "usage", None)
+            )
             # The prompt (with any re-injected context) reached the model and
             # the turn completed, so the finally must NOT restore the flag. A
             # cancelled or stalled stream, or one that ended without any
@@ -1055,6 +1073,7 @@ async def execute_task(
                 logger.debug("usage row (taskrunner) persist failed", exc_info=True)
 
         except AcpProcessDied as _died_exc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             # Whose failure was this? A task runs its sub-agents on its own
             # runtime, so a death here can be a process event several accounts
             # witnessed rather than this task's fault -- and MAX_RECOVERIES then
@@ -1137,6 +1156,7 @@ async def execute_task(
             continue
 
         except _ContextOverflow as cof:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             if _attempt_emitted:
                 # The compaction can end in a session reset, after which the step
                 # prompt is restated on a fresh session: the same hazard as a
@@ -1194,6 +1214,7 @@ async def execute_task(
         except asyncio.CancelledError:
             raise
         except _TurnNotCompleted as tnc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             # ``task.result`` already carries the flagged partial (set before
             # the classifier ran); every branch below preserves it.
             task.error = str(tnc)
@@ -1324,6 +1345,7 @@ async def execute_task(
             task.status = TaskStatus.FAILED
             return False
         except Exception as exc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             task.error = str(exc)
             logger.warning("Task %d attempt %d failed: %s", task.index, attempt, exc)
             await sessions.record_failure(session_key)
@@ -1345,7 +1367,10 @@ async def execute_task(
                 from kiro_crew.taskq.dependency import (
                     classify_exception,
                 )
+                from kiro_crew.usage_limit_pause import SCOPE as USAGE_LIMIT_SCOPE
+                from kiro_crew.usage_limit_pause import resolve_reset
 
+                await resolve_reset(exc)  # a Kiro 402 names no reset: read usage first
                 signal = classify_exception(exc)
             if signal is not None and taskq is not None:
                 dependency_waits += 1
@@ -1360,7 +1385,20 @@ async def execute_task(
                     f"{signal.kind}: {signal.detail or exc}",
                     run=run,
                 )
-                resumed = await taskq.admission.yield_dependency(taskq, signal)
+                # A wait for a usage limit's reset is no stall: the watchdog skips the run
+                # while any of its steps waits, re-admission included (parallel steps
+                # share the run, so it is a count), and its clock restarts after.
+                limit_wait = signal.dependency_scope == USAGE_LIMIT_SCOPE
+                if limit_wait:
+                    run.__dict__["_usage_limit_waiting"] = (
+                        run.__dict__.get("_usage_limit_waiting", 0) + 1
+                    )
+                try:
+                    resumed = await taskq.admission.yield_dependency(taskq, signal)
+                finally:
+                    if limit_wait:
+                        run.last_task_time = _time.time()
+                        run.__dict__["_usage_limit_waiting"] -= 1
                 if not resumed:
                     task.status = TaskStatus.FAILED
                     task.error = (
@@ -1416,10 +1454,11 @@ async def execute_task(
             rollback_skill_bodies(ctx, session_key, landed=_turn_landed)
             # Read before release: the report lives on this attempt's session,
             # and a frame that landed mid-turn makes this reading the fuller
-            # one. A failure handler that already reset the session leaves it
-            # empty, so the reading taken at open stands in. Operator-only (log
+            # one, clean when a server came up during the step. A handler's
+            # reset (a failure's or a compaction's) leaves the report blank, and
+            # then the reading it took just before stands in. Operator-only (log
             # + dashboard notification), never fed back into a prompt.
-            mcp_problems = _step_mcp_problems(_turn_provider) or _mcp_at_open
+            mcp_problems = _held_mcp_reading(_turn_provider, _mcp_held)
             if _acquired:
                 sessions.release(session_key)
             if mcp_problems and mcp_problems != mcp_noticed:
@@ -1651,10 +1690,10 @@ async def self_review(
 ) -> bool:
     """Review task using a separate session that reads the actual git diff.
 
-    Fails closed: a review error, or a git run whose step has no diff to show,
-    returns False with ``task.error`` starting ``_REVIEW_UNVERIFIED``. A step
-    whose commit failed (non-fatal by design) has no diff for that reason, so it
-    keeps the generic review instead.
+    Fails closed: a review error, a verdict whose ``ok`` cannot be read, or a git
+    run whose step has no diff to show, returns False with ``task.error`` starting
+    ``_REVIEW_UNVERIFIED``. A step whose commit failed (non-fatal by design) has no
+    diff for that reason, so it keeps the generic review instead.
     """
     review_key = f"{SESSION_PREFIX}:{run.task_id}:review"
     from kiro_crew.context import inherit_session_memory
@@ -1664,7 +1703,7 @@ async def self_review(
         diff = ""
         if run.branch_name:
             try:
-                diff = await git_coord.get_step_diff(run)
+                diff = await git_coord.get_step_diff(run, task)
             except Exception:
                 pass
 
@@ -1712,13 +1751,20 @@ async def self_review(
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
         # The agent spec's own PreToolUse hooks first, as on the step's own turn.
-        result = await stream_and_collect_json(
-            client,
-            prompt,
-            on_event=person_only_directive_refuser(review_key, []),
-            spec_hooks=SessionSpecGate(client, review_key),
-            parse=read_review_verdict,
-        )
+        result: dict | None = None
+        unfinished: AcpTimeoutError | None = None
+        try:
+            result = await stream_and_collect_json(
+                client,
+                prompt,
+                on_event=person_only_directive_refuser(review_key, []),
+                spec_hooks=SessionSpecGate(client, review_key),
+                parse=read_review_verdict,
+            )
+        except AcpTimeoutError as exc:
+            # A review cut before it finished gives no verdict, but it was billed:
+            # raised once its usage row is written.
+            unfinished = exc
 
         # ── Per-turn usage row: self-review is a separate model turn. ──
         try:
@@ -1751,13 +1797,31 @@ async def self_review(
         except Exception:
             logger.debug("usage row (self_review) persist failed", exc_info=True)
 
-        if result and not result.get("ok", True):
-            issue = result.get("issue", "Review found issues")
+        if unfinished is not None:
+            raise unfinished
+        verdict = result or {}
+        ok = verdict.get("ok", True)
+        # The reviewer can quote a secret from the diff, and task.error is shown and saved.
+        issue = redact_via_context(str(verdict.get("issue", "Review found issues")))
+        if ok and ok is not True:
+            # Neither a pass nor a rejection: only a real rejection reverts and
+            # re-runs the step, so this fails it as a review that did not judge it.
+            reason = "the review's ok is neither true nor false"
+            if verdict.get("issue"):
+                reason = f"{reason}: {issue}"
+            task.error = f"{_REVIEW_UNVERIFIED}: {reason}"
+            logger.warning("Self-review verdict unreadable for task %d", task.index)
+            return False
+        if not ok:
             task.error = f"Self-review: {issue}"
             logger.info("Self-review failed for task %d: %s", task.index, issue)
             run.memory.blockers.append(f"Task {task.index} review: {issue}")
             return False
         return True
+    except TaskSessionModelError as exc:
+        task.error = f"{_REVIEW_UNVERIFIED}: {exc}"
+        logger.warning("Self-review could not configure Codex for task %d: %s", task.index, exc)
+        return False
     except Exception:
         logger.warning("Self-review errored for task %d", task.index, exc_info=True)
         task.error = f"{_REVIEW_UNVERIFIED}: the review itself failed"
@@ -1782,16 +1846,19 @@ async def _reap_process_group(proc: asyncio.subprocess.Process) -> None:
     pump — would orphan processes that keep holding CPU/memory/file handles and
     locks, accumulating across runs.
 
-    Routed through :mod:`platform_compat` so the tree kill is portable:
-    ``killpg(getpgid)`` on POSIX (with the shim's broadcast-guard against
-    signalling pgid<=1 / our own group) and ``taskkill /T /F`` on Windows.
-    Sends SIGTERM to the tree, waits briefly, then escalates to SIGKILL; both
-    signal calls tolerate an already-exited target.
+    POSIX: :func:`platform_compat.terminate_and_reap` sends SIGTERM to the
+    group, waits up to the grace for it to empty, then sends SIGKILL to the
+    group id it read while the leader was alive. Resolving the group from the
+    pid again would fail once the leader has exited, and skip the SIGKILL for
+    a member that ignores SIGTERM. Windows: ``taskkill /T /F`` on the tree.
     """
     if proc.returncode is not None:
         return
     pid = proc.pid
     if pid is None:
+        return
+    if platform_compat.IS_POSIX:
+        await platform_compat.terminate_and_reap(proc, grace=_TEST_KILL_GRACE)
         return
     try:
         await platform_compat.kill_process_tree_async(pid, platform_compat.SIGTERM)
@@ -1866,7 +1933,11 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
         else:
             logger.warning("TaskRunner: tests failed (rc=%d)", proc.returncode)
             if len(output) > 2000:
-                output = "...\n" + output[-2000:]
+                # The kept end holds no part of a credential, so the step's error is
+                # redacted whole when it is read.
+                # shortcut: cut_tail reads the whole output (about 2 s for 10 MB), off the
+                # loop and only on a failed run; a bounded read can follow.
+                output = "...\n" + await asyncio.to_thread(cut_tail, output, 2000)
         return success, output
     except asyncio.TimeoutError:
         logger.warning("TaskRunner: tests timed out after %ds", TEST_TIMEOUT)

@@ -372,6 +372,7 @@ class DiscordDispatcher:
             sessions,
             conv_log,
             self._allowed,
+            owner_id=getattr(getattr(cfg, "discord", None), "owner_id", ""),
         )
         # Kept as a direct alias for diagnostics/tests; the controller owns it.
         self._session_pickers = self._session_resume.pickers
@@ -409,7 +410,7 @@ class DiscordDispatcher:
             agent=self._resolve_agent,
             record=lambda record: self._record_turn(record, images),
             notice=lambda where, key, provider: self._maybe_notice(
-                where[0], where[1], key, provider
+                where[0], where[1], key, provider, gen=where[2]
             ),
             surface=self._surface_own_session,
             restricted=self._session_restricted,
@@ -455,8 +456,9 @@ class DiscordDispatcher:
             self._allowed.clear()
             self._allowed.update(users)
             # The ``!sessions`` owner is the third copy of the roster and must
-            # move with it: an added second identity revokes the surface now.
-            self._session_resume.reconfigure(self._allowed)
+            # move with it: an added second identity, or a removed named owner,
+            # revokes the surface now.
+            self._session_resume.reconfigure(self._allowed, getattr(section, "owner_id", ""))
         threads = _coerce_snowflakes(getattr(section, "allowed_thread_ids", None))
         if threads is None:
             logger.warning(
@@ -546,7 +548,7 @@ class DiscordDispatcher:
             if not (interpret_commands or bool(origin_tag) or resume_routing):
                 return RoutingDecision()
             async with self._routing_turn(channel_id):
-                return await self._session_resume.route(channel_id)
+                return await self._session_resume.route(channel_id, user_id)
 
         async def _refused_turn_restricted() -> bool:
             return await refused_resume_is_restricted(
@@ -654,7 +656,7 @@ class DiscordDispatcher:
         wants_routing = interpret_commands or bool(origin_tag) or resume_routing
         if wants_routing and cmd not in _DETACH_EXEMPT_COMMANDS:
             async with self._routing_turn(channel_id) as queued:
-                route = await self._session_resume.route(channel_id)
+                route = await self._session_resume.route(channel_id, user_id)
                 if route.refusal is not None:
                     # Settle only once the refusal landed AND nobody who predates it
                     # is still in governance or queued: otherwise that message could
@@ -919,6 +921,7 @@ class DiscordDispatcher:
             session_key = monitor_session_key
         else:
             session_key = resumed_key or self._session_key(user_id, thread_id)
+        gen = self._conv.current_gen(scope_id)
         if origin_tag and session_provenance_tag(session_key) != origin_tag:
             # REVALIDATE against the FINAL key: ``maybe_rotate`` above can bump
             # the native generation between the pre-busy gate and here, and the
@@ -941,9 +944,13 @@ class DiscordDispatcher:
             # Refused, audited and announced by apply_mode: running the message
             # with the mode dropped is the leak the modifier exists to prevent.
             return monitor_result
+        # The owner's alone: approval prompts and the auto-approve grants. Another
+        # allow-listed sender gets neither, so under `interactive` their tool calls
+        # are denied at once.
+        sender_is_owner = self._is_owner(user_id)
         decider = (
             DiscordApprovalDecider(session_key=session_key)
-            if self.approval_mode == APPROVAL_INTERACTIVE
+            if self.approval_mode == APPROVAL_INTERACTIVE and sender_is_owner
             else None
         )
         # Bound once for the factory and the intake below: a closure does not keep
@@ -1054,7 +1061,7 @@ class DiscordDispatcher:
                         )
                     ),
                     audit_caller=f"discord:{user_id}",
-                    reply_to=(channel_id, scope_id),
+                    reply_to=(channel_id, scope_id, gen),
                     resumed=resumed_key is not None,
                     # Record the conversation's REAL send target, the one ``!link``
                     # and ``!unlink`` also name, so unattended output about the
@@ -1084,6 +1091,7 @@ class DiscordDispatcher:
                 skill_trigger_text=skill_trigger_text,
                 # Only an option press carries a tag; its label goes as written.
                 quick_prompts=not origin_tag,
+                honor_auto_approve=sender_is_owner,
             )
             if resumed_key is None and outcome.stop_reason is not None:
                 # The pick is what `!model` shows and a cold start re-applies, so
@@ -1476,6 +1484,22 @@ class DiscordDispatcher:
         # Deny-by-default (interactions bypass transport.receive, so re-check).
         return bool(user_id) and bool(self._allowed) and user_id in self._allowed
 
+    def _is_owner(self, user_id: str) -> bool:
+        """Whether *user_id* may answer approval prompts and use the owner's grants.
+
+        ``discord.owner_id`` when it is set, else the only id in
+        ``allowed_user_ids`` (:func:`is_channel_owner`), and always on the
+        allow-list. Read live, so a config change takes effect on the next message.
+        """
+        # Imported here so the facade's pinned name surface does not grow.
+        from kiro_crew.messaging.commands import is_channel_owner
+
+        return self._authorized(user_id) and is_channel_owner(
+            (user_id,),
+            owner=getattr(self._live_cfg().discord, "owner_id", ""),
+            allowed=self._allowed,
+        )
+
     def _render_config(self) -> tuple[bool, bool, bool]:
         """``(reactions_enabled, show_thinking, show_timing_footer)`` for the turn about to start.
 
@@ -1605,19 +1629,26 @@ class DiscordDispatcher:
         await surface_dispatcher_session(self)
 
     async def _maybe_notice(
-        self, channel_id: str, scope_id: str, session_key: str, provider: Any
+        self, channel_id: str, scope_id: str, session_key: str, provider: Any, *, gen: int
     ) -> None:
         """Soft-threshold context warning as a SEPARATE message (not persisted).
 
         The hard-compaction backstop is the backend autocompactor
         (``session.autocompact_pct``).
+
+        *gen* is the conversation's generation when the turn began. Once ``!new``
+        has moved it on, the warning and its once-per-conversation flag belong to
+        the fresh conversation, so the old turn neither sends one nor touches it.
         """
+        current = self._conv.current_gen(scope_id) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft_pct = self._soft_threshold()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, scope_id, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, scope_id, session_key, pct
+            ):
                 assert self.client is not None
                 await self.client.send_message(channel_id, context_recycle_warning("`!new`"))
             return
@@ -1626,7 +1657,7 @@ class DiscordDispatcher:
             # backend refuses — it compacts on its own as context fills, so
             # there is nothing for the user to act on.
             return
-        if pct >= soft_pct and not self._conv.is_awaiting(scope_id):
+        if pct >= soft_pct and current and not self._conv.is_awaiting(scope_id):
             self._conv.set_awaiting(scope_id)
             assert self.client is not None
             await self.client.send_message(

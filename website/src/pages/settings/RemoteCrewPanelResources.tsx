@@ -13,6 +13,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import { saveFailureText } from '../../api/apiError'
 import { Btn } from '../../components/ui'
 import { SettingsStepper } from '../../components/settings'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -45,7 +46,8 @@ export function WarmCapSetting() {
   })
   // Until the stored value is read, the stepper would show a guess, so it stays off.
   const unread = data === undefined
-  // The raw failure text, kept verbatim for ErrorNotice's journal match.
+  // The raw failure text, kept verbatim for ErrorNotice's journal match, unless
+  // saveFailureText has its own sentence for it (an unreadable config.json).
   const [error, setError] = useState<string | null>(null)
   const save = useMutation({
     mutationFn: (value: number) => api.patchConfig(CAP_KEY, value),
@@ -56,7 +58,7 @@ export function WarmCapSetting() {
       qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
       qc.invalidateQueries({ queryKey: ['instances'] }),
     ]),
-    onError: (e) => { setError(e instanceof Error ? e.message : '') },
+    onError: (e) => { setError(saveFailureText(e, e instanceof Error ? e.message : '')) },
   })
   const stored = save.isPending && typeof save.variables === 'number' ? save.variables : storedCap(data)
   const auto = stored === 0

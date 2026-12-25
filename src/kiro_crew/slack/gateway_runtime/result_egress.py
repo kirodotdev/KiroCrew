@@ -443,15 +443,23 @@ async def _deliver_result(
                     source="gateway",
                     resources=f"requested={slot_name},resolved={slot.key}",
                 )
+                from kiro_crew.dashboard.session_deliver import drain_behind_waiting
+
                 # The gateway's words, not the person's: an `inject` row on the run
                 # and queued paths alike, and a synthetic payload for its turn, sent
                 # as injected context, so a picture its text names stays a path.
+                # On an idle slot it queues behind entries already waiting there and
+                # the queue drains, so it never runs ahead of an older entry.
+                ids_before = {item["id"] for item in slot._queue}
                 ran = slot.enqueue_or_run_prompt(
                     prompt,
                     functools.partial(_run_chat, _synthetic_payload=True, _text_injected=True),
                     self.dashboard_state,
                     gateway_prompt_kind=HEARTBEAT_PROMPT_KIND,
+                    behind_waiting=True,
                 )
+                if not ran and not slot.running:
+                    ran = await drain_behind_waiting(self.dashboard_state, slot, ids_before)
                 if ran:
                     # Only push UI updates when the prompt actually started —
                     # queued prompts produce no visible change until dequeued.

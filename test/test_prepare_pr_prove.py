@@ -175,6 +175,8 @@ def test_collection_errors_alone_are_inconclusive_not_proof(tmp_path: Path) -> N
     assert r.returncode == EXIT_INCONCLUSIVE, r.stdout + r.stderr
     assert "INCONCLUSIVE" in r.stdout
     assert "PROVEN:" not in r.stdout
+    assert "only errored (at collection)" in r.stdout
+    assert "collect error in test_mod.py: ImportError" in r.stdout
 
 
 def test_production_only_change_has_nothing_to_prove(tmp_path: Path) -> None:
@@ -463,6 +465,82 @@ def test_a_call_phase_exception_is_not_proof(tmp_path: Path) -> None:
 
     r = _run(repo)
     assert r.returncode == EXIT_INCONCLUSIVE, r.stdout + r.stderr
+    # The report names the phase and the exception, so the author knows to assert on
+    # the value instead; a call-phase error is not a collection error.
+    assert "at call with an exception that is not an assertion" in r.stdout
+    assert "at collection" not in r.stdout
+    assert "call error in test_mod.py::test_bump: AttributeError" in r.stdout
+
+
+def test_a_phase_past_the_detail_cap_is_still_named(tmp_path: Path) -> None:
+    """The reporter keeps only the first 20 error details, but every error's phase.
+
+    Twenty-one setup errors fill the cap before the one call error, so a reason built
+    from the kept details alone would say setup only and drop the advice to assert on
+    the value. The cut details are counted under the revert.
+    """
+    repo = tmp_path / "capped"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "prove@test")
+    _git(repo, "config", "user.name", "prove")
+    (repo / "mod.py").write_text("class Thing:\n    pass\n")
+    (repo / "test_mod.py").write_text(
+        "from mod import Thing\n\n\ndef test_exists():\n    assert Thing() is not None\n"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "mod.py").write_text("class Thing:\n    def bump(self):\n        return 1\n")
+    (repo / "test_mod.py").write_text(
+        "import pytest\n"
+        "from mod import Thing\n\n\n"
+        "@pytest.fixture\n"
+        "def bumped():\n    return Thing().bump()\n\n\n"
+        '@pytest.mark.parametrize("n", range(21))\n'
+        "def test_setup(bumped, n):\n    assert bumped == 1\n\n\n"
+        "def test_call():\n    assert Thing().bump() == 1\n"
+    )
+    _git(repo, "commit", "-aqm", "add bump")
+
+    r = _run(repo)
+    assert r.returncode == EXIT_INCONCLUSIVE, r.stdout + r.stderr
+    assert "in setup, at call with an exception that is not an assertion" in r.stdout
+    assert "assert on the value the bug changes" in r.stdout
+    assert r.stdout.count("setup error in test_mod.py::test_setup[") == 20
+    assert "2 more errors not shown" in r.stdout
+
+
+def test_an_error_detail_names_the_exception_type_line(tmp_path: Path) -> None:
+    """A multi-line exception message continues on more "E" lines after the type line.
+
+    The detail is the first line of the last such run: the final exception of a chain,
+    by its type. A report whose text cannot be rendered gives an empty detail rather
+    than failing the pytest hook it runs in.
+    """
+    plugin = _load_reporter_plugin(tmp_path)
+
+    class _Report:
+        longreprtext = (
+            "    def test_x():\n"
+            '>       raise KeyError("a")\n'
+            "E       KeyError: 'a'\n"
+            "\n"
+            "During handling of the above exception, another exception occurred:\n"
+            '>       raise ValueError("first line\\nsecond line")\n'
+            "E       ValueError: first line\n"
+            "E       second line\n"
+            "\n"
+            "test_x.py:3: ValueError\n"
+        )
+
+    class _Unrenderable:
+        @property
+        def longreprtext(self):
+            raise RuntimeError("cannot render")
+
+    assert plugin._error_text(_Report()) == "ValueError: first line"
+    assert plugin._error_text(_Unrenderable()) == ""
 
 
 def test_an_unmet_pytest_raises_still_counts_as_proof(tmp_path: Path) -> None:

@@ -17,6 +17,7 @@ Design (see docs/request-for-change/rfc-local-notification-bus.md):
 
 from __future__ import annotations
 
+import json
 import math
 import threading
 from dataclasses import dataclass, field
@@ -68,6 +69,9 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # A dashboard terminal shell that exited with a non-zero code; its tab
     # closed with it, so the note is where the code is left to read.
     "system.terminal": _DEFAULT_PRIORITY,
+    # A note an app sent through POST /v1/crew/notifications. One channel for every
+    # app's notes, so the owner mutes them in one place; each note names its app.
+    "system.crew_api": _DEFAULT_PRIORITY,
     # A crewmate's message in its DM thread (dashboard/member_message_notes.py).
     # Its own channel so the user can mute crewmate chatter without muting
     # system.agent; the note keeps kind "agent", as system.monitor's do.
@@ -78,14 +82,16 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # same reason system.monitor has one: this is the one system note a user
     # may reasonably never want, and without a channel of its own it would
     # fall back to system.agent, where muting it also mutes the notes agents
-    # write for a human decision. Default priority -- nothing is blocked, the
-    # app keeps working on the version it has.
-    "system.apps": _DEFAULT_PRIORITY,
+    # write for a human decision. Passive: no update pops up; the note waits in
+    # the bell, and the app keeps working on the version it has.
+    "system.apps": "passive",
     # The gateway's own update notices (legacy kind "update"): an update that
-    # needs a step from the user, and an agent asking to update the app. Its own
-    # channel so muting them leaves system.agent alone; its settings start as a
-    # copy of system.agent's (notifications/settings.py). Default priority.
-    "system.update": _DEFAULT_PRIORITY,
+    # needs a step from the user, an agent asking to update the app, and the
+    # overnight update's one note when a restart did not bring its version in.
+    # Its own channel so muting them leaves system.agent alone; its settings
+    # start as a copy of system.agent's (notifications/settings.py). Passive,
+    # as system.apps: they land in the bell without a banner, sound or OS toast.
+    "system.update": "passive",
     # A chat turn that DIED with an error the user must act on -- a provider
     # 5xx / throttle, a content-filter refusal, or a terminal transport death
     # ("start a new chat" / "please retry"). Without it the only trace of a
@@ -106,6 +112,11 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # (relay_viewer/crew_notices.py), once per Crew. Its own channel so muting
     # it leaves system.agent alone. Default priority: it blocks nothing.
     "system.relay": _DEFAULT_PRIORITY,
+    # The opt-in note that the host runs on battery at or below
+    # power.low_battery_pct (dashboard/low_battery_notice.py). Its own channel so
+    # muting memory or agent notes never silences it; the setting is its on
+    # switch. Default priority: it blocks nothing.
+    "system.battery": _DEFAULT_PRIORITY,
 }
 
 # The channel the gateway's monitor-loop stop/finish notices use. Their legacy
@@ -119,6 +130,19 @@ UPDATE_CHANNEL = "system.update"
 # Fallback channel for legacy kinds that have no dedicated system channel
 # (defensive: nothing emits unknown kinds today, but old JSONL rows might).
 _FALLBACK_CHANNEL = "system.agent"
+
+# The kinds only a note on a system channel may carry: every system channel's
+# last segment. The dashboard draws its own controls from ``kind`` alone
+# (Approve and Reject on "approval", the job links on "cron"), and an app may
+# name a channel of its own after any of them.
+_SYSTEM_KINDS = frozenset(channel.rsplit(".", 1)[-1] for channel in SYSTEM_CHANNELS)
+# What a note on an app's own channel carries instead. No reader keys on it, so
+# the note shows as any other app note does.
+_APP_KIND = "app"
+# Meta keys that name the approval a press of Approve or Reject decides; the
+# first also names the banner of a note with no key. A note on an app's own
+# channel must not name one.
+_SYSTEM_ONLY_META_KEYS = frozenset({"approval_id", "approval_instance"})
 
 _MAX_TITLE_LEN = 500
 _MAX_BODY_LEN = 20000
@@ -180,6 +204,10 @@ _RESERVED_NOTE_KEYS = frozenset(
         "acked",
         "quiet",
         "replaced",
+        # Set by the delivery sink, or by a gateway producer through the payload
+        # field, on a note from or about an Incognito or Temporary chat, so an
+        # export can leave it out; meta must not forge it.
+        "restricted",
     }
 )
 
@@ -278,6 +306,12 @@ class NotificationPayload:
     # dropped by the delivery sink; never caller-supplied. A session mute still
     # applies to it.
     dnd_exempt: bool = False
+    # True for a note about an Incognito or Temporary chat that its producer judged
+    # from the tab it holds: by delivery that tab can be gone from the registry, so
+    # the sink could not judge it. Written as the note's ``restricted`` mark, which
+    # an export or a snapshot leaves out; the sink adds the mark for the chats it
+    # can judge itself and never clears it. Set only by gateway producers.
+    restricted: bool = False
 
     def validate(self) -> None:
         """Raise :class:`NotificationValidationError` on any schema violation."""
@@ -301,6 +335,8 @@ class NotificationPayload:
             raise NotificationValidationError("no_sound must be a boolean")
         if not isinstance(self.dnd_exempt, bool):
             raise NotificationValidationError("dnd_exempt must be a boolean")
+        if not isinstance(self.restricted, bool):
+            raise NotificationValidationError("restricted must be a boolean")
         if self.ttl is not None and (
             not isinstance(self.ttl, int)
             # bool is an int subclass: the sweeper deliberately excludes it,
@@ -493,6 +529,25 @@ def payload_from_legacy(
     )
 
 
+def without_restricted_notes(data: bytes) -> bytes:
+    """The notifications file *data* without the lines of notes marked ``restricted``.
+
+    The delivery sink marks a note an Incognito or Temporary chat published or that
+    names one. The bell still shows it; an export or a snapshot leaves it out, as it
+    leaves out that chat's transcript. Every other line, one that does not parse
+    included, is kept byte for byte.
+    """
+    kept: list[bytes] = []
+    for line in data.splitlines(keepends=True):
+        try:
+            note = json.loads(line)
+        except (ValueError, RecursionError):
+            note = None
+        if not (isinstance(note, dict) and note.get("restricted") is True):
+            kept.append(line)
+    return b"".join(kept)
+
+
 def normalize_note(note: dict[str, Any]) -> dict[str, Any]:
     """Normalize a persisted JSONL row to schema v2 in memory.
 
@@ -506,7 +561,29 @@ def normalize_note(note: dict[str, Any]) -> dict[str, Any]:
         note["source"] = _SYSTEM_SOURCE
     if "priority" not in note:
         note["priority"] = SYSTEM_CHANNELS.get(note["channel"], _DEFAULT_PRIORITY)
+    # A row stored by a build that gave an app's channel a system kind is shown
+    # by the rule a new note is pushed under.
+    _keep_system_marks_on_system_channels(note)
     return note
+
+
+def _keep_system_marks_on_system_channels(note: dict[str, Any]) -> None:
+    """Take the system kind and the approval keys off a note on an app's own channel.
+
+    A system kind stays on a system channel, which only the gateway routes a
+    note to (its own notes and the Crew API's): an app's own channel named
+    "approval" or "cron" does not earn it. Shared by the push and by the JSONL
+    normalizer, so a stored row and a new note read the same. A channel or a
+    kind that is not a string (a malformed stored row) names no system one.
+    """
+    channel = note.get("channel")
+    if isinstance(channel, str) and channel in SYSTEM_CHANNELS:
+        return
+    kind = note.get("kind")
+    if isinstance(kind, str) and kind in _SYSTEM_KINDS:
+        note["kind"] = _APP_KIND
+    for key in _SYSTEM_ONLY_META_KEYS:
+        note.pop(key, None)
 
 
 class NotificationBus:
@@ -625,6 +702,8 @@ class NotificationBus:
             note["no_sound"] = True
         if payload.dnd_exempt:
             note["dnd_exempt"] = True
+        if payload.restricted:
+            note["restricted"] = True
         if payload.meta:
             # Meta keys merge flat into the note (legacy behavior — the
             # frontend reads note.job_id / note.slot / note.session_key
@@ -647,5 +726,6 @@ class NotificationBus:
                 if key in note or key.startswith("_") or key in _RESERVED_NOTE_KEYS:
                     continue
                 note[key] = _finite_json(value)
+        _keep_system_marks_on_system_channels(note)
         self._sink(note)
         return note

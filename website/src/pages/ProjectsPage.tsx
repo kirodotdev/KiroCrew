@@ -3,7 +3,7 @@ import { useReducedMotion } from '../hooks/useReducedMotion'
 import { Hourglass, ClipboardList, ClipboardCheck, RefreshCw, CheckCircle, XCircle, Square, Sparkles, FileText, Settings, X, MessageSquare, Pencil, Clock, Pause, Play, RotateCcw, Plus, PanelLeftOpen, Zap } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppSelector, useAppDispatch } from '../store'
-import { setPendingInput, openCreatedSlot } from '../store/chatSlice'
+import { openCreatedSlot } from '../store/chatSlice'
 import { api } from '../api/client'
 import type { TaskRunnerStatus, ProjectRun } from '../types'
 import { SendBtn, Btn, Checkbox, Input, Badge } from '../components/ui'
@@ -590,7 +590,7 @@ export default function ProjectsPage() {
 
   const composePanel = (
     <div className="px-4 md:px-6 py-4">
-      <RadioChipGroup className="flex flex-col sm:flex-row items-stretch gap-1.5 sm:gap-1 mb-4" ariaLabel={i18nT('pages.projectsPage.plan_mode_label')}>
+      <RadioChipGroup className="flex flex-col sm:flex-row items-stretch gap-1.5 sm:gap-1 mb-4 pl-rail-offset-0 pr-rail-offset-0" ariaLabel={i18nT('pages.projectsPage.plan_mode_label')}>
         <button type="button" onClick={() => setMode('compose')} disabled={anyPlanning} {...radioChip(mode === 'compose')} className={modeRowClass(mode === 'compose')}><ModeDot on={mode === 'compose'} /><Sparkles className="lucide-inline" /> {i18nT('pages.projectsPage.compose')}</button>
         <button type="button" onClick={() => setMode('spec')} disabled={anyPlanning} {...radioChip(mode === 'spec')} className={modeRowClass(mode === 'spec')}><ModeDot on={mode === 'spec'} /><FileText className="lucide-inline" /> {i18nT('pages.projectsPage.from_spec')}</button>
         <button type="button" onClick={() => setMode('yaml')} disabled={anyPlanning} {...radioChip(mode === 'yaml')} className={modeRowClass(mode === 'yaml')}><ModeDot on={mode === 'yaml'} /><Settings className="lucide-inline" /> {i18nT('pages.projectsPage.from_yaml')}</button>
@@ -684,11 +684,11 @@ export default function ProjectsPage() {
         <CollapsedRail width={rail.width} onExpand={rail.expand} horizontal={railBar} />
       ) : (
         <aside style={{ width: mobileRailOpen ? '100%' : rail.width }} className="flex-shrink-0 flex flex-col min-h-0 border-r border-border">
-          <div className="shrink-0 h-11 px-3 flex items-center gap-2 border-b border-border">
+          <div className="shrink-0 h-11 pl-rail-offset-3 pr-rail-offset-3 flex items-center gap-2 border-b border-border">
             <ClipboardCheck className="lucide-inline text-accent" />
             <span className="text-[13px] font-semibold text-text-strong truncate min-w-0">{i18nT('pages.projectsPage.task_runner')}</span>
           </div>
-          <div className="shrink-0 px-3 pt-3">
+          <div className="shrink-0 pl-rail-offset-3 pr-rail-offset-3 pt-3">
             <button onClick={() => selectRun(null)} className="w-full px-3 py-2 rounded-lg text-[13px] font-semibold border cursor-pointer transition-all text-accent bg-accent/10 border-accent/30 hover:bg-accent/20"><Plus className="lucide-inline" /> {i18nT('pages.projectsPage.new_task')}</button>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto p-3">
@@ -732,7 +732,7 @@ export default function ProjectsPage() {
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="project-rename-status">{projectRenameAnnouncement}</span>
         {selectedRun ? (
           <>
-            <div className="px-4 py-2 flex items-center gap-2 border-b border-border shrink-0">
+            <div className="pl-rail-offset-4 pr-rail-offset-4 py-2 flex items-center gap-2 border-b border-border shrink-0">
               {editingName ? (
                 <input
                   aria-label={i18nT('pages.projectsPage.project_name')}
@@ -807,12 +807,13 @@ export default function ProjectsPage() {
                 </label>
                 <button className="btn-sweep bg-accent text-accent-fg border-none rounded-lg px-4 h-8 text-[13px] font-semibold cursor-pointer hover:bg-accent-hover transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.executePlan(selectedRun.task_id, agent, autoApprove), load)}><Play className="lucide-inline" /> {i18nT('pages.projectsPage.execute')}</button>
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => guardedLeave(() => runAction(async () => {
-                  const res = await api.planContext(selectedRun.task_id)
-                  // A body without the context is a failed hand-off, not a
-                  // different kind of success — there is nothing to open chat with.
-                  if (!res.ok || !res.context) return { ok: false, error: res.error }
-                  if (!mayLeave()) return res
-                  dispatch(setPendingInput("Let's optimize this plan:\n\n" + res.context)); navigate('/chat?autoSend=1&newSession=1')
+                  // The plan is the task runner's text, not the person's words,
+                  // so the server writes it into the run's own chat and sends it
+                  // as context.
+                  const res = await api.taskRunToChat(selectedRun.task_id)
+                  if (!res.slot) return { ok: false, error: res.error }
+                  openCreatedSlot(dispatch, res.slot)
+                  if (mayLeave()) navigate('/chat')
                   return res
                 }))}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.deleteTaskRun(selectedRun.task_id), () => { setSelectedRun(null); load() })}><X className="lucide-inline" /> {i18nT('pages.projectsPage.discard')}</button>
@@ -887,7 +888,7 @@ function CollapsedRail({ width, onExpand, horizontal = false }: {
 }) {
   if (horizontal) {
     return (
-      <aside className="w-full flex-shrink-0 px-2 pt-2">
+      <aside className="w-full flex-shrink-0 pl-rail-offset-2 pr-rail-offset-2 pt-2">
         <div className="overflow-hidden rounded-xl border border-border-strong bg-bg-elevated shadow-sm">
           <Btn
             onClick={onExpand}

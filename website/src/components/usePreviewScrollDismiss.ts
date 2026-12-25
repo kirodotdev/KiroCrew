@@ -12,11 +12,13 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
  * capture-phase window listener runs before the scrolled element's own
  * handlers, and the composer's mirror div (the anchor of its token previews)
  * only follows the textarea's scroll in that handler.
+ * A new `rebase` value measures the anchor again, for a caller that moved it.
  */
 export function usePreviewScrollDismiss(
   open: boolean,
   anchorEl: () => Element | null | undefined,
   close: () => void,
+  rebase = 0,
 ): void {
   const anchorRef = useRef(anchorEl)
   const closeRef = useRef(close)
@@ -51,5 +53,5 @@ export function usePreviewScrollDismiss(
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onResize)
     }
-  }, [open])
+  }, [open, rebase])
 }

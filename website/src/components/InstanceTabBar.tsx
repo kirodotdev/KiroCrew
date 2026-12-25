@@ -43,6 +43,7 @@ import { useOutageFailure } from '../hooks/useOutageFailure'
 import ErrorNotice from './ErrorNotice'
 import { useLabelTip } from './InstantTip'
 import { errMessage } from '../utils/thunkError'
+import { reportForError } from '../utils/errorReport'
 import { safeSetItem } from '../utils/safeStorage'
 import { CrewGlyph, CrewIconInBadge, crewIconOf, ensureCrewIcons, useCrewIcons, type CrewIconKey } from './crewIcons'
 import { useCrewChipRowFit } from './crewChipRowFit'
@@ -61,6 +62,7 @@ import { i18nT } from '../i18n/t'
 import { postToHost } from '../lib/hostRelay'
 import { CrewAddButton, CrewMenuActions, type CrewAction } from './crewSwitcherActions'
 import { fmtDuration as fmtDurationParts, fmtUnit, fmtNumber } from '../i18n/format'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /**
  * Crews that get a switcher entry: sticky connect intent (`was_connected`,
  * cleared only on an explicit disconnect) OR currently connected OR warm --
@@ -386,6 +388,13 @@ function readStableOrder(): boolean {
 let stableOrderState: boolean = readStableOrder()
 
 const stableOrderListeners = new Set<() => void>()
+
+/** Test seam: read both preferences from storage again, as at load. */
+function __resetCrewSwitcherPrefsForTests(): void {
+  pinnedState = readPinned()
+  stableOrderState = readStableOrder()
+}
+registerModuleStateReset(__resetCrewSwitcherPrefsForTests)
 
 /** Set the stable-order preference and broadcast to every bar in this realm. */
 export function setStableOrder(on: boolean) {
@@ -1689,6 +1698,9 @@ export default function InstanceTabBar({
             messageClassName="line-clamp-1 tb-crew-notice-msg"
             message={listFailure}
             messageTooltip={listFailure}
+            // This read's own report: a proxy sends one body for every request it
+            // gives up on, so a message match names whichever timed out last.
+            report={reportForError(instancesQuery.error)}
             askAgent
             testId="instance-tab-bar-list-error"
           />

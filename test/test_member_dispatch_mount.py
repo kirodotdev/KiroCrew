@@ -1081,10 +1081,11 @@ class TestSelectProviderBackend:
 
         assert select_provider_backend("dashboard_abc", "kas", "") == ""
 
-    def test_denied_member_backend_degrades_to_kiro(self):
+    def test_denied_member_backend_degrades_to_the_kas_floor(self):
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
         from kiro_crew.members import select_provider_backend
 
-        assert select_provider_backend(MEMBER_KEY, "no-such-backend", "") == ""
+        assert select_provider_backend(MEMBER_KEY, "no-such-backend", "") == ACP_BACKEND_KAS
 
 
 class TestSessionHistoryWriteProtected:

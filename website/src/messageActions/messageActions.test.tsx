@@ -6,6 +6,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { APP_FRAME_TAG } from '../appFrame/frameProtocol'
+import { OPEN_MESSAGE_TYPE } from '../hooks/useFrameOpenLink'
 import { FRAME_SANDBOX } from '../appFrame/sandboxFrame'
 import { installFrameWindows, postFrom, sentTo, type Sent } from '../test/LinkPreviewFramesTestUtils'
 import { INVOCATION_DEADLINE_MS, MessageActionPopover, READY_TIMEOUT_MS, setMessageActionMintForTest, type CancelReason } from './MessageActionLayer'
@@ -383,6 +384,27 @@ describe('MessageActionPopover', () => {
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.pointerDown(document.body)
     expect(onClose).toHaveBeenCalledWith('closed')
+  })
+
+  it('stays open for a press on its frame\'s Open button, and the button opens the link', async () => {
+    const onClose = vi.fn()
+    const { el } = await openFrame(onClose)
+    const activation = Object.getOwnPropertyDescriptor(navigator, 'userActivation')
+    Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: true } })
+    try {
+      el.tabIndex = 0
+      el.focus()
+      // Focus never came in from the dashboard, so the click is not tied to the frame.
+      act(() => postFrom({ type: OPEN_MESSAGE_TYPE, url: 'https://example.com/docs' }, el.contentWindow))
+      const button = screen.getByRole('button', { name: 'Open example.com' })
+      fireEvent.pointerDown(button.querySelector('span')!)
+      fireEvent.click(button)
+      expect(onClose).not.toHaveBeenCalled()
+      expect(openExternal).toHaveBeenCalledWith('https://example.com/docs')
+    } finally {
+      if (activation) Object.defineProperty(navigator, 'userActivation', activation)
+      else delete (navigator as { userActivation?: unknown }).userActivation
+    }
   })
 
   it('never grows past the viewport, and says so when the clipboard refuses', async () => {

@@ -1,12 +1,28 @@
+import { GATEWAY_SPACE_CLASS, gatewayIgnoreCase, isGatewaySpace } from './gatewayText'
+
 // kiro-cli emits a steering acknowledgment inline in the model's output when it
 // consumes a mid-turn steer: `[STEERING steer-<id>: <what it did in response>]`.
 // Showing that raw marker is ugly; instead we pull it out and render it as a
 // distinct "Steered" chip (mirrors KiRoom's stripSteeringTag display-parity).
-// The id part is `steer-<hex>` (no ']' or ':'). The summary is model-written and
-// can hold a markdown link, `[PR #7](url)`, so it ends at the ']' that balances
-// the marker's own '['. A summary whose brackets never balance ends at the first
-// ']' after the head, as it always did.
-const STEER_ACK_HEAD_RE = /\[STEERING\s+steer-[^\]:]+:/g
+// The frame grammar is the gateway's `find_steering_acks`, so both read the same reply as
+// only a steering note. A summary ends at the ']' balancing the frame's '[', else the first.
+const STEER_PREFIX_RE = new RegExp(`\\[${gatewayIgnoreCase('STEERING')}`, 'gu')
+const STEER_HEAD_RE = new RegExp(
+  `\\[${gatewayIgnoreCase('STEERING')}[${GATEWAY_SPACE_CLASS}]+${gatewayIgnoreCase('steer')}-[0-9a-fA-F-]+`,
+  'uy',
+)
+
+/** Where the summary of the frame at `content[start..close]` starts, or null when it is
+ *  no frame. A frame with no summary returns `close`. */
+function summaryStart(content: string, start: number, close: number): number | null {
+  STEER_HEAD_RE.lastIndex = start
+  const head = STEER_HEAD_RE.exec(content)
+  if (head === null) return null
+  let at = start + head[0].length
+  if (at === close) return close
+  while (at < close && isGatewaySpace(content[at])) at++
+  return at < close && content[at] === ':' ? at + 1 : null
+}
 
 /** The index of the ']' that balances each '[' that has one. One pass, so a reply
  *  full of brackets stays linear. */
@@ -42,14 +58,22 @@ export function extractSteeringAcks(content: string): { cleaned: string; acks: s
   let cleaned = ''
   let pos = 0
   let afterMarker = false
-  for (const head of content.matchAll(STEER_ACK_HEAD_RE)) {
+  // The first ']' at or after the last unbalanced head, searched again only once a head
+  // passes it, so a run of rejected heads stays linear.
+  let nextClose = -1
+  for (const head of content.matchAll(STEER_PREFIX_RE)) {
     const start = head.index
     if (start > lastClose) break
     // A head inside a marker already removed is part of that marker's summary.
     if (start < pos) continue
-    const summaryStart = start + head[0].length
-    const close = closers.get(start) ?? content.indexOf(']', summaryStart)
-    const s = content.slice(summaryStart, close).trim()
+    let close = closers.get(start)
+    if (close === undefined) {
+      if (nextClose < start) nextClose = content.indexOf(']', start)
+      close = nextClose
+    }
+    const from = summaryStart(content, start, close)
+    if (from === null) continue
+    const s = content.slice(from, close).trim()
     if (s) acks.push(s)
     const before = content.slice(pos, start)
     cleaned = afterMarker ? joinAtSeam(cleaned, before) : cleaned + before

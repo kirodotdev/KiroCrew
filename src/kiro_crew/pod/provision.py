@@ -52,7 +52,7 @@ _STEPERR_DRAIN_S = 5.0
 
 #: The Dev Fleet gateway reads this process's merged output with
 #: ``asyncio.StreamReader.readline()``, whose limit is 64 KiB of BYTES
-#: (``dev_fleet/runtime.py``). A line past it raises there, and that handler
+#: (Dev Fleet's ``runtime.py``). A line past it raises there, and that handler
 #: reaps the whole process tree -- so the ceiling forwarded under is not ours to
 #: pick.
 _GATEWAY_LINE_BYTES = 64 * 1024
@@ -90,6 +90,12 @@ _STEP_INDEX = itertools.count()
 #: --group dev`` and ``npm ci`` each fall back to a second command, and a
 #: recovered failure must not be named as the reason provisioning failed.
 _last_failed_step: tuple[int, list[str]] | None = None
+
+
+#: Set by the gateway on the pod CLI child it runs for an app (``apps/pods_cli.py``): that
+#: ``pod up`` refuses a checkout without a current venv instead of building one, so a
+#: checkout's build hooks run only in the app's own sandbox.
+NO_BUILD_ENV = "KIROCREW_POD_NO_BUILD"
 
 
 def _say(msg: str) -> None:
@@ -162,11 +168,14 @@ _PROBE_TIMEOUT_S = 60
 #: and the provision steps do not carry one.
 _PROBE_DROPPED_ENV = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH")
 
-#: Runs INSIDE the throwaway venv: the version floor, and ``ensurepip``, which
+#: Runs INSIDE the throwaway venv: the version floor, ``ensurepip``, which
 #: the pip path needs and a stripped bundled interpreter (the desktop app's)
-#: does not ship.
+#: does not ship, and the C extensions the gateway imports at boot. Those link
+#: libraries outside libpython (``libffi``, ``libssl``, ``libsqlite3``) that a
+#: relocatable build may find only through its launcher's library path.
 _PROBE_SNIPPET = (
-    "import sys, ensurepip; " f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
+    "import sys, ensurepip, ctypes, ssl, sqlite3; "
+    f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
 )
 
 
@@ -766,6 +775,8 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         # one open.
         for pump in pumps:
             pump.join(timeout=_STEPERR_DRAIN_S)
+        if any(pump.is_alive() for pump in pumps):
+            _say(f"  step pid={proc.pid} exited rc={rc}, output pipe still held")
     except BaseException:
         # An interrupt (Ctrl-C on a long pip/npm step, a shutdown signal)
         # unwinds this frame; without this the step keeps mutating the
@@ -774,6 +785,7 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         # callers, kept here because the relay took over its spawn.
         proc.kill()
         proc.wait()
+        _say(f"  step pid={proc.pid} killed on interrupt")
         raise
     if rc != 0:
         _last_failed_step = (idx, list(tail))

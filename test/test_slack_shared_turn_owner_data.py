@@ -42,7 +42,11 @@ _REFUSED = [
     ("list_sessions crew", "GET", "/api/crew-sessions/list"),
     ("search_chat_history crew", "GET", "/api/crew-sessions/search"),
     ("get_chat_session crew", "GET", "/api/crew-sessions/read"),
+    ("sessions_overview", "GET", "/api/desktop-agent-sessions/overview"),
+    ("sessions_find", "GET", "/api/desktop-agent-sessions/find"),
+    ("open_in_app", "POST", "/api/desktop-agent-sessions/open"),
     ("memory_recall", "GET", "/api/memory/recall"),
+    ("memory_rate", "POST", "/api/memory/rate"),
     ("learn_add", "POST", "/api/lessons"),
     ("learn_list", "GET", "/api/lessons"),
     ("learn_update", "PATCH", "/api/lessons"),
@@ -82,6 +86,7 @@ _REFUSED = [
     ("spawn_continue", "POST", "/api/spawn/a1/continue"),
     ("spawn_steer", "POST", "/api/spawn/a1/steer"),
     ("spawn_release", "POST", "/api/spawn/a1/release"),
+    ("spawn_stop", "DELETE", "/api/spawn/a1"),
     ("task_run", "POST", "/api/taskrunner"),
 ]
 

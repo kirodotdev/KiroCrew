@@ -22,11 +22,10 @@
 
 import { useState } from 'react'
 import { api } from '../../api/client'
-import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isMarketSourced, isRegistrySourced } from '../../components/appstore/types'
 import { isInvalidUpdateError, isTrustDeniedError, localOnlyTrustRepository } from '../../components/appstore/TrustAppModal'
-import { backendRefusedNotice } from '../../components/appstore/backendRefused'
+import { appActionNotice } from '../../components/appstore/backendRefused'
 import type { AppsData } from './useAppsData'
 
 type AppUpdatesInput = Pick<AppsData, 'apps' | 'updatables' | 'announceAppsChanged'> & {
@@ -157,7 +156,7 @@ export function useAppUpdates({
       updateApp(name)
       return
     }
-    const refused = backendRefusedNotice(label(name), updateResult)
+    const refused = appActionNotice(label(name), updateResult, 'update')
     if (refused) setError(refused)
     else setSuccess(i18nT('pages.appsPage.updated_app', { count: 1 }))
   }
@@ -191,9 +190,10 @@ export function useAppUpdates({
       // version, so the card re-renders byte-identical and the dev cannot tell
       // whether new bytes landed. Reflect it the way `disable` already does.
       // A registry update's row leaves the worklist on refresh, so it gets the
-      // batch path's own success wording instead. A backend the host refused
-      // is a warning, not a success: the update landed but nothing runs.
-      const refused = backendRefusedNotice(target.displayName || name, updateResult)
+      // batch path's own success wording instead. A backend the host refused,
+      // or a gateway warning (a cron entry it did not schedule), is a warning,
+      // not a success: the update landed but not everything runs.
+      const refused = appActionNotice(target.displayName || name, updateResult, 'update')
       if (refused) setError(refused)
       else setSuccess(fromRegistry
         ? i18nT('pages.appsPage.updated_app', { count: 1 })
@@ -224,7 +224,7 @@ export function useAppUpdates({
     setUpdatingAll({ done: 0, total: targets.length })
     clearNotices()
     setTrustHandoff([])
-    const failed: string[] = []
+    const failed: { name: string; reason?: string }[] = []
     const needsTrust: string[] = []
     let succeeded = 0
     const consentNeeded: string[] = []
@@ -238,7 +238,7 @@ export function useAppUpdates({
         if (updateResult?.notice === 'session_approval_reconsent') {
           consentNeeded.push(targets[i])
         }
-        const refused = backendRefusedNotice(label(targets[i]), updateResult)
+        const refused = appActionNotice(label(targets[i]), updateResult, 'update')
         if (refused) refusedNotices.push(refused)
       } catch (e) {
         // A grant that covers only the app's local folder is a refusal with a
@@ -252,7 +252,7 @@ export function useAppUpdates({
         // branch `runUpdate` already takes. Anything else is a real failure.
         else if (isTrustDeniedError(e)) needsTrust.push(targets[i])
         else if (isInvalidUpdateError(e)) invalidNotices.push(invalidUpdateNotice(targets[i], e))
-        else failed.push(targets[i])
+        else failed.push({ name: targets[i], reason: (e as Error)?.message })
       }
       setUpdatingAll({ done: i + 1, total: targets.length })
     }
@@ -266,12 +266,17 @@ export function useAppUpdates({
     if (succeeded > 0) announceAppsChanged()
     // Two notices for the whole batch, and the user hears about every app in
     // them, not just the first. A refused update (the app needs permission, or
-    // needs its repository trusted) and a refused backend are errors by where
-    // they come from (`errors-use-error-notice`), so they join the failures.
+    // needs its repository trusted), a refused backend and a gateway warning
+    // are errors by where they come from (`errors-use-error-notice`), so they
+    // join the failures.
     // An update that newly asks for chat control landed but left the app
     // DISABLED pending consent: nothing failed, so that line is not an error.
     const errors: string[] = []
-    if (failed.length) errors.push(i18nT('pages.appsPage.failed_to_update', { names: fmtList(failed.map(label), { style: 'narrow' }) }))
+    // One line per failed app, then the gateway's own reason, the text
+    // `runUpdate` shows for that app alone.
+    for (const { name, reason } of failed) {
+      errors.push([i18nT('pages.appsPage.failed_to_update', { names: label(name) }), reason].filter(Boolean).join('\n'))
+    }
     for (const name of needsTrust) {
       errors.push(i18nT('pages.appsPage.update_needs_trust', { name: label(name) }))
     }

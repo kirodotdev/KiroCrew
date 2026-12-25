@@ -1,6 +1,7 @@
 import { type ReactNode } from 'react'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
+import { RAIL_SCROLLER_TOUCH_CLS, keepRailScrollLeftAtZero } from './railScroller'
 
 /**
  * The phone rail's body: one scroll region above a pinned foot, the same rule
@@ -29,8 +30,9 @@ export function AdaptiveMobileRail({ top, apps, secondary, bottom, className, ..
       <div
         ref={attachScroller}
         data-testid="mobile-nav-rail-scroller"
-        className={`flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden overscroll-y-none scrollbar-none${edges.bottom ? ` ${MORE_BELOW_MASK}` : ''}`}
+        className={`flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden overscroll-y-none scrollbar-none ${RAIL_SCROLLER_TOUCH_CLS}${edges.bottom ? ` ${MORE_BELOW_MASK}` : ''}`}
         style={{ scrollbarWidth: 'none' }}
+        onScroll={keepRailScrollLeftAtZero}
       >
         <div ref={attachContent} className={block}>
           {top}

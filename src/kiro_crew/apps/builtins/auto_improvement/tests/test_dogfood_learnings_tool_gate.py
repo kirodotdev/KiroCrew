@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from kiro_crew.apps.builtins.auto_improvement.tests.dogfood_learnings_helpers import (  # noqa: F401
     _cwd_is_the_scratch_dir,
 )
@@ -182,16 +184,24 @@ class TestToolRequestsAreGated:
     remote or authenticated state.
     """
 
-    def test_the_platform_governance_gate_is_consulted_before_approval(self) -> None:
+    def test_the_platform_governance_gate_is_consulted_before_approval(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """The unattended runner's approval must route through the SAME `hooks.on_tool_call`
         chokepoint the dashboard/Slack paths use, so the enterprise ceiling, builtin denied
         rules, and the shell gate's IMDS / env-credential tiers apply here too. An app-local
         gate alone is not enough: skipping the platform one lets an injected instruction in
         outsider-writable PR-comment text drive an auto-approved call the central gate would
         deny."""
+        from kiro_crew import hooks
         from kiro_crew.apps.builtins.auto_improvement.spine.agent_runner import (
             _governance_denial,
         )
+        from kiro_crew.security import BUILTIN_DENIED_RULES
+
+        # Every built-in rule ships off; the owner turned them on in the keystone.
+        on = {"enabled_ids": [r.id for r in BUILTIN_DENIED_RULES]}
+        monkeypatch.setattr(hooks, "load_denied_commands_state", lambda: dict(on))
 
         class _CredRead:
             tool_kind = "execute_bash"

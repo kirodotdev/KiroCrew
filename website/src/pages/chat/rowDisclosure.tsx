@@ -154,11 +154,12 @@ export function useRowDisclosure(
  * Scroll state of an open row's own scroll box that survives the row being
  * recycled or moved to another parent, keyed like `useRowDisclosure`. Without a
  * store or a key both functions do nothing, so the row keeps only what its own
- * refs hold, as before.
+ * refs hold, as before; `backed` says which case this is.
  */
 export function useRowScroll(key: string | undefined): {
   read: () => RowScroll | undefined
   write: (value: RowScroll | undefined) => void
+  backed: boolean
 } {
   const store = useContext(RowDisclosureContext)
   const scope = useContext(RowScrollScopeContext)
@@ -167,5 +168,5 @@ export function useRowScroll(key: string | undefined): {
   const write = useCallback((value: RowScroll | undefined) => {
     if (store && scoped) store.setScroll(scoped, value)
   }, [store, scoped])
-  return { read, write }
+  return { read, write, backed: !!(store && scoped) }
 }

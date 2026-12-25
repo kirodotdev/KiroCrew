@@ -63,7 +63,8 @@ COMMANDS = sorted(mcp_entry.EARLY_ANSWERS)
 def test_the_repeated_names_are_the_ones_their_owners_define() -> None:
     assert relay.SESSION_TOKEN_ENV == STUB_SESSION_TOKEN_ENV
     assert relay.CALLER_META_KEY == mcp_caller.CALLER_META_KEY
-    assert relay.RELAY_FRAME_WAIT_SECS == listing.EARLY_FRAME_WAIT_SECS
+    # Longer than the server's own: the relay waits on the engine's busy thread.
+    assert relay.RELAY_FRAME_WAIT_SECS > listing.EARLY_FRAME_WAIT_SECS
 
 
 @pytest.mark.parametrize("name", ["KIROCREW_PORT", "KIROCREW_BOUND_PORT"])

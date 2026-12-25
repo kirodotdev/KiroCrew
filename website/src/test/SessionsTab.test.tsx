@@ -247,6 +247,30 @@ describe('Created-by citation', () => {
     expect(document.querySelector('[title*="Created by"]')).toBeNull()
   })
 
+  it('names the MCP servers a runtime starts from its own config in visible text under its row', async () => {
+    const payload = defaultPayload()
+    const sessions = payload.sessions.map((row, i) => (i === 0 ? { ...row, config_mcp: ['github', 'fetch'] } : row))
+    mockSessionsMemory.mockResolvedValue({ ...payload, sessions })
+    renderWithProviders(<SessionsTab planeStateRef={makePlaneStateRef()} />)
+    await waitFor(() => {
+      expect(screen.getByText('Also starts MCP servers from its own config: github, fetch')).toBeInTheDocument()
+    })
+    // Only the row whose runtime reported servers carries the line.
+    expect(screen.getAllByText(/^Also starts MCP servers/)).toHaveLength(1)
+  })
+
+  it('counts the servers past the name list as one more item of that line', async () => {
+    const payload = defaultPayload()
+    const sessions = payload.sessions.map((row, i) =>
+      i === 0 ? { ...row, config_mcp: ['github', 'fetch'], config_mcp_more: 3 } : row,
+    )
+    mockSessionsMemory.mockResolvedValue({ ...payload, sessions })
+    renderWithProviders(<SessionsTab planeStateRef={makePlaneStateRef()} />)
+    await waitFor(() => {
+      expect(screen.getByText('Also starts MCP servers from its own config: github, fetch, 3 more')).toBeInTheDocument()
+    })
+  })
+
   it('keeps the citation on a row re-parented onto an open ancestor, and names the closed creator', async () => {
     // The one nested row that still needs the line. Its place in the tree is NOT its
     // creator -- it hangs from the nearest open ancestor -- so the expander above it

@@ -32,6 +32,12 @@ _REPLAYED = "replayed"
 _REPLAY_ATTEMPT_FIELD = "replay_attempt"
 _REPLAY_UNKNOWN_CODES = frozenset({"replay_outcome_unknown", "replay_reply_too_large"})
 
+#: The replay table's words for a route that raised (``_FIRST_ATTEMPT_FAILED``; test-pinned).
+_ROUTE_RAISED = (
+    "the first attempt of this request failed on the gateway, so whether it took effect "
+    "is unknown; it was not run again"
+)
+
 #: Seconds one post waits for its reply: ``gateway._post``'s default.
 POST_TIMEOUT_S = 30.0
 
@@ -108,7 +114,9 @@ def post_once(send: Send, body: dict[str, Any], deadline: float) -> Sent:
     Every post waits at most :data:`POST_TIMEOUT_S`, and a resend goes out only while
     at least :data:`MIN_RESEND_S` is left before *deadline*. A refusal comes back at
     once. A refused resend that is not the first post's own refusal replayed says
-    nothing about the first post, so it comes back marked ``transport_error``. A
+    nothing about the first post, so it comes back marked ``transport_error``, and so
+    does a first post whose route raised instead of answering (``server_fault``), at
+    once and in the replay table's words: a resend could run it again. A
     gateway that predates the replay refused the first post before doing anything, so
     *body* goes once more without the id, as it did before the replay existed.
     """
@@ -126,6 +134,8 @@ def post_once(send: Send, body: dict[str, Any], deadline: float) -> Sent:
         replayed = _is_replay(resp, request_id) and resp.get("code") not in _REPLAY_UNKNOWN_CODES
         if attempt > 0 and not lost and not replayed:
             return Sent({**resp, "transport_error": True}, tries, False)
+        if resp.get("server_fault"):
+            return Sent({**resp, "error": _ROUTE_RAISED, "transport_error": True}, tries, False)
         left = deadline - time.monotonic() - PAUSE_S
         if not lost or tries >= MAX_ATTEMPTS or left < MIN_RESEND_S:
             return Sent(resp, tries, False)

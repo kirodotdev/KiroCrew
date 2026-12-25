@@ -43,17 +43,10 @@ def checkout_filter_reason(repo: str | os.PathLike[str]) -> str:
     as for the git hook names, since the sandbox chokepoint reads it.
     """
     _platform.ensure_context()
-    from kiro_crew import sandbox
+    from kiro_crew.apps.backend_sdk.git_isolated import _worktree_refusal
     from kiro_crew.dashboard.handlers import worktree
 
     try:
         return str(worktree._checkout_filter(os.fspath(repo)))
     except worktree.SandboxUnavailable as exc:
-        # The gateway's class, with the chokepoint's own kind when it gave one: a launcher
-        # that could not build the sandbox in the child raises with no cause.
-        cause = exc.__cause__
-        if isinstance(cause, sandbox.SandboxUnavailableError):
-            kind, detail, remedy = cause.kind, cause.detail, cause.remedy
-        else:
-            kind, detail, remedy = "no_backend", str(exc), ""
-        raise sandbox.SandboxUnavailableError(str(exc), kind, detail, remedy) from exc
+        raise _worktree_refusal(exc) from exc

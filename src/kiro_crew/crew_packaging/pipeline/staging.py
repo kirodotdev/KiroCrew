@@ -842,6 +842,16 @@ def _dispose_via_private_aside(
                 # "not captured" rather than success: a MOVED tree still exists wherever it was
                 # moved to, and this call neither captured nor verified it.
                 return False
+            except OSError as exc:
+                # The rename itself was refused (a directory this user cannot move, a mount
+                # point): nothing was captured, so ``target`` is untouched and the finally
+                # below removes only the empty private directory.
+                raise ExportRefused(
+                    f"cannot move {target} aside to dispose of it ({exc.strerror or exc}). "
+                    f"Nothing was deleted and it is unchanged. Make it movable (it and the "
+                    f"directory holding it must be writable, and it must not be a mount "
+                    f"point), or point --out elsewhere."
+                ) from exc
             try:
                 verify(parent_fd, moved_rel)
             except BaseException:

@@ -35,6 +35,7 @@ from kiro_crew import pinned_fs
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.notifications.bus import without_restricted_notes
 from kiro_crew.owner_only_files import SQLITE_SIDECAR_SUFFIXES
 from kiro_crew.snapshot import (
     CRONS_ARCHIVE_FILE,
@@ -265,7 +266,13 @@ def _build_export_zip(
         src = mc / component_source(mc, fname)
         if src.is_file() and not src.is_symlink():
             archived = CRONS_ARCHIVE_FILE if fname == CRONS_HOME_FILE else fname
-            zf.write(str(src), f"{prefix}/{archived}")
+            with open(src, "rb") as fh:
+                if fname == "notifications.jsonl":
+                    notes = without_restricted_notes(fh.read())
+                    zf.writestr(f"{prefix}/{archived}", notes)
+                    contents_summary[archived] = len(notes)
+                    continue
+                _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/{archived}")
             contents_summary[archived] = src.stat().st_size
 
     # The crewmate team list: one document in its own directory. Written by name like
@@ -273,7 +280,8 @@ def _build_export_zip(
     # file is this host's runtime state), so the pinned tree walk below is not needed.
     teams_src = mc / "crew-teams" / "teams.json"
     if not memory_only and teams_src.is_file() and not teams_src.is_symlink():
-        zf.write(str(teams_src), f"{prefix}/crew-teams/teams.json")
+        with open(teams_src, "rb") as fh:
+            _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/crew-teams/teams.json")
         contents_summary["crew-teams/teams.json"] = teams_src.stat().st_size
 
     # SQLite databases via backup API
@@ -406,8 +414,10 @@ def _measure_nonsession_footprint(
 
     Mirrors what :func:`_build_export_zip` writes before the chats -- same files,
     same filters -- so the streaming export can budget the chat selection against the
-    real baseline without compressing anything. A SQLite member is sized by its
-    logical page total (`_sqlite_logical_size`), the bytes its backup writes.
+    real baseline without compressing anything. The note history is sized whole, an
+    upper bound on the copy the writer stores without its private-chat notes. A SQLite
+    member is sized by its logical page total (`_sqlite_logical_size`), the bytes its
+    backup writes.
 
     This walks the trees and stores exactly as the writer does (the pinned,
     reparse-safe `_walk_contained`), so a workspace junction is skipped here too and

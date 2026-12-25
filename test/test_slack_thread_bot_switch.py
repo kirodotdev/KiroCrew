@@ -117,7 +117,7 @@ class _Sessions(FakeSessions):
             session_key, agent=kwargs.get("agent"), channel_id=kwargs.get("channel_id")
         )
 
-    async def remove(self, session_key):
+    async def remove(self, session_key, *, forget_unused_start=False):
         self.removed.append(session_key)
         self.live.discard(session_key)
 

@@ -47,13 +47,8 @@ def _note(
         or target.member_id != caller.member_id
     ):
         return ""
-    from kiro_crew import crewmate_dynamic_capabilities
-
     member = crewmate_name_for(config, caller)
     if not member or not mate_capabilities.binding_is_mate(member):
-        return ""
-    if not crewmate_dynamic_capabilities.enabled_for(member, config):
-        # This crewmate's Dynamic capabilities preview is off: no card to invite.
         return ""
     catalog = _capability_service(app)._mate_catalog(member)
     spec = catalog_mod.worker_spec(member)
@@ -121,8 +116,6 @@ def live_worker_reports(state: Any, member: str) -> dict[str, dict[str, Any]]:
 
 async def own_worker_note(app: Any, state: Any, caller_session_key: str, target_key: str) -> str:
     """The capability line for this hand-off, or ``""`` when it is not conductor to own worker."""
-    # The summary invites a capability card, so it is the crewmate-driven path:
-    # the crewmate's own preview decides, in ``_note``.
     from kiro_crew.dashboard.chat_utils import slot_history_key
     from kiro_crew.dashboard.session_control_parts.caller_access import caller_slot_key
 

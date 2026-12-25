@@ -116,6 +116,74 @@ class TestDecide:
         assert plan_credit_alerts.decide(_usage(99), [], {}, account=ACCT)[0] is None
 
 
+def _undated(used: float) -> dict:
+    """A reading with no ``resets`` date, as ``GetUsageLimits`` without ``nextDateReset`` or a
+    ``/usage`` panel with no "resets on" clause gives one."""
+    return {key: value for key, value in _usage(used).items() if key != "resets"}
+
+
+class TestAReadingWithNoResetDate:
+    """A reading with no reset date says nothing of the plan period it was read in."""
+
+    @pytest.mark.parametrize(
+        ("readings", "alerts"),
+        [
+            pytest.param(
+                [_usage(85), _undated(86), _usage(87), _undated(88)],
+                ["80%"],
+                id="dated-and-undated-in-turn",
+            ),
+            pytest.param(
+                [_usage(85), _usage(86, resets=""), _usage(87)], ["80%"], id="an-empty-date"
+            ),
+            pytest.param([_undated(85), _undated(86), _undated(87)], ["80%"], id="undated-only"),
+            pytest.param([_undated(85), _usage(86), _usage(87)], ["80%"], id="undated-then-dated"),
+            pytest.param(
+                [_usage(95), _undated(3), _undated(55)], ["80%", "50%"], id="a-fall-with-no-date"
+            ),
+            pytest.param(
+                [_usage(95), _usage(55, resets="2027-01-01")],
+                ["80%", "50%"],
+                id="a-dated-new-period",
+            ),
+        ],
+    )
+    def test_one_climb_is_told_once_whatever_the_mix_of_readings(self, readings, alerts):
+        record: dict = {}
+        told = []
+        for reading in readings:
+            text, record = plan_credit_alerts.decide(reading, PCTS, record, account=ACCT)
+            if text is not None:
+                told.append(text.split("past your ", 1)[1].split(" alert", 1)[0])
+        assert told == alerts
+
+    @pytest.mark.parametrize("period", [None, 123, ["2026-12-01"]], ids=["none", "number", "list"])
+    def test_a_stored_period_that_is_not_text_starts_over_as_before(self, period):
+        record = {"account": ACCT, "period": period, "told": [50.0, 80.0]}
+        for reading in (_usage(85), _undated(85)):
+            text, kept = plan_credit_alerts.decide(reading, PCTS, dict(record), account=ACCT)
+            assert text is not None and "80% alert" in text
+            assert kept["told"] == [50.0, 80.0]
+
+    def test_an_undated_reading_takes_no_period_from_another_accounts_entry(self):
+        record = {"account": "other", "period": "2026-12-01", "told": [50.0, 80.0]}
+        text, kept = plan_credit_alerts.decide(_undated(85), PCTS, record, account=ACCT)
+        assert text is not None and "80% alert" in text
+        assert kept == {"account": ACCT, "period": "", "told": [50.0, 80.0]}
+
+    @pytest.mark.asyncio
+    async def test_the_refresh_tells_one_climb_once_as_the_reset_date_comes_and_goes(self, _alerts):
+        cfg, _ = _alerts
+        bus = MagicMock()
+        state = SimpleNamespace(notification_bus=bus)
+        with cfg(PCTS):
+            for reading in (_usage(85), _undated(86), _usage(87), _undated(88)):
+                await plan_credit_alerts.notify_if_crossed(state, reading)
+        bodies = [call.args[0].body for call in bus.push.call_args_list]
+        assert len(bodies) == 1, bodies
+        assert "80% alert" in bodies[0]
+
+
 class TestAccountKey:
     @pytest.mark.parametrize(
         "reading", [{"credits_used": 1.0}, {"account_type": "ApiKey"}, {"email": ""}]

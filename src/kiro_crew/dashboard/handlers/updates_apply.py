@@ -27,9 +27,10 @@ from kiro_crew import (
     update_boot_apply,
     update_next_start,
     update_ownership,
+    work_holders,
 )
 from kiro_crew.cron import stop_cron_before_restart
-from kiro_crew.dashboard import restart_resume
+from kiro_crew.dashboard import kept_wake_marks, restart_resume
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.updates_check import _do_update_check
 from kiro_crew.dashboard.state import DashboardState
@@ -39,14 +40,15 @@ from kiro_crew.platform_compat import (
     reexec_launcher,
     reexec_python_module,
 )
-from kiro_crew.pre_exec_stops import run_pre_exec_stops
-from kiro_crew.restart_admission import REASON_PAUSE_HELD
-from kiro_crew.restart_session_close import close_sessions_for_restart
+from kiro_crew.pre_exec_stops import drain_queued_writes, run_pre_exec_stops
+from kiro_crew.restart_admission import REASON_PAUSE_HELD, with_cron_claims
+from kiro_crew.restart_session_close import close_sessions_for_restart, stop_subagents_for_restart
 from kiro_crew.safety_override import flush_breadcrumb_writes
 from kiro_crew.security import (  # noqa: F401 - pinned by test_updates_handlers_facade.py
     redact_credentials,
     redact_exfiltration_urls,
 )
+from kiro_crew.sel import flush_audit_queue_before_hard_exit
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 
@@ -55,9 +57,17 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 WHEN_NEXT_START = "next-start"
 WHEN_CANCEL = "cancel"
 
+#: How long ``_resolve_restart_target`` waits, in all, for its worker-thread
+#: checks (the launcher, the respawn resolver and the exec-target stat) before
+#: it refuses the restart. Each is a few path lookups; past this the path sits on
+#: a stalled mount and the restart would otherwise wait on it with no end.
+_RESTART_TARGET_TIMEOUT_SECS = 10.0
+
 
 async def _resolve_restart_target(
     resolver: Callable[[], str] | None = None,
+    *,
+    probe: bool = False,
 ) -> tuple[str | None, str | None, tuple[str, str] | None]:
     """Return ``(launcher, exe, refusal)``: what a restart would exec, or why it cannot.
 
@@ -67,50 +77,90 @@ async def _resolve_restart_target(
     The refusals a restart makes BEFORE its drain, in one place, so
     ``POST /api/restart`` can answer them before its 200 (every restart
     control then shows them as a failure) and ``_restart_gateway`` still
-    re-checks at the moment it commits.
+    re-checks at the moment it commits. A check that outlasts
+    ``_RESTART_TARGET_TIMEOUT_SECS`` is one of those refusals. ``probe`` asks
+    the same question without acting on the answer (:func:`restart_can_run`):
+    a missing interpreter then leaves a deferred restart in place.
     """
-    # Resolve off-loop. An explicit broken launcher must not fall back to the
-    # running bundle's interpreter and import path.
     try:
-        launcher = await asyncio.to_thread(resolve_restart_launcher)
-    except (ValueError, OSError) as exc:
-        logger.warning("Gateway launcher unavailable: %s", exc)
-        return (
-            None,
-            None,
-            ("restart_launcher_invalid", "Cannot restart: invalid gateway launcher path"),
-        )
-    if launcher is not None:
-        return launcher, None, None
-    # Applying callers load this resolver before the install can replace
-    # their import tree. A plain restart has no apply, so load it here.
-    if resolver is None:
-        from kiro_crew.platform.wheel_engine import respawn_executable
+        async with asyncio.timeout(_RESTART_TARGET_TIMEOUT_SECS):
+            # Resolve off-loop. An explicit broken launcher must not fall back to the
+            # running bundle's interpreter and import path.
+            try:
+                launcher = await asyncio.to_thread(resolve_restart_launcher)
+            except (ValueError, OSError) as exc:
+                # A probe runs on every refused chat start: the restart itself logs it.
+                (logger.debug if probe else logger.warning)("Gateway launcher unavailable: %s", exc)
+                return (
+                    None,
+                    None,
+                    ("restart_launcher_invalid", "Cannot restart: invalid gateway launcher path"),
+                )
+            if launcher is not None:
+                return launcher, None, None
+            # Applying callers load this resolver before the install can replace
+            # their import tree. A plain restart has no apply, so load it here.
+            if resolver is None:
+                from kiro_crew.platform.wheel_engine import respawn_executable
 
-        resolver = respawn_executable
-    exe = await asyncio.to_thread(resolver)
-    # ONE hop for both syscalls, the contract this helper's docstring
-    # states: the pathname can be a stalled mount, and this function is
-    # on the event loop -- the await above proves it -- so a bare stat
-    # here would hold every session while the restart decides.
-    if not await asyncio.to_thread(platform_compat.execv_target_available, exe):
-        # The interpreter this process ran under is gone, which is what an
-        # apply that prunes the previous versioned tree leaves behind.
-        # REFUSE HERE, while this process is still serving: the drain is the
-        # point of no return, and main reached its exec only after
-        # ``close_all()``, where the failure left the gateway alive with
-        # admission shut and nothing able to reopen it. Refusing before the
-        # drain keeps every session answerable and leaves the operator a
-        # repair-then-relaunch they can actually perform. The pruned tree
-        # took the bundle too, so a deferred restart into an applied update
-        # does not hold the watchdog's exit.
-        update_ownership.clear_restart_deferral()
+                resolver = respawn_executable
+            exe = await asyncio.to_thread(resolver)
+            # ONE hop for both syscalls, the contract this helper's docstring
+            # states: the pathname can be a stalled mount, and this function is
+            # on the event loop -- the await above proves it -- so a bare stat
+            # here would hold every session while the restart decides.
+            if not await asyncio.to_thread(platform_compat.execv_target_available, exe):
+                # The interpreter this process ran under is gone, which is what an
+                # apply that prunes the previous versioned tree leaves behind.
+                # REFUSE HERE, while this process is still serving: the drain is the
+                # point of no return, and main reached its exec only after
+                # ``close_all()``, where the failure left the gateway alive with
+                # admission shut and nothing able to reopen it. Refusing before the
+                # drain keeps every session answerable and leaves the operator a
+                # repair-then-relaunch they can actually perform. The pruned tree
+                # took the bundle too, so a deferred restart into an applied update
+                # does not hold back the watchdog's restart notice.
+                if not probe:
+                    update_ownership.clear_restart_deferral()
+                return (
+                    None,
+                    exe,
+                    (
+                        "restart_interpreter_missing",
+                        "Cannot restart: invalid Python executable path",
+                    ),
+                )
+            return None, exe, None
+    except TimeoutError:
+        # shortcut: the worker thread is abandoned, not stopped, and holds an
+        # executor slot until its syscall returns; give these checks their own
+        # executor if repeated restarts on a stalled mount ever exhaust the pool.
+        logger.warning(
+            "Restart target not resolved within %gs; refusing the restart",
+            _RESTART_TARGET_TIMEOUT_SECS,
+        )
         return (
             None,
-            exe,
-            ("restart_interpreter_missing", "Cannot restart: invalid Python executable path"),
+            None,
+            (
+                "restart_target_timeout",
+                "Cannot restart: finding the gateway launcher or Python executable took "
+                f"longer than {_RESTART_TARGET_TIMEOUT_SECS:g} seconds; a disk or network "
+                "mount may be stalled",
+            ),
         )
-    return None, exe, None
+
+
+async def restart_can_run() -> bool:
+    """Whether ``POST /api/restart`` would find something to exec right now.
+
+    The same resolution the restart makes before its drain, asked without
+    restarting: an edition launcher, or an interpreter still on disk. The chat
+    card for a removed install offers its restart button only when this holds
+    (:mod:`kiro_crew.acp.install_removed`).
+    """
+    _launcher, _exe, refusal = await _resolve_restart_target(probe=True)
+    return refusal is None
 
 
 @update_ownership.owning(update_ownership.Step.RESTART)
@@ -126,7 +176,8 @@ async def _restart_gateway(
     Takes the same pause, drain and fence the gateway's own scheduler takes
     (``restart_admission.admit_restart``) before it touches a session, and
     refuses while work is in flight: a refused restart returns ``False`` with
-    admission reopened and the reason on the update progress stream. ``force``
+    admission reopened and the reason on the update progress stream and in
+    ``state._gateway_restart_refusal``, which only a restart writes. ``force``
     skips only that judgement, for a restart the person confirmed explicitly.
     ``admission_held`` says the caller already took that admission (a committed
     ``restart --when-idle`` answer): it is not asked for again, and it is
@@ -141,7 +192,7 @@ async def _restart_gateway(
 
     Owns a missing bundle while it runs (``update_ownership``): after an apply,
     or after an installer run from a terminal, the stale-asset watchdog must not
-    shut the gateway down in the middle of this teardown.
+    post its restart notice for a gap this restart is about to close.
     """
     if state._gateway_restart_in_progress:
         logger.info("Gateway restart already in progress; coalescing duplicate request")
@@ -156,19 +207,24 @@ async def _restart_gateway(
     admitted = admission_held
     committed = False
     held_app_updates: Any = None
+    state._gateway_restart_refusal = None
+
+    def refuse(detail: str) -> bool:
+        state._gateway_restart_refusal = detail
+        state.push_update_progress("error", detail)
+        return False
+
     try:
         # Read with no await since the claim and hold above, which the lease grant and
         # the cutover read: the callers that skip the route's own check meet it here.
         overlap = restart_pending.refusal()
         if overlap is not None:
             logger.info("Gateway restart refused: %s", overlap[0])
-            state.push_update_progress("error", overlap[1])
-            return False
+            return refuse(overlap[1])
         state.push_update_progress("restarting", "Restarting server…")
         launcher, exe, refusal = await _resolve_restart_target(resolver)
         if refusal is not None:
-            state.push_update_progress("error", refusal[1])
-            return False
+            return refuse(refusal[1])
         # Unwired only where no orchestrator runs (a bare dashboard state), which
         # has no channel work to cut.
         admit = getattr(state, "_restart_admission", None)
@@ -180,8 +236,7 @@ async def _restart_gateway(
             # stand-in's auto-attribute is not an answer.
             if getattr(admission, "admitted", None) is False:
                 logger.info("Gateway restart refused: %s", admission.reason)
-                state.push_update_progress("error", admission.detail())
-                return False
+                return refuse(admission.detail())
             admitted = getattr(admission, "admitted", None) is True
         # The exec below skips the gateway shutdown's app-update drain. An
         # unattended app update between stopping its app and putting it back
@@ -197,8 +252,7 @@ async def _restart_gateway(
             held_app_updates = app_updates
             if not await app_updates.settle_for_restart(UPDATE_INSTALLER_STOP_SECS):
                 logger.info("Gateway restart refused: an app update is still applying")
-                state.push_update_progress("error", app_updates.RESTART_REFUSED_DETAIL)
-                return False
+                return refuse(app_updates.RESTART_REFUSED_DETAIL)
         # circular import: kiro_crew.dashboard.chat imports from
         # kiro_crew.dashboard.handlers (which re-exports the updates facade), so this
         # must stay inline to avoid an import cycle at module load.
@@ -242,6 +296,7 @@ async def _restart_gateway(
         # flight is filed cancelled, its marker cleared and its owner told.
         await stop_cron_before_restart(getattr(state, "crons", None))
         committed = True
+        update_ownership.restart_closing_sessions()
         # A planned restart: record the chats with a running turn that close_all()
         # is about to cut, so the next start tries to resume them, and wait for
         # Owner approval records still being written.
@@ -259,6 +314,14 @@ async def _restart_gateway(
         # below would beat that save.
         step("waiting for cut turns")
         await wait_for_unwinding_turns(state)
+        # close_all() leaves a sub-agent run on its parent's shared runtime running:
+        # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
+        # it, so it calls no tool past this point unless the stop does not finish;
+        # one under an open chat is left for the next start to resume.
+        subagents = getattr(state, "subagents", None)
+        if subagents is not None:
+            step("stopping sub-agent runs")
+            await stop_subagents_for_restart(subagents.cancel_all())
         # The broker this gateway spawned dies with it, the same as on a clean
         # shutdown; an adopted daemon belongs to its own owner and is left alone,
         # as ``GatewayManager.shutdown`` already does. The exec below does not run
@@ -267,9 +330,10 @@ async def _restart_gateway(
         # that runs the new gateway as a child, this pid lives on as its
         # supervisor: the daemon's owner-liveness check keeps passing, and the
         # successor refuses a broker "owned by another live gateway" for its whole
-        # lifetime. Sessions are closed, so nothing is mid-call. The stop is
-        # bounded: the daemon's own drain budget on SIGTERM, then a SIGKILL and
-        # a reap of its pooled backends if the drain does not finish.
+        # lifetime. Sessions are closed and sub-agent runs stopped, so nothing is
+        # mid-call unless one of those two did not finish. The stop is
+        # bounded: the daemon's own drain budget on SIGTERM, then a SIGKILL and a
+        # reap of its pooled backends if the drain does not finish.
         # Wired by the orchestrator after dashboard init; absent means no broker.
         stop_broker = getattr(state, "_mcp_gateway_stop", None)
         if stop_broker is not None:
@@ -285,6 +349,12 @@ async def _restart_gateway(
         # such owner registers its stop with the pre-exec seam.
         step("running pre-exec stops")
         await run_pre_exec_stops()
+        # The exec runs no atexit handler either, so the writes still queued in
+        # memory (the session's log, trace spans, the member event log) would die
+        # with this image: drained here, after the stops, which can still write,
+        # by the helper the exit path drains them with before its os._exit.
+        step("draining queued writes")
+        await drain_queued_writes()
         sys.stdout.flush()
         sys.stderr.flush()
         # The safety-override record publishes on a worker thread (its callers sit
@@ -299,26 +369,44 @@ async def _restart_gateway(
         except Exception:
             logger.debug("Breadcrumb flush before restart failed", exc_info=True)
         await asyncio.sleep(0.5)
+        # The audit events still queued die with the image too. Last but for the
+        # gateway.log tail, which carries the line a failed audit write logs.
+        step("draining the audit queue")
+        await flush_audit_queue_before_hard_exit()
         step("exec")
         # Same point of no return as the orchestrator path: the refusal above
         # removed the reachable failures, but only the kernel can refuse the
         # image itself, and the sessions closed above do not come back. Exit on
         # that rather than fall through to ``return True``, which reports a
         # restart that did not happen from a process that cannot serve.
+        # The gateway.log lines still queued, this restart's own steps among them,
+        # would die with the image too. Written without stopping the log listener,
+        # which a failed exec's exit below still logs through. Looked up, not
+        # imported: the update may have removed the install tree this image
+        # imports from, and only the CLI starts that listener.
+        cli_module = sys.modules.get("kiro_crew.cli")
+        if cli_module is not None:
+            await cli_module.flush_log_queue_before_exec()
         # The exec skips the orderly exit that marks the crash dump clean, so it
-        # is marked here, with nothing left between the mark and the exec.
+        # is marked here, with only one bounded write left before the exec.
         from kiro_crew.dashboard import crash_dump_store
 
         await crash_dump_store.mark_clean_exit()
+        await kept_wake_marks.save_at_exit(state)
         try:
             if launcher is not None:
                 reexec_launcher(launcher, sys.argv[1:])
             else:
                 reexec_python_module("kiro_crew", sys.argv[1:], executable=exe)
         except OSError:
+            # The loop runs again until this process exits, so the marks may change.
+            await kept_wake_marks.withdraw()
             await crash_dump_store.unmark_clean_exit()
             await exit_after_failed_restart_exec(launcher or exe)
         return True
+    except Exception:
+        state._gateway_restart_refusal = "Restart failed — check logs"
+        raise
     finally:
         if admitted and not committed:
             # Refused or cancelled before the point of no return: the gateway
@@ -378,6 +466,34 @@ def _quiescence_of(state: DashboardState, *, quiet_window_secs: float) -> Any:
         # A census that cannot be read must not look like an idle gateway.
         logger.warning("Quiescence probe failed", exc_info=True)
         return None
+
+
+def _cron_claims_now(state: DashboardState) -> tuple[Any, ...]:
+    """Claimed cron runs the census cannot see, one holder each (``restart_admission.gate_cron_claims``).
+
+    None where no orchestrator is wired; a read that fails is one unreadable holder.
+    """
+    read = getattr(state, "_restart_cron_claims", None)
+    if not callable(read):
+        return ()
+    try:
+        return tuple(read())
+    except Exception:
+        logger.warning("Cron claim count failed", exc_info=True)
+        return (work_holders.Holder(work_holders.UNREADABLE, "cron"),)
+
+
+def _restart_census(state: DashboardState, *, quiet_window_secs: float) -> Any:
+    """:func:`_quiescence_of` for a restart gate: claimed cron runs count as background work.
+
+    A claimed run that is not a running script (one waiting out its jitter
+    included) is in no census count, and the restart's cron stop cancels it
+    with nothing to rerun it.
+    """
+    census = _quiescence_of(state, quiet_window_secs=quiet_window_secs)
+    if census is None:
+        return None
+    return with_cron_claims(census, _cron_claims_now(state))
 
 
 async def _read_update_request(
@@ -516,7 +632,7 @@ async def api_update_apply(request: web.Request) -> web.Response:
     # The desktop app owns its own update feed and apply (this gateway often cannot
     # see the release at all), so a gateway it hosts records the version it names.
     if named_version and update_boot_apply.hosted_by_desktop():
-        armed = await asyncio.to_thread(update_next_start.arm, named_version)
+        armed = await asyncio.to_thread(update_next_start.arm, named_version, by="desktop")
         state.push_refresh("update_available")
         return web.json_response(
             {"ok": True, "armed": True, "version": armed.armed_version}, status=202
@@ -565,7 +681,9 @@ async def api_update_apply(request: web.Request) -> web.Response:
         )
     behind = _update_info.get("commits_behind")
     armed = await asyncio.to_thread(
-        lambda: update_next_start.arm(version, behind=behind if isinstance(behind, int) else 0)
+        lambda: update_next_start.arm(
+            version, behind=behind if isinstance(behind, int) else 0, by="dashboard"
+        )
     )
     state.push_refresh("update_available")
     return web.json_response(
@@ -641,7 +759,7 @@ async def api_update_simulate(request: web.Request) -> web.Response:
 
 def _busy_census(state: DashboardState) -> Any:
     """The census when a restart now would cut running work, else ``None``."""
-    census = _quiescence_of(state, quiet_window_secs=0.0)
+    census = _restart_census(state, quiet_window_secs=0.0)
     if census is not None and isinstance(census.busy, int) and census.busy > 0:
         return census
     return None

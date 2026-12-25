@@ -7,6 +7,19 @@ import { __resetRevealedForTests } from '../components/mcpAppReveal'
 import { useTheme } from '../hooks/useTheme'
 import { COLOR_TOKEN_MAP, readMcpAppStyleVariables } from '../lib/mcpAppTheme'
 
+// The app document is stashed to a /sandbox-doc/ URL before the frame mounts
+// (McpAppFrame.sandboxDoc.test.tsx covers that path). Here the URL lands at
+// once, so each test drives the bridge of a frame that is already mounted.
+vi.mock('../hooks/useSandboxDoc', () => ({
+  useSandboxDoc: (srcdoc: string | null) => ({
+    url: srcdoc ? '/sandbox-doc/d1/t1' : null,
+    failed: false,
+    pending: false,
+    stalled: false,
+    retry: () => {},
+  }),
+}))
+
 function payload(over: Partial<McpAppRenderPayload> = {}): McpAppRenderPayload {
   return {
     session_key: 'slot-1',
@@ -548,6 +561,25 @@ describe('McpAppFrame', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('keeps the bridge through the stashed document\'s own load and retires it on a second', () => {
+    // The frame mounts only once its URL has landed, so its first `load` is the
+    // app document. Any later one is a replacement: the app navigated, or the
+    // browser reloaded the frame onto its spent single-use URL.
+    const { container } = renderWithProviders(<McpAppFrame payload={payload()} />)
+    const iframe = container.querySelector('iframe')!
+    const win = stubContentWindow(iframe)
+
+    // Each load also carries the host's alive ping, which has no id.
+    const answered = () => win.postMessage.mock.calls.flatMap(([m]) => (m.id === undefined ? [] : [m.id]))
+    act(() => { iframe.dispatchEvent(new Event('load')) })
+    dispatchFromApp({ jsonrpc: '2.0', id: 1, method: 'ui/initialize' }, win)
+    expect(answered()).toEqual([1])
+
+    act(() => { iframe.dispatchEvent(new Event('load')) })
+    dispatchFromApp({ jsonrpc: '2.0', id: 2, method: 'ui/initialize' }, win)
+    expect(answered()).toEqual([1])
   })
 })
 

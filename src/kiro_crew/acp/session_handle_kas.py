@@ -3,7 +3,7 @@
 Its hooks requests (list, session start, execute), the checkpoint rewind of an
 unanswered prompt, the verbs behind a person's ``/context``, ``/knowledge`` and
 ``/code`` (``kas_command_call``), and its own session-update discriminants (mode,
-session info).
+session info, an observed turn's boundaries).
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -25,9 +25,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_profile, kas_wire
 from kiro_crew.acp._dispatch import kas_crew_agent_id, redact_text
 from kiro_crew.acp.client import (
@@ -88,31 +88,36 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     """Rewind KAS history to before this handle's last prompt; True when KAS did.
 
     For a caller about to re-send a prompt that failed before any output:
-    without it KAS keeps the failed copy and the model reads both. Sends
+    without it KAS keeps the failed copy and the model reads both. Raises
+    :class:`AcpError` when that prompt's recorded row stays: the engine refused
+    the rewind, did not announce checkpoints, or still runs the turn. Sends
     nothing (False) when no row was recorded (only the KAS update branch
-    records one, so every other harness stops here), when the engine did not
-    announce checkpoints, when a turn is running, or when a later turn started
+    records one, so every other harness stops here), when a later turn started
     on this handle since that prompt, so another prompt's row is never the one
-    rewound. One shot.
+    rewound, or once the engine answered that prompt (text, a tool call, a
+    sub-agent's dispatch or activity, or the turn's end) or its consumer left
+    the turn: ``session_handle_turn`` forgets the row then. One shot.
     """
     row = self._kas_prompt_row
     self._kas_prompt_row = None
     caps = getattr(self._runtime, "_agent_capabilities", None)
     meta = caps.get("_meta") if isinstance(caps, dict) else None
     kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    if row is None or row[0] != self._prompt_starts:
+        return False
     if not (
-        row is not None
-        and row[0] == self._prompt_starts
-        and self._turn_done.is_set()
+        self._turn_done.is_set()
         and isinstance(kiro, dict)
         and kiro.get(kas_wire.CAPABILITY_CHECKPOINTS) is True
     ):
-        return False
+        raise AcpError("KAS keeps the failed prompt: it cannot be rewound")
     req_id = await self._send_awaited(
         METHOD_KAS_CHECKPOINT_REVERT, {"sessionId": self._session_id, "messageId": row[1]}
     )
     result = getattr(await self._wait_for_response(req_id, timeout=10.0), "result", None)
-    return isinstance(result, dict) and result.get("success") is True
+    if not (isinstance(result, dict) and result.get("success") is True):
+        raise AcpError("KAS keeps the failed prompt: it refused the rewind")
+    return True
 
 
 #: The KAS verbs :func:`kas_command_call` may send, by the slash command a person
@@ -156,6 +161,34 @@ async def kas_command_call(
         return {"success": False, "message": redact_text(str(exc))}
     result = getattr(msg, "result", None)
     return result if isinstance(result, dict) else {"success": False}
+
+
+async def kas_job_call(
+    self: AcpSessionHandle, method: str, params: dict[str, Any], timeout: float
+) -> dict[str, Any] | None:
+    """Send one of KAS's job client methods for this session, off the session queue.
+
+    ``_kiro/job/cancel``, ``_kiro/job/output`` or ``_kiro/job/moveToBackground``
+    (``kas_background_jobs.JOB_CLIENT_METHODS``). Its ``result``, or None when the
+    backend is not KAS, *method* is not one of them, or the engine did not list all
+    three in ``initialize`` (fails closed). The answer resolves off the queue
+    (``AcpRuntime.extension_request``), so a poll while a turn streams takes none of
+    that turn's frames. An error answer raises ``AcpRuntimeError``; a timeout raises
+    ``AcpRuntimeError`` too. The session id is this handle's own: *params* cannot
+    name another session.
+    """
+    from kiro_crew.acp.kas_background_jobs import JOB_CLIENT_METHODS, engine_has_jobs
+
+    is_kas = getattr(self._runtime, "acp_backend", None) == ACP_BACKEND_KAS
+    if not is_kas or method not in JOB_CLIENT_METHODS:
+        return None
+    if not engine_has_jobs(getattr(self._runtime, "_agent_capabilities", None)):
+        return None
+    request = getattr(self._runtime, "extension_request", None)
+    if request is None:
+        return None
+    result = await request(method, {**params, "sessionId": self._session_id}, timeout=timeout)
+    return result if isinstance(result, dict) else {}
 
 
 #: How long a person's ``/context``, ``/knowledge`` or ``/code`` waits for KAS.
@@ -397,6 +430,20 @@ def _handle_kas_update(
     return None
 
 
+def _observed_turn_boundary(self: AcpSessionHandle, msg: JsonRpcMessage) -> tuple[str, str] | None:
+    """This session's own engine turn boundary in *msg*, for an observed turn.
+
+    Only a frame that names THIS session and was routed to it (not fanned out
+    to every co-tenant) counts: a child's or a co-tenant's ``turn_end`` says
+    nothing about the turn being observed here.
+    """
+    if self._runtime.acp_backend == ACP_BACKEND_KAS and not msg.fanout_no_owner:
+        params = msg.params if isinstance(msg.params, dict) else {}
+        if str(params.get("sessionId") or "") == self._session_id:
+            return kas_wire.turn_boundary(params.get("update"))
+    return None
+
+
 def _note_kas_advertised_commands(self: AcpSessionHandle, msg: JsonRpcMessage | None) -> None:
     """Keep the commands an ``available_commands_update`` frame outside a turn lists.
 
@@ -411,9 +458,9 @@ def _keep_kas_advertised_commands(handle: AcpSessionHandle, update: object) -> N
     """The one writer of ``_advertised_commands``, KAS only.
 
     Kept, as the per-chat client keeps it, for the slash gate's advertised-prompt
-    forward (``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``); nothing renders it. A
-    malformed frame keeps nothing and never raises: the pre-turn drain calls this
-    outside its turn guard.
+    forward (``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``), so only the prompt rows
+    are kept; nothing renders it. A malformed frame keeps nothing and never raises:
+    the pre-turn drain calls this outside its turn guard.
     """
     if (
         getattr(handle._runtime, "acp_backend", None) in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
@@ -421,7 +468,7 @@ def _keep_kas_advertised_commands(handle: AcpSessionHandle, update: object) -> N
         and update.get("sessionUpdate") == UPDATE_AVAILABLE_COMMANDS
     ):
         handle._advertised_commands = tuple(
-            bounded_commands(handle._session_id, update.get("availableCommands"))
+            bounded_commands(handle._session_id, update.get("availableCommands"), prompts_only=True)
         )
 
 
@@ -483,7 +530,7 @@ def _handle_kas_session_info(self: AcpSessionHandle, update: dict) -> list[AcpEv
             # rides the SAME dispatch loop, so it gets the same bounded
             # post-failure wait — a KAS turn abandoned after failed
             # summarization must not drain to the ceiling either.
-            self._compaction_failed_at = time.monotonic()
+            self._compaction_failed_at = platform_compat.awake_now()
             self.last_compaction_transient = compaction_failure_is_transient(kiro)
         else:
             status_type = "started"
@@ -554,11 +601,15 @@ def _apply_kas_turn_completion(self: AcpSessionHandle, kiro: dict) -> None:
     the total is ASSIGNED, not accumulated: a duplicate or resume-replayed
     ``turn_completion`` reports the same total and must not inflate the
     displayed cost. A malformed frame (``turn_credits`` returns ``None``)
-    leaves the prior value untouched rather than zeroing.
+    leaves the prior value untouched rather than zeroing. The frame's
+    ``requestIds`` (``kas_wire.turn_request_ids``) are assigned by the same rule.
     """
     total = kas_wire.turn_credits(kiro)
     if total is not None:
         self.last_prompt_stats.credits = total
+    listed = kas_wire.turn_request_ids(kiro)
+    if listed is not None:
+        self.last_prompt_stats.request_ids, self.last_prompt_stats.request_ids_dropped = listed
     if _kas_turn_running(self):
         kas_profile.record_breakdown(self.last_prompt_stats, kiro)
 

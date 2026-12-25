@@ -8,7 +8,9 @@ tiers that follow who owns the field:
   and draws one row in the crewmate's chat with an **Undo** the user can press;
   nothing waits on a card. Only when the user has just asked for the change:
   the tool description says so, and the gateway admits only a turn the user
-  sent (:mod:`kiro_crew.dashboard.handlers.member_self`).
+  sent (:mod:`kiro_crew.dashboard.handlers.member_self`). Its answer names each
+  control character, joiner or bidi control taken out of the name or the
+  description, as ``key_result_progress`` does for a reading (:func:`_cleaning_warnings`).
 * **Catalog** -- ``find_capabilities`` reads what the crewmate's worker has and
   what it could be given (:mod:`kiro_crew.dashboard.handlers.member_capability_catalog`);
   a read, admitted on any turn in the crewmate's own thread.
@@ -36,7 +38,8 @@ tiers that follow who owns the field:
   the ask; the gateway fixes the kind and the member. The outcome reaches the
   crewmate on its next turn, the way every card outcome does. They need a turn
   the user sent, except that the gateway's own Monthly review of this crewmate
-  may raise ``set_goal`` and ``set_key_results``.
+  may raise ``set_goal`` and ``set_key_results``. Their answer names what the card's
+  cleaning took out of a goal or a key result, as ``update_self``'s does.
 
 Why its own server
 ------------------
@@ -132,8 +135,69 @@ def _error_for(name: str, d: dict[str, Any]) -> str | None:
     return _error(d)
 
 
+def _write_refused(name: str, d: dict[str, Any], not_saved: str, check: str) -> str | None:
+    """A write's refusal text; a lost reply says its outcome is unknown.
+
+    ``transport_error`` marks a failure after the request may have reached the
+    gateway, most often this client's read timeout while the route is still
+    writing, and the route then still saves. "Not saved" would make the Bot save
+    again: a second report and notification, a second reading. A refused
+    connection never sets the flag, because nothing was sent.
+    """
+    if d.get("transport_error"):
+        return redact(
+            f"Error: {d.get('error')}. The outcome is unknown: the gateway may still "
+            f"finish this after the call stopped waiting. {check} Do not say it failed."
+        )
+    refused = _error_for(name, d)
+    return f"{refused}\n{not_saved}" if refused else None
+
+
 def _render(result: dict[str, Any], *, indent: int | None = 2) -> str:
     return redact(json.dumps(result, ensure_ascii=False, indent=indent, default=str))
+
+
+#: The text a crewmate's own save cleans, by tool and argument, as its answer names it.
+_CLEANED_ARGS: dict[str, tuple[tuple[str, str], ...]] = {
+    "update_self": (("display_name", "display name"), ("description", "description")),
+    "key_result_progress": (("current", "reading"),),
+    "set_goal": (("long_term", "goal"),),
+}
+
+
+def _cleaning_warnings(name: str, raw_args: dict[str, Any]) -> tuple[str, ...]:
+    """Each control, joiner or bidi control taken out of the Bot's text, by code point.
+
+    Read from the arguments as the Bot wrote them: the argument pass
+    (:func:`_validate_args`) drops most of these before the gateway sees the text,
+    and the save drops the rest, so neither alone could name them all. A
+    ``set_key_results`` item reaches the card as written, since that pass cleans no
+    text inside a list, so only the card's cleaning takes anything out of it.
+    """
+    # Lazy, as every first-call import of a chat helper is (the helper-memory budget).
+    from kiro_crew.control_chars import _named_dropped
+
+    found = [
+        (f"the {label}", _named_dropped(raw_args[key], tool_args=True))
+        for key, label in _CLEANED_ARGS.get(name, ())
+        if isinstance(raw_args.get(key), str)
+    ]
+    items = raw_args.get("items") if name == "set_key_results" else None
+    found += [
+        (
+            f"key result {place}",
+            _named_dropped(
+                " ".join(v for v in (i.get("text"), i.get("target")) if isinstance(v, str))
+            ),
+        )
+        for place, i in enumerate(items if isinstance(items, list) else [], start=1)
+        if isinstance(i, dict)
+    ]
+    return tuple(f"{what} was kept without {', '.join(named)}" for what, named in found if named)
+
+
+def _with_warnings(d: dict[str, Any], warnings: tuple[str, ...]) -> dict[str, Any]:
+    return {**d, "warnings": list(warnings)} if warnings else d
 
 
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -158,7 +222,7 @@ _PROPOSALS = {
 }
 
 
-def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
+def _goal_call(name: str, args: dict[str, Any], sk: str, warnings: tuple[str, ...] = ()) -> str:
     """``goal_read`` / ``key_result_progress`` / ``save_goal_report``: direct, no card."""
     if name == "goal_read":
         d = _post("/api/member/self/goals/read", {}, session_key=sk)
@@ -176,19 +240,31 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
             {"id": args.get("id", ""), "current": args.get("current", "")},
             session_key=sk,
         )
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "The reading was not saved; do not say it was.",
+            "Check its latest reading with goal_read before recording it again.",
+        )
         if refused:
-            return f"{refused}\nThe reading was not saved; do not say it was."
-        return _render({**d, "next": "Saved; it shows on your Goals tab."})
+            return refused
+        return _render(
+            {**_with_warnings(d, warnings), "next": "Saved; it shows on your Goals tab."}
+        )
     if name == "save_goal_report":
         d = _post(
             "/api/member/self/goals/report",
             {k: args.get(k, "") for k in ("kind", "title", "markdown", "html")},
             session_key=sk,
         )
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "The report was not saved; do not say it was.",
+            "Check the reports goal_read lists before saving it again.",
+        )
         if refused:
-            return f"{refused}\nThe report was not saved; do not say it was."
+            return refused
         return _render(
             {
                 **d,
@@ -200,7 +276,7 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
     return f"Error: unknown tool '{name}'"
 
 
-def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
+def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ...] = ()) -> str:
     if name not in _TOOL_NAMES:
         return f"Error: unknown tool '{name}'"
     sk, err = _strict_session_key()
@@ -212,13 +288,22 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         "key_result_progress",
         "save_goal_report",
     ):
-        return _goal_call(name, args, sk)
+        return _goal_call(name, args, sk, warnings)
 
     if name == "save_notes":
-        d = _post("/api/member/self/notes", {"text": args.get("text", "")}, session_key=sk)
-        refused = _error_for(name, d)
+        if not isinstance(args.get("text"), str):
+            # The schema lets "" through, which clears the notes; a call that
+            # leaves text out must not clear them.
+            return "Error: text: required\nYour notes were not saved; do not say they were."
+        d = _post("/api/member/self/notes", {"text": args["text"]}, session_key=sk)
+        refused = _write_refused(
+            name,
+            d,
+            "Your notes were not saved; do not say they were.",
+            "Saving the same text again is safe: it replaces the notes.",
+        )
         if refused:
-            return f"{refused}\nYour notes were not saved; do not say they were."
+            return refused
         return _render({**d, "next": "Saved; they open your next turn."})
 
     if name == "memory_list":
@@ -229,7 +314,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             session_key=sk,
         )
         refused = _error_for(name, d)
-        return refused or fit_page_reply(d, args.get("offset", 0), _render)
+        if refused:
+            return refused
+        # Named by the route for a caller on KAS, whose tool-result cut is smaller;
+        # kept out of the page the model reads.
+        budget = d.pop("read_budget", None)
+        return fit_page_reply(
+            d, args.get("offset", 0), _render, budget if isinstance(budget, int) else None
+        )
 
     if name == "find_capabilities":
         d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)
@@ -241,12 +333,22 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if not fields:
             return "Error: update_self needs at least one of display_name, description, avatar."
         d = _post("/api/member/self/update", {"fields": fields}, session_key=sk)
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "Nothing about you changed; do not say it did.",
+            "Calling it again with the same values is safe: an applied change answers that nothing changed.",
+        )
         if refused:
-            return f"{refused}\nNothing about you changed; do not say it did."
+            return refused
         changed = d.get("changed") or []
         if not changed:
-            return _render({**d, "next": "Those were already your values; nothing changed."})
+            return _render(
+                {
+                    **_with_warnings(d, warnings),
+                    "next": "Those were already your values; nothing changed.",
+                }
+            )
         short_name = str(d.get("member") or "").strip()
         shown = {
             "display_name": "Your name now shows as "
@@ -260,7 +362,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         }
         return _render(
             {
-                **d,
+                **_with_warnings(d, warnings),
                 "next": " ".join(shown[k] for k in changed if k in shown)
                 + " The user sees one line about it in this chat with an Undo; say what "
                 "changed in one sentence and do not offer to undo it yourself.",
@@ -272,19 +374,57 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     if args.get("reason") is not None:
         body["reason"] = args["reason"]
     d = _post("/api/member/self/propose", body, session_key=sk)
+    if d.get("self_applied") is True:
+        # The owner lets this Bot make this change without a card
+        # (``agents.<name>.self_apply``): it is made, with the card's Undo (checked first:
+        # a card that could not be saved carries an ``error`` and the change is still made).
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": str(d.get("next") or "This change is already made."),
+            }
+        )
+    if name in ("set_goal", "set_key_results") and d.get("transport_error"):
+        # The owner may let this Bot apply it without a card: the gateway can have
+        # made the change before the reply was lost.
+        return (
+            _write_refused(
+                name,
+                d,
+                "",
+                "Read your goals with goal_read and look at this chat before you ask again.",
+            )
+            or "Error: the outcome is unknown."
+        )
+    if d.get("code") == "card_not_returned":
+        # The card was shown; only handing it back to the owner could not be saved.
+        return redact(
+            f"Error: {d.get('error')} Tell your owner in one short line that the card "
+            "in this chat could not be handed back to them, and do not propose it again."
+        )
+    if d.get("id") and d.get("status") in ("failed", "partial"):
+        # The owner pressed Apply while the gateway was applying it for this Bot, and
+        # that Apply failed. The card was shown, so this is no proposal refusal.
+        failure = d.get("error")
+        why = failure.get("message") if isinstance(failure, dict) else failure
+        return _render(
+            {
+                **_with_warnings(d, warnings),
+                "next": "Your owner pressed Apply on this card and it did not go through"
+                + (f": {why}" if isinstance(why, str) and why else "")
+                + ". Say so in one short line, and do not propose it again.",
+            }
+        )
     refused = _error_for(name, d)
     if refused:
         return f"{refused}\nNo card was shown; answer in words."
-    if d.get("opt_in"):
-        # The crewmate's Dynamic capabilities is off: its first request raised the
-        # Preview opt-in card, and the request itself waits on the user's answer.
+    if d.get("status") in ("cancelled", "applied", "undone"):
+        # The owner answered the card while the gateway was applying it for this Bot.
         return _render(
             {
-                **d,
-                "next": "This is a Preview opt-in card, not your request: it asks the "
-                "user to turn on Dynamic capabilities for you. If they press Turn on, "
-                "your request becomes its own card on its own; do not ask again. "
-                "Refer to the card once and end your turn.",
+                **_with_warnings(d, warnings),
+                "next": f"Your owner already answered this card: it is {d['status']}. "
+                "Say so in one short line, and do not propose it again.",
             }
         )
     if name == "propose_memory_changes":
@@ -298,20 +438,21 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         )
     return _render(
         {
-            **d,
-            "next": "The card is in this chat above your reply. Refer to its button "
-            "once and end your turn; nothing changes until the user presses it.",
+            **_with_warnings(d, warnings),
+            "next": "The card is in this chat above your reply. Say in one short line "
+            "what you proposed on it, and end your turn.",
         }
     )
 
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     """Guarded entry point — schema validation and SEL audit live in the wrapper."""
+    warnings = _cleaning_warnings(name, raw_args)
     return call_tool_with_logging(
         name,
         raw_args,
         _validate_args,
-        _call_tool_inner,
+        lambda tool, args: _call_tool_inner(tool, args, warnings=warnings),
         session_key=_resolve_session_key() or SERVER_NAME,
         downstream_service=SERVER_NAME,
     )

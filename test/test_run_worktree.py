@@ -17,12 +17,16 @@ import pytest
 from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     _commit_in,
     _git,
+    _half_removing_git,
     _init,
     _not_a_worktree_reason,
+    edition_runtime_fixture,
     git_here_fixture,
 )
+from path_identity import lists_worktree
 
 from kiro_crew import crewmate_worktree as cw
+from kiro_crew.platform.defaults import DefaultAgentRuntime
 
 RUN_A = "0123456789abcdef"
 RUN_B = "fedcba9876543210"
@@ -80,7 +84,7 @@ def test_two_run_ids_get_two_worktrees(projects):
     b = cw.make_run_worktree(repo, RUN_B, [root])
     assert a.path != b.path
     listing = _registered(repo)
-    assert a.path in listing and b.path in listing
+    assert lists_worktree(listing, a.path) and lists_worktree(listing, b.path)
 
 
 def test_the_same_run_id_twice_reuses_the_worktree(projects):
@@ -92,6 +96,26 @@ def test_the_same_run_id_twice_reuses_the_worktree(projects):
     assert again.cwd == a.path
 
 
+@pytest.mark.parametrize("reason", ["initializing", "kept by hand"])
+def test_a_tree_git_still_locks_as_an_unfinished_add_is_not_reused(projects, reason):
+    """An add killed partway leaves its registration, part of its tree and git's own lock.
+
+    Made again for that run id, such a tree is refused, never handed to the worker.
+    A lock with any other reason is someone's own, and the tree is reused as it is.
+    """
+    root, repo = projects
+    dest = _dest(repo, RUN_A)
+    _git(repo, "worktree", "add", "--no-checkout", "--detach", dest, "HEAD")
+    _git(repo, "worktree", "lock", "--reason", reason, dest)
+    if reason == "initializing":
+        with pytest.raises(cw.WorktreeRefused, match="from a worktree add that did not finish"):
+            cw.make_run_worktree(repo, RUN_A, [root])
+        assert os.listdir(dest) == [".git"]
+        assert lists_worktree(_registered(repo), dest)
+    else:
+        assert cw.make_run_worktree(repo, RUN_A, [root]).path == dest
+
+
 def test_a_clean_worktree_is_removed_and_the_source_untouched(projects):
     root, repo = projects
     branches = _git(repo, "branch", "--list")
@@ -99,9 +123,47 @@ def test_a_clean_worktree_is_removed_and_the_source_untouched(projects):
     report = cw.remove_run_worktree(made.path, made.base, RUN_A)
     assert report.removed and report.kept_because == "" and report.commit_count == 0
     assert not os.path.exists(made.path)
-    assert made.path not in _registered(repo)
+    assert not lists_worktree(_registered(repo), made.path)
     assert _git(repo, "branch", "--list") == branches
     assert _git(repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("keep_dotgit", [False, True])
+def test_a_folder_a_half_completed_git_removal_left_is_cleared(projects, monkeypatch, keep_dotgit):
+    """Cleared where the platform has a pinned tree walk; on Windows, where only an
+    empty folder is removed, the folder git left files in is kept, partly removed."""
+    from kiro_crew import crewmate_worktree_leftover as left
+    from kiro_crew import pinned_fs
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    root, repo = projects
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    monkeypatch.setattr(wt, "_run_git", _half_removing_git(wt._run_git, keep_dotgit=keep_dotgit))
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    if not pinned_fs.supports_pinned_tree_walk():
+        assert not report.removed
+        assert report.kept_because.startswith(f"{left.PARTLY_REMOVED}: ")
+        assert os.path.isdir(made.path)
+        assert not lists_worktree(_registered(repo), made.path)
+        return
+    assert report.removed and report.kept_because == ""
+    assert not os.path.lexists(made.path)
+    assert not lists_worktree(_registered(repo), made.path)
+
+
+def test_a_half_removed_folder_that_stays_is_kept_with_both_reasons(projects, monkeypatch):
+    from kiro_crew import crewmate_worktree_leftover as left
+    from kiro_crew.dashboard.handlers import worktree as wt
+    from kiro_crew.dashboard.handlers import worktree_leftovers as leftovers
+
+    root, repo = projects
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    monkeypatch.setattr(wt, "_run_git", _half_removing_git(wt._run_git))
+    monkeypatch.setattr(leftovers, "remove_leftover", lambda *_a, **_k: "held")
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert not report.removed
+    assert report.kept_because.startswith(f"{left.PARTLY_REMOVED}: ")
+    assert report.kept_because != f"{left.PARTLY_REMOVED}: "  # git's own error follows
 
 
 def test_a_commit_keeps_the_worktree_and_is_reported(projects):
@@ -176,7 +238,7 @@ def test_a_flagged_file_still_in_the_folder_keeps_the_worktree(projects, flag, e
             assert fh.read() == "unsaved work\n"
     else:  # absent, as a sparse checkout leaves it: nothing on disk to lose
         assert report.removed and not os.path.exists(made.path)
-        assert made.path not in _registered(repo)
+        assert not lists_worktree(_registered(repo), made.path)
 
 
 @pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
@@ -231,6 +293,28 @@ def test_a_flagged_file_past_the_windows_path_limit_keeps_the_worktree(tmp_path,
         assert fh.read() == "unsaved work\n"
 
 
+@pytest.mark.parametrize("reason", ["initializing", "kept by hand", None])
+def test_a_tree_recorded_not_made_is_removed_forced_only_under_gits_add_lock(projects, reason):
+    """An empty base is a record written before an add that never returned.
+
+    Git's own ``initializing`` lock says the add was cut off: the tree goes, forced.
+    Unlocked, or locked for any other reason, it is someone's and is kept.
+    """
+    _root, repo = projects
+    dest = _dest(repo, RUN_A)
+    _git(repo, "worktree", "add", "--no-checkout", "--detach", dest, "HEAD")
+    if reason:
+        _git(repo, "worktree", "lock", "--reason", reason, dest)
+    report = cw.remove_run_worktree(dest, "", RUN_A)
+    if reason == "initializing":
+        assert report.removed and report.kept_because == ""
+        assert not os.path.lexists(dest)
+        assert not lists_worktree(_registered(repo), dest)
+    else:
+        assert not report.removed and report.kept_because
+        assert os.path.isdir(dest) and lists_worktree(_registered(repo), dest)
+
+
 def test_a_path_that_is_not_this_runs_folder_is_never_removed(projects):
     root, repo = projects
     made = cw.make_run_worktree(repo, RUN_A, [root])
@@ -246,6 +330,22 @@ def test_a_cwd_in_no_repository_is_refused(tmp_path, git_here):  # noqa: F811
     plain.mkdir(parents=True)
     with pytest.raises(cw.WorktreeRefused, match="not in a git repository"):
         cw.make_run_worktree(str(plain), RUN_A, [str(tmp_path / "projects")])
+
+
+def test_a_repository_the_edition_lays_out_per_worker_is_refused(projects, edition_runtime):
+    root, repo = projects
+
+    class _PerWorker(DefaultAgentRuntime):
+        """A build that needs ``<workspace root>/src/<package>``, as a worker's own worktree has."""
+
+        def worker_worktree_subpath(self, repo: str):
+            return ("ws", "src", os.path.basename(repo))
+
+    edition_runtime(_PerWorker())
+    with pytest.raises(cw.WorktreeRefused, match="lays out each worker's worktree"):
+        cw.make_run_worktree(repo, RUN_A, [root])
+    assert not os.path.lexists(_dest(repo, RUN_A))
+    assert _registered(repo).count("worktree ") == 1
 
 
 def test_a_checkout_filter_is_refused(projects):
@@ -301,7 +401,7 @@ def test_a_failed_add_leaves_no_folder_registration_or_ref(projects, monkeypatch
         cw.make_run_worktree(repo, RUN_A, [root])
     monkeypatch.setattr(wt, "_run_git", real_run)
     assert not os.path.lexists(_dest(repo, RUN_A))
-    assert _dest(repo, RUN_A) not in _registered(repo)
+    assert not lists_worktree(_registered(repo), _dest(repo, RUN_A))
     assert _git(repo, "for-each-ref") == refs
 
 
@@ -372,7 +472,7 @@ def test_a_folder_on_the_way_that_cannot_be_opened_is_refused_plainly(
     with pytest.raises(cw.WorktreeRefused) as exc:
         cw.make_run_worktree(repo, RUN_A, [str(tmp_path)])
     assert "cannot open" in str(exc.value) and "link" not in str(exc.value)
-    assert _dest(repo, RUN_A) not in _registered(repo)
+    assert not lists_worktree(_registered(repo), _dest(repo, RUN_A))
 
 
 # ── source_path: a binding on the repository still applies in a run worktree ──

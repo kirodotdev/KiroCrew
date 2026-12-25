@@ -13,10 +13,13 @@ three groups of keys:
   text, no JSON decode and no regex);
 * rows sharing enough keywords to reach the 50% overlap rule (posting lists, then the
   exact ratio);
-* the rows whose sketch is nearest the new vector (Hamming distance, one numpy pass).
+* on a V1 store (a V2 write supersedes nothing by cosine), the rows whose sketch is
+  nearest the new vector (Hamming distance, one numpy pass).
   Cosine above 0.85 is an angle under 32 degrees, which flips about 45 of 256 bits
-  (sd 6), so a cut at 72 bits and the 64 nearest in scope keep such a row in the set
-  with probability above 0.9999.
+  (sd 6), so a cut at 72 bits keeps such a row in the set with probability above
+  0.9999. The 64 nearest in scope are nominated, and so is every other in-scope row
+  within the cut whose stored vector, read from the table, is above 0.85: a crowd of
+  rows the scan leaves alone cannot push a near-duplicate out of the set.
 
 The index only NOMINATES keys. Every nominated row is re-read from SQLite and the old
 per-row checks run on that fresh row, so a stale index entry can cost a missed
@@ -36,7 +39,6 @@ All state is guarded by the store's ``_db_lock``.
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import sys
@@ -46,6 +48,7 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 
 if TYPE_CHECKING:
@@ -59,6 +62,9 @@ _SKETCH_BYTES = _SKETCH_BITS // 8
 #: near 45 bits (sd 6); unrelated text vectors sit above 80.
 _SKETCH_MAX_DISTANCE = 72
 _SKETCH_NEIGHBOURS = 64
+#: ``write_lesson``'s cosine line (``sim > 0.85``), checked from the stored vector for
+#: the rows within the cut that the neighbour cap leaves out.
+_COSINE_LINE = 0.85
 _KEY_CHUNK = 500
 _BUILD_LOCK = threading.Lock()
 _STATES_LOCK = threading.Lock()
@@ -140,11 +146,8 @@ def _parse(store: VectorMemoryStore, row: Any) -> tuple[str, _Entry, bytes | Non
     The same rows ``lesson_rows_in_scope`` and the scan's text guard keep: a value that
     decodes, a usable scope, and some rule text.
     """
-    try:
-        decoded = json.loads(row["value_json"])
-    except (ValueError, TypeError):
-        return None
-    if _lessons._lesson_scope_unusable(decoded):
+    decoded = decode_lesson_value(row["value_json"])
+    if decoded is UNREADABLE or _lessons._lesson_scope_unusable(decoded):
         return None
     text = _lessons._lesson_embed_text(decoded)
     if not text:
@@ -235,8 +238,9 @@ class LessonCandidateIndex:
         vector: Sequence[float] | None,
         source: str,
         confidence: float,
-    ) -> set[str]:
-        """Keys of in-scope rows that could trip a containment, overlap or cosine check."""
+    ) -> tuple[set[str], list[str]]:
+        """Keys of in-scope rows that could trip a containment, overlap or cosine check,
+        and the in-scope keys within the sketch cut that the neighbour cap left out."""
         entries = self.entries
         found = {
             key
@@ -255,9 +259,11 @@ class LessonCandidateIndex:
                 entry = entries[key]
                 if entry.scope == scope and count / max(len(rule_words), len(entry.words)) >= 0.5:
                     found.add(key)
+        past_cap: list[str] = []
         if vector:
-            found.update(self._nearest(np, vector, scope, source, confidence))
-        return found
+            near, past_cap = self._nearest(np, vector, scope, source, confidence)
+            found.update(near)
+        return found, past_cap
 
     def _nearest(
         self,
@@ -266,13 +272,13 @@ class LessonCandidateIndex:
         scope: str | None,
         source: str,
         confidence: float,
-    ) -> list[str]:
-        """In-scope keys within the sketch cut: every row that can veto the write, and
-        the nearest ``_SKETCH_NEIGHBOURS`` of the rest."""
+    ) -> tuple[list[str], list[str]]:
+        """In-scope keys within the sketch cut: every row that can veto the write and the
+        nearest ``_SKETCH_NEIGHBOURS`` of the rest; then the rest, past the cap."""
         width = len(vector)
         by_key = self.sketches.get(width)
         if not by_key:
-            return []
+            return [], []
         keys = list(by_key)
         packed = np.frombuffer(b"".join(by_key.values()), dtype=np.uint8)
         packed = packed.reshape(len(keys), _SKETCH_BYTES)
@@ -280,6 +286,7 @@ class LessonCandidateIndex:
         distance = _popcount(np)[np.bitwise_xor(packed, query)].sum(axis=1, dtype=np.int32)
         close = np.flatnonzero(distance <= _SKETCH_MAX_DISTANCE)
         out: list[str] = []
+        past_cap: list[str] = []
         plain = 0
         for position in close[np.argsort(distance[close], kind="stable")]:
             key = keys[int(position)]
@@ -295,7 +302,9 @@ class LessonCandidateIndex:
             elif plain < _SKETCH_NEIGHBOURS:
                 out.append(key)
                 plain += 1
-        return out
+            else:
+                past_cap.append(key)
+        return out, past_cap
 
 
 def _build(store: VectorMemoryStore, version: int) -> LessonCandidateIndex:
@@ -357,6 +366,25 @@ def drop(store: VectorMemoryStore) -> None:
         state.index = None
 
 
+def _cosine_matches(
+    store: VectorMemoryStore, keys: Sequence[str], vector: Sequence[float]
+) -> list[str]:
+    """Of *keys*, those whose stored vector the write's own scorer puts above the line."""
+    score = store._stored_similarity_scorer(list(vector))
+    out: list[str] = []
+    for start in range(0, len(keys), _KEY_CHUNK):
+        chunk = keys[start : start + _KEY_CHUNK]
+        marks = ",".join("?" * len(chunk))
+        for row in store._fetch_all_locked(
+            "SELECT key, embedding FROM semantic_memory "
+            f"WHERE is_deleted = 0 AND key LIKE 'lesson.%' AND key IN ({marks})",
+            tuple(chunk),
+        ):
+            if score({"embedding": row["embedding"]}) > _COSINE_LINE:
+                out.append(row["key"])
+    return out
+
+
 def _fresh_rows(
     store: VectorMemoryStore, keys: Sequence[str], repo_scope: str | None
 ) -> list[dict]:
@@ -401,12 +429,19 @@ def candidate_lesson_rows(
     rule_norm = rule.strip().lower()
     if not vm._HAS_NUMPY or not rule_norm:
         return None
+    # A V2 write supersedes nothing by cosine (``write_lesson``), so its vector
+    # nominates no row.
+    vector = rule_emb if store.algorithm_version != "v2" else None
     try:
-        nominated = _nominate(
-            store, rule, rule_norm, repo_scope, rule_emb, rule_words, source, confidence
+        picked = _nominate(
+            store, rule, rule_norm, repo_scope, vector, rule_words, source, confidence
         )
-        if nominated is None:
+        if picked is None:
             return None
+        nominated, past_cap = picked
+        if past_cap and vector:
+            # Read outside ``_db_lock``, as ``_fresh_rows`` reads.
+            nominated.update(_cosine_matches(store, past_cap, vector))
         # The write's own key is always compared, whatever the index knows of it.
         nominated.add(key)
         return _fresh_rows(store, sorted(nominated), repo_scope)
@@ -425,7 +460,7 @@ def _nominate(
     rule_words: set[str],
     source: str,
     confidence: float,
-) -> set[str] | None:
+) -> tuple[set[str], list[str]] | None:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
     for _attempt in range(2):

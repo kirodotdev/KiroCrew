@@ -2,16 +2,19 @@
 
 * ``POST /api/pods/host-sign-in/token``: ``{"pod": <name>}`` -> the access token,
   its expiry and its account metadata (``pod_host_sign_in.ANSWER_KEYS``) from this
-  host's own Crew vault, refreshed here.
+  host's own Crew vault, refreshed here, plus the vault's identity fingerprint
+  (``pod_host_sign_in.IDENTITY_KEY``) the pod keys its model catalog by.
 * ``POST /api/pods/host-sign-in/refused``: ``{"pod": <name>, "servedDigest"?: <hex>}``
   -> ``{"refused": bool}``, the host's answer to ``kas_host_auth.sign_in_refused``
   for a token it lent.
 
-Token auth lets both through only while the preview is on in the live
-configuration (``token_auth_paths._exact_method_bypass``); every request is then
-decided here, fail closed, in this order:
+Token auth lets both through only while the lend is on in the live configuration
+(``token_auth_paths._exact_method_bypass``): the ``pod_host_sign_in`` preview, or the
+machine owner's own choice of ``host_login`` for pods (``pods.host_login_allowed``,
+``pod_host_sign_in.live_lend_on``). Every request is then decided here, fail closed, in
+this order:
 
-1. The preview is on (an LTS build reads it off) and this gateway is not itself a pod.
+1. The lend is on (an LTS build reads both off) and this gateway is not itself a pod.
 2. The request came on this gateway's own dashboard unix socket (never TCP, never
    the agent socket), from a peer the kernel reports as this user.
 3. An enabled app holds an owner-approved ``permissions.api`` entry for these
@@ -29,7 +32,8 @@ decided here, fail closed, in this order:
    does not select the budget.
 
 Every decision is written to the Security Event Log. The answer is cut to
-``pod_host_sign_in.ANSWER_KEYS``: no refresh token, client secret or other field leaves.
+``pod_host_sign_in.ANSWER_KEYS`` and the identity digest: no refresh token, client
+secret or other field leaves.
 """
 
 from __future__ import annotations
@@ -141,7 +145,7 @@ async def _admit(request: web.Request, op: str) -> tuple[str, dict[str, Any], we
     """Run checks 1-5 of the module docstring. ``(pod, body, refusal)``."""
     from kiro_crew.apps.core_route_grants import core_route_grant
 
-    if not phs.live_preview_on() or _this_gateway_is_a_pod():
+    if not phs.live_lend_on() or _this_gateway_is_a_pod():
         return "", {}, _refuse(op, "", 404, "pod_host_sign_in_off", "Not found")
     pid = _peer_pid(request)
     if pid is None:
@@ -170,7 +174,22 @@ async def _admit(request: web.Request, op: str) -> tuple[str, dict[str, Any], we
     reason = await asyncio.to_thread(_not_pod_gateway, name, pid)
     if reason:
         return name, body, _refuse(op, name, 403, reason, "Forbidden")
+    # Lent by the owner's consent alone (the preview off): only to a pod that booted in
+    # host_login, so a pod the preview lent to stops borrowing once the preview is off.
+    if not phs.live_preview_on() and await asyncio.to_thread(_booted_mode, name) != "host_login":
+        return name, body, _refuse(op, name, 403, "not_host_login", "Forbidden")
     return name, body, None
+
+
+def _booted_mode(name: str) -> str | None:
+    """The sign-in mode pod *name*'s last boot recorded (``pod/sign_in.py``). Blocking."""
+    from kiro_crew.pod import sign_in as pod_sign_in
+    from kiro_crew.pod.config import PodConfig
+
+    try:
+        return pod_sign_in.applied_mode(PodConfig.load().home_dir(name))
+    except Exception:  # noqa: BLE001 -- an unread record lends nothing by consent
+        return None
 
 
 async def api_pod_host_sign_in_token(request: web.Request) -> web.Response:
@@ -189,6 +208,11 @@ async def api_pod_host_sign_in_token(request: web.Request) -> web.Response:
     # (``KasHarness.resolve_spawn``), so a pod's engine is not lent it either.
     if await asyncio.to_thread(stored_sign_in_registered):
         return _refuse("token", name, 403, "host_sign_in_not_lendable", LOCAL_AGENT_UNAVAILABLE)
+    from kiro_crew.auth.bridge import vault_identity_fingerprint
+
+    # Read on both sides of the answer: the pod keys its model catalog by the account
+    # lent, and only an account the vault named before and after is the token's.
+    identity = await asyncio.to_thread(vault_identity_fingerprint)
     try:
         answer = phs.filter_answer(await answer_from_vault())
     except HostNotSignedIn:
@@ -204,8 +228,14 @@ async def api_pod_host_sign_in_token(request: web.Request) -> web.Response:
         return _refuse("token", name, 403, "host_sign_in_not_lendable", LOCAL_AGENT_UNAVAILABLE)
     if not all(k in answer for k in phs.REQUIRED_KEYS):
         return _refuse("token", name, 503, "host_sign_in_failed", "refresh failed")
+    # A switch while the vault answered names no account: the pod then records no
+    # catalog for this lend, rather than one under the wrong account.
+    # shortcut: two reads, so a switch away and back inside one answer passes; bind
+    # to the answer's own identity if the vault answer ever carries it.
+    if await asyncio.to_thread(vault_identity_fingerprint) != identity:
+        identity = ""
     _audit("token", name, "granted", f"expires {answer['expiresAt']}")
-    return web.json_response(answer)
+    return web.json_response({**answer, phs.IDENTITY_KEY: identity} if identity else answer)
 
 
 async def api_pod_host_sign_in_refused(request: web.Request) -> web.Response:

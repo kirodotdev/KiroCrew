@@ -74,6 +74,14 @@ MAX_SESSION_STATUS_TITLE_CHARS = 500
 MAX_TRIGGER_SKILLS = 32
 MAX_TRIGGER_SKILL_KEY_LEN = 200
 
+# The longest query and target of the desktop agent's ``sessions_find`` and
+# ``open_in_app``, shared by the argument schemas and the tools' own declarations. Every
+# chat's helper loads the schemas, and only a desktop agent chat's the declarations. The
+# target holds ``session:`` and the 32 characters that name a session, or a dashboard
+# location id.
+MAX_SESSIONS_FIND_QUERY = 200
+MAX_OPEN_IN_APP_TARGET = 290
+
 # Seconds ONE broadcast delivery may take before the loop stops waiting for it and
 # moves to the next target. Enforced per delivery, never over the fan-out: the
 # bound exists so a single unresponsive session cannot starve the ones behind it.
@@ -321,12 +329,13 @@ _MODEL_NAME_RE = re.compile(
     rf"|(?=.{{1,{_QUALIFIED_MODEL_MAX_CHARS}}}\Z)"
     rf"(?:{QUALIFIED_MODEL_PATTERN}|{BEDROCK_MODEL_ARN_PATTERN}))\Z"
 )
-#: The shape ``_MODEL_NAME_RE`` admits, in words, for a CLI refusal. The
-#: refusal names the shape and never echoes the rejected value.
+#: The shape ``_MODEL_NAME_RE`` admits, in words, and where the names are listed,
+#: for a CLI or tool refusal. The refusal never echoes the rejected value.
 MODEL_NAME_HINT = (
     "expected a model id of letters, digits, '.', '_' and '-' that starts with a "
     "letter or digit (optionally with one [qualifier]), a provider/model id or a "
-    f"Bedrock model ARN of at most {_QUALIFIED_MODEL_MAX_CHARS} characters, or 'auto'"
+    f"Bedrock model ARN of at most {_QUALIFIED_MODEL_MAX_CHARS} characters, or 'auto'; "
+    "`kirocrew models` lists the available names"
 )
 
 # Content-bound theme-persona consent hash: sha256 rendered as EXACTLY 64

@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         chunk_generation,
         default_row_cls,
         deny_app_slot_access,
+        durable_row_count,
         effective_session_key,
         folder_principal,
         history_corpus_unreadable,
@@ -45,19 +46,24 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         refused_durable_ids,
         remember_unknown_row_fields,
+        require_owner_for_dashboard_caller,
         slot_history_key,
         slot_not_found,
         stop_declined_armed,
     )
+    from kiro_crew.dashboard.full_chat_waits import waits_on_question_only
 
 
 async def api_chat_slots(request: web.Request) -> web.Response:
     """GET /api/chat/slots — list all chat slots."""
+    # A dashboard session that is neither the owner nor a teammate is refused
+    # here as the WebSocket refuses it, so every dashboard user past this point
+    # gets the check status. App-token callers receive source links but
+    # neither cached status nor provider work.
+    denied = await require_owner_for_dashboard_caller(request, "chat.slots_list")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
-    # Credential-backed check status is owner-only for PRIVATE repos. For a
-    # PUBLIC repo the lifecycle is world-visible, so an authenticated
-    # dashboard-user (non-owner) may see it too. App-token callers receive
-    # source links but neither cached status nor provider work.
     from kiro_crew.dashboard.handlers.source_providers import (
         ensure_gitlab_hosts_loaded,
         is_owner_dashboard_request,
@@ -134,11 +140,10 @@ async def api_chat_slots(request: web.Request) -> web.Response:
         payloads, request.query.get("crew", ""), agent=request.get("internal_auth") is True
     )
     if include_check_status:
-        # Only the OWNER's GET drives provider work. Both the visibility probe
-        # and the status refresh run the operator's `gh`/`glab` credentials, so
-        # a non-owner request must trigger NEITHER — it renders the
-        # owner-populated caches read-only via the fail-closed is_repo_public
-        # gate in _project_source_links. Issue links carry no check status, so
+        # Only the owner's or a teammate's GET drives provider work. Both the
+        # visibility probe and the status refresh run the operator's `gh`/`glab`
+        # credentials, so an app-token or internal caller must trigger NEITHER;
+        # it gets the bare source links. Issue links carry no check status, so
         # skip them (the fetch is pull-request-only).
         urls = [
             link["url"]
@@ -198,6 +203,9 @@ async def api_chat_slots_unrestored(request: web.Request) -> web.Response:
     them would ship a list of session keys to every caller of this route for no
     purpose, and a field with no consumer is a field nothing keeps honest.
     """
+    denied = await require_owner_for_dashboard_caller(request, "chat.slots_unrestored")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     notice = getattr(state, "unrestored_slot_notice", None)
     if not isinstance(notice, dict):
@@ -651,7 +659,9 @@ def _bounded_slot_page(
     oracle there, and fetches only the older range intersecting the requested
     page. Unlimited callers keep using the complete-reader path.
 
-    The on-disk suffix is always read, a pending rewrite included: the full
+    The suffix is the window's own rows while an unrotated file is the slot's last
+    save and each of those rows has its own id (``slot_saved_suffix``). Else it is
+    the on-disk suffix, a pending rewrite included: the full
     reader keeps the pre-rewind rows until the rewrite flushes, and the same
     reconciliation walk resolves them here, so both paths index one corpus and a
     ``before`` cursor from either response addresses the same rows.
@@ -663,7 +673,9 @@ def _bounded_slot_page(
     when the window starts on disk where its row count says (``archived_prefix``).
     """
     disk_older_count, _window = snapshot
-    if disk_older_count != durable_prefix_count:
+    # The base also counts the rows size rotation moved out of the live files.
+    rotated_rows = int(getattr(slot, "_disk_older_rotated_rows", 0) or 0)
+    if disk_older_count + rotated_rows != durable_prefix_count:
         # Deterministic for this snapshot (both counters are slot state, not file
         # state), so retrying re-reads nothing new: hand over to the full reader.
         raise _DurablePrefixMismatch("raw and durable history prefix counters differ")
@@ -675,16 +687,12 @@ def _bounded_slot_page(
     revision = total_probe.revision
     prefix_total = min(disk_older_count, durable_total)
 
-    suffix_count = durable_total - prefix_total
-    disk_suffix = (
-        conversation_log.read_messages_chained_page(
-            history_key,
-            limit=suffix_count,
-            before=durable_total,
-            expected_revision=revision,
-        ).messages
-        if suffix_count > 0
-        else []
+    # Imported here, not at module scope: this function runs on the handlers
+    # module's globals.
+    from kiro_crew.dashboard.slot_saved_suffix import suffix_rows
+
+    disk_suffix = suffix_rows(
+        conversation_log, slot, history_key, snapshot, total_probe, prefix_total, rotated=rotated
     )
     if rotated:
         from kiro_crew.dashboard.archived_prefix import window_starts_on_disk
@@ -804,6 +812,8 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         ``cursor.from`` naming the first row sent. Only a reader that pages
         older with ``before=next_before`` sends it (the dashboard store); the
         app-sdk embed does not, so its window is not cut.
+      - ``identity``: 404 unless the slot shows this conversation
+        (``desktop_agent_sessions.slot_identity``), for a link that names one.
 
     Either param being a non-integer is a 400, not an uncaught 500 out of the
     handler.
@@ -819,7 +829,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     denied = deny_app_slot_access(request.get("app", ""), slot, name, "slot_detail")
     if denied is not None:
         return denied
-    _note_owner_focus(request, state, name)
+    identity = request.query.get("identity", "")
+    if not identity:
+        _note_owner_focus(request, state, name)
 
     limit_raw = request.query.get("limit")
     before_raw = request.query.get("before")
@@ -902,9 +914,13 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
             # session. But disk can grow beyond the window (a concurrent writer,
             # a foreign append, or a persistence race). Detect and include any
             # rows the in-memory window is missing.
-            # Safety: skip when the slot has unflushed rows or pending rewrites.
+            # Safety: skip while a turn runs, and when the slot has unflushed rows or
+            # pending rewrites. A turn saves its rows before it appends the turn-end
+            # ``done`` row, and no save writes a transient row, so only durable rows
+            # past the saved window count as unsaved.
             _slot_idle = (
-                len(mem_msgs) <= getattr(slot, "_disk_window_len", 0)
+                not durable_row_count(mem_msgs[getattr(slot, "_disk_window_len", 0) :])
+                and not getattr(slot, "turn_running", False)
                 and not getattr(slot, "_pending_rewrite", False)
                 and not getattr(slot, "_dirty_flag", False)
             )
@@ -923,22 +939,23 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 current_mem = list(slot.messages)
                 # Post-await re-check: slot may have gained unflushed rows.
                 _slot_idle = (
-                    len(current_mem) <= getattr(slot, "_disk_window_len", 0)
+                    not durable_row_count(current_mem[getattr(slot, "_disk_window_len", 0) :])
+                    and not getattr(slot, "turn_running", False)
                     and not getattr(slot, "_pending_rewrite", False)
                     and not getattr(slot, "_dirty_flag", False)
                 )
-                if _slot_idle and len(disk_msgs) > len(current_mem):
+                # The transcript holds the window's durable rows, one line each.
+                durable = [m for m in current_mem if m.get("role") not in _TRANSIENT_ROLES]
+                if _slot_idle and len(disk_msgs) > len(durable):
                     # Validate alignment: if rotation shifted offsets, the disk
                     # prefix does not match memory — skip reconciliation to
                     # avoid appending the wrong slice.
                     _aligned = True
-                    if current_mem and disk_msgs:
-                        # Spot-check last memory row against its expected disk position.
-                        last_mem = current_mem[-1]
+                    if durable and disk_msgs:
+                        # Spot-check the last durable row against its expected disk position.
+                        last_mem = durable[-1]
                         disk_at = (
-                            disk_msgs[len(current_mem) - 1]
-                            if len(current_mem) <= len(disk_msgs)
-                            else None
+                            disk_msgs[len(durable) - 1] if len(durable) <= len(disk_msgs) else None
                         )
                         if disk_at and (
                             last_mem.get("ts", "") != disk_at.get("ts", "")
@@ -950,7 +967,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                     else:
                         # Disk has rows the window does not — reconcile by appending
                         # the missing tail to the slot and returning the union.
-                        fresh = disk_msgs[len(current_mem) :]
+                        fresh = disk_msgs[len(durable) :]
                         for msg in fresh:
                             role = msg.get("role", "assistant")
                             cls = msg.get("cls") or default_row_cls(role)
@@ -981,6 +998,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         slot._resumed_count = len(slot.messages)
                         slot._disk_window_len = len(slot.messages)
                         slot._dirty = False
+                        # The last save may have kept these rows as another writer's
+                        # lines and cached them; drop that cache so the next save
+                        # matches them against the window instead of writing them twice.
+                        slot._frozen_prefix_cache = None
                         # Use the full disk corpus (which includes the prefix
                         # plus the reconciled tail) rather than slot.messages,
                         # because slot.append may have trimmed the head under
@@ -1359,6 +1380,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admission_pending
 
     admission_queued = admission_pending(key)
+    background_queued = bool(slot._background_waits)
     # A turn another path runs on this slot's linked session (the Slack thread a
     # channel-born tab is bound to) has no task here but IS in flight: the same
     # read the slots summary makes, so the open pane and the sidebar agree and
@@ -1385,6 +1407,9 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # session waits on something only the full chat shows.
     full_chat_waits = slot._full_chat_waits
     needs_full_chat = full_chat_waits(key) is True if full_chat_waits is not None else False
+    # Whether that wait is only an MCP question, which ChatEmbed draws read-only and
+    # names in its own words.
+    question_only = needs_full_chat and waits_on_question_only(state, slot)
     # The work the session still owns, the closed list ``session_status`` reports:
     # a turn can end while its sub-agents run, so ``running`` alone reads idle for
     # a session that will still report back. An in-memory read, on the loop like
@@ -1445,6 +1470,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     cursor_bytes = cursor_mode and request.query.get("page_bytes") == "1"
     paged = not cursor_mode and (limit_raw is not None or before_raw is not None)
     use_memo, fill = wire_render.plan_read(memo_scope)
+    # ``crew_chat_id=1``: the slot's Crew API chat id, for the machine owner alone.
+    from kiro_crew.dashboard.crew_api_slot_chat_id import slot_detail_field
+
+    crew_chat_field = await slot_detail_field(request, state, name)
 
     def _render(live_child: str) -> str:
         # Off-loop on purpose. Rendering applies a regex-heavy redaction
@@ -1553,13 +1582,16 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 # started yet (``shared_crew.admission_entry.admission_pending``).
                 "running": running,
                 "admission_queued": admission_queued,
+                "background_queued": background_queued,
                 **turn_identity,
                 "stopping": stopping,
                 "stop_state": stop_state,
                 "stop_declined": stop_declined,
                 "needs_full_chat": needs_full_chat,
+                **({"full_chat_question_only": True} if question_only else {}),
                 "activity": activity,
                 **({"thinking": _redact_for_display(live_thinking)} if live_thinking else {}),
+                **crew_chat_field,
             }
         )
         tail = json.dumps(
@@ -1598,6 +1630,14 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         except Exception:
             logger.warning("slot-detail render/encode failed for %s", slot.key, exc_info=True)
             return history_corpus_unreadable()
+    if identity:
+        from kiro_crew.dashboard.desktop_agent_sessions import slot_identity
+
+        # Asked once all is read: the session can close, or its key show another
+        # conversation, meanwhile.
+        if state._slots.get(name) is not slot or slot_identity(slot) != identity:
+            return slot_not_found()
+        _note_owner_focus(request, state, name)
     if fill:
         wire_render.schedule_fill(
             memo_scope, messages, running, live_child=live_child, workspace=workspace

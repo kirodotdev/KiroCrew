@@ -818,8 +818,14 @@ def _doctor_dropped_mcp_servers(issues: list[str]) -> None:
     session ever starts it; the record it keeps (``mcp_dropped_servers``) is the
     only place outside the log that says so. Each is an issue: config lists a
     server the host cannot run.
+
+    A server some MCP scope switches off now is left out, as the MCP page leaves out
+    its note (``mcp_probe._annotate_agent_drops``): a toggle runs no rebuild, so the
+    record can predate the switch, and a rebuild records no switched-off server.
     """
+    from kiro_crew.mcp_cleanup import mcp_scope_muted_aliases
     from kiro_crew.mcp_dropped_servers import load_dropped
+    from kiro_crew.mcp_utils import mcp_server_alias
 
     try:
         dropped = load_dropped()
@@ -827,6 +833,14 @@ def _doctor_dropped_mcp_servers(issues: list[str]) -> None:
         return
     if not dropped:
         print("  mcp servers: ✅ the latest default-agent rebuild dropped no server")
+        return
+    muted = mcp_scope_muted_aliases()
+    dropped = {name: rec for name, rec in dropped.items() if mcp_server_alias(name) not in muted}
+    if not dropped:
+        print(
+            "  mcp servers: ✅ every server the latest default-agent rebuild dropped "
+            "is switched off"
+        )
         return
     for name, rec in sorted(dropped.items()):
         print(

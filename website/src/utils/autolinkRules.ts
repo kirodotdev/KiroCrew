@@ -15,6 +15,7 @@
  */
 import { reportSeamCollision } from '../apps/seamCollision'
 import { safeHttpUrl } from '../lib/safeUrl'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export interface AutolinkRule {
   /** Stable key for de-dup across re-entrant registration (e.g. HMR). */
@@ -145,6 +146,14 @@ export function registerAutolinkRules(rules: AutolinkRule[]): void {
     }
     AUTOLINK_RULES.push({ ...r, pattern, href })
   }
+  rulesGeneration++
+}
+
+/** Moves on every change to the rule set, so a cached parse made under older
+ *  rules is not reused (components/markdown/parseCache.ts). */
+let rulesGeneration = 0
+export function autolinkRulesGeneration(): number {
+  return rulesGeneration
 }
 
 /** All registered rules, in registration order (earlier rules win an overlap). */
@@ -156,6 +165,7 @@ export function getAutolinkRules(): readonly AutolinkRule[] {
 export function resetAutolinkRulesForTest(): void {
   AUTOLINK_RULES.length = 0
   CONFIG_RULES.length = 0
+  rulesGeneration++
 }
 
 /* ── Operator-config rules (dashboard.link_patterns) ──────────────────────── */
@@ -556,6 +566,7 @@ function exceedsScanBudget(pattern: RegExp): boolean {
  * seam-collision report would only turn a typo into alarm noise.
  */
 export function setConfigAutolinkRules(rules: Array<{ pattern: string; url: string }>): void {
+  rulesGeneration++
   CONFIG_RULES.length = 0
   for (let i = 0; i < rules.length; i++) {
     const entry = rules[i]
@@ -712,6 +723,14 @@ export function setConfigScanBudgetForTest(ms?: number): void {
   configBudgetPerDocMs = ms ?? CONFIG_SCAN_BUDGET_MS
   configBudgetLeftMs = configBudgetPerDocMs
 }
+
+/** Test seam: no rules, no remembered refusals and the default scan budget, as at load. */
+export function __resetAutolinkRulesForTests(): void {
+  resetAutolinkRulesForTest()
+  REFUSAL_MEMO.clear()
+  setConfigScanBudgetForTest()
+}
+registerModuleStateReset(__resetAutolinkRulesForTests)
 
 /**
  * Resolve a WHOLE string against the OPERATOR-CONFIG rules: the entire text

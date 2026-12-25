@@ -76,7 +76,15 @@ crew members and is its one task board (the panel shows no **Dashboard** tab the
 and the Sessions list draws it as a crew card with a **Conductor
 mode** filter. Its crew members are listed there, not as rows of your list. To
 start every new chat in conductor mode, turn on **Settings → Chat → Sessions →
-Start New Chats in conductor mode** (off by default). The first time you open a
+Start New Chats in conductor mode** (off by default). For one chat of the other
+type, open the caret beside the sidebar's **New** button: under **New chat** it
+offers **New chat with conductor mode** while new chats start plain, and **New chat
+without conductor mode** while they start in conductor mode. The row is left out
+when your default agent is already a conductor and when new chats start Incognito
+or Temporary, where conductor mode cannot run. When your default folder is pinned
+to a conductor, the plain row's chat still starts in conductor mode, and a notice
+says to click **Conductor mode** in the composer before your first message to keep
+it plain. The first time you open a
 conductor mode chat, its side panel opens on the **Board**. To keep the panel
 closed instead, turn off **Settings → Chat → Side panel → Auto-Open Board in Side
 Panel** (on by default). Conductor mode used to be a Feature Preview; a switch for
@@ -89,8 +97,25 @@ that chat in conductor mode, on whichever agent `agent.crew_mode_agent` names, o
 of your Bots is refused rather than opened on another agent). If the dashboard
 tries to turn conductor mode on and is refused, the chat still opens as a plain
 chat and says so. The prompt is never
-sent for you: you read it and press Enter. A bookmark, a browser userscript or an
-issue page can build these links.
+sent for you: you read it and press Enter. Because whoever built the link chose the
+text, pressing Enter or Send on it opens a **Review this prompt** dialog first, and
+the message goes out only after you press **Submit**. The dialog shows the full
+prompt as plain text in a scrollable block, so you review what you confirm. **Submit**
+is not ready for half a second after the dialog appears, and again after you come back
+to the window, so a quick second click cannot send the prompt before you have read it.
+**Close** (or Escape) keeps the
+text in the box and sends nothing. The dialog appears for as long as the box holds
+text from the link, including after you edit it or reload the page, and ends once you
+submit or empty the box. Text you share into the installed dashboard from another app
+opens the same way and asks first too, and so does the prompt of a session link,
+`<dashboard>/chat?sid=<session key>&prefill=<URL-encoded prompt>`, which puts it in
+that existing chat's box. Text that reaches the box another way in the dashboard
+window (an app, the command bar) sends on the first press. When a popped-out chat
+has no dashboard window to hand that text to, it opens a new tab; if that tab starts
+a new chat, it uses a link of this kind, so the text asks first there as well, and
+text it hands to an existing chat sends on the first press, except from a Remote
+Crew's pop-out in the desktop app. A
+bookmark, a browser userscript or an issue page can build these links.
 
 The LTS edition does not offer conductor mode:
 
@@ -108,7 +133,7 @@ members stay out of your folders.
 
 ## Custom Agents
 
-Custom agents are JSON or markdown files in `~/.kiro/agents/` (or a project's `.kiro/agents/`). They define their own system prompt, tools, MCP servers, and permissions. To create, edit or delete your own custom agents in the app, open **Customize → Custom agents**: it lists every installed custom agent by origin, edits the ones you own (description, model, prompt, tools, skills), duplicates a package or built-in one into one you own, and refuses to delete a custom agent while a Bot, the default agent, a schedule, a chat folder's default agent, a webhook token or a private copy still uses it — the refusal lists them. Deleting on disk also works: remove the file from `~/.kiro/agents/`. A crew still bound to a deleted name does not break: kiro-cli cannot resolve the missing spec and falls back to the default agent spec for that session, so the crew keeps running — with the default prompt and tools instead of the deleted template's. Check a template's bindings and repoint them before removing the file so no crew silently changes behavior.
+Custom agents are JSON or markdown files in `~/.kiro/agents/` (or a project's `.kiro/agents/`). They define their own system prompt, tools, MCP servers, and permissions. To create, edit or delete your own custom agents in the app, open **Customize → Custom agents**: it lists every installed custom agent by origin, edits the ones you own (description, model, prompt, tools, skills), duplicates a package or built-in one into one you own, and refuses to delete a custom agent while a Bot, the default agent, the conductor-mode agent (`agent.crew_mode_agent`), a schedule, a chat folder's default agent, a webhook token or a private copy still uses it — the refusal lists them. Deleting on disk also works: remove the file from `~/.kiro/agents/`. A crew still bound to a deleted name does not break: kiro-cli cannot resolve the missing spec and falls back to the default agent spec for that session, so the crew keeps running — with the default prompt and tools instead of the deleted template's. Check a template's bindings and repoint them before removing the file so no crew silently changes behavior.
 
 ```json
 {
@@ -238,7 +263,9 @@ loads, so the agent is told to use Kiro Crew's own list instead. On Linux, the s
 starts.
 
 A server in a folder's project MCP file starts only after you allow that
-launch in that folder. A server you have not allowed there, or whose launch
+launch in that folder. A Claude Code chat also reads the `.mcp.json` of each
+folder above the chat's folder (your home folder's excepted), so a server there
+asks too and is allowed in its own folder. A server you have not allowed there, or whose launch
 changed, is held back when a chat starts, and the chat shows a card with the
 file, the launch and what changed. **Allow** the server **in this folder**
 records it and restarts the open chats; **Skip for this chat** keeps it held,

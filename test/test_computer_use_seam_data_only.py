@@ -1,12 +1,14 @@
 """The driver seam carries data, and no driver sets process-wide state.
 
-Every ``ComputerUseBackend`` member takes and returns scalars, tuples and frozen
-dataclasses from ``types.py`` whose fields are data too. So a driver never hands the
-gateway something that runs, the gateway hands a driver nothing it calls, and a later
-move of the drivers into a child process can carry each call as data. The one named
-exception is ``launch_app``'s ``permit`` and ``refuse_launched``: the caller's policy,
-which the driver applies to the resolved identity before the spawn and to the window
-once it appears, and which takes and returns data itself.
+Every ``ComputerUseBackend`` member takes and returns scalars, tuples, frozensets
+and frozen dataclasses whose fields are data too, from ``types.py`` or from a module
+of the package ``backend.py`` imports one from (``point_click.PointHit``, under
+``TYPE_CHECKING``). So a driver never hands the gateway something that runs, the
+gateway hands a driver nothing it calls, and a later move of the drivers into a child
+process can carry each call as data. The one named exception is ``launch_app``'s
+``permit`` and ``refuse_launched``: the caller's policy, which the driver applies to
+the resolved identity before the spawn and to the window once it appears, and which
+takes and returns data itself.
 
 The process-wide half is a source scan: no module of the package writes
 ``os.environ`` or calls a process-wide DPI setter. DPI awareness stays thread-scoped
@@ -35,9 +37,10 @@ from kiro_crew.testing import fake_computer_use
 _PACKAGE = Path(inspect.getfile(cu_types)).parent
 _BACKEND = _PACKAGE / "backend.py"
 _TYPES = _PACKAGE / "types.py"
+_PACKAGE_NAME = "kiro_crew.computer_use."
 
 #: Type names that carry data and nothing else.
-_SCALARS = frozenset({"str", "int", "float", "bool", "bytes", "tuple"})
+_SCALARS = frozenset({"str", "int", "float", "bool", "bytes", "tuple", "frozenset"})
 #: Every spelling of a callable annotation, and the one marker each leaves.
 _CALLABLE_SPELLINGS = frozenset({"Callable", "typing.Callable", "collections.abc.Callable"})
 _CALLABLE = "Callable"
@@ -68,12 +71,13 @@ def _is_frozen_dataclass(decorator: ast.expr) -> bool:
 
 
 class _Judge:
-    """Says which names in an annotation are not data, against one ``types`` module."""
+    """Says which names in an annotation are not data, against the modules records come from."""
 
-    def __init__(self, types_tree: ast.Module) -> None:
+    def __init__(self, *record_trees: ast.Module) -> None:
         self._records = {
             node.name: node
-            for node in types_tree.body
+            for tree in record_trees
+            for node in tree.body
             if isinstance(node, ast.ClassDef)
             and any(_is_frozen_dataclass(d) for d in node.decorator_list)
         }
@@ -147,11 +151,39 @@ def _seam_members(backend_tree: ast.Module) -> dict[str, list[tuple[str, "ast.ex
     return members
 
 
+def _annotation_imports(tree: ast.Module) -> Iterator[ast.stmt]:
+    """The module-level statements an annotation's names come from.
+
+    Those at module level, and those under a module-level ``if TYPE_CHECKING:``, where
+    ``backend.py`` keeps a record it names only in annotations so that importing the seam
+    does not load the record's module.
+    """
+    for node in tree.body:
+        if isinstance(node, ast.If) and _dotted(node.test) in {
+            "TYPE_CHECKING",
+            "typing.TYPE_CHECKING",
+        }:
+            yield from node.body
+        else:
+            yield node
+
+
+def _record_sources(backend_source: str) -> list[str]:
+    """``types.py`` and every package module ``backend.py`` imports an annotation's name from."""
+    paths = [_TYPES]
+    for node in _annotation_imports(ast.parse(backend_source)):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(_PACKAGE_NAME):
+            path = _PACKAGE / f"{node.module[len(_PACKAGE_NAME):]}.py"
+            if path.is_file() and path not in paths:
+                paths.append(path)
+    return [path.read_text(encoding="utf-8") for path in paths]
+
+
 def _behaviour_on_the_seam(
-    backend_source: str, types_source: str
+    backend_source: str, *record_sources: str
 ) -> dict[tuple[str, str], frozenset[str]]:
     """Every ``(member, parameter)`` of the seam whose type is not data, with why."""
-    judge = _Judge(ast.parse(types_source))
+    judge = _Judge(*(ast.parse(source) for source in record_sources))
     found: dict[tuple[str, str], frozenset[str]] = {}
     for member, pairs in _seam_members(ast.parse(backend_source)).items():
         for param, annotation in pairs:
@@ -162,10 +194,22 @@ def _behaviour_on_the_seam(
 
 
 def test_the_seam_carries_only_data_but_the_launch_policy() -> None:
-    found = _behaviour_on_the_seam(
-        _BACKEND.read_text(encoding="utf-8"), _TYPES.read_text(encoding="utf-8")
-    )
+    source = _BACKEND.read_text(encoding="utf-8")
+    found = _behaviour_on_the_seam(source, *_record_sources(source))
     assert found == {key: frozenset({_CALLABLE}) for key in _POLICY_CALLABLES}
+
+
+def test_a_record_from_another_package_module_is_judged_by_its_fields() -> None:
+    """``point_target`` returns ``point_click.PointHit``, which is not in ``types.py``."""
+    source = _BACKEND.read_text(encoding="utf-8")
+    assert len(_record_sources(source)) > 1
+    planted = "class ComputerUseBackend:\n    def a(self) -> Other: ...\n"
+    other = (
+        "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\n"
+        "class Other:\n    done: 'Callable[[], None]'\n"
+    )
+    assert _behaviour_on_the_seam(planted, _PLANTED_TYPES) == {("a", "return"): {"Other"}}
+    assert _behaviour_on_the_seam(planted, _PLANTED_TYPES, other) == {("a", "return"): {"Callable"}}
 
 
 def test_the_seam_scan_reads_every_member_the_drivers_implement() -> None:

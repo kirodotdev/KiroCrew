@@ -21,6 +21,7 @@ from kiro_crew.acp.client import (  # noqa: F401
     AcpAuthRequired,
     AcpClient,
     AcpError,
+    _claude_adapter_honours_setting_sources,
     _is_config_value_rejection,
     advertised_model_ids,
     catalog_row_would_drop,
@@ -98,7 +99,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_MODEL_AT_LAUNCH,
     ACP_BACKENDS_SESSION_EVICTION,
 )
-from kiro_crew.agent_sdk.capabilities import SessionCapabilities, capabilities_for
+from kiro_crew.agent_sdk.capabilities import SessionCapabilities, SubagentRun, capabilities_for
 from kiro_crew.agent_sdk.tool_search import (  # noqa: F401
     TOOL_SEARCH_DEFAULT_MIN_PCT,
     TOOL_SEARCH_DEFAULT_MIN_TOKENS,
@@ -179,6 +180,7 @@ class AcpProvider(LLMProvider):
         extra_env: dict[str, str] | None = None,
         acp_backend: str = "",
         harness_pin: str = "",
+        model_pin_scoped_out: str = "",
         effort_per_model: dict[str, str] | None = None,
         unbound_effort: str = "",
         inherited_effort: str = "",
@@ -198,6 +200,7 @@ class AcpProvider(LLMProvider):
         disposable_work_dir: bool = False,
         side_read_only: bool = False,
         include_memory: bool = True,
+        subagent_run: SubagentRun = "",
         clear_effort_overlay: bool = False,
     ) -> None:
         # An unrecognized backend would pass every ``_is_<backend>`` check and
@@ -232,6 +235,11 @@ class AcpProvider(LLMProvider):
             # keeps Claude Code's auto-memory out of it. Inert on kiro-cli.
             "include_memory": include_memory,
         }
+        if subagent_run:
+            # A sub-agent run; the claude client leaves out the built-ins it has no use
+            # for. Inert elsewhere. Only when set, so every other session's client is
+            # built with exactly the kwargs it always had.
+            kwargs["subagent_run"] = subagent_run
         if agent:
             kwargs["agent"] = agent
         self.member_context = member_context
@@ -265,6 +273,10 @@ class AcpProvider(LLMProvider):
         # The Bot pin the factory's selection used (``crewmate_harness.route_pin``),
         # for the runtimes this provider builds.
         self._harness_pin = harness_pin
+        # The caller's pin the factory's selection scoped out as another harness's
+        # model and did not hand on (``acp_model_selection``); kept here because the
+        # kiro runtime path replaces the client below.
+        self._model_pin_scoped_out = model_pin_scoped_out
         # Start-queue exit/entry callbacks, forwarded to BOTH ``runtime.spawn`` calls
         # (the first spawn and the resume-died respawn: the cold-start admission)
         # and to ``runtime.create_session`` on the fresh-session path
@@ -326,13 +338,16 @@ class AcpProvider(LLMProvider):
         # and bound to that model on every (re)start (``_bind_unbound_effort``).
         self._unbound_effort: str = unbound_effort or ""
         self._unbound_effort_drop_logged: bool = False
-        # Whether this start already pushed its effort right after its model
-        # write was answered (``kas_start_pin``); ``start`` then skips its own push.
+        # Whether a KAS start's early pin task holds this start's effort: it pushes it
+        # once the model's answer lands (``kas_start_pin``); ``start`` then skips its own push.
         self._start_effort_applied: bool = False
         # The crew/role/chat level a session with no slot pick resolves to,
         # carried only for a harness that clears effort live (the factory's
         # ``inherited_effort``): such a clear must land where a cold start does.
         self._inherited_effort: str = inherited_effort or ""
+        # The process ``apply_turn_effort`` last pushed a turn-kind level to.
+        self._turn_effort_client: Any = None
+        self._turn_effort_restore: str = ""
         self._effort_defaults = effort_defaults
         # The spelling the factory keyed ``effort_per_model`` under.
         self._configured_model: str = model or ""
@@ -359,6 +374,11 @@ class AcpProvider(LLMProvider):
         # A Default the slot recorded with no live clear: the first start removes
         # this model's level from that file (``_clear_default_overlay_entry``).
         self._effort_overlay_clear_pending = bool(clear_effort_overlay)
+        # An effort overlay write was refused because the file, or its rewrite,
+        # passes the size ceiling, and no write has landed since. The file was
+        # left as it was and does not hold the level, so it is pushed live
+        # instead (``change_effort``, ``_apply_initial_effort``).
+        self._effort_overlay_too_large = False
 
     @property
     def client(self) -> AcpClient:
@@ -452,6 +472,18 @@ class AcpProvider(LLMProvider):
         return value if isinstance(value, str) else ""
 
     @property
+    def model_pin_scoped_out(self) -> str:
+        """A pin this session's start scoped out as another harness's model, or ``""``.
+
+        The factory's selection records the caller's pin it fell past; a launch
+        that takes its model as an argument (Strands) records one it left off
+        the command line on the client. Read by a sub-agent spawn, which fails
+        rather than run its own pin's fallback.
+        """
+        value = self._model_pin_scoped_out or getattr(self._client, "model_pin_scoped_out", "")
+        return value if isinstance(value, str) else ""
+
+    @property
     def model_pin_partial(self) -> str:
         """The bare model a ``<model>[<effort>]`` pin landed as, or ``""``.
 
@@ -505,6 +537,20 @@ class AcpProvider(LLMProvider):
         else:
             model = str(getattr(client, "_resolved_model_id", "") or "").strip()
         return "" if model == DEFAULT_MODEL else model
+
+    @property
+    def reported_effort(self) -> str | None:
+        """Read confirmed effort without inferring it from a pin or requested level."""
+        from kiro_crew.dashboard.chat_persistence import cap_effort_capability_levels
+
+        # The one reader of the option's advertised ``currentValue``.
+        value = _acp_model_effort._running_effort(
+            self, effort_config_option_id(self._client.backend)
+        )
+        if value in ("", "auto", "default"):
+            return None
+        accepted = cap_effort_capability_levels([value], source="reported")
+        return accepted[0] if accepted else None
 
     @property
     def _effort_model(self) -> str:
@@ -582,7 +628,11 @@ class AcpProvider(LLMProvider):
         from kiro_crew.agent_sdk.backends import known_limitation_issue
 
         backend = str(getattr(self._client, "backend", "") or "")
-        return known_limitation_issue(backend, getattr(self._client, "acp_config_options", None))
+        return known_limitation_issue(
+            backend,
+            getattr(self._client, "acp_config_options", None),
+            str(getattr(self._client, "agent_version", "") or ""),
+        )
 
     @property
     def agent_prompt_upgrade_notice(self) -> str:
@@ -607,10 +657,17 @@ class AcpProvider(LLMProvider):
         return notice if isinstance(notice, str) else ""
 
     @property
-    def engine_fallback_notice(self) -> str:
-        """The notice that this chat runs on kiro-cli because the build default's
-        first move to Kiro Crew's engine failed, else ``""``. Recorded at the start."""
-        notice = getattr(self._client, "kas_engine_fallback_notice", "")
+    def listed_model_notice(self) -> str:
+        """The notice naming the model this claude session took from the user's enforced
+        list because Claude refused the chat's own, else ``""``, as when a pin applied
+        after the start moved the session off it. Kept on the per-chat client, or on the
+        session's harness state on the shared runtime."""
+        shared = getattr(self._client, "_harness_state_text", None)
+        own = getattr(self._client, "listed_model_notice", None)
+        served = self.served_model
+        if callable(shared):
+            return shared("listed_model_notice", served=served)
+        notice = own(served) if callable(own) else ""
         return notice if isinstance(notice, str) else ""
 
     @property
@@ -646,6 +703,24 @@ class AcpProvider(LLMProvider):
             after = started_without_own_notice(failures, notice)
             notice = "\n\n".join(n for n in (notice, after) if n)
         return notice
+
+    @property
+    def withheld_notice_names_refusal(self) -> bool:
+        """Whether a line of ``withheld_credentials_notice`` says a tool, or a setting a
+        tool server needs, was refused or withheld from the agent: as the session start
+        found, or because the start dropped Crew's own servers."""
+        if getattr(self._client, "kas_notice_names_refusal", False) is True:
+            return True
+        # What that property adds to the recorded text is the dropped servers' part.
+        recorded = getattr(self._client, "kas_withheld_credentials_notice", "")
+        return self.withheld_credentials_notice != (recorded if isinstance(recorded, str) else "")
+
+    @property
+    def shell_refused_notice(self) -> str:
+        """The part of that notice saying the agent's own file refuses every shell
+        command, else ``""``. Recorded when the session was created, not on a load."""
+        notice = getattr(self._client, "shell_refused_notice", "")
+        return notice if isinstance(notice, str) else ""
 
     @property
     def zero_tool_ban_notice(self) -> str:
@@ -742,6 +817,12 @@ class AcpProvider(LLMProvider):
         """The agent batch this session registered with KAS, or ``None`` with no batch."""
         value = getattr(self._client, "kas_registered_agents", None)
         return value if isinstance(value, list) else None
+
+    @property
+    def kas_auto_judged_ids(self) -> list[str]:
+        """The ids a KAS session judges ``auto`` by; ``[]`` with none known or another client."""
+        value = getattr(self._client, "kas_auto_judged_ids", None)
+        return value if isinstance(value, list) else []
 
     @property
     def kas_active_mode_id(self) -> str:
@@ -1152,7 +1233,22 @@ class AcpProvider(LLMProvider):
     def native_context_documents(self) -> dict[str, str]:
         if isinstance(self._client, AcpSessionProvider):
             return self._client.native_context_documents
-        return {}
+        # A direct client's own record: the agent prompt its envelope carried, for
+        # the agent the client runs now, so a switched agent keeps its own block, and
+        # what the history of a restored session shows of it.
+        from kiro_crew import session_head
+        from kiro_crew.acp.claude_spec_prompt import native_prompt_key
+
+        recorded = getattr(self._client, "_harness_native_documents", None) or {}
+        keys = (
+            native_prompt_key(str(getattr(self._client, "_agent", "") or "")),
+            session_head.HISTORY_PROMPT_KEY,
+            session_head.HISTORY_AGENT_KEY,
+        )
+        documents = {key: recorded[key] for key in keys if key in recorded}
+        if getattr(self._client, "_resumed", False) is True:
+            session_head.mark_restored(documents)
+        return documents
 
     @property
     def session_head_held(self) -> bool:
@@ -1161,9 +1257,47 @@ class AcpProvider(LLMProvider):
 
     @property
     def loads_project_memory(self) -> bool:
-        # Only the direct client records what its envelope sent; a shared-runtime
-        # session carries no such record, so Crew keeps its copy there.
-        return isinstance(self._client, AcpClient) and self._client.loads_project_memory
+        # The direct client records what its envelope sent; a shared-runtime session
+        # keeps that record on its harness state (a Claude session's, else none).
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            return bool(client._harness_state_text("project_memory_source"))
+        return isinstance(client, AcpClient) and client.loads_project_memory
+
+    @property
+    def user_memory_loaded(self) -> frozenset[str]:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            process: AcpClient | AcpRuntime = client._runtime
+            stamps = client._harness_state_text("user_memory_stamps")
+            loaded = frozenset(stamps.split("\0")) if stamps else frozenset()
+        elif isinstance(client, AcpClient):
+            process, loaded = client, client.user_memory_loaded
+        else:
+            return frozenset()
+        # A process with folders of its own hidden may not read the files Crew reads, and an
+        # adapter below the floor can bring a Claude Code that loads no user rules.
+        if process._sandbox_hidden_dirs or not _claude_adapter_honours_setting_sources(
+            process._agent_version
+        ):
+            return frozenset()
+        return loaded
+
+    @property
+    def local_memory_held(self) -> bool | None:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            state = client._harness_state_text("local_memory_state")
+            return {"held": True, "loaded": False}.get(state)
+        return client.local_memory_held if isinstance(client, AcpClient) else None
+
+    def project_settings_excluded(self) -> bool:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            # The shared runtime keeps the per-chat client's state on its harness state.
+            return bool(client._harness_state_text("project_settings_excluded_cause"))
+        read = getattr(client, "project_settings_excluded_cause", None)
+        return callable(read) and bool(read())
 
     def note_user_message(self, text: str) -> None:
         # Only the shared runtime's session starts a KAS sign-in; the direct
@@ -1342,6 +1476,18 @@ class AcpProvider(LLMProvider):
             return None
         return await call(command, params)
 
+    async def kas_job_call(
+        self, method: str, params: dict[str, Any], timeout: float
+    ) -> dict[str, Any] | None:
+        """The inner client's KAS job client method (``_kiro/job/*``), or None.
+
+        Only the session provider (KAS through the shared runtime) carries one.
+        """
+        call = getattr(self._client, "kas_job_call", None)
+        if call is None:
+            return None
+        return await call(method, params, timeout)
+
     async def new_conversation(self) -> None:
         """Clean-slate reset on the SAME warm process (no cold start).
 
@@ -1351,10 +1497,11 @@ class AcpProvider(LLMProvider):
         across independent tasks without leaking context between them. A member of
         ``ACP_BACKENDS_ACP_RUNTIME`` gets ``AcpSessionProvider`` as ``self._client``
         from ``start()``; any other backend keeps its own ``AcpClient``, whose reset
-        runs only for a member of ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION`` (claude).
+        runs only for a member of ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION``.
         On that arm the steps ``start()`` runs after the client is ready follow: the
-        resolved effort, and, for a session that keeps no transcript, the deletion of
-        the replaced session's files, as ``shutdown`` deletes them.
+        unpinned level's bind and the resolved effort, and, for a session that keeps no
+        transcript, the deletion of the replaced session's files, as ``shutdown``
+        deletes them.
 
         Every other backend on its own ``AcpClient`` raises ``NotImplementedError``
         naming it, and the caller falls back to killing and respawning the process
@@ -1369,6 +1516,7 @@ class AcpProvider(LLMProvider):
                 # that ended its process, no other id names it for ``shutdown``.
                 if self.session_id != replaced and self.memory_mode != "persistent":
                     await self.cleanup_session(replaced)
+            await self._bind_unbound_effort()
             await self._apply_initial_effort()
             return
         if isinstance(self._client, AcpSessionProvider):
@@ -1388,6 +1536,7 @@ class AcpProvider(LLMProvider):
                 channel_id=self._owning_channel_id() or "",
             )
             self.essential_delivery.invalidate()
+            await self._bind_unbound_effort()
             await self._apply_initial_effort()
             return
         await self._client.new_conversation()
@@ -1597,6 +1746,7 @@ class AcpProvider(LLMProvider):
     _set_effort_config_option = _acp_model_effort._set_effort_config_option
     change_effort = _acp_model_effort.change_effort
     reapply_live_effort = _acp_model_effort.reapply_live_effort
+    apply_turn_effort = _acp_model_effort.apply_turn_effort
     set_model = _acp_model_effort.set_model
     clear_effort = _acp_model_effort.clear_effort
     forget_effort = _acp_model_effort.forget_effort
@@ -1632,10 +1782,12 @@ class AcpProvider(LLMProvider):
     watch_agent_turns = _acp_turns.watch_agent_turns
     agent_turn_pending = _acp_turns.agent_turn_pending
     stream_unsolicited = _acp_turns.stream_unsolicited
+    stream_observe = _acp_turns.stream_observe
     compact = _acp_turns.compact
     cancel = _acp_turns.cancel
     steer = _acp_turns.steer
     _inline_turn_finished_cleanly = _acp_turns._inline_turn_finished_cleanly
+    take_compaction_verdict = _acp_turns.take_compaction_verdict
     wait_for_compaction = _acp_turns.wait_for_compaction
 
 

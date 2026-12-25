@@ -4,7 +4,7 @@ Pins the record a planned restart writes and the next boot reads once: the boot
 resumes the chats it names through ``start_resume_all`` and clears it, a Bot thread
 (slot mode ``member``) among them, with no resumed turn counted as one the person
 sent; a record older than a restart takes, an empty record and a crash boot with no
-record resume nothing; a recorded chat the run refuses is reported by its code; and
+record resume nothing, and a too-old record that names chats is logged; a recorded chat the run refuses is reported by its code; and
 the dashboard boot schedules the pass once ready, never awaiting it.
 """
 
@@ -13,6 +13,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -25,6 +27,7 @@ from chat_test_helpers import _make_state
 from kiro_crew.dashboard import chat_handlers as ch
 from kiro_crew.dashboard import chat_resume_all as mod
 from kiro_crew.dashboard.chat_utils import _MANUAL_RESUME_MSG
+from kiro_crew.testing.clock import ManualClock
 
 
 def _record(monkeypatch, tmp_path, names: list[str] | None) -> Path:
@@ -105,6 +108,32 @@ def test_a_planned_restart_resumes_a_bot_thread_it_recorded_once(tmp_path, dispa
     assert dispatched.started.await_count == 2
 
 
+def test_a_planned_restart_resumes_a_crew_mode_worker_with_its_conductor(
+    tmp_path, dispatched, monkeypatch
+):
+    """A worker chat the restart cut resumes by itself, in the recorded order.
+
+    The Resume-all button leaves a listed conductor's worker to its conductor
+    (``crew_mode``); the gateway's own restart resume owns every chat it cut.
+    """
+    _lineage_from_these_slots(monkeypatch)
+    state = _make_state(tmp_path)
+    _interrupted(state.get_or_create_slot("conductor"))
+    _interrupted(state.get_or_create_slot("worker"))
+    monkeypatch.setattr(mod, "_crew_roots", lambda _state: {"worker": "conductor"})
+    path = _record(monkeypatch, tmp_path, ["worker", "conductor"])
+
+    # The button still leaves the worker with its conductor.
+    assert [name for name, _ in mod.collect_interrupted_idle(state, crew_mode=True)] == [
+        "conductor"
+    ]
+    ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
+
+    assert outcome["resumed"] == ["worker", "conductor"]
+    assert dispatched.started.await_count == 2
+    assert not path.exists()
+
+
 def test_a_planned_restart_resumes_no_chat_as_a_turn_the_person_sent(
     tmp_path, dispatched, monkeypatch
 ):
@@ -129,11 +158,11 @@ def test_a_planned_restart_resumes_no_chat_as_a_turn_the_person_sent(
         assert entry.get("_directive_user_origin") is not True, slot.key
 
 
-def test_a_planned_restart_resumes_a_bot_threads_workers_but_not_a_listed_roots(
+def test_a_planned_restart_resumes_a_bot_threads_workers_and_a_listed_roots(
     tmp_path, dispatched, monkeypatch
 ):
-    """A session a Bot thread dispatched resumes beside the Bot thread. A Crew
-    Mode worker whose root is listed is still left to its conductor."""
+    """A session a Bot thread dispatched resumes beside the Bot thread, and a Crew
+    Mode worker whose root is listed resumes too: nothing else wakes it."""
     _lineage_from_these_slots(monkeypatch)
     state = _make_state(tmp_path)
     state.get_or_create_slot("dm").mode = "member"
@@ -148,8 +177,8 @@ def test_a_planned_restart_resumes_a_bot_threads_workers_but_not_a_listed_roots(
 
     ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
 
-    assert sorted(outcome["resumed"]) == ["bot-worker", "conductor", "dm"]
-    assert list(crew_worker._queue) == []
+    assert sorted(outcome["resumed"]) == ["bot-worker", "conductor", "crew-worker", "dm"]
+    assert [e["content"] for e in crew_worker._queue] == [_MANUAL_RESUME_MSG]
 
 
 def _approval_pending(state, slot) -> None:
@@ -220,6 +249,40 @@ def test_a_record_left_by_a_restart_that_never_happened_resumes_nothing(
 
     assert _boot(state).call_args_list == []
     dispatched.started.assert_not_awaited()
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    ("record", "age_min", "resumed", "warned"),
+    [
+        (b'["cut-a", "cut-b"]', 31, [], True),
+        (b'["cut-a", "cut-b"]', 29, ["cut-a", "cut-b"], False),
+        (b"[]", 31, [], False),
+    ],
+    ids=["too-old", "fresh", "too-old-and-empty"],
+)
+def test_a_record_too_old_to_resume_logs_its_age_and_how_many_chats_it_named(
+    tmp_path, monkeypatch, caplog, record, age_min, resumed, warned
+):
+    """Without the line, the chats stay interrupted and nothing in the log says why."""
+    from kiro_crew.dashboard import restart_resume
+
+    path = _record(monkeypatch, tmp_path, None)
+    path.write_bytes(record)
+    clock = ManualClock()
+    clock.install(monkeypatch, restart_resume)
+    then = clock.time() - age_min * 60
+    os.utime(path, (then, then))
+
+    with caplog.at_level(logging.WARNING, logger=restart_resume.__name__):
+        assert restart_resume.take_intent_ordered() == resumed
+
+    lines = [r.getMessage() for r in caplog.records if r.name == restart_resume.__name__]
+    expected = (
+        "Resume after restart: 2 chat(s) not resumed: the restart's record is "
+        "31 min old, over the 30 min limit"
+    )
+    assert lines == ([expected] if warned else [])
     assert not path.exists()
 
 

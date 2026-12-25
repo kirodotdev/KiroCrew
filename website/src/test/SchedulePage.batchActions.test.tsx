@@ -294,6 +294,18 @@ describe('SchedulePage batch actions', () => {
     expect(await screen.findByText('Resume: 1 of 1 job failed (not your job). Failed jobs stay selected.')).toBeInTheDocument()
   })
 
+  it('counts a pause answered ok: false (the job is gone) as a failure, and ok: true as done', async () => {
+    const api = await renderChecked(['Alpha job', 'Gamma job'])
+    vi.mocked(api).toggleCron.mockImplementation(async (id: string) => ({ ok: id !== 'c' }))
+    openMenu()
+    fireEvent.click(menuItem('Pause'))
+    expect(await screen.findByText('Pause: 1 of 2 jobs failed. Failed jobs stay selected.')).toBeInTheDocument()
+    const rowCheckbox = (name: string) =>
+      within(screen.getByText(name).closest('tr') as HTMLElement).getByRole('checkbox')
+    expect(rowCheckbox('Gamma job')).toBeChecked()
+    expect(rowCheckbox('Alpha job')).not.toBeChecked()
+  })
+
   it('omits the reason when the failure carries none', async () => {
     const api = await renderChecked(['Alpha job', 'Gamma job'])
     vi.mocked(api).toggleCron.mockImplementation(async (id: string) => {

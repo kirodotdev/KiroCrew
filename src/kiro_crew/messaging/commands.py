@@ -49,7 +49,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CONTEXT_RECYCLE,
@@ -67,6 +67,7 @@ from kiro_crew.cron import (
     never_fires,
 )
 from kiro_crew.cron_inflight import running_note, running_since_by_job
+from kiro_crew.cron_service.model import held_for_usage_limit
 from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE,
@@ -80,7 +81,13 @@ from kiro_crew.messaging.empty_turn_copy import (
 from kiro_crew.messaging.queue_drain import entries_queued_by
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface, short
 from kiro_crew.messaging.turn_bracket import arm_cancelled_turn
-from kiro_crew.safety_override import describe_grant_lifetime, safety_override
+from kiro_crew.safety_override import (
+    ARM_POLICY_DENIED_TEXT,
+    ARM_REFUSED_TEXT,
+    describe_grant_lifetime,
+    safety_override,
+    yolo_policy_permits,
+)
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
 from kiro_crew.session_lifecycle import (
@@ -99,6 +106,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, no runtime import edge
     from kiro_crew.taskrunner import TaskRunner
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 # ── /stop (hard cancel) ──────────────────────────────────────────────────────
@@ -345,6 +354,17 @@ def is_channel_owner(
     return named in {v for v in map(_norm, identities) if v}
 
 
+def channel_owner(allowed: Iterable[_T], *, owner: object) -> _T | None:
+    """The allow-listed identity :func:`is_channel_owner` names, or ``None``.
+
+    For a surface that keeps the owner as one id (session resume): the owner
+    setting picks among the admitted identities and never admits anyone, so a
+    named owner who is not on *allowed* leaves nobody.
+    """
+    roster = list(allowed)
+    return next((a for a in roster if is_channel_owner((a,), owner=owner, allowed=roster)), None)
+
+
 async def run_yolo_command(
     arg: str,
     *,
@@ -405,7 +425,7 @@ async def run_yolo_command(
                 f"{YOLO_SCOPE_NOTE} Denied-by-policy tools are still blocked."
             )
         else:
-            reply = "❌ Couldn't turn YOLO on (audit system unavailable)."
+            reply = ARM_REFUSED_TEXT if yolo_policy_permits() else ARM_POLICY_DENIED_TEXT
             outcome = "denied"
     elif action == YOLO_OFF:
         from kiro_crew import kept_grants
@@ -1119,6 +1139,8 @@ def _cron_list(cron_service: "CronService | Any", running: dict[str, float]) -> 
         last = ""
         if job.last_status == "ok":
             last = " ✓"
+        elif held_for_usage_limit(job.last_status, getattr(job, "last_error_kind", "")):
+            last = " ⏳"
         elif job.last_status == "error":
             last = " ❌"
         started = running.get(job.id)

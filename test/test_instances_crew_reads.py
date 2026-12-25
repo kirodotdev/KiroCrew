@@ -92,13 +92,21 @@ class TestCrewScopedSessionReads(CrewReadsCase):
         reg = self._reg(tmp_path)
         reg.add(name="CD", ssh_host="cd-1-alias", instance_id="cd-1")
         body = json.dumps(
-            {"sessions": [{"key": "s1", "title": "T", "agent": "kiro", "messages": 4}]}
+            {
+                "sessions": [
+                    {"key": "s1", "title": "T", "agent": "kiro", "messages": 4, "size_bytes": 812},
+                    {"key": "s2", "size_bytes": True},
+                    {"key": "s3", "size_bytes": -5},
+                ]
+            }
         ).encode()
         state = _State(reg, self._mgr_with(list_body=body))
         r = asyncio.run(handlers.api_crew_sessions_list(self._internal_req(state, crew="cd-1")))
         assert r.status == 200
         rows = _body(r)["sessions"]
         assert rows[0]["key"] == "s1" and rows[0]["messages"] == 4
+        assert rows[0]["size_bytes"] == 812
+        assert "size_bytes" not in rows[1] and "size_bytes" not in rows[2]
 
     def test_read_returns_tail_capped_messages(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard import handlers_instances as handlers

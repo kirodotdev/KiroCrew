@@ -599,6 +599,12 @@ class TaskRunner:
             raise ValueError("Cannot retry a running task")
         if run.status in ("cancelling", "pausing"):
             raise ValueError("Cannot retry while cancel is in progress")
+        if (
+            not isinstance(from_task, int)
+            or isinstance(from_task, bool)
+            or (run.tasks and not any(t.index >= from_task and not t.superseded for t in run.tasks))
+        ):
+            raise ValueError(f"No runnable step at or after {from_task!r}")
         # The status flips terminal BEFORE the prior run's finally-block
         # finishes -- git finalize (which removes the worktree) runs after
         # the terminal status is persisted. A retry accepted in that window
@@ -669,10 +675,14 @@ class TaskRunner:
 
         async def _retry() -> None:
             watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+            # Pessimistic until the worktree is vouched for, as in execute_plan:
+            # finalize() force-removes run.worktree_path.
+            workspace_lost = bool(run.branch_name)
             try:
                 await self._workflow_rebind(run)
                 if not await self._ensure_resumable_workspace(run, "retry"):
                     return
+                workspace_lost = False
                 await self._notify("Retrying", f"From task {from_task}", run=run)
                 await self._taskq_begin_run(run)
                 watchdog_task = asyncio.create_task(self._watchdog_loop(run))
@@ -731,7 +741,14 @@ class TaskRunner:
                         save_progress(run)
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
+                        if run.branch_name and not workspace_lost:
+                            try:
+                                await git_coord.finalize(run)
+                            except Exception:
+                                logger.debug("Git finalize failed", exc_info=True)
                         await self._workflow_finalize(run)
+                        if self._consolidator:
+                            self._consolidator.maybe_consolidate(history_key)
                 finally:
                     if watchdog_task and not watchdog_task.done():
                         watchdog_task.cancel()

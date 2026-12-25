@@ -6,15 +6,6 @@ import type { SettingEntry } from './settingsTypes'
 export const SETTINGS_REGISTRY: SettingEntry[] = 
 [
   {
-    "id": "about.install-app-updates-automatically",
-    "label": "Install app updates automatically",
-    "labelKey": "pages.settings.aboutPanel.install_app_updates_automatically",
-    "description": "Downloads in the background and installs when you quit the app.",
-    "tab": "about",
-    "type": "toggle",
-    "occurrence": 1
-  },
-  {
     "id": "about.release-notes",
     "labelKey": "pages.settings.releases.section_label",
     "tab": "about",
@@ -54,14 +45,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Update channel"
   },
   {
-    "id": "about.update-the-gateway-automatically",
-    "label": "Update the gateway automatically",
-    "labelKey": "pages.settings.aboutPanel.automatic_updates",
-    "hint": "Downloads updates. They take effect when you restart Kiro Crew.",
+    "id": "about.update-overnight",
+    "label": "Update overnight",
+    "labelKey": "pages.settings.aboutPanel.overnight_update",
+    "hint": "When an update is ready, Kiro Crew restarts onto it shortly after midnight in your time zone. Chats that were running pick up where they stopped, and every chat keeps its settings. When off, updates wait for you to restart.",
     "tab": "about",
     "type": "toggle",
     "occurrence": 1,
-    "configKey": "auto_update"
+    "configKey": "overnight_update"
   },
   {
     "id": "about.version",
@@ -113,17 +104,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.max_subagents",
     "settingId": "agent.max-concurrent-subagents",
     "label": "Max Concurrent Subagents"
-  },
-  {
-    "id": "agent.max-turns-per-subagent",
-    "labelKey": "pages.overview.kiroCrewCfgTab.max_turns_per_subagent",
-    "tab": "agent",
-    "type": "input",
-    "occurrence": 1,
-    "configKey": "agent.subagent_max_turns",
-    "settingId": "agent.max-turns-per-subagent",
-    "label": "Max Turns per Subagent",
-    "description": "How many tool calls one subagent may make before it stops. A turn is one tool call (1–1000). Default: 1000."
   },
   {
     "id": "agent.model-strands",
@@ -443,7 +423,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Code channels (Slack)",
     "labelKey": "pages.settings.slackPanel.slackCode.code_channels",
     "labelSuffix": "Slack",
-    "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 6 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
+    "description": "On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name. Your Slack app gets 7 permissions for this. Off: nothing changes, and you can remove the permissions in Slack later. Slack is rolling code channels out gradually, so your workspace may not have them yet.",
     "tab": "channels",
     "type": "toggle",
     "occurrence": 1,
@@ -1241,23 +1221,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.folder_suggestions_auto_apply"
   },
   {
-    "id": "chat.approval-mode-for-new-chats",
-    "label": "Approval Mode for New Chats",
-    "labelKey": "pages.settings.chatPanel.default_approval_mode",
-    "hint": "Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
-    "tab": "chat",
-    "type": "select",
-    "occurrence": 1,
-    "params": {
-      "sub": "sessions"
-    },
-    "configKey": "dashboard.default_approval_mode"
-  },
-  {
     "id": "chat.auto-compact-threshold",
     "label": "Auto-Compact Threshold",
     "labelKey": "pages.settings.chatPanel.auto_compact_threshold",
-    "hint": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to KAS sessions, which compact on their own.",
+    "hint": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to Kiro Agent sessions, which compact on their own.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,
@@ -1330,6 +1297,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.click-active-session-to-open-and-close-side-panel",
+    "label": "Click Active Session to Open and Close Side Panel",
+    "labelKey": "pages.settings.chatPanel.side_panel_reclick",
+    "hint": "On a desktop, a click on the session that is already open in the session list opens and closes the side panel. Turn this off to stop it; the panel button and keyboard shortcut still work.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sidepanel"
+    }
+  },
+  {
     "id": "chat.color-the-thread-header",
     "label": "Color the thread header",
     "labelKey": "pages.settings.displayPanel.color_thread_header",
@@ -1366,6 +1345,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "advanced"
     },
     "configKey": "session.idle_compaction"
+  },
+  {
+    "id": "chat.compaction-method",
+    "label": "Compaction Method",
+    "labelKey": "pages.settings.chatPanel.compaction_method",
+    "description": "Before Soft restarts the session, it holds new messages and waits up to 10 minutes for sub-agents that share the chat's process, then stops any still running.",
+    "hint": "What runs at the Auto-Compact Threshold. Soft makes no summary call and runs in dashboard chats only; elsewhere, Native runs. On DeepSeek, Native restarts without a summary.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.compaction_method"
   },
   {
     "id": "chat.compaction-time-limit-seconds",
@@ -1451,6 +1444,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "transcript"
     }
+  },
+  {
+    "id": "chat.default-approval-mode",
+    "label": "Default Approval Mode",
+    "labelKey": "settings.chat.defaultApprovalMode.label",
+    "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.default_approval_mode"
   },
   {
     "id": "chat.default-for-new-sessions",
@@ -1805,6 +1811,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.move-long-commands-to-the-background-automatically",
+    "label": "Move long commands to the background automatically",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
+    "description": "Each job that ends starts a turn, which uses credits.",
+    "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "agent.kas_auto_background"
+  },
+  {
     "id": "chat.new-session-folders",
     "label": "New Session Folders",
     "labelKey": "pages.settings.chatPanel.session_folder_root",
@@ -1818,10 +1838,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.session_folder_root"
   },
   {
-    "id": "chat.open-sidebar-sessions-in-a-session-tab",
-    "label": "Open Sidebar Sessions in a Session Tab",
+    "id": "chat.open-sessions-in-their-own-tab",
+    "label": "Open Sessions in Their Own Tab",
     "labelKey": "pages.settings.chatPanel.sidebar_click_opens_tab",
-    "hint": "A click opens the session in its own session tab instead of replacing the active tab's session.",
+    "hint": "A session you open from the sidebar, or a new chat, opens in its own tab instead of replacing the active tab's session.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
@@ -2267,6 +2287,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.show-section-markers",
+    "label": "Show section markers",
+    "labelKey": "pages.settings.chatPanel.show_section_markers",
+    "hint": "Draw a labelled divider where the agent marks the end of one unit of work.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "transcript"
+    }
+  },
+  {
     "id": "chat.show-thinking-inline",
     "label": "Show Thinking Inline",
     "labelKey": "pages.settings.chatPanel.show_thinking_inline",
@@ -2487,7 +2519,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.title-instructions",
     "label": "Title Instructions",
     "labelKey": "pages.settings.chatPanel.title_instructions",
-    "hint": "How an auto title should read, for example “Start with the repo name, then a verb”. A title written as a sentence is not used. A title over 12 words is not used either (24 characters in Chinese, Japanese or Thai, and 40 in Slack or Telegram). A title you renamed never changes.",
+    "description": "A title is not used when it is a sentence or runs past 12 words (24 characters in Chinese, Japanese or Thai, or 40 in Slack and Telegram), and it is cut at 80 characters.",
+    "hint": "How an auto title should read, for example “Start with the repo name, then a verb”.",
     "tab": "chat",
     "type": "input",
     "occurrence": 1,
@@ -2626,12 +2659,49 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
+    "id": "computer-use.keep-the-screen-awake-while-computer-use-runs",
+    "label": "Keep the screen awake while Computer Use runs",
+    "labelKey": "pages.settings.computerUsePanel.keep_the_screen_awake_while_computer_use_runs",
+    "description": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac.",
+    "hint": "Keeps the display on while the agent drives your desktop, and for up to five minutes after its last action.",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
+    "id": "computer-use.live-view-of-the-agent-s-window",
+    "label": "Live view of the agent's window",
+    "labelKey": "pages.settings.computerUsePanel.live_view",
+    "description": "Teammates never see it.",
+    "tab": "computer-use",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "computer_use.live.enabled"
+  },
+  {
+    "id": "computer-use.max-frame-rate",
+    "label": "Max frame rate",
+    "labelKey": "pages.settings.browserPanel.max_fps_label",
+    "tab": "computer-use",
+    "type": "select",
+    "occurrence": 1,
+    "configKey": "computer_use.live.max_fps"
+  },
+  {
     "id": "computer-use.max-tree-nodes",
     "label": "Max tree nodes",
     "labelKey": "pages.settings.computerUsePanel.max_tree_nodes",
     "hint": "The most controls the agent reads from one window. Raise it for crowded apps. Lower it to use fewer tokens.",
     "tab": "computer-use",
     "type": "input",
+    "occurrence": 1
+  },
+  {
+    "id": "computer-use.private-desktop",
+    "label": "Private desktop",
+    "labelKey": "pages.settings.computerUsePrivateDesktop.label",
+    "tab": "computer-use",
+    "type": "toggle",
     "occurrence": 1
   },
   {
@@ -2735,8 +2805,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.also-send-screenshots-of-the-agent-s-browser-tab",
     "label": "Also send screenshots of the agent's browser tab",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_browser_images",
-    "description": "Turn this off to keep screenshots on this machine.",
-    "hint": "On by default once a decision model is on; turn it off to keep screenshots on this machine. Sends a screenshot before and after a step to check it, and a screenshot to find a target drawn on a canvas, which the outline cannot see. No screenshot is taken while a password field is on the page or while you have taken over the browser. A System One endpoint, hosted or on your own SageMaker endpoint, accepts screenshots; a local model gets the outline only. On a SageMaker endpoint this starts off: turn it on yourself to send screenshots there.",
+    "description": "A screenshot shows whatever is on screen. Turn this off to keep screenshots on this machine.",
+    "hint": "Sends a screenshot before and after a step to check it, and one to find a target drawn on a canvas, which the outline cannot see. A Fast mode run the agent asks to see also sends one with each step, and one at its end if the browser's run check is on. A screenshot shows whatever is on screen. No screenshot is sent while a password field shows on the page or while you have taken over the browser. A System One endpoint accepts screenshots, whether it is hosted, on your own SageMaker endpoint or at an address you set; a local model that Kiro Crew runs for you gets none. On by default once a decision model is on, except on a SageMaker endpoint: turn it on yourself to send screenshots there.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2754,7 +2824,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "label": "Also send snippets of recalled memories so the decision model can drop the ones that do not help",
-    "description": "When the assistant asks its own memory a question, the entries closest in wording come back. This also sends each one's id and the first 200 characters of its text to the decision model, which then says which ones to keep. It can only remove them, never add one or reorder them, and if it is slow or unreachable they all come back as before. Passwords and keys are replaced before anything is sent. Off until you turn it on, even if the switch above is already on."
+    "description": "Sends the decision model the question the assistant asks its own memory, and the id and the first 200 characters of the text of each shortlisted entry. The decision model then says which ones to keep. It can only remove them, never add one or reorder them, and if it is slow or unreachable they all come back as before. If the browser's run check is on (off by default; see Browser steps), it also sends the short notes the browser kept about a site with the browser's later requests on that site. Off until you turn it on, even with Decisions on."
+  },
+  {
+    "id": "developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls",
+    "labelKey": "pages.developer.featurePreviewsTab.decisions_tool_args",
+    "tab": "developer",
+    "params": {
+      "sub": "feature-previews"
+    },
+    "type": "toggle",
+    "occurrence": 1,
+    "label": "Also send sub-agent tasks so the decision model can pick their model",
+    "description": "Lets the decision model read the task of a sub-agent started without a model, and pick a model for it. A task that matches a known key or token pattern is not sent."
   },
   {
     "id": "developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction",
@@ -2766,19 +2848,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "label": "Also send the conversation and tool-call inputs so the decision model can score compaction",
-    "description": "Every time context fills up and Kiro Crew compacts a session automatically, this sends that conversation and the inputs of the tool calls in it to the decision model, and asks which ones would have been worth keeping. Tool OUTPUT is never sent, only how many characters it was. Passwords and keys are replaced before anything is sent. It is a measurement: the compaction happens exactly as it does now whatever the decision model answers, and the answer appears as one line on the compaction notice. It is wider than sending one tool call's arguments (a whole session's conversation goes, not one call), so it is off until you turn it on, whatever else you have already agreed to."
+    "description": "Sends the decision model a session's conversation, and the titles and inputs of its tool calls, every time context fills up and Kiro Crew compacts the session automatically, and asks which calls would have been worth keeping. Tool OUTPUT is never sent, only how many characters it was. It is a measurement: the compaction happens exactly as it does now whatever the decision model answers, and the answer appears as one line on the compaction notice. A whole session's conversation goes, so it is off until you turn it on, whatever else you have already agreed to."
   },
   {
-    "id": "developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls",
-    "labelKey": "pages.developer.featurePreviewsTab.decisions_tool_args",
+    "id": "developer.also-send-what-a-watching-loop-has-found",
+    "labelKey": "pages.developer.featurePreviewsTab.decisions_nudge_evidence",
     "tab": "developer",
     "params": {
       "sub": "feature-previews"
     },
     "type": "toggle",
     "occurrence": 1,
-    "label": "Also send tool-call arguments so the decision model can flag risky calls",
-    "description": "In a session that approves its own tool calls, this also sends the name and arguments of each call to the decision model, which then puts a note on the ones it thinks are worth a look. Passwords and keys are replaced before anything is sent. It changes nothing about which tool calls are allowed. Off until you turn it on, even if the switch above is already on."
+    "settingId": "developer.also-send-what-a-watching-loop-has-found",
+    "label": "Also send what a loop reads from the session or pull request it watches",
+    "description": "Lets what a watching loop reads go to the decision model, or to your model provider where that one decides. Your model provider can decide for a loop with its own wake or quiet conditions without this."
   },
   {
     "id": "developer.app-browser-access",
@@ -2818,6 +2901,31 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.artifacts-via-crew-api",
+    "label": "Artifacts via Crew API",
+    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
+    "hint": "Covers: the Artifacts list, an artifact's Versions list, its comments, and the open chat's finished replies and tool calls. Turn this off if a covered page fails to load.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "developer.ask-kiro-crew",
+    "label": "Ask Kiro Crew",
+    "labelKey": "desktopAgent.ask",
+    "hint": "Opens a small panel over the app you are using, where you tell Kiro Crew what to do in it.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "settingId": "developer.ask-kiro-crew"
+  },
+  {
     "id": "developer.automatic-cards-for-all-sessions",
     "label": "Automatic cards for all sessions",
     "labelKey": "commandCenter.automatic_cards",
@@ -2829,6 +2937,30 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "dashboard.dynamic_dashboard_cards"
+  },
+  {
+    "id": "developer.automations-tab",
+    "label": "Automations tab",
+    "labelKey": "pages.developer.featurePreviewsTab.automations",
+    "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "developer.bot-messaging",
+    "label": "Bot messaging",
+    "labelKey": "pages.developer.featurePreviewsTab.bot_messaging",
+    "hint": "Channels and DMs where your bots and people talk. Restart Kiro Crew after turning it on or off.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
   },
   {
     "id": "developer.chat-on-a-crew",
@@ -2871,7 +3003,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Earlier conversation one decision may carry, in characters",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_history_label",
     "description": "A larger number sends more of the conversation off this machine.",
-    "hint": "Earlier messages of yours and of the agent go with the question, newest first, up to this many characters. Tool output is never sent. Zero sends the message on its own, which is what the main decision model switch was agreed for, so a larger number sends more off the machine.",
+    "hint": "Earlier messages of yours and of the agent go with the question, newest first, up to this many characters. With a message you send into a running turn, that turn's lines as the chat shows them go too, its tool call titles included. Tool output is never sent. Zero sends the message on its own, which is what the main decision model switch was agreed for, so a larger number sends more off the machine.",
     "tab": "developer",
     "type": "input",
     "occurrence": 1,
@@ -2904,6 +3036,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
+    "label": "Give each bot its own Slack app and full Slack tools",
+    "labelKey": "pages.developer.featurePreviewsTab.slack_v2",
+    "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.jev-api-key",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_api_key_label",
     "tab": "developer",
@@ -2917,11 +3061,11 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
-    "id": "developer.kas-sub-agents",
-    "label": "KAS sub-agents",
+    "id": "developer.kiro-agent-sub-agents",
+    "label": "Kiro Agent sub-agents",
     "labelKey": "pages.developer.featurePreviewsTab.kas_subagents",
     "description": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
-    "hint": "In KAS chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
+    "hint": "In Kiro Agent chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2968,10 +3112,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.mark-out-of-date-dashboard-fields",
-    "label": "Mark out-of-date Dashboard fields",
-    "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",
-    "hint": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
+    "id": "developer.let-installed-apps-chat-with-your-bots",
+    "label": "Let installed Apps chat with your Bots",
+    "labelKey": "pages.developer.featurePreviewsTab.installed_app_crew_api",
+    "hint": "Through the Crew API, an installed App can use only the Bots you tick on its page and the Bots it made. Turn this switch off to pause installed Apps' Crew API grants.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2980,10 +3124,23 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.mcp-events",
+    "label": "MCP events",
+    "labelKey": "pages.developer.featurePreviewsTab.mcp_events",
+    "hint": "MCP servers that send events wake the Bots that use them, when the Bot's harness cannot listen for events itself. Each wake starts a Bot turn, which uses credits.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "settingId": "developer.mcp-events"
+  },
+  {
     "id": "developer.mcp-sign-in-by-kiro-crew",
     "label": "MCP sign-in by Kiro Crew",
     "labelKey": "pages.developer.featurePreviewsTab.crew_oauth",
-    "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to. Kiro CLI chats sign in on their own. Connect or disconnect servers in Settings → Connections.",
+    "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2993,9 +3150,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
   },
   {
     "id": "developer.model-for-the-small-model-judge",
-    "label": "Model for the small-model judge",
+    "label": "Model at your model provider",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_judge_model",
-    "hint": "Only used when the judge above is the small model. Leave it on the judge agent's own model unless you want a cheaper one.",
+    "hint": "Only used when your model provider decides. Leave it on the default unless you want a cheaper one.",
     "tab": "developer",
     "type": "select",
     "occurrence": 1,
@@ -3009,18 +3166,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Phone widgets",
     "labelKey": "pages.developer.featurePreviewsTab.widgets",
     "hint": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.quick-worker-check-before-a-hard-choice",
-    "label": "Quick worker check before a hard choice",
-    "labelKey": "pages.developer.featurePreviewsTab.worker_grill",
-    "hint": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3104,10 +3249,11 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.visual-refresh",
-    "label": "Visual refresh",
-    "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
-    "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
+    "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
+    "label": "Summarize long Kiro Agent chats ahead of time",
+    "labelKey": "pages.developer.featurePreviewsTab.background_compaction",
+    "description": "Each summary is one extra request on the chat's model, which uses credits.",
+    "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3116,11 +3262,22 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.wake-bots-to-update-out-of-date-fields",
-    "label": "Wake bots to update out-of-date fields",
-    "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_wake",
-    "description": "Uses model credits.",
-    "hint": "Starts a short turn in the bot's chat to update an out-of-date field, even with check-ins off. Each turn uses credits. This happens at most once per bot every 30 minutes.",
+    "id": "developer.three-starter-cards-on-a-new-chat",
+    "label": "Three starter cards on a new chat",
+    "labelKey": "pages.developer.featurePreviewsTab.first_run_cards",
+    "hint": "A click on a card sends its text at once.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
+    "id": "developer.visual-refresh",
+    "label": "Visual refresh",
+    "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
+    "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3142,7 +3299,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
   },
   {
     "id": "developer.which-judge-answers",
-    "label": "Which judge answers",
+    "label": "Who decides whether to wake",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_judge_provider",
     "tab": "developer",
     "type": "select",
@@ -3266,7 +3423,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "display.default-shell",
     "label": "Default shell",
     "labelKey": "pages.settings.displayPanel.terminal_shell",
-    "hint": "The shell the built-in terminal starts: an absolute path or a command on PATH. Empty uses the system default ($SHELL).",
+    "hint": "The shell the built-in terminal starts: an absolute path or a command on PATH. Empty uses $SHELL on macOS and Linux, and Windows PowerShell on Windows.",
     "tab": "display",
     "type": "input",
     "occurrence": 1,
@@ -3329,7 +3486,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "display.font-family",
     "label": "Font Family",
     "labelKey": "pages.settings.displayPanel.font_family",
-    "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.",
+    "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.",
     "tab": "display",
     "type": "buttonGroup",
     "occurrence": 1,
@@ -3541,6 +3698,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "general.back-up-restore-configuration",
+    "labelKey": "pages.settings.importPanel.back_up_restore_configuration",
+    "tab": "general",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "label": "Back up & restore configuration"
+  },
+  {
     "id": "general.explore",
     "label": "Explore",
     "labelKey": "pages.settings.displayPanel.milestones",
@@ -3549,6 +3714,24 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "dashboard.milestones_enabled"
+  },
+  {
+    "id": "general.hide-pets-from-screen-capture",
+    "label": "Hide pets from screen capture",
+    "labelKey": "pages.settings.displayPanel.hide_pets_from_screen_capture",
+    "hint": "Keeps Crew Companion and Mochi out of screenshots, recordings and screen sharing. Turn this off if a pet does not appear on your display.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "settingId": "general.hide-pets-from-screen-capture"
+  },
+  {
+    "id": "general.import-from-another-agent",
+    "labelKey": "pages.settings.importPanel.import_from_another_agent",
+    "tab": "general",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "label": "Import from another agent"
   },
   {
     "id": "general.keep-running-in-the-background-after-closing-the-window",
@@ -3615,6 +3798,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "settingId": "display.show-tray-icon"
+  },
+  {
+    "id": "general.start-in-focus-mode",
+    "label": "Start in Focus Mode",
+    "labelKey": "pages.settings.displayPanel.focus_mode_default",
+    "hint": "Hides the top bar and nav rail until the pointer reaches the window edge. The top bar's Focus mode button brings them back until the next reload. Applies from the next load. Not on a phone or touch screen.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "dashboard.focus_mode_default"
   },
   {
     "id": "general.touch-screen-layout",
@@ -4067,6 +4260,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "How long auto-approve stays on"
   },
   {
+    "id": "security.let-the-agent-s-browser-reach-your-local-network",
+    "labelKey": "pages.settings.securityPanel.browserSection.local_network_label",
+    "tab": "security",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "section": "browser"
+    },
+    "configKey": "browser.local_network_access",
+    "label": "Let the agent’s browser reach your local network",
+    "description": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading."
+  },
+  {
     "id": "security.live-security-posture",
     "labelKey": "pages.settings.securityPanel.live_security_posture",
     "tab": "security",
@@ -4263,6 +4469,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "skills.approval_required"
+  },
+  {
+    "id": "voice.auto-speak-only-replies-to-dictated-messages",
+    "label": "Auto-speak only replies to dictated messages",
+    "labelKey": "pages.settings.voicePanel.auto_speak_only_replies_to_dictated_messages",
+    "tab": "voice",
+    "type": "toggle",
+    "occurrence": 1
   },
   {
     "id": "voice.auto-speak-responses",

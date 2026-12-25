@@ -176,6 +176,8 @@ async def test_a_new_session_shows_it_before_the_first_reply() -> None:
         ]
         assert str(rows[notice]["content"]).startswith("⚠ ")
         assert notice < roles.index("assistant")
+        # The kind keeps the row out of the turn's folded steps on the website.
+        assert (rows[notice].get("meta") or {}).get("kind") == "tools_withheld"
 
 
 # --- The guard's own verdict for a user-level custom agent --------------------------

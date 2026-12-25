@@ -145,6 +145,11 @@ def _app(store: CardStore, seen: dict[str, Any]) -> web.Application:
     app.router.add_post("/api/sessions/restart", restart)
 
     async def launch(request: web.Request) -> web.Response:
+        # What every owner view had been sent by the time the launch check ran.
+        frames = request.app["state"].frames
+        seen["told_in_launch"] = [p["card"] for k, p in frames if k == "card_update"]
+        if seen.get("launch_raises"):
+            raise web.HTTPBadGateway(text='{"error": "no launch"}', content_type="application/json")
         if seen.get("real_launch"):
             return await mcp_mod.api_mcp_gateway_server_launch(request)
         if "launches" in seen:
@@ -581,6 +586,21 @@ def test_a_request_that_cannot_apply_is_refused_with_its_reason(env, tmp_path, b
     assert out["code"] == code
 
 
+def test_a_plan_step_the_hook_does_not_record_raises_no_card(env, tmp_path, monkeypatch):
+    # With the restart step unhooked, the card would run that step, record nothing
+    # and stay applying.
+    unhooked = catalog.HOOKED_ROUTES - {("POST", "/api/sessions/restart")}
+    monkeypatch.setattr(catalog, "HOOKED_ROUTES", unhooked)
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        return await _ask(c, ADD)
+
+    status, out = _run(store, env, go)
+    assert (status, out.get("code")) == (400, "step_not_recorded"), out
+    assert store.pending(None) == []
+
+
 @pytest.mark.parametrize(
     "entry, reason",
     [
@@ -756,6 +776,27 @@ def test_sharing_applies_with_the_launch_the_write_produced(env, tmp_path):
         }
     ]
     assert env["enabled"] == []
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_every_view_hears_the_launch_check_run_and_end(env, tmp_path, raises):
+    env["sharing"]["sharing_on"] = True
+    env["launch_raises"] = raises
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        statuses = await _apply(c, (await _ask_shared(c, ADD))[1])
+        return statuses, [p["card"] for k, p in c.server.app["state"].frames if k == "card_update"]
+
+    statuses, frames = _run(store, env, go)
+    assert statuses == ([200, 502] if raises else [200, 200, 200, 200])
+    told = env["told_in_launch"]
+    # While the check runs, no other view reads the card as stopped partway.
+    assert (told[-1]["status"], told[-1].get("step_running")) == ("applying", True)
+    # Its answer, or its withdrawal when it raised, reaches every view.
+    ended = frames[len(told)]
+    assert (ended["status"], ended.get("step_running")) == ("applying", None)
+    assert ended["resume"]["step"] == (1 if raises else 2)
 
 
 @pytest.mark.parametrize(
@@ -946,6 +987,39 @@ def test_sh_exec_of_a_fixed_path_is_read_as_that_launch(entry, uses_folder):
     from kiro_crew.change_card_mcp_server import detects_chat_folder
 
     assert detects_chat_folder("x", {"command": "sh", **entry}) is uses_folder
+
+
+@pytest.mark.parametrize("field", ["args", "env"])
+@pytest.mark.parametrize(
+    "value,uses_folder",
+    [
+        pytest.param(
+            '["/usr/bin/python3", "-m", "pkg.helper", "--data-home", "/var/lib/x"]',
+            False,
+            id="argv-of-absolute-paths",
+        ),
+        pytest.param('{"root": "/var/lib/x", "retries": 3}', False, id="object-of-absolutes"),
+        pytest.param("[]", False, id="empty-array"),
+        pytest.param('{"root": {"retries": "/var/lib/x"}}', False, id="plain-keys-are-names"),
+        pytest.param('{"./src": "/app"}', True, id="relative-path-as-a-key"),
+        pytest.param('["python3", "./helper.py"]', True, id="relative-script-in-argv"),
+        pytest.param('{"root": "data/db.sqlite"}', True, id="relative-path-in-object"),
+        pytest.param('{"a": {"argv": ["node", ["../tool.js"]]}}', True, id="nested-relative"),
+        pytest.param('["${workspaceFolder}/x"]', True, id="placeholder-in-array"),
+        pytest.param("[not json]/data", True, id="not-json-keeps-the-path-rule"),
+        pytest.param("[" * 100_000 + "/x", True, id="too-deep-keeps-the-path-rule"),
+        pytest.param(
+            '["/opt/x"' + ', "/opt/x"' * 2_000 + "]",
+            True,
+            id="past-the-size-bound-keeps-the-path-rule",
+        ),
+    ],
+)
+def test_a_json_value_is_read_by_the_strings_it_holds(field, value, uses_folder):
+    from kiro_crew.change_card_mcp_server import detects_chat_folder
+
+    entry = {"command": "node", field: [value] if field == "args" else {"HELPER": value}}
+    assert detects_chat_folder("helper", entry) is uses_folder
 
 
 def test_the_bracket_class_search_never_scans_a_run_of_open_brackets(monkeypatch):

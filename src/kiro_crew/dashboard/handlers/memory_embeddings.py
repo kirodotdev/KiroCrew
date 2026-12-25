@@ -16,6 +16,7 @@ import asyncio
 import importlib
 import logging
 import os
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -121,6 +122,48 @@ def _redact_pip_stderr(raw: bytes) -> str:
     character cap is for log volume, so it belongs last.
     """
     return redact_log_via_context(raw.decode(errors="replace"))[:_PIP_STDERR_LOG_CHARS]
+
+
+#: How the lines pip prints about its own run start: a retry warning (one per
+#: retry) and its notice that a newer pip exists. Any other warning stays: one
+#: such as an untrusted index pip skipped says why the install failed.
+_PIP_OWN_LINE_STARTS = ("WARNING: Retrying", "[notice]")
+
+
+def _pip_verdict(stderr: bytes) -> str:
+    """*stderr* through ``_redact_pip_stderr``, less pip's own lines when others are left.
+
+    The whole text is redacted before any line is set aside because a credential can
+    run across lines: a private key whose header sits on a warning line would reach
+    ``_redact_pip_stderr`` as a bare body it cannot recognise. ``_redact_pip_stderr``
+    then redacts the kept text again and keeps its first 500 characters. A quiet pip
+    that cannot reach the package index prints five ``WARNING: Retrying ...`` lines
+    (about 1,400 bytes) before the ``ERROR:`` lines that say why it stopped, so its
+    retry and notice lines are set aside before that bound. When no other line is
+    left, the text is kept whole.
+    """
+    text = redact_log_via_context(stderr.decode(errors="replace"))
+    lines = text.splitlines(keepends=True)
+    kept = [line for line in lines if not line.lstrip().startswith(_PIP_OWN_LINE_STARTS)]
+    if any(line.strip() for line in kept):
+        text = "".join(kept)
+    return _redact_pip_stderr(text.encode())
+
+
+def _pip_reason_line(verdict: str) -> str:
+    """The one line of a :func:`_pip_verdict` that says why pip failed, or ``""``.
+
+    pip's last ``ERROR:`` line when it printed one, else its last line. pip's
+    ``[notice]`` lines (a newer pip exists, printed after a failed install too) are
+    never the reason.
+    """
+    lines = [
+        line.strip()
+        for line in verdict.splitlines()
+        if line.strip() and not line.lstrip().startswith("[notice]")
+    ]
+    errors = [line for line in lines if line.startswith("ERROR:")]
+    return (errors or lines)[-1] if lines else ""
 
 
 _embedding_setup_status: dict[str, object] = {"step": "idle", "error": ""}
@@ -305,8 +348,7 @@ def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEvent
     restore_config: Callable[[], Awaitable[None]] | None = None
     # Hoisted above the try: the catch-all handler below calls _restore_dim(), so
     # it must be defined even when the failure lands before the retarget.
-    stores = tuple(dict.fromkeys((store, *validated_cached_vector_stores())))
-    previous_dims = {target: target._embedding_dim for target in stores}  # type: ignore[attr-defined]
+    previous_dims: dict[object, int] = {}
     retargeted: set[object] = set()
 
     def _restore_dim() -> None:
@@ -322,6 +364,12 @@ def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEvent
             target.set_embedding_dim(previous_dims[target])  # type: ignore[attr-defined]
 
     try:
+        # Revalidating the cached stores can raise, so this runs inside the try.
+        # A store that fails revalidation then ends the run as failed, before
+        # the unopened stores are opened.
+        stores = tuple(dict.fromkeys((store, *validated_cached_vector_stores())))
+        for target in stores:
+            previous_dims.setdefault(target, target._embedding_dim)  # type: ignore[attr-defined]
         # Before the candidate is installed, while the outgoing model still
         # serves: the stores opened here record their prior width for a rollback.
         _open_unopened_stores(loop)
@@ -567,6 +615,15 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
     if startup_refusal is not None:
         return startup_refusal
 
+    # The Ollama provider wins over memory.embed_model_path and over
+    # KIROCREW_EMBED_MODEL_PATH, so a model applied here would never serve, and
+    # its reconcile would compare it against the server's space and fail. It is
+    # checked before the env override, because unsetting the variable alone
+    # would leave this apply refused.
+    ollama_refusal = await _ollama_provider_refusal()
+    if ollama_refusal is not None:
+        return ollama_refusal
+
     # KIROCREW_EMBED_MODEL_PATH wins over memory.embed_model_path for the PATH,
     # but resolve_custom_model() always reads memory.embedding_dim from CONFIG.
     # So applying a model here while the env override is set would persist THIS
@@ -584,12 +641,6 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
             },
             status=409,
         )
-    # The Ollama provider wins over memory.embed_model_path, so a model applied
-    # here would never serve, and its reconcile would compare it against the
-    # server's space and fail. Refuse it like the env override above.
-    ollama_refusal = await _ollama_provider_refusal()
-    if ollama_refusal is not None:
-        return ollama_refusal
 
     prog = reembed_progress()
 
@@ -653,8 +704,53 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "size_bytes": size_bytes, "status": "applying"})
 
 
+def _unopened_store_rebuilt(name: str, generation: str, cfg: object) -> bool:
+    """True when *name*'s own file shows it rebuilt for *generation*.
+
+    The file is read only, never opened as a store or created. It must record
+    this request and the active vector space and hold no live row without a
+    vector; anything else, or any error, leaves the store deferred.
+    """
+    from kiro_crew._sqlite_compat import sqlite3
+    from kiro_crew.embeddings import default_embedding_space_signature
+    from kiro_crew.memory_startup import require_memory_ready
+    from kiro_crew.memory_stores import owned_store_path, require_memory_store
+    from kiro_crew.sqlite_uri import read_only_uri
+    from kiro_crew.vector_memory_runtime.embedding_repair import _EMBED_SIG_KEY
+
+    try:
+        require_memory_ready(name)
+        require_memory_store(name, config=cfg)
+        path = owned_store_path(name)
+        if path is None or not path.is_file():
+            return False
+        with closing(sqlite3.connect(read_only_uri(path), uri=True)) as db:
+            meta = dict(
+                db.execute(
+                    "SELECT key, value FROM memory_meta WHERE key IN (?, ?)",
+                    ("embedding_rebuild_generation", _EMBED_SIG_KEY),
+                ).fetchall()
+            )
+            space = meta.get(_EMBED_SIG_KEY) or default_embedding_space_signature()
+            if (
+                meta.get("embedding_rebuild_generation") != generation
+                or space != active_embedding_space_signature()
+            ):
+                return False
+            row = db.execute(
+                "SELECT EXISTS (SELECT 1 FROM semantic_memory"
+                " WHERE is_deleted = 0 AND embedding IS NULL)"
+                " OR EXISTS (SELECT 1 FROM episodic_memories"
+                " WHERE is_deleted = 0 AND embedding IS NULL)"
+            ).fetchone()
+    except Exception:
+        logger.debug("memory store %r: rebuild state unreadable; deferred", name, exc_info=True)
+        return False
+    return not row[0]
+
+
 def _embedding_repair_status(state: object, generation: str) -> dict[str, object]:
-    """Inspect open handles only; closed or unreadable stores remain deferred."""
+    """Inspect open handles; an unopened store counts only from its own file."""
     from kiro_crew.context import cached_vector_store_entries
     from kiro_crew.memory_stores import active_store_names, require_memory_store
 
@@ -683,7 +779,7 @@ def _embedding_repair_status(state: object, generation: str) -> dict[str, object
         for name in names:
             store = handles.get(name)
             if store is None:
-                deferred += 1
+                deferred += int(not _unopened_store_rebuilt(name, generation, cfg))
                 continue
             try:
                 require_memory_store(name, config=cfg)
@@ -999,8 +1095,19 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
             status=409,
         )
 
+    prior_setup_status = _embedding_setup_status
     _embedding_setup_status = {"step": "downloading", "error": ""}
     mgr = model_download_manager()
+
+    def bind_stores_opened_without_the_model(*also: Any) -> None:
+        """Bind *also* and the cached named stores that wired only their factory."""
+        from kiro_crew.context import cached_vector_store_entries
+        from kiro_crew.vector_memory_runtime.embedding import bind_embed_fn_where_unset
+
+        named = [named_store for _name, named_store in cached_vector_store_entries()]
+        bound = bind_embed_fn_where_unset([*also, *named], make_sync_embed_fn())
+        if bound:
+            logger.info("Embeddings bound on %d memory store(s) opened before the model", bound)
 
     try:
         # If the model isn't present, kick/adopt the background download and
@@ -1011,6 +1118,10 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
         if not model_file_present():
             if mgr.status["step"] in ("downloading", "verifying", "waiting_retry"):
                 # Background download already in flight — surface its progress.
+                # This click attaches no done callback to that run, so it leaves
+                # the setup step as it found it: a "downloading" step nothing
+                # resets would refuse every later Enable or Retry with 409.
+                _embedding_setup_status = prior_setup_status
                 return web.json_response(
                     {"ok": True, "status": "downloading", "setup_step": mgr.status["step"]}
                 )
@@ -1041,6 +1152,13 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                     }
                 else:
                     _embedding_setup_status = {"step": "idle", "error": ""}
+                    # The page only polls from here; no second request reaches the
+                    # wiring below. Bind as the boot download's callback does.
+                    memory = getattr(getattr(state, "context_builder", None), "memory", None)
+                    global_store = getattr(memory, "vector_store", None)
+                    bind_stores_opened_without_the_model(
+                        *([global_store] if global_store is not None else [])
+                    )
 
             task.add_done_callback(_on_download_done)
             task.add_done_callback(retained.discard)
@@ -1072,6 +1190,9 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                 return web.json_response(
                     {"error": f"{pip_err}. Click Enable to retry."}, status=500
                 )
+            # Local import: the hash lock is read only when faiss-cpu is installed.
+            from kiro_crew.extras import accelerator_pip_args
+
             try:
                 sandboxed_argv, cleanup = await wrap_argv_async(
                     isolated_python_argv(
@@ -1079,8 +1200,7 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                         "pip",
                         "install",
                         "-q",
-                        "faiss-cpu",
-                        "--only-binary=:all:",
+                        *accelerator_pip_args("faiss-cpu"),
                     ),
                     mode="standard",
                     _prepare=wrap_argv,
@@ -1142,10 +1262,10 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                     if proc.returncode != 0:
                         # Same fall-through as the no-sandbox branch; the reason
                         # reaches the card via embedding-status's setup_warning.
-                        reason = _redact_pip_stderr(stderr)
+                        reason = _pip_verdict(stderr)
                         logger.warning("faiss-cpu install failed: %s", reason)
-                        tail = reason.strip().splitlines()[-1:] or ["no compatible wheel"]
-                        faiss_warning = f"faiss install failed: {tail[0][:200]}"
+                        line = _pip_reason_line(reason) or "no compatible wheel"
+                        faiss_warning = f"faiss install failed: {line[:200]}"
                     else:
                         importlib.invalidate_caches()
                         logger.info("Installed faiss-cpu for vector indexing")
@@ -1159,6 +1279,8 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
     # Wire embed_fn now that the model file is confirmed present.
     store = await _get_vector_store_async(request.app["state"])
     store.embed_fn = make_sync_embed_fn()
+    # A named store opened while the file was missing wired only its factory.
+    bind_stores_opened_without_the_model()
 
     # Build FAISS index for any existing episodic memories with embeddings.
     # Blocking disk read (can be large) — offload off the event loop.

@@ -219,3 +219,29 @@ export function retireSendTail(tails: SendTail[], sendId: string, draft: string,
   }
   return { tails: rest.map(t => replayed.get(t.sendId) ?? t), draft: value }
 }
+
+/** Whether the raw slot queue holds the entry with this `queue_id` -- the id a
+ *  `queued` receipt names. The wire form of a queue entry carries no
+ *  `sendId`, so the receipt's id is how the embed recognises its own entry. */
+function queueHasEntry(raw: unknown, queueId: string | undefined): boolean {
+  if (!queueId || !Array.isArray(raw)) return false
+  return raw.some(q => typeof q === 'object' && q != null && (q as { id?: unknown }).id === queueId)
+}
+
+/** Whether the poll shows THIS optimistic send. The default path stamps
+ *  `sendId` on the wire, so identity is the proof. A host `onSend` posts on
+ *  its own endpoint and gets the same id proof only if it forwards
+ *  `meta.sendId` (#22061); otherwise its fallback is a user row
+ *  with the same text, ignoring surrounding whitespace, that was not in the
+ *  transcript when the send went out. */
+export function isPendingAcked(
+  p: { sendId: string; queueId?: string; viaHost: boolean; text: string; before: ReadonlySet<string> },
+  messages: ReadonlyArray<PolledRow>,
+  queue: unknown,
+): boolean {
+  if (messages.some(m => isOwnUserRow(m, p.sendId)) || queueHasEntry(queue, p.queueId)) return true
+  // Compared trimmed: a host endpoint may strip the text it stores, and an
+  // expanded paste can end in whitespace the composer text never had.
+  const sent = p.text.trim()
+  return p.viaHost && messages.some(m => m.role === 'user' && m.content.trim() === sent && !p.before.has(rowKey(m)))
+}

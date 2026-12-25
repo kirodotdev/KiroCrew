@@ -28,7 +28,7 @@ from unittest.mock import patch
 import pytest
 from redaction_structured_cases import github_classic
 
-from kiro_crew import mcp_core
+from kiro_crew import mcp_core, platform_compat
 from kiro_crew.mcp_core import (
     _audit_governance_deny,
     _autonudge_binding_key,
@@ -1122,6 +1122,7 @@ class TestResourceStatusTool:
         lines: Any = None,
         spawn_avail: float = 16.0,
         pressure_held: bool = False,
+        remote: bool = False,
     ):
         from kiro_crew.resource_status import SpawnFloorReading
 
@@ -1132,10 +1133,21 @@ class TestResourceStatusTool:
         )
         # The gate's own figure, pinned so no case turns on the CI host's memory.
         spawn = SpawnFloorReading(floor_gb=2.0, available_gb=spawn_avail, min_start_gb=2.15)
-        with patch("kiro_crew.resource_status.spawn_floor_reading", return_value=spawn) as read:
-            out = self._run_with(rstatus, cap=cap, state=state)
+        with patch("kiro_crew.mcp_tools.spawn._caller_runs_remotely", return_value=remote):
+            with patch("kiro_crew.resource_status.spawn_floor_reading", return_value=spawn) as read:
+                out = self._run_with(rstatus, cap=cap, state=state)
         self.floor_reads = read.call_args_list
         return out
+
+    def _guidance(self, rstatus: Any, *, remote: bool) -> str:
+        """The tool's Guidance line for a real status snapshot at either placement."""
+        from kiro_crew.resource_status import SpawnFloorReading
+
+        spawn = SpawnFloorReading(floor_gb=2.0, available_gb=16.0, min_start_gb=2.15, remote=remote)
+        with patch("kiro_crew.mcp_tools.spawn._caller_runs_remotely", return_value=remote):
+            with patch("kiro_crew.resource_status.spawn_floor_reading", return_value=spawn):
+                out = self._run_with(rstatus, cap=0, state=None)
+        return next(line for line in out.splitlines() if line.startswith("Guidance:"))
 
     def _run_with(self, rstatus: Any, *, cap: Any, state: Any):
         cfg = SimpleNamespace(load=staticmethod(lambda: object()))
@@ -1252,9 +1264,63 @@ class TestResourceStatusTool:
 
     @pytest.mark.parametrize("remote", [True, False])
     def test_the_caller_placement_reaches_the_floor_reading(self, remote: bool) -> None:
-        with patch("kiro_crew.mcp_tools.spawn._caller_runs_remotely", return_value=remote):
-            self._run("ample")
+        self._run("ample", remote=remote)
         assert [c.kwargs for c in self.floor_reads] == [{"remote": remote}]
+
+    @pytest.mark.parametrize(
+        "posture,available_gb,pressure_level",
+        [
+            ("tight", 3.1, None),
+            ("critical", 1.4, None),
+            ("ample", 9.0, platform_compat.MEMORY_PRESSURE_WARN),
+        ],
+    )
+    def test_a_remote_workspace_session_gets_its_injected_lines_guidance(
+        self, posture: str, available_gb: float, pressure_level: Any
+    ) -> None:
+        """Builds and tests run on the remote workspace; this reading is the gateway's."""
+        from kiro_crew.resource_status import ResourceStatus
+
+        rstatus = ResourceStatus(
+            available_gb=available_gb,
+            cpu_count=8,
+            load_per_cpu=0.4,
+            posture=posture,
+            pressure_gb=4.0,
+            critical_gb=2.0,
+            memory_pressure_level=pressure_level,
+        )
+        guidance = self._guidance(rstatus, remote=True)
+        injected = rstatus.context_line(remote=True)
+        assert guidance == "Guidance: " + injected.removeprefix("[RESOURCES] ")
+        assert "do not narrow builds, tests or shells there" in guidance
+
+    @pytest.mark.parametrize(
+        "posture,available_gb,pressure_gb,slice_tasks",
+        [
+            # Memory ample and the slice near its task ceiling: the remote line
+            # speaks of tasks only, and that guidance is not this tool's change.
+            ("ample", 9.0, 4.0, 7700),
+            # The [RESOURCES] line switched off, so there is no line to agree with.
+            ("critical", 1.4, 0.0, -1),
+        ],
+    )
+    def test_a_remote_session_keeps_the_local_text_where_its_line_says_nothing_of_memory(
+        self, posture: str, available_gb: float, pressure_gb: float, slice_tasks: int
+    ) -> None:
+        from kiro_crew.resource_status import ResourceStatus
+
+        rstatus = ResourceStatus(
+            available_gb=available_gb,
+            cpu_count=8,
+            load_per_cpu=0.4,
+            posture=posture,
+            pressure_gb=pressure_gb,
+            critical_gb=2.0,
+            slice_tasks=slice_tasks,
+            slice_tasks_limit=8192,
+        )
+        assert self._guidance(rstatus, remote=True) == self._guidance(rstatus, remote=False)
 
     def test_a_met_floor_keeps_the_ample_guidance(self) -> None:
         out = self._run("ample", spawn_avail=16.0)
@@ -1366,29 +1432,68 @@ class TestSpawnCapHint:
     """
 
     @staticmethod
-    def _spawn_run_description(*, live: int, ceiling: int) -> str:
+    def _descriptions(*, live: int, ceiling: int | None) -> dict[str, str]:
+        """Each spawn tool's description; a *ceiling* of None is a config that
+        cannot be read."""
         from kiro_crew.mcp_tools import spawn
+
+        def _load() -> object:
+            if ceiling is None:
+                raise OSError("config unreadable")
+            return object()
 
         with (
             patch("kiro_crew.resource_status.adaptive_exec_cap", return_value=live),
             patch.object(spawn, "resolve_max_subagents", return_value=ceiling),
-            patch.object(spawn.KiroCrewConfig, "load", staticmethod(lambda: object())),
+            patch.object(spawn.KiroCrewConfig, "load", staticmethod(_load)),
         ):
-            return next(s for s in spawn.schemas() if s["name"] == "spawn_run")["description"]
+            return {s["name"]: s["description"] for s in spawn.schemas()}
+
+    @classmethod
+    def _spawn_run_description(cls, *, live: int, ceiling: int) -> str:
+        return cls._descriptions(live=live, ceiling=ceiling)["spawn_run"]
 
     def test_the_cap_in_force_is_advertised_when_this_process_owns_it(self) -> None:
         desc = self._spawn_run_description(live=8, ceiling=64)
         assert "up to 8 sub-agents concurrently right now" in desc
         assert "64" not in desc
-        # The queue-and-drain rule still rides the live figure.
-        assert "Overflow queues automatically" in desc
+        # The queue rule is the description's own, beside the live figure too.
+        assert "past the cap it queues" in desc
+
+    def test_each_spawn_tool_states_the_queue_rule_once(self) -> None:
+        descs = self._descriptions(live=8, ceiling=64)
+        for tool, rule in (
+            ("spawn_run", "past the cap it queues"),
+            ("spawn_sub_agents", "past the cap they queue"),
+        ):
+            assert descs[tool].count(rule) == 1, tool
+            assert "Overflow queues automatically" not in descs[tool], tool
+
+    def test_with_no_cap_to_print_the_queue_rule_still_rides(self) -> None:
+        """An unreadable config prints no cap and no cap note, and each tool still
+        says that work past the cap queues."""
+        descs = self._descriptions(live=0, ceiling=None)
+        assert "past the cap it queues" in descs["spawn_run"]
+        assert "past the cap they queue" in descs["spawn_sub_agents"]
+        for tool in ("spawn_run", "spawn_sub_agents"):
+            assert "sub-agent ceiling is" not in descs[tool], tool
+            assert "concurrently right now" not in descs[tool], tool
+
+    def test_the_live_cap_also_names_the_memory_wait(self) -> None:
+        """The cap in force bounds the count; free host memory still bounds each
+        start beneath it, so the live sentence carries the memory wait too."""
+        desc = self._spawn_run_description(live=8, ceiling=64)
+        assert (
+            "(the cap in force, at most your configured max); each start also waits "
+            "until host memory can hold it"
+        ) in desc
 
     def test_without_a_live_cap_the_ceiling_is_labelled_as_one(self) -> None:
         desc = self._spawn_run_description(live=0, ceiling=64)
         assert "configured sub-agent ceiling is 64" in desc
         assert "cap actually in force may be lower" in desc
         assert "You can run up to 64" not in desc
-        assert "Overflow queues automatically" in desc
+        assert "past the cap it queues" in desc
 
     def test_the_live_read_is_the_registry_and_never_a_request(self) -> None:
         """``schemas()`` runs on the gateway's own discovery cycle, where a loopback

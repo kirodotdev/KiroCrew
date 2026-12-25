@@ -51,6 +51,7 @@ from kiro_crew.dashboard.handlers.members import (
     _teammate_admitted,
 )
 from kiro_crew.dashboard_templates import catalog, instance
+from kiro_crew.dashboard_templates.manifest import wire_manifest
 from kiro_crew.members import MemberSlugError
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.security import refuses
@@ -638,6 +639,7 @@ async def _serve(
                 slot=slot,
                 last_user_at=_person_last_spoke(state, slug, _member, slot),
                 state=state,
+                scrubbed=(staged.html, body.get("html")),
             )
         )
         if rendered is not None:
@@ -688,6 +690,7 @@ async def _serve(
                 slot=slot,
                 last_user_at=_person_last_spoke(state, slug, _member, slot),
                 state=state,
+                scrubbed=(record.html, body.get("html")),
             )
         )
         if rendered is not None:
@@ -779,7 +782,9 @@ def _safe_body(body: dict[str, Any]) -> dict[str, Any]:
 
     ``html`` and ``manifest`` are the two keys carrying the stored template, and the
     body carries both RAW beside the composed page. Scrubbing only the composed one
-    would leave the same credential one key away in the same response.
+    would leave the same credential one key away in the same response. The manifest
+    is cut to its loaded fields first (:func:`wire_manifest`): a field past the
+    ceiling is sent by name only, as nothing in it was checked.
 
     Called through :func:`_run`: the scrub reads the whole page, which can be as large
     as :data:`kiro_crew.dashboard_frame.MAX_PAGE_BYTES`.
@@ -787,7 +792,7 @@ def _safe_body(body: dict[str, Any]) -> dict[str, Any]:
     if isinstance(body.get("html"), str):
         body["html"] = _template_text_safe(body["html"])
     if "manifest" in body:
-        body["manifest"] = _manifest_text_safe(body["manifest"])
+        body["manifest"] = _manifest_text_safe(wire_manifest(body["manifest"]))
     return body
 
 
@@ -951,6 +956,7 @@ def read_fields(
     *,
     slot: str | None = None,
     prime_wait: float | None = None,
+    state: Any = None,
 ) -> Any:
     """One read of *manifest*'s field values for this crewmate, as the page gets them.
 
@@ -960,6 +966,11 @@ def read_fields(
     *prime_wait* caps the wait for cold slot folds (``DashboardFeed.wait_for_primes``);
     ``None`` is its default. The turn block passes ``0``, because a prompt build must
     not wait on a prime: a cold fold then reads as unseen, which the block skips.
+
+    *state*, the gateway's, picks the session folds' unit as the package page does
+    (:func:`_live_or_newest_unit`): the live session's, not a later unrelated chain's.
+    Without it (a CLI, a test) the newest unit is read. The turn block passes the state
+    the dashboard installs on the context builder (``ContextBuilder.dashboard_state``).
     """
     from kiro_crew import agent_panel
     from kiro_crew.crew_log import projection
@@ -975,6 +986,8 @@ def read_fields(
         session = _write_session(slug, member)
     else:
         session = _newest_unit(slot)
+    if state is not None:
+        session = _live_or_newest_unit(state, slot) or session
     # The reader's OWN panel record, picked by the panel read route's own rule, so the
     # page shows what that route shows and a crew sharing this slot never fills it. A
     # root session publishes no panel, so it has no owner and reads an empty one.
@@ -1779,6 +1792,12 @@ async def _serve_package(
         # rather than re-implemented: this is the one place a package's values are
         # produced, so a value that did not cross it cannot reach a browser.
         redact=page_safe_for(state, slot),
+        # The crewmate's own panel record, as `read_fields` picks it for the turn block,
+        # so a `panel` field resolves on the tab too. A teammate's one-shot read keeps
+        # the empty record it always had.
+        read_panel=(
+            None if teammate else member_dashboard_fields.owned_panel_reader(slot, slug, member)
+        ),
     )
     if teammate:
         # Disarmed in the same worker call that armed it, so neither a raise inside

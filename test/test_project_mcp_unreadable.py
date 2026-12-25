@@ -122,7 +122,8 @@ def test_a_check_during_the_scan_holds_and_does_not_migrate(home, tmp_path, monk
     with monkeypatch.context() as patch:
         patch.setattr(approvals._MIGRATION_SETTLED, "wait", lambda timeout: False)
         assert _names(approvals.pending_servers(folder)) == ["weather"]
-    assert not approvals.store_path().exists()
+    record = json.loads(approvals.store_path().read_text(encoding="utf-8"))
+    assert record == {"version": 1, "folders": {}, "migrated": False}
     scan()
     assert approvals.pending_servers(folder) == []
 
@@ -152,6 +153,51 @@ def test_a_failed_scan_holds_and_does_not_raise(home, tmp_path, monkeypatch):
     scan()
     assert approvals._MIGRATION_SETTLED.is_set()
     assert _names(approvals.pending_servers(folder)) == ["weather"]
+
+
+@pytest.mark.parametrize(
+    "failure,known_held,other_held",
+    [
+        ("folder", ["weather"], ["added"]),
+        ("stop", ["weather"], ["added", "weather"]),
+        ("write", ["weather"], ["added", "weather"]),
+    ],
+)
+def test_a_first_scan_that_did_not_finish_is_not_run_at_a_later_boot(
+    home, tmp_path, monkeypatch, failure, known_held, other_held
+):
+    known = _project(tmp_path, "known")
+    other = _project(tmp_path, "other")
+    _recent(home, known, other)
+    real_servers, real_write = approvals.folder_servers, approvals._write_store
+
+    def _known_unreadable(folder, **kwargs):
+        if Path(folder) == known:
+            raise PermissionError(13, "Permission denied", str(known))
+        return real_servers(folder, **kwargs)
+
+    def _no_room_for_servers(path, doc):
+        if doc["folders"]:
+            raise OSError(28, "No space left on device")
+        real_write(path, doc)
+
+    with monkeypatch.context() as patch:
+        if failure == "folder":
+            patch.setattr(approvals, "folder_servers", _known_unreadable)
+        if failure == "write":
+            patch.setattr(approvals, "_write_store", _no_room_for_servers)
+        scan = approvals.begin_boot_migration()
+        assert scan is not None
+        if failure == "stop":
+            approvals._MIGRATION_SETTLED.set()  # the gateway stopped before the scan ran
+        else:
+            scan()
+
+    servers = {"weather": _ENTRY, "added": {"command": "added-server"}}
+    (other / CLAUDE_PROJECT_MCP_FILE).write_text(json.dumps({"mcpServers": servers}), "utf-8")
+    assert approvals.begin_boot_migration() is None
+    assert _names(approvals.pending_servers(known)) == known_held
+    assert _names(approvals.pending_servers(other)) == other_held
 
 
 def test_an_approval_during_the_scan_is_kept(home, tmp_path):

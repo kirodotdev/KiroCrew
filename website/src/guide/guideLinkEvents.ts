@@ -8,11 +8,15 @@ import type { ErrorReport } from '../utils/errorReport'
 
 export const GUIDE_LINK_NOTICE_EVENT = 'kc:guide-link-notice'
 
+/** Why a press opened nothing: a refusal, or `load_failed` when the guide
+ *  engine chunk would not load (a reload fixes it, not a setting). */
+export type GuideLinkNoticeReason = GuideLinkRefusal | 'load_failed'
+
 /** Show the guide link notice for *reason*. With *failure*, the gateway refused
  *  the press (a failed request), so the notice is an error and carries the
  *  request's report when the journal holds one; without, this tab's own check
  *  said no before anything was asked. */
-export function announceGuideLinkNotice(reason: GuideLinkRefusal, failure?: { report?: ErrorReport }): void {
+export function announceGuideLinkNotice(reason: GuideLinkNoticeReason, failure?: { report?: ErrorReport }): void {
   window.dispatchEvent(new CustomEvent(GUIDE_LINK_NOTICE_EVENT, { detail: { reason, failure } }))
 }
 

@@ -352,7 +352,12 @@ class TestMcpCronUserActions:
     # -- cron_add with agent: "use customer360 agent for this job" --
 
     def test_add_with_agent(self):
-        with patch("kiro_crew.mcp_cron.CronService") as mock_svc:
+        # The agent name here has no spec in the test home; the missing-agent refusal
+        # has its own tests (test_cron_agent_presence.py).
+        with (
+            patch("kiro_crew.mcp_cron.CronService") as mock_svc,
+            patch("kiro_crew.cron_service.agent_presence.cron_agent_missing", return_value=False),
+        ):
             svc = mock_svc.return_value
             job = MagicMock()
             job.id = "ghi789"
@@ -406,7 +411,9 @@ class TestMcpCronUserActions:
             )
         # 'auto' passes validation but is the owner's switch (Schedule page),
         # so the tool refuses it before anything is written.
-        assert result.startswith("Error: approval_mode 'auto' can only be turned on by the owner")
+        assert result.startswith(
+            "Error: approval_mode 'trust' (or 'auto') and 'trust_reads' can only be turned on"
+        )
         svc.add_job.assert_not_called()
 
     def test_add_with_approval_mode_empty(self):

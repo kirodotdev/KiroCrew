@@ -266,7 +266,7 @@ def test_an_unregistered_app_agent_is_refused(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", [_KiroProvider, _KasProvider], ids=["kiro", "kas"])
+@pytest.mark.parametrize("provider", [_KasProvider], ids=["kas"])
 @pytest.mark.parametrize("refused", [True, False])
 async def test_the_turn_is_refused_before_the_prompt_reaches_the_provider(
     tmp_path, monkeypatch, refused, provider
@@ -393,7 +393,7 @@ async def test_an_unbound_turn_runs_on_any_backend(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", [_KiroProvider, _KasProvider], ids=["kiro", "kas"])
+@pytest.mark.parametrize("provider", [_KasProvider], ids=["kas"])
 async def test_on_an_allowed_backend_the_turn_runs_only_while_the_namespaced_spec_is_the_one(
     tmp_path, monkeypatch, provider
 ):

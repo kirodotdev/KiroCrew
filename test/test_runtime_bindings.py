@@ -85,7 +85,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # and ``native_skill_projection``: off for the warm mint process, whose specs sit in ``run/``,
     # ``harness_pin``: the session's own Bot pin, which KAS's route rule 2 reads,
     # and ``governance_scope``: the (session key, app) its KAS projection meets the profiles of.
-    "__init__": ("function", False, "d4a21d6584f7", "runtime_class"),
+    "__init__": ("function", False, "8d08157c92b8", "runtime_class"),
     "_activate_mode_bracketed": ("function", True, "3dc699e8b0af", "runtime_mode_activation"),
     "_activates_agent_by_mode": ("function", False, "a6632a57e602", "runtime_mode_activation"),
     "_adopt_skill_projection": ("function", False, "5c4748bee6c5", "runtime_mode_activation"),
@@ -107,8 +107,11 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # the mirror's ``"tools": []`` answer the handle refuses every permission request on,
     # and ``prereg_clients``: the confidential MCP clients' secrets a KAS engine takes
     # through ``setClientSecret`` before the session is claimed, and ``pruned`` /
-    # ``spec_dropped``: the servers Crew left out, recorded when the report opens.
-    "_collect_late_start": ("function", False, "cbb84c5d55fe", "runtime_session_create"),
+    # ``spec_dropped``: the servers Crew left out, recorded when the report opens, and
+    # ``views_before_request``: the skill-view aliases adopted when it went out, and
+    # ``notice_names_refusal``: whether the start notice names a refused tool. This one
+    # also takes ``start_t0``, the time an adopted session's MCP start summary counts from.
+    "_collect_late_start": ("function", False, "1909cea76c0e", "runtime_session_create"),
     "_compose_death_summary": ("function", False, "d296f1f5d821", "runtime_liveness"),
     "_confirm_member_projection": ("function", True, "c694d7c95d1b", "runtime_session_setup"),
     "_copy_native_launch_sources": ("function", False, "b4bc0bbb71ed", "runtime_session_setup"),
@@ -119,7 +122,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_exit_reason": ("function", False, "5ea8f751c789", "runtime_liveness"),
     "_exit_watch_loop": ("function", True, "b60c5fea256e", "runtime_liveness"),
     "_failed_start_cleanup": ("function", True, "b60c5fea256e", "runtime_spawn_launch"),
-    "_finish_create_session": ("function", True, "d580dcd9be76", "runtime_session_create"),
+    "_finish_create_session": ("function", True, "49d28f5609b4", "runtime_session_create"),
     "_finish_session_init": ("function", False, "eb69f6ac3aa6", "runtime_session_registry"),
     "_flush_dropped_frames": ("function", False, "bc10f150ea47", "runtime_frame_accounting"),
     "_flush_roster_overflow": ("function", False, "bc10f150ea47", "runtime_frame_accounting"),
@@ -231,7 +234,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_write_response_bounded": ("function", True, "325c14124282", "runtime_wire"),
     "acp_backend": ("property", False, "bb418bb7ece8", "runtime_class"),
     "agent_version": ("property", False, "bb418bb7ece8", "runtime_class"),
-    "begin_mcp_reattempt": ("function", False, "dc7c165669b1", "runtime_host_requests"),
+    "begin_mcp_reattempt": ("function", False, "a583b92295c4", "runtime_host_requests"),
     "begin_mcp_sign_in": ("function", False, "dc7c165669b1", "runtime_host_requests"),
     "create_session": ("function", True, "e29899ad80c8", "runtime_session_create"),
     "death_summary": ("function", False, "f21e39ec5ffb", "runtime_liveness"),
@@ -264,7 +267,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "send_error": ("function", True, "f8eeeb44db9e", "runtime_wire"),
     "send_notification": ("function", True, "78b195a50312", "runtime_wire"),
     "send_request": ("function", True, "5d6b16e9d26f", "runtime_wire"),
-    "send_request_for_answer": ("function", True, "f3fe127a3feb", "runtime_wire"),
+    "send_request_for_answer": ("function", True, "61b3833fc64e", "runtime_wire"),
     "send_response": ("function", True, "74f287d889d6", "runtime_wire"),
     "session_activity_at": ("function", False, "8912ecd7f5d6", "runtime_session_registry"),
     "settle_stderr": ("function", True, "8fe4e298f96b", "runtime_liveness"),
@@ -1004,10 +1007,13 @@ _INIT_HINTS = {
     "agent": "<class 'str'>",
     "agent_env": "dict[str, str] | None",
     "background_qos": "<class 'bool'>",
+    "codex_external_sandbox": "bool | None",
     "crew_agent": "<class 'str'>",
     "expect_mcp_reports": "<class 'bool'>",
     "extra_env": "dict[str, str] | None",
     "forward_ssh_auth_sock": "bool | None",
+    "founder_hosts_other_sessions": "<class 'bool'>",
+    "founder_session_key": "<class 'str'>",
     "governance_scope": "tuple[str, str] | None",
     "harness_pin": "<class 'str'>",
     "kas_telemetry": "bool | None",

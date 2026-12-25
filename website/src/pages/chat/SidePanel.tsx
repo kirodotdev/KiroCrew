@@ -6,7 +6,7 @@ import { AllTabsMenu } from '../../components/AllTabsMenu'
 import { useSidePanelTabNav } from './SidePanelTabNav'
 import { iconForKind } from './SidePanelTabIcons'
 import { Reorder } from 'framer-motion'
-import { Plus, MoreHorizontal, Globe, PanelRight, PanelBottom } from 'lucide-react'
+import { Plus, MoreHorizontal, Globe, Layers, PanelRight, PanelBottom } from 'lucide-react'
 import { SidePanelDockHost, SidePanelGlyph } from '../../components/SidePanelGlyph'
 import ActivityViewer from './ActivityViewer'
 // Loaded with its tab, not the shell: the panel (attention cards, tile lists,
@@ -40,7 +40,7 @@ import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import type { usePanelTabs, ViewKind, PanelTab, TabKind } from '../../hooks/usePanelTabs'
 import { offerPanelView, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePinnedViews } from './usePinnedViews'
-import { usePanelTabDescriptors, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
+import { usePanelTabDescriptors, isEditionPanelTabKind, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { appIcon } from '../../apps/appIcons'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useDiffSplit } from '../../hooks/useDiffSplit'
@@ -66,6 +66,8 @@ import { sameSubagentsApartFrom } from '../../lib/subagentListEquality'
 import { i18nT } from '../../i18n/t'
 import { UI_LOCATION_ATTR, uiLocation } from '../../uiLocations/uiLocation'
 import PinnedMemoryTab, { PINNED_MEMORY_VIEW, useChatPinnedMemoryShown } from './PinnedMemoryTab'
+import BackgroundTasksPanel, { BackgroundTasksLauncherBadge } from './backgroundTasks/BackgroundTasksPanel'
+import { useBackgroundTasksRead } from './backgroundTasks/backgroundTasksData'
 import { AddMenuItem, NEW_MENU_DESC_KEY, NEW_MENU_LABEL_KEY, newMenuSections, type AddMenuKind, type SidePanelWithholdable } from './SidePanelAddMenu'
 import { DraggableTabItem, TabChip } from './SidePanelTabChip'
 import type { MarkdownPanelHandle } from '../../components/MarkdownPanel'
@@ -73,6 +75,8 @@ import type { ArtifactPanelHandle } from '../../components/ArtifactPanel'
 import { AppPanelTabBody, AppPanelTabsErrorNotice, McpAppTabBody, TabBody } from './SidePanelTabBodies'
 import { useSidePanelSize } from './useSidePanelSize'
 import { slotHasWorkflowRun } from './workflowRunsPoll'
+import { slotRowByKey } from '../../store/slotIndex'
+import { requestSteeringReveal } from '../../lib/chatSteeringReveal'
 import { crewModeRoot, crewRootOf } from '../../lib/crewMode'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
@@ -85,7 +89,7 @@ import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
 export { NEW_MENU_DESC_KEY, NEW_MENU_LABEL_KEY, newMenuSections, TabChip }
 export { HydratingFileTab } from './SidePanelTabBodies'
 export type { SidePanelWithholdable }
-export { CHAT_PANE_MIN_W, SIDE_PANEL_MIN_W, SIDE_PANEL_RESERVED_W, sidePanelEffectiveWidth, sidePanelFillWidth } from './useSidePanelSize'
+export { CHAT_PANE_MIN_W, SIDE_PANEL_MIN_W, SIDE_PANEL_RESERVED_W, sidePanelDefaultWidth, sidePanelEffectiveWidth, sidePanelFillWidth } from './useSidePanelSize'
 
 const VIEW_KINDS = new Set<TabKind>(['changes', 'issues', 'links', 'files', 'artifacts', 'subagents', 'workflows', 'logs', 'crewlog', 'context', 'side', 'git', 'summary', 'pins'])
 
@@ -134,6 +138,13 @@ function SlotActivityViewer(props: Omit<ComponentProps<typeof ActivityViewer>, '
   )
   const toolLog = useAppSelector(s => selectSlotToolLog(s, props.slot))
   return <ActivityViewer {...props} subagents={subagents} toolLog={toolLog} />
+}
+
+/** One closed-panel side-terminal press: a new object per press, so a panel
+ *  tells this press from an earlier one in the same chat. */
+export interface SideTerminalAsk {
+  /** The chat it was pressed in. */
+  readonly slot: string
 }
 
 export interface SidePanelLeadingTab {
@@ -288,8 +299,9 @@ interface SidePanelProps {
    *  page's roster column -- passes their live width so a drag can never fold
    *  the pane beside the panel to nothing. */
   extraReserveW?: number
-  /** Resting width before the user has ever dragged the handle. The chat page
-   *  keeps the built-in 460; the Crewmates page rests at 60% of its row. */
+  /** Resting width before the user has ever dragged the handle. Unset (the
+   *  chat page), it is `sidePanelDefaultWidth` of the row; the Crewmates page
+   *  rests at 60% of its row. */
   defaultWidth?: number
   /** Views this host WITHDRAWS from the strip: dropped from the pinned block
    *  and the + menu alike (a stored tab of such a kind is left in the bucket,
@@ -330,6 +342,11 @@ interface SidePanelProps {
    *  document-level keys need it: the SELECTED tab is still selected while the
    *  panel is hidden, so tab selection alone does not mean the user can see it. */
   panelHidden?: boolean
+  /** The chat page's side-terminal press on a closed panel with no terminal.
+   *  Answered or dropped once, at the panel's first ready moment, through
+   *  `onSideTerminalAskDone`. */
+  sideTerminalAsk?: SideTerminalAsk | null
+  onSideTerminalAskDone?: () => void
   /** Preview "focus" mode: when true the panel takes its maximum width (chat
    *  shrinks to its minimum), driven by the Web Preview tab's expand toggle. */
   expanded?: boolean
@@ -365,8 +382,8 @@ export default function SidePanel({
   pins, pinsLoading, onJumpToPin, onPutPinInComposer, onUnpin,
   slotTitle, chatMode,
   expanded, fillWidth, canDockBottom = true,
-  leadingTabs, segments, extraReserveW = 0, defaultWidth = 460, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
-  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles,
+  leadingTabs, segments, extraReserveW = 0, defaultWidth, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
+  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles, sideTerminalAsk, onSideTerminalAskDone,
 }: SidePanelProps) {
   const { tabs, activeId: storedActiveId, openView, openPanelTab, openTerminal, openFolder, setActive, closeTab, patchTab, setOrder } = tabsCtl
   // Whether this build offers conductor mode, subscribed so the edition lock redraws
@@ -407,6 +424,8 @@ export default function SidePanel({
     () => (hiddenViews?.has('app') ? [] : allPanelTabDescriptors),
     [hiddenViews, allPanelTabDescriptors],
   )
+  // A pinned edition tab is always in the strip, so the + menu and launcher never offer it.
+  const menuPanelTabDescriptors = useMemo(() => panelTabDescriptors.filter(d => !d.pinned), [panelTabDescriptors])
   // EVERY app frame, every slot, rendered from one stable-keyed list below so a
   // chat switch cannot change a frame's React key and remount its iframe.
   const allAppTabs = useAllAppTabs()
@@ -443,10 +462,11 @@ export default function SidePanel({
   const { data: workflowRunList, isSuccess: workflowRunsRead } = useQuery({
     queryKey: ['command-center', 'workflows'], queryFn: api.workflowRuns, enabled: !!slot,
   })
+  const linkedSessionKey = useAppSelector(st => slotRowByKey(st.dashboard.slots, slot)?.linked_session_key || '')
   const hasLiveWorkflowRun = useAppSelector(st => slotHasWorkflowRun(
-    Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot))
+    Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot, linkedSessionKey))
   const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun
-    || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot)
+    || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot, linkedSessionKey)
 
   // The + menu / empty-state launcher hide Terminal when the feature is
   // disabled server-side, and never list the pinned views (Changes / Files /
@@ -464,7 +484,10 @@ export default function SidePanel({
     summaryOn: summaryMeta ? summaryMeta.enabled === true : undefined, summaryWithheld: !!hiddenViews?.has('summary'),
     crewFirst: (crewMode || (freshChat && tabs.some(t => t.id === 'workers'))) && crewModeOffered && !hiddenViews?.has('workers'),
   })
-  const menuSections = newMenuSections({ terminalEnabled, summaryEnabled: summaryEnabled && !summaryPinned, hasWorkflowRuns, hiddenViews, crewMode, searchAvailable: !!onOpenHistorySearch })
+  const backgroundTasksRead = useBackgroundTasksRead(slot)
+  // A failed read still offers the view, which says the read failed.
+  const backgroundTasksOn = backgroundTasksRead.list !== null || backgroundTasksRead.failed
+  const menuSections = newMenuSections({ terminalEnabled, summaryEnabled: summaryEnabled && !summaryPinned, hasWorkflowRuns, hiddenViews, crewMode, searchAvailable: !!onOpenHistorySearch, backgroundTasks: backgroundTasksOn })
   // The empty-state launcher shows the same entries flat: its two-column grid
   // has nowhere to put a separator, but it must not disagree with the menu
   // about ORDER, so it reads the groups rather than its own list.
@@ -615,16 +638,21 @@ export default function SidePanel({
   // bodies). Held here rather than in the Files tab, which that fallback takes
   // out of view.
   const [externalTerminalNote, setExternalTerminalNote] = useState<ExternalTerminalFallbackNote | null>(null)
-  const openMenuItem = useCallback((kind: AddMenuKind) => {
+  // *then* runs once the item opened, never when the leave confirmation is declined.
+  const openMenuItem = useCallback((kind: AddMenuKind, then?: () => void) => {
     const run = () => {
       if (kind === 'terminal') openProjectTerminal()
       else if (kind === 'search') onOpenHistorySearch?.()
       else openView(kind)
+      then?.()
     }
     const ask = leavingHook()
     if (!ask) { run(); return }
     void Promise.resolve(ask()).then(ok => { if (ok) run() })
   }, [openProjectTerminal, openView, leavingHook, onOpenHistorySearch])
+  // The worker guidance popover's link to this chat's "Steering in this chat" list:
+  // the list sits at the foot of the Context breakdown tab, so it is brought into view.
+  const openContextTab = useCallback(() => openMenuItem('context', () => { if (slot) requestSteeringReveal(slot) }), [openMenuItem, slot])
   // The side-terminal chord (#15174): hide the panel when a terminal is showing
   // (the tab and its shell stay), else focus this session's terminal or open one.
   const isHereTerminal = useCallback((t?: PanelTab) =>
@@ -645,6 +673,21 @@ export default function SidePanel({
     window.addEventListener(TOGGLE_SIDE_TERMINAL_EVENT, onChord)
     return () => window.removeEventListener(TOGGLE_SIDE_TERMINAL_EVENT, onChord)
   }, [panelHidden, remoteEnvironment, terminalEnabled, isWithheld, terminalsPending, showSideTerminal, isHereTerminal, visibleTabs, activeId, closePanel])
+  // A press asked for another chat, or a placement read that failed, is dropped.
+  // Otherwise the ask waits only for placement and restored terminals, and is
+  // then answered or dropped: it never waits for the terminal to be offered.
+  // The ref holds the ask already settled, so an effect that runs twice for one
+  // mount (StrictMode's double invoke) starts one shell. State cannot carry
+  // this: both runs happen in the same commit, before the drop re-renders.
+  const settledAskRef = useRef<SideTerminalAsk | null>(null)
+  useEffect(() => {
+    if (!sideTerminalAsk || panelHidden || settledAskRef.current === sideTerminalAsk) return
+    const here = sideTerminalAsk.slot === slot && !environmentError
+    if (here && (remoteEnvironment === undefined || terminalsPending)) return
+    settledAskRef.current = sideTerminalAsk
+    onSideTerminalAskDone?.()
+    if (here && terminalEnabled && !isWithheld('terminal')) showSideTerminal()
+  }, [sideTerminalAsk, panelHidden, slot, environmentError, remoteEnvironment, terminalsPending, terminalEnabled, isWithheld, showSideTerminal, onSideTerminalAskDone])
   const requestPanelTab = useCallback((d: PanelTabDescriptor) => {
     const ask = leavingHook()
     if (!ask) { openPanelTab(d); return }
@@ -774,7 +817,7 @@ export default function SidePanel({
     <div
       ref={rootRef}
       data-testid="side-panel-root"
-      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
+      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? '[--safe-area-rail-left:0px] [--safe-area-rail-right:0px] ' : isMobile ? '' : '[--safe-area-rail-left:0px] '}${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
       style={isBottom
         ? { height: effectiveHeight, maxHeight: '85vh', width: '100%', ...dimTransition }
         : { width: effectiveWidth, maxWidth: '100vw', ...dimTransition }}
@@ -811,7 +854,7 @@ export default function SidePanel({
           frameless Linux paint their caption controls — the panel chrome below
           would sit under them, covered and unclickable. Bottom-docked the strip
           is nowhere near that corner, so it takes no reserve. */}
-      <div data-dynamic-active={dynamicActive ? 'true' : undefined} data-testid="side-panel-strip" className={`side-panel-strip side-panel-strip-cq flex items-end gap-1.5 shrink-0 px-2 pt-2 pb-0 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border${isBottom ? '' : ' focus-caption-reserve'}${summaryPinned ? ' side-panel-strip-summary-pinned' : ''}${bareActive ? ' !hidden' : ''}`}>
+      <div data-dynamic-active={dynamicActive ? 'true' : undefined} data-testid="side-panel-strip" className={`side-panel-strip side-panel-strip-cq flex items-end gap-1.5 shrink-0 pl-rail-offset-2 pr-rail-offset-2 pt-2 pb-0 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border${isBottom ? '' : ' focus-caption-reserve'}${summaryPinned ? ' side-panel-strip-summary-pinned' : ''}${bareActive ? ' !hidden' : ''}`}>
         {/* Pinned views (Changes / Files / Artifacts): always present, fixed at
             the front, non-closable, not draggable, compact. The group's 8px gap
             matches the active chip's corner-piece width, so a piece lands in the
@@ -964,10 +1007,12 @@ export default function SidePanel({
               // the group, detaching the row mid-click.
               <Fragment key={section.id}>
                 {i > 0 && <DropdownMenuSeparator />}
-                {/* Browser is its own render site so find_ui can name it (the
-                    `chat.side-panel.browser` location): a marker spread on the
+                {/* Browser and Context breakdown are their own render sites so
+                    find_ui can name them (the `chat.side-panel.browser` and
+                    `chat.side-panel.context` locations): a marker spread on the
                     shared row would land on every row, under a label read from
-                    data. Same element, classes and label key as the others. */}
+                    data. Same element, classes, icon and label key as the others;
+                    the icon is spelled out because a site's text must be static. */}
                 {section.items.map(item => item.kind === 'browser' ? (
                   <AddMenuItem
                     key={item.kind}
@@ -976,6 +1021,15 @@ export default function SidePanel({
                   >
                     <span className="text-muted shrink-0"><Globe size={15} /></span>
                     <span className="flex-1">{i18nT('pages.chat.sidePanel.menu_browser')}</span>
+                  </AddMenuItem>
+                ) : item.kind === 'context' ? (
+                  <AddMenuItem
+                    key={item.kind}
+                    onSelect={() => openMenuItem(item.kind)}
+                    {...uiLocation('chat.side-panel.context')}
+                  >
+                    <span className="text-muted shrink-0"><Layers size={15} /></span>
+                    <span className="flex-1">{i18nT('pages.chat.sidePanel.menu_context')}</span>
                   </AddMenuItem>
                 ) : (
                   <AddMenuItem
@@ -992,10 +1046,10 @@ export default function SidePanel({
                 app's own literals — the core has no i18n key for a tab it does not
                 know — so they render descriptor.menuLabel directly rather than
                 through NEW_MENU_LABEL_KEY. No contributing app ⇒ nothing. */}
-            {panelTabDescriptors.length > 0 && (
+            {menuPanelTabDescriptors.length > 0 && (
               <Fragment key="app-panel-tabs">
                 <DropdownMenuSeparator />
-                {panelTabDescriptors.map(d => (
+                {menuPanelTabDescriptors.map(d => (
                   <DropdownMenuItem
                     key={d.kind}
                     className="gap-2.5 py-2"
@@ -1095,7 +1149,9 @@ export default function SidePanel({
       {/* Content area: left + top border (square corner) so the border wraps
           only the content, NOT the tab strip above (which stays borderless). */}
       {confirmDialog}
-      <div className="flex-1 min-h-0 relative">
+      {/* Margins inset the containing block for absolute tab bodies. The
+          children inherit zero rail offsets so the gutter applies once. */}
+      <div data-testid="side-panel-body" className="flex-1 min-h-0 relative ml-[var(--safe-area-rail-left,0px)] mr-[var(--safe-area-rail-right,0px)] *:[--safe-area-rail-left:0px] *:[--safe-area-rail-right:0px]">
         {/* Query-only leading views mount while active. A host can retain a
             visited dashboard so tab switches preserve its drafts and iframe. */}
         {leadingTabs?.filter(lt => lt.id === activeId || lt.keepMounted).map(lt => (
@@ -1124,7 +1180,7 @@ export default function SidePanel({
                     <div className="flex items-center gap-2.5 w-full text-text">
                       <span className="shrink-0 opacity-80">{item.icon}</span>
                       <span className="text-[13px] font-medium">{i18nT(NEW_MENU_LABEL_KEY[item.kind])}</span>
-                      <LauncherBadge kind={item.kind} slot={slot} />
+                      {item.kind === 'background' ? <BackgroundTasksLauncherBadge slot={slot} /> : <LauncherBadge kind={item.kind} slot={slot} />}
                     </div>
                     {descKey && (
                       <div className="text-[11px] text-muted leading-snug">{i18nT(descKey)}</div>
@@ -1135,7 +1191,7 @@ export default function SidePanel({
               {/* App-contributed tabs share the launcher grid, so it presents the
                   full set rather than the "+" menu carrying tabs the launcher
                   hides. This is the one surface that renders menuDescription. */}
-              {panelTabDescriptors.map(d => (
+              {menuPanelTabDescriptors.map(d => (
                 <button
                   key={d.kind}
                   className="flex flex-col items-start gap-1.5 px-3.5 py-3 rounded-xl border border-border bg-transparent hover:bg-bg-hover hover:border-border-strong text-left cursor-pointer transition-colors"
@@ -1171,6 +1227,13 @@ export default function SidePanel({
           // rendering them here too would mount the same body twice. Both
           // body-owning kinds skip: an MCP frame's iframe and an app-contributed
           // tab's `AppHost` are equally destroyed by a key change on chat switch.
+          // An edition tab (`registerPanelTabs`) is the exception: it is not in
+          // `allAppTabs`, so it renders here, mounted only while it is the shown tab.
+          if (isEditionPanelTabKind(t.kind)) return isActive && !isWithheld(t.kind) ? (
+            <div key={`${t.id}:${slot}`} className="absolute inset-0">
+              <AppPanelTabBody kind={t.kind} active={!panelHidden} slot={t.slot ?? slot} />
+            </div>
+          ) : null
           if (t.kind === 'app' || isPanelTabKind(t.kind)) return null
           // Keep the authored document and per-question drafts alive on tab switches.
           // A conductor mode chat keeps the body only while it holds an unsent answer.
@@ -1230,8 +1293,17 @@ export default function SidePanel({
             return (
               <div key={`${t.id}:${slot}`} className="absolute inset-0">
                 <ErrorBoundary scope="crew-workers" fallback={<ErrorNotice className="m-3" message={i18nT('commandCenter.workers_error')} askAgent />}>
-                  <CrewWorkersTab slot={slot ?? null} active={!panelHidden} onAct={onComposerInsert} />
+                  <CrewWorkersTab slot={slot ?? null} active={!panelHidden} onAct={onComposerInsert} onOpenSteering={openContextTab} />
                 </ErrorBoundary>
+              </div>
+            )
+          }
+          // Every background task of the chat (`BackgroundTasksPanel`).
+          if (t.kind === 'background') {
+            if (!isActive || panelHidden) return null
+            return (
+              <div key={`${t.id}:${slot}`} className="absolute inset-0">
+                <BackgroundTasksPanel slot={slot ?? null} coversChat={fillWidth != null && !isBottom} onClose={onClose} />
               </div>
             )
           }
@@ -1286,6 +1358,9 @@ export default function SidePanel({
                   // An Edited row's Show changes: the chat's recorded edit, in
                   // the same diff tab the transcript's change card opens.
                   onOpenDiff={tabsCtl.openDiff}
+                  // An edit past the inline limit: the same tab, drawn from the
+                  // chat's stored snapshot by the gateway's paged diff.
+                  onOpenSnapshotDiff={tabsCtl.openSnapshotDiff}
                   onAddToContext={onAddToContext}
                   // Withheld, not disabled, when the terminal feature is off or
                   // the host withdraws the terminal view — the same withdrawal

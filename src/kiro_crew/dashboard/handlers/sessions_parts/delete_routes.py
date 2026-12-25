@@ -491,8 +491,9 @@ def _clearable_history_keys(
     """The history sessions a bulk clear would remove.
 
     With *user_only*, a row the ``user_only`` listing hides (a machine
-    namespace, or a never-used session) is left out entirely: it is neither
-    cleared nor counted as skipped, because the reader never saw it.
+    namespace, a stateless cron job's finished run, or a never-used session) is
+    left out entirely: it is neither cleared nor counted as skipped, because the
+    reader never saw it.
 
     ONE implementation, shared by ``api_sessions_clear`` and the clearable-count
     endpoint, so the number a confirmation displays cannot drift from the set the

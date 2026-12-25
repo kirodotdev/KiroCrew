@@ -81,6 +81,17 @@ def test_cron_job_next_run_resolves_without_tz_data(no_tz_data, monkeypatch) -> 
     assert next_ts == datetime(2026, 10, 21, 9, 0, tzinfo=timezone.utc).timestamp()
 
 
+def test_a_local_one_shot_wall_clock_is_read_in_fixed_utc(no_tz_data, monkeypatch) -> None:
+    """``local`` names the host's zone, which a host with no zone data cannot load either."""
+    monkeypatch.setattr("kiro_crew.cron.published_config_timezone", lambda: "")
+    try:
+        at_ts = cron.parse_time_string("2030-01-15 09:00", "local")
+    except ZoneInfoNotFoundError as exc:
+        pytest.fail(f"parse_time_string raised {exc!r}")
+
+    assert at_ts == datetime(2030, 1, 15, 9, 0, tzinfo=timezone.utc).timestamp()
+
+
 def test_tzdata_is_declared_without_a_platform_marker() -> None:
     """``zoneinfo`` falls back to ``tzdata`` wherever no system tree exists, on any OS."""
     specs = dep_sync.declared_requirements(ROOT)

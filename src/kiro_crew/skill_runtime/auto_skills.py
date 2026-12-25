@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import time
 from dataclasses import replace
@@ -23,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Literal
 
+from kiro_crew.skill_runtime import audit as _audit
 from kiro_crew.skill_runtime import authoring as _authoring
 
 if TYPE_CHECKING:
@@ -69,7 +69,7 @@ def find_similar(
     """
     if not description:
         return None
-    query_words = set(re.findall(r"\w+", description.lower()))
+    query_words = _audit._words(description)
     if not query_words:
         return None
     best_name: str | None = None
@@ -85,7 +85,7 @@ def find_similar(
         existing = meta.get("description", "")
         if not existing:
             continue
-        existing_words = set(re.findall(r"\w+", existing.lower()))
+        existing_words = _audit._words(existing)
         if not existing_words:
             continue
         intersection = query_words & existing_words
@@ -324,19 +324,24 @@ def _auto_created_ts(loader: SkillsLoader, meta: dict) -> float:
 def _auto_activity(loader: SkillsLoader, key: str, path_str: str, meta: dict) -> tuple[int, float]:
     """Return ``(hits, anchor_ts)`` for an auto-skill.
 
-    ``anchor_ts`` is the most recent evidence of relevance: last recorded
-    use, else the created_at frontmatter, else the file mtime — so a
-    never-used-but-freshly-created skill is not treated as ancient.
+    ``anchor_ts`` is the most recent evidence of relevance: the newer of the
+    last recorded use and the created_at frontmatter, else the file mtime — so a
+    never-used-but-freshly-created skill is not treated as ancient. The last
+    use comes from ``last_use``, which outlives the ledger's 30-day ranking
+    TTL, so a restart cannot shorten ``archive_after_days``.
     """
     hits = 0
     last_seen = 0.0
     if loader._usage is not None:
         try:
-            hits_f, last_seen = loader._usage.score(key)
+            hits_f, _ = loader._usage.score(key)
             hits = int(hits_f)
+            last_seen = loader._usage.last_use(key)
         except Exception:
             hits, last_seen = 0, 0.0
-    anchor = last_seen or loader._auto_created_ts(meta)
+    # The newer of the two: a use recorded before a same-slug skill was recreated
+    # must not age the new one.
+    anchor = max(last_seen, loader._auto_created_ts(meta))
     if not anchor:
         try:
             anchor = Path(path_str).stat().st_mtime
@@ -478,7 +483,11 @@ def run_skill_lifecycle(
        archive the lowest-ranked (by hits, then recency) down to the cap,
        again skipping pinned / cron-referenced skills.
 
-    Returns a counts dict: ``{checked, marked_stale, archived, capped}``.
+    Returns a counts dict: ``{checked, marked_stale, archived, capped,
+    catalog_incomplete}``. While a catalog walk outlasts the 2-second wait the
+    listing is partial, so the pass archives nothing; the hourly caller retries no sooner
+    than 5 minutes later (no hot loop). A build that never completes serves no
+    rows, so a pass over it would check nothing anyway.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
@@ -490,10 +499,23 @@ def run_skill_lifecycle(
     stale_cutoff = now - stale_after_days * 86400
     archive_cutoff = now - archive_after_days * 86400
     counts = {"checked": 0, "marked_stale": 0, "archived": 0, "capped": 0}
+    live = loader.list_auto_skills()
+    # Read after the listing: the listing is what marks a cold scope incomplete.
+    incomplete = loader.catalog_status() != "complete"
+    if not live and not incomplete:
+        # A build that published between the two calls cleared the mark after an
+        # empty partial listing; the cached rows now answer in full.
+        live = loader.list_auto_skills()
+    counts["catalog_incomplete"] = incomplete
+    if incomplete:
+        return counts
+    if loader._usage is not None:
+        # A use another process (`kirocrew run`) wrote to the shared ledger counts too.
+        loader._usage.refresh()
 
     # Snapshot live auto-skills with their activity + exemption status.
     rows: list[dict] = []
-    for s in loader.list_auto_skills():
+    for s in live:
         key = s["key"]
         # A listed row can be a project skill, so reuse the root the listing
         # recorded rather than reading it unconfined for a ranking signal.
@@ -695,9 +717,14 @@ def _staged_digest(loader: SkillsLoader, pdir: Path) -> str | None:
     FIFO, a file over its byte cap, or a tree over its entry or depth budget. A
     ``None`` never matches a recorded digest.
     """
+    # Local: test_runtime_modules_import_no_other_kiro_crew_name bars a module-scope one.
+    from kiro_crew.skills_pending_busy import PendingCandidateBusy
     from kiro_crew.skills_review import _candidate_digest  # circular import via the facade
 
-    read = loader._read_candidate_pinned(pdir)
+    try:
+        read = loader._read_candidate_pinned(pdir)
+    except PendingCandidateBusy:
+        return None
     if read is None:
         return None
     body, _meta, scripts = read
@@ -717,6 +744,9 @@ def _replace_queued_updates(
     consumed_at)`` per removal so the caller can retire each notification.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    # Local: test_runtime_modules_import_no_other_kiro_crew_name bars a module-scope one.
+    from kiro_crew.skills_pending_busy import PendingCandidateBusy
     from kiro_crew.skills_review import _candidate_digest  # circular import via the facade
 
     removed: list[tuple[str, str]] = []
@@ -730,7 +760,10 @@ def _replace_queued_updates(
             continue
         if child.is_symlink() or not child.is_dir():
             continue
-        read = loader._read_candidate_pinned(child)
+        try:
+            read = loader._read_candidate_pinned(child)
+        except PendingCandidateBusy:
+            continue
         if read is None:
             continue
         body, meta, scripts = read
@@ -1014,6 +1047,8 @@ def dismiss_pending_skill(
     if content_sha256 is None:
         _remove_dismissed(pdir, slug)
         return True
+    # Local: test_runtime_modules_import_no_other_kiro_crew_name bars a module-scope one.
+    from kiro_crew.skills_pending_busy import PendingCandidateBusy
     from kiro_crew.skills_review import _candidate_digest
 
     with loader._auto_slug_claim_lock() as locked:
@@ -1021,7 +1056,10 @@ def dismiss_pending_skill(
             raise sk.PendingDismissRefused("lock_unavailable")
         if _pending_candidate_shape(pdir) != "link" and not pdir.is_dir():
             return False
-        read = loader._read_candidate_pinned(pdir)
+        try:
+            read = loader._read_candidate_pinned(pdir)
+        except PendingCandidateBusy:
+            read = None
         if read is None or _candidate_digest(*read) != content_sha256:
             raise sk.PendingDismissRefused("content_changed")
         _remove_dismissed(pdir, slug)

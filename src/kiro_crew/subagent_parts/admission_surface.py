@@ -325,7 +325,9 @@ def spawn(
     label: str = "",
     isolate: str = "",
     require: "tuple[str, ...] | list[str]" = (),
+    task_kind: str = "",
     _execution_context: dict | None = None,
+    _execution_is_parent: bool = False,
     _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
     _parent_project_dirs: "list[str] | None" = None,
     _parent_held_spawn: "tuple[str, ...] | None" = None,
@@ -336,7 +338,11 @@ def spawn(
     _memory_reading: "tuple[float, str] | None" = None,
     _depth: int | None = None,
     _root_session_key: str | None = None,
+    _live_place: "list[str] | None" = None,
     _card_turn: bool = False,
+    _first_run_key: str | None = None,
+    _guard_consent: "tuple | None" = None,
+    _owner_grants_withheld: bool = False,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -378,7 +384,9 @@ def spawn(
         label=label,
         isolate=isolate,
         require=require,
+        task_kind=task_kind,
         _execution_context=_execution_context,
+        _execution_is_parent=_execution_is_parent,
         _parent_spawn_policy=_parent_spawn_policy,
         _parent_project_dirs=_parent_project_dirs,
         _parent_held_spawn=_parent_held_spawn,
@@ -389,9 +397,19 @@ def spawn(
         _memory_reading=_memory_reading,
         _depth=_depth,
         _root_session_key=_root_session_key,
+        _live_place=_live_place,
         _card_turn=_card_turn,
+        _first_run_key=_first_run_key,
+        _guard_consent=_guard_consent,
+        _owner_grants_withheld=_owner_grants_withheld,
     )
     assert not isinstance(result, PreparedSpawn)
+    if isinstance(result, SubagentInfo):
+        from kiro_crew.cron_turn_agents import running_cron_agent
+
+        # The agent noted for a cron turn streaming on the parent key as this
+        # run registers (``cron_turn_agents``); "" with none.
+        result.parent_agent = running_cron_agent(parent_session_key)
     # Every synchronous gate return (started, queued, or refused) receives
     # the same admission snapshot before a scheduled announce can run.
     # ``ClaimPoint`` comes back ONLY for ``_stop_before_claim=True`` and
@@ -477,8 +495,10 @@ async def _check_agent_off_loop(
     def _check() -> "AgentCheck | None":
         effective = pool_cwd
         if cwd:
+            from kiro_crew.subagent_backend_guards import allowed_cwd_roots
+
             try:
-                roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+                roots = allowed_cwd_roots(KiroCrewConfig.load())
             except Exception:
                 roots = []  # the gate fails closed the same way
             resolved, err = validate_cwd(cwd, roots)
@@ -522,6 +542,12 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
     """
     info = await self._spawn_async_start(task, **kwargs)
     if info is not None:
+        if getattr(info, "queued", False) is True and not info.done:
+            from kiro_crew.dashboard import deny_override
+
+            if deny_override.SPAWN_FOLLOWS_CHAT_MODE.get():
+                # The pump builds this member's real record when it starts it.
+                self.carry_spawn_follows(info.id, deny_override.SPAWN_DASHBOARD_STATE.get())
         await self._await_spawn_record(info)
     return info
 
@@ -594,7 +620,7 @@ async def _spawn_async_start(
                     if template
                     else (template, (), ())
                 )
-            execution = self._admission.resolve_spawn_execution(
+            kwargs["agent"], execution = self._admission.resolve_spawn_agent(
                 parent_session_key=parent,
                 conversation_key=conversation,
                 agent=kwargs.get("agent", ""),
@@ -661,14 +687,15 @@ async def _spawn_async_start(
             str(kwargs.get("parent_session_key") or ""),
             kwargs.get("_parent_project_dirs"),
         )
-    if kwargs.get("_parent_held_spawn") is None and kwargs.get("parent_session_key"):
-        from kiro_crew.mate_held_rules import held_spawn_limits
+    if kwargs.get("_parent_held_spawn") is None:
+        from kiro_crew.subagent_backend_guards import spawn_holds
 
-        # The moved Bot's held sub-agent limits, read off the loop like the
-        # declaration above, so the gate never reads them on the loop.
-        parent = str(kwargs["parent_session_key"])
-        kwargs["_parent_held_spawn"] = tuple(
-            await asyncio.to_thread(held_spawn_limits, parent, self._sessions.get_agent(parent))
+        # The moved Bot's held sub-agent limits and the guards the run's backend may
+        # run without, read off the loop like the declaration above, so the gate
+        # never reads them on the loop.
+        parent = str(kwargs.get("parent_session_key") or "")
+        kwargs["_parent_held_spawn"] = await asyncio.to_thread(
+            spawn_holds, self, parent, "", kwargs
         )
     if kwargs.get("_agent_check") is None:
         # The agent-directory scan, off the loop: the gate consumes this
@@ -681,6 +708,13 @@ async def _spawn_async_start(
             prevalidated=bool(kwargs.get("_agent_prevalidated")),
             conversation_key=str(kwargs.get("conversation_key") or ""),
         )
+    conversation = str(kwargs.get("conversation_key") or "")
+    if kwargs.get("_first_run_key") is None and kwargs.get("cwd") and conversation:
+        from kiro_crew.session_work_dir import first_run_key
+
+        # The run records a follow-up's run directory is derived from
+        # (``conversation_run_dir``), read off the loop for the gate below.
+        kwargs["_first_run_key"] = await asyncio.to_thread(first_run_key, conversation)
     # The memory read's re-entry re-runs the policy gates and the agent
     # check; the parent's declaration and the agent answer read off the
     # loop above are handed to it too, so neither scans the agents
@@ -692,6 +726,7 @@ async def _spawn_async_start(
         "_parent_spawn_policy": kwargs.get("_parent_spawn_policy"),
         "_parent_held_spawn": kwargs.get("_parent_held_spawn"),
         "_agent_check": kwargs.get("_agent_check"),
+        "_first_run_key": kwargs.get("_first_run_key"),
         "_child_registration": False,
     }
     prepared: Any = (
@@ -783,6 +818,7 @@ async def _spawn_async_accepted(
         _window_hint=window_hint,
         _child_registration=False,  # the W3 branch runs awaited, below
         _agent_check=kwargs.get("_agent_check"),
+        _first_run_key=kwargs.get("_first_run_key"),
         _parent_held_spawn=kwargs.get("_parent_held_spawn"),
     )
     # The read's re-entry re-runs the policy gates on this committed row
@@ -911,12 +947,46 @@ def _take_spawn_attempt(self: SubagentManager, agent_id: str) -> Any:
     return carried.pop(agent_id, None) if carried else None
 
 
+def carry_spawn_follows(self: SubagentManager, agent_id: str, state: Any) -> None:
+    """Keep, for a queued member, that its spawn follows its chat's approval mode.
+
+    :func:`spawn_async` calls it for a member the gate queued whose start follows the
+    chat's mode (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``), so the run the pump starts
+    later answers under that mode as one started at once does. *state* is the dashboard
+    state the chat lives in, one per process. In memory, bounded like the attempts above;
+    a dropped or forgotten member follows no mode.
+    """
+    self.spawn_dashboard_state = state
+    live = self._agents.get(agent_id)
+    if live is not None:
+        live._deny_follows_chat_mode = True
+        return
+    carried = self.__dict__.setdefault("_queued_spawn_follows", {})
+    carried.pop(agent_id, None)
+    carried[agent_id] = True
+    while len(carried) > _QUEUED_SPAWN_ATTEMPT_LIMIT:
+        del carried[next(iter(carried))]
+
+
+def _take_spawn_follows(self: SubagentManager, agent_id: str, queued: bool) -> bool:
+    """``SubagentInfo._deny_follows_chat_mode`` for a member starting now: what was carried
+    for a *queued* one, False when nothing was; what the call starting any other says
+    (``deny_override.SPAWN_FOLLOWS_CHAT_MODE``)."""
+    if not queued:
+        from kiro_crew.dashboard.deny_override import SPAWN_FOLLOWS_CHAT_MODE
+
+        return SPAWN_FOLLOWS_CHAT_MODE.get()
+    carried = self.__dict__.get("_queued_spawn_follows") or {}
+    return carried.pop(agent_id, False)
+
+
 def _forget_pending_start(self: SubagentManager, agent_id: str) -> None:
     """Drop what this process kept for a start that began or never will."""
     self._forget_pressure_clock(agent_id)
-    carried = self.__dict__.get("_queued_spawn_attempts")
-    if carried:
-        carried.pop(agent_id, None)
+    for kept in ("_queued_spawn_attempts", "_queued_spawn_follows"):
+        carried = self.__dict__.get(kept)
+        if carried:
+            carried.pop(agent_id, None)
     self._floor_waits.pop(agent_id, None)
     self._held_approval_modes.pop(agent_id, None)
     self._floor_deferred_ids.discard(agent_id)
@@ -969,7 +1039,13 @@ def _after_dispatch(
 async def _spawn_with_approval(
     self: SubagentManager, info: SubagentInfo, held: tuple[str, ...] = ()
 ) -> None:
-    return await self._admission._spawn_with_approval_impl(info, held)
+    from kiro_crew.dashboard.deny_override import asking_for_run
+    from kiro_crew.messaging import owner_grants
+
+    # The approver reads the run it asks about.
+    asks = asking_for_run(info, self.spawn_dashboard_state)
+    with asks, owner_grants.asking_for(owner_grants.withheld_of(info)):
+        return await self._admission._spawn_with_approval_impl(info, held)
 
 
 def _log_spawned(self: SubagentManager, info: SubagentInfo) -> None:

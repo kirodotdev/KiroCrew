@@ -16,6 +16,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from test_coder_session_launch import URL, FakeCoder, _config, _home, sync
+from test_unused_start_is_not_resumed import _manager_with, _stored_sid
 
 from kiro_crew import session_environment as se
 from kiro_crew.coder import session_browse, session_launch
@@ -26,6 +27,7 @@ from kiro_crew.config.session_environments import PROVIDERS
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.handlers import session_environments as handlers
 from kiro_crew.dashboard.handlers import terminal
+from kiro_crew.session import FirstTurnState
 from kiro_crew.session_environment import SessionEnvironmentUnavailable
 from kiro_crew.testing.wait import async_wait_until
 
@@ -140,18 +142,24 @@ async def test_a_changed_choice_resets_the_idle_runtime_and_prewarms_only_local(
         assert slot._pending_reset_history_key == "dashboard:main" and spawned == [slot]
 
 
+@pytest.mark.parametrize(
+    ("first_turn", "sid_after"),
+    [(FirstTurnState.FRESH, None), (FirstTurnState.RESUMED, "sid-of-the-start")],
+    ids=["an-unused-start", "a-resumed-conversation"],
+)
 @sync
-async def test_switching_to_remote_drops_a_local_prewarm(tmp_path, monkeypatch):
+async def test_switching_to_remote_drops_a_local_prewarm(
+    tmp_path, monkeypatch, first_turn, sid_after
+):
+    """Only a start no turn prompted also loses its resume pointer."""
     async with _client(tmp_path, monkeypatch) as client:
         prewarm = asyncio.ensure_future(asyncio.Event().wait())
         client.slot._eager_spawn_task = prewarm
-        removed: list[str] = []
-        sessions = SimpleNamespace(
-            has_session=lambda key: True, remove=AsyncMock(side_effect=removed.append)
-        )
+        sessions = _manager_with(first_turn, "dashboard:main")
         client.server.app["state"].sessions = sessions
         assert (await _choose(client, "dev")).status == 200
-        assert prewarm.cancelled() and removed == ["dashboard:main"]
+        assert prewarm.cancelled() and not sessions.has_session("dashboard:main")
+        assert _stored_sid(sessions, "dashboard:main") == sid_after
 
 
 @sync

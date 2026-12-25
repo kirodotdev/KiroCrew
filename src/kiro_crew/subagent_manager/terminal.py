@@ -435,6 +435,9 @@ class TerminalCoordinator(ManagerComponent):
             # strand the wave-close fallback forever; releasing here keeps the
             # wave's degraded a-sibling-can-close liveness instead.
             self._manager.consume_report_hold(info.batch_id, info.id)
+            from kiro_crew import subagent_backend_guards
+
+            subagent_backend_guards.note_unreached(info)
 
     async def _report_terminal_guarded_impl(
         self,
@@ -537,6 +540,12 @@ class TerminalCoordinator(ManagerComponent):
             # the tombstone write below is not mistaken for a lost delivery by
             # `cancel_all()` (which would re-deliver it on the next start).
             info._reported_to_parent = True
+            if not (info._digest_held or info._delivery_queued or info._report_undelivered):
+                # Its guard note is in the parent's context now (any other ending:
+                # ``note_unreached`` below).
+                from kiro_crew import subagent_backend_guards
+
+                subagent_backend_guards.note_reached(info)
             if settle_digest:
                 # _on_done returned without raising, so the wave digest (if this
                 # was the final member) has been handed off. Only NOW settle the
@@ -630,8 +639,11 @@ class TerminalCoordinator(ManagerComponent):
                     # Lazy: the dashboard layer must not be imported by a core
                     # module at import time.
                     from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+                    from kiro_crew.session_surface import dashboard_tab_name
 
-                    slot_key = dashboard_slot_key(info.parent_session_key)
+                    slot_key = dashboard_tab_name(info.parent_session_key) or dashboard_slot_key(
+                        info.parent_session_key
+                    )
                     if slot_key:
                         _ws_result_path(slot_key, info.id).unlink(missing_ok=True)
                 except Exception:
@@ -1027,7 +1039,44 @@ class TerminalCoordinator(ManagerComponent):
                                 info._shared_provider.set_keep_transcript(True)
                             except Exception:
                                 logger.debug("set_keep_transcript failed", exc_info=True)
-                            await info._shared_provider.shutdown()
+                            # Bounded, because the run task is cancelled and its
+                            # slot freed only after this returns. ``asyncio.wait``
+                            # rather than ``wait_for``: on its timeout ``wait_for``
+                            # cancels the shutdown and then waits for it to end, and
+                            # the shutdown's own cleanup can be the await that hangs.
+                            # Past the bound, or on a cancellation, the shutdown is
+                            # cancelled where it waits and runs on, held by
+                            # ``_report_tasks``, which ``cancel_all`` drains.
+                            reap_shutdown = asyncio.ensure_future(info._shared_provider.shutdown())
+                            self._manager._report_tasks.add(reap_shutdown)
+                            reap_shutdown.add_done_callback(self._manager._report_tasks.discard)
+                            try:
+                                finished, _ = await asyncio.wait(
+                                    {reap_shutdown}, timeout=_RESET_TIMEOUT
+                                )
+                            except asyncio.CancelledError:
+                                reap_shutdown.cancel()
+                                raise
+                            if finished:
+                                reap_shutdown.result()
+                            else:
+                                # Not a kill failure: no process of this run's is
+                                # left, and the shared runtime is the parent's. A
+                                # close the cancel cuts short inside the session's
+                                # terminate stays in the runtime's unconfirmed
+                                # teardowns, which a continuation of a shared
+                                # session reads.
+                                # shortcut: a cancel landing before the terminate is
+                                # sent (in the elicitation cancel) leaves no record
+                                # and nothing retries the close; record it there if
+                                # that step is ever seen to hang.
+                                reap_shutdown.cancel()
+                                logger.warning(
+                                    "Reaper: the shared session's shutdown had not finished "
+                                    "%.0fs into the reap of %s; cancelled, not confirmed",
+                                    _RESET_TIMEOUT,
+                                    agent_id,
+                                )
                     except Exception:
                         logger.debug(
                             "Reaper: shared session shutdown failed for %s",
@@ -1649,12 +1698,17 @@ class TerminalCoordinator(ManagerComponent):
             # runs on the subagent module's globals.
             from kiro_crew.dashboard.chat_utils import dashboard_slot_key
             from kiro_crew.preview_text import clip_preview
+            from kiro_crew.session_surface import dashboard_tab_name
 
             # The failure is queued into a SLOT, so the gate is whether the
             # parent has a tab — true for a channel-born parent whose session
             # key is the channel's own. Without one there is nothing to append
-            # to and nothing to drain on the next turn.
-            slot_name = dashboard_slot_key(info.parent_session_key)
+            # to and nothing to drain on the next turn. The published tab name
+            # finds a Task Runner result chat and a workflow result tab, which
+            # the key's fold does not name.
+            slot_name = dashboard_tab_name(info.parent_session_key) or dashboard_slot_key(
+                info.parent_session_key
+            )
             if not slot_name:
                 return
 
@@ -1663,19 +1717,23 @@ class TerminalCoordinator(ManagerComponent):
             result_hint = ""
             if info.memory_mode != "persistent":
                 # An incognito or temporary run writes no result.txt, so a path
-                # would lead nowhere: a finished answer travels in the notice,
-                # bounded by the completion keep it was already cut to. Finished
-                # means what ``_compose_subagent_completion`` reads as finished,
-                # including a whole answer a stop got to first (``_answer_finished``).
-                if (
-                    info.result
-                    and not info.partial
-                    and (
-                        info.outcome == "completed" or info._answer_finished or info._ending_claimed
-                    )
-                ):
-                    from kiro_crew.context_management import kept_answer
+                # would lead nowhere: its answer travels in the notice, bounded by
+                # the completion keep it was already cut to. Finished means what
+                # ``_compose_subagent_completion`` reads as finished, including a
+                # whole answer a stop got to first (``_answer_finished``). A
+                # partial answer is the only copy of that output, so it travels
+                # too, named incomplete.
+                from kiro_crew.context_management import kept_answer
 
+                if info.result and info.partial:
+                    result_hint = (
+                        "\nThis run keeps no result file; its partial answer, "
+                        "which is incomplete:\n"
+                        + kept_answer(_redact(info.result), truncated=info.result_truncated)
+                    )
+                elif info.result and (
+                    info.outcome == "completed" or info._answer_finished or info._ending_claimed
+                ):
                     result_hint = "\nThis run keeps no result file; its answer:\n" + kept_answer(
                         _redact(info.result), truncated=info.result_truncated
                     )
@@ -1702,6 +1760,19 @@ class TerminalCoordinator(ManagerComponent):
             notes = completion_notes(info, completed=info.outcome == "completed")
             if notes:
                 failure_msg = f"{failure_msg}\n\n{notes}"
+            # A wave digest that failed to deliver carried its held members'
+            # results too, so each one is named here by the line the digest
+            # held for it: its result path, or the kept answer of a run with no
+            # result file. The line was captured with the hold, so a record that
+            # left ``_agents`` since loses nothing. The drain of this notice is
+            # their delivery.
+            held = list(info._digest_settle_deliveries)
+            for delivery in held:
+                failure_msg += (
+                    f"\n\nAgent `{delivery.agent_id}` was held in the same wave digest, "
+                    "so its result was not delivered either."
+                    + (f"\n{_redact(delivery.notice_line)}" if delivery.notice_line else "")
+                )
 
             # Queue for LLM context drain on next _run_chat
             if self._manager._on_event:
@@ -1713,6 +1784,7 @@ class TerminalCoordinator(ManagerComponent):
                             "error": reason,
                             "slot": slot_name,
                             "failure_msg": failure_msg,
+                            "held_deliveries": held,
                         },
                     )
                 )

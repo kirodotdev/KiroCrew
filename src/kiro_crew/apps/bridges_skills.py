@@ -54,6 +54,7 @@ def _register_skills(
     manifest: AppManifest,
     app_root: Path,
     io_failures: list[str] | None = None,
+    left_out: list[str] | None = None,
 ) -> list[str]:
     """Symlink app skill directories into ~/.kiro/crew/skills/.
 
@@ -69,9 +70,18 @@ def _register_skills(
     ``io_failures``, when supplied, collects the skills skipped because the path
     screen could not check them, which a later registration can still link.
 
+    ``left_out``, when supplied, receives one line per declared skill this pass
+    did not link for a reason a retry does not fix (the entry as the manifest
+    spells it and the reason), so enable and update can show the person what to fix.
+
     Returns list of registered skill names (namespaced).
     """
     registered: list[str] = []
+
+    def skipped(entry: str, reason: str) -> None:
+        if left_out is not None:
+            left_out.append(f"skill {entry!r} was not registered: {reason}")
+
     if not manifest.skills:
         # Nothing to link. Creating the namespaced dir anyway leaves an EMPTY
         # ``skills/<app_name>/`` behind, and when a PACKAGED builtin skill shares
@@ -101,12 +111,15 @@ def _register_skills(
             logger.warning(
                 "App %s: skill path is refused by the path screen: %s", app_name, skill_path
             )
+            skipped(skill_path_str, "the path is refused by the path screen")
             continue
         if contained is Containment.OUTSIDE:
             logger.warning("App %s: skill path escapes app root: %s", app_name, skill_path)
+            skipped(skill_path_str, "the path is outside the app")
             continue
         if not skill_path.is_dir():
             logger.warning("App %s: skill directory not found: %s", app_name, skill_path)
+            skipped(skill_path_str, "directory not found")
             continue
 
         skill_name = skill_path.name
@@ -149,6 +162,7 @@ def _register_skills(
             logger.info("Registered skill: %s -> %s", namespaced, skill_path)
         except OSError as exc:
             logger.warning("Failed to link skill %s: %s", skill_name, exc)
+            skipped(skill_path_str, f"the link failed ({exc.strerror or type(exc).__name__})")
 
     _write_app_skill_links()
     if registered:
@@ -209,6 +223,32 @@ def _deregister_skills(app_name: str) -> int:
                 # the target it points at.
                 if platform_compat.is_link_or_junction(flat_link) and flat_link.resolve() == target:
                     platform_compat.unlink_link_or_junction(flat_link)
+
+                    # Another app that declares the same skill name keeps the flat link.
+                    def _installed_namespace(path: Path) -> bool:
+                        # A user's own file or folder here is not an app's, and a name
+                        # that is not a valid app name is skipped, not raised on.
+                        try:
+                            return (
+                                path.is_dir()
+                                and (app_dir(path.name) / INSTALLED_META_FILENAME).is_file()
+                            )
+                        except ValueError:
+                            return False
+
+                    for other in sorted(skills_root.iterdir()):
+                        sibling = other / item.name
+                        if (
+                            other != app_skills_dir
+                            and not platform_compat.is_link_or_junction(other)
+                            and _installed_namespace(other)
+                            and platform_compat.is_link_or_junction(sibling)
+                            and sibling.is_dir()
+                        ):
+                            platform_compat.symlink_or_junction(
+                                str(sibling.resolve()), str(flat_link)
+                            )
+                            break
                 platform_compat.unlink_link_or_junction(item)
         # Only prune the directory if registration is all that was ever in it.
         # Any surviving real file means this path belongs to something else.

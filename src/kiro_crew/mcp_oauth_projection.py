@@ -50,9 +50,13 @@ OAUTH_MODES_ENTERPRISE = "crew.oauthModesEnterprise"
 #: ``client-credentials`` and ``issuer`` (KAS 0.66.149).
 OAUTH_CLIENT_CREDENTIALS = "crew.oauthClientCredentials"
 
+#: The ``oauth.mode`` of a server that signs in as its own pre-registered client,
+#: which always needs a client secret.
+MODE_CLIENT_CREDENTIALS = "client-credentials"
+
 _MODES_BY_FEATURE = {
     OAUTH_MODES_ENTERPRISE: ("browser", "enterprise", "auto"),
-    OAUTH_CLIENT_CREDENTIALS: ("client-credentials",),
+    OAUTH_CLIENT_CREDENTIALS: (MODE_CLIENT_CREDENTIALS,),
 }
 
 
@@ -69,6 +73,17 @@ def registry_withheld(name: str, entry: dict[str, Any], registry_mode: bool) -> 
 def names_client_secret(oauth: Any) -> bool:
     """Whether an ``oauth`` block names a ``clientSecret``, so KAS never receives it."""
     return isinstance(oauth, Mapping) and bool(oauth.get(CLIENT_SECRET_KEY))
+
+
+def uses_client_credentials(oauth: Any) -> bool:
+    """Whether an ``oauth`` block's ``mode`` is ``client-credentials``."""
+    return isinstance(oauth, Mapping) and oauth.get(OAUTH_MODE_KEY) == MODE_CLIENT_CREDENTIALS
+
+
+def oauth_issuer(oauth: Any) -> str:
+    """An ``oauth`` block's ``issuer`` when it is a non-empty string, else ``""``."""
+    issuer = oauth.get(OAUTH_ISSUER_KEY) if isinstance(oauth, Mapping) else None
+    return issuer if isinstance(issuer, str) and issuer else ""
 
 
 def wire_scopes(value: Any) -> list[str] | None:

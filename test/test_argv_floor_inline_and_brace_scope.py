@@ -31,7 +31,7 @@ from typing import TypeVar
 import pytest
 from named_cases_helpers import named_cases
 
-from kiro_crew import security
+from kiro_crew import platform_compat, security
 from kiro_crew.security import argv_floor, inline_payload
 from kiro_crew.security.shell_normalizer import (
     _SCRIPT_EXECUTES_RE,
@@ -889,6 +889,29 @@ class TestInlinePayloadNamesTheMintSurface:
                 "records MCP launch approvals; the key only keys their env digests under a"
                 " purpose-derived key; returns None"
             ),
+            # The cron approval record (``cron_service.auto_vouch``): the key only keys
+            # MACs of job records under a purpose-derived key, kept in a masked leaf.
+            "publish_store": "writes the cron store and its approval record; returns a bool",
+            "strip_unvouched_jobs": "drops unrecorded cron grants; returns job ids",
+            "strip_unvouched_records": "drops unrecorded cron grants; returns job ids",
+            "vouch_loaded_jobs": "records loaded cron jobs' MACs; returns None",
+            # ``crew_api_chat_turn_events``: the key only keys the HMAC that names a chat
+            # (``crew_api_chat_rows.id_key``), the id ``GET /v1/crew/chats`` already lists.
+            "announce_restored": (
+                "writes a held chat.turn.completed line of ids to the instance streams;"
+                " returns None"
+            ),
+            # ``crew_api_chat_events``: the key only keys the same chat-id HMAC.
+            "open_chat_event_streams": (
+                "finds the chat event streams kept from before at startup; returns None"
+            ),
+            "unfinished_chats": (
+                "names the chat ids whose stream keeps its marker at shutdown; returns ids"
+            ),
+            # ``crew_api_slot_chat_id``: the key only keys the same chat-id HMAC.
+            "slot_detail_field": (
+                "names the chat id GET /v1/crew/chats lists for one slot; returns the id"
+            ),
         }
         misses = []
         for mod in seeds:
@@ -1075,11 +1098,15 @@ class TestBraceExpansionMirrorsBash:
         from kiro_crew.security.shell_normalizer import _BRACE_NESTING_CAP
 
         # Literal groups all the way down: bash leaves every one of them literal, so
-        # the word starts with ``{`` and cannot be the program -- and the gate says so
-        # instead of raising.
+        # the word starts with ``{`` and cannot be the program -- and the gate, as
+        # written, says so instead of raising.  PowerShell opens a script block at each
+        # ``{``, so on Windows the call gets its spaced spelling's verdict.
         literal_deep = "{" * 600 + "pkill" + "}" * 600
         assert _glob_could_expand_to(literal_deep, frozenset({"pkill"})) is False
-        assert _rule_of(f"{literal_deep} -f kirocrew") is None
+        assert security.is_denied.__wrapped__(f"{literal_deep} -f kirocrew") is None
+        assert _rule_of(f"{literal_deep} -f kirocrew") == (
+            _KILL if platform_compat.IS_WINDOWS else None
+        )
         # Alternatives all the way down: past the cap the inner group is ``.*``, so a
         # name it could produce is matched conservatively rather than analysed.
         alt_deep = "{a," * 600 + "pkill" + "}" * 600
@@ -1175,7 +1202,10 @@ class TestBraceExpansionMirrorsBash:
             hostile = "{" * braces + "kirocrew"
             visits[0] = 0
             assert _glob_could_expand_to(hostile, frozenset({"kirocrew"})) is False
-            assert _rule_of(f"{hostile} token") is None
+            # Literal as written; PowerShell opens a script block at each ``{``, so on
+            # Windows the call gets its spaced spelling's verdict.
+            assert security.is_denied.__wrapped__(f"{hostile} token") is None
+            assert _rule_of(f"{hostile} token") == (_MINT if platform_compat.IS_WINDOWS else None)
             assert _rule_of(f"{hostile} -f kirocrew") is None
             return visits[0]
 
@@ -1422,9 +1452,9 @@ class TestAGlobArgumentIsNotAKillProgram:
     def test_a_substitution_reads_literally_and_its_body_is_walked(self):
         """The glob reader reads glob and brace syntax; a substitution is literal text.
 
-        What a substitution PRINTS is outside a static reader -- at program position
-        ``$(printf pk)ill -f <name>`` is the documented residual -- and its BODY is the
-        payload walk's business, wherever in the word it sits.
+        What a substitution PRINTS is outside this static reader; the payload walk
+        reads only a body whose output is known (``$(printf pk)ill -f <name>``), and
+        any body is the payload walk's business, wherever in the word it sits.
         """
         pk = frozenset({"pkill"})
         assert _glob_to_regex("$(printf") == r"\$\(printf"

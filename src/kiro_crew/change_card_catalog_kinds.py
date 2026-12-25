@@ -37,6 +37,7 @@ from kiro_crew.config.sections import (
     MAX_PER_CREATOR_MAX,
     MAX_PER_CREATOR_MIN,
     MEMBER_APPROVAL_MODES,
+    TASK_KINDS,
 )
 from kiro_crew.terminal_safe import _is_invisible
 
@@ -232,7 +233,7 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "dashboard.tailscale.pin_scope": ("node", "login"),
     "instances.enabled": (False, True),
     # On, an agent may add documents to the knowledge library
-    # (``knowledge_add_document``); off, that tool refuses.
+    # (``knowledge_add_document``); off, only a bot's own library takes one.
     "knowledge.auto_add_documents": (False, True),
     # On, a personal KAS chat may read the memories other Kiro clients saved.
     "agent.orchestrator_memory": (False, True),
@@ -258,6 +259,8 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "browser.isolation": ("per_session", "shared"),
     # Off, password boxes show in the live picture.
     "browser.live.mask_passwords": (True, False),
+    # On, every page in Kiro's Chromium may reach private-network addresses.
+    "browser.local_network_access": (False, True),
     # On, Kiro's Chromium starts signed in to the edition's sites.
     "browser.credentials.enabled": (False, True),
     # On, a conductor may run sessions on a connected remote crew (``crew=``) and
@@ -287,6 +290,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         ),
         "agent.completion_keep",
         "agent.completion_keep_chars",
+        # Whether a long call moves to a background job on its own: when a call
+        # runs, never what a chat can reach.
+        "agent.kas_auto_background",
         "agent.fallback_model",
         "agent.model",
         # How Optimize prompt rewrites a draft. The optimizer runs no tools. One
@@ -297,6 +303,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.reasoning_effort",
         "agent.refusal_fallback_model",
         "agent.role_efforts.background",
+        "agent.role_efforts.bot_background",
         "agent.role_efforts.optimizer",
         "agent.role_efforts.subagent",
         "agent.role_efforts.subagent_light",
@@ -304,9 +311,14 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.role_models.optimizer",
         "agent.role_models.subagent",
         "agent.role_models.subagent_light",
+        # The task-kind roles: a value only changes which model a kind runs on,
+        # never what an agent may reach.
+        *(f"agent.role_models.subagent_{_kind}" for _kind in TASK_KINDS),
+        *(f"agent.role_efforts.subagent_{_kind}" for _kind in TASK_KINDS),
         "agent.soft_stop_budget_secs",
         "agent.tool_search",
         "auto_update",
+        "overnight_update",
         # A list, so no card reaches it (see ``skills.extra_paths``). Adding a
         # domain can widen where the edition's sign-in is used, so if cards ever
         # carry list values this moves to a widening class.
@@ -326,6 +338,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # Which surface the quick-search shortcut opens; both show only what the
         # dashboard already shows this person.
         "dashboard.command_bar_enabled",
+        # Whether a page load starts in focus mode: it only hides the shell's own
+        # chrome behind hover and shows nothing new.
+        "dashboard.focus_mode_default",
         # Only whether Channels has a sidebar row; its page and `/api/channels`
         # are served either way.
         "dashboard.channels_enabled",
@@ -390,8 +405,12 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "knowledge.sweep_chunk_budget",
         "monitoring.prefer_structured_arming",
         "power.on_battery",
+        # One bell note when the host's battery runs low: a reminder to the owner,
+        # which reads nothing an agent can reach and grants nothing.
+        "power.low_battery_pct",
         "session.autocompact_pct",
         "session.compact_wait_secs",
+        "session.compaction_method",
         # Idle compaction only decides whether an idle chat is summarised before
         # its prompt cache expires; it spends credits but grants nothing.
         "session.idle_compaction",
@@ -481,6 +500,9 @@ _CODE_EXEC_SETTINGS: frozenset[str] = frozenset(
         # The provider and model a Strands session runs: where its conversation goes.
         "agent.strands_provider",
         "agent.strands_model",
+        # The user's own providers: each entry names a vault secret and the base
+        # URL that secret is sent to.
+        "agent.strands_providers",
     }
 )
 
@@ -596,8 +618,7 @@ KINDS: dict[str, KindDef] = {
         KindDef(
             KIND_CREWMATE_UPDATE,
             "Change one Bot's description, display name, model, effort or the "
-            "approval mode of its own chat (normal, trust_reads, trust), or let it "
-            "request tools for its worker itself (dynamic_capabilities).",
+            "approval mode of its own chat (normal, trust_reads, trust).",
             _obj(
                 {
                     "name": _STR,
@@ -608,7 +629,6 @@ KINDS: dict[str, KindDef] = {
                             "model": _STR,
                             "reasoning_effort": _STR,
                             "approval_mode": _STR,
-                            "dynamic_capabilities": _BOOL,
                         },
                         [],
                     ),
@@ -821,7 +841,10 @@ KINDS: dict[str, KindDef] = {
         ),
         KindDef(
             KIND_CONNECTION_CONNECT,
-            "Connect an account (OAuth) from the Connections registry by slug.",
+            "Connect an account (OAuth) from the Connections registry by slug. Propose it "
+            "in the turn the user asks for something in a service that is not connected "
+            "yet, before answering: the card takes the sign-in, and the provider's OAuth "
+            "app when it needs one, in the chat.",
             _obj({"slug": _STR}, ["slug"]),
             (),
         ),
@@ -937,19 +960,34 @@ KINDS: dict[str, KindDef] = {
 
 
 def list_kinds() -> list[dict[str, Any]]:
-    """The catalog as the ``list_change_kinds`` tool returns it, app-only kinds left out."""
-    return [
-        {
-            "id": k.id,
-            "summary": k.summary,
-            "params_schema": copy.deepcopy(k.params_schema),
-            "editable": list(k.editable),
-        }
-        for k in KINDS.values()
-        if k.id not in APP_ONLY_KINDS
-        and k.id not in SELF_ONLY_KINDS
-        and k.id not in GATEWAY_RESOLVED_KINDS
-    ]
+    """The catalog as the ``list_change_kinds`` tool returns it, app-only kinds left out.
+
+    A ``connection.connect`` slug is listed as the providers the gallery shows, so
+    the agent names one that has a card instead of guessing a spelling.
+    """
+    kinds: list[dict[str, Any]] = []
+    for k in KINDS.values():
+        if k.id in APP_ONLY_KINDS or k.id in SELF_ONLY_KINDS or k.id in GATEWAY_RESOLVED_KINDS:
+            continue
+        schema: dict[str, Any] = copy.deepcopy(k.params_schema)
+        if k.id == KIND_CONNECTION_CONNECT:
+            schema["properties"]["slug"]["enum"] = _connectable_slugs()
+        kinds.append(
+            {
+                "id": k.id,
+                "summary": k.summary,
+                "params_schema": schema,
+                "editable": list(k.editable),
+            }
+        )
+    return kinds
+
+
+def _connectable_slugs() -> list[str]:
+    """Slugs a ``connection.connect`` card can name: the gallery's providers."""
+    from kiro_crew.connections.registry import get_visible_providers
+
+    return sorted(str(p["slug"]) for p in get_visible_providers())
 
 
 #: Where a ``crewmate.check_ins`` snapshot keeps the Heartbeat's active hours:
@@ -1560,17 +1598,11 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
                 "model",
                 "reasoning_effort",
                 "approval_mode",
-                "dynamic_capabilities",
             },
             "fields",
         )
         f = {}
         for key in fields:
-            if key == "dynamic_capabilities":
-                # The crewmate's own Dynamic capabilities preview
-                # (``kiro_crew.crewmate_dynamic_capabilities``), a flag.
-                f[key] = _clean_bool(fields, key)
-                continue
             f[key] = _clean_str(
                 fields, key, max_len=_TEXT_MAX if key == "description" else 64, allow_empty=True
             )

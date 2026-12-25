@@ -13,6 +13,7 @@ import json
 import re
 from collections.abc import Mapping
 
+from kiro_crew.agent_sdk.tool_input import shell_text
 from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
     SUBAGENT_BATCH_COMPLETION_PREFIX,
@@ -28,9 +29,8 @@ from kiro_crew.timed_out_call import timed_out_call_body
 # owns the complete envelope; every delivery surface passes it through unchanged.
 MONITOR_WAKE_PREFIX = "[Monitor wake]"
 
-# A wake for a subscription: an MCP resource subscription today
-# (rfc-mcp-resource-subscriptions.md §4.9.2), the webhook subscriptions'
-# ``session`` consumer once rfc-webhook-subscriptions PR 1 lands and reuses it.
+# A wake for a subscription: an MCP resource subscription
+# (rfc-mcp-resource-subscriptions.md §4.9.2).
 WEBHOOK_WAKE_PREFIX = "[Webhook wake]"
 WEBHOOK_WAKE_END = "[End of webhook wake]"
 
@@ -105,10 +105,9 @@ STALE_RECOVERY_PREFIX = "[Stalled turn — automatic recovery]"
 
 
 # Synthetic continuation injected after the per-session watchdog judged an
-# in-flight tool dead/stuck and cancelled the session. Unlike the legacy path
-# (which re-queued the ORIGINAL user message verbatim — restarting the whole
-# task from scratch), this hands the model the stall context so it can check
-# partial results and continue. Rendered as an "inject" message (not a user
+# in-flight tool dead/stuck and cancelled the session. It hands the model the
+# stall context so it can check partial results and continue rather than
+# restart the task. Rendered as an "inject" message (not a user
 # bubble) and never mirrored to a linked Slack thread as user input.
 TOOL_STALL_RECOVERY_PREFIX = _TOOL_STALL_RECOVERY_PREFIX
 
@@ -611,9 +610,17 @@ def extract_log_redirect_target(command: str) -> str:
     should inspect that file's tail instead of blindly re-running the command.
     ``/dev/null`` and fd-dups (``2>&1``) are ignored, and so is a ``>`` that is
     part of another token (``->``, ``=>``): the text scanned is whatever input the
-    stalled tool received, which for a file write is the file's content.
+    stalled tool received, which for a file write holds the file's content.
+
+    That input is the cached tool input, for a shell call its JSON arguments
+    (``{"command": "make > build.log", ...}``), so the shell text of a JSON input
+    is read out of its ``command`` field first, as the other liveness readers read
+    it: scanned as JSON, a target that ends the command carries the closing quote
+    and comma. Raw shell text is scanned as it is, JSON-looking words inside it
+    included. shortcut: a command over the retained bound whose cut splits a JSON
+    escape is scanned undecoded; decode the head and tail apart if that shows up.
     """
-    for m in _REDIRECT_TARGET_RE.finditer(command or ""):
+    for m in _REDIRECT_TARGET_RE.finditer(shell_text(command or "")):
         target = m.group(1).strip("\"'")
         if not target or target == "/dev/null":
             continue

@@ -19,6 +19,7 @@ rests on a second look at the store or on a read that failed.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import threading
@@ -76,8 +77,9 @@ def held_listing() -> "Iterator[dict[str, tuple[str, ...]]]":
     (``omit_disproved``): no reader lists it under any slot, so no decision held here can
     rest on it, and one such stray must not refuse every slot's hand-over and carry for
     as long as it exists. A child whose header could not be read is still refused. Every
-    holder only decides whether a write or a carry goes ahead; nothing it lists is removed
-    on its word (retention reads its own listing, ``retention_joins``).
+    holder only decides whether a write, a carry or a chat's delete goes ahead; nothing it
+    lists is removed on its word (retention, ``retention_joins``, and the delete's removal,
+    ``slot_teardown``, each read a listing of their own).
     """
     token = _HELD_LISTING.set(None)
     try:
@@ -89,6 +91,28 @@ def held_listing() -> "Iterator[dict[str, tuple[str, ...]]]":
         yield by_slot
     finally:
         _HELD_LISTING.reset(token)
+
+
+#: True while a write destination is being chosen (:func:`destination_reads`).
+_DESTINATION_READS: "ContextVar[bool]" = ContextVar("crew_log_destination_reads", default=False)
+
+
+@contextmanager
+def destination_reads() -> "Iterator[None]":
+    """Inside, no slot-index read takes a map that is not yet confirmed.
+
+    Entered by every lookup that names the unit a write lands in
+    (``session_ledger.newest_work_unit``, ``session_ledger.work_crew_log_units``), so a
+    report, steer or relay never files into a unit chosen from the no-wait map, whoever
+    calls them, and by the work-ledger rebuild, which rewrites a board from what it
+    reads. Nothing else changes: a non-strict read here waits and lists as it would
+    with no unconfirmed map cached, and its failures read as they do outside.
+    """
+    token = _DESTINATION_READS.set(True)
+    try:
+        yield
+    finally:
+        _DESTINATION_READS.reset(token)
 
 
 def listing_held(unit_id: str = "") -> bool:
@@ -107,9 +131,40 @@ def _held_for(kind: str, unit_id: str) -> "_HeldListing | None":
     return held
 
 
-def _unread_listed(unit_id: str, what: str) -> CrewLogError:
-    """The refusal for a listed unit whose *what* will not read again under a held listing."""
-    return CrewLogError(
+class ListedUnitUnreadable(CrewLogError):
+    """A unit a held listing names is leaving or has left: the store changed under the decision.
+
+    Its own type so a holder can tell the store moving under it (retry on a fresh
+    listing) from a store it cannot read at all (permission, I/O), which stays a plain
+    ``CrewLogError`` or ``OSError``.
+    """
+
+
+def _unread_listed(
+    unit_id: str, what: str, cause: "BaseException | None" = None
+) -> "CrewLogError | OSError":
+    """The refusal for a listed unit whose *what* will not read again under a held listing.
+
+    ``ListedUnitUnreadable`` when the read met the unit changing: a file or the unit
+    itself missing (retention unlinks segments in place, then the directory), or the
+    unit failing its own proof (a link, no segment, a header naming another unit). A read
+    that met any other operating-system error (permission, I/O) or the store's own
+    refusal keeps it. A read that reported only "cannot prove" asks the unit once, so
+    an unreadable unit is told apart from a vanishing one.
+    """
+    failure = cause
+    if failure is None:
+        try:
+            os.listdir(_checked_crew_log_root(KIND_SESSION) / _store_name(unit_id))
+        except (CrewLogError, OSError) as probe:
+            failure = probe
+    if isinstance(failure, CrewLogError) or (
+        # No errno marks the reads' own refusals; ENOENT and ENOTDIR a unit leaving.
+        isinstance(failure, OSError)
+        and failure.errno not in (None, errno.ENOENT, errno.ENOTDIR)
+    ):
+        return failure
+    return ListedUnitUnreadable(
         f"session crew log {unit_id!r}: its {what} will not read again, so the listing "
         "this decision holds cannot be relied on",
         code=CODE_BAD_HEADER,
@@ -146,6 +201,9 @@ def _unit_header_object(kind: str, unit_id: str) -> "dict[str, Any] | None":
     if parsed is None:
         parsed = _read_unit_header(kind, unit_id)
         if parsed is None:
+            # The header read keeps no cause; the opening's read of the same segment
+            # raises the one it meets, so a fault no retry clears keeps its own type.
+            _read_opening(kind, unit_id, strict=True)
             raise _unread_listed(unit_id, "header")
         held.headers[unit_id] = parsed
     return parsed
@@ -242,9 +300,12 @@ _slot_index: "tuple[tuple[Any, ...], dict[str, tuple[str, ...]], tuple[str, ...]
 #: triple, or None. *stat* is the root stat taken just before the listing that produced
 #: *triple*; *first_listed_ns* is the monotonic time the first listing under that stat
 #: COMPLETED; *verified* says a second listing, whose stat was taken at least
-#: :data:`_RACY_WINDOW_NS` after that completion, saw the same stat and the same names. Only a verified record is served without a
-#: listing. Tied to the triple by identity, so a triple written any other way -- a
-#: rebuild, a test planting one -- is never served on a stat it was not built under. A
+#: :data:`_RACY_WINDOW_NS` after that completion, saw the same stat and the same names.
+#: A verified record is served without a listing. An unverified one is served only to a
+#: non-strict read, and only when it was listed after this process's latest unit change
+#: (:data:`_SLOT_INDEX_LISTED`, :func:`session_units_by_slot`). Tied to the triple by
+#: identity, so a triple written any other way -- a rebuild, a test planting one -- is
+#: never served on a stat it was not built under. A
 #: one-slot list mutated in place, never rebound, so the store facade can bind the same
 #: object (``_slot_index`` is the one rebound global).
 _SLOT_INDEX_TRUST: "list[tuple[tuple[Any, ...] | None, object, int, bool] | None]" = [None]
@@ -274,6 +335,24 @@ _PROVED_ROWS: (
 #: Held while :func:`session_units_by_slot` lists the root and reads headers, so callers
 #: that miss the cache together share one listing. The O(1) cache hit never takes it.
 _SLOT_INDEX_BUILD = threading.Lock()
+
+#: ``[0]`` counts the times this process added a unit to a kind root or took one out of
+#: it (:func:`_note_local_unit_change`). A create can leave the root's stat equal inside
+#: one timestamp tick, so an unverified map whose listing began before this process's own
+#: latest change is never served: the process's next read lists and sees its change.
+_LOCAL_UNIT_CHANGES: "list[int]" = [0]
+_LOCAL_UNIT_CHANGE_LOCK = threading.Lock()
+
+#: ``[0]`` is ``(triple, local changes)`` for the ``_slot_index`` triple, saved by the
+#: listing that built or matched it: the value of :data:`_LOCAL_UNIT_CHANGES` when that
+#: listing began. A listing that fails saves nothing here.
+_SLOT_INDEX_LISTED: "list[tuple[object, int] | None]" = [None]
+
+
+def _note_local_unit_change() -> None:
+    """Record that this process added a unit to a kind root or took one out of it."""
+    with _LOCAL_UNIT_CHANGE_LOCK:
+        _LOCAL_UNIT_CHANGES[0] += 1
 
 
 def _monotonic_ns() -> int:
@@ -410,6 +489,43 @@ def session_units_by_slot(
         if strict:
             raise
         return {}
+    may_lag = not strict and not _DESTINATION_READS.get()
+
+    def servable(
+        stat_key: "tuple[Any, ...] | None",
+    ) -> "tuple[tuple[Any, ...], bool] | None":
+        """The cached map and whether it is verified, when this read may take it; else None.
+
+        A map is servable when a listing under *stat_key* built it and nothing it could
+        not prove has since become provable. A verified map is servable to every caller.
+        An unverified one only to a non-strict caller choosing no write destination
+        (:func:`destination_reads`), and only when its listing began after this
+        process's latest unit change, so a process always sees its own creates and
+        removals.
+        """
+        cached = _slot_index
+        trust = _SLOT_INDEX_TRUST[0]
+        if (
+            cached is None
+            or trust is None
+            or trust[1] is not cached
+            or stat_key is None
+            or trust[0] != stat_key
+            or _any_now_provable(root, cached[2])
+        ):
+            return None
+        if trust[3]:
+            return cached, True
+        saved = _SLOT_INDEX_LISTED[0]
+        if (
+            may_lag
+            and saved is not None
+            and saved[0] is cached
+            and saved[1] == _LOCAL_UNIT_CHANGES[0]
+        ):
+            return cached, False
+        return None
+
     # The O(1) answer. One ``stat`` of the root, compared with the stat the cached map
     # was listed and confirmed under; equal means no unit has appeared or disappeared
     # since, in this process or any other (see ``_RACY_WINDOW_NS``), so the listing and
@@ -417,25 +533,34 @@ def session_units_by_slot(
     # header published inside an existing directory does not touch the root's stat.
     now_ns = _monotonic_ns()
     stat_key = _root_stat_key(root)
-    cached = _slot_index
-    trust = _SLOT_INDEX_TRUST[0]
-    if (
-        cached is not None
-        and trust is not None
-        and trust[1] is cached
-        and trust[3]
-        and stat_key is not None
-        and trust[0] == stat_key
-        and not _any_now_provable(root, cached[2])
-    ):
+    found = servable(stat_key)
+    if found is not None and found[1]:
         if strict:
-            _refuse_unprovable_unit(root, cached[2], omit_disproved=omit_disproved)
-        return cached[1]
-    # One listing at a time. A caller that arrives while another is listing waits for
-    # it and then finds that listing's map by fingerprint, instead of reading every
-    # header again beside it: at startup many pool threads ask at once, and N parallel
-    # full scans cost each of them about N times one scan, all of it holding the GIL.
+            _refuse_unprovable_unit(root, found[0][2], omit_disproved=omit_disproved)
+        return found[0][1]
+    # An unverified map this read may take. If the lock is free, this read lists, which
+    # confirms the map once the racy window has passed. If another caller holds it, this
+    # read takes the map rather than queueing: it can differ from the root only by units
+    # another process created or removed inside the stat's own timestamp tick, and the
+    # next uncontended call lists.
+    if found is not None:
+        if not _SLOT_INDEX_BUILD.acquire(blocking=False):
+            return found[0][1]
+        try:
+            return _list_slot_index(root, stat_key, now_ns, strict=False)
+        finally:
+            _SLOT_INDEX_BUILD.release()
+    # One listing at a time: at startup many pool threads ask at once, and N parallel
+    # full scans cost each of them about N times one scan, all of it holding the GIL. A
+    # read that waited asks again under the stat it now reads, so readers that waited
+    # behind one listing take its map rather than listing once more each.
     with _SLOT_INDEX_BUILD:
+        if not strict:
+            now_ns = _monotonic_ns()
+            stat_key = _root_stat_key(root)
+            found = servable(stat_key)
+            if found is not None:
+                return found[0][1]
         return _list_slot_index(
             root, stat_key, now_ns, strict=strict, omit_disproved=omit_disproved
         )
@@ -451,6 +576,7 @@ def _list_slot_index(
 ) -> "dict[str, tuple[str, ...]]":
     """The listing half of :func:`session_units_by_slot`, run under ``_SLOT_INDEX_BUILD``."""
     global _slot_index
+    local_changes = _LOCAL_UNIT_CHANGES[0]
     try:
         names = sorted(os.listdir(root))
         listed_ns = _monotonic_ns()
@@ -466,6 +592,7 @@ def _list_slot_index(
     cached = _slot_index
     if cached is not None and cached[0] == fingerprint and not _any_now_provable(root, cached[2]):
         _SLOT_INDEX_TRUST[0] = _next_trust(stat_key, cached, now_ns, listed_ns)
+        _SLOT_INDEX_LISTED[0] = (cached, local_changes)
         if strict:
             _refuse_unprovable_unit(root, cached[2], omit_disproved=omit_disproved)
         return cached[1]
@@ -529,6 +656,7 @@ def _list_slot_index(
     _PROVED_ROWS[0] = (root_id, memo, built)
     _slot_index = built
     _SLOT_INDEX_TRUST[0] = _next_trust(stat_key, built, now_ns, listed_ns)
+    _SLOT_INDEX_LISTED[0] = (built, local_changes)
     if strict:
         _refuse_unprovable_unit(root, tuple(unproven), omit_disproved=omit_disproved)
     return by_slot
@@ -863,6 +991,21 @@ def unit_opened_session_key(kind: str, unit_id: str) -> "str | None":
     return key if isinstance(key, str) else ""
 
 
+def unit_opened_minted(kind: str, unit_id: str) -> "bool | None":
+    """Whether *unit_id*'s own ``session/opened`` records ``minted: true``.
+
+    The opener's statement that the engine minted this id for this unit's own
+    ``session/new`` (``kas_record_retirement``). Read from the same line as
+    :func:`unit_opened_session_key`, written once and never rewritten. False when the
+    opening landed without it; None is "cannot prove", the refusals :func:`unit_opening`
+    lists.
+    """
+    landed, data = _opening_data(kind, unit_id)
+    if data is None:
+        return False if landed else None
+    return data.get("minted") is True
+
+
 def unit_opened_parent(kind: str, unit_id: str) -> "str | None":
     """The creator slot *unit_id*'s own ``session/opened`` names as its ``parent``.
 
@@ -888,7 +1031,7 @@ def _opening_data(kind: str, unit_id: str) -> "tuple[bool, dict[str, Any] | None
 
     Under a held listing (:func:`held_listing`) a session unit that listing names is read
     once and its answer kept, and a read that fails (an ``OSError``, a refused path, a
-    header that does not prove) raises ``CrewLogError``; a proved header with no line 2
+    header that does not prove) raises as :func:`_unread_listed` decides; a proved header with no line 2
     yet stays ``(False, None)``.
     """
     require_kind(kind)
@@ -923,9 +1066,9 @@ def _read_opening(kind: str, unit_id: str, *, strict: bool) -> "tuple[bool, dict
         own_id = header.get("id") if header is not None else None
         if not isinstance(own_id, str) or not own_id or _store_name(own_id) != directory.name:
             raise OSError(f"{directory}'s header does not prove it")
-    except (CrewLogError, OSError):
+    except (CrewLogError, OSError) as exc:
         if strict:
-            raise _unread_listed(unit_id, "opening") from None
+            raise _unread_listed(unit_id, "opening", exc) from None
         return False, None
     if entry is None:
         return False, None

@@ -52,10 +52,34 @@ these tools, the dashboard, or a pod — never from a shell.
 
 **"User denied tool execution."** On kiro-cli this is the wording for a *policy*
 refusal. The user did not cancel anything. `debug_refusals` is what separates the
-cases, into five classes: `sensitive_path_match`, `unverifiable_path`,
+cases, into six classes: `sensitive_path_match`, `unverifiable_path`,
 `denied_rule` (carrying its refusal-diagnostic id), `governance` (a profile
-ceiling) and `tool_policy_timeout`. A row that fits none of them is reported as
-`unclassified`.
+ceiling), `tool_policy_timeout` and `batch_guard`. A row that fits none of them is
+reported as `unclassified`. On Claude Code the same reject reads "User refused
+permission".
+
+**A batch-guard refusal is no policy refusal.** The batch write guard declines a
+write that quotes a value no call had returned yet when it shares a parallel batch
+with a read. Nothing ran and nothing was judged. Send the call again on its own once
+that batch's other calls have returned. `debug_refusals` lists it as `batch_guard`
+with its reason and marks it `retryable`.
+
+**Which refusals are listed.** Beside the rows whose outcome is `denied` or
+`rejected`, `debug_refusals` reads the rows a refuser writes under an outcome of its
+own: the batch write guard's, the transport floor's, the Agent-Channels loop's,
+sub-agent admission's (`rejected_spawn`, `rejected_depth_cap`,
+`rejected_batch_owner`, `rejected_empty_task`, `rejected_invalid_isolate`,
+`rejected_invalid_cwd`, `rejected_card_origin_turn`, and `refused_task_store` when
+the task store could not take the run, under the parent session), the MCP server
+policy's at dispatch (`rejected_policy_unresolved`, `rejected_excluded`,
+`rejected_not_included`) and the session tools' (`rejected_bad_key`,
+`rejected_create`, `refused_incognito`, `denied_cross_workspace`,
+`denied_private_memory`). Each refusal is listed once, under the refused caller's
+session, with its reason where the row has one. The subsystems' rows are listed
+`unclassified`: their reason can quote a path, an allowed root or a store error,
+which says nothing about a gate, so read the `outcome` and the `reason`. An
+approval still pending when its session is cancelled (`rejected_on_cancel`) is no
+refusal and is not listed.
 
 **A refusal is not a match.** The path gate resolves symlinks before comparing a
 path to the protected list, and that resolution has a time budget. When the budget
@@ -120,6 +144,12 @@ day. After three consecutive samples that each take over 200 ms, the cadence dro
 to one sample every 60 s. Event rows use a closed set of kinds: `gateway_start`,
 `gateway_stop`, `loop_stall`, `adaptive_cap_lowered`, `memory_posture_change`,
 `config_rewritten`, `threshold_crossed`, `proc_burst` and `orphan_appeared`.
+The dashboard's cleanup hook writes the `gateway_stop` row on an orderly stop. An
+in-place restart (Restart in the app, an applied update) and an exit after a graceful
+shutdown that ran out of time skip that hook; the pre-exec stops write it instead, and
+give up on it after 2 s. The owner's `/kirocrew restart` on a managed service, which
+exits for the service manager to start a new gateway, writes none; on any other gateway it
+is an in-place restart.
 
 On Windows, where `mem_available_mb`, `mem_total_mb` and the `swap_*` fields are null,
 each sample row also carries `commit_used_mb` and `commit_limit_mb`: the host's commit
@@ -145,6 +175,7 @@ through the debug tools, which redact on the way out.
 
 ## What these tools do not answer
 
+<!-- docs-lint: wrong-on-purpose path_gate_stats -->
 Live path-gate counters (probes, cache hits, budget timeouts, current TTL) are not
 exposed: there is no `path_gate_stats()` accessor for the recorder to register as a
 source, so `debug_refusals` classifies budget timeouts after the fact from the

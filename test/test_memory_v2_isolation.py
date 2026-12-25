@@ -653,6 +653,7 @@ class TestConsolidatorStoreResolution:
             await consolidator._consolidate(KEY)
         assert detect.await_count == (0 if private else 1)
         assert loader.run_skill_lifecycle.call_count == (0 if private else 1)
+        assert loader.prune_pending.call_count == (0 if private else 1)
         assert log.unconsolidated_count(KEY) == 0
 
     @pytest.mark.asyncio

@@ -52,10 +52,12 @@ def _sender(monkeypatch, pid: int | None) -> None:
     monkeypatch.setattr(control.socketsec, "get_peer_pid", lambda _w: pid)
 
 
-async def _send(frame: dict[str, Any], *, stop: asyncio.Event | None = None) -> dict[str, Any]:
+async def _send(
+    frame: dict[str, Any], *, stop: asyncio.Event | None = None, admission: Any = None
+) -> dict[str, Any]:
     writer = _Writer()
     handled = await control._serve_control_frame(
-        frame, writer, MagicMock(), stop_event=stop, admission=None
+        frame, writer, MagicMock(), stop_event=stop, admission=admission
     )
     assert handled is True
     assert len(writer.sent) == 1
@@ -126,6 +128,46 @@ async def test_set_spawn_capacity_from_a_non_owner_is_refused_and_audited(monkey
         if e.kwargs.get("operation") == "mcp-gateway.set_spawn_capacity"
     ]
     assert row["outcome"] == "denied"
+
+
+def _capacity_rows(sink: MagicMock) -> list[dict[str, Any]]:
+    return [
+        e.kwargs
+        for e in sink.log_api_access.call_args_list
+        if e.kwargs.get("operation") == "mcp-gateway.set_spawn_capacity"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_set_spawn_capacity_from_the_owner_is_audited_with_sender_and_capacity(
+    monkeypatch,
+) -> None:
+    sink = MagicMock()
+    monkeypatch.setattr(gw, "SecurityEventLog", lambda: sink)
+    _sender(monkeypatch, OWNER_PID)
+    admission = MagicMock()
+    admission.gate.set_capacity.return_value = 3
+    admission.gate.snapshot.return_value = {}
+    reply = await _send({"type": "set-spawn-capacity", "capacity": 3}, admission=admission)
+    assert reply["type"] == "spawn-capacity"
+    (row,) = _capacity_rows(sink)
+    assert row["outcome"] == "allowed"
+    assert row["caller"] == f"pid:{OWNER_PID}"
+    assert row["error"] == "capacity=3"
+
+
+@pytest.mark.asyncio
+async def test_set_spawn_capacity_with_an_unusable_value_is_audited_as_denied(
+    monkeypatch,
+) -> None:
+    sink = MagicMock()
+    monkeypatch.setattr(gw, "SecurityEventLog", lambda: sink)
+    _sender(monkeypatch, OWNER_PID)
+    reply = await _send({"type": "set-spawn-capacity", "capacity": "x"}, admission=MagicMock())
+    assert reply["type"] == "spawn-capacity-rejected"
+    (row,) = _capacity_rows(sink)
+    assert row["outcome"] == "denied"
+    assert "invalid capacity" in row["error"]
 
 
 # ── where no sender can be attested ───────────────────────────────

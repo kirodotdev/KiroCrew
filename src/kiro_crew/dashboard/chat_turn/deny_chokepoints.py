@@ -15,7 +15,14 @@ from kiro_crew.dashboard.state import (
     REFUSAL_INBAND_RECOVERY_PREFIX,
     build_refusal_steer_notice,
 )
+from kiro_crew.deny_guidance import (
+    DENY_CLASS_AWS_CREDENTIAL,
+    DENY_CLASS_SSO_CREDENTIAL,
+    classify_deny,
+    resolve_credential_tool_hint,
+)
 from kiro_crew.deny_notice import DENY_CAUSE_HOOK_BLOCK, host_reject_kwargs
+from kiro_crew.slack.turn_requester import end_goal_checkin
 from kiro_crew.tool_row_prefix import tool_row
 
 if TYPE_CHECKING:
@@ -25,10 +32,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         sel,
     )
-    from kiro_crew.dashboard.chat_turn.tool_approval import (
-        _credential_tool_hint_for,
-        _pre_tool_block_reason,
-    )
+    from kiro_crew.dashboard.chat_turn.tool_approval import _pre_tool_block_reason
     from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
 
 
@@ -96,16 +100,20 @@ def _redacted_hook_name(pre_hook_results: Any) -> str:
 _STEER_NOTICE_BOUND_SECS = STEER_NOTICE_BOUND_SECS
 
 
-async def _steer_repeat_loop_notice(client: Any, notice: str) -> bool:
+async def _steer_repeat_loop_notice(client: Any, notice: str, slot: Any = None) -> bool:
     """Steer a host notice (a repeat-loop notice, pinned memory) into the running turn.
 
     Best-effort and bounded. Same capability gate and bound as
     :func:`_steer_policy_notice`, but the notice is advice, not a deny correction:
     it never joins the turn's refusal ledger, so an unconfirmed one cannot schedule
     a recovery continuation. Crew writes the text, so it goes as automation.
+    A notice that names the call (the repeat-loop warning) passes *slot*: that turn
+    stops being a Bot's own check-in before it goes. Lessons and pinned memory are
+    content the turn's own prompt carried, so they pass none.
     """
     if not notice or not getattr(client, "supports_refusal_steer", False):
         return False
+    end_goal_checkin(slot)
     try:
         sent = await asyncio.wait_for(
             client.steer(notice, origin=STEER_ORIGIN_AUTOMATION), timeout=_STEER_NOTICE_BOUND_SECS
@@ -114,6 +122,28 @@ async def _steer_repeat_loop_notice(client: Any, notice: str) -> bool:
         logger.debug("repeat-loop steer failed", exc_info=True)
         return False
     return sent is not False
+
+
+#: Deny classes a credential-vending MCP server can actually resolve. Only these
+#: justify the capability-manager lookup: the hint is appended for them alone, so
+#: probing on any other refusal would spend a subprocess to produce a string
+#: nothing reads.
+_CREDENTIAL_HINT_CLASSES = frozenset({DENY_CLASS_AWS_CREDENTIAL, DENY_CLASS_SSO_CREDENTIAL})
+
+
+async def _credential_tool_hint_for(reason: str, cause: str, subject: str = "") -> str:
+    """The host's credential-vendor hint, when *reason* is a refusal it can answer.
+
+    Gated on the class rather than resolved unconditionally because the lookup
+    shells out to the edition's package manager. A refusal is already a bad moment
+    to add latency to, and for every non-credential class the result would be
+    discarded by :func:`build_refusal_steer_notice` anyway.
+    """
+    if cause != DENY_CAUSE_POLICY:
+        return ""
+    if classify_deny(reason, subject) not in _CREDENTIAL_HINT_CLASSES:
+        return ""
+    return await resolve_credential_tool_hint()
 
 
 async def _steer_policy_notice(
@@ -126,6 +156,8 @@ async def _steer_policy_notice(
     *,
     cause: str = DENY_CAUSE_POLICY,
     hook_name: str = "",
+    reason_sent: bool = False,
+    checkin_slot: Any = None,
 ) -> bool:
     """Hand a deny reason to the model IN-BAND, before the rejection is answered.
 
@@ -156,6 +188,12 @@ async def _steer_policy_notice(
     *hook_name* names the PreToolUse hook that blocked the call (already redacted):
     the notice then names that hook instead of a Kiro Crew safety policy, and no
     remediation or credential hint is guessed from the hook's own words.
+    *reason_sent* is True when the reject that follows carries
+    :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (KAS), so the
+    notice does not call that tool result generic.
+    The notice names the call (its title, the tool's own arguments), so the turn on
+    *slot*, or on *checkin_slot* for a caller that withholds *slot* from the display
+    row, stops being a Bot's own check-in before it goes.
     """
     if not getattr(client, "supports_refusal_steer", False):
         return False
@@ -167,9 +205,11 @@ async def _steer_policy_notice(
             "" if hook_name else await _credential_tool_hint_for(reason, cause, title)
         ),
         hook_name=hook_name,
+        reason_sent=reason_sent,
     )
     if not notice:
         return False
+    end_goal_checkin(slot if slot is not None else checkin_slot)
     try:
         # BOUNDED: every deny path runs reject_tool + a SEL audit write after
         # this helper, and an unbounded await on a backpressured ACP stdin
@@ -288,13 +328,18 @@ async def _reject_hook_blocked(
     )
     # BEFORE reject_tool: the unanswered permission request is what proves the
     # turn is still in flight, so the steer is queued rather than dropped.
+    reject_kwargs = host_reject_kwargs(event, reason, hook_name=hook_name)
     if refusal_notices is not None:
         await _steer_policy_notice(
-            client, title, reason, refusal_notices, slot, hook_name=hook_name
+            client,
+            title,
+            reason,
+            refusal_notices,
+            slot,
+            hook_name=hook_name,
+            reason_sent=bool(reject_kwargs),
         )
-    await client.reject_tool(
-        event.request_id, **host_reject_kwargs(event, reason, hook_name=hook_name)
-    )
+    await client.reject_tool(event.request_id, **reject_kwargs)
     slot.append(
         "tool",
         tool_row("refused", f"{title} (hook blocked)"),
@@ -360,6 +405,7 @@ async def _reject_invalid_tool(
     )
     # BEFORE reject_tool: the unanswered permission request is what proves the
     # turn is still in flight, so the steer is queued rather than dropped.
+    reject_kwargs = host_reject_kwargs(event, _reason, cause=DENY_CAUSE_INVALID_NAME)
     if refusal_notices is not None:
         await _steer_policy_notice(
             client,
@@ -369,10 +415,9 @@ async def _reject_invalid_tool(
             slot,
             state,
             cause=DENY_CAUSE_INVALID_NAME,
+            reason_sent=bool(reject_kwargs),
         )
-    await client.reject_tool(
-        event.request_id, **host_reject_kwargs(event, _reason, cause=DENY_CAUSE_INVALID_NAME)
-    )
+    await client.reject_tool(event.request_id, **reject_kwargs)
     slot.append(
         "tool",
         tool_row("refused", f"{title} (invalid: {error})"),
@@ -430,6 +475,7 @@ async def _reject_hook_error(
         metadata=metadata,
     )
     # BEFORE reject_tool, for the same in-flight-turn reason as the sibling paths.
+    reject_kwargs = host_reject_kwargs(event, _safe_error, cause=DENY_CAUSE_HOOK_ERROR)
     if refusal_notices is not None:
         await _steer_policy_notice(
             client,
@@ -439,10 +485,9 @@ async def _reject_hook_error(
             slot,
             state,
             cause=DENY_CAUSE_HOOK_ERROR,
+            reason_sent=bool(reject_kwargs),
         )
-    await client.reject_tool(
-        event.request_id, **host_reject_kwargs(event, _safe_error, cause=DENY_CAUSE_HOOK_ERROR)
-    )
+    await client.reject_tool(event.request_id, **reject_kwargs)
     slot.append(
         "tool", tool_row("refused", f"{title} (hook error)"), "msg msg-tool", meta=_tool_meta(event)
     )

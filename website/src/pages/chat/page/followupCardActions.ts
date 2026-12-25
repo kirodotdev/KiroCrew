@@ -7,6 +7,8 @@ import { api } from '../../../api/client'
 import { mergeIntoDraft } from '../../../utils/chatDrafts'
 import { i18nT } from '../../../i18n/t'
 import type { FollowupStartMode } from '../../../components/FollowUpCard'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
+import { deriveWidgetBodySlug } from '../../../lib/widgetSlug'
 
 interface FollowupCardActionsOptions {
   dispatch: AppDispatch
@@ -88,7 +90,12 @@ export function useFollowupCardActions({
 
   // Fallback branch name when the agent did not supply one: slugify the title
   // under FOLLOWUP_BRANCH_RE's grammar (the server re-validates, so a slug that
-  // degenerates to empty is replaced rather than sent and rejected).
+  // degenerates to empty is replaced rather than sent and rejected). The
+  // replacement carries a 64-bit digest of the suggestion's title and prompt
+  // (the widget slug's two FNV-1a passes over a JSON pair, so no split of the
+  // two fields reads alike), so two suggestions whose titles keep no [a-z0-9]
+  // (a Chinese title, an emoji) ask for two branches, and a retry of one
+  // suggestion asks for its own again.
   const followupBranchFor = useCallback((item: FollowupItem) => {
     if (item.branch) return item.branch
     const slug = item.title
@@ -96,7 +103,7 @@ export function useFollowupCardActions({
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 40)
-    return `followup/${slug || 'suggestion'}`
+    return `followup/${slug || `suggestion-${deriveWidgetBodySlug('followup', JSON.stringify([item.title, item.prompt]))}`}`
   }, [])
   return {
     followupTsRef, followupAddToSession, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, followupBranchFor,
@@ -108,6 +115,11 @@ export function useFollowupCardActions({
 // a route change while the card itself lives on in Redux: a click on a remounted
 // card must not run the same prompt in a second session.
 const pendingFollowupStarts = new Set<string>()
+/** Test seam: no follow-up start in flight, as at load. */
+function __resetFollowupStartsForTests(): void {
+  pendingFollowupStarts.clear()
+}
+registerModuleStateReset(__resetFollowupStartsForTests)
 
 interface FollowupStartsOptions {
   activeSlot: string | null

@@ -545,6 +545,9 @@ class TestForgeReferenceSearch:
             "kirocrew2#4411",
             "https://github.com/kirodotdev/kirocrew/pull/4411",
             "https://gitlab.com/grp/proj/-/merge_requests/12",
+            "https://github.com/kirodotdev/kirocrew/pull/4411#issuecomment-1",
+            "https://github.com/kirodotdev/kirocrew/pull/4411?w=1",
+            "https://gitlab.com/grp/proj/-/merge_requests/12#note_5",
         ],
     )
     def test_a_reference_always_matches_its_own_literal(self, tmp_path, token):

@@ -184,3 +184,17 @@ export function stubTabRow(scroller: HTMLElement): { left: () => number; tabRect
   })
   return { left: () => left, tabRect }
 }
+
+/**
+ * Opens one of the session menu's second-level menus (Title, Mute, Copy, Export
+ * and import) by its trigger's test id. A real Radix sub-trigger opens on
+ * ArrowRight, which the test DOM can drive where a pointer hover cannot; the
+ * integration suite's Radix mocks open one on click instead, so a closed
+ * trigger after the key press gets a click.
+ */
+export async function openSessionSubmenu(testId: string): Promise<void> {
+  const trigger = await screen.findByTestId(testId)
+  fireEvent.keyDown(trigger, { key: 'ArrowRight' })
+  const row = trigger.closest('[aria-expanded]') ?? trigger
+  if (row.getAttribute('aria-expanded') === 'false') fireEvent.click(trigger)
+}

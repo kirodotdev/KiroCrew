@@ -180,6 +180,14 @@ describe('command center projection', () => {
     expect(model.attention).toHaveLength(1)
     expect(model.attention[0]).toMatchObject({ id: 'approval:root:req:inst-req', slot: 'root', approvalMode: 'normal', approval: { id: 'req', slot: 'dashboard:root' } })
   })
+  it('lists a sub-agent override card as its session to open, with no approve to send', () => {
+    const model = buildCommandCenter(sources({
+      approvals: [{ id: 'req', instance: 'inst', slot: 'dashboard:root', tool: 'shell', deny_override_rule: 'local-destructive-chmod-777' }],
+    }))
+    expect(model.attention).toHaveLength(1)
+    expect(model.attention[0]).toMatchObject({ id: 'session-approval:root', slot: 'root', kind: 'approval' })
+    expect(model.attention[0].approval).toBeUndefined()
+  })
   it('keys a coordinator replacement request separately from the decided card it replaces', () => {
     const card = (instance: string) => buildCommandCenter(sources({
       slots: [slot('root')],
@@ -235,6 +243,16 @@ describe('command center projection', () => {
     const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval }), slot('child', { created_by: 'root', pending_approval: true, pending_approval_info: approval, trust_reads: true })] }))
     expect(model.attention.map(a => a.id)).toEqual(['native-approval:root:same:row-same', 'native-approval:child:same:row-same'])
     expect(model.attention.map(a => a.approvalMode)).toEqual(['normal', 'trust_reads'])
+  })
+  it('keeps what a yes covers for the session on a native approval', () => {
+    const approval = { origin: 'native' as const, request_mid: 'row', request_id: 'req', tool: 'shell', tool_input: 'aws ec2 x', tool_kind: 'execute', session_allow: 'aws ec2' }
+    const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval })] }))
+    expect(model.attention[0].approval?.session_allow).toBe('aws ec2')
+  })
+  it('lists a security-rule override with no buttons, whichever registry holds it', () => {
+    const approval = { origin: 'native' as const, request_mid: 'row', request_id: 'req', tool: 'shell', tool_input: 'x', tool_kind: 'execute', deny_override: '1' }
+    const model = buildCommandCenter(sources({ slots: [slot('root', { pending_approval: true, pending_approval_info: approval })] }))
+    expect(model.attention.map(a => [a.id, a.approval])).toEqual([['session-approval:root', undefined]])
   })
   it('counts only explicit failed and stalled runs as blocked', () => {
     const model = buildCommandCenter(sources({ subagents: { root: {

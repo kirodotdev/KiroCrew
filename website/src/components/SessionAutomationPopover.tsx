@@ -3,6 +3,7 @@ import { Activity, Goal, Radar, RotateCw, Square, Trash2, X } from 'lucide-react
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError, type MonitorWrite } from '../api/client'
 import {
+  activeMonitorKinds,
   deriveAutomationStatus,
   isBuiltInPullRequestMonitorKind,
   MONITOR_STATUS_KEYS,
@@ -60,7 +61,7 @@ type EditorState = {
 type FormErrors = Partial<Record<keyof Draft | 'request', string>>
 
 type Mutation = ({ captured: AutomationRecord | null; slotKey: string; editorKey: string } & (
-  | { action: 'create'; payload: Required<MonitorWrite> }
+  | { action: 'create'; payload: Parameters<typeof api.monitorCreate>[0] }
   | { action: 'update'; id: string; payload: MonitorWrite }
   | { action: 'stop'; id: string }
   | { action: 'clear'; id: string }
@@ -434,12 +435,12 @@ export default function SessionAutomationPopover({
       'components.sessionAutomationPopover.limit_range',
       { min: fmtNumber(limits.minimum), max: fmtNumber(limits.maximum) },
     )
-    // Editing a contributed-kind monitor: only the built-in kinds have a
-    // client-side parser, so a contributed kind's target is sent trimmed for the
-    // backend's kind-specific validation (`api_monitor_update`) and surfaced
-    // through the mutation's error path on refusal. Built-in editing and all
-    // creation (which infers a built-in kind from the URL) run the client parser
-    // unchanged.
+    // Only the built-in kinds have a client-side parser. A contributed kind's
+    // target is sent trimmed for the backend's kind-specific validation and a
+    // refusal is surfaced through the mutation's error path: when editing a
+    // contributed-kind monitor (`api_monitor_update`), and when creating from a
+    // URL no built-in parser accepts while an edition contributed a kind, which
+    // goes out with no `kind` for `api_monitor_create` to infer.
     const editingContributedKind = !!editedMonitor
       && !isBuiltInPullRequestMonitorKind(editedMonitor.monitorKind)
     if (validates('target') && !draft.target.trim()) {
@@ -448,7 +449,9 @@ export default function SessionAutomationPopover({
     const normalizedTarget = editingContributedKind
       ? null
       : normalizePullRequestMonitorTarget(draft.target.trim())
-    if (!editingContributedKind) {
+    const creatingContributedKind = !editedMonitor && !normalizedTarget
+      && [...activeMonitorKinds()].some(kind => !isBuiltInPullRequestMonitorKind(kind))
+    if (!editingContributedKind && !creatingContributedKind) {
       if (validates('target') && draft.target.trim() && !normalizedTarget) {
         nextErrors.target = i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
       } else if (validates('target') && editedMonitor && normalizedTarget
@@ -458,11 +461,9 @@ export default function SessionAutomationPopover({
         )
       }
     }
-    // The target value the update sends: the client-canonicalized form for a
+    // The target value a write sends: the client-canonicalized form for a
     // built-in kind, the trimmed input for a contributed one.
-    const targetToSend = editingContributedKind
-      ? draft.target.trim()
-      : normalizedTarget?.target
+    const targetToSend = normalizedTarget?.target ?? draft.target.trim()
     if (validates('cadence') && cadence === null) {
       nextErrors.cadence = rangeError(STRUCTURED_MONITOR_LIMITS.cadenceSecs)
     }
@@ -505,9 +506,9 @@ export default function SessionAutomationPopover({
         action: 'create',
         payload: {
           slot_key: slotKey,
-          kind: normalizedTarget!.kind,
+          ...(normalizedTarget ? { kind: normalizedTarget.kind } : {}),
           objective: 'review_ready',
-          target: normalizedTarget!.target,
+          target: targetToSend,
           cadence_secs: cadence!,
           max_runtime_secs: runtime!,
           max_agent_turns: turns!,
@@ -522,7 +523,7 @@ export default function SessionAutomationPopover({
       return
     }
     const payload: MonitorWrite = {}
-    if (editor.dirty.target) payload.target = targetToSend!
+    if (editor.dirty.target) payload.target = targetToSend
     if (editor.dirty.cadence) payload.cadence_secs = cadence!
     if (editor.dirty.runtime) payload.max_runtime_secs = runtime!
     if (editor.dirty.turns) payload.max_agent_turns = turns!

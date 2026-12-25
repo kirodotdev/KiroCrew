@@ -103,11 +103,14 @@ records the decisions and why.
   text and one resolved `color`, so any JSON Canvas reader can draw the board.
 - What JSON Canvas has no field for goes in added fields: `shape`, `swatch`,
   `hex`, `fill`, `weight`, `border`, `borderColor`, `borderHex`, `ink`,
-  `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align` and `locked` on nodes, and
+  `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `valign` (only `"top"`, on rectangles, ellipses and diamonds) and `locked` on nodes, and
   `swatch`, `line`, `dashed` and `route` on edges. Array order is stacking
   order, back to front.
 - `"kirocanvas": 1` marks a file Kiro created and versions Kiro's added
   fields. JSON Canvas itself has no version field.
+- A pen stroke, for which JSON Canvas has no object, goes in an added top-level
+  `strokes` list that other readers skip; a canvas with no stroke has none
+  (`docs/system-specs/modules/artifacts.md`).
 - The extension is `.canvas`, the one Obsidian opens. Kind inference maps it to
   `canvas` (the extension table in `src/kiro_crew/artifact_store/rules.py` on #35618).
 

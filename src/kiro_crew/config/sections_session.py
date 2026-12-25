@@ -11,7 +11,9 @@ from typing import Any
 
 from kiro_crew.config.fields import _meta
 from kiro_crew.config.sections_defaults import (
+    COMPACTION_METHODS,
     DEFAULT_AUTOCOMPACT_PCT,
+    DEFAULT_COMPACTION_METHOD,
     DEFAULT_HARNESS_BACKGROUND_HOLD_SECS,
     DEFAULT_MAX_PER_CREATOR,
     DEFAULT_POOL_SIZE,
@@ -34,13 +36,11 @@ STAR_ORDER_MAX = 10_000
 # the host's resources unless the owner chooses a number
 # (rfc-work-ledger-concurrency-cap.md section 7). The ceiling is the work
 # ledger's own open bound (``work_ledger_records.MAX_ITEMS_PER_CONDUCTOR``).
-# While the Bot's ``worker_conducts`` switch is on, 0 is read as
-# ``BOT_MAX_WORKERS_CONDUCTING`` (``mate_worker_conducts.effective_worker_cap_refusal``),
-# so a tree of conducting workers is bounded even when the owner chose no number.
+# 0 means the same while the Bot's ``worker_conducts`` switch is on: no fixed
+# number stands in for the host's resources (an owner decision in docs/decisions).
 BOT_MAX_WORKERS_DEFAULT = 0
 BOT_MAX_WORKERS_MIN = 0
 BOT_MAX_WORKERS_MAX = 32
-BOT_MAX_WORKERS_CONDUCTING = 4
 
 # ``session.claude_prompt_cache_ttl``: the two prompt-cache TTLs Claude Code takes
 # for its main conversation, and ``auto``, which leaves the choice to it.
@@ -65,6 +65,21 @@ def _archive_retention_days(session_data: dict) -> int:
     except (TypeError, ValueError):
         return section.default("archive_retention_days")
     return val if val >= 0 else -1
+
+
+def _compaction_method(session_data: dict) -> str:
+    """Resolve session.compaction_method to a known method name.
+
+    A name outside ``COMPACTION_METHODS`` (or a non-string) takes the field's
+    default, so the coordinator always runs a method it knows. Type handling is
+    owned by the schema validation that runs over the raw dict first; a
+    non-string here only means that validation was unavailable.
+    """
+    section = SectionReader(SessionConfig, session_data)
+    raw = section.get("compaction_method")
+    if not isinstance(raw, str):
+        return str(section.default("compaction_method"))
+    return raw if raw in COMPACTION_METHODS else str(section.default("compaction_method"))
 
 
 @dataclass
@@ -140,8 +155,8 @@ class SessionConfig:
         default=True,
         metadata=_meta(
             "Conductor Context Cap",
-            "Trim a goal conductor's chat on the KAS backend at the start of a "
-            "dashboard turn, only once its prompt cache has expired: a chat over "
+            "Trim a goal conductor's or a Bot's own chat on the KAS backend at the "
+            "start of a dashboard turn, only once its prompt cache has expired: a chat over "
             "200K tokens whose previous turn ended 5 minutes or more ago starts that "
             "turn on a new session seeded with its session-ledger snapshot, a list "
             "of its tool results and the newest messages as text. A chat whose cache "
@@ -154,7 +169,7 @@ class SessionConfig:
         default=False,
         metadata=_meta(
             "Worker Context Cap",
-            "Trim a dispatched worker's chat (kirocrew-worker) on the KAS backend the "
+            "Trim a dispatched worker's or a Bot's worker's chat on the KAS backend the "
             "same way as the Conductor Context Cap, over 300K tokens and only once its "
             "prompt cache has expired (previous turn ended 5 minutes or more ago). A "
             "warm cache is never trimmed. Off by default. Read at each turn start, so "
@@ -221,6 +236,26 @@ class SessionConfig:
             "it on a host where compaction on a large context window regularly "
             "needs longer than the built-in budget; a stuck compaction also "
             "waits the full budget.",
+        ),
+    )
+    compaction_method: str = field(
+        default=DEFAULT_COMPACTION_METHOD,
+        metadata=_meta(
+            "Compaction Method",
+            "What runs when the Auto-Compact Threshold fires. native (default): "
+            "one model call summarizes the context; large windows take minutes; "
+            "everything is kept as a summary. On DeepSeek, native restarts the "
+            "session with no summary. soft: a fresh session with only the recent "
+            "turns; no summary call; older "
+            "turns are gone from the agent's memory (the transcript stays on "
+            "screen). soft runs in dashboard tabs only. Before it restarts, soft "
+            "waits up to 10 minutes for the sub-agents that share the chat's "
+            "process, and new messages wait with it; then it stops any still "
+            "running. When soft "
+            "would not free enough context, or cannot run, native runs. A "
+            "running turn defers the attempt to the next check. The chat notice "
+            "names the method that ran.",
+            enum=list(COMPACTION_METHODS),
         ),
     )
     pool_size: int = field(
@@ -325,8 +360,8 @@ class SessionConfig:
             "Watchdog RSS Limit (MiB)",
             "Recycle a session when its process tree resident memory exceeds "
             "this many MiB (default 4096). 0 disables; the internal background "
-            "runtime recycles at 1536 MiB, or at this value when it is lower. Busy sessions (turn in "
-            "flight) are never recycled. A process above the limit when the watchdog "
+            "runtime recycles once it grows past 1536 MiB, or past this value when it is lower. "
+            "Busy sessions (turn in flight) are never recycled. A process above the limit when the watchdog "
             "takes its size, at its second reading of it, is left running and recycled "
             "only once it doubles: so with many MCP servers or a long first turn. Not so "
             "for a process read under the limit more than about twelve minutes before, or for a "
@@ -461,11 +496,12 @@ class KiroCrewAgentConfig:
             "worker sessions and the sessions they open, on any template or as "
             "the Bot, at any depth (not the Bot's own chat, a person's chats or "
             "sub-agent runs). A session_create, session_revive or session_fork "
-            "past it is refused with bot_worker_cap_reached until one of them is "
-            "closed. Set by the owner on the Bot's settings page; "
-            "the Bot cannot change it. 0 (the default) sets no limit while Workers "
-            "can conduct is off; while it is on, 0 means at most 4. Otherwise 1 "
-            "to 32, used as set.",
+            "past it is refused with bot_worker_cap_reached until enough of them "
+            "are closed: one at the limit, more when more are already open than it "
+            "allows (the refusal says how many). Set by the owner on the Bot's "
+            "settings page; "
+            "the Bot cannot change it. 0 (the default) sets no limit, whether or "
+            "not Workers can conduct is on. Otherwise 1 to 32, used as set.",
         ),
     )
     acp_backend: str = field(
@@ -479,17 +515,6 @@ class KiroCrewAgentConfig:
             "The model and worker_model pins are judged against this harness.",
         ),
     )
-    dynamic_capabilities: bool = field(
-        default=False,
-        metadata=_meta(
-            "Dynamic capabilities",
-            "Preview, per Bot: this Bot can find "
-            "new skills or tools for its worker and ask for them on a card in its "
-            "chat. Off (the default): only you add them, in this Bot's "
-            "advanced settings, and it tells you when its worker lacks one. "
-            "Read per request, so a change reaches the Bot's next session.",
-        ),
-    )
     worker_conducts: bool = field(
         default=False,
         metadata=_meta(
@@ -498,9 +523,8 @@ class KiroCrewAgentConfig:
             "each worker the Bot's own thread opens can split its task into tracked "
             "work-ledger items, open further workers of this Bot for them, follow "
             "them and check their results. Those workers keep the Bot's identity, "
-            "memory, permissions and limits and count toward Workers at once. While "
-            "this is on and Workers at once is 0, at most 4 of the Bot's workers are "
-            "open at once. Set by the owner; the Bot cannot change it. A change "
+            "memory, permissions and limits and count toward Workers at once. Set "
+            "by the owner; the Bot cannot change it. A change "
             "reaches each worker at its next start: saving it reloads the Bot's "
             "workers, an idle one at once and a busy one when its turn ends.",
         ),
@@ -512,6 +536,22 @@ class KiroCrewAgentConfig:
             "Tool approval for this Bot's own Bots-page thread: normal, "
             "trust_reads or trust. Empty means the user never chose one, and the "
             "thread opens in trust.",
+        ),
+    )
+    self_apply: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Changes without asking",
+            "The changes this Bot may make to itself without a card: goal (new text "
+            "for a goal it already has; a goal it adds stays a card) and key_results (add, change or remove its "
+            "milestones). In one of the Bot's own check-ins (the Heartbeat, or a "
+            "daily, weekly or monthly check-in) that nobody steered into, the owner included, each one is "
+            "applied at once, written to the security log first, and shown in its "
+            "chat with an Undo; in any other turn it stays a card. Empty (the "
+            "default) means every such change is a card the owner presses. Any other "
+            "value is left out with a warning. Set by the "
+            "owner; the Bot cannot change it, and an organisation policy can turn it "
+            "off (capabilities.bot_self_apply).",
         ),
     )
     display_name: str = field(

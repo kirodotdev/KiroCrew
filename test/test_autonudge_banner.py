@@ -89,6 +89,7 @@ def _slot(key: str = "chat-1-1785") -> MagicMock:
     slot = MagicMock()
     slot.key = key
     slot.running = False
+    slot._queue = []
     return slot
 
 
@@ -133,6 +134,15 @@ async def _fire_full(loop: NudgeLoop, *, ledger: str = "") -> tuple[str, str, di
     Split out rather than changing ``_fire``'s shape so the row-vs-prompt tests
     that only care about the two strings keep reading exactly as before.
     """
+    slot, run_chat = await _fire_turn(loop, ledger=ledger)
+    appended = slot.append.call_args.args[1]
+    prompt = run_chat.call_args.args[2]
+    meta = slot.append.call_args.kwargs["meta"]["nudge"]
+    return appended, prompt, meta
+
+
+async def _fire_turn(loop: NudgeLoop, *, ledger: str = "") -> tuple[MagicMock, AsyncMock]:
+    """Fire once; return the slot the row was appended to and the ``_run_chat`` double."""
     orch = _orchestrator()
     slot = _slot()
     orch.dashboard_state.get_slot = MagicMock(return_value=slot)
@@ -164,10 +174,7 @@ async def _fire_full(loop: NudgeLoop, *, ledger: str = "") -> tuple[str, str, di
         assert await orch._fire_dashboard_nudge(loop) is True
         await asyncio.gather(*spawned)
 
-    appended = slot.append.call_args.args[1]
-    prompt = run_chat.call_args.args[2]
-    meta = slot.append.call_args.kwargs["meta"]["nudge"]
-    return appended, prompt, meta
+    return slot, run_chat
 
 
 class TestCappedLoopShowsItsBudget:
@@ -253,6 +260,16 @@ class TestBannerDivergesTheRowFromThePrompt:
         row, prompt = await _fire(loop, ledger="LEDGER: 2 open items")
         assert "LEDGER" in prompt
         assert "LEDGER" not in row
+
+    @pytest.mark.asyncio
+    async def test_the_turn_is_handed_the_row_it_answers(self) -> None:
+        """The row's text is not the prompt, so the turn cannot find the row by its
+        text: it is handed the row, which a cold start's replay then leaves out
+        rather than replaying it as an earlier turn of this one.
+        """
+        slot, run_chat = await _fire_turn(_loop(banner="cycle ran"))
+
+        assert run_chat.call_args.kwargs.get("_current_message") is slot.append.return_value
 
     @pytest.mark.asyncio
     async def test_the_cycle_prefix_survives_on_the_banner_branch(self) -> None:

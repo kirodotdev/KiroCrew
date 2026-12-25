@@ -66,6 +66,14 @@ describe('CrewBotPauseControl', () => {
     ].join('\n\n'))
   })
 
+  it('does not count a running app wake turn among the workers Pause stops', async () => {
+    summary.byRoot['member-ada'] = { paused: false, workers: [{ status: 'working' }, { status: 'working', woken_by: 'Kiro Software Factory' } as { status: string }] }
+    show(<CrewBotPauseControl slug="ada" threadKey="member-ada" threadOpen />)
+    fireEvent.click(screen.getByTestId('crew-profile-pause-button'))
+    await waitFor(() => expect(confirm.asked).toHaveLength(1))
+    expect(confirm.asked[0].body).toContain('It stops its current turn and 1 running worker now.')
+  })
+
   it('pauses nothing when the person cancels', async () => {
     confirm.answer = false
     show(<CrewBotPauseControl slug="ada" threadKey="member-ada" threadOpen />)

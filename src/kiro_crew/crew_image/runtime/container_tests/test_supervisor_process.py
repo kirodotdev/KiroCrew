@@ -143,7 +143,7 @@ def test_terminate_is_idempotent_on_an_already_dead_group(tmp_path):
 
 
 # --- Escaped-worker topology -----------------------------------------------
-# A real kiro-cli worker spawns with start_new_session (runtime.py:1321), so it
+# A real kiro-cli worker spawns with start_new_session (acp.launch.launch), so it
 # setsid's into its OWN process group and ESCAPES the backend's group. These two
 # tests model that: killpg of the backend group cannot reach the worker, so the
 # worker is reaped by the backend's own SIGTERM shutdown -- which is why the

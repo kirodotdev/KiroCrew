@@ -1,16 +1,17 @@
-"""The Windows shard retry's records, read for the nightly test-selection ledger.
+"""The backend shard retry's records, read for the nightly test-selection ledger.
 
     Called by `scripts/ci_test_selection_ledger_night.py` once a pass, after the ledger read.
 
-A test that fails on a Windows backend shard and passes its one retry leaves
-the shard green (`scripts/ci_shard_retry.py`). The only trace is the record the
-shard uploads as `windows-shard-retry-<group>` (`ci.yml`, kept 7 days):
+A test that fails on a Linux or Windows backend shard and passes its one retry
+leaves the shard green (`scripts/ci_shard_retry.py`). The only trace is the record
+the shard uploads as `linux-shard-retry-<group>` or `windows-shard-retry-<group>`
+(`ci.yml`, kept 7 days):
 `ci-shard-retry.jsonl`, one row per retried test
 (`scripts/ci_shard_retry_record.py`). A test that is retried green on one pull
 request after another has started to flake, and only a count across pull
 requests shows it. A pass:
 
-1. lists each group's artifacts back `WINDOW_DAYS` days, and keeps the live ones
+1. lists each OS's and group's artifacts back `WINDOW_DAYS` days, and keeps the live ones
    it has not read before (`retries.jsonl`, beside the ledger, says which);
 2. reads each one's run: a record not uploaded by a `pull_request` run of
    `ci.yml` in this repository is not counted;
@@ -58,15 +59,17 @@ import ci_shard_retry_record as record  # noqa: E402  (path set immediately abov
 import ci_test_selection_ledger as ledger  # noqa: E402
 import ci_test_selection_step as step  # noqa: E402
 
-ARTIFACT = "windows-shard-retry-"
-# `ci.yml`'s Windows backend shards; `test/test_ci_shard_retry_ledger.py` pins the two equal.
+# Each OS's backend shards upload their record as `<prefix><group>`.
+ARTIFACTS = ("windows-shard-retry-", "linux-shard-retry-")
+# `ci.yml`'s backend shards on both; `test/test_ci_shard_retry_ledger.py` pins them equal.
 GROUPS = tuple(range(1, 9))
+LISTINGS = tuple(f"{prefix}{group}" for prefix in ARTIFACTS for group in GROUPS)
 WORKFLOW_PATH = ".github/workflows/ci.yml"
 EVENT = "pull_request"
 RETRIES_NAME = "retries.jsonl"
-# A pass's own requests, on top of the ledger read's: 8 listings and about 16
+# A pass's own requests, on top of the ledger read's: 16 listings and about 16
 # records, which keeps the night's pass under a twentieth of the hour's pool.
-MAX_CALLS = 40
+MAX_CALLS = 48
 # The records' own retention: a run in a case can still be opened.
 WINDOW_DAYS = 7
 PER_PAGE = 100
@@ -76,7 +79,8 @@ MAX_RECORD_BYTES = 256 * 1024
 # `ci_shard_retry.MAX_RETRY` tests: a record with more rows is not one a shard wrote.
 MAX_RECORD_ROWS = 5
 MAX_NODEID_CHARS = 1000
-# `ci_shard_retry.SUMMARY_CHARS`, and a shard's name (`windows-<group>`) with room.
+# `ci_shard_retry.SUMMARY_CHARS`, and a shard's name (`linux-<group>` or
+# `windows-<group>`) with room.
 MAX_FAILURE_CHARS = 200
 MAX_SHARD_CHARS = 40
 # What `retries.jsonl` may hold: half the restore's limit
@@ -350,8 +354,7 @@ def read(
     unread = done.unread
     artifacts: list[dict[str, Any]] = []
     ended = ""
-    for group in GROUPS:
-        name = f"{ARTIFACT}{group}"
+    for name in LISTINGS:
         try:
             artifacts += [a for a in reader.listed(name, oldest) if a["id"] not in known]
         except _Spent:
@@ -363,7 +366,7 @@ def read(
             done.listing_errors[type(error).__name__] += 1
             continue
         if ended:
-            unread.append(f"the `{name}` listing and every group after it: {ended}")
+            unread.append(f"the `{name}` listing and every listing after it: {ended}")
             break
     runs: dict[int, Any] = {}
     tried_before = set(done.marks)
@@ -417,7 +420,7 @@ def alarm(done: Read) -> str:
     def kinds(counted: Counter[str]) -> str:
         return ", ".join(f"{name} x{count}" for name, count in counted.most_common())
 
-    if sum(done.listing_errors.values()) == len(GROUPS):
+    if sum(done.listing_errors.values()) == len(LISTINGS):
         return (
             f"Every retry listing failed tonight ({kinds(done.listing_errors)}): "
             "the reader may be broken."
@@ -478,7 +481,7 @@ def section(
         lines += [
             f"**Test:** `{ledger.cell(nodeid)}`",
             "",
-            f"**What happens:** it failed on a Windows backend shard and passed its one retry "
+            f"**What happens:** it failed on a backend shard and passed its one retry "
             f"on {pulls} pull requests that share no head commit, so each shard went green.",
             "",
             "| Pull request | Run | Head | Shard | First failure |",

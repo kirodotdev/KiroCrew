@@ -15,9 +15,16 @@ gates read these lists, and this module imports no other part of the path floor.
 
 from __future__ import annotations
 
+import sys as _sys
+
 from kiro_crew.agent_sdk import host_auth, native_allow_stores
 from kiro_crew.apps import credential_masks
-from kiro_crew.identity_stores import AUTH_SQLITE_DB, AUTH_SQLITE_SIDECAR_SUFFIXES, fenced_home_dirs
+from kiro_crew.identity_stores import (
+    AUTH_SQLITE_DB,
+    AUTH_SQLITE_SIDECAR_SUFFIXES,
+    fenced_home_dirs,
+    override_anchored_leaves,
+)
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 
 # ── Sensitive Paths ──
@@ -42,6 +49,48 @@ def _leaf_segments(spec: str) -> list[str]:
 #: ``sandbox_credential_targets`` re-anchor it under the override too.
 _KAS_KEYS_DIR = ".kiro/keys"
 
+#: The desktop app's Electron ``userData`` folder is named after its npm package
+#: name, one per channel. Must equal ``cli_desktop.PACKAGE_NAMES``; a test pins it.
+_DESKTOP_PACKAGE_NAMES = ("kirocrew-desktop", "kirocrew-desktop-nightly", "kirocrew-desktop-lts")
+
+#: ``userData`` parents, home-relative: Linux ``~/.config``, macOS
+#: ``~/Library/Application Support``, Windows ``%APPDATA%`` (``~/AppData/Roaming``).
+_DESKTOP_USER_DATA_PARENTS = (".config", "Library/Application Support", "AppData/Roaming")
+
+#: Chromium's ``Network`` folder under the desktop app's ``userData`` holds its
+#: cookie jar, and so the persistent ``mc_token_<port>`` dashboard session cookie
+#: the gateway sets for the app. Only ``Network`` is fenced: the sibling ``logs``
+#: folder stays readable for ``kirocrew desktop``. The Windows rows follow ``APPDATA`` too
+#: (``_APPDATA_ANCHORED_LEAVES``); an ``XDG_CONFIG_HOME`` outside the home is not covered.
+_DESKTOP_COOKIE_DIRS = [
+    f"{parent}/{name}/Network"
+    for parent in _DESKTOP_USER_DATA_PARENTS
+    for name in _DESKTOP_PACKAGE_NAMES
+]
+
+#: GnuPG's Windows home and the desktop app's Windows cookie jars, re-anchored on Windows under
+#: ``%APPDATA%``, which folder redirection or a roaming profile can move off ``~/AppData/Roaming``.
+#: Deny-only rows in ``host_auth.override_anchored_leaves``' shape ``(leaf, (variable,), under)``.
+_APPDATA_ANCHORED_LEAVES = tuple(
+    (leaf, ("APPDATA",), leaf.split("/", 2)[2])
+    for leaf in ("AppData/Roaming/gnupg", *_DESKTOP_COOKIE_DIRS)
+    if leaf.startswith("AppData/Roaming/") and _sys.platform == "win32"
+)
+#: Every row re-anchored under a Windows profile folder (none off Windows). Under a root off the
+#: drive of both home spellings (another drive or a share) these are refused by spelling only:
+#: never resolved or masked there, so these rows make no gate decision or harness start wait on it.
+_PROFILE_FOLDER_LEAVES = frozenset(
+    leaf
+    for leaf, _envs, _under in (*_APPDATA_ANCHORED_LEAVES, *override_anchored_leaves())
+    if leaf.startswith("AppData/")
+)
+#: The root variables only those rows name, resolved only on the logical home's drive.
+_PROFILE_FOLDER_ONLY_ENVS = frozenset(
+    env
+    for leaf, envs, _under in (*_APPDATA_ANCHORED_LEAVES, *override_anchored_leaves())
+    if leaf in _PROFILE_FOLDER_LEAVES
+    for env in envs
+).difference(host_auth.home_override_env_vars(), native_allow_stores.override_env_vars())
 
 _SENSITIVE_HOME_DIRS: list[str] = [
     _KAS_KEYS_DIR,
@@ -53,6 +102,8 @@ _SENSITIVE_HOME_DIRS: list[str] = [
     ".ssh",
     ".gnupg",
     ".gpg",
+    # GnuPG for Windows' default home, ``%APPDATA%\gnupg`` (``_APPDATA_ANCHORED_LEAVES``).
+    "AppData/Roaming/gnupg",
     ".config/gcloud",
     ".azure",
     ".docker/config.json",
@@ -99,6 +150,7 @@ _SENSITIVE_HOME_DIRS: list[str] = [
     # a host that does not have it — legitimate readers (the companion cookie
     # jar) open it directly + SEL-audited, not through this shared gate.
     ".midway",
+    *_DESKTOP_COOKIE_DIRS,
     # kiro-cli / amazon-q auth stores hold the live SSO bearer token, read by
     # the dashboard credit pill via the audited kiro_usage_api._token_from_sqlite
     # helper. Classify the WHOLE data directories (not just data.sqlite3) so the
@@ -116,10 +168,9 @@ _SENSITIVE_HOME_DIRS: list[str] = [
     #
     # Windows layouts: current kiro-cli writes the local, non-roaming app-data
     # directory (%LOCALAPPDATA% defaults to ~/AppData/Local); the Roaming entries
-    # cover layouts that used %APPDATA% (defaults to ~/AppData/Roaming). These
-    # matchers are home-anchored, so a profile redirected outside the home
-    # directory is not covered -- the default location is what agent file tools
-    # can reach by a fixed relative path.
+    # cover layouts that used %APPDATA% (defaults to ~/AppData/Roaming). Each row is also
+    # re-anchored under its variable (``identity_stores.override_anchored_leaves``), so a
+    # profile folder redirected outside the home directory is covered as well.
     *fenced_home_dirs(),
 ]
 
@@ -146,10 +197,10 @@ _SENSITIVE_HOME_DIRS: list[str] = [
 #   denied_commands.json          denied-command opt-out ceiling — if an
 #                                 auto-approved/YOLO agent shell could WRITE it,
 #                                 it could set ``disable_all=true`` and defeat
-#                                 the whole deny gate after a restart, so it must
-#                                 be neither readable nor writable via any shell
-#                                 form (operator edits it out-of-band via the
-#                                 dashboard ``/api/security/…`` endpoints)
+#                                 the whole deny gate after a restart, so the
+#                                 file tools refuse it and the OS sandbox mounts
+#                                 it read-only for a shell it confines (operator
+#                                 edits it via the dashboard ``/api/security/…``)
 #   oauth_endpoints.json          operator OAuth consent-endpoint extension —
 #                                 each entry widens the banner-only OAuth
 #                                 entropy carve-out, so a writable file would
@@ -175,6 +226,7 @@ _CREW_HOME_PREFIXES: tuple[str, ...] = (".kiro/crew", ".kirocrew")
 
 _CREW_SECRET_LEAVES: list[str] = [
     "scratch/.trees.json",  # Reads expose other trees; writes remap resumes.
+    "scratch/.owners.json",  # The index's overflow: the same ownership evidence.
     # Gateway diagnostics, for the reason the sandbox mask gives: the rows carry
     # frame labels, folded stacks and process detail, and the owner-gated read
     # routes redact them on the way out while the files themselves do not. A file
@@ -274,6 +326,11 @@ _CREW_SECRET_LEAVES: list[str] = [
     # as well (``sandbox._CREW_HIDDEN_LEAVES``); the one CLI spawn that must write
     # into it is granted its per-call subdirectory explicitly.
     "transfer-staging",
+    # The file viewer's diff cache and snapshot store: the gateway stages, reads and
+    # serves both diff sides there unsandboxed, so a writer could swap one for a link.
+    # Masked at OS level too (`sandbox._CREW_HIDDEN_LEAVES`).
+    "file-diff-cache",
+    "file-snapshots",
     # The staging leaf the AWS Control app's own copies stage under, fenced exactly as
     # above until a later change confirms no host still holds data under it.
     "aws-control-staging",
@@ -390,11 +447,13 @@ _CREW_SECRET_LEAVES: list[str] = [
     "browser-harness",
     # The optional channel SDKs the gateway imports (``sdk_extras``). Same fences.
     "extras",
-    # The computer-use driver runtime (``computer_use.driver_runtime.install.RUNTIME_LEAF``):
-    # the pinned desktop driver the gateway EXECUTES, its install record and private
-    # home, and the setup progress file. Same class as ``browser-harness``: READONLY
-    # in-sandbox, fenced from file tools so the driver and its record cannot be swapped.
+    # ``computer_use.driver_runtime.install.RUNTIME_LEAF``: the pinned driver the gateway EXECUTES,
+    # its install record and private home, setup progress and the desktop check record
+    # (``computer_use.check_record``). As ``browser-harness``: READONLY in-sandbox and fenced from
+    # file tools, so nothing sandboxed can swap the driver or a record, or record a check as passed.
     "computer-use",
+    # The private desktop's cookie copy, bus sockets and app home; sandbox-masked too.
+    "computer-use-desktop",
     # The Harness daemon's runtime directory: its IPC socket (the Windows port file
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
     # Whoever can open the socket drives the user's Chrome, so only the gateway may.
@@ -726,6 +785,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # directly.
     "update-staging",
     "import-staging",
+    # The in-app update's pending approval nonce (``update_stepup``), masked the same way.
+    "update-approval",
     # Mediated-secret owner-signed egress policy: writable, it would let an agent try
     # to authorize its own origin. Only the gateway and owner CLI open it, directly.
     "secret-request-policy",
@@ -885,6 +946,14 @@ _CREW_SECRET_LEAVES: list[str] = [
 _SENSITIVE_HOME_DIRS += [
     f"{prefix}/{leaf}" for prefix in _CREW_HOME_PREFIXES for leaf in _CREW_SECRET_LEAVES
 ]
+
+#: The variables that name a policy file in place of its home leaf, each paired with
+#: that leaf. The value IS the file, read as its loader reads it (stripped, no ``~``),
+#: and the target builder and the sandbox mask fence it wherever they fence the leaf.
+_POLICY_FILE_ENVS: tuple[tuple[str, str], ...] = (
+    (".kiro/crew/security_policy.json", "KIROCREW_SECURITY_POLICY"),
+    (".kiro/crew/admission_policy.json", "KIROCREW_ADMISSION_POLICY"),
+)
 
 # ── Publish artifacts of a keystone leaf ──
 # Every leaf above is published through ``atomic_write``, which writes a
@@ -1171,6 +1240,28 @@ _WRITE_PROTECTED_HOME_PATHS += [
 
 
 _WRITE_PROTECTED_HOME_PATHS += [
+    # Leaves the sandbox seals read-only (``sandbox_leaves._CREW_READONLY_LEAVES``)
+    # whose only writer is the gateway, through Python file APIs that do not pass
+    # this gate. Without an entry here the file-edit tool could write them on a
+    # host with no OS sandbox. Readable; there is no legitimate agent WRITE.
+    #   host-exec-grants: per-app enable markers and Dev Fleet's sealed record.
+    #   apps/.dev-grants.json: dev-mode directory grants.
+    #   memory_provider_migrations / memory_provider_bench: ledgers that drive
+    #     rollback deletes and bench store resets.
+    #   channel-host: channel state.
+    f"{prefix}/{leaf}"
+    for prefix in _CREW_HOME_PREFIXES
+    for leaf in (
+        "host-exec-grants",
+        "apps/.dev-grants.json",
+        "memory_provider_migrations",
+        "memory_provider_bench",
+        "channel-host",
+    )
+]
+
+
+_WRITE_PROTECTED_HOME_PATHS += [
     # The redaction allow-list (``redaction-allow/hosts.json``,
     # ``security.redaction_allow``): the hosts a reader allowed long-query and
     # base64 links for. An agent that could write it could allow the host it
@@ -1252,8 +1343,9 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # forger reads the same spec it does.
     #
     # ``alias_record._write`` opens the path directly via ``atomic_write`` and does not route
-    # through this gate, so both record writes still work; only the agent's own file-edit
-    # tool is refused.
+    # through this gate, so both record writes still work; the agent's own file-edit tool is
+    # refused here, and a sandboxed shell meets the read-only seal
+    # (``sandbox._CREW_READONLY_LEAVES``).
     f"{prefix}/connections-tool-aliases.json"
     for prefix in _CREW_HOME_PREFIXES
 ]
@@ -1292,19 +1384,19 @@ _WRITE_PROTECTED_HOME_PATHS += [
 
 
 _WRITE_PROTECTED_HOME_PATHS += [
-    # The app-sources checkout root — the persistent tree every installed app
-    # EXECUTES from (``apps.registry.app_source_dir``). This is a whole DIRECTORY
-    # rather than a leaf, which the shared matcher already supports: it compares a
-    # resolved path against the entry and its ``entry + os.sep`` prefix, so every
-    # file under every checkout is covered without enumerating them.
+    # The app-sources checkout root (``apps.registry.app_source_dir``): the registry
+    # checkout an install or update clones, builds and copies from. The gateway runs
+    # a gateway-managed app from its copy under ``apps/<name>/``, which this entry
+    # does not cover (security.md, "App-sources checkouts"); a self-managed entry
+    # (``resources: "app"``) is not copied, and its ``openCommand`` may start code
+    # from its checkout. A whole DIRECTORY rather than a leaf, which the shared
+    # matcher already supports: it compares a resolved path against the entry and its
+    # ``entry + os.sep`` prefix, so every file under every checkout is covered.
     #
-    # It is the strongest instance of the write-protection class, because the
-    # protected file IS the executed code rather than an input to a decision about
-    # it: an agent session with ordinary file-write tools could edit an installed
-    # app's source, and that source then runs with the app's privileges on the
-    # app's next launch. Nothing downstream neutralizes it — unlike ``config.json``,
-    # whose inflated values the loader clamps at load time, a modified checkout is
-    # simply run. Provenance does not catch it either: ``install_from_registry``
+    # A write here changes code that runs: what an install or update builds and
+    # copies, or what such an ``openCommand`` starts. Nothing downstream neutralizes
+    # it: unlike ``config.json``, whose inflated values the loader clamps at load time,
+    # a modified checkout is simply used. Provenance does not catch it: ``install_from_registry``
     # records ``_resolved_clone_commit`` (the tree's real ``HEAD``), and an agent
     # write dirties the worktree without moving ``HEAD``, so a modified tree still
     # reports the pinned SHA.
@@ -1314,8 +1406,8 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # dashboard file viewer lists ``app-sources`` as a browsable root
     # (``apps.builtins.file_explorer.server``), knowledge indexing walks it, and
     # reading an installed app's code is how anyone debugs one. Classifying it
-    # read+write sensitive would break those. Shell writes sit on the same footing
-    # as ``config.json``'s, with the file-edit tool gate as the enforcement point.
+    # read+write sensitive would break those. Shell writes are refused by the OS
+    # sandbox, which seals the root read-only (``sandbox._CREW_READONLY_LEAVES``).
     #
     # The gateway's own installer is unaffected: ``_clone_build_app`` clones,
     # builds and prunes through direct Python/subprocess calls, which are not
@@ -1366,11 +1458,12 @@ _WRITE_PROTECTED_HOME_PATHS += [_KIRO_AGENTS_DIR]
 # specs in the agents-dir format, fenced like it. Only gateway handlers write it, directly.
 _KIRO_MATE_AGENTS_DIR = ".kiro/mates/agents"
 _WRITE_PROTECTED_HOME_PATHS += [_KIRO_MATE_AGENTS_DIR]
-# Its siblings: who owns each crewmate file, revoked approvals, the tool-access
-# record and the migration ledger. Only gateway handlers write them.
+# Its siblings: who owns each crewmate file, revoked approvals and their journal,
+# the tool-access record and the migration ledger. Only gateway handlers write them.
 _KIRO_MATE_STATE_LEAVES: tuple[str, ...] = (
     ".kiro/mates/owners.json",
     ".kiro/mates/revoked-approvals.json",
+    ".kiro/mates/revoked-approvals.next.json",
     ".kiro/mates/tool-access.json",
     ".kiro/mates/migrated.json",
 )

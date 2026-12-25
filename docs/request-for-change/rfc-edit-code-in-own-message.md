@@ -107,6 +107,12 @@ button. A text part of only blank lines between two blocks gets no box and
 joins back as it was. The view is `EditResendCodeView`
 (`website/src/pages/chat/EditResendCodeView.tsx`).
 
+Long lines follow the chat's one wrap choice (`codeWrap`), the choice the code
+blocks in the transcript follow. The editor header carries the same **Wrap
+lines** toggle beside the language name: code scrolls sideways until it is
+pressed, a prose fence wraps from the start, and a press keeps the edit. The
+rule is `useCodeBlockWrap` in `website/src/components/codeBlockProse.ts`.
+
 The code view is what Edit opens whenever the draft holds a fence
 (`draftHasCode` in `website/src/pages/chat/editDraftParts.ts`). The **Code view
 | Plain text** switch under the bubble turns the draft into today's single text

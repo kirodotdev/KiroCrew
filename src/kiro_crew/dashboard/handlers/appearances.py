@@ -36,10 +36,13 @@ import logging
 from typing import Any
 
 from aiohttp import BodyPartReader, web
+from aiohttp.http_exceptions import BadHttpMessage
 
 from kiro_crew.appearance_packs import DEFAULT_PACK
 from kiro_crew.appearance_packs.transfer import MAX_BUNDLE_BYTES, fetch_petdex_pet
 from kiro_crew.dashboard.appearances import (
+    PackDeleteFailedError,
+    RosterUnreadableError,
     delete_pack_if_unworn,
     get_appearance_store,
     import_pack,
@@ -60,7 +63,7 @@ _MEDIA_CACHE_CONTROL = "private, max-age=60"
 #: ``file_api/editor.py`` uses for an untrusted SVG read, deliberately: two
 #: different policies on the same class of content is a drift waiting to happen,
 #: and this one is the house answer.
-_SVG_CSP = "script-src 'none'; style-src 'unsafe-inline'"
+_SVG_CSP = "script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; sandbox"
 
 #: Cap on a slot name. It is only ever a dict key here, never a path segment,
 #: but an unbounded key from the wire has no reason to be accepted.
@@ -158,11 +161,13 @@ def _media_response(request: web.Request, body: bytes, content_type: str, **extr
     an origin that already holds the dashboard's session. A pack arrives by
     import or PetDex fetch, so its author is not necessarily the user.
 
-    ``script-src 'none'`` is what stops that, and ``style-src 'unsafe-inline'``
-    is what keeps the art drawing (a ``<style>`` element inside the SVG is how
-    pack authors colour it). ``nosniff`` goes on every media answer, not just the
-    SVG: it is what stops a browser re-deciding that a lottie JSON or a sprite
-    PNG is really something executable.
+    ``script-src 'none'`` is what stops that, ``sandbox`` and ``form-action
+    'none'`` keep a form or link inside it from sending a request as the owner,
+    and ``style-src 'unsafe-inline'`` is what keeps the art drawing (a
+    ``<style>`` element inside the SVG is how pack authors colour it).
+    ``nosniff`` goes on every media answer, not just the SVG: it is what stops a
+    browser re-deciding that a lottie JSON or a sprite PNG is really something
+    executable.
 
     This is the same decision the picture tier already made by REFUSING SVG
     outright (``_sniff_image_ext`` accepts PNG/JPEG/WEBP because "none of which
@@ -340,7 +345,7 @@ async def _bundle_from_request(request: web.Request) -> tuple[Any, web.Response 
                         return None, _bad_request("that bundle is too large", "bundle_too_large")
                     chunks.append(chunk)
                 break
-        except (ValueError, AssertionError):
+        except (ValueError, AssertionError, BadHttpMessage, RuntimeError):
             # A malformed body raises from the PART ITERATION, not from
             # `request.multipart()` — a declared boundary that never appears is
             # only discovered while looking for it. Guarding only the opening
@@ -429,6 +434,11 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
     alternative is a roster of blank faces the user cannot explain. ``?force=1``
     is the deliberate override: the crews keep their dangling reference and
     render the name-derived ghost, which is what an absent pack already means.
+    While the crew list cannot be read, who wears the pack is unknown, so an
+    unforced delete refuses with the 503 ``config_unreadable`` that
+    ``chat_folder_cleanup`` gives when channel settings cannot be read. A
+    delete that left the pack's folder in place answers 500 ``delete_failed``,
+    the steering files route's failed delete, never 404.
 
     The guard itself is ``dashboard.appearances.delete_pack_if_unworn``, and it
     applies to the crew library only. Crew Companion keeps its own library and
@@ -441,7 +451,28 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
     pack_id = request.match_info["id"]
     if pack_id == DEFAULT_PACK:
         return _bad_request("the built-in pack cannot be deleted", "builtin_pack")
-    deleted, wearers = await delete_pack_if_unworn(pack_id, force=request.query.get("force") == "1")
+    try:
+        deleted, wearers = await delete_pack_if_unworn(
+            pack_id, force=request.query.get("force") == "1"
+        )
+    except RosterUnreadableError:
+        logger.warning("appearances: pack delete refused, the crew list could not be read")
+        return web.json_response(
+            {
+                "error": "the crew list could not be read, so the pack was not deleted",
+                "code": "config_unreadable",
+            },
+            status=503,
+        )
+    except PackDeleteFailedError:
+        return web.json_response(
+            {
+                "error": "that pack was not fully deleted; close any program using its files "
+                "and check that they can be removed, then delete it again",
+                "code": "delete_failed",
+            },
+            status=500,
+        )
     if wearers:
         return web.json_response(
             {
@@ -453,7 +484,8 @@ async def api_appearance_delete(request: web.Request) -> web.Response:
         )
     if not deleted:
         # `delete_pack` refuses a bad id, a linked directory and the built-in,
-        # and reports False when the directory is simply not there.
+        # and reports False when the directory is simply not there; a failed
+        # removal that left the folder was raised above.
         return _not_found("no such appearance pack", "pack_not_found")
     _audit("appearances.delete", "success", request, pack_id)
     return web.json_response({"ok": True, "id": pack_id})

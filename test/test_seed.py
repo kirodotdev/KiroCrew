@@ -524,6 +524,58 @@ def test_seed_main_home_rail_catches_symlink(
     assert (real_main / "user_data.txt").read_text(encoding="utf-8") == "preserved"
 
 
+@pytest.mark.parametrize(
+    ("target_rel", "linked"),
+    [("me/.kiro", ""), ("me", ""), ("me/.kiro", "crew"), ("elsewhere", "crew"), ("root", "home")],
+    ids=[
+        "kiro-folder",
+        "home-folder",
+        "folder-holding-the-link",
+        "link-target-parent",
+        "folder-above-a-linked-home",
+    ],
+)
+def test_seed_replace_refuses_a_folder_that_holds_the_main_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_rel: str, linked: str
+) -> None:
+    """A target holding ``~/.kiro/crew``, the place it resolves to or a link on its path, is refused.
+
+    ``--seed-replace`` would otherwise empty the target, main home included. *linked* names the
+    entry on the main home's own path that is a link into ``<tmp>/elsewhere``, if any.
+    """
+    fake_home = tmp_path / "me"
+    if linked == "home":
+        fake_home = tmp_path / "root" / "me"
+        fake_home.parent.mkdir()
+        (tmp_path / "elsewhere" / "me").mkdir(parents=True)
+        make_dir_link(fake_home, tmp_path / "elsewhere" / "me")
+    else:
+        fake_home.mkdir()
+    kiro = fake_home / ".kiro"
+    kiro.mkdir()
+    (kiro / "settings.json").write_text("{}", encoding="utf-8")
+    if linked == "crew":
+        (tmp_path / "elsewhere" / "crew").mkdir(parents=True)
+        make_dir_link(kiro / "crew", tmp_path / "elsewhere" / "crew")
+    else:
+        (kiro / "crew").mkdir()
+    (kiro / "crew" / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    target = tmp_path / target_rel
+    monkeypatch.setenv("KIROCREW_HOME", str(target))
+
+    with pytest.raises(seed_mod.SeedError) as excinfo:
+        seed_mod.seed("empty", replace=True)
+
+    assert excinfo.value.code == seed_mod.EXIT_GUARDRAIL
+    assert excinfo.value.guardrail == seed_mod.SeedError.GUARDRAIL_MAIN_HOME
+    assert "holds a main gateway home" in str(excinfo.value)
+    assert (kiro / "crew" / "config.json").read_text(encoding="utf-8") == "{}"
+    assert (kiro / "settings.json").read_text(encoding="utf-8") == "{}"
+    assert not (target / "fixture.yaml").exists()
+
+
 def test_seed_non_empty_rail_refuses_without_replace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

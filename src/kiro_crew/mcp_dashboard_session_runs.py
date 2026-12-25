@@ -874,9 +874,9 @@ def _run_session_close(args: dict[str, Any], ctx: ToolContext) -> str:
             session_key=ctx.caller_key,
         )
     except DashboardError as refused:
-        if refused.body.get("transport_error"):
-            # The teardown can outlast the client's wait and still finish, and a
-            # repeat then finds no open session, so this is no refusal.
+        if refused.body.get("transport_error") or refused.body.get("server_fault"):
+            # The teardown can outlast the client's wait, or the route can raise
+            # after it, and still finish; a repeat then finds no open session.
             return lost_reply_error(
                 "close",
                 CLOSE_MAY_STILL_LAND,
@@ -886,9 +886,12 @@ def _run_session_close(args: dict[str, Any], ctx: ToolContext) -> str:
             )
         return f"Error: could not close that session: {refused.error}"
     target = resp.get("target", args["target"])
+    from kiro_crew.mcp_session_crew import jobs_stopped
+
+    jobs = jobs_stopped(resp)
     return (
         f"\U0001f5d1\ufe0f Closed `{target}` — the tab is dismissed and the "
-        "conversation archived to history (it can be reopened later)."
+        f"conversation archived to history (it can be reopened later).{jobs}"
     )
 
 
@@ -1014,7 +1017,11 @@ def _run_session_send(args: dict[str, Any], ctx: ToolContext) -> str:
             "this instant, so the gateway holds it and injects it at the target's next "
             "tool-call boundary in the same turn. session_status then shows "
             "delivered@<time> for that steer id; if the turn ends first it is queued and "
-            "the next turn starts at once. Do not re-send it." + caps
+            "the next turn starts at once. Do not re-send it while it reads pending-steer, "
+            "delivered or queued. If session_status shows unconfirmed@<time>, the turn "
+            "ended before the target's harness confirmed the steer: it may not have run "
+            "and it is not queued. Check the target with session_read_message, and send "
+            "it again if the target did not act on it." + caps
         )
     if resp.get("steer_state"):
         # Not pending: the same steer is still on its way into the running turn.
@@ -1366,6 +1373,7 @@ def _activity_suffix(row: dict[str, Any]) -> str:
         "synthesis": "synthesis",
         "preparing": "preparation",
         "compaction": "compaction",
+        "background_job": "background job",
         "automation": "automation",
         "unknown": "unknown work",
     }
@@ -1374,6 +1382,15 @@ def _activity_suffix(row: dict[str, Any]) -> str:
         return ""
     shown = [labels[kind] for kind in raw if kind in labels]
     return f", active: {', '.join(shown)}" if shown else ""
+
+
+#: What an ``unconfirmed@<time>`` steer receipt means, printed once after the
+#: receipts on a status row that holds one. The state alone names no next step.
+_UNCONFIRMED_STEER_GLOSS = (
+    "unconfirmed: the turn ended before the target's harness confirmed that steer, "
+    "so it may not have run and it is not queued; check the target with "
+    "session_read_message, and send it again if the target did not act on it"
+)
 
 
 def _status_activity_suffix(row: dict[str, Any]) -> str:
@@ -1405,6 +1422,10 @@ def _status_activity_suffix(row: dict[str, Any]) -> str:
             f"{str(r.get('steer_id', ''))[:16]} {str(r.get('state', ''))[:40]}" for r in receipts
         )
         parts += f"; steers: {shown}"
+        if any(str(r.get("state", "")).startswith("unconfirmed") for r in receipts):
+            # The one state the send reply's "do not re-send" does not cover: the
+            # steer is neither delivered nor queued, so say what the sender does next.
+            parts += f" ({_UNCONFIRMED_STEER_GLOSS})"
     return parts
 
 
@@ -1509,8 +1530,11 @@ _WORK_RECORD_ROUTE = "/api/work-ledger/record"
 
 
 def _dispatch_outcome(refused: DashboardError) -> tuple[str, str]:
-    """``(outcome, code)`` of a failed step: a lost reply is never a refusal."""
-    if refused.body.get("transport_error"):
+    """``(outcome, code)`` of a failed step: a lost reply is never a refusal.
+
+    Nor is a route that raised (``server_fault``): it may have acted first.
+    """
+    if refused.body.get("transport_error") or refused.body.get("server_fault"):
         return "outcome_unknown", ""
     return "refused", refused.code
 
@@ -1565,10 +1589,11 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     Each step is the route the four-call path uses, called as the caller. The seed
     goes only to the key step 2 returned, and only after ``bind`` succeeded.
     """
+    from kiro_crew import worker_guidance
     from kiro_crew.session_harness_preview import mcp_refusal
 
     # Before step 1, so no item is created only to be closed again.
-    preview_off = mcp_refusal(args)
+    preview_off = mcp_refusal(args) or worker_guidance.mcp_refusal(args)
     if preview_off is not None:
         return preview_off
     not_sent = "seed: not sent"
@@ -1587,6 +1612,13 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         "acceptance": args["acceptance"],
         "dispatch": True,
     }
+    if worker_guidance.enabled():
+        # The create judges the guidance against the agent step 2 opens, so an
+        # item is refused before anything exists (worker_guidance.resolve_for_dispatch).
+        create["worker_agent"] = args["agent"]
+        create["worker_agent_kind"] = args.get("agent_kind") or ""
+        if args.get("guidance"):
+            create["guidance"] = args["guidance"]
     try:
         item = ctx.client.post(_WORK_RECORD_ROUTE, create, session_key=ctx.caller_key)
     except DashboardError as refused:

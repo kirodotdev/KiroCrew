@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { SIDE_PANEL_HEIGHT_KEY, SIDE_PANEL_WIDTH_KEY, sidePanelDimKey } from '../pages/chat/sidePanelWidth'
+import { loadDismissed, loadLeftAt, saveDismissed, saveLeftAt } from '../pages/chat/whereYouLeftOff'
 import { gcOrphanedStorage } from './storageGc'
 
 /**
@@ -177,6 +178,24 @@ describe('reserved slot-less sentinel', () => {
 
     expect(localStorage.getItem('mc-busy-send-mode:no-slot')).toBe('steer')
     expect(localStorage.getItem(`${HEIGHTS}no-slot`)).toBeNull()
+  })
+})
+
+describe('per-chat "Where you left off" keys', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it('the boot sweep removes a gone chat\'s leave time and dismissal and keeps a live one\'s', () => {
+    // Written by the real writers, so a prefix that drifts from SESSION_PREFIXES turns this red.
+    saveLeftAt('chat-1-1', 1000)
+    saveDismissed('chat-1-1', 7)
+    saveLeftAt('chat-2-2', 2000)
+    saveDismissed('chat-2-2', 9)
+
+    expect(gcOrphanedStorage(new Set(['chat-2-2']))).toBe(2)
+    expect([loadLeftAt('chat-1-1'), loadDismissed('chat-1-1')]).toEqual([null, null])
+    expect([loadLeftAt('chat-2-2'), loadDismissed('chat-2-2')]).toEqual([2000, 9])
   })
 })
 

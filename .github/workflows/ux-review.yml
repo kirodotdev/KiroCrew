@@ -279,6 +279,9 @@ jobs:
           if [ -n "$actor" ] && [ -n "$source" ]; then
             echo "active=true" >> "$GITHUB_OUTPUT"
             echo "actor=$actor" >> "$GITHUB_OUTPUT"
+            # Line 3 of the record names an agent sign-off and the person it acted for.
+            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+)( grant=[^ ]+)? -->$/Agent sign-off on behalf of @\1/p')"
+            echo "by=${by:-Human judgment by @$actor}" >> "$GITHUB_OUTPUT"
             echo "source=$source" >> "$GITHUB_OUTPUT"
           else
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -564,8 +567,8 @@ jobs:
                 || { echo "::error::git diff failed; failing closed."; exit 1; }
             fi
           fi
-          if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 1000000 ]; then
-            echo "::error::diff exceeds 1 MB; failing closed (split the PR)."
+          if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 2500000 ]; then
+            echo "::error::diff exceeds 2.5 MB; failing closed (split the PR)."
             exit 1
           fi
           if [ ! -s "$PATCH" ]; then
@@ -880,7 +883,7 @@ jobs:
 
             THIS IS A UX REVIEW, NOT A CODE OR DESIGN REVIEW. The other
             automated reviewers already cover line-level correctness, security,
-            and style (Opus 5.5 / GPT 6.1), design-level problem/solution fit
+            and style (Opus 5.5 / GPT 6.2), design-level problem/solution fit
             (Design Review), whether each capability should exist at all (First
             Principles Review) and newly refused operations (Security Scope
             Review). Do NOT duplicate them: no correctness bugs, no
@@ -985,6 +988,31 @@ jobs:
                  caption, helper line or tooltip the diff ADDS or CHANGES is a
                  finding when the label, icon, heading or placement already
                  says it; quote the line and name what already says it.
+               - Show, don't describe (website/docs/frontend-conventions.md,
+                 "UI copy: show, don't describe"). Review helper text the
+                 diff ADDS or CHANGES (descriptions, hints, subtitles,
+                 captions, empty-state and status lines). FIRST set aside
+                 what must stay visible, and never flag it: an error and its
+                 fix step; each consequence the user must know before
+                 acting (a cost, data that leaves the machine, a required
+                 restart, an action that cannot be undone); a lock and who
+                 controls it; copy a recorded decision in docs/decisions/
+                 pins. Of the rest, each of these is a finding:
+                 - a line that describes what the feature is or does
+                 - a subtitle that restates its heading or lists the
+                   controls below it
+                 - a line that repeats a state the control already shows
+                   to every reader
+                 - a line about internals (storage, sync, background work,
+                   config keys)
+                 - a sentence that tells the user where to go to turn
+                   something on, when the control could sit there instead
+                 - more than one visible sentence of optional detail on one
+                   row
+                 - a button label that wraps onto two lines (shorten it and
+                   keep its object, or change the layout)
+                 Optional detail a user wants once belongs in an InfoTip
+                 (`hint`).
                - No reassurance lines: a sentence of the shape "Nothing is
                  sent / saved / created / changes until you <act>" is a
                  finding wherever the diff adds or changes it. The control
@@ -993,9 +1021,32 @@ jobs:
                  cannot infer (a cost, a resource left running), state that
                  consequence instead. website/src/i18n/noReassuranceCopy.test.ts
                  enforces it on English catalog copy.
-               - Errors: what happened + what to do next, ≤2 sentences, in the
-                 user's vocabulary — never raw codes, exception text, or a bare
-                 "Something went wrong".
+               - Errors and failures: a person who sees an error is already
+                 annoyed, and every extra word they must read tires them more.
+                 An error line is short, to the point, and tells them what to
+                 do. Its first sentence says what to do next, in the user's
+                 vocabulary ("Turn on MCP sign-in by Kiro Crew, then press
+                 Connect again."). That step is one sentence; a cause is named
+                 only when the reader cannot see it AND needs it to choose what
+                 to do. Each of these is a finding wherever the diff adds or
+                 changes an error or failure line:
+                 - Restating what the screen already shows (nothing opened,
+                   the action failed, it is not connected).
+                 - The "X, so Y" shape, a cause clause then ", so" and a
+                   result: "Gmail did not ask for a sign-in, so nothing was
+                   connected."
+                 - A prefix that carries nothing ("Action failed:", "Error:")
+                   in front of a line that already says what to do.
+                 - Raw codes, exception text, or a bare "Something went wrong".
+                 - A state the person fixes by turning something on (a setting
+                   that is off, a step not done yet) shown as a red error. It
+                   is not a failure (docs/request-for-change/rfc-error-notice-impact.md,
+                   see its Non-goals on states that did not fail); where the
+                   page can know it before the press, it offers that action
+                   before the person fails, not after.
+                 When the reader can do nothing, one plain sentence says so;
+                 never invent an action. website/src/i18n/noSoErrorCopy.test.ts
+                 enforces the "X, so Y" shape on English error catalog copy.
                - Empty states: one line of what-this-is + one primary action —
                  never a marketing paragraph, never a bare "No items".
                - Anything over two sentences needs scannable structure
@@ -1207,6 +1258,32 @@ jobs:
                  flag phantom claims. Visible defects: clipping, misalignment,
                  overflow, contrast failures, ghosting/translucency artifacts,
                  inconsistent spacing.
+               - Readability (a BLOCK, never a note): text a screenshot shows
+                 that a user would struggle to read is broken on its face,
+                 when the diff adds or changes that text, or the colour,
+                 theme, surface or container it sits on. Unreadable text the
+                 diff does not touch is a note. That is text faint or low in
+                 contrast against what is behind
+                 it (body text below WCAG AA, 4.5:1; large text below 3:1;
+                 a disabled control is exempt, as WCAG exempts it),
+                 text clipped or cut off by its container, and text that
+                 overlaps other text or a control. Light and dark themes count
+                 alike. Its Trigger is the screenshot, by name, and the theme
+                 or state it shows; its Outcome is the text the user cannot
+                 read. For text or a surface the diff changes, if any part of
+                 your output would call it "hard to read", "nearly
+                 unreadable", "faint" or "washed out", it is this BLOCK. The predicate is the screenshot and your own words
+                 for it, never a measured ratio, so it is read, not judged.
+               - Suspected capture artifact: a guess that a readability defect
+                 comes from the capture rather than the product (a headless
+                 browser, a missing backdrop blur, a translucent "glass"
+                 surface over nothing, a font that did not load) is neither a
+                 PASS nor a note. Keep the BLOCK and title it `unverified --
+                 blocking until re-shot`; its fix names each screenshot to
+                 re-shoot in a real browser, with its theme and state, and
+                 what the re-shot must show. A defect the evidence shows is
+                 presumed real until a re-shot shows otherwise: users run the
+                 product on real machines, not on this lane's guess.
             13. STATE-TRANSITION CONTINUITY (whenever the diff changes the
                 form or place of a PERSISTENT element the user has already
                 seen and identified — minimizes, collapses/expands, relocates,
@@ -1305,7 +1382,7 @@ jobs:
             FLOOR: a cosmetic but observable point (a wrapped label, a wording
             slip) is a note unless its outcome makes something unreadable or
             unusable.
-            The tie-breaker does NOT apply to the five below. Each is read off
+            The tie-breaker does NOT apply to the six below. Each is read off
             the evidence rather than judged, so hedging toward PASS on one
             is not caution — it is declining to report a fact:
             - An evidence gap (lens 12 or 13) on a diff that adds or changes a
@@ -1335,15 +1412,25 @@ jobs:
               promise the system will handle it, or offer an action. A reader
               who can do nothing they could not do before was given anxiety,
               not information.
+            - Text a screenshot shows that a user cannot read (lens 12
+              readability), when the diff adds or changes that text or what
+              it sits on: faint, low-contrast or washed-out text, text
+              clipped by its container, or text overlapping other text or a
+              control. A suspicion that the capture caused it does not lift
+              this exit; it makes the blocker `unverified -- blocking until
+              re-shot` (lens 12).
             FALSIFY BEFORE YOU BLOCK on any of them: quote the line of the
-            blind-read report or the diff that makes the predicate true — the
+            blind-read report or the diff, or name the screenshot (for the
+            readability exit, the screenshot is the evidence and no diff or
+            report line is needed), that makes the predicate true — the
             reader's words on that control, the two-component conditional plus
             the persistent element and the action that transforms it, the
             state already held at the render site, each of the three absent
-            halves, or — for a gap — the control or state change and the list
-            (screenshots, recordings, blind-read report) that carries no entry
-            for it. If establishing it takes judgement rather than reading, the
-            exception does not apply and the tie-breaker does.
+            halves, the screenshot by name plus the text it shows and the
+            words you use for it, or — for a gap — the control or state change
+            and the list (screenshots, recordings, blind-read report) that
+            carries no entry for it. If establishing it takes judgement rather
+            than reading, the exception does not apply and the tie-breaker does.
 
             FINAL OUTPUT (authoritative — this is your LAST message; the
             workflow captures it verbatim from the run transcript, so do NOT
@@ -1462,6 +1549,7 @@ jobs:
           EXEC_FILE: ${{ steps.review.outputs.execution_file }}
           HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
           OVERRIDE_ACTOR: ${{ steps.human_override.outputs.actor }}
+          OVERRIDE_BY: ${{ steps.human_override.outputs.by }}
           ACTOR: ${{ github.actor }}
           UI_SCOPE: ${{ steps.scope.outputs.ui }}
           REVIEW_OUTCOME: ${{ steps.review.outcome }}
@@ -1547,7 +1635,7 @@ jobs:
               echo "$MARKER"
               echo "## UX Review (Opus 5.5) — ✅ human override accepted"
               echo
-              echo "_@$OVERRIDE_ACTOR overrode this lane for \`$HEAD\` via \`/ai-review override\` (this commit only)._"
+              echo "_${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrode this lane for \`$HEAD\` via \`/ai-review override\` (this commit only)._"
             } > "${RUNNER_TEMP:-/tmp}/ai-override-note.md"
             confirm_head
             # The slot read comes last, immediately before the write: this arm creates when
@@ -2579,10 +2667,11 @@ jobs:
           VERDICT: ${{ steps.post.outputs.verdict }}
           HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
           OVERRIDE_ACTOR: ${{ steps.human_override.outputs.actor }}
+          OVERRIDE_BY: ${{ steps.human_override.outputs.by }}
           UNFETCHED: ${{ steps.evidence.outputs.unfetched }}
         run: |
           if [ "$HUMAN_OVERRIDE" = "true" ]; then
-            echo "Human judgment by $OVERRIDE_ACTOR overrides UX Review for $HEAD. Passing gate."
+            echo "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides UX Review for $HEAD. Passing gate."
             exit 0
           fi
           # The evidence step already failed the job on this condition; this

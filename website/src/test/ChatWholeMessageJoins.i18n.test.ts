@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest'
 import { i18next } from '../i18n/all'
 
 const SRC = path.resolve(__dirname, '..')
-const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'ko', 'zh-CN', 'hi', 'bn']
+const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'tr', 'ko', 'zh-CN', 'hi', 'bn']
 const t = (lng: string, key: string, opts?: Record<string, unknown>) =>
   i18next.getFixedT(lng)(key, opts) as string
 
@@ -65,7 +65,6 @@ describe('whole-message joins outside Settings', () => {
   })
 
   it.each([
-    ['components/SourceLinksSubmenu.tsx', "hide_all_source_links_stopped', { done: walkStopped.done, n: walkStopped.total })} ${i18nT("],
     ['pages/chat/BrowserLiveCardViews.tsx', "allow_explainer')} {i18nT("],
     ['pages/overview/TokenStackedAreaChart.tsx', "usageSeriesChart.aria_label')}. ${i18nT("],
     ['components/crew/CrewEditorNextDialog.tsx', "memory_binding_unavailable')} ${i18nT("],

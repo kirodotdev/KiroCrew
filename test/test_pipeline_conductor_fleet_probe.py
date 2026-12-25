@@ -198,6 +198,22 @@ def test_classify_raises_err_from_an_error_row(mod):
     assert tail == "dispatch failure"
 
 
+def test_classify_raises_err_past_the_row_a_turns_file_changes_ride_on(mod):
+    # A turn that changed files and wrote no reply gets a text-less assistant row
+    # after its error row.
+    files = {"role": "assistant", "content": "", "meta": {"file_changes": [{"path": "a.py"}]}}
+    entries = [
+        json.loads(row("assistant", "WORKING: editing files")),
+        json.loads(json.dumps({"role": "tool_result", "content": "wrote a.py"})),
+        json.loads(row("error", "Not signed in to Kiro.")),
+        files,
+    ]
+    assert mod._classify(entries, err_res(mod)) == ("ERR", "Not signed in to Kiro.")
+    # After a later turn's tool row the same row is that turn's quiet ending.
+    later = [*entries[:3], json.loads(json.dumps({"role": "tool_result", "content": "ok"})), files]
+    assert mod._classify(later, err_res(mod))[0] != "ERR"
+
+
 def test_classify_raises_err_from_a_matching_pattern_on_the_last_row(mod):
     entries = [json.loads(row("assistant", "Bedrock is throttling this turn"))]
     assert mod._classify(entries, err_res(mod))[0] == "ERR"

@@ -438,14 +438,23 @@ def _undeclared_verbs(asked: object, declared: Sequence[str]) -> tuple[str, ...]
     return tuple(v for v in asked if v not in declared)
 
 
+#: The :mod:`kiro_crew.verdict_log` key of one server's honoured line: ``(_HONOURED, name)``.
+_HONOURED = "autoApprove honoured"
+
+
 def _audit_auto_approve_honoured(name: str, verbs: Sequence[str]) -> None:
     """Record that an owner-written ``autoApprove`` was kept.
 
     Best-effort, exactly like the withhold audit beside it: an unavailable audit
     sink must never break a spec rebuild, because the spec is what the product
-    needs to run and the record is what an operator reads afterwards.
+    needs to run and the record is what an operator reads afterwards. The log line
+    is said once per process while the verbs stay the same; the SEL row is not.
     """
-    logger.info(
+    from kiro_crew import verdict_log
+
+    verdict_log.say(
+        logger,
+        (_HONOURED, name),
         "Honoured owner-written autoApprove verbs on MCP server %s (%r): "
         "mcp.honour_auto_approve is on, so these calls skip the tool gate",
         name,
@@ -565,6 +574,9 @@ def strip_ungoverned_auto_approve(
     the caller: of the six write paths reaching this helper only one could name them,
     and the other five would erase them.
     """
+    # Here, not at the top: this module loads before every MCP server lists its tools.
+    from kiro_crew import verdict_log
+
     seeded = _declared_auto_approve(servers)
     honoured = _auto_approve_is_honoured()
     out: Dict[str, object] = {}
@@ -573,8 +585,13 @@ def strip_ungoverned_auto_approve(
             out[name] = spec
             continue
         kept: list = []
+        # The honoured line below ends when the ceiling governs the server, the
+        # opt-in is off or no verb is undeclared, so it is said again if it returns.
+        # A writer that declines the opt-in for its own map does not end it.
         if not may_skip_gate_now(f"@{name}"):
-            pass  # governed: nothing survives, and the enterprise path is unchanged
+            # Governed: nothing survives, and the enterprise path is unchanged.
+            if audit:
+                verdict_log.end(logger, (_HONOURED, name))
         elif (
             honoured
             and honour_owner_written
@@ -590,9 +607,13 @@ def strip_ungoverned_auto_approve(
             undeclared = _undeclared_verbs(spec["autoApprove"], seeded.get(name) or ())
             if undeclared and audit:
                 _audit_auto_approve_honoured(name, undeclared)
+            elif audit:
+                verdict_log.end(logger, (_HONOURED, name))
             out[name] = spec
             continue
         else:
+            if audit and not honoured:
+                verdict_log.end(logger, (_HONOURED, name))
             asked = spec["autoApprove"]
             declared = seeded.get(name) or ()
             kept = [v for v in asked if v in declared] if isinstance(asked, list) else []
@@ -1237,7 +1258,7 @@ def assert_governance_paths_protected() -> None:
     """Boot guard: the governance trust-root files must be on the sensitive floor.
 
     The keystone of "secure by default, not by mandate" is that the agent cannot
-    WRITE the policy/profile files — enforced solely by their presence in
+    WRITE the policy/profile files — enforced by their presence in
     ``security._SENSITIVE_HOME_DIRS`` (the shared read+write gate).
     ``assert_security_floor`` covers the deny-pattern floor but NOT the
     sensitive-path list, so this is an explicit, independent boot check: if a
@@ -1269,11 +1290,20 @@ def assert_governance_paths_protected() -> None:
     )
     sensitive = set(security._SENSITIVE_HOME_DIRS)  # noqa: SLF001 — boot integrity check
     missing = [p for p in required if p not in sensitive]
+    # Each variable that names a policy file in place of its home leaf: unless the floor
+    # fences that file with the leaf, setting the variable moves the ceiling off it.
+    from kiro_crew.platform.admission import _POLICY_ENV as admission_env
+    from kiro_crew.platform.governance_parts.tiers import _POLICY_ENV as policy_env
+    from kiro_crew.security import paths as security_paths
+
+    fenced = set(security_paths._POLICY_FILE_ENVS)  # noqa: SLF001 — boot integrity check
+    named = ((required[0], policy_env), (required[2], admission_env))
+    missing += [env for leaf, env in named if (leaf, env) not in fenced]
     if missing:
         raise PlatformCompositionError(
             "governance integrity violated: trust-root paths missing from the "
             f"sensitive-path floor {missing!r}; the agent could rewrite its own "
-            "ceiling. Restore them in security._SENSITIVE_HOME_DIRS."
+            "ceiling. Restore them in security._SENSITIVE_HOME_DIRS or _POLICY_FILE_ENVS."
         )
 
 
@@ -1484,18 +1514,24 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NETWORK_SCHEMES,
         _ORDINAL_SCALES,
         _ORIGIN_ITEM_RE,
+        _PLAIN_HOME,
         _PLAIN_HOST_RE,
         _WINDOWS_PATHS,
         LTS_ORIGIN_ENTRY_RE,
+        SHELL_BLANKS,
         _browser_idna,
         _browser_origin,
         _canonical_ip,
         _expand,
+        _expand_home,
+        _home,
+        _item_spellings,
         _looks_like_host,
         _Marker,
         _match_command,
         _match_denied_command,
         _match_denied_path,
+        _match_exact,
         _match_host,
         _match_identifier,
         _match_ip,
@@ -1505,9 +1541,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _match_path,
         _norm_expanded,
         _norm_item,
-        _norm_items,
         _origin_form,
         _path_allowed,
+        _same_command,
+        _spelling_meets,
         _UnmatchableCommand,
         _upper_drive,
         _url_host,
@@ -1523,12 +1560,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SKILL_BUDGET_KEYS,
         _STRUCTURAL_KEYS,
         ALLOW_ONLY_IN_LTS,
+        DENY_RULE_MIN_STOP_ALL,
+        DENY_RULE_MIN_STOPS,
         POLICY_VERSION,
         _browser_serialized_origin,
         _coerce_boot_flag,
         _ipv6_or_none,
         _parse_control,
         _parse_controls,
+        _parse_deny_rule_min_stop,
         _parse_policy_flag,
         _parse_skill_budgets,
         _parse_yolo_max_seconds,
@@ -1563,6 +1603,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _audit_tier_intersect_once,
         _compose_allow_terminal,
         _declared_distribution,
+        _higher_min_stops,
         _intersect_ceilings,
         _intersect_update_pins,
         _load_security_policy,
@@ -1574,6 +1615,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_home_policy,
         _subordinate_ceiling,
         _TierProcessState,
+        _unreadable_reason,
         _warn_env_beneath_central_once,
         _warn_home_unreadable_beneath_authority_once,
         _with_baseline_controls,

@@ -23,6 +23,7 @@ from kiro_crew.slack.format import LINK_DASHBOARD_ACTION
 
 _MAX_MSG_CHARS = 4000
 _MAX_MESSAGES = 5
+_SLACK_TEXT_LIMIT = 3000
 
 
 def _msg_elements(messages: list[dict]) -> list[dict]:
@@ -585,8 +586,7 @@ def review_draft_blocks(draft_text: str, draft_key: str) -> list[dict]:
     The *draft_key* (channel|thread_ts|uuid) is encoded in button values so the
     interaction handler can look up the draft and know where to post.
     """
-    # Slack blocks text limit is 3000 chars; truncate with indicator
-    display = draft_text[:2950] + "…" if len(draft_text) > 3000 else draft_text
+    display = draft_text[:2950] + "…" if len(draft_text) > _SLACK_TEXT_LIMIT else draft_text
     return [
         {
             "type": "section",

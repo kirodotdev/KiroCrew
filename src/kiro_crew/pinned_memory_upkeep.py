@@ -15,7 +15,8 @@ these points; nothing extra runs, and nothing is shown to the person:
 
 warn and last fire at most once per fill, and a compaction starts a new fill. full
 fires once each time the pins rise to the share again, and over each time the set
-of left-out pins changes.
+of left-out pins changes. A line in a prompt the backend did not keep is given again
+(:func:`settle`); a build that outlives its stopped turn gives none (:func:`building`).
 
 The context reading drives warn and last. A chat whose backend reports no reading
 counts its turns in a row without one instead (:data:`FALLBACK_TURNS`).
@@ -33,7 +34,9 @@ from __future__ import annotations
 import logging
 import threading
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -101,10 +104,18 @@ class _Chat:
     told: bool = False
     #: Whether the last turn had a context reading.
     had_reading: bool = False
+    #: What the current turn's build gave that :func:`settle` has not settled yet: the
+    #: reminder's ``(stage, value, full_given before it)``, and whether the intro was.
+    given: tuple[str, Any, bool] | None = None
+    intro_given: bool = False
+    #: The build :func:`building` opened last that :func:`settle` has not closed.
+    build: object | None = None
 
 
 _lock = threading.Lock()
 _chats: OrderedDict[str, _Chat] = OrderedDict()
+#: The build running in this context, which a pool thread sees in the context it copies.
+_open_build: ContextVar[object | None] = ContextVar("pinned_upkeep_build", default=None)
 
 
 def _chat(key: str) -> _Chat:
@@ -117,6 +128,27 @@ def _chat(key: str) -> _Chat:
     else:
         _chats.move_to_end(key)
     return chat
+
+
+@contextmanager
+def building(key: str) -> Iterator[None]:
+    """Open a turn's build for *key*; once :func:`settle` closes it (a Stop while the
+    prompt is built), it gives no intro or line, since that prompt is never sent."""
+    token = object()
+    if key.startswith(_PINNABLE_PREFIX):
+        with _lock:
+            _chat(key).build = token
+    reset = _open_build.set(token)
+    try:
+        yield
+    finally:
+        _open_build.reset(reset)
+
+
+def _closed(chat: _Chat) -> bool:
+    """Whether the build running here was settled or replaced; the caller holds the lock."""
+    token = _open_build.get()
+    return token is not None and chat.build is not token
 
 
 def _new_fill(chat: _Chat) -> None:
@@ -200,10 +232,11 @@ def take(key: str) -> str:
     """
     with _lock:
         chat = _chats.get(key)
-        if chat is None or not chat.pending:
+        if chat is None or not chat.pending or _closed(chat):
             return ""
         stage = next(s for s in _PRIORITY if s in chat.pending)
         value = chat.pending[stage]
+        chat.given = (stage, value, chat.full_given)
         chat.pending = {}
         if stage == STAGE_OVER:
             chat.full_given = True
@@ -288,10 +321,44 @@ def intro_due(key: str) -> bool:
         return False
     with _lock:
         chat = _chat(key)
-        if chat.told:
+        if chat.told or _closed(chat):
             return False
         chat.told = True
+        chat.intro_given = True
         return True
+
+
+def settle(key: str, kept: bool) -> None:
+    """Settle what this turn's build gave *key*: spent when the backend *kept* the prompt.
+
+    A prompt the backend did not keep (the caller's verdict: a Stop, an error before
+    any output, an empty answer that did no work) never reached the agent, so its intro
+    is owed again and its reminder is armed again while its condition holds: the stage
+    still fired in this fill, the same pins left out, or the pins still at the share.
+    One whose condition ended since is not. Settling closes the turn's build.
+    """
+    with _lock:
+        chat = _chats.get(key)
+        if chat is None:
+            return
+        given, intro = chat.given, chat.intro_given
+        chat.given, chat.intro_given, chat.build = None, False, None
+        if kept:
+            return
+        if intro:
+            chat.told = False
+        if given is None:
+            return
+        stage, value, full_given = given
+        if stage == STAGE_OVER:
+            if chat.left_out == value[0]:
+                chat.pending[STAGE_OVER] = value
+                chat.full_given = full_given
+        elif stage == STAGE_FULL:
+            if chat.full_given and not chat.left_out:
+                chat.pending.setdefault(STAGE_FULL, value)
+        elif stage in chat.fired:
+            chat.pending.setdefault(stage, value)
 
 
 def block_chars(key: str) -> int | None:

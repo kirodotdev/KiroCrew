@@ -239,7 +239,7 @@ class TestPruneSweepFailsClosed:
             assert sp.prune_stale_tombstones(max_age_days=0, delivered_ttl_secs=0) == 1
 
         cleaned = [c.args[0] for c in cleanup.call_args_list]
-        assert cleaned == [f"sid-{agent_id}", "sid-late"]
+        assert cleaned == ["sid-late", f"sid-{agent_id}"]  # the one its state names goes last
 
     @pytest.mark.parametrize("promoted_after_read", [False, True])
     def test_live_promotion_after_the_read_outranks_the_stale_record(

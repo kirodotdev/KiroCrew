@@ -121,3 +121,48 @@ def test_a_write_after_a_search_is_seen_by_the_next_search():
     removed = {ident for ident, _ in _search(index, query, "episodic")}
     assert ("episodic", "new") not in removed
     assert before[0][0] not in removed
+
+
+class _CountingDb:
+    """The generation's words connection, counting reads of ``docs``."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.docs_reads = 0
+
+    def execute(self, sql, *args):
+        if "FROM docs" in sql:
+            self.docs_reads += 1
+        return self.inner.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def test_the_docs_of_a_search_are_read_once_per_generation():
+    index = _index()
+    counting = _CountingDb(index._gen.db)
+    index._gen.db = counting
+    rng = random.Random(6)
+    for _ in range(5):
+        _search(index, _random_vector(rng), "semantic")
+    assert counting.docs_reads == 1
+
+
+def test_the_kept_docs_follow_every_write():
+    from kiro_crew.memory_index import local
+
+    index = _index()
+    rng = random.Random(7)
+    _search(index, _random_vector(rng), "semantic")  # loads the kept docs
+    gen = index._gen
+    assert gen.vector_docs is not None
+    replaced = IndexDoc(("semantic", "r3"), "fact", _random_vector(rng), "r3", "r3", {"x": "y"})
+    no_vector = IndexDoc(("episodic", "plain"), "episode", None, "plain", "plain", {"rel": "e"})
+    index.upsert([_doc("episodic", "added", _random_vector(rng)), replaced, no_vector], seq=2)
+    index.remove([("episodic", "r1"), ("semantic", "missing")], seq=3)
+    kept = dict(gen.vector_docs)
+    gen.vector_docs = None
+    assert kept == local._vector_docs(gen)
+    assert ("episodic", "r1") not in {ident for ident, _ in kept.values()}
+    assert kept[max(kept)] == (("semantic", "r3"), {"x": "y"})

@@ -1,9 +1,10 @@
-"""The Windows element lookup ends its walk at the index it wants, and leaks nothing.
+"""The Windows element lookup ends its walk at the element it wants, and leaks nothing.
 
 An element action re-walks the window to find the element the model named
 (``snapshot_windows.addressed``), at the driver's ceiling of 5,000 nodes. Before the
 walk had a ``stop`` callback, finding element 5 walked the whole window first, so a
-click on the first button of a large page paid for every node after it.
+click on the first button of a large page paid for every node after it. The walk now
+stops at the position the model's walk reached the element at (``walk_position``).
 
 These tests run the real ``walk_bounded``, ``_cached_children``, ``add_ref``,
 ``release`` and ``release_all`` against a fake COM installed at the
@@ -21,8 +22,9 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.computer_use import lookup_drift
 from kiro_crew.computer_use import snapshot_windows as S
-from kiro_crew.computer_use import windows_driver
+from kiro_crew.computer_use import stuck_windows, windows_desktop, windows_driver
 from kiro_crew.computer_use import windows_ffi as ffi
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
@@ -76,6 +78,10 @@ class _FakeCom:
         self.faults: list[str] = []
         self.child_reads = 0
         self.secure_reads: list[str] = []
+        # Frozen, so the walk's ten-second deadline cannot fire on a slow worker; each
+        # child read moves it on by ``read_cost``.
+        self.clock = ManualClock(monotonic_start=0.0)
+        self.read_cost = 0.0
 
     def mint(self, kind: str, node: "_Node | None" = None, items: "list[_Node] | None" = None):
         address = self._next
@@ -116,6 +122,7 @@ class _FakeCom:
                 return obj.refs
             if method == "BuildUpdatedCache":
                 self.child_reads += 1
+                self.clock.advance(self.read_cost)
                 args[1]._obj.value = self.mint("element", obj.node).value
             elif method == "GetCachedChildren":
                 if obj.node is not None and obj.node.children:
@@ -144,8 +151,8 @@ class _FakeCom:
         return node.secure
 
 
-@pytest.fixture
-def com(monkeypatch) -> _FakeCom:
+@pytest.fixture(name="com")
+def com_fixture(monkeypatch) -> _FakeCom:
     """The fake COM behind every native call the lookup and the snapshot make."""
     fake = _FakeCom()
 
@@ -159,11 +166,11 @@ def com(monkeypatch) -> _FakeCom:
     monkeypatch.setattr(ffi, "prop_value_ex", prop_value_ex)
     monkeypatch.setattr(ffi, "dpi_awareness_scope", contextlib.nullcontext)
     monkeypatch.setattr(ffi, "window_is_live", lambda hwnd: True)
+    monkeypatch.setattr(ffi, "window_responds", lambda hwnd: True)
     monkeypatch.setattr(ffi, "window_bounds", lambda hwnd: (0.0, 0.0, 800.0, 600.0))
     monkeypatch.setattr(ffi, "window_text", lambda hwnd: "Fixture")
     monkeypatch.setattr(ffi, "create_cache_request", lambda **kwargs: fake.mint("cache"))
-    # Frozen, so the walk's ten-second deadline cannot fire on a slow worker.
-    ManualClock(monotonic_start=0.0).install(monkeypatch, ffi)
+    fake.clock.install(monkeypatch, ffi)
     return fake
 
 
@@ -172,7 +179,10 @@ def _window(com: _FakeCom, root: _Node, monkeypatch) -> None:
 
 
 def _wide() -> _Node:
-    """Ten rows, each with fifty items: 510 nodes, and rows 0 to 9 are indices 0 to 9."""
+    """Ten rows, each with fifty items: 510 nodes, and rows 0 to 9 are walked first.
+
+    Listed in containment order, row N is index 51 * N, its items right after it.
+    """
     return _Node(
         "Window",
         "root",
@@ -234,7 +244,7 @@ class TestTheWalkStopsWhereItsCallerSays:
         seen: list[str] = []
         asked, *owned_asked = _walk(com, _mixed(), stop=lambda e: seen.append(com.node_of(e).name))
         assert seen == _names(com, asked) == _names(com, plain)
-        assert asked.depths == plain.depths
+        assert asked.parents == plain.parents
         assert (asked.truncated, asked.depth_truncated) == (plain.truncated, plain.depth_truncated)
         for walk, owned in ((plain, owned_plain), (asked, owned_asked)):
             ffi.release_all(walk.elements)
@@ -268,29 +278,54 @@ class TestTheWalkStopsWhereItsCallerSays:
 
 
 class TestTheLookupStopsAtItsIndex:
-    """``addressed`` ends the walk once it has numbered ``rec.index``."""
+    """``addressed`` ends the walk once it reaches ``rec.walk_position``."""
 
-    def test_element_5_is_found_without_walking_the_rest_of_the_window(
-        self, com, monkeypatch
-    ) -> None:
+    def test_row_5_is_found_without_walking_the_rest_of_the_window(self, com, monkeypatch) -> None:
         _window(com, _wide(), monkeypatch)
-        rec = ElementRec(index=5, role="Button", title="Row 5")
+        rec = ElementRec(index=255, role="Button", title="Row 5", walk_position=5)
         with S.addressed(_APP, rec, WindowsBackend._action_budget()) as element:
             assert com.node_of(element).name == "Row 5"
-        # One child read: the window's own. No row's fifty items were fetched, and only
-        # rows 0 to 5 had their secure flag read live.
+        # One child read: the window's own. No row's fifty items were fetched, and no
+        # secure flag was read live, as a press writes no value.
         assert com.child_reads == 1
-        assert com.secure_reads == [f"Row {row}" for row in range(6)]
+        assert com.secure_reads == []
         assert com.leaked() == [] and com.faults == []
 
-    def test_a_missing_index_still_walks_to_the_ceiling_and_yields_nothing(
+    def test_a_missing_index_still_walks_to_the_ceiling_and_is_refused(
         self, com, monkeypatch
     ) -> None:
         _window(com, _wide(), monkeypatch)
-        rec = ElementRec(index=510, role="ListItem", title="Row 9 item 49")
+        rec = ElementRec(index=510, role="ListItem", title="Row 9 item 49", walk_position=510)
         with S.addressed(_APP, rec, WindowsBackend._action_budget()) as element:
-            assert element is None
-        assert len(com.secure_reads) == 510
+            assert lookup_drift.fact_of(element) == lookup_drift.DriftFact(510, None)
+        # The window's, each row's and each item's children were asked for.
+        assert com.child_reads == 511
+        assert com.leaked() == [] and com.faults == []
+
+    def test_a_walk_its_time_limit_ended_before_the_position_is_not_drift(
+        self, com, monkeypatch
+    ) -> None:
+        """The walk stopped short of the position, so it says nothing about what is there.
+
+        Reading the window's own children takes the whole time limit, so the walk ends
+        before the first row's items, where the record sits. The action refuses as not
+        responding, with every reference released, rather than as "no element there".
+        """
+        _window(com, _wide(), monkeypatch)
+        com.read_cost = ffi.MAX_WALK_SECS
+        rec = ElementRec(index=1, role="ListItem", title="Row 0 item 0", walk_position=10)
+        with pytest.raises(stuck_windows.WindowNotResponding):
+            with S.addressed(_APP, rec, WindowsBackend._action_budget()):
+                pass
+        assert com.child_reads == 1
+        assert com.leaked() == [] and com.faults == []
+
+        result = WindowsBackend().click(
+            _APP, rec, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY), budget=SnapshotRequest()
+        )
+        assert result.ok is False
+        assert lookup_drift.fact_of(result) is None
+        assert result.text == stuck_windows.ERR_NOT_RESPONDING.format(app=_APP.bundle_id)
         assert com.leaked() == [] and com.faults == []
 
     def test_another_control_at_the_index_is_refused_where_the_walk_stopped(
@@ -298,16 +333,17 @@ class TestTheLookupStopsAtItsIndex:
     ) -> None:
         """The role and name check runs on the element the walk stopped at."""
         _window(com, _wide(), monkeypatch)
-        rec = ElementRec(index=5, role="Button", title="Row 6")
+        rec = ElementRec(index=255, role="Button", title="Row 6", walk_position=5)
         with S.addressed(_APP, rec, WindowsBackend._action_budget()) as element:
-            assert element is None
+            fact = lookup_drift.fact_of(element)
+            assert fact is not None and fact.now.title == "Row 5"
         assert com.child_reads == 1
         assert com.leaked() == [] and com.faults == []
 
     def test_a_field_that_masks_its_value_now_still_refuses_a_write(self, com, monkeypatch) -> None:
         root = _Node("Window", "root", children=[_Node("Edit", "User"), _Node("Edit", "PIN")])
         _window(com, root, monkeypatch)
-        rec = ElementRec(index=1, role="Edit", title="PIN")
+        rec = ElementRec(index=1, role="Edit", title="PIN", walk_position=1)
         root.children[1].secure = True
         with pytest.raises(S.SecureTargetError):
             with S.addressed(_APP, rec, WindowsBackend._action_budget(), for_write=True):
@@ -325,7 +361,7 @@ class TestTheLookupStopsAtItsIndex:
     def test_every_index_names_the_control_the_model_was_shown(
         self, com, monkeypatch, model_budget
     ) -> None:
-        """The numbering is unchanged: each record resolves to its own node.
+        """Each record resolves to its own node.
 
         The model's tree is walked at its own budget and the lookup at the driver's
         ceiling, as in production. Every name in the fixture is distinct, so a lookup
@@ -353,7 +389,7 @@ class TestTheLookupStopsAtItsIndex:
 
         A name longer than the model's limit is shown clipped. Clipped at any other
         length, the name the lookup reads differs from that title, so a click on an
-        unchanged control is refused as "element gone".
+        unchanged control is refused as drift.
         """
         long_name = " ".join(f"part {n}" for n in range(120))
         assert len(long_name) > DEFAULT_TEXT_LIMIT + 100
@@ -404,19 +440,31 @@ def _element_verbs(budget: SnapshotRequest) -> "dict[str, Any]":
 
 
 @pytest.mark.parametrize("verb", sorted(_element_verbs(SnapshotRequest())))
-def test_every_element_verb_looks_up_at_the_models_text_limit(monkeypatch, verb: str) -> None:
-    """Each verb hands its lookup the model's text limit and keeps the ceiling's reach."""
+def test_every_element_verb_looks_up_at_the_models_text_limit_and_depth(
+    monkeypatch, verb: str
+) -> None:
+    """Each verb hands its lookup the model's text limit and depth, and the ceiling's node cap."""
     seen: list[SnapshotRequest] = []
 
     @contextlib.contextmanager
     def gone(app: AppRef, rec: ElementRec, req: SnapshotRequest, *, for_write: bool = False):
         seen.append(req)
-        yield None
+        yield lookup_drift.refused(rec.index, None)
+
+    @contextlib.contextmanager
+    def gone_chain(app: AppRef, rec: ElementRec, req: SnapshotRequest):
+        seen.append(req)
+        yield lookup_drift.refused(rec.index, None)
 
     monkeypatch.setattr(S, "addressed", gone)
-    result = _element_verbs(SnapshotRequest(text_limit=_TEXT_LIMIT))[verb](WindowsBackend())
+    # type_text asks the input desktop before its lookup: answer as off Windows.
+    monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: None)
+    # A scroll looks its element up with the containers around it.
+    monkeypatch.setattr(S, "addressed_chain", gone_chain)
+    model = SnapshotRequest(text_limit=_TEXT_LIMIT, max_depth=9)
+    result = _element_verbs(model)[verb](WindowsBackend())
     assert not result.ok
     ceiling = WindowsBackend._action_budget()
     assert [(r.text_limit, r.max_nodes, r.max_depth) for r in seen] == [
-        (_TEXT_LIMIT, ceiling.max_nodes, ceiling.max_depth)
+        (_TEXT_LIMIT, ceiling.max_nodes, model.max_depth)
     ]

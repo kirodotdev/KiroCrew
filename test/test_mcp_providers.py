@@ -547,8 +547,7 @@ class TestFetchJsonRead:
         raw = json.dumps({"servers": []}).encode("utf-8")
         response = _serve(monkeypatch, raw)
         monkeypatch.setattr(
-            http_proxy.urllib.request,
-            "getproxies",
+            "kiro_crew.http_proxy._system_proxies",
             lambda: {"https": "http://proxy.example:3128"},
         )
         # Pinned so a bypass list on the host running the test cannot decide it.
@@ -598,11 +597,31 @@ class TestFetchJsonRead:
         assert response.sessions[0].get_kwargs["proxy"] == expected
 
     @pytest.mark.asyncio
+    async def test_schemeless_all_proxy_with_userinfo_is_refused_without_the_password(
+        self, monkeypatch
+    ):
+        """aiohttp would reject the value with an InvalidURL that repeats it, password
+        included, and the registry error carries that text into the gateway log."""
+        for name in ("http_proxy", "https_proxy", "no_proxy", "all_proxy"):
+            monkeypatch.delenv(name, raising=False)
+            monkeypatch.delenv(name.upper(), raising=False)
+        monkeypatch.setenv("ALL_PROXY", "alice:secret@proxy.example:3128")
+        monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", lambda _host: False)
+        raw = json.dumps({"servers": []}).encode("utf-8")
+        _serve(monkeypatch, raw)
+
+        with pytest.raises(ProviderUnavailableError) as caught:
+            await official_mod._fetch_json("https://registry.example/v0.1/servers")
+
+        assert "alice:secret" not in str(caught.value)
+        assert "<unparseable proxy>" in str(caught.value)
+
+    @pytest.mark.asyncio
     async def test_no_env_proxy_passes_none(self, monkeypatch):
         """With no proxy configured, nothing changes — a direct request."""
         raw = json.dumps({"servers": []}).encode("utf-8")
         response = _serve(monkeypatch, raw)
-        monkeypatch.setattr(http_proxy.urllib.request, "getproxies", lambda: {})
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", lambda: {})
 
         await official_mod._fetch_json("https://registry.example/v0.1/servers")
 

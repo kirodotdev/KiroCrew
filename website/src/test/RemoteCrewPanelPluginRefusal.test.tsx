@@ -19,6 +19,7 @@ import {
   awsCliRefusalReport,
   credentialHelperMissingSentence,
   envCredentialsSentence,
+  pluginLeftOffSentence,
   pluginMissingSteps,
   pluginRefusalCopy,
   pluginRefusalReport,
@@ -222,6 +223,27 @@ describe('RemoteCrewPanel refused plugin row', () => {
     expect(REMOTE_CREW_PREFLIGHT_GUIDE_URL).toMatch(/docs\/guides\/remote-crew-on-ec2\.md#set-up-pre-flight-credential-helper-not-found-or-plugin-refused$/)
   })
 
+  it('names every refused file and folder under the sentence, one per line, and hands them to the agent', async () => {
+    const owned = 'executable parent is owned by another user (uid 1501)'
+    const p = refused({
+      session_manager_plugin_command: CHOWN,
+      session_manager_plugin_refused_reason: owned,
+      session_manager_plugin_refused_code: 'other_owner',
+      session_manager_plugin_refused_owner_uid: 1501,
+      session_manager_plugin_refused_components: [
+        { path: '/usr/local/bin', reason: owned },
+        { path: '/usr/local/sessionmanagerplugin', reason: owned },
+      ],
+    })
+    const { notice } = await openSetup(p)
+    const lines = `/usr/local/bin: ${owned}\n/usr/local/sessionmanagerplugin: ${owned}`
+    const raw = within(notice).getByText(lines.replaceAll('\n', ' '))
+    expect(raw.textContent).toBe(lines)
+    expect(raw.className).toMatch(/\bfont-mono\b/)
+    expect(raw.className).toMatch(/\bwhitespace-pre-wrap\b/)
+    expect(pluginRefusalReport(p, pluginRefusalCopy(p)!).detail).toBe(lines)
+  })
+
   it('offers no guide link when it shows the ownership command', async () => {
     const { row } = await openSetup(refused({
       session_manager_plugin_command: CHOWN,
@@ -307,8 +329,8 @@ describe('pluginRefusalCopy', () => {
 
   it.each([
     ['root_gateway', /^Start .+ from a regular account instead of root, then re-check\.$/],
-    ['strict_policy', /^Install it where only root can change the file and its folders, at a path with no symbolic links, then re-check\./],
-    ['world_writable', /^Fix the file’s ownership or permissions, then re-check\./],
+    ['strict_policy', /^A program in \/usr\/local\/bin is used only if its path there goes through no symbolic link, and only root can change it and every folder above it\. An administrator has to set that up; then re-check\.$/],
+    ['world_writable', /^Uninstall it, .+ then install it again with AWS’s own installer and re-check\. Do not make it pass by changing its permissions: it may have been changed\.$/],
     ['other_owner', /^Install a copy with AWS’s own installer, then re-check\. .+ runs that copy only if it and every folder above it belong to root or to the account that runs .+\. If a folder such as \/usr\/local\/bin belongs to the other account, an administrator must make root its owner first\. The guide shows how\.$/],
     ['', /^Fix the file’s ownership or permissions, then re-check\./],
   ])('gives the %s refusal a next step that can clear it', (code, step) => {
@@ -390,9 +412,10 @@ describe('RemoteCrewPanel refused AWS CLI', () => {
     expect(copy?.commandNote).toBeUndefined()
   })
 
-  it('gives a world-writable CLI the ownership step', () => {
+  it('gives a world-writable CLI the uninstall step, never a permission fix', () => {
     const copy = awsCliRefusalCopy(cliRefused({ aws_cli_refused_code: 'world_writable' }))
-    expect(copy?.steps.text).toMatch(/^Fix the file’s ownership or permissions, then re-check\./)
+    expect(copy?.steps.text).toMatch(/^Uninstall it, .+ Do not make it pass by changing its permissions: it may have been changed\.$/)
+    expect(copy?.steps.text).not.toMatch(/Fix the file’s ownership or permissions/)
   })
 
   it('hands the agent its own report id, code and the check’s words', () => {
@@ -404,6 +427,20 @@ describe('RemoteCrewPanel refused AWS CLI', () => {
       message: copy.failure,
       detail: 'executable is owned by another user (uid 502)',
     })
+  })
+
+  it('lists every refused file and folder of the CLI as the check’s words', () => {
+    const owned = 'executable parent is owned by another user (uid 502)'
+    const p = cliRefused({
+      aws_cli_refused_components: [
+        { path: CLI, reason: 'executable is owned by another user (uid 502)' },
+        { path: '/opt/homebrew', reason: owned },
+      ],
+    })
+    const copy = awsCliRefusalCopy(p)!
+    const lines = `${CLI}: executable is owned by another user (uid 502)\n/opt/homebrew: ${owned}`
+    expect(copy.failureDetail).toBe(lines)
+    expect(awsCliRefusalReport(p, copy).detail).toBe(lines)
   })
 
   it('has nothing to say once credentials resolve or when no CLI was refused', () => {
@@ -426,15 +463,17 @@ describe('RemoteCrewPanel env-var AWS credentials', () => {
     return (await screen.findByText('AWS credentials', { selector: ANSWERED })).closest('li') as HTMLElement
   }
 
-  it('leads with the profile to create and puts the CLI’s own error under it', async () => {
+  it('leads with the profile to create and folds the CLI’s own error behind Details', async () => {
     const row = await credentialsRow(failed({ env_credentials: true }))
     const lead = within(row).getByText(envCredentialsSentence())
     expect(lead).toHaveTextContent(/^Create an AWS profile: run aws configure sso or aws configure in a terminal/)
     expect(lead).not.toHaveTextContent(/Partial credentials/)
     const notice = lead.closest('[role="alert"]') as HTMLElement
     expect(notice).not.toBeNull()
-    const raw = within(notice).getByText(PARTIAL)
-    expect(raw.className).toMatch(/\bfont-mono\b/)
+    expect(within(row).queryByText(PARTIAL)).toBeNull()
+    await userEvent.setup().click(within(row).getByRole('button', { name: 'Details' }))
+    // Under the sentence, outside the alert: the step leads and the raw text reads as a detail.
+    expect(notice.contains(within(row).getByText(PARTIAL))).toBe(false)
   })
 
   it('still shows the CLI’s error as the failure when the credentials are not env vars', async () => {
@@ -505,5 +544,54 @@ describe('RemoteCrewPanel plugin row when the plugin is not installed', () => {
     expect(within(row).getByText(BREW)).toBeInTheDocument()
     expect(row).not.toHaveTextContent(/admin rights/)
     expect(within(row).queryByRole('link')).not.toBeInTheDocument()
+  })
+})
+
+describe('RemoteCrewPanel plugin row when the plugin is installed but its folder is left off', () => {
+  const LINK = '/usr/local/bin/session-manager-plugin'
+  const FOLDER = '/usr/local/bin'
+  const REASON = 'directory is writable by every account'
+  const LEFT_OFF: CloudPreflight = {
+    ...PREFLIGHT_OK,
+    session_manager_plugin_left_off_path: LINK,
+    session_manager_plugin_left_off_folder: FOLDER,
+    session_manager_plugin_left_off_reason: REASON,
+  }
+
+  it('says where it is, which folder is left off and why, and nothing otherwise', () => {
+    expect(typeof pluginLeftOffSentence).toBe('function')
+    expect(pluginLeftOffSentence(LEFT_OFF)).toBe(
+      `Ask the administrator of the computer that runs Kiro Crew to stop other accounts from changing ${FOLDER} and its programs. Until then, Session Manager connections fail: Kiro Crew keeps the aws and ssh programs it starts from finding ${LINK}. Folder check: ${REASON}.`,
+    )
+    expect(pluginLeftOffSentence(PREFLIGHT_OK)).toBeNull()
+    // A plugin that is missing or refused has its own wording.
+    expect(pluginLeftOffSentence({ ...LEFT_OFF, session_manager_plugin: false })).toBeNull()
+  })
+
+  it('names the strict check’s rules, not other accounts, when that check is on', () => {
+    expect(pluginLeftOffSentence({ ...LEFT_OFF, session_manager_plugin_left_off_code: 'strict_policy' })).toBe(
+      `Ask the administrator of the computer that runs Kiro Crew to make ${FOLDER}, every folder above it and the aws and session-manager-plugin in it changeable only by root, with no symbolic links. Folder check: ${REASON}.`,
+    )
+  })
+
+  it('shows the sentence on the row and still counts the plugin as installed', async () => {
+    vi.mocked(api.cloudPreflight).mockResolvedValue(LEFT_OFF)
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    const row = (await screen.findByText('Session Manager plugin', { selector: ANSWERED })).closest('li') as HTMLElement
+
+    expect(within(row).getByText(/^Ask the administrator of the computer that runs .+ stop other accounts from changing \/usr\/local\/bin and its programs\. .+ from finding \/usr\/local\/bin\/session-manager-plugin\./)).toBeInTheDocument()
+    expect(row).toHaveTextContent(REASON)
+    expect(within(row).queryByText('Installed.')).not.toBeInTheDocument()
+    // The mark is a warning, not the passed tick.
+    const mark = row.firstElementChild as HTMLElement
+    expect(mark).toHaveClass('bg-warn')
+    expect(mark.querySelector('.lucide-triangle-alert')).not.toBeNull()
+    expect(mark.querySelector('.lucide-check')).toBeNull()
+    // Launch reads the same installed flag: the row is no failure and blocks nothing.
+    expect(row.querySelectorAll('.lucide-x')).toHaveLength(0)
+    expect(within(row).queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Fix “Session Manager plugin” above/)).not.toBeInTheDocument()
   })
 })

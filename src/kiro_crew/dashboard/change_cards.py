@@ -60,6 +60,7 @@ import importlib as _importlib
 import json
 import logging
 import os
+import re
 import secrets
 import sys as _sys
 import time
@@ -74,11 +75,14 @@ from kiro_crew.dashboard.change_cards_records import (
     _MAC_FIELD,
     _MAC_RE,
     _MESSAGE_MAX,
+    _NOTHING_APPLIED_MESSAGE,
     _PRIVATE_KEYS,
+    _STOPPED_MESSAGE,
     CARD_RECORD_MAX,
     CARD_TTL_SECONDS,
     CODE_CHECKPOINT_FAILED,
     CODE_INTERRUPTED,
+    CODE_STOPPED,
     CODE_STORE_UNAVAILABLE,
     FINISHED_RETAIN_SECONDS,
     FINISHED_STATUSES,
@@ -110,6 +114,7 @@ logger = logging.getLogger("kiro_crew.dashboard.change_cards")
 #: The outcomes :meth:`CardStore._refresh_verdict` decides for a record.
 _KEEP = "keep"
 _REVIEW = "review"
+_SETTLE = "settle"
 _EXPIRE = "expire"
 _ABANDON = "abandon"
 
@@ -313,9 +318,10 @@ class CardStore:
         async with self._write_lock:
             if target <= self._written_seq:
                 return
-            seq = self._seq
             try:
                 key = await asyncio.to_thread(self._store_key)
+                # Read after the await: a change made while the key loaded is in this payload.
+                seq = self._seq
                 payload = self.serialize(key)
                 await asyncio.to_thread(_write_locked, self._path, payload)
             except Exception:
@@ -341,6 +347,11 @@ class CardStore:
 
     def public(self, rec: dict[str, Any]) -> dict[str, Any]:
         out = {k: copy.deepcopy(v) for k, v in rec.items() if k not in _PRIVATE_KEYS}
+        if rec.get("inflight"):
+            # A step the gateway is running has not stopped: every view shows it
+            # running and offers no press until it reports back. A flag only,
+            # never the admission record.
+            out["step_running"] = True
         if rec["status"] == STATUS_APPLYING:
             # A plan interrupted between two writes (a reload, a dropped
             # connection) continues from the step the gateway expects, with
@@ -414,6 +425,7 @@ class CardStore:
             if not self._is_open(rec, now):
                 continue
             ends.append(float(rec["expires_at"]))
+            ends.append(float(rec["expires_at"]) + CARD_TTL_SECONDS)
             inflight = rec.get("inflight")
             if inflight:
                 ends.append(float(inflight.get("started_at", 0)) + INFLIGHT_STALE_SECONDS)
@@ -445,8 +457,9 @@ class CardStore:
         :meth:`_is_open` reads it, so the two cannot drift apart. The answer is
         ``(clear_inflight, outcome)``. *clear_inflight* is True when a stale poll is
         dropped. *outcome* is :data:`_KEEP` (the status stays), :data:`_REVIEW` (a
-        stale write goes to review), :data:`_EXPIRE`, or :data:`_ABANDON` (an
-        unfinished approval fails retryably).
+        stale write goes to review), :data:`_SETTLE` (a stopped apply ends ``partial``
+        with no Undo, or ``failed`` when no write ran), :data:`_EXPIRE`, or
+        :data:`_ABANDON` (an unfinished approval fails retryably).
         """
         inflight = rec.get("inflight")
         clear_inflight = False
@@ -467,12 +480,15 @@ class CardStore:
         if status == STATUS_APPLYING:
             # An approval the person never finished (an OAuth poll) grants
             # nothing, so it fails retryably. A multi-step plan whose browser
-            # vanished between two writes stays ``applying``: the next load
-            # continues from the step the gateway expects.
+            # vanished between two writes stays ``applying`` for one more TTL:
+            # the next load continues from the step the gateway expects. After
+            # that it ends ``partial``, so it stops counting as a live card.
             if any(s.get("repeat") for s in rec["plan"]["apply"]):
                 return clear_inflight, _ABANDON
             if not rec["evidence"]:
                 return clear_inflight, _EXPIRE
+            if now >= rec["expires_at"] + CARD_TTL_SECONDS:
+                return clear_inflight, _SETTLE
         return clear_inflight, _KEEP
 
     def last_finished_at(self, slot_key: str, statuses: "frozenset[str]") -> float:
@@ -534,6 +550,22 @@ class CardStore:
         clear_inflight, outcome = self._refresh_verdict(rec, self._clock())
         if outcome == _REVIEW:
             self.mark_needs_review(rec, CODE_INTERRUPTED, _INTERRUPTED_MESSAGE)
+            return True
+        if outcome == _SETTLE:
+            applied = catalog.applied_write_count(rec["plan"]["apply"], len(rec["evidence"]))
+            if applied == 0:
+                # Only read steps finished (a preview): nothing was written, so retry.
+                self._fail_now(
+                    rec,
+                    catalog.OP_APPLY,
+                    len(rec["evidence"]),
+                    CODE_STOPPED,
+                    _NOTHING_APPLIED_MESSAGE,
+                    nothing_applied=True,
+                )
+                return True
+            # No Undo: it needs rec["after"], which only complete_apply sets.
+            self.mark_needs_review(rec, CODE_STOPPED, _STOPPED_MESSAGE)
             return True
         if clear_inflight:
             rec["inflight"] = None
@@ -772,6 +804,18 @@ class CardStore:
         before: dict[str, Any],
         context: dict[str, Any],
     ) -> None:
+        # The hook records a step only on a hooked route. A step on any other route
+        # would run, answer 2xx and leave the card applying, so the card is refused.
+        for i, s in enumerate(preview["apply"]):
+            path = s["path"].partition("?")[0]
+            if not any(
+                method == s["method"]
+                and re.fullmatch(re.sub(r"\\\{[^}]*\\\}", "[^/]+", re.escape(template)), path)
+                for method, template in catalog.HOOKED_ROUTES
+            ):
+                raise CardError(
+                    400, "step_not_recorded", f"step {i + 1} ({s['method']}) records no card step"
+                )
         rec.update(derived_fields(rec["kind"], preview, context))
         rec["plan"] = {"apply": preview["apply"], "undo": None}
         rec["undo_unavailable_reason"] = preview.get("undo_unavailable_reason")
@@ -841,12 +885,84 @@ class CardStore:
         rec.update(copy.deepcopy(snapshot))
         self._dirty()
 
+    async def save_restored(self, rec: dict[str, Any], snapshot: dict[str, Any]) -> None:
+        """Put *rec* back to *snapshot*, on disk first and only then in memory.
+
+        While the write runs, memory still holds *rec* as it is (an admitted card is
+        busy, so no owner press acts on it). A failed write raises :class:`CardError`
+        (``503 checkpoint_failed``) and leaves *rec* as it was, on disk and in memory.
+        """
+        if self._path is None:
+            self.restore(rec, snapshot)
+            return
+        async with self._write_lock:
+            try:
+                key = await asyncio.to_thread(self._store_key)
+                live = copy.deepcopy(rec)
+                # No await while *rec* reads as the snapshot: only the payload sees it.
+                rec.clear()
+                rec.update(copy.deepcopy(snapshot))
+                try:
+                    seq = self._seq
+                    payload = self.serialize(key)
+                finally:
+                    rec.clear()
+                    rec.update(live)
+                await asyncio.to_thread(_write_locked, self._path, payload)
+            except Exception:
+                logger.warning("could not persist change cards", exc_info=True)
+                raise CardError(
+                    503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
+                ) from None
+            self._written_seq = max(self._written_seq, seq)
+        self.restore(rec, snapshot)
+
     def discard(self, card_id: str) -> None:
         """Forget a card that was never saved (its proposal's checkpoint failed)."""
         if self._cards.pop(card_id, None) is not None:
             self._dirty()
 
     # ── step execution (called by the route hook) ──
+
+    def admission(
+        self, rec: dict[str, Any], *, revision: object, op: str
+    ) -> tuple[list[dict[str, Any]], int] | None:
+        """``(plan, expected step)`` for *op* on *rec* at *revision*, ``None`` to replay.
+
+        The card-state half of :meth:`begin_step`, which changes nothing: ``None``
+        when the operation already finished, :class:`CardError` when the card is
+        not in a state *op* answers.
+        """
+        self._refresh(rec)
+        if _coerce_int(revision) != rec["revision"]:
+            raise CardError(409, "stale_revision", "the card changed since it was shown")
+        return self._admit(rec, op)
+
+    @staticmethod
+    def _admit(rec: dict[str, Any], op: str) -> tuple[list[dict[str, Any]], int] | None:
+        """:meth:`admission` on a card already refreshed and at the caller's revision."""
+        if op == catalog.OP_APPLY:
+            if rec["status"] in (STATUS_APPLIED, STATUS_PARTIAL, STATUS_UNDONE):
+                return None
+            if rec["status"] in (STATUS_PENDING, STATUS_FAILED):
+                return rec["plan"]["apply"], 0
+            if rec["status"] == STATUS_APPLYING:
+                return rec["plan"]["apply"], len(rec["evidence"])
+            raise CardError(409, f"card_{rec['status']}", f"this card is {rec['status']}")
+        if op == catalog.OP_UNDO:
+            if rec["status"] == STATUS_UNDONE:
+                return None
+            if rec["status"] not in (STATUS_APPLIED, STATUS_PARTIAL):
+                raise CardError(409, "not_applied", "only an applied card can be undone")
+            plan = rec["plan"].get("undo") or []
+            if not plan:
+                raise CardError(
+                    409,
+                    "undo_unavailable",
+                    rec.get("undo_unavailable_reason") or "this change cannot be undone",
+                )
+            return plan, len(rec["undo_evidence"])
+        raise CardError(400, "invalid_op", "X-Card-Op must be apply or undo")
 
     def begin_step(self, rec: dict[str, Any], *, revision: object, op: str, index: object) -> dict:
         """Admit one plan step. Returns ``{"step", "replay"}``; raises :class:`CardError`.
@@ -860,31 +976,10 @@ class CardStore:
         idx = _coerce_int(index)
         if not isinstance(idx, int) or idx < 0:
             raise CardError(400, "invalid_step", "X-Card-Step must be a step index")
-        if op == catalog.OP_APPLY:
-            if rec["status"] in (STATUS_APPLIED, STATUS_PARTIAL, STATUS_UNDONE):
-                return {"step": None, "replay": True}
-            plan = rec["plan"]["apply"]
-            if rec["status"] in (STATUS_PENDING, STATUS_FAILED):
-                expected = 0
-            elif rec["status"] == STATUS_APPLYING:
-                expected = len(rec["evidence"])
-            else:
-                raise CardError(409, f"card_{rec['status']}", f"this card is {rec['status']}")
-        elif op == catalog.OP_UNDO:
-            if rec["status"] == STATUS_UNDONE:
-                return {"step": None, "replay": True}
-            if rec["status"] not in (STATUS_APPLIED, STATUS_PARTIAL):
-                raise CardError(409, "not_applied", "only an applied card can be undone")
-            plan = rec["plan"].get("undo") or []
-            if not plan:
-                raise CardError(
-                    409,
-                    "undo_unavailable",
-                    rec.get("undo_unavailable_reason") or "this change cannot be undone",
-                )
-            expected = len(rec["undo_evidence"])
-        else:
-            raise CardError(400, "invalid_op", "X-Card-Op must be apply or undo")
+        admitted = self._admit(rec, op)
+        if admitted is None:
+            return {"step": None, "replay": True}
+        plan, expected = admitted
         if idx >= len(plan):
             raise CardError(409, "invalid_step", "no such step")
         repeat_ok = plan[idx].get("repeat") and idx == expected - 1 and op == catalog.OP_APPLY
@@ -936,14 +1031,16 @@ class CardStore:
                 self._dirty()
                 return "poll"
             if outcome == "failed":
-                self._fail_now(
-                    rec,
-                    op,
-                    index,
-                    "authorization_not_completed",
-                    "not completed",
-                    nothing_applied=True,
-                )
+                # A sign-in nothing saved, and a server that never asked for a
+                # sign-in (every retry fails the same way), each get their own
+                # code; every other failed sign-in keeps the generic one.
+                code, message = "authorization_not_completed", "not completed"
+                if evidence.get("not_saved") is True:
+                    code = "mint_sign_in_not_saved"
+                    message = "signed in, but the sign-in was not saved"
+                elif evidence.get("reason") == "mint_no_sign_in_request":
+                    code = "mint_no_sign_in_request"
+                self._fail_now(rec, op, index, code, message, nothing_applied=True)
                 return "done"
         rec["progress"] = {"op": op, "done": len(bucket), "total": len(plan)}
         self._dirty()
@@ -1114,11 +1211,12 @@ class CardStore:
         return self.public(rec)
 
     def mark_needs_review(self, rec: dict[str, Any], code: str, message: str) -> None:
-        """A step whose outcome is unknown or unrecorded: settle it for a person to check.
+        """A card whose outcome is unknown, unrecorded or stopped: settle it for a person to check.
 
         ``partial`` is terminal for apply (a repeat is answered with the record,
         never run again) and the undo plan is withdrawn, because neither can be
-        built on a result nobody recorded. The card says why.
+        built on a result nobody recorded or on a stopped apply with no after
+        snapshot. The card says why.
         """
         self._finish(rec, STATUS_PARTIAL)
         rec["plan"] = {**(rec.get("plan") or {}), "undo": None}
@@ -1169,7 +1267,7 @@ def _coerce_int(value: object) -> object:
         return value
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.isdigit() and len(value) <= 12:
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 12:
         return int(value)
     return value
 
@@ -1178,6 +1276,9 @@ def _write_locked(path: Path, payload: str) -> None:
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.platform_compat import file_lock, open_create_or_existing
 
+    if len(payload.encode("utf-8")) > STORE_FILE_MAX:
+        # :func:`_read_store` refuses a file past this: never write one it cannot read.
+        raise OSError("change cards store would exceed its size limit")
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(path.name + ".lock")
     fd = open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)

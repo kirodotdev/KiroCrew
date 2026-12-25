@@ -174,6 +174,16 @@ TYPES: tuple[EntryType, ...] = (
                 ),
             ),
             Field(
+                "minted",
+                JSON_BOOL,
+                note=(
+                    "True when the opener's live provider handle got this session id "
+                    "from its own ``session/new``, the proof a chat delete needs before "
+                    "it deletes the engine record (``kas_record_retirement``). Absent "
+                    "when not stated: a loaded session, another backend, an older entry."
+                ),
+            ),
+            Field(
                 "model",
                 JSON_STRING,
                 required=True,
@@ -399,6 +409,17 @@ TYPES: tuple[EntryType, ...] = (
                 note=(
                     "Written with superseded only: the session id of the slot's unit "
                     "whose session/carried entries took over this unit's slot state."
+                ),
+            ),
+            Field(
+                "by",
+                JSON_STRING,
+                enum=("self",),
+                note=(
+                    "Written with removed only, when the session closed its own tab "
+                    "(session_close naming the caller). That close cancels the "
+                    "caller's own turn, the one that asked for it, so a status reader "
+                    "does not read that cancelled turn as work cut off."
                 ),
             ),
         ),

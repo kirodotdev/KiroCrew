@@ -2,8 +2,8 @@
  * Test: the app root's `dashboard` subscription is no wider than the fields it uses.
  *
  * `useAppSelector` is plain `useSelector` with reference equality, and the `dashboard`
- * slice carries much more than the two fields the root reads (the connection flag,
- * the update progress), so under Immer a reducer touching any of them re-renders the root for nothing.
+ * slice carries much more than the one field the root reads (the connection flag),
+ * so under Immer a reducer touching any of them re-renders the root for nothing.
  *
  * These count renders of `App` ITSELF: `useTerminalPoppedOut` is called exactly once,
  * unconditionally, in the root's body and nowhere else, so wrapping it is an exact
@@ -164,17 +164,16 @@ describe('App root store subscription scope', () => {
     expect(screen.getByLabelText(/Gateway offline/i)).toBeTruthy()
   })
 
-  it('still re-renders the root when the update progress changes', async () => {
+  it('does not re-render the root when the update progress changes', async () => {
     const { store } = await mountSettled()
 
-    // `updateProgress` has no direct DOM output in the root (it gates an effect), so
-    // the render count is the only observable that this second selector is live.
+    // The root draws nothing for an update in progress, so it does not read it.
     const delta = await rendersDuring(() => {
       store.dispatch(setUpdateProgress({ step: 'download', detail: 'fetching' }))
     })
 
-    expect(delta).toBeGreaterThan(0)
     expect(store.getState().dashboard.updateProgress).toEqual({ step: 'download', detail: 'fetching' })
+    expect(delta).toBe(0)
   })
 
   it('does not re-render the root on a slots frame', async () => {

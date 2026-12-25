@@ -44,23 +44,49 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.knowledge_access import _audited_write  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_access import _grant_of  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_access import _grant_withholds_memory  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_access import _not_found  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _pipeline  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _sel_log  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _store  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _task_registry  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_access import _track_scan_task  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_access import (  # noqa: F401
+        GLOBAL_VIEW,
+        audience_bot_choices,
+        audience_bot_names,
+        caller_hides_source,
+        caller_scope,
+        destination_reader,
+        hidden_item_refusal,
+        hidden_source_refusal,
+        knowledge_reader,
+        knowledge_writer,
+        page_scope,
+        page_view_member,
+        refusal,
+        requested_audience,
+    )
     from kiro_crew.dashboard.handlers.knowledge_agent_context import _estimate_tokens  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_agent_context import (  # noqa: F401
         KNOWLEDGE_FETCH_MAX_TOKENS,
         KNOWLEDGE_FETCH_TOP_N,
         _build_context_card,
+        _internal_only,
         _read_knowledge_config,
+        _session_keeps_nothing,
         add_agent_document_route,
+        agent_remove_source,
+        agent_scope,
+        ranked_results,
         remote_search,
         search_for_context,
     )
     from kiro_crew.dashboard.handlers.knowledge_bundles import _BUNDLE_LIST_FIELDS  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_bundles import _BUNDLE_REDACTED_FIELDS  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_bundles import _names_hidden_item  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_bundles import _visible_bundle  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_bundles import export_all  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_bundles import export_item  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_bundles import import_bundle  # noqa: F401
@@ -103,8 +129,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_library import _added_instant  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _added_within  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _attach_file_paths  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _encodable  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _entity_items_rows  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _entity_list_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _graph_within  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _is_day  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _item_detail  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _items_page  # noqa: F401
@@ -112,9 +140,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_library import _located_item_ids  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _matches_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _namespace_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _readable_detail  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _related_items  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _scoped_search  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _search_until_exhausted  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _stats_counts  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _visible_counts  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import delete_item  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import get_entity_graph  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import get_entity_items  # noqa: F401
@@ -153,18 +184,26 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_sources import _add_source_shape_error  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _adopt_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _create_source_audited  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _Estimate  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _estimate_in_turn  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _file_path_restricted  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _folder_file_rows  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _folder_source_row  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _folder_spellings  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _insert_bedrock_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _LocalUriProbe  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _Owed  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _pause_source_row  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _probe_local_uri  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _resolved_filter  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _run_folder_dialog  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _running_estimates  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _set_file_state  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _source_exists_response  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _source_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _spend_estimates  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _wait_for_estimates  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _write_file_state  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import add_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import confirm_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import delete_source  # noqa: F401
@@ -178,12 +217,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_sources import retry_file  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import skip_file  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import (  # noqa: F401
+        _SPEND_ESTIMATE_WAIT_SECS,
         _bedrock_registration_identity,
         _folder_picker_available,
         _ignore_patterns_limit_error,
         _mark_bedrock_searchable,
         _reclaim_rowless_attestations,
         _set_ignore_patterns_row,
+        _taken_for_other_readers,
         _url_allowed_hosts_or_none,
     )
     from kiro_crew.dashboard.handlers.knowledge_sync import _LIVE_SYNC_CLAIMS  # noqa: F401
@@ -214,6 +255,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _reconcile_artifact_source_task,
     )
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import _sqlite_compat  # noqa: F401
     from kiro_crew import platform_compat  # noqa: F401
     from kiro_crew._sqlite_compat import fts5_segment_for_index  # noqa: F401
     from kiro_crew._sqlite_compat import sqlite3  # noqa: F401
@@ -228,7 +270,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard import part_stream  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_utils import drained_to_thread  # noqa: F401
-    from kiro_crew.dashboard.crew_api_app_turn import knowledge_document_refusal  # noqa: F401
+    from kiro_crew.dashboard.crew_api_app_turn import (  # noqa: F401
+        grant_allows_knowledge_change,
+        knowledge_document_refusal,
+    )
+    from kiro_crew.dashboard.handlers._shared import next_part  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import open_multipart  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request  # noqa: F401
@@ -238,6 +284,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.handlers.files import _ZIP_CONTAINER_EXTS  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _content_matches_ext  # noqa: F401
+    from kiro_crew.dashboard.handlers.files import _path_probe_stall_key  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _PathProbeBusy  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _probe_busy_response  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _run_path_probe  # noqa: F401
@@ -247,10 +294,16 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.upload_limits import bytes_to_mb_figure  # noqa: F401
     from kiro_crew.dashboard.upload_limits import knowledge_upload_max_bytes  # noqa: F401
     from kiro_crew.executors import run_in_embed_pool  # noqa: F401
+    from kiro_crew.knowledge import audience  # noqa: F401
     from kiro_crew.knowledge.agent_source import AGENT_SOURCE_URI  # noqa: F401
     from kiro_crew.knowledge.agent_source import add_agent_document  # noqa: F401
     from kiro_crew.knowledge.artifact_ingest import ARTIFACT_SOURCE_URI  # noqa: F401
     from kiro_crew.knowledge.artifact_ingest import ArtifactKnowledgeSync  # noqa: F401
+    from kiro_crew.knowledge.audience import EVERYTHING  # noqa: F401
+    from kiro_crew.knowledge.audience import KnowledgeReader  # noqa: F401
+    from kiro_crew.knowledge.audience import Scope  # noqa: F401
+    from kiro_crew.knowledge.audience import hidden_item_sql  # noqa: F401
+    from kiro_crew.knowledge.audience import normalize_audience  # noqa: F401
     from kiro_crew.knowledge.chunker import HeadingAwareChunker  # noqa: F401
     from kiro_crew.knowledge.connectors.base import BaseConnector  # noqa: F401
     from kiro_crew.knowledge.connectors.local_folder import LocalFolderConnector  # noqa: F401
@@ -276,18 +329,23 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.knowledge.readers import FileReader  # noqa: F401
     from kiro_crew.knowledge.retrieval import HybridRetriever  # noqa: F401
     from kiro_crew.knowledge.retrieval import vector_leg  # noqa: F401
+    from kiro_crew.knowledge.spend import source_progress  # noqa: F401
     from kiro_crew.knowledge.spend import source_spend  # noqa: F401
     from kiro_crew.knowledge.store import _ACCOUNT_BOUND_SOURCE_TYPE  # noqa: F401
     from kiro_crew.knowledge.store import AUTO_REGISTRATION_RETIRED_PROP  # noqa: F401
     from kiro_crew.knowledge.store import BUNDLE_STATE_KEY_COL  # noqa: F401
+    from kiro_crew.knowledge.store import NOT_IN_BUNDLE  # noqa: F401
     from kiro_crew.knowledge.store import PENDING_REASON_IMPORT_BUDGET  # noqa: F401
     from kiro_crew.knowledge.store import PENDING_REASON_PROP  # noqa: F401
     from kiro_crew.knowledge.store import KnowledgeBundleError  # noqa: F401
+    from kiro_crew.knowledge.store import join_bot_sources  # noqa: F401
+    from kiro_crew.knowledge.store import split_bot_sources  # noqa: F401
     from kiro_crew.knowledge.sync import SyncScheduler  # noqa: F401
     from kiro_crew.knowledge.url_fetch import UrlFetchRefused  # noqa: F401
     from kiro_crew.knowledge.url_fetch import fetch_page  # noqa: F401
     from kiro_crew.knowledge.url_fetch import url_fetch_refusal  # noqa: F401
     from kiro_crew.knowledge.watcher import KnowledgeWatcher  # noqa: F401
+    from kiro_crew.security import as_written_refusal  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401

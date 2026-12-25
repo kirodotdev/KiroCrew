@@ -284,9 +284,11 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
     if d.get("error"):
         return f"Error: {d['error']}"
 
-    content = d.get("content") or ""
-    content, _ = redact_exfiltration_urls(content)
+    sent = d.get("content") or ""
+    content, _ = redact_exfiltration_urls(sent)
     content, _ = redact_credentials(content)
+    # The route says when it masked the stored text; the pass above can mask more.
+    masked = bool(d.get("content_redacted")) or content != sent
     meta_lines = [
         f"slug: {d.get('slug', '?')}",
         f"name: {d.get('name', '?')}",
@@ -308,8 +310,30 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
     if kind == "widget":
         tail = "\n\n" + mcp_core._artifact_reemit_hint(d.get("slug", "?"), d.get("name", ""), kind)
     else:
-        tail = "\n\n" + mcp_core._artifact_ref_link(d.get("slug", "?"), d.get("name", ""))
+        # The reference link sits in the metadata, never after the content: a
+        # markdown link right below a markdown document reads as its last line,
+        # so an agent that edits and saves the copy writes the link into the
+        # artifact, one more line on every edit. The end marker closes the
+        # content so its last line is unambiguous.
+        meta_lines.append(
+            f"link: {mcp_core._artifact_ref_link(d.get('slug', '?'), d.get('name', ''))}"
+        )
+        tail = "\n" + _CONTENT_END
+    if masked:
+        meta_lines.append(_CONTENT_MASKED)
     return _fit_reply(meta_lines, content, tail)
+
+
+_CONTENT_END = "--- end content ---"
+
+#: Metadata line for a read that hid part of the stored text. ``artifact_update``
+#: stores the content it is sent, so saving this copy would overwrite the hidden values.
+_CONTENT_MASKED = (
+    "content: masked. This read hid part of the stored content behind a [REDACTED: ...] "
+    "placeholder (for example, a credential on its own or inside a link). Do not send this "
+    "copy to artifact_update: it would save placeholders over the hidden values. Tell the "
+    "user this artifact cannot be edited safely through this copy."
+)
 
 
 def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
@@ -318,7 +342,7 @@ def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
     A reply that fits is returned whole. Past the cut, only the head of the
     content is kept and a ``content:`` line in the metadata says so, because
     ``sanitize_response`` would keep only the head anyway and drop the closing
-    hint or link with it, and a Bot that saved that copy back with
+    hint or end marker with it, and a Bot that saved that copy back with
     ``artifact_update`` would lose the artifact's tail.
     """
     sep = "\n\n--- content ---\n"
@@ -423,6 +447,15 @@ def artifact_revert(name: str, args: dict[str, Any]) -> str:
     target = mcp_core._get(f"/api/artifacts/{slug}/versions/{target_version}")
     if target.get("error"):
         return f"Error: cannot fetch version {target_version}: {target['error']}"
+    if target.get("content_redacted"):
+        # Same rule as the page's Revert: a masked read is never written back.
+        return (
+            f"Error: cannot revert {slug} to v{target_version}: the read of that version "
+            "masked part of its content (a credential or a suspicious link), so a revert "
+            "would save the mask in its place. Nothing was written. artifact_get shows the "
+            "same masked text, so do not copy it back with artifact_update; tell the user "
+            "this version cannot be restored automatically."
+        )
     target_content = target.get("content") or ""
     # Step 2: PATCH the artifact with the target's content + reverted
     # event metadata. Snapshot is forced True for reverted updates by
@@ -519,8 +552,16 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
     comments = d.get("comments", [])
     if not comments:
         return f"No comments on artifact `{slug}`."
+    # A thread's status lives on its root (Resolve, Review and Reopen act on the
+    # root; a reply keeps the status it was written with), so each comment is
+    # shown with the status of the comment its thread_id names, as
+    # artifact_store.comments.thread_root does. A reply whose root is missing
+    # keeps its own.
+    by_id = {c.get("id"): c for c in comments if c.get("id")}
     lines = []
     for c in comments:
+        root = by_id.get(c.get("thread_id") or c.get("id"), c)
+        status = root.get("status", "open")
         # Agent provenance rides on the structured is_agent field, not the
         # persisted body — prefix a plain-text marker on this CLI/text surface
         # (the dashboard shows a lucide Bot icon from the same field).
@@ -551,7 +592,7 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
             meta += f" at={c['created_at']}"
         lines.append(
             f"{indent}{prefix}{c.get('author', '?')}: {comment_body}"
-            f"{anchor} [{c.get('status', 'open')}]{id_tag}{meta}"
+            f"{anchor} [{status}]{id_tag}{meta}"
         )
     result_str = f"Comments on `{slug}` ({len(comments)}):\n" + "\n".join(lines)
     # Route verbatim comment egress through the canonical context-aware shim

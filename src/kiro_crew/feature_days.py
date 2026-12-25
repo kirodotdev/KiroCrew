@@ -526,6 +526,19 @@ def emit_point(attrs: dict[str, Any]) -> None:
         logger.debug("feature day emit failed", exc_info=True)
 
 
+def known_unused(st: dict[str, Any]) -> frozenset[str]:
+    """The counted features this home has never used, as far as it can tell.
+
+    Empty, never "everything unused", while usage data is off or nothing has
+    been counted yet: a day with usage data off is not written, so it would read
+    as a day without use. shortcut: use before counting began is invisible, so a
+    feature an older home used earlier reads as unused until it is used again.
+    """
+    if not st.get("tracking_since") or not _consent():
+        return frozenset()
+    return frozenset(f for f in COUNTED_FEATURES if f not in st["feature_days"])
+
+
 def reset_for_testing() -> None:
     """Forget the process-local reading, set and pause (a new process)."""
     global _home_new_at_start, _counted_day, _paused_until

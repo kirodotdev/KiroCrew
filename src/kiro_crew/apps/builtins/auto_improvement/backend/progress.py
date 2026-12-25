@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from typing import Any
 
@@ -50,9 +51,10 @@ def _coerce_float(value: Any) -> float | None:
     here crashes the whole progress read on one bad row.
     """
     try:
-        return float(str(value).strip())
+        out = float(str(value).strip())
     except (TypeError, ValueError):
         return None
+    return out if math.isfinite(out) else None
 
 
 def _target_slug(target: str) -> str:

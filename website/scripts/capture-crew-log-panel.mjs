@@ -644,10 +644,10 @@ async function main() {
       // header over an empty body. The table check reads the DOM, because the section's own
       // tile label is a substring of that copy.
       assertContains('subagents-closers/dark', text, [
-        '1 subagent finished with no start in the record, so it has no row here.',
+        '1 subagent with no recorded start is left out of this list.',
         'Its credits are in this session\u2019s total.',
       ])
-      if (/\d+ subagents finished/.test(text)) {
+      if (/\d+ subagents with no recorded start/.test(text)) {
         throw new Error('subagents-closers: drew the plural form for a single closer')
       }
       if (text.includes('No subagents dispatched.')) {

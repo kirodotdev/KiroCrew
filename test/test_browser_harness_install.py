@@ -40,6 +40,16 @@ def _no_pip_index_settings(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(sdk_extras, "_configured_index_env", lambda *a, **k: {})
 
 
+@pytest.fixture(autouse=True)
+def _fresh_metadata_lookup() -> None:
+    """Drop importlib.metadata's per-path lookup cache before each test builds its site.
+
+    The cache is keyed on the path and its mtime, and a passed test's tmp dir is
+    deleted, so the next parameter can get the same path and read its dist-info.
+    """
+    importlib.invalidate_caches()
+
+
 #: The distributions the gateway's interpreter must carry for its own copy to be used.
 _HARNESS_FAMILY = ("browser-harness", "cdp-use", "fetch-use")
 
@@ -864,7 +874,7 @@ def test_an_old_glibc_host_without_the_build_deps_is_refused_before_any_spawn(
     with pytest.raises(install.InstallError) as info:
         install.install_sync(tmp_path, runner=runner, components=(install.COMPONENT_HARNESS,))
     assert info.value.stage == install.STAGE_PREPARING
-    assert "pillow 12.3.0" in info.value.detail and "jpeglib.h" in info.value.detail
+    assert "pillow 13.0.0" in info.value.detail and "jpeglib.h" in info.value.detail
     assert calls == []
 
 

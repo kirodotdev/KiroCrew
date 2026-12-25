@@ -1487,7 +1487,22 @@ class TestForwardProxy:
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
         assert asyncio.run(impl_jev._proxy_for(endpoint)) is None
 
-    def test_a_socks_proxy_is_not_passed_to_the_client(self, monkeypatch):
-        # httpx needs its socks extra for one, which the product does not ship.
-        monkeypatch.setenv("HTTPS_PROXY", "socks5://proxy.invalid:1080")
-        assert asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone")) is None
+    @pytest.mark.parametrize("variable", ["HTTPS_PROXY", "ALL_PROXY"])
+    def test_a_schemeless_proxy_with_userinfo_is_an_http_proxy(self, monkeypatch, variable):
+        # httpx is not aiohttp: it reads ``user:pw@host:port`` as an HTTP proxy, as on main.
+        for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+            monkeypatch.delenv(name.lower(), raising=False)
+        monkeypatch.setenv(variable, "kc:pw@proxy.invalid:3128")
+        assert (
+            asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone"))
+            == "http://kc:pw@proxy.invalid:3128"
+        )
+
+    def test_an_unsupported_proxy_refuses_a_direct_connection(self, monkeypatch):
+        # httpx needs its socks extra for SOCKS and cannot speak FTP either.
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://user:secret@proxy.invalid:1080")
+        with pytest.raises(impl_jev.ProviderProtocolError) as caught:
+            asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone"))
+        assert "socks5://proxy.invalid:1080" in str(caught.value)
+        assert "user:secret" not in str(caught.value)

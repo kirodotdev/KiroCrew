@@ -19,6 +19,9 @@ import test_crew_api_app_credential as kit
 import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
@@ -266,6 +269,34 @@ async def test_an_apps_id_never_shows_a_name_the_user_already_used(library, stor
 
 
 @pytest.mark.asyncio
+async def test_a_grant_that_keeps_the_most_artifacts_is_403_until_a_delete(
+    library, store, clock, monkeypatch
+) -> None:
+    """Without the limit the third create is 201 and the library keeps growing."""
+    monkeypatch.setattr(arts, "GRANT_ARTIFACTS_MAX", 2, raising=False)
+    tokens = kit._grant(store, clock, scope=BOTH)
+    other = kit._grant(store, clock, client_id="another-app", scope=BOTH)
+    made = [(await _app_creates(store, tokens, name=f"n{i}"))["id"] for i in range(2)]
+    before = _stored(library)
+    status, body = await _create(_as_app(_request("POST", arts.PATH, _new()), store, tokens))
+    assert (status, body["error"]["type"], body["error"]["code"]) == (
+        403,
+        "permission_error",
+        "artifact_limit_reached",
+    )
+    assert _stored(library) == before
+    row = library.audit.log_api_access.call_args.kwargs
+    assert (row["outcome"], row["error"]) == ("denied", "artifact_limit_reached")
+    # Another grant and the machine owner are not held by this grant's count.
+    await _app_creates(store, other)
+    status, _ = await _create(_request("POST", arts.PATH, _new()))
+    assert status == 201
+    # A delete makes room.
+    library.store.delete(made[0])
+    await _app_creates(store, tokens)
+
+
+@pytest.mark.asyncio
 async def test_the_content_is_stored_as_sent_and_its_kind_is_never_sniffed(
     library, store, clock
 ) -> None:
@@ -481,6 +512,188 @@ async def test_limit_after_and_order_page_through_the_callers_own_list(
     rest = await page(f"limit=2&after={first['last_id']}")
     assert ([r["id"] for r in rest["data"]], rest["has_more"]) == (newest_first[2:], False)
     assert [r["id"] for r in (await page("order=asc"))["data"]] == ids
+
+
+@pytest.mark.asyncio
+async def test_an_ascending_walk_returns_an_artifact_made_after_the_clock_steps_back(
+    library, store, clock, monkeypatch
+) -> None:
+    """The list sorts by ``created_at`` and pages after an id, so a row stamped before
+    the cursor would never be returned. A backward clock step must not do that."""
+    now = ""
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    tokens = kit._grant(store, clock, scope=BOTH)
+    for i in range(4):
+        now = f"2026-01-01T00:00:0{i}.000000+00:00"
+        await _app_creates(store, tokens, name=f"n{i}")
+
+    async def page(query: str) -> Any:
+        status, body = await _list(_as_app(_request("GET", f"{arts.PATH}?{query}"), store, tokens))
+        assert status == 200, body
+        return body
+
+    first = await page("order=asc&limit=2")
+    seen = [r["id"] for r in first["data"]]
+    now = "1999-01-01T00:00:00.000000+00:00"
+    stepped = (await _app_creates(store, tokens, name="stepped"))["id"]
+    more, after = first["has_more"], first["last_id"]
+    while more:
+        body = await page(f"order=asc&limit=2&after={after}")
+        seen += [r["id"] for r in body["data"]]
+        more, after = body["has_more"], body["last_id"]
+
+    assert stepped in seen
+    assert sorted(seen) == sorted(_stored(library))
+
+
+def test_a_backward_clock_step_never_stamps_a_create_behind_an_earlier_one(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """``created_at`` orders the list a cursor walks, so a create never stamps it back.
+
+    The mark is dropped before the step, as a restarted process holds none, so the
+    newest stamp is read from the records on disk.
+    """
+    from kiro_crew import artifacts_writes
+
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "2026-01-01T00:00:00.000005+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    lib.create(name="before", content="a")
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
+    now = "1999-01-01T00:00:00.000000+00:00"
+    first = lib.create(name="stepped", content="b")
+    second = lib.create_image(name="pic", image_bytes=b"GIF89a", mime="image/gif")
+
+    assert first.created_at == first.updated_at == "2026-01-01T00:00:00.000006+00:00"
+    assert second.created_at == "2026-01-01T00:00:00.000007+00:00"
+    now = "2026-01-01T00:00:01.000000+00:00"
+    assert lib.create(name="after", content="c").created_at == now
+    # A tie would sort a lower slug behind a cursor on the earlier row, too.
+    assert lib.create(name="again", content="d").created_at == "2026-01-01T00:00:01.000001+00:00"
+
+
+def test_a_record_the_first_scan_could_not_read_is_scanned_again(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A record held open on the first create's scan may be the newest, so that scan
+    sets no mark and the next create reads the records again."""
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "2026-01-01T00:00:00.000005+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    lib.create(name="newest", content="a")
+    from kiro_crew import artifacts_writes
+
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
+    real_read = lib._read_meta_file
+
+    def held(path: Path) -> Any:
+        raise PermissionError(13, "held open", str(path))
+
+    monkeypatch.setattr(lib, "_read_meta_file", held)
+    now = "1999-01-01T00:00:00.000000+00:00"
+    lib.create(name="blind", content="b")
+    monkeypatch.setattr(lib, "_read_meta_file", real_read)
+
+    assert lib.create(name="seen", content="c").created_at == "2026-01-01T00:00:00.000006+00:00"
+
+
+def test_a_folder_the_scan_may_not_enter_leaves_no_mark(tmp_path: Path, monkeypatch) -> None:
+    """A folder the scan may not enter may hold the newest record, so that scan sets no
+    mark even when a probe of the folder reports no record in it, and the first create
+    after access returns reads it.
+
+    Simulated, not taken from a Python version: the listing a probe answers leaves the
+    folder out, and reading its record raises ``PermissionError``.
+    """
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "2026-01-01T00:00:00.000005+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    hidden = lib.create(name="newest", content="a").slug
+    from kiro_crew import artifacts_writes
+
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
+    real_iter, real_read = lib._iter_meta_paths, lib._read_meta_file
+
+    def probed() -> Any:
+        return (p for p in real_iter() if p.parent.name != hidden)
+
+    def read(path: Path) -> Any:
+        if path.parent.name == hidden:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_read(path)
+
+    monkeypatch.setattr(lib, "_iter_meta_paths", probed)
+    monkeypatch.setattr(lib, "_read_meta_file", read)
+    now = "1999-01-01T00:00:00.000000+00:00"
+    lib.create(name="blind", content="b")
+    monkeypatch.setattr(lib, "_iter_meta_paths", real_iter)
+    monkeypatch.setattr(lib, "_read_meta_file", real_read)
+
+    assert lib.create(name="seen", content="c").created_at == "2026-01-01T00:00:00.000006+00:00"
+
+
+def test_a_root_the_scan_cannot_list_still_takes_a_create(tmp_path: Path, monkeypatch) -> None:
+    """A root the scan may not list costs the stamp its floor, never the save: the
+    create keeps the clock and the next one scans again."""
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "2026-01-01T00:00:00.000005+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    lib.create(name="newest", content="a")
+    from kiro_crew import artifacts_writes
+
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
+    real_iterdir = Path.iterdir
+    denied = {"on": True}
+
+    def iterdir(self: Path) -> Any:
+        if denied["on"] and self == lib.root:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    now = "1999-01-01T00:00:00.000000+00:00"
+    assert lib.create(name="saved", content="b").created_at == now
+    denied["on"] = False
+
+    assert lib.create(name="seen", content="c").created_at == "2026-01-01T00:00:00.000006+00:00"
+
+
+def test_a_record_at_the_last_instant_never_stops_a_save(tmp_path: Path, monkeypatch) -> None:
+    """A stamp of ``9999-12-31T23:59:59.999999`` has no later microsecond, so a create
+    behind it keeps the clock instead of failing, on the first scan and after it."""
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "9999-12-31T23:59:59.999999+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    lib.create(name="last", content="a")
+    from kiro_crew import artifacts_writes
+
+    monkeypatch.setattr(artifacts_writes, "_created_high_water", {}, raising=False)
+    now = "2026-01-01T00:00:00.000000+00:00"
+
+    assert lib.create(name="after-restart", content="b").created_at == now
+    assert lib.create(name="cached", content="c").created_at == now
+    assert {a.slug for a in lib.list()} == {"last", "after-restart", "cached"}
+
+
+def test_a_create_that_failed_to_write_moves_no_mark(tmp_path: Path, monkeypatch) -> None:
+    """Only a written record moves the mark, so a failed create stamped by a clock set
+    ahead does not push the next create's stamp past the corrected clock."""
+    lib = ArtifactStore(tmp_path / "artifacts")
+    now = "2026-01-01T00:00:00.000000+00:00"
+    monkeypatch.setattr(artifacts_mod, "_now_iso", lambda: now)
+    lib.create(name="first", content="a")
+
+    def disk_full(*_args: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(lib, "_write_image_artifact", disk_full)
+    now = "2099-01-01T00:00:00.000000+00:00"
+    with pytest.raises(OSError):
+        lib.create_image(name="pic", image_bytes=b"GIF89a", mime="image/gif")
+    now = "2026-01-01T00:00:01.000000+00:00"
+
+    assert lib.create(name="retry", content="b").created_at == now
 
 
 @pytest.mark.asyncio

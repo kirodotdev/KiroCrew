@@ -17,6 +17,7 @@ import logging
 import ntpath
 import os
 import posixpath
+import shutil
 import sys as _sys
 import threading
 from collections.abc import AsyncIterator
@@ -44,7 +45,12 @@ from kiro_crew.mcp_discovery_probe_state import (
     _sanitize_probe_error,
 )
 from kiro_crew.mcp_discovery_server_info import _CC_SIDECAR_SURFACE, SCOPE_KIROCREW, McpServerInfo
-from kiro_crew.mcp_oauth_projection import oauth_withheld
+from kiro_crew.mcp_oauth_projection import (
+    names_client_secret,
+    oauth_issuer,
+    oauth_withheld,
+    uses_client_credentials,
+)
 from kiro_crew.mcp_provenance import ABSENT, resolve_write
 from kiro_crew.user_json import has_json_comments, loads_user_json
 
@@ -414,15 +420,106 @@ def _pinned_command_missing(cmd: str) -> bool:
     return not (os.path.isfile(cmd) and os.access(cmd, os.X_OK))
 
 
+def _declared_path(env: Any) -> str | None:
+    """*env*'s declared string PATH, home names expanded, or ``None``.
+
+    Read the way :func:`kiro_crew.env.emit_env` reads it: the key through
+    ``spec_path_key`` (any spelling, exact ``PATH`` first) and only a string
+    value, since ``emit_env`` passes a non-string through untouched.
+    """
+    from kiro_crew.env import expand_spec_args as _expand
+    from kiro_crew.env import spec_path_key as _spec_path_key
+
+    key = _spec_path_key(env) if isinstance(env, dict) else None
+    if key is None or not isinstance(env[key], str):
+        return None
+    return _expand([env[key]])[0]
+
+
+def _path_agrees(agent_env: Any, declared: str) -> bool:
+    """True when *agent_env*'s ``PATH`` is what the rebuild emits for *declared*."""
+    current = agent_env.get("PATH") if isinstance(agent_env, dict) else None
+    return current == declared or current == spec_env_path(declared)
+
+
+def _paths_declared_for(name: str) -> list[str]:
+    """Each string PATH the user's MCP files declare for a stdio server *name* (:func:`_declared_path`).
+
+    An entry with no string ``command`` could not have been a fallback, so its PATH is left out.
+    """
+    from kiro_crew.agent import user_mcp_files  # circular import
+    from kiro_crew.user_json import read_user_json_object
+
+    paths = []
+    for path in user_mcp_files():
+        servers = read_user_json_object(path)[0].get("mcpServers")
+        spec = servers.get(name) if isinstance(servers, dict) else None
+        if not (isinstance(spec, dict) and isinstance(spec.get("command"), str)):
+            continue
+        declared = _declared_path(spec.get("env"))
+        if declared is not None:
+            paths.append(declared)
+    return paths
+
+
+def _search_path_moved(
+    source_cmd: Any,
+    source_env: Any,
+    agent_env: Any,
+    name: str | None = None,
+    agent_cmd: Any = None,
+) -> bool:
+    """True when the source declares another ``env.PATH`` than the entry was resolved on.
+
+    A bare *source_cmd* is resolved against the server's own ``env.PATH`` first, so
+    the absolute path the agent entry pins was chosen BY that PATH. Once the source
+    declares another one (``.../node/v18/bin`` -> ``.../node/v22/bin``) the bare name
+    can name another file, which the basename comparison in
+    :func:`_commands_diverged` cannot see. A command with a directory component is
+    not PATH-searched (the resolver's ``os.path.dirname`` test). A source with no
+    declared string PATH (removed, or not a string) moved it when the entry still
+    holds a string ``PATH``: only ``emit_env`` writes one there, from a declared
+    PATH, so a server that never declared one is not moved. With the server's
+    *name*, an entry on the PATH another scope's declaration of it emits is not moved
+    either, unless the source's own search path finds a file other than *agent_cmd*:
+    the entry came from that scope's fallback, not from this source. The PATH is
+    compared as :func:`_envs_agree` compares it.
+    """
+    if not isinstance(source_cmd, str) or not source_cmd:
+        return False
+    if _names_a_location(source_cmd) or os.path.dirname(source_cmd):
+        return False
+    declared = _declared_path(source_env)
+    if declared is None:
+        moved = isinstance(agent_env, dict) and isinstance(agent_env.get("PATH"), str)
+    else:
+        moved = not _path_agrees(agent_env, declared)
+    if not moved or name is None:
+        return moved
+    from kiro_crew.env import expand_spec_args as _expand
+    from kiro_crew.env import mcp_search_path as _search_path
+    from kiro_crew.env import resolved_command_casing as _casing
+
+    # Searched as the rebuild's resolver searches it: a program found there is followed.
+    found = shutil.which(_expand([source_cmd], server=name)[0], path=_search_path(declared or ""))
+    if found and _casing(found) != agent_cmd:
+        return True
+    return not any(_path_agrees(agent_env, path) for path in _paths_declared_for(name))
+
+
 def _envs_agree(agent_env: dict, source_env: dict) -> bool:
     """True when the agent config's ``env`` already carries *source_env*.
 
-    Every source key must be present in the agent entry, EXCEPT that ``PATH`` is
-    compared through :func:`kiro_crew.env.spec_env_path` — the agent config
+    Every source key must be present in the agent entry, EXCEPT a declared string
+    PATH (:func:`_declared_path`), which is compared with the agent's canonical
+    ``PATH`` through :func:`kiro_crew.env.spec_env_path` — the agent config
     stores the expanded effective PATH while mcp.json stores the fragment the
     user authored, exactly as it stores a resolved absolute command against a
-    bare name (see :func:`_commands_diverged`). Comparing the raw strings would
-    read every already-synced server as diverged and re-sync it forever.
+    bare name (see :func:`_commands_diverged`). ``emit_env`` writes it under
+    ``PATH`` whatever its spelling (``Path`` on Windows), expands an empty one
+    too and drops the other spellings, so those spellings are skipped. Comparing
+    the raw strings would read every already-synced server as diverged and
+    re-sync it forever.
 
     A superset is fine: keys the agent entry adds on its own (a managed pin) are
     not the source's business.
@@ -433,17 +530,16 @@ def _envs_agree(agent_env: dict, source_env: dict) -> bool:
     """
     from kiro_crew.env import expand_spec_args as _expand
 
-    keys = list(source_env)
+    declared = _declared_path(source_env)
+    if declared is not None and not _path_agrees(agent_env, declared):
+        return False
+    keys = [
+        k
+        for k in source_env
+        if declared is None or not (isinstance(k, str) and k.upper() == "PATH")
+    ]
     source_env = dict(zip(keys, _expand([source_env[k] for k in keys])))
-    for key, val in source_env.items():
-        current = agent_env.get(key)
-        if key == "PATH" and val:
-            if current == val or current == spec_env_path(val):
-                continue
-            return False
-        if current != val:
-            return False
-    return True
+    return all(agent_env.get(key) == val for key, val in source_env.items())
 
 
 def _names_a_location(cmd: str) -> bool:
@@ -538,8 +634,20 @@ def _source_owned_diverged(existing: dict, info: McpServerInfo) -> bool:
     kiro-global and provider scopes but left in place by the ``dict.update``
     merge the kirocrew scope uses. Firing on a retired key would therefore offer
     a sync that repeats on every poll for a server declared in that scope alone.
+
+    ``disabled`` is compared as the mute it means, not verbatim: the rebuild
+    writes a server no scope mutes WITHOUT the key, which is the same answer as
+    the ``false`` a source may spell out (Kiro's documented ``mcp.json`` shape
+    does, for every server).
     """
-    return any(existing.get(key) != value for key, value in info.source_owned.items())
+    return any(
+        (
+            mcp_entry_is_muted(existing) != mcp_entry_is_muted({key: value})
+            if key == "disabled"
+            else existing.get(key) != value
+        )
+        for key, value in info.source_owned.items()
+    )
 
 
 def discover_servers_to_sync() -> list[McpServerInfo]:
@@ -573,6 +681,9 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
             scopes=_spec_scopes(spec),
             client_id=_spec_client_id(spec),
             oauth_withheld=oauth_withheld(spec.get("oauth")),
+            config_client_secret=names_client_secret(spec.get("oauth")),
+            oauth_issuer=oauth_issuer(spec.get("oauth")),
+            oauth_client_credentials=uses_client_credentials(spec.get("oauth")),
             source="discovered",
             source_owned=_declared_source_owned(spec),
         )
@@ -621,6 +732,14 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
     return out
 
 
+class AgentSpecNotSynced(OSError):
+    """The agent-config rebuild kept the existing ``kirocrew.json`` and wrote nothing."""
+
+
+class AgentHomeDeclined(AgentSpecNotSynced):
+    """The rebuild declined to write an agents home another Kiro Crew install owns."""
+
+
 def sync_to_agent_config(servers: list[McpServerInfo]) -> bool:
     """Sync discovered MCP servers into the agent config.
 
@@ -634,11 +753,22 @@ def sync_to_agent_config(servers: list[McpServerInfo]) -> bool:
     same file with its own (unnormalized) env serialization, whose writes
     ``install_agent()`` rewrites moments later.
 
-    Returns True if any servers were synced.
+    Returns True if any servers were synced. Raises :class:`AgentSpecNotSynced`
+    when the rebuild kept an existing ``kirocrew.json`` because a file it is
+    built from could not be read (the spec itself or the crew's ``config.json``)
+    and wrote nothing: the servers are then in no spec a session loads, so no
+    caller may count them as synced. Raises :class:`AgentHomeDeclined`, its
+    subclass, when the rebuild declined to write a shared agents home.
     """
     from kiro_crew.agent import install_agent  # circular import
 
-    install_agent()
+    # The rebuild's own verdict, the one ``rebuild_agent_config_reporting`` reads:
+    # ``wrote`` False is the unreadable-file skip (``held`` True) or a shared-home
+    # decline (``held`` False). A rebuild that reports nothing is read as before.
+    wrote_out: list[bool] = []
+    held_out: list[bool] = []
+    path = install_agent(_wrote_out=wrote_out, _held_out=held_out)
+    spec_kept = wrote_out[:1] == [False]
 
     # Audit: log which servers triggered the config rebuild
     try:
@@ -647,13 +777,24 @@ def sync_to_agent_config(servers: list[McpServerInfo]) -> bool:
         sel().log_api_access(
             caller="system",
             operation="mcp_server_config_sync",
-            outcome="ok",
+            outcome="error" if spec_kept else "ok",
             source="agent",
             resources=", ".join(s.name for s in servers),
         )
     except Exception:
         logger.debug("SEL audit log failed for mcp_server_config_sync", exc_info=True)
 
+    if spec_kept and held_out[:1] == [False]:
+        raise AgentHomeDeclined(
+            f"the agent config rebuild declined to write {path}, an agents home another "
+            "Kiro Crew install owns, so the MCP servers were not synced into it"
+        )
+    if spec_kept:
+        raise AgentSpecNotSynced(
+            f"the agent config rebuild kept {path} as it is because a file it is built "
+            "from could not be read (the gateway log names it), so the MCP servers were "
+            "not synced into it"
+        )
     return bool(servers)
 
 
@@ -679,13 +820,29 @@ def sync_discovered_servers() -> list[McpServerInfo]:
     ``asyncio.to_thread`` from a handler.
 
     Returns the servers discovery flagged (new or diverged; empty when none —
-    which, deliberately, does not imply nothing was written).
+    which, deliberately, does not imply nothing was written). Raises
+    :class:`AgentSpecNotSynced` when the rebuild kept the agent spec unwritten.
     """
     with _SYNC_MUTEX:
         to_sync = discover_servers_to_sync()
-        sync_to_agent_config(to_sync)
+        spec_kept: AgentSpecNotSynced | None = None
+        try:
+            sync_to_agent_config(to_sync)
+        except AgentSpecNotSynced as exc:
+            # The sidecar is its own file and does not read the spec, so it is
+            # written as before; the caller still learns the spec was not.
+            spec_kept = exc
         if to_sync:
-            register_servers_for_cc(to_sync)
+            try:
+                register_servers_for_cc(to_sync)
+            except Exception:
+                if spec_kept is None:
+                    raise
+                # The kept spec is what the caller must act on; the sidecar failure
+                # is logged on its own.
+                logger.warning("mcp sync: the Claude Code sidecar write failed", exc_info=True)
+        if spec_kept is not None:
+            raise spec_kept
         return to_sync
 
 
@@ -871,6 +1028,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _display_transport,
         _encoding_reason,
         _mcp_names_from_file,
+        _rebuild_merged_spec,
         _server_from_spec,
         configured_mcp_aliases,
     )
@@ -907,6 +1065,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lists_before_handlers,
         _probe_on_private_loop,
         _read_stdio_jsonrpc_response,
+        _reap_windows_tree,
         _redact_temp_refusal_text,
         _served_by_gateway,
         _stderr_text,
@@ -918,6 +1077,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_discovery_probe_state import (  # noqa: F401
         _ISO_DATE,
         _LOCAL_PROBE_TIMEOUT_FACTOR,
+        _MAX_TOOL_PAGES,
+        _MAX_TOOL_PAGES_CHARS,
         _NODE_PROGRAMS,
         _PROBE_ERROR_MAX_CHARS,
         _PROBE_TEARDOWN_WAIT_SECS,
@@ -942,6 +1103,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _warn_unresolvable_once,
         cached_probe_is_current,
         downgrade_protocol_version,
+        list_every_page,
+        listed_tool_names,
         negotiated_protocol_version,
         probe_metadata,
         reset_unresolvable_warnings,
@@ -956,7 +1119,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_bearer_challenge,
         _needs_authorization,
         _probe_remote,
+        _read_crew_custody,
         _read_jsonrpc_response,
+        _record_crew_custody,
         _record_grant_presence,
         _redirect_error,
         _runtime_grant_present,
@@ -979,11 +1144,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mcp_json_paths,
         _mcp_sources,
         _scope_priority,
+        crew_grant_refused,
         redact_mcp_error,
         redact_mcp_headers,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import verdict_log  # noqa: F401
     from kiro_crew.config.paths import (  # noqa: F401
         data_home,
         kiro_agents_dir,
@@ -1072,6 +1239,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security.redaction import redact_credentials_and_spans  # noqa: F401
     from kiro_crew.user_json import (  # noqa: F401
+        NOT_UTF8_REASON,
         loads_user_jsonc,
         wide_bom_reason,
     )

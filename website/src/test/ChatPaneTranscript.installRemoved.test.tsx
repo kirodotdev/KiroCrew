@@ -1,7 +1,7 @@
 /**
  * An agent start refused because an update removed the install the gateway runs
  * from (`install_removed`) fails the same way on every retry until Kiro Crew
- * restarts. Its card names the path and the restart, and offers no Resume; an
+ * restarts. Its card says to restart Kiro Crew and offers no Resume; an
  * ordinary interrupted error row keeps its Resume.
  */
 import { describe, it, expect } from 'vitest'
@@ -12,13 +12,11 @@ import { resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRe
 import { newestErrorOwnsRecovery } from '../pages/chat/transcriptRenderers'
 import type { ChatMessage } from '../types'
 
-const PATH = '/Users/me/.toolbox/tools/kirocrew/0.14.1.1/bin/python3.12'
-
 const installRemoved = {
   role: 'error',
   cls: '',
-  content: `Kiro Crew was updated, and the version this copy runs from (${PATH}) was removed, so it cannot start an agent.`,
-  meta: { notice: 'install_removed', notice_args: { path: PATH } },
+  content: 'The files Kiro Crew is running from were removed. Restart Kiro Crew, then send your message again.',
+  meta: { notice: 'install_removed', notice_args: { restart: 1 } },
 } as ChatMessage
 
 const ordinary = { role: 'error', cls: '', content: 'The agent process exited unexpectedly.' } as ChatMessage
@@ -45,12 +43,12 @@ function Pane({ row }: { row: ChatMessage }) {
 }
 
 describe('a start on a removed install', () => {
-  it('names the path and the restart, and offers no Resume', () => {
+  it('says to restart, offers no Resume, and no button where the pane cannot drive the gateway', () => {
     renderWithProviders(<Pane row={installRemoved} />)
     const card = screen.getByTestId('error-card')
-    expect(card).toHaveTextContent(PATH)
-    expect(card).toHaveTextContent('kirocrew restart')
+    expect(card).toHaveTextContent('The files Kiro Crew is running from were removed. Restart Kiro Crew, then send your message again.')
     expect(screen.queryByTestId('error-card-continue')).toBeNull()
+    expect(screen.queryByTestId('error-card-restart-gateway')).toBeNull()
   })
 
   it('leaves Resume on an ordinary interrupted error row', () => {

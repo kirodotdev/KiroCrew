@@ -66,7 +66,14 @@ from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
     schemas,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.validation import ASK_WAIT_SLICE_SECS, TextWithImage
+from kiro_crew.validation import (
+    ASK_WAIT_SLICE_SECS,
+    FieldSpec,
+    TextWithImage,
+    ToolSchema,
+    coerce_mcp_tool_args,
+    format_ask_answers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +88,12 @@ KEEPALIVE_PATH = "/api/session-keepalive"
 #: both reset on it, and the dispatch loop's MCP progress heartbeat beats at the same
 #: rate.
 HOLD_KEEPALIVE_SECS = 30.0
+
+# The flag names ``browser_harness.recording._FLAG_ARGS`` keeps; the op reads each by truthiness.
+_FLAG_SCHEMA = ToolSchema(
+    "browser", [FieldSpec(name, bool) for name in ("submit", "doubleClick", "load")]
+)
+
 # Derived from the gateway's own waits (``browser_harness.budgets``), with a
 # margin, so this shim never gives up on an op the gateway is still running: a
 # "did not answer" here while the click lands there is a click the model retries.
@@ -105,8 +118,9 @@ _NOT_INSTALLED_TEXT = (
 _URL_GATE_TEXT = (
     "Error: the browser tool only opens public http(s) URLs, plus local origins "
     "the user listed under Settings -> Browser -> Local preview origins "
-    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, or a "
-    "dev name such as myapp.test:80). "
+    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, a "
+    "dev name such as myapp.test:80, or a private-network IPv4 address such as "
+    "10.0.0.1:80 for a router or NAS). "
     "A localhost, loopback, private or link-local address is refused otherwise. Do "
     "not edit the setting yourself; if the user wants it opened, ask them to add "
     "the origin there (or run `kirocrew config set dashboard.browser_local_origins "
@@ -183,6 +197,23 @@ def _url_allowed(url: Any) -> bool:
     return _navigate_target_is_public(url) or _navigate_target_is_allowed_local(
         url, _allowed_local_origins()
     )
+
+
+#: The call's own keys. Anything else at the top level is an op's argument in the wrong
+#: place: the tool, the approval card and the site grants read an op only from ``args``.
+_CALL_KEYS = ("op", "args", "handback_options")
+
+
+def _beside_op_note(op: str, args: dict[str, Any]) -> str:
+    """Names the arguments a call put beside ``op``, where nothing reads them, or ''.
+
+    Their values are left out: one can be text meant for a page.
+    """
+    keys = [str(key)[:40] for key in args if key not in _CALL_KEYS][:8]
+    if not keys:
+        return ""
+    shown = json.dumps({"op": op, "args": dict.fromkeys(keys, "...")})
+    return f"Not read: {', '.join(keys)}. An op's arguments go inside args: {shown}"
 
 
 def _gated_url(op: str, op_args: dict[str, Any]) -> Any:
@@ -434,12 +465,13 @@ def _read_text(result: dict[str, Any]) -> str:
     content = str(result.get("content", ""))
     offset = result.get("offset", 0)
     offset = offset if isinstance(offset, int) else 0
-    head = f"Browser read of {url}"
+    head = f"Browser read {'(html) ' if result.get('format') == 'html' else ''}of {url}"
     head += f"\ncharacters {offset}-{offset + len(content)} of {result.get('total', len(content))}"
     if isinstance(result.get("digest"), str):
         head += f"; digest {result['digest']}"
     if result.get("next_offset") is not None:
-        head += f"; more: call read again with offset {result['next_offset']}"
+        head += "; more: call read again with the same format and ref, and offset "
+        head += str(result["next_offset"])
     if result.get("truncated"):
         head += "; the page is longer than the gateway reads, the content stops there"
     # The gateway's own fixed text (ops.py), never page content.
@@ -700,11 +732,18 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return "Error: args must be a JSON object"
     if not _args_are_scalar(op, op_args):
         return "Error: args values must be strings, numbers, or booleans (or lists of those)"
+    # A runtime that sends boolean arguments as text sends a flag as "false", which an
+    # op reads as true: the exact texts "true" and "false" of these flags become the
+    # boolean, so the op, its recording and its card read the boolean.
+    op_args = coerce_mcp_tool_args(op_args, _FLAG_SCHEMA, scalar_strings=True)
 
     # The navigate gate, applied to every URL an op would open (see _gated_url).
     gated = _gated_url(op, op_args)
+    beside = _beside_op_note(op, args)
     if gated is not None and not _url_allowed(gated):
-        return _url_refusal_text(gated)
+        if beside and "url" not in op_args:  # no page was refused: the call named none
+            return f"Error: {op} got no url. {beside}"
+        return _url_refusal_text(gated) + (f"\n{beside}" if beside else "")
 
     # The caller's session key, resolved LENIENTLY like every other X-Session-Key
     # tool (artifacts, sessions, skills): on a default install the strict
@@ -731,7 +770,7 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return carded
     text = _settle(op, status, payload)
     if text is not None:
-        return _with_shot_image(op, op_args, payload, text)
+        return _with_shot_image(op, op_args, payload, text + (f"\n{beside}" if beside else ""))
     # The person holds the browser: park, poll for the hand-back, then run the op.
     interrupted = isinstance(payload, dict) and payload.get("code") == "interrupted"
     return _HandbackWait(
@@ -789,6 +828,8 @@ _ASK_REFUSAL_HINT = {
     "bad_summary": f"confirm needs summary: what the click does, one line (<= "
     f"{qa.SUMMARY_MAX} chars).",
     "busy": "another ask is still open in this session: wait for its outcome first.",
+    "no_asker": "this turn was started by a background job in a Bot's chat, and such a "
+    "turn asks nobody: say in your reply what you need from the user instead.",
     "no_live_view": "there is no live card to answer on (live view is off, or this tab is "
     "another chat's): tell the user in chat what you need instead.",
     "not_web_page": "the page is not an http(s) page: navigate to a public one first. If the "
@@ -1009,6 +1050,10 @@ class _CardWait(DeferredTool):
                 return _error_text("not_allowed", "the card was withdrawn before the user answered")
             self.next_due = mcp_core.time.monotonic() + 2
             return None
+        if answered in _CHAT_REPLY_TEXT:
+            # A reply typed in chat retires the card (``resolveAskAfterSend``) and is
+            # not a Deny: only Allow on the card runs the step, so it is not run.
+            return f"The browser {self.op} was not run. " + _CHAT_REPLY_TEXT[answered]
         if answered != "answered":
             return _error_text("not_allowed", f"the user's card ended unanswered ({answered})")
         status, payload = _post_command(
@@ -1019,6 +1064,14 @@ class _CardWait(DeferredTool):
             self.timeout_s,
             approval=self.ask_id,
         )
+        typed = _typed_answer(status, payload)
+        if typed is not None:
+            # The route refused the step: words typed in the card's answer box are not
+            # a choice. The agent gets the person's words instead of a plain Deny.
+            return (
+                f"The browser {self.op} was not run. {_TYPED_ANSWER_TEXT}\n"
+                + format_ask_answers([(f"Browser {self.op}", typed)])
+            )
         text = _settle(self.op, status, payload)
         if text is None:
             return (
@@ -1030,6 +1083,42 @@ class _CardWait(DeferredTool):
 
 #: Failed wait round-trips (gateway restarting) before the parked call gives up.
 _CARD_WAIT_MAX_ERRORS = 6
+
+#: What the agent is told when the user replied in chat instead of on the card, by
+#: the reason the card was retired with (``composer``: the message comes next;
+#: ``queued``: it arrives once this turn ends).
+_CHAT_REPLY_TEXT = {
+    "composer": (
+        "The user replied in chat instead of answering the step's card. Their message follows "
+        "as the next user message: read it, and if they want the step, call it again so "
+        "they can press Allow on the new card."
+    ),
+    "queued": (
+        "The user replied in chat instead of answering the step's card. Their message is queued "
+        "and arrives once this turn ends: finish what you can without the step, then read "
+        "it, and if they want the step, call it again so they can press Allow."
+    ),
+}
+
+#: What the agent is told when the user typed an answer in the card's own answer box
+#: instead of picking one of its choices. Their words follow it.
+_TYPED_ANSWER_TEXT = (
+    "The user typed an answer on the step's card instead of picking a choice. Typed words "
+    "never run a step or trust a site: read their answer below, and if they want the step, "
+    "call it again so they can press Allow on the new card."
+)
+
+
+def _typed_answer(status: int | None, payload: Any) -> str | None:
+    """The person's words when the route refused the step as a typed card answer.
+
+    ``browser_card_ask.take_approval`` answers ``typed_answer`` with the words in
+    ``answer`` when the card's answer is none of its choices.
+    """
+    if status != 200 or not isinstance(payload, dict) or payload.get("code") != "typed_answer":
+        return None
+    words = payload.get("answer")
+    return words if isinstance(words, str) and words.strip() else None
 
 
 def _options_arg(raw: Any) -> list[str]:

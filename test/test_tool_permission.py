@@ -1737,7 +1737,7 @@ async def test_the_task_runner_ladder_honours_the_runs_trust_only_while_it_is_li
     calls: list = []
     override = SimpleNamespace(
         is_scope_active=lambda scope: calls.append(("active", scope)) or active,
-        renew_scoped=lambda scope, source: calls.append(("renew", scope, source)),
+        renew_scoped=lambda scope, source: calls.append(("renew", scope, source)) or MagicMock(),
         deactivate_scope=lambda scope: calls.append(("deactivate", scope)),
     )
     api: list = []
@@ -1862,7 +1862,7 @@ async def _ladder_rungs(policy: Policy, ask: Ask) -> tuple[set[str], set[str]]:
     fails here, so a stage added to a builder cannot slip past the enumeration.
     """
     refusals = {policy.otherwise.rung}
-    approvals: set[str] = set()
+    approvals: set[str] = {"deny_override"} if policy.deny_pass is not None else set()  # YOLO pass
     if policy.child.enforced:
         assert policy.child.unattended is not None
         refusals.add(policy.child.unattended.rung)
@@ -1914,7 +1914,7 @@ async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
 @pytest.mark.asyncio
 async def test_every_rung_the_task_runner_ladder_can_settle_on_has_its_row(monkeypatch):
     override = SimpleNamespace(
-        is_scope_active=lambda scope: True, renew_scoped=lambda scope, source: None
+        is_scope_active=lambda scope: True, renew_scoped=lambda scope, source: MagicMock()
     )
     monkeypatch.setattr(task_executor, "safety_override", lambda: override)
     policy, _run, _log = _taskrunner_ladder(

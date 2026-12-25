@@ -94,7 +94,12 @@ async def api_tool_grant_add(request: web.Request) -> web.Response:
     # No session asks here: bind the launches a session of the configured
     # default template would see for the server (its spec and the user's
     # mcp.json files), the agent the gate reads when a call names none.
-    launches = await asyncio.to_thread(always_allow_tool.grant_launches, server, resolved_agent="")
+    try:
+        launches = await asyncio.to_thread(
+            always_allow_tool.grant_launches, server, resolved_agent=""
+        )
+    except always_allow_tool.GrantRefused as exc:
+        return always_allow_tool.refuse(request, op, exc.code, str(exc), 409, ref=ref)
     refused = await always_allow_tool.save_grant(
         request, ref, add=True, operation=op, launches=launches
     )

@@ -499,6 +499,27 @@ describe('ReasoningEffortDropdown', () => {
     expect(slider).toHaveAttribute('aria-valuetext', 'Low')
   })
 
+  // With no configured default the model picks its own level, which no notch
+  // names, so the locked slider must not read as its middle notch ("High").
+  it('names no level on the locked slider while the model decides', () => {
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+    const view = renderDropdown({ currentEffort: '', levelsOverride: levels })
+    const slider = screen.getByRole('slider', { name: 'Reasoning effort' })
+    const knob = () => slider.querySelector('.bg-white')?.parentElement
+    expect(screen.getByText('Default')).toBeInTheDocument()
+    expect(slider).toHaveAttribute('aria-valuetext', 'Model decides')
+    expect(knob()).toHaveClass('opacity-0')
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <Provider store={view.store}>
+          <ReasoningEffortDropdown slot="s1" currentEffort="" defaultEffort="medium" onClose={vi.fn()} levelsOverride={levels} />
+        </Provider>
+      </QueryClientProvider>,
+    )
+    expect(slider).toHaveAttribute('aria-valuetext', 'Medium')
+    expect(knob()).not.toHaveClass('opacity-0')
+  })
+
   it('toggling default off pins the configured default, not the middle notch', async () => {
     renderDropdown({ currentEffort: '', defaultEffort: 'xhigh' })
     const slider = await screen.findByRole('slider', { name: 'Reasoning effort' })

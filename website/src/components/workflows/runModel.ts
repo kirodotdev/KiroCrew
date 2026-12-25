@@ -138,13 +138,25 @@ export function groupByPhase(events: WfEvent[]): PhaseGroup[] {
  * slot key). A run with NO session_key (UI-launched, no chat link) belongs to no
  * chat slot and is shown only in the standalone Workflows tab — never pinned to a
  * chat. This is what keeps an active run in ITS chat, not every open chat.
+ *
+ * A slot whose turns run on a linked session (a cron tab `cron-<id>` on
+ * ``cron:<id>``, a channel tab `slack_<ts>` on ``slack:<ts>``) records that key
+ * on the runs its agent starts, so pass the slot row's `linked_session_key` as
+ * `linkedSessionKey` and those runs belong to the slot too.
  */
-export function runBelongsToSlot(sessionKey: string | undefined | null, slotKey: string | undefined | null): boolean {
+export function runBelongsToSlot(
+  sessionKey: string | undefined | null,
+  slotKey: string | undefined | null,
+  linkedSessionKey?: string | null,
+): boolean {
   if (!sessionKey || !slotKey) return false
   if (sessionKey === slotKey) return true
   if (sessionKey === `dashboard:${slotKey}`) return true
   // Tolerate a leading "dashboard:" / "dashboard_" prefix on either side.
-  return normalizeRunSessionKey(sessionKey) === normalizeRunSessionKey(slotKey)
+  const key = normalizeRunSessionKey(sessionKey)
+  if (key === normalizeRunSessionKey(slotKey)) return true
+  const linked = linkedSessionKey ? normalizeRunSessionKey(linkedSessionKey) : ''
+  return !!linked && key === linked
 }
 
 /** Canonical form of a run's `session_key` — and of a slot key — for

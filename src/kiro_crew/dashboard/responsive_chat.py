@@ -7,6 +7,7 @@ keep their turn; neither this module nor a failed cancel rejects or kills them.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import uuid
@@ -28,26 +29,36 @@ from kiro_crew.dashboard.chat_delivery import (
 from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
-from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY, RESTORED_QUEUE_KEY
+from kiro_crew.dashboard.handlers.source_providers import (
+    is_host_owner_dashboard_request,
+    is_owner_dashboard_request,
+)
+from kiro_crew.dashboard.slot_queue_repository import (
+    PUT_BACK_KEY,
+    RESTORED_QUEUE_KEY,
+    SHARED_ROW_KEY,
+)
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.session_lifecycle import compaction_in_flight
 
 logger = logging.getLogger(__name__)
-#: How many put-back entries share one row: it is theirs only when they drain together.
-SHARED_ROW_KEY = "_signout_shared_row"
 
 # A responsiveness attempt is bounded separately from the running task's budget.
 # Failure leaves that task and the accepted queue entry in place.
 CANCEL_ACK_SECONDS = 1.0
 CANCEL_CALL_SECONDS = 1.5
 # A steer the running turn has not consumed by then earns the exact-owner cancel.
-# Most tool calls finish well inside it, so their result is not thrown away.
+# Most tool calls finish well inside it, so their result is not thrown away. A
+# client whose steer reaches the model at its next step (``steer_reaches_next_step``)
+# is never cancelled for it.
 STEER_GRACE_SECONDS = 3.0
 # The grace timer's clock; tests replace it with a gate they release.
 _grace_sleep = asyncio.sleep
 RECOVERY_CHARS = 16000
 RESPONSIVE_KEY = "_responsive_human"
+# When the person sent a waiting send or a steer: a merged run joins in that order.
+SENT_KEY = "_responsive_sent"
+_SEND_ORDER = itertools.count()
 # Row meta naming the queue entry whose send wrote the row. It survives a
 # restart with the transcript, so a drained restored entry reuses that row
 # instead of writing the same message twice. It grants nothing: priority and
@@ -56,9 +67,15 @@ QUEUED_ROW_META_KEY = "queuedEntryId"
 
 RESPONSE_GUIDANCE = (
     "For this turn, the person is waiting in your Bot conversation. "
-    "Start with a brief text reply to the person before calling tools: give the useful "
-    "answer when it is already known, or acknowledge their message when it needs work. "
-    "Tool checks and other substantial work follow that first reply. "
+    "They see nothing until you write, so write your first sentence to them within your "
+    "first few lines of thought. If a tool will check or find the answer this turn, the "
+    "first sentence says only what you will check, not the answer; give the answer once, "
+    "after the tools. A tool whose own instructions ask for no text before it keeps that rule. "
+    "Otherwise, give the useful answer. Do not plan tool calls, "
+    "notes, lessons or the full answer before that sentence; plan them after it. "
+    "Tool checks and other substantial work follow that first reply. After tools, do not "
+    "restate an answer you already gave; add only what is new, or one short line saying "
+    "the check changed nothing. "
     "Keep this conversation available by delegating substantial remaining work through "
     "the existing background tools when available, within the current approvals and scope. "
     "Messages sent close together read as one conversation, so one reply can cover all of "
@@ -156,6 +173,8 @@ def steer_message(slot: Any, message: str) -> str:
         **slot._steer_admissions.get(message, {}),
         **slot._steer_attachment_meta.get(message, {}),
         "steer_delivery_id": slot._steer_delivery_ids[message],
+        # Taken as it registers; the requeue moves it onto the entry (``steer_queue``).
+        SENT_KEY: next(_SEND_ORDER),
     }
     if message in slot._steer_send_ids:
         meta["sendId"] = slot._steer_send_ids[message]
@@ -396,6 +415,11 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
     if len(run) < 2:
         return None
     del slot._queue[: len(run)]
+    # Joined in the order the person sent them. Neither the queue nor the rows keep
+    # it: a steer the turn never took goes back to the head of the queue, and its row
+    # is written only once its request returns.
+    if all(isinstance(item.get(SENT_KEY), int) for item in run):
+        run.sort(key=lambda item: item[SENT_KEY])
     merged = "\n\n".join(item["content"] for item in run)
     return f"[{len(run)} queued messages merged]\n\n{merged}", run
 
@@ -591,14 +615,13 @@ def note_person_steer(request: web.Request, slot: Any, *, person: bool = True) -
 
 
 def _owner_sent(request: web.Request) -> bool:
-    """Whether this send is the OWNER's, the mark its turn needs for a crew read.
+    """Whether this send is the machine OWNER's, the mark its turn needs for a crew read.
 
-    :func:`eligible` already requires it, so this is True on every path that
-    reaches here today; it is re-read rather than assumed so the mark the turn
-    inherits is always the request's own and never a consequence of the gate's
-    ordering.
+    :func:`eligible` admits a Shared Crew teammate too, so the mark is the
+    host-owner check, re-read from the request itself: a teammate's send is
+    never an owner turn.
     """
-    return is_owner_dashboard_request(request)
+    return is_host_owner_dashboard_request(request)
 
 
 def observe_user_message(request: web.Request, message: str) -> None:
@@ -678,6 +701,7 @@ async def accept(
     )
     entry = next(item for item in slot._queue if item["id"] == qid)
     entry[RESPONSIVE_KEY] = True
+    entry[SENT_KEY] = next(_SEND_ORDER)
     entry["_responsive_protected"] = slot.turn_running or slot._turn_admission_reserved
     notify_user_input(request, slot)
     observe_user_message(request, message)
@@ -928,6 +952,11 @@ async def _grace(
     turn.grace = None
     turn.grace_steers.clear()
     if not waiting or turn.protected or turn.attempted:
+        return
+    if getattr(slot._acp_client, "steer_reaches_next_step", False) is True:
+        # The model reads the steer at its next step without the running tool
+        # being cut (a claude steer queued as a prompt), so a cancel would only
+        # throw the turn's work away.
         return
     # The unconsumed steer stays registered: the cancelled turn's teardown
     # requeues it once, as protected priority, onto its existing row.

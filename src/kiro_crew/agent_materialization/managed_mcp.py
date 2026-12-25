@@ -328,9 +328,14 @@ def _read_mcp_registry_mode() -> bool:
     try:
         # Function-local like spec_build._background_agent_model's: importing the
         # loader at module scope closes an import cycle through the config plane.
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return KiroCrewConfig.load().agent.mcp_registry_mode is True
+        return load_memo.memoized(
+            "agent.mcp_registry_mode",
+            KiroCrewConfig.load,
+            lambda c: c.agent.mcp_registry_mode is True,
+        )
     except Exception:
         # A config that cannot be loaded is not a governed declaration. Fall back
         # to the base file so a partially broken overlay still cannot flip the
@@ -747,9 +752,15 @@ def _enforce_managed_mcp_ownership(
     # comment above), the home-deriving names are dropped for this population
     # (see _HOME_DERIVING_ENV_KEYS), and KIROCREW_HOME is re-pinned to the
     # gateway's actual override afterwards so ours is the value that reaches the
-    # child.
+    # child. The pin is passed to the sanitizer too, so reading back the value the
+    # last rebuild wrote is not reported as a config declaring our namespace.
+    pins = _managed_mcp_env()
     existing_env = entry.get("env")
-    env = sanitize_spec_env(existing_env.items()) if isinstance(existing_env, dict) else {}
+    env = (
+        sanitize_spec_env(existing_env.items(), pinned=pins)
+        if isinstance(existing_env, dict)
+        else {}
+    )
     for home_key in [k for k in env if k.upper() in _HOME_DERIVING_ENV_KEYS]:
         env.pop(home_key, None)
         agent_mod.logger.warning(
@@ -765,7 +776,7 @@ def _enforce_managed_mcp_ownership(
             "_LAUNCHER_EXEC_ENV_KEYS)",
             exec_key,
         )
-    env.update(_managed_mcp_env())
+    env.update(pins)
     if env:
         entry["env"] = env
     else:

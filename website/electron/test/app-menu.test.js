@@ -97,6 +97,40 @@ test("win/linux: File menu is first with Settings… and quit", () => {
   assert.strictEqual(quit.role, "quit");
 });
 
+// #52165: Electron's quit role binds CommandOrControl+Q everywhere except
+// Windows, where its role table leaves the accelerator undefined, so File > Exit
+// had no shortcut and Ctrl+Q did nothing. The item now carries the chord itself.
+test("win/linux: File > Exit binds Ctrl+Q and the titlebar menu shows it (#52165)", () => {
+  const { serializeMenuItems } = require("../windows-menu-model");
+  const { deps } = makeDeps({ isMac: false });
+  const fileMenu = buildMenuTemplate(deps).find((i) => i.id === "file-menu");
+  const quit = fileMenu.submenu.find((i) => i.role === "quit");
+  assert.strictEqual(quit.accelerator, "CommandOrControl+Q");
+  assert.notStrictEqual(quit.registerAccelerator, false, "a real binding, not a caption");
+  // The custom titlebar reads the built MenuItem; on Windows its role default is
+  // undefined, so the caption has to come from the item's own accelerator.
+  const items = fileMenu.submenu.map((i) => ({
+    type: i.type || "normal",
+    label: i.role === "quit" ? "Exit" : i.label,
+    role: i.role,
+    accelerator: i.accelerator ?? null,
+    registerAccelerator: i.registerAccelerator ?? true,
+    getDefaultRoleAccelerator: () => undefined,
+    enabled: true,
+    checked: false,
+    visible: true,
+  }));
+  const exit = serializeMenuItems({ id: "file-menu", submenu: { items } }, true)
+    .find((i) => i.label === "Exit");
+  assert.strictEqual(exit.accelerator, "CommandOrControl+Q");
+});
+
+test("mac: Quit keeps Electron's own Cmd+Q role default", () => {
+  const { deps } = makeDeps({ isMac: true });
+  const quit = buildMenuTemplate(deps)[0].submenu.find((i) => i.role === "quit");
+  assert.deepStrictEqual(quit, { role: "quit" });
+});
+
 // Regression pin for #9824: on Windows/Linux, Ctrl is the comma key for
 // Chinese/Japanese IMEs, so a REGISTERED Settings accelerator on Ctrl+, eats the
 // comma before the IME sees it and CJK users cannot type one at all. The bare
@@ -412,3 +446,44 @@ for (const isMac of [true, false]) {
     ]);
   });
 }
+
+// Issue 29949 (G1): the native sharing entries are added only when the shell
+// wires them, start hidden, and call the injected actions.
+for (const isMac of [true, false]) {
+  const os = isMac ? "mac" : "win/linux";
+  test(`${os}: sharing items are absent unless wired`, () => {
+    const { deps } = makeDeps({ isMac });
+    assert.equal(findItem(buildMenuTemplate(deps), (i) => i.id === "cc-share"), null);
+  });
+
+  test(`${os}: wired sharing items start hidden and call their actions`, () => {
+    const { deps, calls } = makeDeps({
+      isMac,
+      shareThisComputer: () => calls.push("share"),
+      showSharingStatus: () => calls.push("status"),
+      turnOffSharing: () => calls.push("off"),
+    });
+    const template = buildMenuTemplate(deps);
+    for (const id of ["cc-separator", "cc-share", "cc-status", "cc-off"]) {
+      const item = findItem(template, (i) => i.id === id);
+      assert.ok(item, `${id} present`);
+      assert.equal(item.visible, false, `${id} starts hidden`);
+    }
+    for (const id of ["cc-share", "cc-status", "cc-off"]) findItem(template, (i) => i.id === id).click();
+    assert.deepEqual(calls, ["share", "status", "off"]);
+  });
+}
+
+test("29949: applySharingVisibility flips the live items and the separator with them", () => {
+  const { applySharingVisibility } = require("../app-menu");
+  const items = {};
+  for (const id of ["cc-separator", "cc-share", "cc-status", "cc-off"]) items[id] = { visible: false };
+  const menu = { getMenuItemById: (id) => items[id] || null };
+  applySharingVisibility(menu, { share: true, status: true, off: true });
+  assert.deepEqual(Object.values(items).map((i) => i.visible), [true, true, true, true]);
+  applySharingVisibility(menu, { share: false, status: false, off: false });
+  assert.deepEqual(Object.values(items).map((i) => i.visible), [false, false, false, false]);
+  // A menu built without the items, or no menu yet, is left alone.
+  applySharingVisibility({ getMenuItemById: () => null }, { share: true, status: true, off: true });
+  applySharingVisibility(null, { share: true, status: true, off: true });
+});

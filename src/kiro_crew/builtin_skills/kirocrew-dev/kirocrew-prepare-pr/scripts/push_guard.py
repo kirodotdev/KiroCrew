@@ -191,6 +191,13 @@ _RELOCATION_VARS = frozenset(
         "GIT_WORK_TREE",
     }
 )
+
+# Global pathspec modes.  The guard spells each path's mode in its argv
+# (``:(top)``, ``:(top,literal)``); under GIT_LITERAL_PATHSPECS that magic is
+# read as part of the name, so ``ls-files -- :(top)`` lists nothing.
+_PATHSPEC_MODE_VARS = frozenset(
+    {"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"}
+)
 # Set on every child: history as committed.  No replace ref, and no legacy
 # info/grafts file, can re-parent a commit.  The graft file named instead is a
 # path that cannot exist (a name under a device file): git then reads no graft
@@ -243,10 +250,14 @@ class _Terminated(BaseException):
 def child_env(probe=True, extra=None):
     """The environment for a git child (shared with preflight.py).
 
-    os.environ without _RELOCATION_VARS, plus _SAFETY_ENV, plus NO_PROMPT_ENV
-    for a ``probe`` child (anything that does not run user hooks or signing).
+    os.environ without _RELOCATION_VARS and _PATHSPEC_MODE_VARS, plus _SAFETY_ENV,
+    plus NO_PROMPT_ENV for a ``probe`` child (anything that does not run user hooks or signing).
     """
-    env = {k: v for k, v in os.environ.items() if k not in _RELOCATION_VARS}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in _RELOCATION_VARS and k not in _PATHSPEC_MODE_VARS
+    }
     env.update(_SAFETY_ENV)
     if probe:
         env.update(NO_PROMPT_ENV)
@@ -878,16 +889,22 @@ def _refuse_unrecorded(paths, what, git_dir, base, mode, max_ahead=DEFAULT_MAX_A
 
 
 def _display(raw):
-    """One ``-z`` path for a human: shell-quoted when plain, escaped otherwise.
+    """One ``-z`` path for a human: quoted for this platform's shells when plain, escaped otherwise.
 
     The plain form is ``:(top,literal)<path>``, which git and this script both
     read as that top-relative path from any directory; an escaped one is
-    named through its refusal's list file (``--paths-from-file``).
+    named through its refusal's list file (``--paths-from-file``). On Windows
+    the plain form is one PowerShell and cmd.exe both read, so a path neither
+    can take that way is escaped too.
     """
     text = raw.decode("utf-8", "surrogateescape")
     spec = _TOP_LITERAL + text
     if spec.isascii() and spec.isprintable():
-        return shlex.quote(spec)
+        if os.name != "nt":
+            return shlex.quote(spec)
+        quoted = _quoting.windows_word(spec)
+        if quoted:
+            return quoted
     return "{} (escaped; use the list file)".format(ascii(text))
 
 
@@ -1280,6 +1297,8 @@ def _load_owner(stem):
 _tool_argv = _load_owner("_tool_argv")
 # How --base is read, the same in every prepare-pr script.
 _base_ref = _load_owner("_base_ref")
+# How a printed command or path is quoted for the shell it is pasted into.
+_quoting = _load_owner("_review_quoting")
 _which = _tool_argv.which
 _CMD_META = _tool_argv.CMD_META
 

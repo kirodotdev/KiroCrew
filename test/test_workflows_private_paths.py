@@ -20,6 +20,9 @@ from kiro_crew.testing.wait import await_until
 from kiro_crew.workflow_memory import WorkflowScope
 from kiro_crew.workflows.service import WorkflowService
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 world = _world
 
 

@@ -226,6 +226,9 @@ class TestIncognito:
 
 
 class TestOffMode:
+    # The three builds compare byte for byte, so the [RESOURCES] advisory must
+    # read one host reading for all of them.
+    @pytest.mark.usefixtures("ample_host_resources")
     def test_off_writes_nothing_and_the_prompt_is_the_same(
         self, builder, home, receipts, monkeypatch
     ) -> None:

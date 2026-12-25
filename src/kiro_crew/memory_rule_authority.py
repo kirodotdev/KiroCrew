@@ -51,9 +51,14 @@ _Entry = TypeVar("_Entry", bound=tuple)
 def configured_mode() -> str:
     """``memory.rule_authority_order`` from the live config; the default when unreadable."""
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        raw = getattr(KiroCrewConfig.load().memory, "rule_authority_order", None)
+        raw = load_memo.memoized(
+            "memory.rule_authority_order",
+            KiroCrewConfig.load,
+            lambda c: getattr(c.memory, "rule_authority_order", None),
+        )
     except Exception:
         logger.debug("Could not read memory.rule_authority_order; using the default", exc_info=True)
         raw = None

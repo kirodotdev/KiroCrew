@@ -247,6 +247,49 @@ async def test_a_put_back_composer_send_goes_back_as_typed_with_no_second_row(
     assert _user_rows(slot) == [text]
 
 
+@pytest.mark.asyncio
+async def test_a_restart_keeps_a_put_back_under_its_one_row_until_a_person_sends_it(
+    state, slot, monkeypatch
+):
+    """The restore keeps the group and the row link and drops the sign-in hold, so
+    the entry waits as a restored card and its send writes no second row."""
+    from kiro_crew.dashboard.chat_persistence import (
+        _rehydrate_slot_from_history,
+        _save_slot_to_history,
+    )
+
+    slot.queue_append("hello", directive_user_origin=True)
+    ((msg, kwargs),) = await _drain_capturing(state, slot, monkeypatch, start)
+    monkeypatch.setattr(cr, "_run_chat", run_chat)
+    _signed_out(state, monkeypatch)
+    await run_chat(state, slot, msg, **kwargs)
+    assert slot._queue and slot._last_turn_auth_required
+    _save_slot_to_history(state, slot, closed=False)
+    del state._slots["s1"]
+    restored = _rehydrate_slot_from_history(state, "s1")
+    (entry,) = restored._queue
+    assert entry.get("_signout_put_back") and rc.row_already_written(restored, entry)
+    assert not restored._last_turn_auth_required and not entry.get("_signout_retained")
+    assert await _drain_capturing(state, restored, monkeypatch, start) == []
+    send = partial(start, required_queue_id=entry["id"])
+    ran = await _drain_capturing(state, restored, monkeypatch, send)
+    assert [m for m, _ in ran] == ["hello"] and _user_rows(restored) == ["hello"]
+
+
+def test_a_merged_put_back_group_restores_as_plain_cards(state, slot):
+    """A restored card is sent on its own, so a group sharing one row keeps no link to it."""
+    from kiro_crew.dashboard import slot_queue_repository as sqr
+
+    row = slot.append("user", "[2 queued messages merged]\n\nfirst\n\nsecond", "msg msg-u")
+    first, second = ({"id": t, "content": t, "kind": "", "_signout_put_back": "g1"} for t in "ab")
+    for entry in (first, second):
+        rc.remember_row(slot, entry, row)
+        entry[rc.SHARED_ROW_KEY] = 2
+    restored = sqr.sanitize_restored_queue(sqr.durable_queue_entries([first, second]))
+    assert [e["content"] for e in restored] == ["a", "b"]
+    assert not any("put_back" in e or "_signout_put_back" in e for e in restored)
+
+
 def test_each_member_of_a_merged_put_back_counts_as_already_written(state, slot):
     row = slot.append("user", "[2 queued messages merged]\n\nfirst\n\nsecond", "msg msg-u")
     first, second = ({"id": t, "content": t, "kind": "", "_signout_put_back": "g1"} for t in "ab")

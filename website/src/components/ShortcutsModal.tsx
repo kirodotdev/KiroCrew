@@ -20,6 +20,7 @@ import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { useKeyboardLayout } from '../hooks/useNavShortcutHint'
 import { shortcutPlatform, useShortcutBindings } from '../hooks/useKeyboardShortcuts'
 import { matchShortcutEvent } from '../lib/shortcutRegistry'
+import { isSubmitCommentsChordTaken, useSubmitCommentsChordTaken } from './submitCommentsShortcut'
 
 import { i18nT } from '../i18n/t'
 
@@ -103,6 +104,8 @@ export function groupShortcuts(group: string, macCtrl: boolean): ShortcutDef[] {
   const out: ShortcutDef[] = []
   for (const s of DEFAULT_SHORTCUTS.filter(s => s.group === group)) {
     if (!tabIndents && (s.id === 'list-indent' || s.id === 'list-outdent')) continue
+    // Bound to another action in Settings: that action has the key, so the row would name one that sends nothing.
+    if (s.id === 'submit-comments' && isSubmitCommentsChordTaken()) continue
     // When Mac user toggles back to Alt+digit, adjust the display
     if (IS_MAC && !macCtrl && s.id.startsWith('chat-') && s.ctrl) {
       out.push({ ...s, ctrl: false, alt: true })
@@ -309,6 +312,15 @@ export function shortcutsHelpText(): string {
   return shortcutsHelpChords().map(caps => caps.join(sep)).join(` ${i18nT('components.shortcutsModal.or')} `)
 }
 
+/** The chord the shortcuts reference leads with for `id`, as one display
+ *  string, or `''` when the id is unbound. In a browser host a browser-reserved
+ *  chord yields its alias, which is the one that works there. */
+export function primaryChordText(id: string): string {
+  const def = resolveShortcutDef(id)
+  if (!def) return ''
+  return displayChords(def).primary.join(IS_MAC ? '' : ' + ')
+}
+
 /**
  * Catalog KEY for each panel-toggle's display label. Kept beside the shortcut
  * display surfaces (not in the pure `panelToggleShortcuts` lib, which carries no
@@ -475,8 +487,10 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
     e.stopPropagation()
   }
 
+  const submitCommentsTaken = useSubmitCommentsChordTaken()
   const filteredGroups = useMemo(() => {
     void layout // chord glyphs follow the keyboard layout
+    void submitCommentsTaken // `groupShortcuts` leaves the row out while it is taken
     return SHORTCUT_GROUPS.map(group => {
       const entries = groupShortcuts(group, macCtrl)
       const groupName = shortcutGroupLabel(group).toLowerCase()
@@ -495,7 +509,7 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
       })
       return { group, entries: matchingEntries }
     }).filter(g => g.entries.length > 0)
-  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus])
+  }, [layout, macCtrl, normalizedQuery, queryWithoutPlus, submitCommentsTaken])
 
   const showSearchEverywhere = useMemo(() => {
     void layout

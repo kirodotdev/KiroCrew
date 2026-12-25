@@ -599,7 +599,7 @@ def test_the_socket_router_hands_the_event_to_the_action_handler(monkeypatch: An
 
     source = inspect.getsource(events)
     assert "event_type == CODE_CHANNEL_ACTION_EVENT" in source
-    assert "dispatch_code_channel_action(orch, req.payload or {}, event)" in source
+    assert "dispatch_code_channel_action(orch, payload, event)" in source
     assert events.CODE_CHANNEL_ACTION_EVENT == "code_channel_action"
 
 

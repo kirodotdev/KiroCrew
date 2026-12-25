@@ -1100,3 +1100,10 @@ async def test_lane_snapshot_counts_a_queued_resume_once_as_waiting(h) -> None:
             assert (a["queued"], a["waiting"], a["running"]) == (0, 1, 0), a
             b = snap["lanes"]["dash:b"]
             assert (b["queued"], b["waiting"], b["running"]) == (0, 0, 1), b
+
+
+def test_clamp_weight_infinite_falls_back_to_default() -> None:
+    from kiro_crew.taskq.lanes import clamp_weight
+
+    assert clamp_weight(float("inf")) == 1
+    assert clamp_weight(float("-inf"), default=3) == 3

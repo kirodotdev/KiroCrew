@@ -358,7 +358,7 @@ def _suggest_state(folders, slot, *, log=None):
     return state, rec
 
 
-def _run(state, slot, *, reply="1", enabled=True, auto_apply=False):
+def _run(state, slot, *, reply="1", enabled=True, auto_apply=False, ask_model=True):
     cfg = _cfg(enabled=enabled, auto_apply=auto_apply)
     calls: list[str] = []
 
@@ -370,7 +370,7 @@ def _run(state, slot, *, reply="1", enabled=True, auto_apply=False):
         patch.object(fs.KiroCrewConfig, "load", staticmethod(lambda: cfg)),
         patch.object(fs, "run_bg_oneliner", fake_oneliner),
     ):
-        asyncio.run(fs.maybe_suggest_folder(state, slot))
+        asyncio.run(fs.maybe_suggest_folder(state, slot, ask_model=ask_model))
     return calls
 
 
@@ -646,12 +646,26 @@ def test_disabled_by_config() -> None:
     assert slot._folder_suggested is False
 
 
-def test_project_dir_match_skips_the_model(tmp_path) -> None:
+@pytest.mark.parametrize("ask_model", [True, False])
+def test_project_dir_match_skips_the_model(tmp_path, ask_model) -> None:
     folders = [{"id": "f1", "name": "Repo", "order": 0, "project_dir": str(tmp_path)}]
     slot = _Slot(project=str(tmp_path))
     state, rec = _suggest_state(folders, slot)
-    assert _run(state, slot) == []  # no prompt built at all
+    assert _run(state, slot, ask_model=ask_model) == []  # no prompt built at all
     assert rec.sent[0][1]["folder_id"] == "f1"
+    # The card is the chat's one suggestion, so its later name asks for no second one.
+    assert _run(state, slot) == [] and len(rec.sent) == 1
+
+
+def test_a_title_with_no_topic_leaves_the_suggestion_unused() -> None:
+    """Mutation: keep the claim when no model may be asked -- red: the later call asks none."""
+    slot = _Slot(title="hi")
+    state, rec = _suggest_state(_FOLDERS, slot)
+    assert _run(state, slot, ask_model=False) == []
+    assert rec.sent == [] and slot._folder_suggested is False
+    slot.title = "Fix the render gate flake"
+    assert len(_run(state, slot)) == 1
+    assert [t for t, _ in rec.sent] == ["slot_folder_suggestion"]
 
 
 def test_manual_filing_during_the_model_call_wins() -> None:

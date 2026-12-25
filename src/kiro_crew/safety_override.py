@@ -219,6 +219,14 @@ def grant_declared_yolo(source: str = SafetyOverride._DECLARED_SOURCE) -> Activa
 
 NO_EXPIRY_TEXT = "stays on until you stop Kiro Crew"
 
+#: The reply to a whole-gateway arm refused while the policy permits ``yolo``. The
+#: refusal can be the fail-closed audit, a kept record the disk did not save, or a
+#: newer change while it was saved, and the caller cannot tell which, so it names none.
+ARM_REFUSED_TEXT = "❌ YOLO mode was not turned on. Nothing changed; try again."
+
+#: The reply to a whole-gateway arm refused while the policy does not permit ``yolo``.
+ARM_POLICY_DENIED_TEXT = "🔒 YOLO mode is disabled by your organization's policy."
+
 
 def fmt_grant_duration(secs: int) -> str:
     """Render an ad-hoc TTL for a user-facing message (e.g. "6h", "30min")."""
@@ -305,7 +313,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.safety_override_grant import (  # noqa: F401
         _bootstrap_yolo_policy,
         _capped,
+        _notify_policy_deny_listeners,
         _past_life_cap,
+        _policy_deny_listeners,
         _revoke_grants_for_policy_deny,
         _singleton,
         _singleton_lock,
@@ -313,6 +323,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _yolo_policy_permitted,
         _yolo_policy_permitted_now,
         _yolo_policy_resolved,
+        add_policy_deny_listener,
         reset_singleton,
     )
     from kiro_crew.safety_override_permits import (  # noqa: F401
@@ -332,6 +343,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
+    from kiro_crew import (  # noqa: F401
+        platform_compat,
+    )
     from kiro_crew.atomic_write import (  # noqa: F401
         atomic_write,
     )

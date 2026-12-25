@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         _MAIN_AGENT_NAME,
         AGENT_FILENAME,
         AmbiguousAgentSpecError,
+        CrewConfigUnreadable,
         ForkGovernanceUnresolved,
         _AgentSpecUnreadable,
         _atomic_json_write,
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
         default_spec_commit,
         fork_refresh,
         guide_platform,
+        heartbeat_tools,
         kiro_agents_dir_path,
         loads_user_json,
         logger,
@@ -695,7 +697,11 @@ def rebuild_agent_config(
             config, fresh_install = _load_existing_config(
                 path, gated_off=gated_off, _raw_out=base_raw_out
             )
-        except _AgentSpecUnreadable as exc:
+        except (_AgentSpecUnreadable, CrewConfigUnreadable) as exc:
+            # A config.json that cannot be read keeps the spec too: rebuilt without
+            # it, the spec would lose the user's hooks. The skip still re-filters the
+            # kept spec and runs the sibling and fork passes, so a tightened ceiling
+            # reaches what is on disk.
             return _skip_unreadable_main_spec(
                 path, exc, refresh_forks, clean=clean, wrote_out=_wrote_out, held_out=_held_out
             )
@@ -882,7 +888,7 @@ def rebuild_agent_config(
     # that interleave and is not the gate: when it cannot be taken (an on-loop
     # caller under contention) the re-check still runs and the write proceeds
     # unserialized, because refusing would leave a fresh install with no spec.
-    unreadable: _AgentSpecUnreadable | None = None
+    unreadable: _AgentSpecUnreadable | CrewConfigUnreadable | None = None
     with contextlib.ExitStack() as spec_lock:
         try:
             spec_lock.enter_context(agents_spec_lock(kiro_agents_dir_path()))
@@ -919,10 +925,11 @@ def rebuild_agent_config(
                 },
                 unused_own=mcp_sources.unused_own_entries(config, sources, mounted),
             )
-        except _AgentSpecUnreadable as exc:
+        except (_AgentSpecUnreadable, CrewConfigUnreadable) as exc:
             # The commit re-reads the spec inside its write lock
-            # (``mcp_aliases._durable_tool_aliases``); a failure there is the same
-            # unreadable file, found later, and nothing was written yet. The skip
+            # (``mcp_aliases._durable_tool_aliases``) and the crew config for an
+            # operator OAuth client; a failure there is the same unreadable file,
+            # found later, and nothing was written yet. The skip
             # runs once the agent-spec lock is released, because it still writes
             # the sibling specs.
             unreadable = exc
@@ -1396,9 +1403,9 @@ def _install_aim_capabilities() -> None:
 def _install_heartbeat_agent() -> None:
     """Generate and install the kirocrew-heartbeat agent config.
 
-    A dedicated agent for HeartbeatService.  Minimal MCP surface: the default
-    spec's ``kirocrew-core`` entry (learn/spawn list and status, artifact
-    reads, local_knowledge_search) plus the default-spec servers behind the
+    A dedicated agent for HeartbeatService.  Minimal MCP surface: the callable
+    reads of the default spec's ``kirocrew-core`` entry
+    (``heartbeat_tools.heartbeat_tool_refs``) plus the default-spec servers behind the
     edition's ``heartbeat_safe_tools()`` pins (none on a standalone install).  Tool approval is enforced gateway-side by
     ``_heartbeat_approval``'s read-only allowlist regardless; the per-agent MCP narrowing here
     keeps cold-start cost low and reduces the surface the gateway has to
@@ -1431,7 +1438,7 @@ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
     # resolved command + skill-paths match the main agent (write-denied
     # commands and security still come from bundled hooks). Strip the main
     # agent's ``--include-tools``/``--include-tool-tags``/``--exclude-tools``
-    # filters so all read tools surface to the heartbeat agent — security is
+    # filters so every read ``tools`` names below is served — security is
     # enforced gateway-side by ``_heartbeat_approval``'s read-only
     # allowlist, not by per-agent MCP filtering. Read through the
     # capped reader: a refused main spec degrades as absent, but with an
@@ -1468,7 +1475,7 @@ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
         # Build from the servers actually resolved so we never reference a
         # tool namespace without a matching mcpServers entry — the
         # rebuild_agent_config flow may run before either main entry exists.
-        "tools": [f"@{name}" for name in mcp],
+        "tools": heartbeat_tools.heartbeat_tool_refs(mcp),
     }
 
     _atomic_json_write(path, config)

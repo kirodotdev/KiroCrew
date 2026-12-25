@@ -54,7 +54,8 @@ def test_config_fallback_follows_the_ceiling_pin(
         effective = hooks.effective_denied_regexes_from_config()
     assert calls, "the fallback branch did not run"
     assert (PATTERN in effective) is pinned
-    assert set(security.BUILTIN_DENY_PATTERNS) <= set(effective)
+    # The fallback is the default: every built-in row ships off.
+    assert not set(security.BUILTIN_DENY_PATTERNS) & set(effective)
 
 
 def test_pin_resolution_failure_keeps_the_default_set(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,8 +64,8 @@ def test_pin_resolution_failure_keeps_the_default_set(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(denied_rules, "pinned_builtin_command_ids", _raise)
     defaults = denied_rules.default_effective_denied()
-    assert list(defaults) == list(
-        security.compute_effective_denied(security.BUILTIN_DENIED_RULES, (), False, (), ())
-    )
+    # No pin resolves and no built-in row ships on, so the default is empty.
+    assert list(defaults) == []
+    # With no set at all, ``is_denied`` still judges every catalog row.
     assert security.is_denied("rm -rf /") is not None
     assert security.is_denied(COMMAND) is None

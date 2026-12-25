@@ -165,6 +165,7 @@ from kiro_crew.session_storage_parts.store_inventory import (  # noqa: F401
     _scan_raw_uncached,
     _scan_started,
     _scan_units,
+    _ScanCacheEntry,
     _store_scan,
     _unit_paths,
     cotenant_sids,

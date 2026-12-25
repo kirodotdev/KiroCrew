@@ -20,11 +20,17 @@ that page; it does not tell them to edit `kirocrew.json` or run `jq`/`sed` on it
 1. Add the server to the **agent's own** config, not just the Kiro global.
 2. Mount it by adding its `@ref` to `tools`.
 3. Start a session — nothing useful is *printed*.
-4. For a custom server, click **Authorize** on the banner Kiro Crew raises in
-   chat. For a curated provider such as Miro, use its Connections card or the
-   MCP table's **Sign in** action instead.
-5. Complete the browser flow, then **drain the warm pool** and start a fresh
-   session — a new chat alone can reuse a pre-authentication process.
+4. Sign it in from the place its row on **MCP Servers** points to: the row's
+   **Sign in**, a card under **Settings → Connections** for a provider listed
+   there, or, when the row offers neither, a Kiro Agent chat: send a message
+   that names the server and click **Authorize** on the banner Kiro Crew
+   raises. The full table of what each row state means is in
+   [Troubleshooting: a remote MCP server shows "Not verified"](../../src/kiro_crew/docs/troubleshooting.md#a-remote-mcp-server-shows-not-verified).
+5. Complete the browser flow. After an in-chat sign-in, try the tools again in
+   that same chat: on Kiro Agent the sign-in resets the server in that session.
+   After a sign-in from the Connections card or the MCP table, check in a new
+   chat. If the tools are still missing, see
+   [Tools register only in a fresh session](#tools-register-only-in-a-fresh-session).
 
 If the browser step fails closed with a "credential or exfiltration pattern"
 error, the provider's authorization host is not on Kiro Crew's recognized set
@@ -138,30 +144,31 @@ configured, and chat behaves as though it does not exist. It is neither broken
 nor a typo — it is `includeMcpJson: false` doing exactly what it is pinned to
 do. The fix is to add the server under **MCP Servers**, or, by hand, the previous section: put the server in the **agent
 file** (`kirocrew.json`) and add the `@miro` ref to `tools`.
-Once the agent can see the entry, the next session start runs OAuth for it.
+Once the agent can see the entry, the next session start detects that it needs a
+sign-in.
 
 ## Authenticate it
 
-With the server configured and granted, **start a session** — that is the whole
-trigger. The harness (kiro-cli, or the KAS engine on the default KAS backend)
-connects to the server, is met with a `401`, and runs OAuth itself
+With the server configured and granted, **start a session**. The KAS engine
+connects to the server, is met with a `401`, and records that it needs a sign-in
 ([../architecture/design-notes/mcp-oauth-ownership.md](../architecture/design-notes/mcp-oauth-ownership.md),
-"Path A"). There is no command to type: the harness owns the OAuth chain end to
-end, and Kiro Crew's only view of it is the one-directional `_kiro.dev/*`
-notifications.
+"Path A"). It does not start OAuth while the session starts: send a message that
+names the server, and the engine runs the OAuth flow itself. Kiro Crew's only view
+of that flow is the engine's notifications. A server whose sign-in Kiro Crew holds
+is the exception: it is signed in from its row, never in chat.
 
 **The authorization URL is never printed into the transcript as text**, so a
 session that comes up with no visible mention of the server is not a silent
-failure. kiro-cli hands the URL to Kiro Crew over the ACP notification
-`_kiro.dev/mcp/oauth_request` (KAS sends `_kiro/openExternalUrl`, which Kiro
-Crew maps to the same request)
+failure. The engine hands the URL to Kiro Crew over `_kiro/openExternalUrl`,
+which Kiro Crew maps to the same request as the ACP notification
+`_kiro.dev/mcp/oauth_request`
 ([../reference/kiro-cli/acp.md](../reference/kiro-cli/acp.md), "MCP server
 events"), and Kiro Crew renders it as an **inline banner** in chat — a lock
 icon, `miro requires authentication.`, and an **Authorize** link that opens the
 provider (`dashboard/chat_turn/mcp_session._emit_mcp_oauth_request`, rendered by
-`McpOAuthBanner`). Requests kiro-cli buffered while bringing MCP servers up are
-flushed into the transcript at session init, so the banner also appears on a
-fresh session with nothing typed.
+`McpOAuthBanner`). Requests the engine buffered while bringing MCP servers up
+are flushed into the transcript at session init. On Kiro Agent, a server the
+engine signs in to gets its banner when a message names it.
 
 Two dashboard surfaces start the same sign-in outside chat:
 
@@ -215,11 +222,16 @@ server an agent or a session added, or one of yours whose URL was changed
 outside the dashboard, keeps the chat guidance until you save it again from the
 dashboard.
 
-A server whose own `oauth` block names a `clientSecret` cannot sign in on the
-Kiro Agent harness: Kiro Crew never sends a client secret to it. Its row reads
-**Sign-in unavailable** and says so. A new chat on Kiro Agent says the same in a
-notice that stays at the top of the chat. A server at the url of a vendor that has
-not admitted Kiro yet (Figma, Canva, Dropbox and Square, which the Connections page
+A server whose own `oauth` block names a `clientSecret` reaches only a Kiro
+Agent engine that takes client secrets (one that announces
+`mcpOAuthClientSecret`, with MCP sign-in saving on): Kiro Crew then hands the
+secret to it directly and never writes it into the engine's config. An engine
+that does not take them cannot sign in to it. The row cannot tell which engine a
+chat gets, so it reads **Sign-in unavailable** and says so, and a new chat on an
+engine that does not take secrets says the same in a notice that stays at the
+top of the chat. Saving the secret on the server's row (below) keeps it out of
+`mcp.json`. A server at the url of a vendor that has
+not admitted Kiro yet (Canva, Dropbox and Square, which the Connections page
 hides) reads **Sign-in unavailable** on Kiro Agent too, with a line naming the
 vendor, unless its `oauth` block names a `clientId` of your own.
 
@@ -228,9 +240,26 @@ On Kiro Agent, an `oauth` block may also set `mode` (`"browser"`, `"enterprise"`
 its version takes them: `enterprise` and `auto` from engine 0.66.109,
 `client-credentials` and `issuer` from 0.66.149. An older engine gets the block
 without them and signs in as before. A `client-credentials` server needs
-`clientId` and `issuer`, and its client secret in `clientSecret`, which reaches an
-engine that takes client secrets. When the engine reports that the server has no
-secret, a chat says so. An `enterprise` or
+`clientId` and `issuer`, and a client secret, which reaches an engine that takes
+client secrets. Enter the secret on the server's row on the **MCP Servers** page:
+the row of any remote server whose `oauth` block names a `clientId` has a
+**Client secret** line with a masked field. While no secret is saved, the line
+reads "optional, for a confidential client": a public client (PKCE, no secret)
+needs none. A `client-credentials` server always needs one, so its line reads
+"not set". Kiro Crew keeps the secret in its
+encrypted MCP sign-in vault, never in `mcp.json`, and never shows it again; the
+row says only whether one is saved, and **Remove** deletes it. A new chat hands
+it to the engine, and so does a new Bot session on Kiro Agent. The field is
+there only while MCP sign-in saving is on (`agent.kas_persist_mcp_sign_in`);
+otherwise the line says that no session would use a saved secret. A server that
+an agent declares in its own spec has no row: put its secret in that agent's
+`oauth.clientSecret`. A `clientSecret` in the server's own `oauth` block still works
+and wins over a saved one; the row then says the secret comes from the server's
+config. When the authorization server refuses the server's OAuth client while
+Kiro Crew holds no secret for it, a chat says so, with a link to that row: if it
+is a confidential client, add its secret there; otherwise check that the client
+is allowed this sign-in flow. For a `client-credentials` server the chat says
+plainly that it needs a client secret. An `enterprise` or
 `auto` server waits for your organization's sign-in, which a Kiro Crew chat
 cannot start yet; the chat says so, and removing `mode` signs in to the server
 directly.
@@ -409,31 +438,32 @@ reads it in either spelling). kiro-cli's `oauth` block also accepts
 the secret is presented at the token endpoint (a **confidential** client) — and
 `redirectUri`, which pins the loopback listener's host (`127.0.0.1` or
 `localhost`), port and path so it matches a redirect URI registered in a vendor
-console. Neither of those two is settable through `POST /api/mcp/custom`, and
-you should not hand-write them into a custom entry either: a secret written
-there sits in plaintext in a file the agent can read, with nothing owning its
-lifecycle. The supported path for a confidential pre-registered client is a
+console. Neither of those two is settable through `POST /api/mcp/custom`.
+Avoid hand-writing a `clientSecret` into an entry: it sits in plaintext in a
+file the agent can read. For a server you added yourself, enter the secret on
+its MCP Servers row instead (above), which keeps it in the encrypted MCP sign-in
+vault for chats on Kiro Agent; a `clientSecret` in the entry still wins over it.
+For a provider in the registry, the supported path is a
 **Connections registry provider** with `auth.mode: "preregistered"` — the
 operator enters the client under **Settings → Connections**, the secret goes to
 the encrypted vault, and Kiro Crew writes all three fields into the emitted
 spec itself (see
 [../system-specs/modules/connections.md](../system-specs/modules/connections.md),
 "Pre-registered OAuth clients", and the runbooks under
-[oauth-app-registration/](oauth-app-registration/README.md)). A provider that is
-not in the registry and cannot accept a public PKCE client is not configurable
-here.
+[oauth-app-registration/](oauth-app-registration/README.md)).
 
 ## Tools register only in a fresh session
 
-A newly authenticated MCP server's tools become available only in a **new
-session**. Kiro Crew keeps a **warm session pool**, and a running `kiro-cli acp`
-subprocess caches its tokens and tool list **in memory** — the file on disk
-changing does not reach a session that is already alive
-([../reference/kiro-cli/mcp/oauth-token-storage.md](../reference/kiro-cli/mcp/oauth-token-storage.md),
-caveats 2 and 5). So after authenticating:
+On KAS, a sign-in started from a chat resets that server in the same session
+(`_kiro/mcp/resetServer` with OAuth), so its tools usually appear without a new
+chat. If they stay missing after authenticating:
 
 1. **Drain the warm pool, or restart the gateway.** Do this *first*.
 2. **Then** start a fresh chat / session.
+
+With MCP sign-in saving off (`agent.kas_persist_mcp_sign_in`), a grant the
+engine holds only in memory does not survive a drain or restart: use the chat
+you authorized from instead, or sign in again in the fresh one.
 
 **A new chat on its own is not enough, and this is the step that looks like the
 sign-in failed.** "New session" does not imply "new process": a new session

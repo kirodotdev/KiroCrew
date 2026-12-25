@@ -3,7 +3,8 @@ answers a local slash command before a session is claimed): /workflow, /agent an
 backend a slash command would run on, the refusal of a slash command the dashboard does not
 offer, the answer to a slash command no channel can take, and the answer to a /compact the
 session did not compact for (``_turn_compact_command``), with the mark a /compact carries while
-it runs (``_begin_compact_command``)."""
+it runs (``_begin_compact_command``) and the wait a Stop press gives it
+(``compact_command_stop_wait``)."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from kiro_crew.autonudge import FINISHED_LOOP_REASONS, reason_in
 from kiro_crew.autonudge_authz import normalize_banner
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
+    _SYNTHETIC_RECOVERY_MSGS,
     _append_compaction_notice,
     is_harness_slash_command,
     parse_workflow_command,
@@ -82,7 +84,6 @@ if TYPE_CHECKING:
         COMPACT_FRESH_SESSION_NOTICE,
         COMPACT_REPLAY_PENDING_NOTICE,
     )
-    from kiro_crew.dashboard.chat_turn.regenerate_swap import note_regenerate_reply
     from kiro_crew.dashboard.chat_turn.segment_flush import (
         _append_command_reply,
         _cleared_segment_text,
@@ -556,14 +557,7 @@ def _refuse_blocked_slash(turn) -> None:
     )
     # Recorded like every command answer: a Regenerate of this command
     # replaces its previous reply with this row (``regenerate_swap``).
-    note_regenerate_reply(
-        slot,
-        slot.append(
-            "assistant",
-            f"Warning: `{first_word}` is not available in the dashboard.",
-            "msg msg-a",
-        ),
-    )
+    _append_command_reply(slot, f"Warning: `{first_word}` is not available in the dashboard.")
     state.push_slots_update()
 
 
@@ -615,9 +609,13 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # continuation carries _synthetic_payload, but a user who types the marker
     # verbatim is ordinary speech and must not inflate the depth a gate hook
     # sees (would let a spoofed message drive the hook's self-limit).
+    # The runner's own continuation (no reply, a compaction, a leaked budget line)
+    # is the rest of the turn it continues, not a turn between two others: resetting
+    # either count below, it would let a hook or a refusing handle run past its cap.
+    _continues_a_turn = _synthetic_payload and message in _SYNTHETIC_RECOVERY_MSGS
     if _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX):
         slot._hook_continuation_depth += 1
-    else:
+    elif not _continues_a_turn:
         slot._hook_continuation_depth = 0
     # The same run count for refusal recoveries, on the same provenance gate: it
     # bounds the recoveries owed for the transport's own refusals
@@ -630,7 +628,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # over the slot's whole life.
     if _synthetic_payload and message.startswith(REFUSAL_RECOVERY_PREFIX):
         slot._refusal_recovery_depth += 1
-    elif not (_synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)):
+    elif not _continues_a_turn and not (
+        _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)
+    ):
         slot._refusal_recovery_depth = 0
     # Runner-authored continuations are orchestration, not user input, and the
     # post-fan-out synthesis prompt is one too: never mirror either to linked
@@ -648,8 +648,11 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # hand-off entry reaches the model as the text it is, whatever it opens with.
     first_word = message.split()[0] if message.strip() and not _commands_off else ""
     turn.first_word = first_word
-    _cfg_agent = KiroCrewConfig.load().agent
-    _is_cc_provider = is_claude_code(_cfg_agent.provider)
+    from kiro_crew.config import load_memo
+
+    _is_cc_provider = is_claude_code(
+        load_memo.memoized("agent.provider", KiroCrewConfig.load, lambda cfg: cfg.agent.provider)
+    )
     # Named rather than inlined so the quick-prompt exception is one testable rule
     # instead of a condition only reachable by driving the whole of _run_chat: a macro
     # must NOT be forwarded to the harness as a command.
@@ -868,15 +871,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
         except Exception:
             prompts = []
         if not prompts:
-            note_regenerate_reply(
-                slot,
-                slot.append(
-                    "assistant",
-                    "No prompts found. Create prompts in `~/.kiro/prompts/` "
-                    "(or `~/.kiro/crew/prompts/`).",
-                    "msg msg-a",
-                ),
-            )
+            where = "`~/.kiro/prompts/`"
+            if project_dir is not None:
+                where += ", or in this project's `.kiro/prompts/`"
+            _append_command_reply(slot, f"No prompts found. Create prompts in {where}.")
             sel().log_tool_invocation(
                 session_key="",
                 agent=slot.agent or "kirocrew",
@@ -995,18 +993,11 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 metadata={"backend": _compact_unsupported, "slot": slot.key},
             )
             # The shared three-arm reply, not a sentence of this surface's own.
-            # An inline copy here said the harness self-manages for EVERY backend
-            # outside ``ACP_BACKENDS_COMPACT``, which is true of one of them --
-            # and this is the dashboard, where the claim is most visible. The
-            # markdown register matches what that helper already emits.
-            note_regenerate_reply(
-                slot,
-                slot.append(
-                    "assistant",
-                    compact_unsupported_reply(_compact_unsupported),
-                    "msg msg-a",
-                ),
-            )
+            # The harness self-manages for only one backend outside
+            # ``ACP_BACKENDS_COMPACT``, and this is the dashboard, where a wrong
+            # claim is most visible. The markdown register matches what that
+            # helper emits.
+            _append_command_reply(slot, compact_unsupported_reply(_compact_unsupported))
             state.push_slots_update()
             return _Flow.END
 
@@ -1162,6 +1153,20 @@ def _begin_compact_command(turn: _ChatTurn) -> None:
         )
 
 
+def compact_command_stop_wait(state: Any, slot: Any, *, pressed: bool) -> dict[str, Any]:
+    """The ``stop_turn`` keywords for a Stop on *slot*'s turn (soft-stop.md, "The budget").
+
+    On KAS, a typed /compact acknowledges a cancel only when its summary call
+    returns, which can outlast the soft-stop budget, and the hard reset at the end
+    of that budget restarts the session. The Stop button's press (*pressed*) waits
+    for the ack up to the session's compaction wait budget instead; its second
+    press still kills. Any other turn or caller keeps the soft-stop budget.
+    """
+    if pressed and getattr(slot, "_compact_command_turn", False) is True:
+        return {"ack_budget": state.sessions.compact_wait_budget_secs()}
+    return {}
+
+
 async def _turn_compact_command(turn: _ChatTurn) -> None:
     """Answer a /compact the session did not compact for."""
     client = turn.client
@@ -1181,6 +1186,10 @@ async def _turn_compact_command(turn: _ChatTurn) -> None:
         # upstream.
         slot.purge_chunks()
         _drop_wire_tail(turn)
+        # Imported here: this function runs on chat_runner's globals.
+        from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+        _live_stream.drop(state, slot.key)
         turn.assistant_text = _cleared_segment_text(slot)
         turn._produced_visible_output = True
         await _send_chat_done(state, slot, continuing=True, ends_turn=False)

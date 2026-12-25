@@ -173,7 +173,7 @@ async def _polling_loop(self: TelegramClient) -> None:
             # Deduped in _notify_status: only an actual unhealthy→healthy
             # transition (incl. recovery from an offline boot) fires.
             self._notify_status(True, "")
-            attempt = 0  # reset on success
+            attempt = 0
             for update in updates:
                 # Guard EACH update on its own. A malformed envelope that makes
                 # ``_dispatch`` raise (``_build_inbound`` reads ``message.from``

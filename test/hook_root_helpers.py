@@ -84,3 +84,16 @@ def hook_plant_root_fixture(_floor_monkeypatch: pytest.MonkeyPatch) -> Iterator[
 def admitted_tmp_path_fixture(hook_plant_root: Path) -> Path:
     """The importing module's ``tmp_path``: this test's admitted hook plant root."""
     return hook_plant_root
+
+
+@pytest.fixture(autouse=True, name="no_git_bash")
+def no_git_bash_fixture(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Write each ``.sh`` hook as on a Windows machine without Git for Windows' bash.
+
+    On Windows the merge hands a ``.sh`` script to Git for Windows' bash when one is in its
+    install folder, so the command it writes depends on the machine. A module that pins
+    what the merge keeps, not that command, imports this fixture so its spec holds the same
+    command on every host; ``test_kiro_hooks_shell_command.py`` pins the command itself.
+    It changes nothing on macOS or Linux.
+    """
+    _floor_monkeypatch.setattr(kiro_hooks, "_windows_bash_prefix", lambda: None)

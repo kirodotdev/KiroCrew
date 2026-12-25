@@ -249,12 +249,27 @@ def test_the_gateway_builds_its_ingress_from_the_relay_switch() -> None:
     """The dashboard app's ingress is switched by ``tunnel.relay_enabled``, nothing else.
 
     Only the JSON boolean ``true`` reads as on, and an LTS build ignores that
-    local switch with the rest of the ``tunnel`` control.
+    local switch with the rest of the ``tunnel`` control. The gateway builds it
+    through ``install_relay_ingress`` alone, which also publishes it at app build.
     """
-    tree = ast.parse(Path(inspect.getfile(dashboard_server)).read_text(encoding="utf-8"))
+    from kiro_crew.dashboard.kiro_relay import ingress as ingress_mod
+
+    server_tree = ast.parse(Path(inspect.getfile(dashboard_server)).read_text(encoding="utf-8"))
+    names = [
+        node.func.id
+        for node in ast.walk(server_tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    ]
+    assert names.count("RelayIngress") == 0 and names.count("install_relay_ingress") == 1
+    tree = ast.parse(Path(inspect.getfile(ingress_mod)).read_text(encoding="utf-8"))
+    (install,) = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name == "install_relay_ingress"
+    ]
     calls = [
         node
-        for node in ast.walk(tree)
+        for node in ast.walk(install)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id == "RelayIngress"
@@ -263,10 +278,15 @@ def test_the_gateway_builds_its_ingress_from_the_relay_switch() -> None:
     (enabled,) = [kw.value for kw in calls[0].keywords if kw.arg == "enabled"]
     # The switch's rule, the JSON boolean ``true`` and the LTS lock, is
     # ``edition_locks.relay_selected``; test_relay_client_selection pins it.
-    assert ast.unparse(enabled) == "relay_selected(_cfg)"
+    (selected,) = [
+        n.value
+        for n in ast.walk(install)
+        if isinstance(n, ast.Assign) and [ast.unparse(t) for t in n.targets] == ["selected"]
+    ]
+    assert ast.unparse(enabled) == "selected" and ast.unparse(selected) == "relay_selected(cfg)"
     # The relayed-email labels, read once at start; display only.
     (domains,) = [kw.value for kw in calls[0].keywords if kw.arg == "handle_email_domains"]
-    assert ast.unparse(domains) == "_cfg.tunnel.relay_handle_email_domains"
+    assert ast.unparse(domains) == "cfg.tunnel.relay_handle_email_domains"
 
 
 # The stamp: the relay's own value always wins

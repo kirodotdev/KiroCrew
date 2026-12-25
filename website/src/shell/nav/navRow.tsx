@@ -250,7 +250,7 @@ export function NavBadge({ navId, collapsed, appBadges, runState, permissionsWai
 /** Exported for `capture/nav-badge-chord.tsx`, which measures the row's
  *  right-edge geometry in a real browser — the one check that can see the
  *  badge-over-chord overlap this row's unit tests can only pin structurally
- *  (happy-dom computes no layout). Same seam `UpdateOverlay` is exported on. */
+ *  (happy-dom computes no layout). */
 /** What can move the rail's rows (their order and the rail's width), as one
  *  string. A row's layout glide measures the row only when this changes, not on
  *  every render: the shell re-renders the rail many times while a page opens,

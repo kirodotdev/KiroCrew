@@ -97,6 +97,24 @@ async def test_an_owner_reads_a_bound_slots_news_and_booleans(state, preview, wo
 
 
 @pytest.mark.asyncio
+async def test_both_reads_carry_the_deliverables(state, preview, worker_routes):
+    slot = await _bound(state)
+    status, body = await _report(
+        slot, {"status": "progress", "summary": "shot", "deliverables": ["/tmp/shots/a.png"]}
+    )
+    assert status == 200, body
+    status, read = await _call(state, "GET", f"/api/chat/slots/{slot}/work-item")
+    assert status == 200, read
+    status, pulled = await _pull(state, _hint(slot))
+    assert status == 200, pulled
+    copy = pulled["items"]["it_0000abcd"]["change"]["work_item"]
+    for item in (read["work_item"], copy):
+        assert [(r["seq"], r["ref"]) for r in item.get("deliverables", [])] == [
+            (1, "/tmp/shots/a.png")
+        ]
+
+
+@pytest.mark.asyncio
 async def test_a_reply_over_the_byte_budget_flags_more(state, preview, worker_routes, monkeypatch):
     slot = await _bound(state)
     await _report(slot, {"status": "progress", "summary": "going"})

@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowLeftToLine, PanelLeft } from 'lucide-react'
+import { ArrowLeftToLine, ChevronRight, PanelLeft } from 'lucide-react'
 import { GithubIcon, DiscordIcon } from '../../components/BrandIcon'
 import type { getThemeBranding } from '../../themeBranding'
 import { i18nT } from '../../i18n/t'
@@ -166,6 +166,89 @@ export function RailBrandToggle({ effectiveCollapsed, toggleNav, avatar, brandin
         </OverlayPortal>}
       </button>
     </div>
+  )
+}
+
+/** A rail section's header (the Bots and Apps sections) as its own disclosure.
+ *  It ends with the glyph the sessions sidebar's "Older Sessions" header ends
+ *  with, a chevron that rotates rather than swapping for a second one. Written
+ *  out here: that sidebar's DisclosureChevron is one of its owners, which
+ *  nothing outside the sidebar imports. The name is the label alone, as on
+ *  `NavToggle`, so a mark beside it never changes what the header is called;
+ *  the mark and any count are its description instead, which a screen reader
+ *  still reads although a button's own content is not exposed. */
+export function RailSectionToggle({ label, open, onToggle, testId, title, marked = false, badge }: {
+  label: string
+  open: boolean
+  onToggle: () => void
+  testId: string
+  /** The full label, for a locale whose label the header clips. */
+  title?: string
+  /** A row the section has put away carries an update or attention mark. */
+  marked?: boolean
+  /** A count a put-away row would show, such as Discover's updates count. */
+  badge?: ReactNode
+}) {
+  const marksId = useId()
+  const hasMarks = marked || badge !== undefined
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      onClick={onToggle}
+      aria-expanded={open}
+      aria-label={label}
+      aria-describedby={hasMarks ? marksId : undefined}
+      className="nav-section flex items-center justify-between gap-1 w-full pl-3 pr-1 pt-3 pb-1 bg-transparent border-none cursor-pointer"
+    >
+      <span title={title} className="text-[13px] font-medium text-muted whitespace-nowrap overflow-hidden">
+        {label}
+      </span>
+      {hasMarks && (
+        <span id={marksId} className="ml-auto flex items-center gap-1.5 shrink-0">
+          {marked && (
+            <span
+              role="status"
+              aria-label={i18nT('app.app_rail_hidden_marks')}
+              title={i18nT('app.app_rail_hidden_marks')}
+              data-testid={`${testId}-hidden-marks`}
+              className="shrink-0 w-2 h-2 rounded-full bg-accent"
+            />
+          )}
+          {badge}
+        </span>
+      )}
+      <ChevronRight size={14} className={`shrink-0 text-muted transition-transform duration-200 ${open ? 'rotate-90' : ''}`} />
+    </button>
+  )
+}
+
+/** The rows under a `RailSectionToggle`. Opening, they fade in only once their
+ *  space is open, so nothing needs a clip and a focus ring is never cut at
+ *  rest; folding, they are clipped while they shrink. */
+export function RailSectionRows({ open, className, children }: { open: boolean; className: string; children: ReactNode }) {
+  return (
+    <AnimatePresence initial={false}>
+      {open && (
+        <motion.div
+          key="rows"
+          initial={{ height: 0, opacity: 0 }}
+          animate={{
+            height: 'auto',
+            opacity: 1,
+            overflow: 'visible',
+            transition: {
+              height: { duration: 0.15, ease: [0.16, 1, 0.3, 1] },
+              opacity: { duration: 0.1, delay: 0.1 },
+            },
+          }}
+          exit={{ height: 0, opacity: 0, overflow: 'hidden', transition: { duration: 0.15, ease: [0.16, 1, 0.3, 1] } }}
+          className={className}
+        >
+          {children}
+        </motion.div>
+      )}
+    </AnimatePresence>
   )
 }
 

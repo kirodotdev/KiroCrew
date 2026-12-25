@@ -22,6 +22,12 @@ Three shapes are refused, and nothing else:
   same-named program in the trusted system directories
   (:func:`platform_compat.trusted_system_bin`). ``head`` found at
   ``~/.local/bin/head`` while ``/usr/bin/head`` exists is the reported attack.
+  One shadow is judged as a name no approval has identified instead, on any
+  POSIX host: a resolution onto another VERSION of the same program in a
+  trusted directory (the name plus a version suffix) through a chain only root
+  can change (:func:`platform_compat._is_root_owned_path`), such as a root-owned
+  ``/usr/local/bin/python3 -> /usr/bin/python3.12``. A different program
+  (``grep -> rg``) stays a shadow.
 * **A resolution inside a tree the agent writes** -- the project checkout, the
   LLM workspace root (:func:`github_runner.agent_writable_roots`), or a
   project-local tool directory (``.venv/bin``, ``node_modules/.bin``). No
@@ -125,6 +131,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shlex
 import shutil
 import threading
@@ -202,6 +209,7 @@ from kiro_crew.name_grant_tables import (  # noqa: F401
     _WINDOWS_EXPANDING_CHARS,
     _WINDOWS_INERT_BUILTINS,
     _WINDOWS_RUNNABLE_EXTENSIONS,
+    _WSL_DISTRIBUTION_LAUNCHERS,
     MODELLED_WINDOWS_SHELL,
     _inherited_preload,
 )
@@ -861,7 +869,7 @@ def _program_refusal(
             f"{name} runs a program named in its own arguments, which this check "
             "cannot identify from the command line",
         )
-    if not as_interpreter and windows and _program_key(name) in _WINDOWS_DISPATCHERS:
+    if not as_interpreter and windows and _is_windows_dispatcher(_program_key(name)):
         return Refusal(
             DISPATCHER,
             f"{name} runs a program named in its own arguments, which this check "
@@ -1003,10 +1011,30 @@ def _program_refusal(
         # walks. So a store copy is never silently vouched for and never offered for a
         # pin -- the refusal names the resolved store path so the person reading the
         # approval card sees exactly which file is shadowing the system program.
-        return Refusal(
-            SHADOWED,
-            f"{name} resolves to {real}, which shadows the system program at {system}",
-        )
+        #
+        # The one shadow that falls through to the pin below, on any POSIX host, is
+        # another VERSION of the same program in a trusted directory, reached through
+        # a chain only root can change: the gateway image's root-owned
+        # `/usr/local/bin/python3 -> /usr/bin/python3.12` ahead of the distro's
+        # `/usr/bin/python3`. Every directory the link and its hops sit in, and the
+        # target, are root's alone, so the mapping is the administrator's choice
+        # rather than a plant. The target has to be the name plus a version suffix,
+        # because the read-only and argument policies judge the program by the name
+        # as written: a root-owned `grep -> /usr/bin/rg` would have `grep`'s rules
+        # approve `rg --pre`, which runs a program. It is still never vouched for
+        # silently: a person's approval has to identify the file once.
+        target = os.path.basename(real)
+        if (
+            windows
+            or not target.startswith(name)
+            or not re.fullmatch(r"\.?\d+(\.\d+)*", target[len(name) :])
+            or not _is_trusted_system_file(target, real)
+            or not platform_compat._is_root_owned_path(found)
+        ):
+            return Refusal(
+                SHADOWED,
+                f"{name} resolves to {real}, which shadows the system program at {system}",
+            )
     dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
     if dispatched is not None:
         return dispatched
@@ -1037,13 +1065,85 @@ def _dispatcher_target_refusal(name: str, real: str, as_interpreter: bool) -> Re
         # a command line, which is the distinction the caller already draws.
         return None
     key = _program_key(real)
-    if key in _DISPATCHERS or (_model_is_windows() and key in _WINDOWS_DISPATCHERS):
+    if key in _DISPATCHERS or (_model_is_windows() and _is_windows_dispatcher(key)):
         return Refusal(
             DISPATCHER,
             f"{name} resolves to a program that runs whatever its arguments name, "
             "which this check cannot identify from the command line",
         )
     return None
+
+
+#: Where Windows records each registered WSL distribution, one subkey per
+#: distribution, under HKEY_CURRENT_USER.
+_LXSS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Lxss"
+
+
+def _is_windows_dispatcher(key: str) -> bool:
+    """Whether the Windows program matched under *key* runs a program its arguments name."""
+
+    return key in _WINDOWS_DISPATCHERS or key in _wsl_launcher_keys()
+
+
+def _wsl_launcher_keys() -> frozenset[str]:
+    """The program keys of every WSL distribution launcher on this host.
+
+    The known launcher names, plus each app execution alias a registered
+    distribution's package installs: Windows keeps a package's aliases in
+    ``%LOCALAPPDATA%\\Microsoft\\WindowsApps\\<package family>``, and the
+    distribution's registry entry names that family. A distribution imported
+    with ``wsl --import`` has no package and no launcher of its own.
+    """
+
+    keys = set(_WSL_DISTRIBUTION_LAUNCHERS)
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        for family in _wsl_package_families():
+            folder = os.path.join(local, "Microsoft", "WindowsApps", family)
+            try:
+                entries = os.listdir(folder)
+            except OSError:
+                continue
+            keys.update(_program_key(entry) for entry in entries)
+    return frozenset(keys)
+
+
+def _wsl_package_families() -> tuple[str, ...]:
+    """The package family of each WSL distribution registered for this user."""
+
+    try:
+        import winreg
+    except ImportError:
+        return ()
+    # Typed ``Any``: mypy runs with ``--platform linux``, where ``winreg``'s
+    # attributes are absent (the shape ``browser_harness.discover`` uses).
+    reg: Any = winreg
+    families: list[str] = []
+    try:
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, _LXSS_KEY) as root:
+            index = 0
+            while True:
+                try:
+                    sub = reg.EnumKey(root, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with reg.OpenKey(root, sub) as handle:
+                        family, _kind = reg.QueryValueEx(handle, "PackageFamilyName")
+                except OSError:
+                    continue
+                # A family name is one folder name; anything else would make the
+                # join below reach outside WindowsApps.
+                if (
+                    isinstance(family, str)
+                    and family not in ("", ".", "..")
+                    and not _model_sep_in(family)
+                ):
+                    families.append(family)
+    except OSError:
+        return ()
+    return tuple(families)
 
 
 def _interpreter_refusal(name: str, real: str, witness: bool, depth: int) -> Refusal | None:

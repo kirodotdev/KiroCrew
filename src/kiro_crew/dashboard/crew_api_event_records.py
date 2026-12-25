@@ -233,6 +233,10 @@ class EventLog:
 
     # ── the records ─────────────────────────────────────────────────────────
 
+    def _is_key(self, stem: str) -> bool:
+        """Whether *stem*, a file name before its first dot, names a stream."""
+        return is_conversation_id(stem)
+
     def _believe(self, raw: Any, key: str, after: int) -> dict[str, Any]:
         """A stored line of the stream *key*, or ``ValueError``."""
         return _checked(raw, key, after)
@@ -556,7 +560,7 @@ class EventLog:
             return 0
         for name in names:
             stem, dot, _suffix = name.partition(".")
-            if not dot or not is_conversation_id(stem):
+            if not dot or not self._is_key(stem):
                 continue
             try:
                 with RETENTION_LOCK:

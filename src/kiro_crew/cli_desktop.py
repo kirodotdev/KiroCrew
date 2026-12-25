@@ -38,8 +38,8 @@ ARTIFACT_NAME = "desktop-metrics.json"
 # `-c.productName=KiroCrew Nightly` for nightly stamps and
 # `-c.productName=KiroCrew LTS` for an LTS build. Nightly is not a cosmetic  # brand-ok
 # variant: it installs as a separate app with its own log directory, and its users
-# are the ones most likely to be profiling, so omitting it made the command report
-# "not found" against an app that was recording correctly.
+# are the ones most likely to be profiling, so a missing name makes the command report
+# "not found" against an app that is recording correctly.
 PRODUCT_NAMES = ("KiroCrew", "KiroCrew Nightly", "KiroCrew LTS")  # brand-ok -- product names
 
 # npm package names, which name the Windows and Linux app.getPath("logs"): there it

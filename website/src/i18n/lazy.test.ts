@@ -167,6 +167,10 @@ describe('lazy catalog loading', () => {
     expect(isCatalogChunkError(
       new Error('error loading dynamically imported module: https://example.test/assets/zh-CN-1234abcd.js?old=1'),
     )).toBe(true)
+    // The English rest (./enRest) recovers on its own too, so it never reloads the page.
+    expect(isCatalogChunkError(
+      new Error('Failed to fetch dynamically imported module: https://example.test/assets/en-rest-C2gzyIth.js'),
+    )).toBe(true)
     expect(isCatalogChunkError(
       new Error('Failed to fetch dynamically imported module: https://example.test/assets/Settings-1234abcd.js'),
     )).toBe(false)

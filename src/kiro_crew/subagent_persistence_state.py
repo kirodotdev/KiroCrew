@@ -97,6 +97,7 @@ def create_agent_folder(
     require=(),
     depth=None,
     silent=False,
+    label="",
 ) -> Path:
     from kiro_crew.execution_context import ExecutionContext, execution_for_store
 
@@ -119,6 +120,9 @@ def create_agent_folder(
     state = {
         "id": agent_id,
         "task": task,
+        # The short name its caller gave the run, which names its session on a harness
+        # that lists sessions by a name (``session_names``). Absent = none was given.
+        **({"label": label} if label else {}),
         "agent": agent,
         "parent_session": parent_session,
         "started": time.time(),
@@ -316,9 +320,13 @@ def _read_tombstone_at(path: Path) -> tuple[dict | None, bool]:
 
     The two answers are separate because their meanings are: nothing recorded an
     ending, versus an ending was recorded and cannot be read.
+
+    Off the loop, a Windows sharing violation on the read is retried like the
+    rename at the other end of a rewrite, so a briefly held file is not taken
+    for an unreadable one and its ending dropped by the next write.
     """
     try:
-        tombstone = json.loads(path.read_text(encoding="utf-8"))
+        tombstone = json.loads(read_bytes_with_retry(path).decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         try:
             return None, path.exists()

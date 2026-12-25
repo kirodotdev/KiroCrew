@@ -447,7 +447,8 @@ class TestLtsRefusalFailsTheIngest:
         source = kstore.get_source_by_uri(str(doc.resolve()))
         job = _job(kstore, source["id"])
         assert job["status"] == "failed"
-        assert "kiro-cli update" in job["error"]
+        # The refusal names its way on: the gateway, or a harness that runs here.
+        assert "Run it from the gateway" in job["error"]
         assert _items(kstore, source["id"]) == set()
         assert "content_hash" not in _props(kstore, source["id"])
 
@@ -501,7 +502,8 @@ class TestLtsRefusalFailsTheIngest:
         source = kstore.db.execute("SELECT id FROM sources WHERE name = 'note'").fetchone()
         job = _job(kstore, source["id"])
         assert job["status"] == "failed"
-        assert "kiro-cli update" in job["error"]
+        # The refusal names its way on: the gateway, or a harness that runs here.
+        assert "Run it from the gateway" in job["error"]
         assert _items(kstore, source["id"]) == set()
         assert "content_hash" not in _props(kstore, source["id"])
 
@@ -510,11 +512,21 @@ class TestLtsRefusalFailsTheIngest:
 
 
 class TestOssIsUnchanged:
-    def test_oss_never_refuses(self, pipeline, kstore, tmp_path):
+    def test_oss_never_refuses(self, pipeline, pool, kstore, tmp_path):
+        """A pool that has a harness to run on extracts and stores the document."""
+        pool.refuse = False
         doc = tmp_path / "doc.md"
         doc.write_text("# Heading\n\nSome body text.", encoding="utf-8")
-        # In oss the fallback is Kiro CLI, not a refusal.
-        assert _kiro_fallback("any") == ""
+        assert asyncio.run(pipeline.ingest_file(str(doc))) is not None
+        source = kstore.get_source_by_uri(str(doc.resolve()))
+        assert _job(kstore, source["id"])["status"] == "completed"
+        assert _props(kstore, source["id"]).get("content_hash")
+
+    def test_no_build_falls_back_to_kiro_cli(self):
+        """There is no Kiro CLI harness to fall back to in any build: the pool's
+        fallback is a named refusal, as an LTS build's always was."""
+        with pytest.raises(KnowledgeHarnessUnavailable, match="Run it from the gateway"):
+            _kiro_fallback("any")
 
     def test_oss_other_extraction_error_still_stores_the_document(
         self, pipeline, pool, kstore, tmp_path

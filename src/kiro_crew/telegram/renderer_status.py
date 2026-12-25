@@ -38,7 +38,8 @@ _TYPING_REFRESH_S = 4.0
 # Not reactions: a bot holds ONE reaction per message, the emoji set is narrow
 # and chat-restrictable, and the rate limit is per chat, shared with edits. The
 # marks ride the footer edit already made, so they cost no extra API call. Same
-# thresholds as the Slack controller's soft/hard stalls.
+# thresholds as the shared status ladder's soft/hard stalls
+# (``messaging.status_reactions``).
 _SOFT_STALL_S = 15.0
 _HARD_STALL_S = 45.0
 _SOFT_STALL_MARK = "🥱 still working…"
@@ -122,8 +123,8 @@ def _stall_mark(self: TelegramRenderer) -> str:
     Suppressed while a tool approval is pending: the turn is blocked on the
     USER, not stalled, and the approval window is 300s against a 45s hard
     mark — so without this every approval that waits a minute reports the
-    agent as hung. Slack's controller pauses its own watchdog for the same
-    reason (``pause_stall_watchdog`` around its approval wait).
+    agent as hung. Discord's renderer pauses its status ladder's watchdog for
+    the same reason (``pause_stall_watchdog`` while its approval prompt waits).
     """
     if self._awaiting_approval:
         return ""

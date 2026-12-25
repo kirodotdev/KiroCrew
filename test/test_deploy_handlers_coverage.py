@@ -1130,7 +1130,12 @@ class TestAdapters:
         assert resp.status == 400 and _payload(resp)["code"] == "invalid_json"
 
     @pytest.mark.asyncio
-    async def test_get_config_returns_registry_default(self):
+    async def test_get_config_returns_registry_default(self, monkeypatch):
+        from kiro_crew.dashboard.handlers import _shared
+
+        # The platform gate withholds deployment on native Windows; this pins the
+        # admitted shape on every OS.
+        monkeypatch.setattr(_shared, "admits_cloud_deployment", lambda _t="aws": True)
         handlers._save_config("p", "eu-west-1")
         resp = await handlers._handle_get_config(_FakeReq())
         # The key set is asserted exactly, not as a superset: this response is what

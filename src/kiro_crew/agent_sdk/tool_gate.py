@@ -605,6 +605,11 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
         {"env": "XDG_CACHE_HOME", "home": [".cache"], "leaf": "opencode"},
         {"env": "XDG_CONFIG_HOME", "home": [".config"], "leaf": "opencode"},
     ),
+    # Node's os.homedir() on Windows reads USERPROFILE; the CLI keeps its
+    # internal state and cache under ~/.strands/cli and its user config at
+    # ~/.strands/cli.toml. Kiro Crew's KIROCREW_STRANDS_STATE_DIR sits under the
+    # same root. A Low-integrity Strands CLI has to write there to start.
+    ACP_BACKEND_STRANDS: ({"env": "USERPROFILE", "home": None, "leaf": ".strands"},),
 }
 
 
@@ -617,7 +622,13 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
 #: Medium, and they load the browser's program files from this folder, so
 #: labelling it would stop the owner's browser, not only the harness. Nothing here
 #: becomes writable: a Low-integrity harness cannot write an unlabelled folder.
-WINDOWS_MASK_UNHIDDEN_LEAVES = ("browser-harness",)
+#:
+#: ``pi-gate`` (:data:`PI_GATE_ARTIFACT_LEAF`) for the same reason: it holds the
+#: sealed gate programs, never a secret, and the Strands child loads its gate and
+#: ``.venv`` from ``pi-gate/strands`` at Low integrity. The other masked harnesses
+#: hide the leaf, and a label stays after their session, so labelling it there
+#: would stop every later Strands session on the host.
+WINDOWS_MASK_UNHIDDEN_LEAVES = ("browser-harness", "pi-gate")
 
 
 def windows_mask_hidden(hidden: tuple) -> tuple:
@@ -1045,6 +1056,7 @@ def gate_marker_issue(
     nonce: str,
     *,
     child_scrub_names: Sequence[str] = (),
+    key_flag_names: Sequence[str] = (),
 ) -> str:
     """Why *backend*'s gate plugin is not loaded, from the marker it writes on load.
 
@@ -1085,6 +1097,10 @@ def gate_marker_issue(
     (an unset canary observes nothing), none may have reached the child, and the
     child must have run. A missing or malformed private Cordis shape refuses rather
     than treating an unverified route as intact.
+
+    On Strands, *key_flag_names* are the preset flags Crew wrote into the key file
+    beside the vault names: not secrets, so not withheld, but the gate must report
+    having read exactly those too.
     """
     if routing_for(backend) is not Routing.VERIFIED_GATE_EXTENSION:
         return ""
@@ -1165,7 +1181,7 @@ def gate_marker_issue(
             child_scrub_names,
             mapping="agent.strands_env",
             quote_names=False,
-        ) or _strands_keys_route_issue(marker.get("keys"), child_scrub_names)
+        ) or _strands_keys_route_issue(marker.get("keys"), [*child_scrub_names, *key_flag_names])
     return ""
 
 

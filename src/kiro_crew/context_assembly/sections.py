@@ -48,6 +48,17 @@ _RUNTIME_DISPLAY = {
     "imessage": "iMessage",
 }
 
+#: The keys a workflow run's own sessions live under: its steps
+#: (``apps.app_workflows.STEP_SESSION_PREFIXES``) and the turn that writes its script.
+#: Spelled here because this module imports nothing of Kiro Crew's at import time. A
+#: step's saved transcript is listed by its folded ``wf_`` stem, which is not one.
+_WORKFLOW_KEY_PREFIXES = ("wf:", "wf-pool:", "wf-unpooled:", "wf-worker:", "wf-author:")
+
+#: The runtime sources whose text goes to an agent or a script, not to a person: a
+#: sub-agent's is its parent's input, and a workflow step's is its run's return value.
+#: Both get the same reading of every rule written for a chat with a person.
+AGENT_READ_SOURCES: frozenset[str] = frozenset({"subagent", "workflow"})
+
 
 def _resolve_runtime_source(session_key: str, runtime_source: str | None = None) -> str:
     """Resolve the canonical runtime source key for a session.
@@ -71,13 +82,15 @@ def _resolve_runtime_source(session_key: str, runtime_source: str | None = None)
         source = "cron"
     elif session_key.startswith("subagent:"):
         source = "subagent"
+    elif session_key.startswith(_WORKFLOW_KEY_PREFIXES):
+        source = "workflow"
     elif session_key.startswith("taskrunner"):
         source = "taskrunner"
     elif session_key == "_bg":
         source = "background"
     elif session_key == "_hb":
         source = "heartbeat"
-    elif session_key == "cli_chat":
+    elif session_key == "cli_chat" or session_key.startswith("cli_chat:"):
         source = "cli"
     else:
         source = "slack"
@@ -243,6 +256,9 @@ def _reply_style_rules(level: str) -> str:
     ``""`` for ``default`` and for any value the enum does not know, so a
     config edited by hand to an unrecognised level injects nothing rather
     than a half-formed block. A retired level is read as its replacement.
+    Answer Only's language line is not here: the frame adds it
+    (:data:`_ANSWER_ONLY_LANGUAGE_LINE`) only when no ``## Reply language``
+    section follows.
     """
     from kiro_crew.config.sections import normalize_verbosity
 
@@ -294,9 +310,9 @@ def _reply_style_rules(level: str) -> str:
             "an Inline Widgets section, a picture needing color, layout or "
             "motion IS an inline widget (an HTML artifact when large) — never "
             "a table of sentences. Elsewhere (a chat channel, a CLI) a plain "
-            "table: widget markup lands there as raw text. A picture holds labels of one "
-            "to three words and numbers, never a sentence. If a sentence is "
-            "needed, it goes under the picture, once.\n"
+            "table: widget markup lands there as raw text. A table cell holds "
+            "one to three words or a number, never a sentence. A widget may "
+            "name its parts; prose goes under it, once.\n"
             "2. Word check. Each sentence: at most 12 words. Each word: one "
             "the user has used, or one a child knows. A word that fails "
             "both is swapped, unless it names a real part: keep that name, "
@@ -316,10 +332,16 @@ def _reply_style_rules(level: str) -> str:
             "Word check still runs. Cut check spares the chain, the map and "
             "the reasons. This reply may run long.\n"
             'Asked for depth (a doc, a walkthrough, "in detail")? This '
-            "mode is off for that reply.\n\n"
-            "Reply in the user's language."
+            "mode is off for that reply."
         )
     return ""
+
+
+#: Answer Only's own language line, written for a chat with no ``## Reply language``
+#: section. The frame adds it only then: a section, when one renders, is the more
+#: specific rule, and two language rules in one frame are one too many. A workflow's
+#: session with no language set carries it too (:func:`workflow_language_line`).
+_ANSWER_ONLY_LANGUAGE_LINE = "Reply in the user's language."
 
 
 def _reply_language_rule(code: object) -> str:
@@ -350,29 +372,110 @@ def _reply_language_rule(code: object) -> str:
     )
 
 
+def _reply_language_reminder(code: object) -> str:
+    """The follow-up turn's short form of :func:`_reply_language_rule`, or ``""``.
+
+    ``""`` for exactly the values the full rule rejects, and the name comes from
+    the same fixed table. It keeps each instruction of the full rule: the
+    language whatever the turn's messages, tool output or files use, another
+    language only when the user asks in this conversation, precedence over the
+    [UI LANGUAGE] reply sentence, payload kept as written, and the project's
+    language for text other readers read. It leaves out the full rule's reason
+    and its "rule above" referent, which only the session frame has; that frame,
+    re-sent at resume and after compaction, still carries both.
+    """
+    from kiro_crew.config.sections import PREFERRED_LANGUAGES
+
+    name = PREFERRED_LANGUAGES.get(code) if isinstance(code, str) else None
+    if not name:
+        return ""
+    return (
+        "## Reply language\n\n"
+        f"Reply in {name}, whatever language messages, tool output or files use; "
+        "use another language only when the user asks for it in this conversation. "
+        "This outranks the reply sentence in [UI LANGUAGE]. Code, commands, paths, "
+        "identifiers, error strings and quoted text keep their form; text for other "
+        "readers (commit messages, pull request text, code comments, public posts) "
+        "keeps the project's own language."
+    )
+
+
+def _auto_language_rule(code: object) -> str:
+    """The rule for a chat under Auto, from its stored language (``reply_language``).
+
+    ``""`` (no value passed, e.g. a fixed setting or a caller that tracks no chat)
+    adds nothing. A named code spells out ``reply_language.NAMES``; every other value
+    asks to follow the user's latest request.
+    """
+    from kiro_crew import reply_language
+
+    if not isinstance(code, str) or not code:
+        return ""
+    name = reply_language.NAMES.get(code)
+    if not name:
+        return (
+            "## Reply language\n\nReply in the language of the user's latest request, "
+            "unless the user asked for another language."
+        )
+    return (
+        "## Reply language\n\n"
+        f"Reply in {name}. If the user writes in, or asks for, a different "
+        "language, follow the user."
+    )
+
+
 def _response_preferences_apply(session_key: str, runtime_source: str | None = None) -> bool:
     """Whether the reply-style block belongs in this session's context.
 
     The rules describe how the PERSON wants to read replies, so they apply to
     every session whose final message a person reads — dashboard, every
-    messaging channel, a cron digest. A ``subagent:`` session is the one kind
-    whose final message is read by its PARENT agent instead: the parent needs
-    the caveats and edge cases the ``answer_only`` level tells
-    the writer to drop, so the block is withheld there. Resolved through the
-    same runtime-source seam as ``[RUNTIME]``, so a sub-agent is recognised the
-    way every other transport is.
+    messaging channel, a cron digest. The :data:`AGENT_READ_SOURCES` are the
+    kinds whose final message goes to a parent agent or to the run's script
+    instead: that reader needs the caveats and edge cases the ``answer_only``
+    level tells the writer to drop, so the block is withheld there. Resolved
+    through the same runtime-source seam as ``[RUNTIME]``, so both are recognised
+    the way every other transport is.
     """
-    return _resolve_runtime_source(session_key or "", runtime_source) != "subagent"
+    return _resolve_runtime_source(session_key or "", runtime_source) not in AGENT_READ_SOURCES
 
 
-def _build_response_preferences_section(cfg: "KiroCrewConfig", *, soul_voice: bool = False) -> str:
+def workflow_language_line(
+    cfg: "KiroCrewConfig", session_key: str, runtime_source: str | None = None
+) -> str:
+    """The reply language for a workflow's own session, else ``""``.
+
+    It gets no [RESPONSE PREFERENCES], yet the run's result is also shown to the
+    person who started it, so the language they set still binds. The name comes from
+    the same fixed table as :func:`_reply_language_rule`.
+    """
+    from kiro_crew.config.sections import PREFERRED_LANGUAGES
+
+    if _resolve_runtime_source(session_key or "", runtime_source) != "workflow":
+        return ""
+    code = getattr(getattr(cfg, "dashboard", None), "preferred_language", "")
+    name = PREFERRED_LANGUAGES.get(code) if isinstance(code, str) else None
+    if not name:
+        return f"{_ANSWER_ONLY_LANGUAGE_LINE}\n\n"
+    return (
+        f"Write the prose of your result in {name}, whatever language the task or files "
+        "use. Use another language only when the task asks for it. Any output format the "
+        "task sets, code, commands, paths, identifiers, error strings and quoted text stay "
+        "as they are. Commit messages, pull request text, code comments and public posts "
+        "keep the project's own language. This outranks the reply sentence in "
+        "[UI LANGUAGE].\n\n"
+    )
+
+
+def _build_response_preferences_section(
+    cfg: "KiroCrewConfig", *, soul_voice: bool = False, auto_language: str = ""
+) -> str:
     """Build the [RESPONSE PREFERENCES] block from ``dashboard.verbosity`` and
     ``dashboard.preferred_language``.
 
     The setting describes how the PERSON wants replies to read, so it is
     chrome for every person-facing agent — built-in, custom, and cron — rather
-    than a token an agent prompt has to opt into. Sub-agents are the exception:
-    their final message is read by a parent agent that needs full detail.
+    than a token an agent prompt has to opt into. Sub-agents and workflow steps are
+    the exception: their final message goes to a reader that needs full detail.
 
     ``build_message`` must mint this trusted frame only after it scrubs session
     context. Both frame markers are structural markers, so placing the genuine
@@ -392,13 +495,23 @@ def _build_response_preferences_section(cfg: "KiroCrewConfig", *, soul_voice: bo
     The owner's ruling that a Bot's Soul wins over the style is the
     ``docs/decisions/`` entry on a Bot's own Soul.
 
+    *auto_language* is the chat's stored language under Auto
+    (``reply_language.turn_language``); it is used only when no language is set.
+
     Returns ``""`` when the level is ``default`` or unrecognised and no
-    preferred language is set.
+    language rule applies.
     """
+    from kiro_crew.config.sections import normalize_verbosity
+
     dashboard = getattr(cfg, "dashboard", None)
     level = "default" if soul_voice else getattr(dashboard, "verbosity", "default")
-    rules = _reply_style_rules(level if isinstance(level, str) else "default")
-    language = _reply_language_rule(getattr(dashboard, "preferred_language", ""))
+    level = level if isinstance(level, str) else "default"
+    rules = _reply_style_rules(level)
+    language = _reply_language_rule(
+        getattr(dashboard, "preferred_language", "")
+    ) or _auto_language_rule(auto_language)
+    if not language and normalize_verbosity(level) == "answer_only":
+        rules += "\n\n" + _ANSWER_ONLY_LANGUAGE_LINE
     rules = "\n\n".join(part for part in (rules, language) if part)
     if not rules:
         return ""
@@ -414,31 +527,76 @@ def _build_response_preferences_section(cfg: "KiroCrewConfig", *, soul_voice: bo
     )
 
 
-def reply_language_refresh(cfg: "KiroCrewConfig") -> str:
-    """The follow-up turn's short ``## Reply language`` reminder, or ``""``.
+#: The follow-up turn's one-line reminder per ``dashboard.verbosity`` level. The
+#: full rules ride session start, resume and post-compaction; a later turn (a
+#: Slack message, a worker report, a wake) carries only this, so the level the
+#: user chose still reaches it. ``default`` has no rules, so no reminder.
+_REPLY_STYLE_REMINDERS = {
+    "concise": (
+        "## Reply style: Concise (still on)\n\n"
+        "Lead with the answer. Short sentences, no filler, no play-by-play."
+    ),
+    "answer_only": (
+        "## Reply style: Answer Only (still on)\n\n"
+        "Say only the answer, in small words and short sentences. No preamble, "
+        "no recap of what you did, no offers. Turn this mode off for any reply "
+        "where the user asks for depth."
+    ),
+}
+
+
+def reply_language_refresh(
+    cfg: "KiroCrewConfig", auto_language: str = "", *, soul_voice: bool = False
+) -> str:
+    """The follow-up turn's short reply-style and ``## Reply language`` reminder, or ``""``.
 
     The full frame rides only session start, resume and post-compaction. A long
-    session's later turns -- auto-nudge and monitor cycles, work-ledger wakes,
-    worker reports, crons -- carry English nudge text and tool output, and the
-    model drifts to English without this line. Only the language half repeats:
-    the style rules are long and their loss is not the reported failure.
+    session's later turns -- Slack messages, auto-nudge and monitor cycles,
+    work-ledger wakes, worker reports, crons -- carry English nudge text and tool
+    output, and the model drifts to English and to long replies without this
+    block. It carries a set language's rule in its short form
+    (:func:`_reply_language_reminder`) and the style level as one line
+    (:data:`_REPLY_STYLE_REMINDERS`), not the long rules. A *soul_voice* Bot gets
+    no style line, as its session frame gets none. Under Auto the chat's stored
+    *auto_language* names the language instead.
     """
-    rule = _reply_language_rule(getattr(getattr(cfg, "dashboard", None), "preferred_language", ""))
-    if not rule:
+    from kiro_crew.config.sections import normalize_verbosity
+
+    dashboard = getattr(cfg, "dashboard", None)
+    level = "default" if soul_voice else normalize_verbosity(getattr(dashboard, "verbosity", ""))
+    style = _REPLY_STYLE_REMINDERS.get(level, "") if isinstance(level, str) else ""
+    language = _reply_language_reminder(
+        getattr(dashboard, "preferred_language", "")
+    ) or _auto_language_rule(auto_language)
+    rules = "\n\n".join(part for part in (style, language) if part)
+    if not rules:
         return ""
-    return f"{_RESPONSE_PREFERENCES_HEADER}\n{rule}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"
+    return f"{_RESPONSE_PREFERENCES_HEADER}\n{rules}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"
 
 
-def runtime_identity_block(agent_label: str, runtime: str) -> str:
+def runtime_head(runtime: str) -> str:
+    """The ``[RUNTIME]`` line every runtime block opens with.
+
+    One spelling for the session start, the minimal start and the follow-up
+    refresh: ``build_message`` counts a start's header for the follow-up line, so
+    the three must not drift apart.
+    """
+    return f"[RUNTIME] {runtime}\n"
+
+
+def runtime_identity_block(agent_label: str, runtime: str, *, person_reads: bool = True) -> str:
     """The session-start ``[CURRENT AGENT]`` / ``[RUNTIME]`` block.
 
     Without it the model cannot tell the dashboard from kiro-cli and may tell the
-    user to "go to the dashboard" when it IS the dashboard.
+    user to "go to the dashboard" when it IS the dashboard. *person_reads* is
+    False for the :data:`AGENT_READ_SOURCES`: no person there is told to switch
+    interfaces, so the block keeps only the two lines.
     """
+    head = f"[CURRENT AGENT] {agent_label}\n" + runtime_head(runtime)
+    if not person_reads:
+        return head + "\n"
     return (
-        f"[CURRENT AGENT] {agent_label}\n"
-        f"[RUNTIME] {runtime}\n"
-        f"You ARE this agent running in {runtime}. "
+        head + f"You ARE this agent running in {runtime}. "
         f"Prefer solutions native to this runtime. "
         f"Only suggest switching interfaces if the user asks "
         f"or the task requires it.\n\n"
@@ -535,22 +693,24 @@ def runtime_refresh_blocks(session_key: str, runtime_source: str) -> list[str]:
     """
     runtime = _runtime_display_name(session_key, runtime_source)
     blocks = [
-        f"[RUNTIME] {runtime}\n"
-        "This is the interface carrying the current user message and is "
+        runtime_head(runtime) + "This is the interface carrying the current user message and is "
         "authoritative for this turn, even if the session originated on "
         "another interface.\n\n"
     ]
     # A session that started on the dashboard carries the relaxed
     # diff-block rule from session start, but this turn may arrive
     # from a surface that renders no tool cards. Re-assert the hard
-    # mandate for THIS turn. Deliberately asymmetric: only the
+    # mandate with the line. It names its own end, because the engine is
+    # sent both once per surface. Deliberately asymmetric: only the
     # channel mandate is ever injected mid-session (a dashboard turn
     # in a channel-started session at worst duplicates a diff, which
     # is cosmetic; the inverse — a channel turn under the relaxed
-    # rule — leaves the user with no record of what changed).
-    if _resolve_runtime_source(session_key, runtime_source) != "dashboard":
+    # rule — leaves the user with no record of what changed). A turn no
+    # person reads has no user to show a diff to.
+    source = _resolve_runtime_source(session_key, runtime_source)
+    if source != "dashboard" and source not in AGENT_READ_SOURCES:
         blocks.append(
-            "For THIS turn: this surface renders no tool cards, so "
+            "Until another interface is named: this surface renders no tool cards, so "
             "after ANY file change you MUST include a ```diff code "
             "block in your message text — it is the only place the "
             "user can see what changed.\n\n"
@@ -724,11 +884,24 @@ def browser_section(prompt: str, available: bool) -> str:
 # Orchestration rules, whose default is "do the task yourself, spawn only when".
 # A crewmate's conductor has none of those tools (``MATE_CONDUCTOR_EXCLUDED_TOOLS``)
 # and its own instructions say the opposite: dispatch longer work to a worker
-# session. Left in, the two defaults disagree on every conductor turn.
+# session. Left in, the two defaults disagree on every conductor turn. A sub-agent
+# whose spawn told it not to create agents (``_SYSTEM_PREFIX``, a run that names
+# no agent) gets no span in Kiro Crew's own contract (a custom agent's own prompt
+# keeps it): every tool the span teaches starts agents or manages the runs they
+# make, and the prefix lets the child start one only when its task says to. The
+# tool's own description then tells it how.
 SUBAGENTS_BEGIN = "{{SUBAGENTS_BEGIN}}"
 SUBAGENTS_END = "{{SUBAGENTS_END}}"
 _SUBAGENTS_SPAN = re.compile(
     r"\{\{SUBAGENTS_BEGIN\}\}\r?\n?(?P<section>.*?)\r?\n?\{\{SUBAGENTS_END\}\}"
+    r"|\{\{SUBAGENTS_(?:BEGIN|END)\}\}",
+    re.DOTALL,
+)
+# The span dropped whole, with up to two line breaks after its end marker: a
+# dropped list item leaves no blank line and a dropped paragraph leaves one. A
+# marker without its partner is dropped alone, as above.
+_SUBAGENTS_DROP = re.compile(
+    r"\{\{SUBAGENTS_BEGIN\}\}.*?\{\{SUBAGENTS_END\}\}(?:\r?\n){0,2}"
     r"|\{\{SUBAGENTS_(?:BEGIN|END)\}\}",
     re.DOTALL,
 )
@@ -761,14 +934,23 @@ _CONDUCTOR_ELSEWHERE_DELEGATION = (
 )
 
 
-def subagent_section(prompt: str, *, conductor: bool, own_thread: bool = True) -> str:
+def subagent_section(
+    prompt: str, *, conductor: bool, own_thread: bool = True, forbidden: bool = False
+) -> str:
     """*prompt* with its marked sub-agent span resolved for one agent.
 
     Every agent but a crewmate's conductor keeps the span word for word and loses
     only the markers. The conductor gets :data:`_CONDUCTOR_DELEGATION` in its own
-    thread and :data:`_CONDUCTOR_ELSEWHERE_DELEGATION` anywhere else. An unpaired
-    marker is dropped and the text around it kept, as for the Browser span.
+    thread and :data:`_CONDUCTOR_ELSEWHERE_DELEGATION` anywhere else. A sub-agent
+    whose spawn told it not to create agents (*forbidden*, ``_SYSTEM_PREFIX``) gets
+    no span: it goes with the line break after its end marker, so the lines around
+    it read as if the file had none. The caller leaves *forbidden* off for the
+    conductor, whose rule names the tools it lacks, and for a custom agent's own
+    prompt. An unpaired marker is dropped and the text around it kept, as for the
+    Browser span.
     """
+    if forbidden:
+        return _SUBAGENTS_DROP.sub("", prompt)
 
     def _resolve(match: re.Match[str]) -> str:
         section = match.group("section")
@@ -779,3 +961,215 @@ def subagent_section(prompt: str, *, conductor: bool, own_thread: bool = True) -
         return _CONDUCTOR_DELEGATION if own_thread else _CONDUCTOR_ELSEWHERE_DELEGATION
 
     return _SUBAGENTS_SPAN.sub(_resolve, prompt)
+
+
+# Three kinds of span ``config/prompt.md`` marks by who reads the session, each marker
+# on a line of its own (:func:`no_person_reads`).
+def _line_span(begin: str, end: str) -> re.Pattern[str]:
+    """The pattern of the spans between *begin* and *end*, or of a marker left alone.
+
+    The ``tail`` group is the end marker's line break and, when one follows, the blank
+    line after it, so a dropped span can take its spacing along.
+    """
+    opener, closer = re.escape(begin), re.escape(end)
+    return re.compile(
+        rf"{opener}\r?\n?(?P<section>.*?)\r?\n?{closer}(?P<tail>\r?\n(?:\r?\n)?)?"
+        rf"|{opener}|{closer}",
+        re.DOTALL,
+    )
+
+
+# The Slack span holds only the thread-visibility bullet. The sentence after it,
+# that thread messages from other people are untrusted data, stays outside: every
+# session keeps it.
+#
+# Almost any session can be bound to a Slack thread after it starts: Slack's Resume
+# button (Home Tab, ``/sessions``, the DM ``sessions`` keyword) links whichever listed
+# session it names, a task run's, the CLI's or another channel's included
+# (``slack/interactions.py`` ``_handle_resume_choice`` -> ``set_slack_link``), and the
+# thread's replies then run in it (``slack/transport_dispatch.py``); a dashboard chat
+# is fed by a linked thread, a Channel Conductor thread or a Bot chat, and a cron's
+# session claims the thread its post opens. Nothing links a sub-agent's or a workflow
+# step's live key but the dashboard tab that shows it. Its listed transcript carries a
+# folded stem (``subagent_``, ``wf_``), which reads as ``slack`` and keeps the span.
+SLACK_BEGIN = "{{SLACK_BEGIN}}"
+SLACK_END = "{{SLACK_END}}"
+_SLACK_SPAN = _line_span(SLACK_BEGIN, SLACK_END)
+
+# The person-chat spans hold the lines only a chat with a person can use: the diff,
+# image and ``[OPTIONS: …]`` reply formats, the guide and the cards (a connection, an
+# MCP server, a setting, a hook), the ``set_project`` / ``reset_conversation``
+# directives, the monitor loops and the AWS access route. A sub-agent's reply is its
+# parent's input: a diff of every change can push the answer past what the parent
+# receives (``context_management.apply_completion_keep``), and its own rules forbid
+# ``[OPTIONS: …]`` and carry the fence rule (``output_contract``). ``guide_start`` and
+# the card tools refuse a sub-agent and a workflow step, no monitor loop can be armed on
+# either's key, and both directives are refused to them (``directive_origin``,
+# ``workflows.agent_exec``). ``find_ui`` and ``search_docs`` still answer them where the
+# guide server is mounted, and that server's ``instructions`` carry the
+# look-it-up-first rule; KAS mounts no guide server for a sub-agent
+# (``acp.kas_agents_session_hoist.SUBAGENT_REFUSED_SERVERS``). Their first message
+# carries its own AWS line (``aws_access.subagent_line``).
+PERSON_CHAT_BEGIN = "{{PERSON_CHAT_BEGIN}}"
+PERSON_CHAT_END = "{{PERSON_CHAT_END}}"
+_PERSON_CHAT_SPAN = _line_span(PERSON_CHAT_BEGIN, PERSON_CHAT_END)
+# The agent-reader span is the other reading: what a session no person reads does in
+# place of those routes. Exactly one of the two is ever rendered.
+AGENT_READER_BEGIN = "{{AGENT_READER_BEGIN}}"
+AGENT_READER_END = "{{AGENT_READER_END}}"
+_AGENT_READER_SPAN = _line_span(AGENT_READER_BEGIN, AGENT_READER_END)
+#: Every marker :func:`person_chat_section` resolves.
+READER_MARKERS = (PERSON_CHAT_BEGIN, PERSON_CHAT_END, AGENT_READER_BEGIN, AGENT_READER_END)
+
+
+def no_person_reads(session_key: str) -> bool:
+    """Whether the session on *session_key* is one no person reads, whatever the turn.
+
+    For text a whole session keeps (the contract's spans, the AWS note), which every
+    render must agree on: the key never changes, while a turn's source can. A key of the
+    :data:`AGENT_READ_SOURCES` that a dashboard tab shows (the result tab of a workflow
+    that session started, ``workflow_inject``) has a person at it, as the widget block
+    already reads it.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    key = session_key or ""
+    return _resolve_runtime_source(key) in AGENT_READ_SOURCES and not ctx.has_dashboard_surface(key)
+
+
+def _resolve_line_span(pattern: re.Pattern[str], prompt: str, keep: bool) -> str:
+    """*prompt* with every span *pattern* marks kept without its markers, or dropped.
+
+    Kept, the text reads as if the file had no marker lines. Dropped, a span that
+    stands as a paragraph takes the blank line after it too, and one inside a list
+    takes only its own lines, so neither leaves a gap or joins two paragraphs. An
+    unpaired marker is dropped and the text around it kept.
+    """
+
+    def _resolve(match: re.Match[str]) -> str:
+        section = match.group("section")
+        if section is None:
+            return ""
+        tail = match.group("tail") or ""
+        if keep:
+            return section + tail
+        before = match.string[: match.start()]
+        if not before or before.endswith(("\n\n", "\r\n\r\n")):
+            return ""
+        # Inside a list: the end marker's own line break goes, a blank line after stays.
+        return tail[2:] if tail.startswith("\r\n") else tail[1:]
+
+    return pattern.sub(_resolve, prompt)
+
+
+def slack_section(prompt: str, session_key: str) -> str:
+    """*prompt* with its Slack span dropped for a session no person reads."""
+    return _resolve_line_span(_SLACK_SPAN, prompt, not no_person_reads(session_key))
+
+
+def person_chat_section(prompt: str, session_key: str) -> str:
+    """*prompt* with its person-chat spans dropped for a session no person reads, and
+    its agent-reader spans dropped for every other session."""
+    unread = no_person_reads(session_key)
+    prompt = _resolve_line_span(_PERSON_CHAT_SPAN, prompt, not unread)
+    return _resolve_line_span(_AGENT_READER_SPAN, prompt, unread)
+
+
+# The two places in ``config/prompt.md`` that are wrong for a KAS chat whose session
+# start stated background jobs on (``background_tasks.contract_jobs_on``): there a
+# long call moves to a job that keeps the chat from being recycled and starts a turn
+# when it ends, and a ``wait`` would hold the turn that end needs. Every other chat
+# keeps both word for word. KAS's own job tools carry their own usage text.
+RUNTIME_PROCESS_RULE = (
+    "- **A process you start ends with your runtime.** Anything you launch from the shell, "
+    "`nohup`, `&`, `setsid` and `disown` included, stops without notice when your runtime "
+    "is recycled, which can happen between turns while nobody is watching. So never tell "
+    'the user a job "runs by itself in the background". For work that must outlive the '
+    "turn: if it fits a one-shot `cron_add` `command` job's `timeout` (at most 3600 s; set "
+    "`timeout_secs` above it), that job runs from the gateway instead; otherwise give the "
+    "user the command to start outside Kiro Crew."
+)
+JOBS_RUNTIME_PROCESS_RULE = (
+    "- **A process you start yourself ends with your runtime; a background job does "
+    "not.** Anything you launch from the shell with `nohup`, `&`, `setsid` or `disown` "
+    "stops without notice when your runtime is recycled, which can happen between turns "
+    "while nobody is watching, so never tell the user such a process runs by itself in "
+    "the background. Run a long command as a plain foreground command instead: when the "
+    "turn stops waiting for it, the call moves to a background job, and its result says "
+    "so. While that job runs, this chat is kept busy and is not recycled; when it ends, "
+    "a new turn starts that tells you how it ended. So you may tell the user it runs in "
+    "the background and that you will report its result then. A gateway restart still "
+    "ends it: the job is then `outcome_unknown`, so check its work before you call it "
+    "done. Work that must survive a gateway restart belongs outside Kiro Crew: give the "
+    "user the command to start there."
+)
+# The same rule on native Windows, which refuses a ``command`` cron at create
+# (``mcp_cron_vet._command_cron_platform_refusal``): it names a ``script`` job instead.
+WINDOWS_RUNTIME_PROCESS_RULE = RUNTIME_PROCESS_RULE.replace(
+    "a one-shot `cron_add` `command` job's `timeout`",
+    "a one-shot `cron_add` `script` job's `timeout` (native Windows refuses `command` jobs)",
+)
+WAIT_UNTIL_PID_SENTENCE = (
+    "For a build or test you started in the background (`cmd > log 2>&1 & echo $!`), "
+    "pass its pid as `until_pid` so the wait returns when it exits, then read its log."
+)
+JOBS_WAIT_SENTENCE = (
+    "Do not `wait` on a build or test of your own: `wait` holds this turn, and a "
+    "background job's end can start its turn only after this one ends. Run it as a "
+    "plain command, let it move to a background job, and end your turn; the turn its "
+    "end starts brings you the result."
+)
+
+
+def background_jobs_section(prompt: str) -> str:
+    """*prompt* with its process-lifetime rule and ``until_pid`` sentence for jobs.
+
+    Each is replaced once where it appears word for word; a prompt without them
+    (a custom agent, an edited ``prompt.md``) is returned unchanged.
+    """
+    prompt = prompt.replace(RUNTIME_PROCESS_RULE, JOBS_RUNTIME_PROCESS_RULE, 1)
+    return prompt.replace(WAIT_UNTIL_PID_SENTENCE, JOBS_WAIT_SENTENCE, 1)
+
+
+# What a dispatched worker and a conductor are told when their session start stated
+# background jobs on: how a job meets the work ledger. Appended to their own contract,
+# so every other chat, and these two with jobs off, keep theirs byte for byte.
+JOBS_WORKER_RULE = (
+    "**A background job you started is live work on your item.** While it runs you may "
+    "end your turn with a `work_report` `progress`: your item is not flagged stale "
+    "while the job runs. When the job ends, a new turn usually starts that tells you "
+    "how it ended; go on from there and send your next report in that turn. If too "
+    "many such turns ran this hour, none starts: your item then goes stale and your "
+    "conductor checks on you. Never report `done` while a job you started still runs: "
+    "that report is refused, and closing your session would stop the job."
+)
+JOBS_CONDUCTOR_RULE = (
+    "**A worker's background job is live work.** A worker whose job runs may end its "
+    "turn with `progress`; its item is not stale while the job runs, and the turn the "
+    "job's end usually starts sends its next report. Past the hourly cap on such turns "
+    "none starts, and the item goes stale: then ask the worker for the job's result. "
+    "Do not close or redispatch a worker while its job runs: closing its session stops "
+    "the job. A job you start yourself works the same way: end your turn, and the turn "
+    "its end starts brings you the result, or ask for it if none comes."
+)
+
+
+def background_jobs_role_rule(kind: str) -> str:
+    """The job rule for a chat of *kind* (``background_tasks.chat_kind``), or ``""``."""
+    from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, CHAT_WORKER
+
+    return {CHAT_WORKER: JOBS_WORKER_RULE, CHAT_CONDUCTOR: JOBS_CONDUCTOR_RULE}.get(kind, "")
+
+
+def names_background_jobs_rules(prompt: str) -> bool:
+    """Whether *prompt* holds either text :func:`background_jobs_section` replaces."""
+    return RUNTIME_PROCESS_RULE in prompt or WAIT_UNTIL_PID_SENTENCE in prompt
+
+
+def windows_cron_section(prompt: str) -> str:
+    """*prompt* with its process-lifetime rule naming a ``script`` job, for native Windows.
+
+    Replaced once where it appears word for word; a prompt without it (a custom agent,
+    an edited ``prompt.md``, a chat that took the background-jobs rule) is unchanged.
+    """
+    return prompt.replace(RUNTIME_PROCESS_RULE, WINDOWS_RUNTIME_PROCESS_RULE, 1)

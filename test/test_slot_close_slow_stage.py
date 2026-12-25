@@ -25,7 +25,7 @@ async def test_a_slow_session_teardown_is_named_in_one_warning(tmp_path, monkeyp
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("slow")
 
-    async def _slow_teardown(_key: str) -> None:
+    async def _slow_teardown(_key: str, **_kw: object) -> None:
         clock.advance(52.0)
 
     state.sessions.remove = _slow_teardown

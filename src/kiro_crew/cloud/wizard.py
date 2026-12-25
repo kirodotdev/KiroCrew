@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import dataclasses
 import os
-import secrets
 import sys
 import threading
 import time
@@ -25,6 +24,7 @@ from kiro_crew.cloud import connect as connect_mod
 from kiro_crew.cloud import ec2, iam, login, sizes, ssm, ui
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.config import DEFAULT_REGION
+from kiro_crew.cloud.launch_job_model import new_tag as _new_tag
 from kiro_crew.cloud.launch_state import LaunchState
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
 from kiro_crew.validation import ValidationError
@@ -409,11 +409,6 @@ def _credential_source(profile: str) -> str:
         if value:
             return f"profile {value} from {var}"
     return "the default profile"
-
-
-def _new_tag() -> str:
-    """A short, unique discovery tag: ``kc-<6 hex>``."""
-    return f"kc-{secrets.token_hex(3)}"
 
 
 def launch(
@@ -894,7 +889,7 @@ def launch(
     ui.detail("kirocrew cloud status            # state + cost estimate")
     ui.detail("kirocrew cloud connect           # reopen the dashboard")
     ui.detail("kirocrew cloud stop | start      # pause / resume (saves cost)")
-    ui.detail("kirocrew cloud destroy           # remove EVERYTHING from AWS")
+    ui.detail("kirocrew cloud destroy           # remove this crew from AWS")
     print()
 
     # Keep the SSM tunnel alive so the dashboard URL we just opened keeps
@@ -924,10 +919,14 @@ def launch(
 def _ensure_session_manager_plugin(*, assume_yes: bool = False) -> bool:
     """Ensure the local Session Manager plugin needed for SSM tunnels exists."""
     if ssm.session_manager_plugin_installed():
-        ui.ok("session-manager-plugin found")
+        if (left_off := ssm.session_manager_plugin_left_off()) is not None:
+            ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
+        else:
+            ui.ok("session-manager-plugin found")
         return True
     if ssm.reinstall_cannot_clear_refusal():
-        # Refused inside AWS's install tree: a reinstall rewrites the same file.
+        # Refused inside AWS's install tree in a way a reinstall does not clear,
+        # or may not: the message names the step that does.
         ui.fail(ssm.session_manager_plugin_unavailable_message())
         return False
 

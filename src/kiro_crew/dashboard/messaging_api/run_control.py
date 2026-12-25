@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
+from kiro_crew.credential_cut import cut_head
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.messaging import (
         _COLLECTED_ID_MAX_LEN,
@@ -399,6 +401,21 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             status=503,
         )
     agent_id = request.match_info["agent_id"]
+    from kiro_crew.dashboard import deny_override
+    from kiro_crew.dashboard.handlers._shared import _run_of_key
+    from kiro_crew.messaging import owner_grants
+
+    # Read before the handler awaits anything, as the spawn route reads it.
+    keeps_following = deny_override.steer_keeps_following(request, state)
+    steered = (getattr(state.subagents, "_agents", None) or {}).get(agent_id)
+    followup_follows = deny_override.asked_work_follows(
+        request,
+        state,
+        run_follows=getattr(steered, "_deny_follows_chat_mode", False) is True,
+    )
+    withheld = owner_grants.dispatch_withheld(
+        state, request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
+    )
     try:
         body = await request.json()
     except Exception:
@@ -417,9 +434,40 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             {"error": "mode must be 'interrupt' or 'follow_up'", "code": "invalid_mode"},
             status=400,
         )
+    run = state.subagents.get(agent_id) if withheld else None
+    if run is not None and not run.done:
+        # The run, and every follow-up and run under it, loses the owner's grants. A
+        # seeded run's state.json takes the mark before the live run does, so a steer
+        # accepted below is one a restart's resume keeps marked; a mark not saved
+        # delivers nothing. A run not seeded yet (a start waiting on approval) is marked
+        # live only: the session record that makes it resumable is written with the mark.
+        # A finished run is skipped: the steer below refuses it, and its record may be
+        # gone, which would turn that refusal into a retry.
+        unseeded = getattr(run, "_folder_seeded", False) is not True
+        try:
+            saved = unseeded or await state.subagents._write_state_off_loop(
+                run, "owner grants", owner_grants_withheld=True
+            )
+        except Exception:  # noqa: BLE001 - refused below as retryable
+            logger.warning("owner-grants mark of %s could not be saved", agent_id, exc_info=True)
+            saved = False
+        if not saved:
+            return web.json_response(
+                {
+                    "error": "the run's record could not be saved, so nothing was delivered; "
+                    "retry shortly",
+                    "code": "owner_grants_unsaved",
+                },
+                status=503,
+                headers={"Retry-After": "5"},
+            )
+        owner_grants.withhold_run(run)
     if mode == "follow_up":
-        ok, detail = await state.subagents.follow_up_run(agent_id, message)
+        with deny_override.spawn_mode(state, followup_follows):
+            ok, detail = await state.subagents.follow_up_run(agent_id, message)
     else:
+        if not keeps_following:
+            deny_override.stop_following_chat_mode(state, agent_id)
         ok, detail = await state.subagents.steer_run(agent_id, message)
     if not ok:
         if detail == "not_found":
@@ -538,7 +586,7 @@ async def api_spawn_lost(request: web.Request) -> web.Response:
         batch_total = max(0, min(body_int(body.get("batch_total", 0) or 0), 1000))
     except (TypeError, ValueError):
         batch_total = 0
-    reason = str(body.get("reason", "") or "spawn submission failed")[:300]
+    reason = cut_head(str(body.get("reason", "") or "spawn submission failed"), 300)
     parent_session = str(body.get("parent_session", "") or "")
     _, refusal = await internal_memory_scope(
         request, "spawn.batch", claimed_session=spawn_parent_claim(request, parent_session)
@@ -565,11 +613,13 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
 
     Called by the spawn_sub_agents MCP tool once the reply frame carrying these
     results was written to its parent's pipe (``on_answered``, never before the
-    write and never from a pooled backend), with ``written: true``. Only such a
-    mark flags each named child of the claimed parent ``_collected_inline``, the
-    mark every completion route reads, so the subsequent _subagent_done callback
-    skips the _run_chat injection (the model already processed these results as
-    a tool-call return value). Without this, each completion event triggers a
+    write), with ``ids`` and ``written: true``, or, from a pooled backend, once it
+    was written into the MCP broker (``on_relayed``), with ``relayed_ids`` and the
+    ``digest`` of the text written. Only such a mark
+    flags each named child of the claimed parent ``_collected_inline``, the mark
+    every completion route reads, so the subsequent _subagent_done callback skips
+    the _run_chat injection (the model already processed these results as a
+    tool-call return value). Without this, each completion event triggers a
     redundant LLM turn whose response shadows any [OPTIONS:] buttons the
     synthesis message rendered.
 
@@ -591,10 +641,21 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
     not_object = body_not_object_error(body)
     if not_object is not None:
         return not_object
-    ids = body.get("ids")
+    from kiro_crew.spawn_call_receipts import valid_digest
+
+    # A relayed mark names its children apart from ``ids``, so a gateway that
+    # honours any ``ids`` mark refuses it rather than taking it as delivered.
+    relayed_ids = body.get("relayed_ids")
+    ids = body.get("ids") if relayed_ids is None else relayed_ids
     if not ids or not isinstance(ids, list):
         return web.json_response(
             {"error": "'ids' array required", "code": "ids_required"}, status=400
+        )
+    relay = body.get("digest") if relayed_ids is not None else None
+    if relayed_ids is not None and not valid_digest(relay):
+        return web.json_response(
+            {"error": "a relayed mark needs a valid digest", "code": "invalid_relayed_mark"},
+            status=400,
         )
     parent_session = str(body.get("parent_session", "") or "")
     _, refusal = await internal_memory_scope(
@@ -606,11 +667,12 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
         refusal = _app_token_batch_refusal(request, parent_session, ids=ids)
     if refusal is not None:
         return refusal
-    # Only a mark sent after its reply frame was written changes anything: a
-    # caller that does not say so (a kirocrew-core from before this mark moved
-    # behind the write) may have marked a reply the parent never received.
-    written = body.get("written") is True
-    if written:
+    # Only a mark sent after its reply frame was written changes anything, or a
+    # relayed one: a caller that says neither (a kirocrew-core from before this
+    # mark moved behind the write) may have marked a reply the parent never received.
+    if isinstance(relay, str):
+        _flag_collected_inline(state, ids, parent_session, relay=relay)
+    elif body.get("written") is True:
         _flag_collected_inline(state, ids, parent_session)
     slot_name = dashboard_slot_key(parent_session)
     if not slot_name or not state.get_slot(slot_name):
@@ -670,7 +732,13 @@ def _settle_collected_on_slot(slot: Any, ids: set[str], subagents: Any = None) -
     return owed
 
 
-def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session: str) -> set[str]:
+def _flag_collected_inline(
+    state: DashboardState,
+    ids: list[Any],
+    parent_session: str,
+    *,
+    relay: str | None = None,
+) -> set[str]:
     """Flag the claimed parent's OWN named children as delivered inline, and
     return the ids flagged.
 
@@ -687,7 +755,10 @@ def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session
     (``_seen_done_under``, stamped by ``GET /api/spawn/{id}``): a mark processed
     after its attempt ended, while no turn or a later attempt holds the permit (an
     in-claim retry, the same task's next turn, another turn, an injection or a
-    compaction), flags nothing, so the completion is delivered.
+    compaction), flags nothing, so the completion is delivered. A ``relay`` (the
+    reply's digest) holds them as relayed marks (``_inline_relay``: the parent's ACP
+    session and that digest), which that attempt's landed release confirms only
+    with kiro-cli's report of that reply in that session (``_settle_inline``).
     """
     flagged: set[str] = set()
     mgr = state.subagents
@@ -699,6 +770,22 @@ def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session
     token = state.sessions.turn_token(parent_session, open_attempt=False)
     if token is None:
         return flagged
+    held_relay: tuple[str, str] | None = None
+    if relay is not None:
+        from kiro_crew.agent_sdk.capabilities import capabilities_of
+
+        # Only a harness whose stream reports the call a relayed mark needs, and
+        # only in the parent's own ACP session; on any other session, holding it
+        # would only delay the completion.
+        provider = getattr(state.sessions, "get_provider", lambda _key: None)(parent_session)
+        scope = getattr(provider, "session_id", "")
+        if (
+            capabilities_of(provider).reports_spawn_call_receipts is not True
+            or not isinstance(scope, str)
+            or not scope
+        ):
+            return flagged
+        held_relay = (scope, relay)
     foreign = 0
     for aid in ids[:200]:
         if not isinstance(aid, str) or not 0 < len(aid) <= _COLLECTED_ID_MAX_LEN:
@@ -717,6 +804,14 @@ def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session
             # is not the one holding the permit now: that attempt ended and the
             # reply reached no live turn.
             continue
+        # A written mark already held under this attempt is evidence enough: a
+        # relayed one for the same child does not replace it.
+        written_here = (
+            getattr(record, "_inline_state", "") == "pending"
+            and getattr(record, "_inline_token", None) == token
+            and getattr(record, "_inline_relay", None) is None
+        )
+        record._inline_relay = None if written_here else held_relay
         record._inline_state = "pending"
         record._inline_token = token
         record._collected_inline = True
@@ -740,9 +835,14 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
     terminal card stays for history); a failed follow-up is sent again as a
     follow-up of the conversation it ran in. Batch identity is NOT carried over:
     the retry is a standalone spawn, so a wave's digest accounting (already
-    completed) is never reopened.
+    completed) is never reopened. The replacement follows its chat's mode when the
+    failed run did and the caller leaves it so (``deny_override.steer_keeps_following``).
     """
+    from kiro_crew.dashboard import deny_override
+
     state: DashboardState = request.app["state"]
+    # Read before the handler awaits anything, as the spawn route reads it.
+    keeps_following = deny_override.steer_keeps_following(request, state)
     if not state.subagents:
         return web.json_response({"error": "subagents not available"}, status=503)
     agent_id = request.match_info["agent_id"]
@@ -816,7 +916,9 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
         child_admission = await admit_subagent(request, state, old.parent_session_key or "")
         if child_admission.rejected:
             return child_admission.refusal_response()
-        return await _retry_failed_run(state, agent_id, old, admission=child_admission)
+        follows = keeps_following and getattr(old, "_deny_follows_chat_mode", False) is True
+        with deny_override.spawn_mode(state, follows):
+            return await _retry_failed_run(state, agent_id, old, admission=child_admission)
     finally:
         # Releases a claim still pending: every path that started nothing. A
         # landed start was settled with its id, and a spawn that raised with
@@ -903,6 +1005,11 @@ async def _retry_failed_run(
                 # Like model and the context groups: a retry must run at the SAME
                 # effort as the run it replaces, or it is a different experiment.
                 reasoning_effort=old.reasoning_effort,
+                # And as the same kind of work: without it the retry loses the
+                # owner's pins for that kind's role (``subagent_<kind>`` in
+                # ``agent.role_models`` / ``role_efforts``). The follow-up branch
+                # above takes it from the record (``_settings_from``).
+                **({"task_kind": old.task_kind} if getattr(old, "task_kind", "") else {}),
                 # And on the same backend: a retry on the default harness would be a
                 # different experiment, and a quiet one.
                 backend=getattr(old, "backend", None),
@@ -931,6 +1038,8 @@ async def _retry_failed_run(
                 # the parent's record is gone and admission cannot read it.
                 _depth=getattr(old, "depth", None),
                 _root_session_key=getattr(old, "root_session_key", None),
+                # And what a person approved for that backend (``subagent_backend_guards``).
+                _guard_consent=getattr(old, "guard_consent", None),
                 **({"_preassigned_id": run_id} if run_id else {}),
             )
         import contextlib
@@ -1081,6 +1190,17 @@ async def _log_panel_dismissal(state: DashboardState, agent_id: str) -> str:
         return DISMISSAL_LOG_FAILED
 
 
+def _stop_only_not_running(agent_id: str) -> web.Response:
+    """``spawn_stop``'s answer for a run with nothing left to stop."""
+    return web.json_response(
+        {
+            "error": f"not_running: run {agent_id} is not running or queued; nothing was stopped",
+            "code": "not_running",
+        },
+        status=409,
+    )
+
+
 async def api_spawn_delete(request: web.Request) -> web.Response:
     """DELETE /api/spawn/{agent_id} — cancel a running subagent or remove a finished one.
 
@@ -1091,13 +1211,34 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
     persisted-dismissal path below, a route for cards of FINISHED runs that an
     internal caller cannot use. Ownership is unchanged: the route sits behind
     ``_spawn_scope_refusal``, which owns a queued row by its session key.
+
+    ``?stop_only=1`` (the ``spawn_stop`` tool) stops a running or queued run the
+    same way, cancels a run waiting to retry or resume as a queued one, and
+    answers 409 ``not_running`` where the route would otherwise
+    dismiss a finished run, so a parent's stop never clears a card. A
+    ``native:*`` id is answered 409 ``not_stoppable`` before any card change.
     """
     state: DashboardState = request.app["state"]
     agent_id = request.match_info["agent_id"]
+    # ``spawn_stop``: the same stop, never the dismissal of a finished run.
+    stop_only = request.query.get("stop_only") == "1"
+    if stop_only and agent_id.startswith("native:"):
+        # A harness-native child runs inside its parent's own turn, not as a run
+        # ``spawn_run`` started; the card arm below can close the card while the
+        # child goes on, so the parent's stop refuses it before touching the card.
+        return web.json_response(
+            {
+                "error": f"not_stoppable: {agent_id} is a harness-native sub-agent, "
+                "not a run spawn_run started; nothing was stopped",
+                "code": "not_stoppable",
+            },
+            status=409,
+        )
     # Harness-native subagents (native:* IDs not in SubagentManager)
     if agent_id.startswith("native:") and hasattr(state, "_native_cards"):
         card_info = getattr(state, "_native_cards", {}).get(agent_id)
         if card_info:
+            from kiro_crew.dashboard.chat_runner import _native_card_feed
             from kiro_crew.dashboard.native_child_stop import harness_stops_native_child
 
             # A harness that can stop this one child is asked to, and the card
@@ -1127,6 +1268,7 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
             # Otherwise the child runs on inside its parent's process, out of reach,
             # so only the Activity card is closed: it stops showing "Starting...".
             state._native_cards.pop(agent_id, None)
+            shown = ""
             # Persist the stop on the slot-owned tracker record so WS replay
             # (native_subagent_snapshots) reconstructs this card as STOPPED for
             # reconnecting clients — not as still-running or completed.
@@ -1137,14 +1279,16 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
                     if _slot is not None
                     else None
                 )
-                if _rec is not None and not _rec.get("done"):
+                if _slot is not None and _rec is not None and not _rec.get("done"):
                     _rec["done"] = True
                     _rec["done_at"] = time.time()
                     _rec["elapsed"] = time.time() - card_info.get("started", time.time())
                     _rec["error"] = None
                     _rec["stopped"] = True
                     _rec["outcome"] = "stopped"
-                    _rec["result"] = "(cancelled)"
+                    # What the card showed stays; the marker stands in for nothing.
+                    shown = _native_card_feed(_slot._native_subagent_output, agent_id)
+                    _rec["result"] = shown or "(cancelled)"
             except Exception:
                 logger.debug("native cancel: tracker update failed for %s", agent_id, exc_info=True)
             state.broadcast_ws(
@@ -1157,10 +1301,12 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
                     "stopped": True,
                     "task": "",
                     "agent": "",
-                    "result": "(cancelled)",
+                    "result": shown or "(cancelled)",
                 },
             )
             return web.json_response({"ok": True, "cancelled": True})
+        if stop_only:
+            return _stop_only_not_running(agent_id)
         # Every completion path unregisters a card from ``_native_cards``, but
         # its slot still holds the record reconnect replay draws it from.
         # Dismissing marks that record, so a finished card stays cleared instead
@@ -1202,13 +1348,15 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
     if manager is not None and info is None:
         # Not a registered run: a spawn the gate is still holding, or a
         # persisted record. Only the former is cancelled here. A row that is
-        # resuming already STARTED, so it is not stopped as a queued one and
-        # keeps the answer the arms below give an unregistered id.
+        # resuming already STARTED, so the card's stop keeps the answer the arms
+        # below give an unregistered id. ``spawn_stop`` cancels it here too: its
+        # ``retry_wait`` or ``recovering`` row is unstarted to the store
+        # (``CLAIMABLE``), and left alone it runs the work the parent stopped.
         try:
             queued = await _queued_lookup(request, state, agent_id)
         except QueuedReadUnavailable:
             return _queue_unreadable()
-        if queued is not None and not queued.resuming:
+        if queued is not None and (stop_only or not queued.resuming):
             cancelled = await manager.cancel_queued(
                 agent_id,
                 queued.parent_session_key,
@@ -1219,6 +1367,8 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
             # It started (or another stop ended it) between the read and the
             # cancel: whatever it is now, the paths below answer for it.
             info = manager.get(agent_id)
+    if stop_only and (manager is None or info is None):
+        return _stop_only_not_running(agent_id)
     if manager is None or info is None:
         # A card the durable replay rebuilt has no manager entry -- after a
         # gateway restart that is every finished run -- so a flat 404 made those
@@ -1284,7 +1434,16 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
             resources=f"persisted run {agent_id}",
         )
         return web.json_response({"ok": True, "cancelled": False, "dismissed": True})
+    if stop_only and (info.done or info._ending_claimed):
+        # A finished run has nothing to stop, whatever its queue row still says.
+        return _stop_only_not_running(agent_id)
+    if stop_only and not (info.queued or info._reap_started or info._stop_origin):
+        # The parent's stop names the parent, as the queued stop above does; the
+        # first stopper keeps the record, as in the parent-end teardown.
+        info._stop_origin = "cancelled by its parent session"
     cancelled = await manager.cancel(agent_id)
+    if not cancelled and stop_only:
+        return _stop_only_not_running(agent_id)
     if not cancelled:
         settlement = await manager.settle_before_delete(agent_id)
         if settlement == "pending":

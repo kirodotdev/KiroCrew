@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from redaction_structured_cases import ALNUM, synth
 
-from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 # ── Helpers ──
 
@@ -269,7 +269,7 @@ async def test_handler_rejects_invalid_question_payload() -> None:
     from kiro_crew.dashboard.handlers.ask_question import api_ask_question
 
     st = _state()
-    st._slots = {"chat-1": MagicMock()}
+    st._slots = {"chat-1": _ChatSlot("chat-1")}
     request = MagicMock()
     request.app = {"state": st}
     _as_owner(request)
@@ -495,7 +495,7 @@ async def test_app_token_cannot_ask_a_question() -> None:
     from kiro_crew.dashboard.handlers.ask_question import api_ask_question
 
     st = _state()
-    st._slots = {"chat-1": MagicMock()}
+    st._slots = {"chat-1": _ChatSlot("chat-1")}
     request = MagicMock()
     request.app = {"state": st}
     request.__contains__.return_value = True
@@ -550,7 +550,7 @@ async def test_dashboard_user_token_is_still_allowed() -> None:
     from kiro_crew.dashboard.handlers.ask_question import api_ask_question
 
     st = _state()
-    st._slots = {"chat-1": MagicMock()}
+    st._slots = {"chat-1": _ChatSlot("chat-1")}
     request = MagicMock()
     request.app = {"state": st}
     _as_owner(request)
@@ -585,7 +585,7 @@ async def test_non_object_body_is_400_not_500() -> None:
 
     for payload in ([], None, "str", 7):
         st = _state()
-        st._slots = {"chat-1": MagicMock()}
+        st._slots = {"chat-1": _ChatSlot("chat-1")}
 
         ask = MagicMock()
         ask.app = {"state": st}
@@ -695,7 +695,7 @@ async def test_non_owner_dashboard_token_cannot_ask() -> None:
 
     st = _state()
     st.owner_id = "U_OWNER"
-    st._slots = {"chat-1": MagicMock()}
+    st._slots = {"chat-1": _ChatSlot("chat-1")}
     request = MagicMock()
     request.app = {"state": st}
     _as_owner(request, user="U_SOMEONE_ELSE")
@@ -1057,7 +1057,7 @@ async def test_collision_surfaces_as_400_not_500() -> None:
     from kiro_crew.dashboard.handlers.ask_question import api_ask_question
 
     st = _state()
-    st._slots = {"chat-1": MagicMock()}
+    st._slots = {"chat-1": _ChatSlot("chat-1")}
     request = MagicMock()
     request.app = {"state": st}
     _as_owner(request)
@@ -1478,7 +1478,7 @@ class TestErrorCodes:
         from kiro_crew.dashboard.handlers.ask_question import api_ask_question
 
         st = _state()
-        st._slots = {"chat-1": MagicMock()} if slots is None else slots
+        st._slots = {"chat-1": _ChatSlot("chat-1")} if slots is None else slots
         request = MagicMock()
         request.app = {"state": st}
         if app_token:

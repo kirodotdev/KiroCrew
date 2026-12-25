@@ -15,7 +15,12 @@ import json
 from typing import Iterable
 
 from kiro_crew.session_directive import MAX_TOOL_RESULT_CHARS
-from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
+from kiro_crew.validation_parts.field_engine import (
+    FieldSpec,
+    ToolSchema,
+    ValidationError,
+    coerce_mcp_tool_args,
+)
 
 # Bounds for the question-card payload, shared by ASK_QUESTION_SCHEMA (agent-facing
 # arg check) and validate_ask_user_question (authoritative payload normalization).
@@ -157,12 +162,17 @@ def validate_ask_user_question(raw: object) -> list[dict]:
         if norm in seen_questions:
             raise ValidationError("questions", "duplicate question text is not allowed")
         seen_questions.add(norm)
+        # A runtime that sends boolean arguments as text sends this flag as "false",
+        # and bool("false") is True: read it with the MCP entry's scalar_strings rule.
+        flag = coerce_mcp_tool_args(
+            q, ToolSchema("ask_question", [FieldSpec("multiSelect", bool)]), scalar_strings=True
+        ).get("multiSelect")
         result.append(
             {
                 "question": qt,
                 "header": qh,
                 "options": opts,
-                "multiSelect": bool(q.get("multiSelect")),
+                "multiSelect": bool(flag),
             }
         )
     if not result:

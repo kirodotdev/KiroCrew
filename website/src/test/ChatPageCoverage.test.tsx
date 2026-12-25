@@ -1002,7 +1002,8 @@ describe('ChatPage pinned-messages panel', () => {
   async function openPins(messages: ChatMessage[], opts: RenderOpts = {}) {
     renderChatPage(messages, opts)
     fireEvent.click(await screen.findByLabelText('Open activity panel'))
-    await waitFor(() => expect(pinsProps).not.toBeNull())
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    await waitFor(() => expect(pinsProps).not.toBeNull(), { timeout: 5000 })
   }
 
   const highlighted = () => document.body.querySelector('.animate-msg-highlight')

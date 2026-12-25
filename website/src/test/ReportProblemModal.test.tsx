@@ -51,6 +51,13 @@ describe('ReportProblemModal deliveries', () => {
   })
 })
 
+describe('ReportProblemModal notice', () => {
+  it('says the logs can hold chat text before the report is prepared', () => {
+    renderWithProviders(<ReportProblemModal open onClose={vi.fn()} />)
+    expect(screen.getByText(/can hold chat text and personal details/)).toBeInTheDocument()
+  })
+})
+
 describe('ReportProblemModal accidental dismiss', () => {
   beforeEach(() => { vi.restoreAllMocks() })
 

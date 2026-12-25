@@ -29,6 +29,8 @@ STOP_REASON_CONTENT_FILTERED_WIRE = "CONTENT_FILTERED"
 # ran, so it is a known ``failed`` that is never re-sent.
 STOP_REASON_MAX_TURN_REQUESTS = "max_turn_requests"
 STOP_REASON_MAX_TOKENS = "max_tokens"
+# Both, for every reader that asks whether a turn was cut at a limit.
+LIMIT_STOP_REASONS = frozenset({STOP_REASON_MAX_TURN_REQUESTS, STOP_REASON_MAX_TOKENS})
 # Signalled by the ACP layer when a genuinely-wedged (stale) turn was probed via
 # session/cancel and got no ack within the grace window — a confirmed wedge, not
 # a done-but-missing-frame turn (which acks and completes normally). The
@@ -56,6 +58,15 @@ STOP_REASON_COMPACTION_FAILED = "error: compaction failed"
 # "error:" family, so it classifies as ``failed``; to the caller that sent the
 # cancel it is that cancel, left unanswered.
 STOP_REASON_CANCEL_UNACKED = "error: cancel unacked"
+
+
+def engine_stop_reason(stated: object, *, refused: bool) -> str:
+    """The engine's own word for ``AcpEvent.engine_stop_reason``: what its prompt answer
+    *stated*, or ``refusal`` when it reported a content filter (*refused*)."""
+    if refused:
+        return STOP_REASON_REFUSAL
+    return stated if isinstance(stated, str) else ""
+
 
 # ── Stop-reason classes ──
 #
@@ -120,6 +131,12 @@ class StopClass:
     @property
     def is_terminal_failure(self) -> bool:
         return self.name == STOP_CLASS_FAILED
+
+    @property
+    def kept(self) -> bool:
+        """The backend kept this turn in its transcript: a success, or a turn cut at
+        its token or step cap, whose steps already ran."""
+        return self.is_success or self.stop_reason in LIMIT_STOP_REASONS
 
 
 def classify_stop_reason(

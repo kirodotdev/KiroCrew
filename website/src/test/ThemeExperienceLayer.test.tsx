@@ -773,6 +773,41 @@ describe('ThemeExperienceLayer', () => {
     unmount()
   })
 
+  it('plays no theme app-event sound at notification volume 0, and plays it again above 0', () => {
+    localStorage.setItem('mc-theme-consent-bikini-bottom', 'consented-v2')
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ volume: 0, perCategory: { all: 'chime' } }))
+    const AudioMock = vi.fn(() => ({
+      loop: false,
+      play: () => Promise.resolve(),
+      pause() {},
+      addEventListener() {},
+    }))
+    ;(globalThis as unknown as { Audio: unknown }).Audio = AudioMock
+    setTheme({
+      assets: l2Assets({
+        audio: {
+          triggers: {
+            'message-received': { src: 'audio/reply.wav', volume: 0.4 },
+            notification: { src: 'audio/chime.wav', volume: 0.5 },
+          },
+          ambient: null,
+        },
+      }),
+    })
+    const { unmount } = render(<ThemeExperienceLayer />)
+    window.dispatchEvent(new CustomEvent('mc-notification', { detail: { kind: 'cron' } }))
+    window.dispatchEvent(new CustomEvent('mc-theme-sound', { detail: { trigger: 'message-received' } }))
+    expect(AudioMock).not.toHaveBeenCalled()
+    // Turned back up, the same two events play the theme's sounds once each.
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ volume: 0.35, perCategory: { all: 'chime' } }))
+    window.dispatchEvent(new CustomEvent('mc-notification', { detail: { kind: 'cron' } }))
+    window.dispatchEvent(new CustomEvent('mc-theme-sound', { detail: { trigger: 'message-received' } }))
+    expect(AudioMock).toHaveBeenCalledTimes(2)
+    expect(AudioMock).toHaveBeenCalledWith(expect.stringContaining('/audio/chime.wav'))
+    expect(AudioMock).toHaveBeenCalledWith(expect.stringContaining('/audio/reply.wav'))
+    unmount()
+  })
+
   it('sees the original Audio constructor after the app-event sound tests', () => {
     expect((globalThis as unknown as { Audio: unknown }).Audio).toBe(originalAudio)
   })
@@ -1118,6 +1153,59 @@ describe('ThemeExperienceLayer', () => {
     }
   })
 
+  const silentSoundCards: Array<[string, Record<string, unknown>]> = [
+    ['at notification volume 0', { volume: 0 }],
+    ['while notification sound is switched off', { enabled: false }],
+    ['while a timed mute runs', { mutedUntil: Number.MAX_SAFE_INTEGER }],
+    ['outside the sound hours', { schedule: { on: true, days: [null, null, null, null, null, null, null] } }],
+  ]
+  it.each(silentSoundCards)('plays no frame-requested sound %s, and plays it again once sound is back', (_, silent) => {
+    const origAudio = (globalThis as unknown as { Audio: unknown }).Audio
+    const srcs: string[] = []
+    class FakeAudio {
+      src: string
+      loop = false
+      volume = 1
+      play = vi.fn(() => Promise.resolve())
+      pause = vi.fn()
+      addEventListener = vi.fn()
+      constructor(src: string) {
+        this.src = src
+        srcs.push(src)
+      }
+    }
+    ;(globalThis as unknown as { Audio: unknown }).Audio = FakeAudio
+    try {
+      localStorage.setItem('mc-theme-consent-bikini-bottom', 'consented-v2')
+      localStorage.setItem('mc-notification-sound', JSON.stringify(silent))
+      setTheme({
+        assets: l2Assets({
+          overlays: [],
+          audio: { triggers: { notification: { src: 'notify.mp3', volume: 0.5 } }, ambient: null },
+        }),
+      })
+      const { container } = render(<ThemeExperienceLayer />)
+      const frame = frames(container)[0]
+      const win = {} as unknown as Window
+      Object.defineProperty(frame, 'contentWindow', { configurable: true, value: win })
+      const send = (data: unknown) =>
+        act(() => {
+          window.dispatchEvent(new MessageEvent('message', { data, source: win }))
+        })
+      send({ type: 'theme:sound', trigger: 'notification' })
+      send({ type: 'theme:sound', name: 'chime.wav' })
+      expect(srcs).toHaveLength(0)
+      localStorage.setItem('mc-notification-sound', JSON.stringify({ volume: 0.35 }))
+      send({ type: 'theme:sound', trigger: 'notification' })
+      send({ type: 'theme:sound', name: 'chime.wav' })
+      expect(srcs).toHaveLength(2)
+      expect(srcs[0]).toContain('/assets/notify.mp3')
+      expect(srcs[1]).toContain('/audio/chime.wav')
+    } finally {
+      ;(globalThis as unknown as { Audio: unknown }).Audio = origAudio
+    }
+  })
+
   // ── M2: activation effects must NOT re-fire on a theme-list rebuild ──
   // Installing/creating/deleting any theme rebuilds customThemeDataMap, handing
   // back a fresh `active`/`assets` object with identical content. That must not
@@ -1229,6 +1317,72 @@ describe('ThemeExperienceLayer', () => {
       expect(aInstance!.pause).toHaveBeenCalled()
       // … and B's activate cue now plays.
       expect(instances.some((a) => a.src.includes('actB.mp3'))).toBe(true)
+    } finally {
+      ;(globalThis as unknown as { Audio: unknown }).Audio = origAudio
+    }
+  })
+
+  it.each(silentSoundCards)('plays no activate, deactivate or ambient sound %s, and plays them once sound is back', (_, silent) => {
+    const origAudio = (globalThis as unknown as { Audio: unknown }).Audio
+    class FakeAudio {
+      src: string
+      loop = false
+      volume = 1
+      ended = false
+      play = vi.fn(() => Promise.resolve())
+      pause = vi.fn()
+      addEventListener = vi.fn()
+      constructor(src: string) {
+        this.src = src
+        instances.push(this)
+      }
+    }
+    const instances: FakeAudio[] = []
+    ;(globalThis as unknown as { Audio: unknown }).Audio = FakeAudio
+    try {
+      localStorage.setItem('mc-theme-consent-alpha-town', 'consented-v2')
+      localStorage.setItem('mc-theme-consent-beta-town', 'consented-v2')
+      const entry = (slug: string, prefix: string) => ({
+        slug,
+        name: slug,
+        emoji: '🎨',
+        level: 2,
+        assets: l2Assets({
+          overlays: [],
+          audio: {
+            triggers: {
+              activate: { src: `${prefix}-act.mp3`, volume: 1, maxDuration: 2 },
+              deactivate: { src: `${prefix}-deact.mp3`, volume: 1, maxDuration: 2 },
+            },
+            ambient: { src: `${prefix}-amb.mp3`, volume: 0.3, loop: true },
+          },
+        }),
+      })
+      const showTheme = (slug: string, prefix: string) => {
+        mockTheme = {
+          theme: 'dark',
+          colorTheme: `custom-${slug}`,
+          paintedTheme: `custom-${slug}`,
+          customThemeDataMap: new Map<string, unknown>([[slug, entry(slug, prefix)]]),
+          setColorTheme,
+        }
+      }
+      localStorage.setItem('mc-notification-sound', JSON.stringify(silent))
+      showTheme('alpha-town', 'a')
+      const { rerender } = render(<ThemeExperienceLayer />)
+      showTheme('beta-town', 'b')
+      act(() => {
+        rerender(<ThemeExperienceLayer />)
+      })
+      // Activating A, leaving it and activating B made no sound at all.
+      expect(instances).toHaveLength(0)
+      // With sound back on, leaving B and activating A play all three sounds.
+      localStorage.setItem('mc-notification-sound', JSON.stringify({ volume: 0.35 }))
+      showTheme('alpha-town', 'a')
+      act(() => {
+        rerender(<ThemeExperienceLayer />)
+      })
+      expect(instances.map((a) => a.src.split('/').pop()).sort()).toEqual(['a-act.mp3', 'a-amb.mp3', 'b-deact.mp3'])
     } finally {
       ;(globalThis as unknown as { Audio: unknown }).Audio = origAudio
     }

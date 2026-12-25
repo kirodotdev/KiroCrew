@@ -1,4 +1,4 @@
-"""Validate a plugin's ``mcp.json`` (Agent Plugins 1.0.0, §7.2).
+"""Validate a plugin's ``mcp.json`` (Agent Plugins 1.0.0 and 1.1.0, §7.2).
 
 Failure boundaries follow §7.2.2. A document-level problem (bad JSON, wrong or
 mismatched ``$schema``, an extra top-level field) disables MCP for the plugin;
@@ -8,6 +8,7 @@ components still load. Nothing here expands placeholders or starts a process.
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 import os
 import string
@@ -15,6 +16,7 @@ import unicodedata
 from typing import Any
 from urllib.parse import urlsplit
 
+from kiro_crew.agent_plugins.manifest import MANIFEST_SCHEMAS, MCP_SCHEMA_FOR, check_extensions
 from kiro_crew.agent_plugins.model import Issue, McpServer, RemoteServer, StdioServer
 from kiro_crew.agent_plugins.paths import resolves_within
 from kiro_crew.user_json import loads_user_json
@@ -30,6 +32,8 @@ RESERVED_ENV = ("PLUGIN_ROOT", "PLUGIN_DATA")
 _STDIO_FIELDS = frozenset({"type", "command", "args", "env", "cwd"})
 _REMOTE_FIELDS = frozenset({"type", "url", "headers"})
 _REMOTE_TYPES = ("streamable-http", "sse")
+#: The one ``mcp.json`` version whose server entries have no ``extensions`` field.
+_MCP_SCHEMA_1_0 = MCP_SCHEMA_FOR[MANIFEST_SCHEMAS["1.0.0"]]
 # RFC 9110 token characters.
 _TOKEN_CHARS = frozenset(string.ascii_letters + string.digits + "!#$%&'*+-.^_`|~")
 # Field values may hold visible characters, spaces, tabs and obs-text; any
@@ -100,17 +104,21 @@ def parse_mcp_config(
     if not isinstance(servers, dict):
         return (), [Issue("mcp", "mcp.json is missing the mcpServers object; MCP is off")]
 
+    # From 1.1.0 every server entry may carry ``extensions`` (§7.2.1).
+    extensions_allowed = schema != _MCP_SCHEMA_1_0
     out: list[McpServer] = []
     issues: list[Issue] = []
     for name, entry in servers.items():
         try:
-            out.append(_parse_entry(name, entry, root_real, data_dir))
+            out.append(_parse_entry(name, entry, root_real, data_dir, extensions_allowed))
         except _EntryError as exc:
             issues.append(Issue("mcp", f"server skipped: {exc}", entry=name))
     return tuple(out), issues
 
 
-def _parse_entry(name: str, entry: Any, root_real: str, data_dir: str) -> McpServer:
+def _parse_entry(
+    name: str, entry: Any, root_real: str, data_dir: str, extensions_allowed: bool
+) -> McpServer:
     if not name:
         raise _EntryError("the server name is empty")
     if not isinstance(entry, dict):
@@ -118,10 +126,17 @@ def _parse_entry(name: str, entry: Any, root_real: str, data_dir: str) -> McpSer
     kind = entry.get("type")
     if kind is None:
         raise _EntryError("type is missing")
+    extensions: dict[str, object] = {}
+    if extensions_allowed and "extensions" in entry:
+        # A malformed value skips this entry only (§7.2.2, §8.1).
+        extensions = check_extensions(entry["extensions"], _EntryError)
+        entry = {key: value for key, value in entry.items() if key != "extensions"}
     if kind == "stdio":
-        return _parse_stdio(name, entry, root_real, data_dir)
+        return dataclasses.replace(
+            _parse_stdio(name, entry, root_real, data_dir), extensions=extensions
+        )
     if kind in _REMOTE_TYPES:
-        return _parse_remote(name, kind, entry)
+        return dataclasses.replace(_parse_remote(name, kind, entry), extensions=extensions)
     raise _EntryError(f"unknown type {kind!r}")
 
 
@@ -132,7 +147,7 @@ def _parse_stdio(name: str, entry: dict, root_real: str, data_dir: str) -> Stdio
     command = entry.get("command")
     if not isinstance(command, str) or not command:
         raise _EntryError("command is missing")
-    _check_command(command, root_real)
+    check_command(command, root_real)
 
     if "args" in entry:
         args = entry["args"]
@@ -169,22 +184,26 @@ def _is_reserved_env(key: str) -> bool:
     return key in RESERVED_ENV
 
 
-def _check_command(command: str, root_real: str) -> None:
-    # §7.2.1: one executable token, either a bare name or a ./ path. A command
-    # is never placeholder-expanded, so ${...} in it is literal text.
+def check_command(command: str, root_real: str, error: type[Exception] = _EntryError) -> None:
+    """Raise *error* unless *command* is one executable token the plugin may run.
+
+    §7.2.1 and §7.3.1 give stdio servers and hook handlers the same rule: a bare
+    name, or a ``./`` path to a file inside the plugin root. A command is never
+    placeholder-expanded, so ``${...}`` in it is literal text.
+    """
     if command.startswith("./"):
         resolved = resolves_within(os.path.join(root_real, command[2:]), root_real)
         if resolved is None:
-            raise _EntryError("command points outside the plugin folder")
+            raise error("command points outside the plugin folder")
         # Checked so the verdict is the same on every platform: a link whose
         # target is spelled for another OS (``C:/...`` read on POSIX) resolves to
         # a missing path inside the root, and could never launch anyway.
         if not os.path.isfile(resolved):
-            raise _EntryError("command is not a file in the plugin folder")
+            raise error("command is not a file in the plugin folder")
         return
     # A colon makes ``C:tool.exe`` a drive-relative path on Windows, not a bare name.
     if any(char in command for char in ("/", "\\", ":")) or command in (".", ".."):
-        raise _EntryError("command must be a bare name or start with ./")
+        raise error("command must be a bare name or start with ./")
 
 
 def _check_cwd(cwd: str, root_real: str, data_dir: str) -> None:

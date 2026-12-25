@@ -475,14 +475,18 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
     from kiro_crew.apps.browser_recipes import browser_recipes_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sdk import browser_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.crew_api_grant import crew_api_grant_row  # noqa: PLC0415
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
     from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
     from kiro_crew.apps.harness_requirements import (  # noqa: PLC0415
         harness_requirements_grant_row,
     )
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.hosts_grant import hosts_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.pull_requests_grant import pull_requests_grant_row  # noqa: PLC0415
     from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
 
@@ -558,8 +562,12 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
                     **members_grant_row(entry.name, manifest_data),
                     **unattended_grant_row(entry.name, manifest_data),
                     **slack_grant_row(entry.name, manifest_data),
+                    **pods_grant_row(entry.name, manifest_data),
+                    **pull_requests_grant_row(entry.name, manifest_data),
+                    **hosts_grant_row(entry.name, manifest_data),
                     **agent_tools_grant_row(entry.name, manifest_data),
                     **github_cli_grant_row(entry.name, manifest_data),
+                    **crew_api_grant_row(entry.name, manifest_data),
                     **aws_cli_grant_row(entry.name, manifest_data),
                     **workflows_grant_row(entry.name, manifest_data),
                     **host_data_grant_row(entry.name, manifest_data),
@@ -591,14 +599,18 @@ def get_app(name: str) -> dict[str, Any] | None:
     from kiro_crew.apps.browser_recipes import browser_recipes_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sdk import browser_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.crew_api_grant import crew_api_grant_row  # noqa: PLC0415
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
     from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
     from kiro_crew.apps.harness_requirements import (  # noqa: PLC0415
         harness_requirements_grant_row,
     )
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.hosts_grant import hosts_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.pull_requests_grant import pull_requests_grant_row  # noqa: PLC0415
     from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
 
@@ -638,8 +650,12 @@ def get_app(name: str) -> dict[str, Any] | None:
         **members_grant_row(name, manifest_data),
         **unattended_grant_row(name, manifest_data),
         **slack_grant_row(name, manifest_data),
+        **pods_grant_row(name, manifest_data),
+        **pull_requests_grant_row(name, manifest_data),
+        **hosts_grant_row(name, manifest_data),
         **agent_tools_grant_row(name, manifest_data),
         **github_cli_grant_row(name, manifest_data),
+        **crew_api_grant_row(name, manifest_data),
         **aws_cli_grant_row(name, manifest_data),
         **workflows_grant_row(name, manifest_data),
         **host_data_grant_row(name, manifest_data),
@@ -732,6 +748,27 @@ def _absence_is_genuine(meta_path: Path) -> bool:
         except OSError:
             return False
     return True
+
+
+def _record_absent(meta_path: Path) -> bool:
+    """Whether nothing is at *meta_path* and nothing else stands where it would be.
+
+    For a fresh registration, which clears what an earlier install left before it
+    writes: only a missing-file answer from a no-follow ``lstat`` counts, with an
+    unobstructed parent chain (:func:`_absence_is_genuine`). A link, a dangling junction,
+    a permission or I/O error, or anything else there is not absence.
+    """
+    import os
+
+    if is_link_or_junction(meta_path):
+        return False
+    try:
+        os.lstat(meta_path)
+    except FileNotFoundError:
+        return _absence_is_genuine(meta_path)
+    except OSError:
+        return False
+    return False
 
 
 def app_enabled_state(name: str) -> bool | None:

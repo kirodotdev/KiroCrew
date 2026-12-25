@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders, createTestStore } from './helpers'
+import { renderWithProviders, createTestStore, openSessionSubmenu } from './helpers'
 import { sseConnected, sseSlots } from '../store/dashboardSlice'
 import {
   consumeChatHandoff,
@@ -128,6 +128,7 @@ describe('SessionActionsMenu context-menu error hand-off', () => {
     // Two export rows now, one per format. This contract is about the row's
     // activation behaviour, so it pins the JSON one by its own label -- each row
     // names what its file is for, so neither needs a suffix to be identifiable.
+    await openSessionSubmenu('session-menu-export')
     const exportRow = await screen.findByRole('menuitem', { name: /export for import/i })
     act(() => { exportRow.focus() })
     await user.keyboard('{Enter}')

@@ -24,7 +24,7 @@ _CASES = (
     ),
     ("capabilities.social_share", "sites", "identifier", "linkedin", "x"),
     ("capabilities.decisions", "models", "identifier", "jev-1", "other-model"),
-    ("capabilities.decisions", "points", "identifier", "skills.select", "tool.risk"),
+    ("capabilities.decisions", "points", "identifier", "skills.select", "memory.recall"),
     ("capabilities.decisions", "endpoints", "host", "jev.corp.example", "api.example"),
     (
         "capabilities.feature_videos_download",

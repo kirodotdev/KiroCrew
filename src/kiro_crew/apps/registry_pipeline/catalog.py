@@ -36,7 +36,6 @@ from kiro_crew.apps.registry_pipeline.caches import (
     _read_installed_manifest_cache,
     _read_manifest_cache,
 )
-from kiro_crew.apps.registry_pipeline.checkout import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.gh_credential import _github_https_repo
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _FETCH_CAUSE_OTHER,
@@ -62,6 +61,7 @@ from kiro_crew.apps.registry_pipeline.manifests import (
     _merge_manifest,
     _resolve_manifest,
 )
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.sources import (
     _edition_registry_rows,
     _effective_registries,
@@ -70,6 +70,8 @@ from kiro_crew.apps.registry_pipeline.sources import (
 )
 from kiro_crew.apps.registry_pipeline.store_art import (
     _PREWARM_ROW_FIELDS,
+    _clear_clone_failure,
+    _clone_failure_path,
     _prewarm_owner_tier_store_assets,
     _slim_prewarm_row,
 )
@@ -617,6 +619,12 @@ def _apply_trust_fields(
         ):
             entry.pop("stargazersCount", None)
 
+        # ``updatedAt`` orders the "Recently updated" sort and is not a trust
+        # cue, but an external index could otherwise pin its apps to the top by
+        # claiming a future date: only the catalog's value is kept.
+        if entry.get("_registry"):
+            entry.pop("updatedAt", None)
+
         index_author = entry.pop("_index_author", None)
         folded_author = _fold_author(index_author)
         if entry.get("_registry"):
@@ -749,7 +757,9 @@ def _is_prerelease(version: str) -> bool:
     return bool(release and version[release.end() :].split("+", 1)[0])
 
 
-async def refresh_registries(repo: str | None = None) -> dict[str, Any]:
+async def refresh_registries(
+    repo: str | None = None, *, retry_clone_failures: bool = True
+) -> dict[str, Any]:
     """Refetch external-registry caches (fetch-then-swap) and re-warm.
 
     For every configured registry (or just the one whose ``.repo`` matches
@@ -775,6 +785,13 @@ async def refresh_registries(repo: str | None = None) -> dict[str, Any]:
     It also forgets every remembered ssh sign-in refusal, so the listing it ends
     with asks a destination again wherever this refresh expired a row's
     failed-fetch marker; a registry it did not refetch keeps its markers.
+
+    With *retry_clone_failures* (the default, for a refresh a person asks for) it
+    also removes, best-effort as the expiry is, the clone-failure record of each
+    row whose caches it expires, so this refresh's prewarm, or a later one that
+    reaches a row its batch does not, clones the row again instead of backing
+    it off for the rest of ``_CLONE_FAILURE_BACKOFF``. The automatic update check
+    passes False and keeps the backoff, as the listing's own index fetch does.
     """
     _SSH_SIGN_IN_REFUSED.clear()
     registries = await asyncio.to_thread(_effective_registries)
@@ -806,15 +823,25 @@ async def refresh_registries(repo: str | None = None) -> dict[str, Any]:
     # not-yet-refreshed sibling also names as ambiguous -- the same reason
     # ``_load_external_registries`` prewarms after its gather settles.
     fresh: list[tuple[Any, list[dict[str, Any]]]] = []
-    for reg in registries:
-        name = _external_registry_cache_identity(reg)
-        display_name = _public_registry_name(reg)
+
+    async def _fetch_one(reg: Any) -> tuple[Any, list[dict[str, Any]] | None]:
         # Read the (possibly stale) prior index up front so we know which
         # per-app manifest caches this registry contributed, even if the
         # refetch changes/removes some entries.
+        name = _external_registry_cache_identity(reg)
         prior = await asyncio.to_thread(_read_external_registry_cache, name, ignore_ttl=True)
         # Fetch-then-swap: the cache is overwritten only on a successful fetch.
-        entries = await _fetch_and_cache_external_registry(reg)
+        return prior, await _fetch_and_cache_external_registry(reg)
+
+    # The fetches run side by side, bounded, so the request lasts about as long as
+    # the slowest registry rather than the sum of all of them; the outcomes are
+    # still read in configured order, and a fetch that raised still propagates.
+    outcomes = await _gather_bounded(registries, _fetch_one)
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+    for reg, (prior, entries) in zip(registries, outcomes, strict=True):
+        display_name = _public_registry_name(reg)
         if entries is None:
             failed.append(display_name)
             # The fetch never touches the cache on failure, so the copy read
@@ -838,8 +865,11 @@ async def refresh_registries(repo: str | None = None) -> dict[str, Any]:
         # branch/repo changed in the new index expires the old coordinates'
         # cache (via the prior row) as well as priming a miss for the new ones.
         # Each row's failed-fetch marker is expired with it, so a refresh
-        # retries a source whose last listing fetch failed.
+        # retries a source whose last listing fetch failed. Its clone-failure
+        # record dates itself in its body, so it is removed instead (one row per
+        # record, since the prior and fresh rows usually share coordinates).
         expire_paths: set[Path] = set()
+        backed_off: dict[Path, dict[str, Any]] = {}
         for e in (prior or []) + entries:
             if not isinstance(e, dict):
                 continue
@@ -848,8 +878,12 @@ async def refresh_registries(repo: str | None = None) -> dict[str, Any]:
                 expire_paths.add(_manifest_cache_path(e))
                 expire_paths.add(_installed_manifest_cache_path(e))
                 expire_paths.add(_manifest_negative_cache_path(e))
+                if retry_clone_failures:
+                    backed_off.setdefault(_clone_failure_path(e), e)
         for cache_path in expire_paths:
             await asyncio.to_thread(_expire_cache_file, cache_path)
+        for e in backed_off.values():
+            await asyncio.to_thread(_clear_clone_failure, e)
         # Prewarmed after the loop, and AFTER this expiry, so an owner-tier
         # registry's rows come back warm from this refresh instead of bare: the
         # expiry above would otherwise discard the manifests the prewarm writes.
@@ -931,7 +965,7 @@ async def _detect_installed_probe(
     for entry in entries:
         name = entry.get("name", "")
         if name in installed_map:
-            continue  # already known, skip detection
+            continue
         detect_cmd = entry.get("detectInstalled", "")
         if not detect_cmd:
             continue
@@ -1127,7 +1161,6 @@ async def list_registry() -> list[dict[str, Any]]:
         # made against.
         logger.warning("no official catalog inventory this listing", exc_info=True)
 
-    # Load external registries from config, deduplicating against core and each other
     installed = await asyncio.to_thread(list_installed_apps)
     installed_map = {a["name"]: a for a in installed}
     # Snapshot the INDEX-declared author before the manifest merge below

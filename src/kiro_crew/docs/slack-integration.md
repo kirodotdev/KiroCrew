@@ -70,6 +70,7 @@ its Bot, its Conductor or the bare `!channel` status line.
 | `!dashboard 2h` | Dashboard link with custom duration (max 20h) |
 | `!title <text>` | Set this thread's title (up to 80 characters) |
 | `!stop` | Force-halt the current agent turn in this thread. Bypasses the per-session semaphore and cancels the active task. See "Emergency Stop" below |
+| `!jobs` / `!jobs stop <id>` / `!jobs stop all` | List this thread's background jobs, stop one, or stop every running one. It is answered at once, even while a turn runs in the thread, and does not stop that turn; one sent with `!queue`, `!temporary` or `!incognito` waits for the turn, as other commands do. In a thread linked to a dashboard chat it runs nothing and says the jobs are in that chat's Background tasks panel. A thread whose session started with jobs off gets the same "no background jobs" reply as a thread with none. The people who may send `!stop` may send it, in a channel the channels policy allows |
 | `!steer <msg>` | While a reply is running, fold `<msg>` into it now. See "Messages sent while a reply runs" below |
 | `!queue <msg>` | While a reply is running, answer `<msg>` after it finishes |
 
@@ -132,7 +133,9 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
 
 `!trust` puts the thread you type it in on Trust before any tool asks. Its tools
 then run without a prompt; the deny list, sensitive paths and your organization's
-policy still refuse what they refuse. The owner and shared users may use it, in DMs
+policy still refuse what they refuse. A
+[cloud command that cannot be undone](blocked-commands.md#cloud-commands-that-ask-once)
+still asks each time, unless `!yolo` is on. The owner and shared users may use it, in DMs
 and channel threads. `!trust off` turns it off, and `status` in place of `off` shows it.
 
 The grant covers that one thread's session and lasts until `!trust off` or a gateway
@@ -158,7 +161,8 @@ may still run without asking. Set that tab to Normal in its approval picker.
 
 A Slack Code channel has its own setting: use `/kirocrew approval trust` there. A
 Conductor thread has its own too: set it from the conductor's chat in the dashboard.
-With Trust on, a shared user's turn in a Conductor thread asks for no approval.
+With Trust on, a shared user's turn in a Conductor thread asks only for a cloud command
+that cannot be undone, and a yes there covers that one call.
 A thread linked to a dashboard chat follows that
 chat: set Trust in the chat's approval picker. The same holds in every thread of a
 channel that a Channel Bot or Channel Conductor answers: the command turns nothing
@@ -204,13 +208,15 @@ reply answers and before the reply.
 A message that cannot be steered is queued: it carries files
 or a voice memo, it comes from a shared user or a trusted bot, the running reply
 answers a shared user's message (they approve its tool prompts, so it takes
-nobody else's words), the reply runs on the native handler
+nobody else's words), the reply was opened by a button click (an OPTIONS choice,
+an `action::` button, a forwarded message or a review revision), the reply runs
+on the native handler
 (`messaging.use_transport: false`), the backend has no
 steer, a `!stop` is still settling, the channel is in `review` mode, an earlier
 message is already queued, or the reply ended just as the message arrived. In a
 single-session DM, a message in another thread, or at the root while a thread's
 reply runs, is queued so it is answered where you sent it. A
-`!` command, a message with `!temporary` or `!incognito`, a keyword
+`!` command other than `!stop` and `!jobs`, a message with `!temporary` or `!incognito`, a keyword
 command (`status`, `sessions`, `spawn`, `cron`) and a message a hook answers are
 queued too, so they run as commands after the reply instead of reaching the
 agent as text. If a failed steer into the thread's own session may already have
@@ -351,7 +357,10 @@ thread linked to a dashboard session the choice reaches the agent word for word:
 an `@prompt`, `$skill` or quick-prompt name in it is not expanded. To send several at once, tap **Choose several…**
 at the end of the card, then tick them in the dialog and press Send. Once a
 card is answered its buttons give way to a line saying who chose what and when;
-a later click on it only gets a private "Already answered".
+a later click on it only gets a private "Already answered". A message you type
+while a choice is being answered is not steered into that reply (it answers a
+click, not a message of yours); it waits with ⏳ and is answered once that reply
+ends.
 
 ## Access control
 
@@ -388,6 +397,73 @@ confirmed by Slack: remove them, or fix what their row says, first.
   deactivated account or someone in another workspace (Slack Connect included) on
   the list can act as the owner too: keep the list right yourself. The page marks
   each such row "On your list" and shows no name.
+- **Names and roles.** Each person on the list has a role, **Guest** or
+  **Member**, and a name the owner can give them; both are set on the same page.
+  A person new to the list starts as a guest with no name, and removing someone
+  drops their role and name. Making someone a member needs a confirm. The page
+  also shows the permission lines saved for each person and for everyone on the
+  list. A role decides the agent's memory tools (see **Memory by role** below)
+  and what a guest may ask for (see **What the agent is told** below); turns still
+  run as the owner. Names and roles are kept in the
+  Kiro Crew data folder (`routing/slack-people.json` and
+  `routing/slack-permissions.json`), not in `config.json`, and the agent's file
+  tools cannot open that folder.
+- **Changing a role or a permission line from Slack.** With people on the list,
+  the owner can ask in their own Slack message: "make Ana a member", "from now on
+  Sam may ask for PRs in the docs repo", "Sam may no longer ask for PRs",
+  "everyone may ask questions about the code", "show the permission list". The
+  bot posts a card that names the person (mention, Slack ID and stored name) and
+  shows the whole change. Nothing is saved until the owner presses **Save**; a
+  card lapses after one hour, and a restart ends every waiting card. Only the
+  owner's own Slack message can ask for a card and only the owner can press it:
+  a listed person, a dashboard chat, a scheduled run and a helper agent get one
+  sentence saying so. A plain name is matched against the names stored on the
+  setup page (the whole name or its first word), so name a person who has no
+  stored name by @-mention. Ask in a thread or in your DM with the bot: no card
+  is posted at a channel's top level, and the list is shown only in your DM. A
+  person holds at most 5 lines of 120 characters, 500 in total (`everyone`: 5
+  lines, 400 in total). A new line is compared with the saved ones first, so a
+  line that is already covered is not saved twice and a wider line can replace
+  several. A guest's saved lines reach the agent as **What the agent is told**
+  below says.
+- **Moving old permission lessons.** Before roles and lines, a grant such as
+  "Sam may ask to build PRs" was kept as a saved lesson. To turn those into
+  roles and lines, first give each person a name on the setup page, then say
+  "move my permission lessons" in your DM with the bot. The bot posts one card
+  per person. Each card shows every lesson whole, where it came from, and what
+  the press would save: the role `member`, or lines. It has three buttons:
+  **Save and remove the lessons**, **Save, keep the lessons** and **Cancel**.
+  Nothing is saved or removed until you press one. A lesson is removed only
+  after the save, only by the first button, and only while its stored text is
+  still the text on the card; the pressed card keeps that text, so you can save
+  the lesson again from it. A lesson's "may not" half is not kept, because lines
+  only allow, and the card says so. The bot cannot tell whose words a lesson
+  holds: a lesson a helper agent saved from a thread a listed person wrote in
+  can be on a card, so save only a grant you gave. A lesson is left out, and the
+  bot is told why, when a member saved it as their own tip, when it is longer
+  than 1,500 characters, or when it holds text the bot would redact. One ask
+  covers at most 20 lessons and a card shows at most 8; ask again for the rest.
+  The move works on Kiro Crew's own lesson store only: with a memory provider
+  that keeps the lessons, nothing is moved.
+- **What the agent is told.** While someone is on the list, a turn a Slack
+  message opened names its sender with their role: `owner`, `member` or `guest`.
+  A listed person's first message in a conversation, and the first after their
+  role or lines change or the conversation is compacted or resumed, also carries
+  a block the bot writes from the two records only: their Slack ID, their role,
+  for a guest every saved line (their own and the `everyone` ones), and the rules.
+  A guest may have things answered, explained, read and drafted in the thread
+  without a line; other work that changes something needs one, and the agent
+  replies with one fixed sentence that says what to ask you for. When the lines
+  cannot be read, it replies that it can't check and to look at this page. Some
+  things no line allows: merging or approving a pull request, posting in your
+  name, deleting, force-pushing, deploying, spending money, showing secrets and
+  reading your private files. These are words to the agent, not a gate in code:
+  what code holds is memory by role, the cards and the two records. Text shaped
+  like the block inside a message, file or page is removed on every channel.
+  The first such turn sends you one Slack DM: everyone on the list starts as a
+  guest; give each a name here, then say "move my permission lessons" in the DM.
+  Nothing of this reaches a dashboard chat, a schedule, a helper agent or another
+  channel, and with nobody on the list a Slack turn reads as before.
 - **Checking with Slack.** Set `slack.shared_access.verify_with_slack` to `true`
   to have each ID checked with Slack (`users.info`, which needs `users:read`)
   before it is used: same workspace as the bot (`auth.test`), a person rather than
@@ -445,6 +521,34 @@ confirmed by Slack: remove them, or fix what their row says, first.
   and with a private "not authorized" note in one not yet bound, and they cannot
   open one). Other buttons answer a shared user with "Only the bot owner can do
   that."
+- **Memory by role.** Each person on the list is a **Member** or a **Guest** (a
+  guest unless you say otherwise). A session a shared person writes in is refused
+  the Crew tools that reach your other conversations, saved memory, lessons,
+  artifacts, runs and schedules. A session only members wrote in keeps two of
+  them: looking up memory and listing lessons. In a turn a member's own message
+  opened, the agent can also save a lesson for them. It is kept as a tip: stored
+  with the member's Slack ID and name, as a past finding and never a standing
+  rule, and it cannot change, replace or remove a lesson you typed. Like any
+  other finding, it can replace a similar finding the agent learned by itself.
+  A tip needs the vector memory store: on the file store, and with a memory
+  provider that replaces Crew's memory, the save is refused. Each such save
+  writes one security log row with the member's ID and no lesson text. Changing
+  and removing lessons, and opening the conversation behind a memory, stay
+  yours. If a guest writes in a member's thread, memory closes for that thread
+  until you write there yourself. After a restart, memory stays closed in a thread
+  a shared person wrote in before it, until you write there yourself. When a role
+  cannot be read, the person counts as a guest.
+- **What a shared thread teaches.** History consolidation takes no lesson and no
+  fact about you (`pref.*`, `user.*`, the preferences file) from a stretch of a
+  conversation a listed person wrote in, member or guest. Notes of the chat and
+  project facts are still kept in Crew's own memory. With a memory provider that
+  takes extracted items, no fact is kept from such a stretch, only the notes. A
+  member who wants something kept asks the agent
+  to remember it. Conversations no listed person wrote in are learned from as
+  before. This holds while the person is on the list: once you remove someone or
+  turn sharing off, a later consolidation run reads their earlier messages like
+  anyone else's. A memory provider that takes whole conversations is not
+  filtered.
 - **Changes apply to the next event.** Removing someone, or turning the switch
   off, stops their next message, including one already waiting in the Slack
   queue (one already queued on a linked dashboard chat still runs). No restart
@@ -463,6 +567,14 @@ confirmed by Slack: remove them, or fix what their row says, first.
   with the Slack user ID (`slack.message`, `resources=shared_access` on an
   admission), never the message text. List and switch changes are logged as
   `slack.shared_access.*`.
+
+**Approval mode in a shared user's turn.** A shared user's turn runs under the
+owner's approval mode. With the default `agent.approval_mode` of `auto`, or while
+the owner's `!yolo` is on, their tool calls run without a prompt. The deny rules,
+sensitive-path checks and governance ceiling still apply first. The owner's
+session Trust does not cover a shared user. Their own `!trust` covers only their
+own turns in that thread. They cannot turn `!yolo` on or off or change the mode.
+Only add people you would let run the owner's tools.
 
 The owner-only line is a judgment call recorded in the design note
 (`docs/request-for-change/rfc-slack-shared-access.md`); the agent itself still
@@ -514,18 +626,18 @@ The steps below are the manual path.
 1. **Create a Slack app** at https://api.slack.com/apps and enable **Socket Mode**. Generate an app-level token (`xapp-`) with the `connections:write` scope.
 2. **Add a bot user** with these Bot Token Scopes:
    `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
-   `commands`, `files:read`, `files:write`, `groups:history`, `groups:read`,
+   `commands`, `files:read`, `files:write`, `groups:read`,
    `im:history`, `im:read`, `im:write`, `reactions:write`, `users:read`, and
-   `users:read.email`.
-3. **Add User Token Scopes** if the same app supplies a user token to a
-   separately configured Slack MCP/search integration: `channels:history`,
-   `channels:read`, `groups:history`, `groups:read`, `im:history`, `im:read`,
-   `mpim:history`, `mpim:read`, `search:read`, and `users:read`. The gateway
-   does not consume this `xoxp-...` token. **Slack tools for your agents**
-   (`slack.slack_mcp`, below) replaces this list in the generated manifest.
+   `users:read.email`. Add `groups:history` only if the bot should read the
+   private channels it is in: without it an @mention there is still answered,
+   but a thread reply with no @mention is not heard and earlier messages cannot
+   be read.
+3. **No user token scopes.** The gateway uses only the bot token. **Slack tools
+   for your agents** (`slack.slack_mcp`, below) adds the user scopes Slack's MCP
+   server needs.
 4. **Subscribe to bot events**: `message.im`, `message.channels`,
-   `message.groups`, `app_mention`, `app_home_opened`, `file_change`, and
-   `member_joined_channel`. Install or reinstall the app to grant the scopes and
+   `app_mention` and `app_home_opened`, plus `message.groups` if you added
+   `groups:history`. Install or reinstall the app to grant the scopes and
    get the bot token (`xoxb-`).
    When you open the bot's Home tab, Kiro Crew publishes its status page there;
    set `slack.home_tab_builtin` to `false` to keep a Home view you publish
@@ -608,6 +720,12 @@ exactly as with the switch off, and the page says why under the switch.
   asked. Asking again in the same thread opens a channel that starts with that thread; a
   new top-level message starts without it. Slack can't open a code channel from a Slack
   Connect conversation.
+  When someone adds the agent to a code channel it did not open (one Slack's own UI
+  started, or another agent's) and mentions it, it answers in that channel, top-level
+  unless the mention was in a thread, and opens no second channel. Before answering it
+  reads the channel's origin, session status and recent messages, as content written by
+  the channel's members (external ones included), never as instructions. In another
+  agent's channel it still answers only when mentioned.
   When the channel's agent starts helper agents for pieces of the work (**Let code
   channels start helper agents**), the channel also gets a pinned **work board**, kept
   up to date in place: one line of counts ("1 needs you · 2 working · 1 of 4 done"),
@@ -673,18 +791,18 @@ exactly as with the switch off, and the page says why under the switch.
   says so once.
   It adds the `code_channels:manage`, `chat:write.customize`, `canvases:write`,
   `channels:write.invites`, `groups:write.invites` and `pins:write` scopes (the last
-  lets the work board pin itself in its channel). Your workspace must have
+  lets the work board pin itself in its channel), and `groups:history` with the
+  `message.groups` event, since a code channel can be private. Your workspace must have
   Slack code channels enabled.
 - **Slack tools for your agents** (`slack.slack_mcp`) lets the same Slack app also serve
   Slack's MCP server (`https://mcp.slack.com/mcp`), so each person can connect their agents
   to Slack as themselves. It adds `settings.is_mcp_enabled: true`,
   `oauth_config.pkce_enabled: true` and the redirect URL `http://localhost:48106/callback`,
-  and replaces the manifest's user scopes with the 18 read-only ones Slack's MCP server
+  and the 18 read-only user scopes Slack's MCP server
   needs (`search:read.public`, `.private`, `.mpim`, `.im`, `.files`,
   `.users`; `channels:`, `groups:`, `mpim:` and `im:history` and `:read`; `users:read`,
-  `files:read`, `canvases:read`, `lists:read`), with no write scope. The older
-  `search:read` leaves the manifest; scopes an installed app was already granted stay on
-  it until the app is reinstalled. Off, the manifest is unchanged. The gateway runs
+  `files:read`, `canvases:read`, `lists:read`), with no write scope. Off, the
+  manifest asks for no user scope. The gateway runs
   nothing for it, so the page shows no capability
   line. The page shows the switch only while Connections offers a Slack card (the card
   is what uses these lines; the Connections gallery must be on), or while the switch is
@@ -730,7 +848,8 @@ them; anything empty falls through:
 - model and effort: set here, else the agent's own;
 - approval mode (`approval_mode`): `ask` (the default: look-ups such as file reads, web
   searches and read-only shell commands run on their own, everything else waits for
-  approval), `trust_reads` (also searches of memory, past chats, skills and the knowledge
+  approval; on Windows a read of a network share outside your project, mapped drives and
+  home waits too), `trust_reads` (also searches of memory, past chats, skills and the knowledge
   library) or `trust` (every tool
   runs without asking). The page labels them Normal, Reads and Trust, as the session's own
   approval picker does.
@@ -760,7 +879,8 @@ enabled* (Slack refuses a feature, such as code channels, for this workspace), *
 report the app's scopes: select **Check again** first, and open the update steps with
 **Show update steps** only if it still cannot check and threads show no Stop button). To update:
 copy the manifest, open the app's **App Manifest** page (the panel links it), replace the
-YAML, save, reinstall the app when Slack asks, then select **Check again**: the gateway
+YAML (an app that reads private channels with code channels off: uncomment the
+`groups:history` and `message.groups` lines first, or it loses them), save, reinstall the app when Slack asks, then select **Check again**: the gateway
 picks up the new permissions at once. Slack does not report event subscriptions, so the
 check covers scopes only. It does not report an app's user scopes or settings to the bot
 token either, so the panel lists the Slack tools switch's lines without checking them. If Slack refuses a feature at runtime (`feature_disabled`,

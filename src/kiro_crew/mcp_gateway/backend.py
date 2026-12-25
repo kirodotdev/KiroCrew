@@ -108,6 +108,8 @@ from kiro_crew.sel import SecurityEventLog  # noqa: F401
 
 if False:  # typing-only import guard
     from kiro_crew.mcp_gateway.pool import PoolKey
+if TYPE_CHECKING:  # kept out of the star-import surface ``__all__`` derives from globals
+    from typing import Literal
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +141,10 @@ class Backend:
     stdout: asyncio.StreamReader
     created_at: float
     last_used_at: float
+    # When a stub last attached; 0 until one does, so a prewarmed backend never
+    # outranks a build a chat reached. The idle sweep keeps only a kept-alive
+    # server's most recently attached build (``evict_idle``).
+    last_attached_at: float = 0.0
     supports_caller_identity: bool = False
     # The backend advertised ``mcp_shared.INFLIGHT_CAPABILITY_KEY``: it sends
     # ``notifications/kirocrew/inflight`` for its parked calls, so the wedge
@@ -187,6 +193,10 @@ class Backend:
     # without this discriminator two private backends would share a digest and
     # an app callback could resolve onto the wrong session's process.
     exclusive_token: str = ""
+    # This process's own ``TMPDIR`` (``backend_tmp``), or None when the server
+    # declared its own temp or allocation failed. A file a result names inside it
+    # is copied where the chat can read it (``temp_result_copy``).
+    temp_dir: Optional[Path] = None
     # ``pinned`` marks a backend that the warm-pool prewarmer created ahead of
     # any stub. Such a backend sits at ``refcount == 0`` indefinitely (no stub
     # stays attached to it between chats), so the ordinary idle/LRU rules would
@@ -279,7 +289,7 @@ class Backend:
     # Initialize-cache state — first stub triggers an upstream handshake,
     # later stubs receive a synthesized response built from the cached result.
     _init_result: Optional[dict[str, Any]] = None
-    _init_state: str = "unsent"  # "unsent" | "in_flight" | "ready"
+    _init_state: Literal["unsent", "in_flight", "ready", "failed"] = "unsent"
     _init_pending: list[tuple[str, Any]] = field(default_factory=list)
     _init_first_stub: Optional[str] = None
     _init_first_id: Any = None
@@ -579,12 +589,28 @@ class Backend:
     _parse_ui_contents = _backend_mcp_apps._parse_ui_contents
 
 
-def _default_work_dir() -> Optional[Path]:
-    """The gateway's default work dir, ``workspace_root()/_default``, or ``None``.
+def _windows_work_dir() -> Path:
+    """The gateway's default work dir on Windows: ``<data home>/run/mcp-work``.
 
-    The one ``--work-dir`` the rewriter writes into every stub, and the one cwd the
-    daemon spawns a backend in (``daemon.launch.env_target_resolver``) and is willing
-    to recreate (``_restore_default_work_dir``).
+    Windows starts every backend without a sandbox, so it does not start in
+    ``_default``, the folder chats with no session key work in: a file an agent
+    writes into a backend's start folder must not become part of how that backend
+    starts. The agent's file tools can neither read nor write ``run``. Named
+    without creating anything; the rewrite pass creates it. Real-path spelled, as
+    ``workspace_root`` is, because the stub registers its ``--work-dir`` resolved.
+    """
+    from kiro_crew.config.paths import peek_data_home
+
+    return Path(os.path.realpath(peek_data_home() / "run" / "mcp-work"))
+
+
+def _default_work_dir() -> Optional[Path]:
+    """The gateway's default work dir, or ``None``.
+
+    ``workspace_root()/_default``, or :func:`_windows_work_dir` on Windows. The one
+    ``--work-dir`` the rewriter writes into every stub, and the one cwd the daemon
+    spawns a backend in (``daemon.launch.env_target_resolver``) and is willing to
+    recreate (``_restore_default_work_dir``).
 
     The gateway hands the daemon the exact directory its rewrite used
     (``manager.BACKEND_WORK_DIR_ENV``), and that wins: resolving it again here
@@ -603,6 +629,8 @@ def _default_work_dir() -> Optional[Path]:
         return Path(pinned)
 
     try:
+        if platform_compat.IS_WINDOWS:
+            return _windows_work_dir()
         return workspace_root(create=False) / "_default"
     except (OSError, ValueError):
         return None
@@ -611,8 +639,8 @@ def _default_work_dir() -> Optional[Path]:
 def _restore_default_work_dir(work_dir: str, server_name: str) -> None:
     """Recreate the gateway's default work dir when it is *work_dir* and has vanished.
 
-    Every stub the rewriter writes registers ``workspace_root()/_default`` as its
-    ``--work-dir``, and only the rewrite pass creates it, so once it is removed
+    Every stub the rewriter writes registers that default as its ``--work-dir``,
+    and only the rewrite pass creates it, so once it is removed
     every cold spawn would fail on its cwd until a restart re-runs the rewrite.
 
     The rule is deliberately narrow. *work_dir* arrives in a stub's register
@@ -734,6 +762,19 @@ async def spawn_backend(
     # runs before the temp allocation, so a spawn cancelled while it waits
     # holds no per-process temp dir that only the spawn-failure branch reclaims.
     await asyncio.to_thread(_restore_default_work_dir, work_dir, pool_key.server_name)
+    launch_command = command
+    if platform_compat.IS_WINDOWS and os.path.isabs(command) and not managed_control_plane:
+        # Imported here so the facade's star-import surface stays as it was.
+        from kiro_crew.env import saved_command_casing
+        from kiro_crew.kas_env_shim import windows_child_command
+
+        # CreateProcess adds no extension to a path, so an extension-less
+        # launcher with its .exe beside it fails with WinError 193. Start the
+        # PATHEXT match, as cmd.exe and the per-chat fallback do. A managed
+        # control plane starts the very binary the daemon attested.
+        launch_command = await asyncio.to_thread(
+            lambda: saved_command_casing(windows_child_command(command, spawn_env) or command)
+        )
     # Per-process temp containment. Safe re: the pooled-backend
     # PoolKey invariant for the same reason as the marker above -- the value
     # is derived from the key's own digest plus a token generated AFTER
@@ -815,17 +856,19 @@ async def spawn_backend(
     sandbox_cleanup: Optional[str] = None
     try:
         argv, sandbox_cleanup, sandboxed = await _sandboxed_backend_argv(
-            [command, *args],
+            [launch_command, *args],
             spawn_env,
             backend_tmp,
             secret_env_keys,
             server=pool_key.server_name,
             managed_control_plane=managed_control_plane,
         )
-        if sandboxed:
+        if not managed_control_plane:
+            # Every third-party backend, wrapped or not: Windows never wraps.
             spawn_env = _without_inherited_channel_credentials(
                 spawn_env, (*declared_env_keys, *secret_env_keys)
             )
+        if sandboxed:
             # Inside our sandbox only: Chrome's own cannot nest in it.
             spawn_env.update(_puppeteer_chrome_sandbox_off([command, *args], spawn_env))
         process = await _spawn_backend_process(
@@ -837,6 +880,9 @@ async def spawn_backend(
             cwd=work_dir,
             env=spawn_env,
             start_new_session=True,
+            # Windows ignores start_new_session: its own group keeps a console
+            # Ctrl+C from ending the backend before the gateway's stop does. 0 on POSIX.
+            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             limit=READ_BUFFER_LIMIT_BYTES,
         )
     except BaseException:
@@ -890,6 +936,11 @@ async def spawn_backend(
     backend._stderr_task = stderr_task
     backend._stderr_tail = stderr_tail
     backend.start_id = start_id
+    backend.temp_dir = backend_tmp
+    # Imported here so the facade's star-import surface stays as it was.
+    from kiro_crew.mcp_gateway.backend_caller_scope import note_saved_profile
+
+    note_saved_profile(backend, [command, *args])
     if backend_tmp is not None:
         # Liveness anchor for the daemon-boot sweep: a SIGKILL'd daemon can
         # leave this backend running (start_new_session), and the next boot
@@ -1003,9 +1054,10 @@ def _without_inherited_channel_credentials(
 ) -> dict[str, str]:
     """*env* without the gateway's channel credentials it inherited from the daemon.
 
-    A shared third-party backend runs in the agent's ``standard`` sandbox, which
-    leaves ``sandbox._AGENT_DENIED_ENV_KEYS`` (the Slack, Telegram and Discord
-    tokens and the owner id) in place; the agent's own spawn drops them
+    Applied to every third-party backend. One in the agent's ``standard``
+    sandbox keeps ``sandbox._AGENT_DENIED_ENV_KEYS`` (the channel tokens, the
+    owner id, the policy-fetch and Connections client secrets) through the wrap,
+    and one on Windows has no wrap at all; the agent's own spawn drops them
     (``sandbox_spawn.scrub_agent_denied_env``), so the backend does too. A key
     the server's own declaration names (*declared_keys*) is kept whatever its
     value, since the operator chose it for this server.
@@ -1013,8 +1065,8 @@ def _without_inherited_channel_credentials(
     from kiro_crew.sandbox_spawn import scrub_agent_denied_env
 
     kept = scrub_agent_denied_env(dict(env))
-    # Exact names, as the scrub matches them off Windows (the only hosts that wrap):
-    # ``slack_bot_token`` declared is not ``SLACK_BOT_TOKEN`` inherited.
+    # A declared key is kept by its exact name: ``slack_bot_token`` declared does
+    # not keep ``SLACK_BOT_TOKEN`` inherited (the scrub folds case on Windows).
     declared = set(declared_keys)
     return {k: v for k, v in env.items() if k in kept or k in declared}
 
@@ -1138,8 +1190,23 @@ async def _sandboxed_backend_argv(
 async def _spawn_backend_process(
     argv: list[str], *, sandboxed: bool, **kwargs: Any
 ) -> asyncio.subprocess.Process:
-    """Start *argv*: a sandboxed backend with the session-host resource limits."""
+    """Start *argv*: a sandboxed backend with the session-host resource limits.
+
+    An unsandboxed Windows ``.cmd`` or ``.bat`` head starts as the one ``cmd.exe``
+    line :func:`~kiro_crew.deploy.engine.aws_spawn_command` writes, so each argument
+    reaches the server as given.
+    """
     if not sandboxed:
+        # Imported here so the facade's star-import surface stays as it was.
+        from kiro_crew.deploy.engine import aws_spawn_command
+        from kiro_crew.shell_quoting import WindowsCommandLine
+
+        # Off the loop: finding the system cmd.exe can walk PATH.
+        command = await asyncio.to_thread(aws_spawn_command, argv)
+        if isinstance(command, WindowsCommandLine):
+            from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
+
+            return await create_subprocess_command_line(command, program=argv[0], **kwargs)
         return await asyncio.create_subprocess_exec(*argv, **kwargs)
     from kiro_crew.sandbox_rlimit import RLIMIT_PROFILE_SESSION_HOST, create_subprocess_limited
 
@@ -1282,6 +1349,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_success_response,
     )
     from kiro_crew.mcp_gateway.backend_liveness import (  # noqa: F401
+        _EXITED_TREE_RETRY_SECS,
         _LISTEN_METHOD,
         _RECYCLE_EXEMPT_METHODS,
         _STDERR_DRAIN_WAIT_SECS,
@@ -1311,12 +1379,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SUBSCRIPTION_ID_META_KEY,
         _emit_call_metric,
         _listen_stream_frame,
+        _progress_frame,
         _write_metric_line,
     )
     from kiro_crew.mcp_gateway.backend_stubs import (  # noqa: F401
         _STUB_INBOX_MAXSIZE,
         _TOOL_SURFACE_PROBE_TIMEOUT_SECS,
         _relabel_stub,
+        _upstream_progress_token,
+        _with_progress_token,
     )
     from kiro_crew.mcp_gateway.backend_wire import (  # noqa: F401
         _JSONRPC_SERVER_ERROR,

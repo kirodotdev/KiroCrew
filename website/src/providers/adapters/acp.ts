@@ -19,6 +19,7 @@ import type {
   PermissionMode,
 } from '../types'
 import type { ChatSlot } from '../../types'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 const MODEL_TOKENS: Record<string, number> = Object.fromEntries(
   Object.entries(modelTokensRaw).filter(([k]) => !k.startsWith('_')) as [string, number][]
@@ -107,6 +108,15 @@ let pageAccount: string | null = null
 /** Whether this page fetched the configured list before its first tag arrived: that
  *  answer may be for an account the first tag already replaced. */
 let fetchedBeforeTag = false
+/** Test seam: a page that has learned no route and no account yet, as at load. */
+function __resetPageRouteAndAccountForTests(): void {
+  pageRoute = null
+  savedBeforeRoute = false
+  routeMoved = false
+  pageAccount = null
+  fetchedBeforeTag = false
+}
+registerModuleStateReset(__resetPageRouteAndAccountForTests)
 
 function seenAccount(): string | null {
   try {
@@ -359,6 +369,9 @@ interface RawModel {
   /** The account hid this model from its Kiro model picker; the row stays listed
    *  (`models_kas_bundle._picker_row`). */
   hidden_by_account?: boolean
+  /** `false` on an id the wake judge's model pin refuses at save
+   *  (`core_config_schema.judge_pin_takes`); absent on every other row. */
+  judge_pinnable?: boolean
 }
 
 /** The window a /api/models row reports, or 0 when it reports none. */
@@ -641,6 +654,7 @@ export class AcpAdapter implements ProviderAdapter {
           contextWindow: reported || MODEL_TOKENS[m.model_name] || undefined,
           rateMultiplier: rowMultiplier(m),
           ...(m.hidden_by_account === true ? { hiddenByAccount: true } : {}),
+          ...(m.judge_pinnable === false ? { judgePinnable: false } : {}),
         }
       })
       // The account moved while this was in flight: the list (and its health) may be the

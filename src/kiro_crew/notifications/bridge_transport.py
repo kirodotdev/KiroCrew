@@ -28,11 +28,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from kiro_crew.constants import CHANNEL_OWNER_DM_NAMESPACES
-from kiro_crew.messaging.transport import sole_direct_target
+from kiro_crew.messaging.transport import owner_direct_target
 from kiro_crew.notifications.bridge import BridgeTransportUnavailable
 from kiro_crew.notifications.bridge_approval_note import (
     ACTION_TOKEN_KEY,
     APPROVAL_DETAIL_KEY,
+    APPROVAL_RISK_KEY,
     approval_mcp_identity,
     is_pending_approval_note,
 )
@@ -57,9 +58,10 @@ def reply_owner(state: Any, transport: str) -> str:
     """The owner's user id on reply transport *transport*, or ``""``. Never raises.
 
     The one owner rule the messaging layer already owns: the transport must be in
-    ``constants.CHANNEL_OWNER_DM_NAMESPACES`` and advertise exactly one available,
-    non-learned direct target (``messaging.transport.sole_direct_target``). Read
-    live, so an owner dropped from the allow-list cannot answer.
+    ``constants.CHANNEL_OWNER_DM_NAMESPACES`` and name its owner through
+    ``messaging.transport.owner_direct_target`` (an explicit owner setting, else
+    exactly one available, non-learned direct target). Read live, so an owner
+    dropped from the allow-list cannot answer.
     """
     try:
         if transport not in REPLY_TRANSPORTS or transport not in CHANNEL_OWNER_DM_NAMESPACES:
@@ -67,7 +69,7 @@ def reply_owner(state: Any, transport: str) -> str:
         live = state.get_channel_transport(transport)
         if live is None:
             return ""
-        target = sole_direct_target(list(live.configured_targets()))
+        target = owner_direct_target(live, live.configured_targets())
         return target.removeprefix(_DM_PREFIX) if target.startswith(_DM_PREFIX) else ""
     except Exception:
         return ""
@@ -155,6 +157,21 @@ def _approval_identity_line(note: Mapping[str, Any]) -> str:
     return mcp_identity_line(*approval_mcp_identity(note), fmt=_identity_code_span)
 
 
+def _input_is_hidden(text: str) -> bool:
+    """Whether approval input *text* cannot be shown as the tool gets it.
+
+    The Slack card's own test (``slack.approval_card.input_is_hidden``) on *text*
+    with colour escapes stripped, as the native Telegram card strips them. Read
+    before any whitespace is collapsed, which would turn a carriage return or a
+    form feed into a space.
+    """
+    # Lazy: the hidden-input rule lives with the native approval cards.
+    from kiro_crew.messaging.display_safety import strip_ansi
+    from kiro_crew.slack.approval_card import input_is_hidden
+
+    return input_is_hidden(strip_ansi(text))
+
+
 def render_reply_text(
     head: str,
     detail: str,
@@ -163,6 +180,7 @@ def render_reply_text(
     *,
     whole: bool = False,
     identity: str = "",
+    risk: str = "",
 ) -> str:
     """*head* (the note) plus what it asks and how to answer, as one message, or ``""``.
 
@@ -179,12 +197,29 @@ def render_reply_text(
     render as markup. The cut shrinks until the whole text is one message on
     *transport*; ``""`` when it would have to fall below :data:`_MIN_SHOWN`, and
     then the note carries no prompt. MAY BLOCK: run it off the loop.
+
+    An approval's *detail* that :func:`_input_is_hidden` is not shown:
+    ``messaging.approval.INPUT_HIDDEN`` takes its place and the prompt stays, as on
+    the native approval cards. *risk*, the host's own high-risk line for the call
+    (``bridge_approval_note.APPROVAL_RISK_KEY``), is then shown above it; nothing
+    is read back off the hidden *detail*. A question (*whole*) is not tested.
     """
     # Lazy: the shared display scrub and the input cut live with Telegram's renderer.
     from kiro_crew.telegram.renderer import _APPROVAL_INPUT_CHARS, _display_safe
 
-    shown = " ".join(_display_safe(" ".join(detail.split())).split())
     lead = f"{head}\n{identity}" if identity else head
+    if not whole and _input_is_hidden(detail):
+        # Such a character would make the fence read other than what the tool
+        # gets. Tested on the input as it came, before the scrub can drop it and
+        # before the backtick break adds a zero-width space of its own.
+        from kiro_crew.messaging.approval import INPUT_HIDDEN
+
+        prompt = f"{INPUT_HIDDEN}\n{prompt}"
+        if not risk.strip():
+            text = f"{lead}\n\n{prompt}"
+            return text if _fits_one_message(transport, text) else ""
+        detail = risk
+    shown = " ".join(_display_safe(" ".join(detail.split())).split())
     cut = _APPROVAL_INPUT_CHARS
     while cut >= _MIN_SHOWN:
         if whole and len(shown) > cut:
@@ -252,6 +287,7 @@ class TransportBridgeSink:
                 prompt,
                 whole=prompt == QUESTION_PROMPT,
                 identity=_approval_identity_line(note),
+                risk=_text(note, APPROVAL_RISK_KEY),
             )
             text, token = (reply_text, token) if reply_text else (text, "")
         posted: list[tuple[str, str]] = []

@@ -23,7 +23,13 @@ import aiohttp
 from aiohttp import web
 
 from kiro_crew import __version__ as _local_version
-from kiro_crew import platform_compat, release_channel, update_next_start, update_restart_ready
+from kiro_crew import (
+    platform_compat,
+    release_channel,
+    update_next_start,
+    update_overnight,
+    update_restart_ready,
+)
 from kiro_crew.changelog import base_version, release_of_build
 from kiro_crew.config.loader import (  # noqa: F401 - overlay_pins: the updates facade serves it
     KiroCrewConfig,
@@ -68,6 +74,7 @@ from kiro_crew.platform.update_capability import (
     MANAGED_BY_GIT,
     MODE_NONE,
     MODE_NOTIFY,
+    UNAVAILABLE_COMMANDS_UNSUPPORTED,
     UpdateCapability,
     bundled_by_desktop_app,
     default_install_root,
@@ -84,7 +91,11 @@ from kiro_crew.platform.update_governance import (
 )
 from kiro_crew.platform.update_layout import cdn_bases as _cdn_bases
 from kiro_crew.platform.update_layout import release_channel as _release_channel
-from kiro_crew.platform.update_provider import CommandProvider, resolve_provider
+from kiro_crew.platform.update_provider import (
+    ERR_REFUSED_ON_PLATFORM,
+    CommandProvider,
+    resolve_provider,
+)
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 
@@ -96,7 +107,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 #: install has left.
 _check_generation = 0
 
-_UPDATE_CHECK_INTERVAL = 43200  # 12 hours
+_UPDATE_CHECK_INTERVAL = 12 * 60 * 60
 
 
 _last_update_check: float = 0.0
@@ -343,7 +354,7 @@ async def _update_check_response(*, manual: bool) -> web.Response:
     # Offloaded for the same reason as every other config read in the update
     # handlers: the data home can be network-backed.
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    pin = await asyncio.to_thread(overlay_pin, "auto_update")
+    pin = await asyncio.to_thread(overlay_pin, "overnight_update")
     next_start = await asyncio.to_thread(update_next_start.status_fields)
     return web.json_response(
         {
@@ -363,7 +374,9 @@ async def _update_check_response(*, manual: bool) -> web.Response:
                 str(info.get("latest_version") or ""),
                 str(info.get("channel") or ""),
             ),
-            "auto_update": cfg.auto_update,
+            "overnight_update": cfg.overnight_update,
+            # When the next night's update runs, and in which zone, for the switch's line.
+            **(await asyncio.to_thread(update_overnight.status_fields)),
             # Whether config.local.json pins it, and whose entry it is, so the
             # panel can explain a switch that snaps back: this endpoint's writer
             # updates the base file, which the overlay deep-merges over.
@@ -927,6 +940,8 @@ async def _check_via_provider(provider: CommandProvider) -> None:
     The provider's error verdict maps to a FAILED check, never a raise: this
     runs inside :func:`_do_update_check`'s single-flight guard, and the honesty
     contract wants "the check failed" on the panel, not a silent dead badge.
+    A platform that refuses every command (Windows) ran nothing, so it is a
+    DEFERRED check with its own reason, not a failure a retry could clear.
     """
     fields: dict[str, object] = {
         "supported": True,
@@ -937,6 +952,13 @@ async def _check_via_provider(provider: CommandProvider) -> None:
         "requires_restart": True,
     }
     result = await provider.check()
+    if result.error == ERR_REFUSED_ON_PLATFORM:
+        _set_update_info(
+            **fields,
+            check_status=CHECK_DEFERRED,
+            unavailable_reason=UNAVAILABLE_COMMANDS_UNSUPPORTED,
+        )
+        return
     if result.error:
         logger.debug("Policy-defined update check failed: %s", result.error)
         _set_update_info(**fields, check_status=CHECK_FAILED, error_code=ERR_UNKNOWN)

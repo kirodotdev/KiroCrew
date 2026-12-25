@@ -21,13 +21,13 @@ import time
 from collections.abc import AsyncIterator, Callable, MutableMapping, Set
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from kiro_crew.agent_discovery import warm_agent_specs
 from kiro_crew.agent_scratch import SharedScratchJoinError
-from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
+from kiro_crew.background_backend import background_backend_for
 from kiro_crew.kiro_prerequisite import (
     identity_park_grace_remaining,
     mark_identity_parked,
@@ -42,6 +42,14 @@ from kiro_crew.metrics.sessions import (
     record_session_started,
 )
 from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
+from kiro_crew.session_cleanup import SessionCleanup
+from kiro_crew.session_rss_rebound import (
+    RSS_SETTLE_SECS,
+    RssFootprint,
+    RssRecycle,
+    judge_rss_reading,
+    prune_rss_records,
+)
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
 
 if TYPE_CHECKING:
@@ -49,10 +57,11 @@ if TYPE_CHECKING:
     from kiro_crew.providers.base import LLMProvider
 
 #: Tree-RSS ceiling (MiB) for the persistent background runtime when
-#: ``session.watchdog_rss_max_mb`` is 0. Its turns are tiny text prompts, so a
-#: transcript of oversized records grows the tree long before the context or
-#: prompt criteria fire; observed at 1.9 GB. Recycling it spawns the replacement
-#: first, so no user sees it.
+#: ``session.watchdog_rss_max_mb`` is 0 or higher. Its turns are tiny text
+#: prompts, so a transcript of oversized records grows the tree long before the
+#: context or prompt criteria fire; observed at 1.9 GB. A runtime that starts
+#: above it is held at its own footprint (``_rss_recycle_reason``). Recycling it
+#: spawns the replacement first, so no user sees it.
 BACKGROUND_RSS_FALLBACK_MB = 1536
 #: Seconds a parked ``_bg`` runtime may stay parked. Past it the drain reap kills
 #: it even while it still reports a session: a probe that keeps answering busy
@@ -82,6 +91,8 @@ class _BackgroundSessionEntry(Protocol):
     #: The task holding ``semaphore``, as ``_Session.turn_owner`` records it.
     turn_owner: Any
     prompt_count: int
+    #: The ``backend_override`` the entry was created with (``_Session.backend_override``).
+    backend_override: str | None
 
     def adopt_provider(self, provider: LLMProvider) -> None: ...
 
@@ -132,6 +143,8 @@ class _BackgroundOwner(Protocol):
     #: freshly-started background providers/runtimes are shielded here while
     #: the spawn-identity stamp read suspends before registration.
     _starting_pids: set[int]
+    #: The manager's own tasks; its shutdown cancels and awaits each one.
+    _background_tasks: set[asyncio.Task[Any]]
 
     async def _ensure_background(
         self, *, start_priority: StartPriority = StartPriority.BACKGROUND
@@ -146,6 +159,8 @@ class _BackgroundOwner(Protocol):
     def _dispatch_hard_kill(self, provider: LLMProvider) -> None: ...
 
     def _configured_bg_backend_raw(self) -> str | None: ...
+
+    def _bg_backend_override(self) -> str | None: ...
 
     def _configured_bg_backend(self) -> str: ...
 
@@ -190,6 +205,9 @@ class BackgroundRuntimeState:
     ensure_foreground_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     ensure_background_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     draining: list[_BackgroundRuntime] = field(default_factory=list)
+    #: The latest start of a new ``_bg`` conversation: one runs at a time, so turns
+    #: that end together share it.
+    new_conversation: asyncio.Task[None] | None = None
     #: The ``$KIROCREW_SCRATCH`` tree the sessions on the ``_bg`` runtime use,
     #: recorded from every runtime observed in the slot and handed to each
     #: replacement. State, not a call-local: a stale runtime is detached and
@@ -197,6 +215,13 @@ class BackgroundRuntimeState:
     #: fails to spawn would otherwise leave the next call with no runtime to
     #: read the tree from, and its replacement would start an empty one.
     inherited_scratch: Path | None = None
+    #: Background runtime pid -> the tree its first two readings found it at,
+    #: which ``session_rss_rebound.judge_rss_reading`` judges later readings by.
+    rss_footprints: dict[int, RssFootprint] = field(default_factory=dict)
+    #: Never written. ``judge_rss_reading`` reads it for the rebound rule, which
+    #: is for a chat whose fresh process restores its history; a background
+    #: replacement starts an empty conversation and takes its own footprint.
+    rss_recycled: dict[str, RssRecycle] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +241,7 @@ class BackgroundRuntimeDeps:
     acp_backend_kiro: str
     bg_recycle_pct: float
     bg_blind_recycle_prompts: int
+    bg_new_conversation_prompts: int
     #: ``session.watchdog_rss_max_mb`` read live, off the same state the cleanup
     #: sweep's RSS check reads, so a config change applies on the next
     #: background turn. ``0`` means ``BACKGROUND_RSS_FALLBACK_MB`` here.
@@ -299,6 +325,10 @@ class _ProviderBgSession:
     def __init__(self, sess: _BackgroundSessionEntry) -> None:
         self._sess = sess
         self._sem_held = False
+        #: The provider's billing stats as this handle's latest turn found them on
+        #: taking the permit, as a 1-tuple; empty while that turn still waits. The
+        #: caller's own snapshot can predate another caller's turn run in between.
+        self.stats_at_permit: tuple[Any, ...] = ()
         #: Whether ``sess`` was spawned under a looser ``agent.sandbox`` than is now
         #: configured; ``_provider_backed_bg_session`` supplies the real check.
         self.looser_than_configured: Callable[[], bool] = lambda: False
@@ -331,11 +361,17 @@ class _ProviderBgSession:
         timeout: float | None = None,
         *,
         allow_image: bool = True,
+        prompt_gate: Callable[[], None] | None = None,
     ) -> AsyncIterator[AcpEvent]:
         # timeout is accepted for AcpSessionHandle signature parity; the
         # underlying provider/client manages its own stale-turn watchdog.
+        # Function-local: importing this module does not load the billing helpers.
+        from kiro_crew.llm_helpers import _billing_stats
+
+        self.stats_at_permit = ()
         await self._sess.semaphore.acquire()
         self._sem_held = True
+        self.stats_at_permit = (_billing_stats(self),)
         try:
             # A handle can outlive a tightening, so each turn checks once it holds the permit.
             if self.looser_than_configured():
@@ -343,13 +379,17 @@ class _ProviderBgSession:
                     "background session unavailable: spawned under a looser "
                     "agent.sandbox than is now configured"
                 )
-            async for event in self._sess.provider.stream(message, allow_image=allow_image):
+            stream_kwargs: dict[str, Any] = {"allow_image": allow_image}
+            if prompt_gate is not None:
+                stream_kwargs["prompt_gate"] = prompt_gate
+            async for event in self._sess.provider.stream(message, **stream_kwargs):
                 yield event
         finally:
             self._release()
 
-    async def reject_tool(self, request_id: str | int) -> None:
-        await self._sess.provider.reject_tool(request_id)
+    async def reject_tool(self, request_id: str | int, reason: str = "") -> None:
+        # *reason* only when given: a provider without the keyword takes the bare reject.
+        await self._sess.provider.reject_tool(request_id, **({"reason": reason} if reason else {}))
 
     async def destroy(self) -> None:
         # The background _Session is persistent and shared — never tear it down
@@ -391,6 +431,13 @@ class BackgroundSessionRuntime:
     @_draining_bg_runtimes.setter
     def _draining_bg_runtimes(self, runtimes: list[_BackgroundRuntime]) -> None:
         self.state.draining = runtimes
+
+    def peek_runtime(self) -> _BackgroundRuntime | None:
+        """The multiplexed background runtime when it is up, else ``None``. Never starts one."""
+        runtime = self.state.runtime
+        if runtime is None or not runtime.is_alive():
+            return None
+        return runtime
 
     async def _ensure_background(
         self, *, start_priority: StartPriority = StartPriority.BACKGROUND
@@ -438,9 +485,6 @@ class BackgroundSessionRuntime:
         # Create outside lock
         if not self._owner._provider_factory:
             return
-        # Before the permit: a defaulted KAS waits (bounded) for the kiro-cli
-        # floor, so this session starts on the backend the verdict chose.
-        await await_kas_floor_verdict()
         # Warm the agent-spec snapshot off the loop: the factory reads the model
         # pin from it synchronously, and at gateway start it is still cold (first
         # ``mc-discovery`` refresh in flight), which would put this persistent
@@ -459,7 +503,13 @@ class BackgroundSessionRuntime:
             # A reset of the key after this read makes the start below stale.
             generation = self._owner.session_generation(background_key)
             try:
-                provider = self._owner._provider_factory(background_key, agent=background_agent)
+                override = self._owner._bg_backend_override()
+                if override is None:
+                    provider = self._owner._provider_factory(background_key, agent=background_agent)
+                else:
+                    provider = self._owner._provider_factory(
+                        background_key, agent=background_agent, backend_override=override
+                    )
                 provider.start_priority = start_priority
                 pre_spawn = await pre_spawn_identity(
                     getattr(self._owner, "spawn_identity_reader", None)
@@ -508,6 +558,9 @@ class BackgroundSessionRuntime:
                             first_turn=self._deps.first_turn_nothing_armed,
                             agent=background_agent,
                         )
+                        # Recorded as ``get_or_create`` records it, so a recycle and
+                        # every successor (``allocation_identity``) keep this backend.
+                        sess.backend_override = override
                         self._owner._sessions[background_key] = sess
                         self._owner._advance_session_generation(background_key)
                         try:
@@ -537,29 +590,48 @@ class BackgroundSessionRuntime:
     def _unreadable_backend(self) -> str:
         """The backend a background runtime takes when ``agent.acp_backend`` is unreadable.
 
-        ``acp_backend_kiro`` in an ``oss`` build, as before. In an LTS build the
-        build's floor, KAS (RFC D6), because Kiro CLI there needs a remote rule.
+        Where every unusable choice lands (``fallback_backend``): the floor, KAS,
+        unless a deployment policy denied it.
         """
-        from kiro_crew import edition
+        from kiro_crew.agent_sdk.backends import fallback_backend
 
-        if edition.is_lts():
-            from kiro_crew.agent_sdk.backends import governance_floor_backend
-
-            return governance_floor_backend()
-        return self._deps.acp_backend_kiro
+        return fallback_backend()
 
     def _configured_bg_backend_raw(self) -> str | None:
-        """Return the configured background backend, or ``None`` if unreadable."""
+        """Return the background backend, or ``None`` if ``agent.acp_backend`` is unreadable.
+
+        ``agent.acp_backend`` as background turns run it: the same backend, unless a
+        registered background backend policy answers another (``background_backend_for``).
+        """
         logger = self._deps.logger
         try:
-            backend = getattr(self._owner._cfg.agent, "acp_backend", self._unreadable_backend())
+            agent = self._owner._cfg.agent
+            backend = getattr(agent, "acp_backend", self._unreadable_backend())
         except Exception:
             logger.warning(
                 "agent.acp_backend is unreadable; treating the _bg backend as unknown",
                 exc_info=True,
             )
             return None
-        return backend if isinstance(backend, str) else None
+        return background_backend_for(agent, backend) if isinstance(backend, str) else None
+
+    def _bg_backend_override(self) -> str | None:
+        """The ``backend_override`` a factory-built background session carries, or ``None``.
+
+        The background backend where it differs from ``agent.acp_backend`` (a
+        registered policy moved it), so the provider factory starts that session
+        there; ``None`` otherwise, and when the setting is unreadable, which
+        keeps the factory's own selection.
+        """
+        try:
+            agent = self._owner._cfg.agent
+            configured = agent.acp_backend
+        except Exception:
+            return None
+        if not isinstance(configured, str):
+            return None
+        backend = background_backend_for(agent, configured)
+        return backend if backend != configured else None
 
     def _configured_bg_backend(self) -> str:
         """Return the backend background runtimes must spawn under."""
@@ -595,7 +667,7 @@ class BackgroundSessionRuntime:
         running on that runtime and log how many sessions it had. A failed kill stays parked so the
         process is retried rather than orphaned. ``kill()`` is called even on an
         already-dead runtime so it can release PID bookkeeping. A runtime the
-        spawn-identity gate or an ``agent.env`` change parked additionally keeps
+        spawn-identity gate or a changed spawn setting parked additionally keeps
         a kill grace on top of the busy probe (see
         ``identity_park_grace_remaining``); backend-switch parks carry no mark
         and keep their original timing.
@@ -824,14 +896,17 @@ class BackgroundSessionRuntime:
             )
             return True
 
-    async def retire_for_agent_env_change(self) -> bool:
-        """Free the shared runtime's slot after an ``agent.env`` change.
+    async def retire_for_spawn_change(self, cause: str, *, backend: str | None = None) -> bool:
+        """Free the shared runtime's slot after a setting it was spawned with changed.
+
+        *cause* names the change in the log. *backend* limits it to a runtime of
+        that backend; ``None`` takes any.
 
         The runtime is one long-lived process that every background and cron
         session demuxes onto, and it carries the environment it was spawned with.
-        Left in its slot it would serve the old ``agent.env`` until it went
+        Left in its slot it would serve the old value until it went
         stale (up to the 6 h age ceiling). Freeing the slot makes the next
-        ``get_bg_session`` spawn a replacement that reads the new map.
+        ``get_bg_session`` spawn a replacement that reads the new one.
 
         The runtime is PARKED, busy or idle, never killed here: its in-flight
         sessions finish on it, and the drain reap kills it once they have. It
@@ -847,10 +922,10 @@ class BackgroundSessionRuntime:
                 return False
             await self._owner._reap_drained_bg_runtimes_locked()
             runtime = self._bg_runtime
-            if runtime is None:
+            if runtime is None or (backend is not None and runtime.acp_backend != backend):
                 return False
             mark_identity_parked(runtime, time.monotonic())
-            await self._detach_bg_runtime_locked(runtime, "agent.env changed", park_only=True)
+            await self._detach_bg_runtime_locked(runtime, cause, park_only=True)
             return True
 
     async def _provider_backed_bg_session(
@@ -920,7 +995,6 @@ class BackgroundSessionRuntime:
                 "session manager is closing; no background session"
             )
 
-        await await_kas_floor_verdict()
         if not self._owner._bg_backend_supports_runtime():
             # A cached runtime spawned under a previous runtime-capable backend
             # is unreachable from the branch below, so finish any deferred
@@ -1196,7 +1270,7 @@ class BackgroundSessionRuntime:
         return ceiling
 
     async def _rss_recycle_reason(self, background_key: str) -> str | None:
-        """The recycle reason when the background tree is at or over its ceiling.
+        """The recycle reason when the background tree has grown over its ceiling.
 
         The ceiling is ``session.watchdog_rss_max_mb`` when positive and below
         ``BACKGROUND_RSS_FALLBACK_MB``, else that fallback: oversized transcript
@@ -1205,7 +1279,21 @@ class BackgroundSessionRuntime:
         (this is one), and ``recycle_background`` spawns the replacement before
         retiring the old provider, so the check lives here.
 
-        No reading, or one that raises, yields ``None``.
+        The reading is judged by the rule that sweep uses
+        (``session_rss_rebound.judge_rss_reading``). A harness that launches the
+        user's MCP servers starts above the ceiling, and recycling it only buys
+        the same tree again with a cold conversation. So the first reading of a
+        runtime is only noted and a later one takes its footprint: over the
+        ceiling, the runtime is left running until it passes twice that
+        footprint; under it, every later crossing recycles.
+
+        These readings come as a turn ends, not on the watchdog's tick, so two
+        can be seconds apart while the servers are still starting. The footprint
+        therefore waits for a reading at least ``RSS_SETTLE_SECS`` after the
+        first; the ones before it are not judged.
+
+        No reading, one that raises, or ``0`` (a host that cannot measure the
+        tree) yields ``None``.
         """
         ceiling = self._rss_ceiling_mb()
         # This module owns the background runtime: it spawns the provider, is the
@@ -1225,9 +1313,54 @@ class BackgroundSessionRuntime:
                 exc_info=True,
             )
             return None
-        if rss is None or rss < ceiling:
+        if not rss:
+            return None
+        now = time.monotonic()
+        prune_rss_records(self.state, now, {pid})
+        footprint = self.state.rss_footprints.get(pid)
+        if (
+            footprint is not None
+            and not footprint.settled
+            and now - footprint.seen_at < RSS_SETTLE_SECS
+        ):
+            return None
+        judged = judge_rss_reading(
+            self.state,
+            background_key,
+            pid,
+            rss,
+            ceiling,
+            now=now,
+            tick=SessionCleanup.MAX_TICK_INTERVAL_SECS,
+            logger=self._deps.logger,
+            notify=None,
+        )
+        if judged is None:
             return None
         return f"tree rss={rss}MB exceeds {ceiling}MB"
+
+    async def _start_new_conversation(self, key: str, session: _BackgroundSessionEntry) -> None:
+        """Start an empty conversation on *key*'s live process, where its backend can.
+
+        The turns on one session share its conversation, so each sends the earlier ones
+        again. The turn permit is held for the start: a turn that arrives meanwhile waits
+        and runs on the new conversation. A backend without this reset raises and keeps
+        its conversation. A failed start leaves a client whose next prompt starts its
+        process again, so no turn is lost either way.
+        """
+        try:
+            if not await self._owner._reacquire_and_validate(key, session):
+                return
+            try:
+                await cast(Any, session.provider).new_conversation()
+            finally:
+                if not self._owner.absorb_orphaned_release(key):
+                    session.semaphore.release()
+                session.turn_owner = None
+        except Exception:
+            self._deps.logger.debug(
+                "No new conversation on the live background process", exc_info=True
+            )
 
     async def recycle_background(
         self,
@@ -1237,6 +1370,9 @@ class BackgroundSessionRuntime:
         context_overflowed: bool = False,
     ) -> None:
         """Recycle the persistent background provider when context is full.
+
+        A provider it keeps starts a new conversation after every few ``_bg`` turns
+        (:meth:`_start_new_conversation`).
 
         ``context_overflowed`` says the turn just taken was refused as too long
         for the model's window (the caller saw it); a turn driven through
@@ -1298,6 +1434,21 @@ class BackgroundSessionRuntime:
                 # criteria above fires, which is the whole gap this closes.
                 reason = rss_reason
             else:
+                pending = self.state.new_conversation
+                if (
+                    background_key == self._deps.background_key
+                    and session.prompt_count % self._deps.bg_new_conversation_prompts == 0
+                    and (pending is None or pending.done())
+                ):
+                    # In its own task: the caller holds its answer until this method
+                    # returns, and a cancelled caller would cut the start, which ends
+                    # the process.
+                    task = asyncio.create_task(
+                        self._start_new_conversation(background_key, session)
+                    )
+                    self.state.new_conversation = task
+                    self._owner._background_tasks.add(task)
+                    task.add_done_callback(self._owner._background_tasks.discard)
                 return
             logger.info("Recycling background session — %s", reason)
 
@@ -1312,10 +1463,20 @@ class BackgroundSessionRuntime:
             await self._owner._start_sem.acquire(StartPriority.BACKGROUND)
             try:
                 try:
-                    replacement = self._owner._provider_factory(
-                        background_key,
-                        agent=background_agent,
-                    )
+                    # The backend the entry was created with: a background backend
+                    # policy's answer must outlive the recycle, as it does a reset.
+                    override = getattr(session, "backend_override", None)
+                    if isinstance(override, str):
+                        replacement = self._owner._provider_factory(
+                            background_key,
+                            agent=background_agent,
+                            backend_override=override,
+                        )
+                    else:
+                        replacement = self._owner._provider_factory(
+                            background_key,
+                            agent=background_agent,
+                        )
                     pre_spawn = await pre_spawn_identity(
                         getattr(self._owner, "spawn_identity_reader", None)
                     )

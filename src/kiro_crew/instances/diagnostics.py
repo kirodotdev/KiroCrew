@@ -41,6 +41,7 @@ from kiro_crew.instances.token_mint import (
     REMOTE_BIN_CANDIDATES,
     _build_ssh_argv,
     custom_remote_bin,
+    left_off_plugin_message,
     refused_plugin_message,
     spawn_one_shot_ssh,
     ssh_spawn_argv_env,
@@ -392,6 +393,15 @@ async def diagnose_instance(
             reason += (
                 " If this host's ssh config runs session-manager-plugin in a ProxyCommand,"
                 f" this is the cause: {refused}"
+            )
+            return DiagnosisResult(SSH_UNREACHABLE, reason, probes)
+        left_off = await asyncio.to_thread(left_off_plugin_message)
+        if left_off:
+            # Installed but left off ssh's PATH. A ProxyCommand that names the plugin by
+            # its full path still finds it, so this is only a possible cause too.
+            reason += (
+                " If this host's ssh config runs session-manager-plugin by name in a"
+                f" ProxyCommand, the gateway's folder check is the cause. {left_off}"
             )
         return DiagnosisResult(SSH_UNREACHABLE, reason, probes)
 

@@ -43,6 +43,12 @@
 import { parseCssColor, relativeLuminance } from './iconContrast'
 import { TAILWIND_RUNTIME_PATH as TAILWIND_RUNTIME_PATH_ROOT } from './vendorPaths'
 import { frameDocumentBase, withBase } from './basePath'
+// The pop-out tab's link bridge, emitted as written (see popoutLinkBridge.js).
+// no-inline: a small asset would otherwise become a data: URL, which a policy
+// admitting only 'self' refuses.
+import POPOUT_LINK_BRIDGE_URL from './popoutLinkBridge.js?url&no-inline'
+// The pop-out tab's frame loader (see popoutFrameLoader.js), emitted the same way.
+import POPOUT_FRAME_LOADER_URL from './popoutFrameLoader.js?url&no-inline'
 /** The runtime's served path under this build's base (the bare path in the stock
  *  build). Never the relayed pane's base: this path is written into the frame
  *  document, which must not carry the pane capability (frameDocumentBase). */
@@ -60,6 +66,10 @@ import { FRAGMENT_SCROLL_BODY } from './widgetFragmentScroll'
  * link bridge (`linkBridge` here, `useFrameLinkBridge` in the host). Mirrored by
  * the `/sandbox-doc/` response header in `dashboard/handlers/sandbox_doc.py`. */
 export const AGENT_PAGE_SANDBOX = 'allow-scripts'
+
+/** Marks the widget frame of a popped-out widget's wrapper page, the frame
+ * `openMintedPopout` (lib/widgetPopoutWindow.ts) loads the minted document into. */
+export const POPOUT_FRAME_ATTR = 'data-popout-frame'
 
 /** How long a click or key press stays a live user activation: 5 s in Chromium,
  * and so in the desktop app. Within this long of a click or key outside the
@@ -500,7 +510,7 @@ export const FRAME_ALIVE_MESSAGE_TYPE = 'mc-frame-alive'
  * URL is single-use, so such a reload gets the gateway's 404, which has no
  * script and cannot answer (see `useFrameAliveRecovery`). Replies only to the
  * parent, and carries nothing but its type. */
-const FRAME_ALIVE_REPLY_BODY = `(function(){
+export const FRAME_ALIVE_REPLY_BODY = `(function(){
   window.addEventListener('message',function(e){
     var d=e.data;
     if(e.source!==parent||!d||d.type!=='${FRAME_PING_MESSAGE_TYPE}')return;
@@ -753,77 +763,37 @@ const LINK_BRIDGE_SHIM_BODY = `(function(){
  * when the click is tied to the frame: focus came into it from the tab, and no
  * click or key in the tab itself (a Tab into the frame) is still live. Otherwise
  * it shows the same "Open <host>" button as the dashboard (`FrameLinkChip`),
- * whose click is the person's own in the tab. */
-const POPOUT_LINK_BRIDGE_BODY = `(function(){
-  var T = 'kirocrew-dashboard:open';
-  var LIFE = ${ACTIVATION_LIFESPAN_MS};
-  // The tab's own clicks and keys, never the frame's. This script runs as the
-  // tab loads, before any input in it.
-  var last = -Infinity, entered = false, chip = null;
-  ['keydown', 'mousedown', 'pointerdown', 'pointerup', 'touchend'].forEach(function(t){
-    window.addEventListener(t, function(e){
-      last = Date.now();
-      if (chip && (t === 'keydown' || t === 'pointerdown') && !chip.contains(e.target)) drop();
-    }, true);
-  });
-  // Focus coming into the frame from the tab blurs the tab's window.
-  window.addEventListener('blur', function(){ entered = document.activeElement === document.querySelector('iframe'); });
-  window.addEventListener('focus', function(){ entered = false; });
-  function drop(){ if (chip) { chip.remove(); chip = null; } }
-  function offer(href, host){
-    drop();
-    var b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = LABEL.split('%HOST%').join(host);
-    b.title = href;
-    b.setAttribute('data-frame-link-chip', '');
-    b.setAttribute('style', 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:4px 10px;' +
-      'border-radius:6px;border:1px solid GrayText;background:Canvas;color:CanvasText;' +
-      'font:13px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25)');
-    b.addEventListener('click', function(){ drop(); window.open(href, '_blank', 'noopener,noreferrer'); });
-    b.addEventListener('keydown', function(e){ if (e.key === 'Escape') drop(); });
-    document.body.appendChild(b);
-    chip = b;
-    // Focus leaves the frame, so the page cannot ask again on the same click.
-    try { b.focus(); } catch (_) {}
-  }
-  function clicked(){
-    var f = document.querySelector('iframe');
-    var ua = navigator.userActivation;
-    return f && ua && ua.isActive && document.activeElement === f ? f : null;
-  }
-  function go(f, href){
-    // Once per click: focus leaves the frame, so a frame posting again from the
-    // same click fails the focus check until the next real click.
-    try { f.blur(); } catch (_) {}
-    window.open(href, '_blank', 'noopener,noreferrer');
-  }
-  window.addEventListener('message', function(e){
-    var f = document.querySelector('iframe');
-    if (!f || !e.source || e.source !== f.contentWindow) return;
-    var d = e.data;
-    if (!d || typeof d !== 'object' || d.type !== T || typeof d.url !== 'string') return;
-    if (!d.url) return;
-    // A dashboard path (/schedule) resolves against the dashboard, as in chat, and
-    // a dashboard URL takes its base, as the dashboard's window.open adds it (rebaseUrl).
-    var u;
-    try { u = new URL(d.url, ORIGIN); } catch (_) { return; }
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
-    if (u.username || u.password) return;
-    if (BASE && u.origin === ORIGIN && u.pathname !== BASE && u.pathname.indexOf(BASE + '/') !== 0) u.pathname = BASE + u.pathname;
-    if (!clicked()) return;
-    if (entered && Date.now() - last >= LIFE) go(f, u.href);
-    else offer(u.href, u.host);
-  });
-})();`
+ * whose click is the person's own in the tab.
+ *
+ * The script is a fixed file (lib/popoutLinkBridge.js) the tab loads from the
+ * dashboard's origin, so the tab carries no inline script. Its *label* (in
+ * which `%HOST%` stands for the link's host) and the dashboard's *origin* and
+ * *base* ride on the element as `data-` attributes. No widget content. */
+export function appendPopoutLinkBridge(doc: Document, label: string, origin: string = window.location.origin, base: string = frameDocumentBase()): void {
+  const script = doc.createElement('script')
+  // Absolute: a blob: page cannot resolve a path against its own URL.
+  script.setAttribute('src', new URL(POPOUT_LINK_BRIDGE_URL, document.baseURI).href)
+  script.setAttribute('data-popout-link-bridge', '')
+  script.setAttribute('data-label', label)
+  script.setAttribute('data-origin', origin)
+  script.setAttribute('data-base', base)
+  script.setAttribute('data-activation-ms', String(ACTIVATION_LIFESPAN_MS))
+  doc.body.appendChild(script)
+}
 
-/** The popped-out widget tab's link bridge: fixed first-party text, the
- * button's localized *label*, in which `%HOST%` stands for the link's host, and
- * the *origin* and *base* of the dashboard that builds the tab. No widget
- * content. */
-export function popoutLinkBridgeScript(label: string, origin: string = window.location.origin, base: string = frameDocumentBase()): string {
-  const literal = (s: string) => JSON.stringify(s).replace(/</g, '\\u003c')
-  return `var LABEL = ${literal(label)}, ORIGIN = ${literal(origin)}, BASE = ${literal(base)};\n${POPOUT_LINK_BRIDGE_BODY}`
+/** The popped-out widget tab's frame loader: a fixed file the tab loads from
+ * the dashboard's origin (lib/popoutFrameLoader.js), which tells the dashboard
+ * the tab is ready and loads the minted URL it answers with into the tab's
+ * widget frame. *origin* is the origin that URL must be on; *severOpener* makes
+ * the tab drop `window.opener` before the widget loads. No widget content. */
+export function appendPopoutFrameLoader(doc: Document, { severOpener = false, origin = window.location.origin }: { severOpener?: boolean; origin?: string } = {}): void {
+  const script = doc.createElement('script')
+  // Absolute: a blob: page cannot resolve a path against its own URL.
+  script.setAttribute('src', new URL(POPOUT_FRAME_LOADER_URL, document.baseURI).href)
+  script.setAttribute('data-popout-frame-loader', '')
+  script.setAttribute('data-origin', origin)
+  if (severOpener) script.setAttribute('data-sever-opener', '')
+  doc.body.appendChild(script)
 }
 
 /** In-iframe comment bridge. Vanilla JS string — no LLM/user

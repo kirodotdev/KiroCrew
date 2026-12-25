@@ -2,9 +2,9 @@ import { useCallback, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import { apiErrorCode, isSlotCapError, slotAttachedDetail } from '../api/apiError'
-import { store, useAppDispatch, type AppDispatch } from '../store'
+import { store, useAppDispatch, useAppStore, type AppDispatch } from '../store'
 import type { MuteFlag } from '../store/dashboardSlice'
-import { captureForkOrigin, deleteSlot, forkMayOpen, forkOpenSettled, forkOpenStarted, listForkedSlot, requestSlotFolderOpen, switchSlot } from '../store/chatSlice'
+import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSourceSettled, forkSourceStarted, listForkedSlot, requestSlotFolderOpen, switchSlot } from '../store/chatSlice'
 import { updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, markSlotRead, confirmOrphanUnread, markSlotUnread, slotWriteStampOf } from '../store/dashboardSlice'
 import { slotLastTsOf } from '../store/slotLastTs'
 import { emitSlotRead } from '../lib/slotReadRelay'
@@ -14,13 +14,14 @@ import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
 import { askAppConfirm } from '../lib/appConfirm'
-import { forgetClosedSessionRef, rememberClosedSession, trackClosedSessionClose } from '../lib/recentlyClosedSessions'
+import { closeSessionForUndo } from '../lib/closedSessionUndo'
 import { i18nT } from '../i18n/t'
 import { forkFailureNoticeOffsite } from '../utils/forkFailure'
 import type { ForkFailureNotice } from '../utils/forkFailure'
 import { errMessage } from '../utils/thunkError'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 import type { ChatSlot } from '../types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 interface PinMutationEntry {
   key: string
@@ -62,6 +63,16 @@ const pinMutationTails = new Map<string, Promise<unknown>>()
 // slot, so an older failed mutation never overwrites a newer selection.
 const muteMutationTails = new Map<string, Promise<unknown>>()
 const muteMutationSeq = new Map<string, number>()
+
+/** Test seam: no pin batch and no write chain in flight, as at load. The request id
+ *  and the mute stamps keep rising: a write an earlier test left still compares them. */
+function __resetSessionMutationsForTests(): void {
+  activePinMutationBatch = null
+  pinMutationTails.clear()
+  muteMutationTails.clear()
+}
+registerModuleStateReset(__resetSessionMutationsForTests)
+
 // The PATCH that writes each flag. Looked up on `api` at call time, so a test spy on it applies.
 const MUTE_FLAG_WRITES: Record<MuteFlag, (key: string, value: boolean) => Promise<unknown>> = {
   muted: (key, value) => api.setSlotMuted(key, value),
@@ -135,6 +146,16 @@ export interface SessionActions {
   reload: (slotKey: string) => void
   /** Close (delete) a session, honouring the confirm-close preference. */
   close: (slotKey: string) => void
+}
+
+/** Mark as read, the deliberate gesture: clears this window's badge (a manual
+ *  reminder and its marked reply included) and relays the read to other
+ *  windows (a deliberate "I've seen this"), watermarked at the slot's newest
+ *  known message ts. Shared by the session menu's Mark as read and a reply's. */
+export function markSlotReadHere(dispatch: AppDispatch, slotKey: string): void {
+  dispatch(markSlotRead(slotKey))
+  void dispatch(confirmOrphanUnread(slotKey))
+  emitSlotRead(slotKey, slotLastTsOf(store.getState().dashboard, slotKey))
 }
 
 export function useSessionActions(mode?: string, opts?: {
@@ -255,8 +276,8 @@ export function useSessionActions(mode?: string, opts?: {
   const [forkError, setForkError] = useState<(ForkFailureNotice & { slotKey: string }) | null>(
     null,
   )
-  // Sources with a fork in flight (see `duplicate`).
-  const forkingSlotsRef = useRef(new Set<string>())
+  // The Provider's store, the one `dispatch` writes, for the repeat-fork guard.
+  const reduxStore = useAppStore()
   const forkMutation = useMutation({
     mutationFn: (slot: string) => api.forkChatSlot(slot),
     // The fork is pending until onSettled, which runs after onSuccess has
@@ -268,7 +289,6 @@ export function useSessionActions(mode?: string, opts?: {
         // A refusal describes a condition that no longer holds: leaving it under the row
         // contradicts the tab this success just opened.
         setForkError(null)
-        queryClient.invalidateQueries({ queryKey: ['slots'] })
         // List the fork before activating it. The chat page clears an active
         // session its slot list lacks and then auto-opens the remembered chat,
         // so switching first lands the user in an unrelated chat.
@@ -345,7 +365,7 @@ export function useSessionActions(mode?: string, opts?: {
     // open (see onMutate). One callback: a second onSettled key would replace
     // this one.
     onSettled: (_data, _err, slotKey) => {
-      forkingSlotsRef.current.delete(slotKey)
+      dispatch(forkSourceSettled(slotKey))
       dispatch(forkOpenSettled())
     },
   })
@@ -465,27 +485,23 @@ export function useSessionActions(mode?: string, opts?: {
   // A second Fork of the same session while its first fork is in flight is
   // dropped, so a double click makes one fork. The same rule as the header New
   // button (`disabled={creatingSlot}`) and the Split View Fork, which disables
-  // itself while its fork is pending. A ref rather than `isPending`, because both
-  // clicks of a double click arrive before React re-renders with the new status.
+  // itself while its fork is pending. Read from the store rather than
+  // `isPending`, because both clicks of a double click arrive before React
+  // re-renders, while a dispatch lands at once. The store is also what the row
+  // renders, so a remounted sidebar shows and enforces the same in-flight set.
   // Keyed by source, so forking another session meanwhile still goes through.
   const duplicate = useCallback((slotKey: string) => {
-    if (forkingSlotsRef.current.has(slotKey)) return
-    forkingSlotsRef.current.add(slotKey)
+    if (reduxStore.getState().chat.forkingSources?.includes(slotKey)) return
+    dispatch(forkSourceStarted(slotKey))
     forkMutate(slotKey)
-  }, [forkMutate])
+  }, [dispatch, forkMutate, reduxStore])
 
   const toggleRead = useCallback((slotKey: string) => {
-    const isUnread = store.getState().dashboard.unreadSlots.includes(slotKey)
-    dispatch(isUnread ? markSlotRead(slotKey) : markSlotUnread(slotKey))
-    if (isUnread) void dispatch(confirmOrphanUnread(slotKey))
-    // Read direction relays to other windows (a deliberate "I've seen this"),
-    // watermarked at the slot's newest known message ts. The unread direction
-    // stays window-local — markSlotUnread's string form records the manual
-    // sentinel, so no other window's relayed read can clear the reminder.
-    if (isUnread) {
-      const slotTs = slotLastTsOf(store.getState().dashboard, slotKey)
-      emitSlotRead(slotKey, slotTs)
-    }
+    // The unread direction stays window-local — markSlotUnread's string form
+    // records the manual sentinel, so no other window's relayed read can clear
+    // the reminder.
+    if (store.getState().dashboard.unreadSlots.includes(slotKey)) markSlotReadHere(dispatch, slotKey)
+    else dispatch(markSlotUnread(slotKey))
   }, [dispatch])
 
   const togglePin = useCallback((slotKey: string) => {
@@ -529,14 +545,7 @@ export function useSessionActions(mode?: string, opts?: {
  * app that one can leave the window unable to take input once it closes.
  */
 export function closeSessionAsking(dispatch: AppDispatch, slotKey: string): void {
-  const closeSlot = () => {
-    // Recorded as the close is dispatched, not on `fulfilled` (which trails
-    // the peer session's transcript load); a refused close drops the record.
-    const ref = rememberClosedSession(store.getState().dashboard.slots.find(s => s.key === slotKey))
-    const close = dispatch(deleteSlot(slotKey))
-    trackClosedSessionClose(ref, close.then(action => deleteSlot.fulfilled.match(action)))
-    void close.then(action => { if (deleteSlot.rejected.match(action)) forgetClosedSessionRef(ref) })
-  }
+  const closeSlot = () => closeSessionForUndo(dispatch, store.getState, slotKey)
   // A conductor with workers asks the server how many its close takes first.
   decideClosePrompt(store.getState, slotKey, { settingOn: loadChatConfig().confirmCloseSession, viewerIds: cachedViewerIds() }, ask => {
     if (ask === null) { closeSlot(); return }

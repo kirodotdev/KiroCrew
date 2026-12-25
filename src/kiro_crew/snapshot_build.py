@@ -2,7 +2,8 @@
 
 :func:`_build_snapshot` stages the selected components of the data home into a temporary
 tree, writes ``MANIFEST.json`` and publishes the owner-only tarball, and
-:func:`_estimate_selected_bytes` sizes the same selection before it runs.
+:func:`_estimate_selected_bytes` sizes the same selection before it runs and refuses one past
+the entry bound.
 :func:`kiro_crew.snapshot.snapshot_main` calls both and turns a refusal into an exit code.
 The pinned copy, the consistent SQLite capture and the bundle format live in
 :mod:`kiro_crew.snapshot_archive`. The helpers and the clock a test replaces on
@@ -23,26 +24,33 @@ from datetime import timezone
 from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.notifications.bus import without_restricted_notes
+from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
 from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES
 from kiro_crew.snapshot_archive import (
     MANIFEST_VERSION,
     SKIP_LINKED_TREE_ROOT,
     _copy_database_consistently,
     _data_filter,
+    _entries_refusal,
+    _rebuildable_root,
     _refuse_oversized_tree,
     _staging_ignore,
     _terminal_safe,
 )
 from kiro_crew.snapshot_components import (
     _LINKABLE_TREE_ROOTS,
+    APP_DATA,
     COMPONENTS,
     NAMED_WORKSPACES,
     Purpose,
     UnsafeComponentRoot,
     _facade,
+    app_data_trees,
     is_named_workspace_tree,
     name_crons_for_archive,
     safe_tree_root,
@@ -102,11 +110,29 @@ def _configured_named_workspace_trees(mc: Path) -> tuple[str, ...]:
     return tuple(sorted(found))
 
 
-def _staged_trees(mc: Path, comp: str) -> tuple[str, ...]:
-    """The trees component *comp* stages from the data home *mc*."""
+def _staged_trees(
+    mc: Path, comp: str, *, left_out: list[tuple[str, bool]] | None = None
+) -> tuple[str, ...]:
+    """The trees component *comp* stages from the data home *mc*.
+
+    *left_out* collects the app data folders kept out (:func:`app_data_trees`).
+    """
     if comp == NAMED_WORKSPACES:
         return _configured_named_workspace_trees(mc)
+    if comp == APP_DATA:
+        return app_data_trees(mc, left_out=left_out)
     return COMPONENTS[comp].trees
+
+
+def _report_app_data_left_out(left_out: list[tuple[str, bool]]) -> None:
+    """One line per app data folder this bundle does not carry, in `_report_skip`'s voice."""
+    for tree, judged in dict.fromkeys(left_out):
+        why = (
+            "Kiro Crew hides files in it from its agents"
+            if judged
+            else "could not read which of its files Kiro Crew hides from its agents"
+        )
+        print(f"⚠️  Not carrying {_terminal_safe(tree)}: {why}. Copy that folder by hand.")
 
 
 def _estimate_selected_bytes(mc: Path, selected: list[str]) -> tuple[int, int]:
@@ -116,34 +142,65 @@ def _estimate_selected_bytes(mc: Path, selected: list[str]) -> tuple[int, int]:
     and an unstat-able entry outside the selection cannot end the command.
 
     Overlapping trees are counted ONCE, by the same ancestor collapse staging makes.
-    ``_staging_ignore`` is not applied: this only feeds a 'this may be slow' notice, and
-    over-estimating is the safe direction.
+    ``_staging_ignore`` is not applied to the bytes: they only feed a 'this may be slow'
+    notice, and over-estimating is the safe direction.
+
+    The same walk counts the entries staging would carry, keyed as
+    ``_refuse_oversized_tree`` keys the staged tree, and raises that entry refusal when
+    they pass ``_MAX_ARCHIVE_MEMBERS``, so a selection that big is refused before any
+    copy is made. Here under-counting is the safe direction: what ``_staging_ignore``
+    drops, a link, a hardlink alias, a non-regular file, a file ``os.access`` reports
+    unreadable and a directory that cannot be listed are not counted, and the check after
+    staging stays the final one.
 
     Symlinks are neither followed nor counted, as in staging. The second value counts
     entries refused for permission; any other error is raised, so a failing disk is not
     reported as a few protected paths.
     """
+    # Imported here: `portability` imports the snapshot facade at module load.
+    from kiro_crew.portability import REBUILDABLE_DIRS
+
     total = 0
     unreadable = 0
     seen: set[str] = set()
+    entries = 1  # the bundle's root directory
+    by_folder: dict[str, int] = {}
+    rebuildable: dict[str, int] = {}
 
-    def _count(path: Path) -> None:
+    def _count(path: Path) -> bool:
+        """Add *path*'s bytes once; True when that first look finds a file staging copies."""
         nonlocal total, unreadable
         key = str(path)
         if key in seen:
-            return
+            return False
         seen.add(key)
         try:
             st = os.lstat(path)
         except FileNotFoundError:
             # A component names files most homes do not have. Absent is not a refusal
             # and must not be reported as one.
-            return
+            return False
         except PermissionError:
             unreadable += 1
-            return
-        if _stat.S_ISREG(st.st_mode):
-            total += st.st_size
+            return False
+        if not _stat.S_ISREG(st.st_mode):
+            return False
+        total += st.st_size
+        # Staging's copy skips a hardlink alias, a Windows reparse point and a file it
+        # may not open.
+        return (
+            st.st_nlink == 1 and not getattr(st, "st_reparse_tag", 0) and os.access(path, os.R_OK)
+        )
+
+    def _tally(parent: tuple[str, ...], n: int, name: str = "") -> None:
+        """Count *n* entries listed in the folder *parent*, as the staged-tree check does."""
+        nonlocal entries
+        entries += n
+        key = PurePosixPath(*parent[:2]).as_posix() if parent else name
+        by_folder[key] = by_folder.get(key, 0) + n
+        folder = _rebuildable_root(parent, REBUILDABLE_DIRS)
+        if folder is not None:
+            rebuildable[folder] = rebuildable.get(folder, 0) + n
 
     def _on_walk_error(exc: OSError) -> None:
         nonlocal unreadable
@@ -174,16 +231,38 @@ def _estimate_selected_bytes(mc: Path, selected: list[str]) -> tuple[int, int]:
         ):
             continue
         root = mc / tree
-        # A tree ROOT that is a link is not walked; staging refuses it later
-        # (`safe_tree_root`), and the estimate must not follow it first.
-        if pinned_fs.is_reparse_point(root):
+        # A tree reached through a link, at its root or a folder above it, is not walked:
+        # it is left to staging's `safe_tree_root`. Tested from the home down, so no lstat
+        # passes through a link already found.
+        parts = PurePosixPath(tree).parts
+        if any(
+            pinned_fs.is_reparse_point(mc.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)
+        ):
             continue
+        ignore = _staging_ignore(tree, root)
+        # Directories staging leaves out: their bytes are still counted, their entries not.
+        dropped: set[str] = set()
         for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
             # Reparse points pruned in place: `os.walk` skips symlinked directories but
             # descends into a Windows junction, a tree the operator did not select.
             dirnames[:] = [d for d in dirnames if not pinned_fs.is_reparse_point(Path(dirpath) / d)]
+            rel = Path(dirpath).relative_to(mc).parts
+            if dirpath in dropped:
+                left_out = {*dirnames, *filenames}
+            else:
+                left_out = ignore(dirpath, [*dirnames, *filenames])
+                # Counted once listed, as staging creates only a folder it can open.
+                _tally(rel[:-1], 1, rel[-1])
+            dropped.update(os.path.join(dirpath, d) for d in dirnames if d in left_out)
+            carried = 0
             for fn in filenames:
-                _count(Path(dirpath) / fn)
+                if _count(Path(dirpath) / fn) and fn not in left_out:
+                    carried += 1
+            if carried:
+                _tally(rel, carried)
+    max_count = _facade()._MAX_ARCHIVE_MEMBERS
+    if entries > max_count:
+        raise _entries_refusal(max_count, entries, by_folder, rebuildable)
     return total, unreadable
 
 
@@ -356,14 +435,20 @@ def _build_snapshot(
         finally:
             if mc_fd is not None:
                 os.close(mc_fd)
+        # The staged copy, never the live file: the bell keeps every note.
+        staged_notes = stage / "notifications.jsonl"
+        if staged_notes.is_file():
+            staged_notes.write_bytes(without_restricted_notes(staged_notes.read_bytes()))
         name_crons_for_archive(stage)
 
         # Trees. Selections overlap (`memory` names workspace/memory, `workspace` the whole
         # tree), so a tree covered by an ANCESTOR in the selection is dropped: the staging
         # primitive refuses a destination that already exists in a tree it created.
         wanted_trees: list[tuple[str, str]] = []
+        # Said here and nowhere else: the size estimate lists the same trees silently.
+        app_data_left_out: list[tuple[str, bool]] = []
         for comp in selected:
-            for tree in _staged_trees(mc, comp):
+            for tree in _staged_trees(mc, comp, left_out=app_data_left_out):
                 # An unsafe root FAILS the snapshot rather than being skipped: a manifest
                 # declaring a component whose tree is missing is worse than no backup.
                 # safe_tree_root returns None only for an unsafe or unresolvable root, not
@@ -371,7 +456,7 @@ def _build_snapshot(
                 if safe_tree_root(mc / tree, what="component root", home=mc) is None:
                     # A named workspace kept on another disk behind a link is a supported
                     # placement too, so it is left out the same way `members/` is.
-                    linkable = tree in _LINKABLE_TREE_ROOTS or comp == NAMED_WORKSPACES
+                    linkable = tree in _LINKABLE_TREE_ROOTS or comp in (NAMED_WORKSPACES, APP_DATA)
                     if linkable and platform_compat.is_link_or_junction(mc / tree):
                         # A supported setup, not an unsafe one: recorded in the manifest
                         # as a missing component and left out, so the backup is still
@@ -385,6 +470,7 @@ def _build_snapshot(
                         f"(it is usually a symlink) and re-run."
                     )
                 wanted_trees.append((comp, tree))
+        _report_app_data_left_out(app_data_left_out)
         covered = {t for _, t in wanted_trees}
         staged_trees = [
             (comp, tree)
@@ -498,19 +584,26 @@ def _build_snapshot(
         # spent and no unrestorable file lands where `--keep` and restore look.
         _refuse_oversized_tree(stage, max_bytes=max_archive_bytes)
 
-        # Tarball — write to temp file and rename atomically to avoid corrupt partials
-        out.mkdir(parents=True, exist_ok=True)
+        # Tarball — write to temp file and rename atomically to avoid corrupt partials.
+        # The bundle carries credentials, so a folder made here is owner-only and the
+        # temp is created 0600 before its first byte: a chmod after the write would not
+        # revoke a descriptor another account opened during it. The temp is opened
+        # exclusively outside the try, so a clash never unlinks a temp this run did not make.
+        mkdirs_owner_only(out)
         outfile = out / f"{name}.tar.gz"
         tmp_tar = outfile.with_suffix(".tar.gz.tmp")
+        raw = open(tmp_tar, "xb", opener=owner_only_opener)
         try:
-            with tarfile.open(str(tmp_tar), "w:gz") as tar:
+            with raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
                 tar.add(str(stage), arcname=arcname, filter=_data_filter)
-            # Lock the archive down BEFORE it is published: it can hold sel_hmac.key, and
-            # tarfile does not create it 0600. restrict_to_owner fails loud (chmod_safe
-            # would swallow OSError), so a failure publishes nothing. A same-directory
-            # rename keeps the Windows owner-only ACE.
+            # Lock the archive down BEFORE it is published: it can hold sel_hmac.key.
+            # This sets the Windows owner-only ACE and re-asserts the POSIX mode.
+            # restrict_to_owner fails loud (chmod_safe would swallow OSError), so a
+            # failure publishes nothing. A same-directory rename keeps the Windows
+            # owner-only ACE. It retries the Windows sharing violation a scanner holding
+            # the fresh temp causes, as the restore does.
             platform_compat.restrict_to_owner(str(tmp_tar))
-            tmp_tar.rename(outfile)
+            replace_with_retry(tmp_tar, outfile)
         except BaseException:
             tmp_tar.unlink(missing_ok=True)
             raise

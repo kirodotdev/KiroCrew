@@ -1,6 +1,6 @@
 ---
 name: remote-crew-microvm
-description: "Drive the AWS Lambda MicroVM remote-crew lane: check whether it is configured, hand the operator the cloud.json block when it is not, launch a crew, reach it, and tear it down. Use for microvm, lambda microvm, remote crew, cheap cloud crew."
+description: "Use for microvm, lambda microvm, remote crew, cheap cloud crew: drive the AWS Lambda MicroVM remote-crew lane: check it is configured (else hand over cloud.json), launch, reach it, tear it down."
 always: false
 triggers: microvm, micro vm, lambda microvm, remote crew, cloud crew, cloud.json, remote provisioner, launch a crew in the cloud
 inject_on_trigger: false
@@ -176,7 +176,7 @@ The lane is reachable through this route and **absent from the Set-up selector**
 because no form is drawn for it yet. That is expected, not broken. If someone asks
 why they cannot find it in the UI, that is the answer.
 
-The launch runs four steps and the one that takes time is the third: the crew has
+The launch runs four steps and the one that takes time is the second: the crew has
 to enroll itself as a managed node before anything can reach it. Do not read a
 pending launch as a stuck one for at least a couple of minutes.
 

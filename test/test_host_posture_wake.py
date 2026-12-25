@@ -20,7 +20,14 @@ import pytest
 
 from kiro_crew import work_ledger
 from kiro_crew.notifications import resource_pressure as rp
-from kiro_crew.resource_status import POSTURE_AMPLE, POSTURE_CRITICAL, POSTURE_TIGHT, TempHeadroom
+from kiro_crew.resource_status import (
+    POSTURE_AMPLE,
+    POSTURE_CRITICAL,
+    POSTURE_TIGHT,
+    ResourceStatus,
+    TempHeadroom,
+)
+from kiro_crew.resource_status_agent_ceiling import AgentCeiling
 
 CONDUCTOR = "chat-conductor"
 OTHER_CONDUCTOR = "chat-other-conductor"
@@ -592,6 +599,105 @@ def test_the_disk_read_reports_the_worst_free_space(monkeypatch):
     assert reading[0] == POSTURE_TIGHT and reading[2] == 7.5
 
 
+# -- the disk step measures what is short on the worst temp root ----------------- #
+
+
+@pytest.fixture
+def one_tmp(monkeypatch):
+    """One temp root, /tmp, read through the probe as a heartbeat sample reads it."""
+    root = [TempHeadroom("/tmp", 60.0, 50.0, 100_000)]
+    monkeypatch.setattr(rp, "temp_roots", lambda: ["/tmp"])
+    monkeypatch.setattr(rp, "temp_headroom", lambda _root: root[0])
+    # The probe's other reads touch cgroups; these tests are about the disk axis.
+    monkeypatch.setattr(rp, "check_agents_slice_pressure", lambda: None)
+    monkeypatch.setattr(rp, "reclaim_agents_slice_page_cache", lambda: None)
+    pulls: list[int] = []
+    notifier = rp.ResourcePressureNotifier(
+        SimpleNamespace(push=lambda _note: None),
+        probe_fn=lambda: ResourceStatus(30.0, 8, 0.5, POSTURE_AMPLE, 4.0, 2.0),
+        psi_fn=lambda: None,
+        on_posture_change=lambda: pulls.append(1),
+    )
+
+    def sample(space: float, inode_pct: float = 50.0, inodes: int = 100_000) -> None:
+        root[0] = TempHeadroom("/tmp", space, inode_pct, inodes)
+        notifier.observe_posture(notifier._run_probe())
+
+    return sample, pulls
+
+
+def test_space_swings_on_an_inode_tight_root_wake_nobody(one_tmp):
+    """500 free inodes (under the 1,000 floor) while space falls 60% -> 40%."""
+    sample, pulls = one_tmp
+    for space in range(60, 38, -2):
+        sample(float(space), 0.05, 500)
+    assert rp.current_posture()[0] == POSTURE_TIGHT
+    assert pulls == [1] and rp.worsened() is None
+
+
+def test_an_inode_critical_root_does_not_step_on_space_either(one_tmp):
+    sample, pulls = one_tmp
+    for space in range(60, 49, -1):
+        sample(float(space), 0.01, 150)
+    assert rp.current_posture()[0] == POSTURE_CRITICAL
+    assert pulls == [1] and rp.worsened() is None
+
+
+def test_an_inode_fall_on_an_inode_tight_root_steps_and_names_inodes(one_tmp):
+    sample, pulls = one_tmp
+    for inode_pct in (9.0, 7.5):
+        sample(60.0, inode_pct, 5_000)
+    assert pulls == [1]
+    sample(60.0, 7.0, 5_000)
+    assert pulls == [1, 1]
+    token, text = rp.worsened()
+    assert token.endswith(":1:mem30.0:disk7")
+    assert text == (
+        "host posture still tight and worse"
+        " (worst temp root 7% inodes free, was 9% at the last wake)"
+    )
+
+
+def test_a_root_under_the_inode_floor_steps_on_its_inode_percent(one_tmp):
+    """900 free inodes trip the floor while the inode percent reads 50%."""
+    sample, pulls = one_tmp
+    sample(60.0, 50.0, 900)
+    sample(60.0, 49.0, 880)
+    assert pulls == [1]
+    sample(60.0, 48.0, 860)
+    assert pulls == [1, 1] and "48% inodes free, was 50%" in rp.worsened()[1]
+
+
+def test_a_space_tight_root_still_steps_on_space(one_tmp):
+    sample, pulls = one_tmp
+    sample(9.0)
+    sample(7.0)
+    assert pulls == [1, 1]
+    assert rp.worsened()[1] == (
+        "host posture still tight and worse (worst temp root 7% free, was 9% at the last wake)"
+    )
+
+
+def test_space_flickering_across_its_line_still_adds_up_inode_falls(one_tmp):
+    """Each kind keeps its own reference: inodes 9% -> 7% steps although space
+    crosses 10% between the inode samples."""
+    sample, pulls = one_tmp
+    for space, inode_pct in ((10.1, 9.0), (9.9, 8.5), (10.1, 8.0), (9.9, 7.5), (10.1, 7.0)):
+        sample(space, inode_pct, 5_000)
+    assert pulls == [1, 1] and "7% inodes free, was 9%" in rp.worsened()[1]
+
+
+def test_the_disk_read_names_inodes_only_when_inodes_alone_are_short(monkeypatch):
+    monkeypatch.setattr(rp, "temp_roots", lambda: ["/a", "/b"])
+    rows = {"/a": TempHeadroom("/a", 40.0, 4.0, 5_000), "/b": _headroom("/b", 30.0)}
+    monkeypatch.setattr(rp, "temp_headroom", lambda root: rows[root])
+    assert rp._read_disk_posture()[2:] == (4.0, "inodes")
+    rows["/b"] = _headroom("/b", 8.0)  # a root short on space: space, exactly as before
+    assert rp._read_disk_posture()[2:] == (8.0, "space")
+    rows["/a"], rows["/b"] = _headroom("/a", 40.0), _headroom("/b", 30.0)
+    assert rp._read_disk_posture() == (POSTURE_AMPLE, "", 30.0, "space")  # ample everywhere
+
+
 def test_the_probe_wakes_once_per_step_and_not_without_one(monkeypatch):
     _bound_item(CONDUCTOR, "chat-w1")
     monkeypatch.setattr(rp, "_current_posture", (POSTURE_TIGHT, "memory 3.1 GB free"))
@@ -617,6 +723,85 @@ def test_steps_charge_the_posture_budget_and_stop_at_its_cap(monkeypatch):
         monkeypatch.setattr(rp, "_worsened", (f"tight:mem{step}", "host posture still tight"))
         woke += len(_posture_briefs(CONDUCTOR))
     assert woke == ledger_wake.MAX_WAKES_PER_ITEM_PER_HOUR
+
+
+# -- the reading names the ceiling it measured (resource-protection.md) ---------- #
+
+
+def _slice_bound(posture: str, available_gb: float) -> ResourceStatus:
+    """A 64 GB host whose agents slice binds: 48 GB ceiling, 16.2 GB free on the host."""
+    return ResourceStatus(
+        available_gb=available_gb,
+        cpu_count=16,
+        load_per_cpu=0.5,
+        posture=posture,
+        pressure_gb=4.0,
+        critical_gb=2.0,
+        agent_ceiling=AgentCeiling(ceiling_gb=48.0, host_available_gb=16.2, shmem_gb=0.0),
+    )
+
+
+def test_a_slice_bound_level_wake_names_the_ceiling_and_the_host_figure():
+    _bound_item(CONDUCTOR, "chat-w1")
+    pulls: list[int] = []
+    _notifier(pulls, [(POSTURE_AMPLE, "")]).observe_posture(_slice_bound(POSTURE_CRITICAL, 0.4))
+    assert pulls == [1]
+    assert _posture_briefs(CONDUCTOR) == [
+        "[work-ledger wake] host posture is critical (memory ~0.4 GB left under the 48 GB"
+        " agent memory ceiling, ~16 GB free on the host)"
+    ]
+
+
+def test_a_slice_bound_step_names_the_ceiling_and_keeps_its_token():
+    pulls: list[int] = []
+    notifier = _notifier(pulls, [(POSTURE_AMPLE, "")])
+    notifier.observe_posture(_slice_bound(POSTURE_TIGHT, 3.9))
+    notifier.observe_posture(_slice_bound(POSTURE_TIGHT, 2.8))
+    assert pulls == [1, 1]
+    token, text = rp.worsened()
+    assert token.startswith("tight:") and token.endswith(":1:mem2.8:disk-")
+    assert text == (
+        "host posture still tight and worse (memory 2.8 GB left under the 48 GB agent memory"
+        " ceiling, ~16 GB free on the host, was 3.9 GB at the last wake)"
+    )
+    # The step's phrases are the ones the advisories print.
+    reading = _slice_bound(POSTURE_TIGHT, 2.8).memory_reading()
+    assert "2.8 GB left under the 48 GB agent memory ceiling" in reading
+    assert reading.endswith(", ~16 GB free on the host")
+
+
+def test_a_was_figure_measured_otherwise_says_how_it_was_measured():
+    """Disk keeps the level tight while memory moves from host-bound to slice-bound."""
+    pulls: list[int] = []
+    notifier = _notifier(pulls, [(POSTURE_AMPLE, "")])
+    notifier._disk = (POSTURE_TIGHT, "")
+    notifier.observe_posture(_status(POSTURE_AMPLE, 16.0))
+    notifier.observe_posture(_slice_bound(POSTURE_TIGHT, 3.9))
+    assert pulls == [1, 1]
+    assert (
+        "(memory 3.9 GB left under the 48 GB agent memory ceiling, ~16 GB free on the host,"
+        " was 16.0 GB free"
+    ) in (rp.worsened()[1])
+
+
+def test_a_host_bound_reading_keeps_its_wording_and_the_disk_text_follows():
+    host_bound = ResourceStatus(
+        available_gb=3.1,
+        cpu_count=16,
+        load_per_cpu=0.5,
+        posture=POSTURE_TIGHT,
+        pressure_gb=4.0,
+        critical_gb=2.0,
+    )
+    assert rp.combined_posture(host_bound, (POSTURE_AMPLE, "")) == (
+        POSTURE_TIGHT,
+        "memory 3.1 GB free",
+    )
+    assert rp.combined_posture(_slice_bound(POSTURE_TIGHT, 2.8), (POSTURE_TIGHT, "/tmp x")) == (
+        POSTURE_TIGHT,
+        "memory ~2.8 GB left under the 48 GB agent memory ceiling, ~16 GB free on the host;"
+        " /tmp x",
+    )
 
 
 # -- a worker that grows (rfc-resource-control.md §4.3) --------------------------- #

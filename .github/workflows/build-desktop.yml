@@ -349,9 +349,8 @@ jobs:
         # Makefile target, which only adds a local-dev node-bin-dir PATH
         # nicety that CI's setup-node already covers.
         shell: bash
-        # No bundled kiro-cli (BUNDLE_KIRO_CLI defaults to 0 in the script): the
-        # app detects the user's own install. packaging/kiro-cli-version is read
-        # by a BUNDLE_KIRO_CLI=1 build here, and by every Docker image build.
+        # The app carries no kiro-cli: every chat runs the KAS engine the
+        # script stages into backend-dist/kas/.
         run: bash packaging/build-desktop.sh
         env:
           # Unsigned here by design: the signing service signs the .app downstream in

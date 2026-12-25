@@ -2,9 +2,9 @@
 
 Three properties carry the endpoint, and each has its own class below:
 
-1. **Gating.** The root goes through the same ``_validate_dashboard_path`` /
-   ``is_sensitive_path`` chokepoint every other handler in ``files.py`` uses, and
-   a hit is filtered by ``is_sensitive_path`` again on the way out — so a
+1. **Gating.** The root goes through the same ``_validate_dashboard_path`` and
+   sensitive-path chokepoint every other handler in ``files.py`` uses, and a hit
+   is filtered by that fence (``_grep_fenced``) again on the way out — so a
    credential store is unreachable whichever engine ran.
 2. **Engine parity.** ripgrep and the python fallback must answer the SAME tree
    the same way. They are separate implementations of one contract, and a host
@@ -208,7 +208,10 @@ class TestGating:
     async def test_a_sensitive_root_is_denied_not_searched(self, tree, mock_sel):
         """403, audited as denied. Not 404: telling the caller a credential store
         is 'not found' invites it to probe for the spelling that is allowed."""
-        with patch.object(f, "is_sensitive_path", lambda p: True):
+        with (
+            patch.object(f, "is_sensitive_path", lambda p: True),
+            patch.object(f, "is_sensitive_canonical_path", lambda p: True),
+        ):
             status, payload = await _get(tree, "needle")
         assert status == 403
         assert payload["error"] == "Access denied"
@@ -233,26 +236,33 @@ class TestGating:
         the loop's.
         """
         seen: list[int] = []
-        real = f.is_sensitive_path
 
-        def recording(path, *args, **kwargs):
-            seen.append(threading.get_ident())
-            return real(path, *args, **kwargs)
+        def recording(real):
+            def gate(path, *args, **kwargs):
+                seen.append(threading.get_ident())
+                return real(path, *args, **kwargs)
+
+            return gate
 
         loop_thread = threading.get_ident()
-        with patch.object(f, "is_sensitive_path", recording):
+        with (
+            patch.object(f, "is_sensitive_path", recording(f.is_sensitive_path)),
+            patch.object(
+                f, "is_sensitive_canonical_path", recording(f.is_sensitive_canonical_path)
+            ),
+        ):
             await _grep(tree, "needle")
 
         assert seen, "the fence was never consulted"
         # The ROOT check happens inside `_grep_resolve_root`, which the handler
         # reaches only through `_run_path_probe`.
-        assert loop_thread not in seen, "is_sensitive_path ran on the event loop"
+        assert loop_thread not in seen, "the fence ran on the event loop"
 
     @pytest.mark.asyncio
     async def test_a_root_the_validator_refuses_is_denied(self, tree):
         """A refused name never becomes a search root. The validator is the gate
         this whole handler family shares, so its refusal must land as 403."""
-        with patch.object(f, "_validate_dashboard_path", lambda raw: None):
+        with patch.object(f, "_validate_dashboard_path", lambda raw, **kwargs: None):
             status, _ = await _get(tree, "needle")
         assert status == 403
 
@@ -276,9 +286,14 @@ class TestGating:
         else:
             _require_rg_engine()
         secret = str(tree / "alpha.py")
-        real = f.is_sensitive_path
+        bounded, canonical = f.is_sensitive_path, f.is_sensitive_canonical_path
         monkeypatch.setattr(
-            f, "is_sensitive_path", lambda p: os.path.realpath(p) == secret or real(p)
+            f, "is_sensitive_path", lambda p: os.path.realpath(p) == secret or bounded(p)
+        )
+        monkeypatch.setattr(
+            f,
+            "is_sensitive_canonical_path",
+            lambda p: os.path.realpath(p) == secret or canonical(p),
         )
         payload = await _grep(tree, "needle")
         assert "alpha.py" not in _files(payload)

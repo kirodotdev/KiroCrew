@@ -81,6 +81,9 @@ globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.res
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 
 import ChatPage from '../pages/ChatPage'
+// Loaded up front: the page draws its side panel through LazySidePanel, and a
+// chunk already in the module graph resolves at once.
+import '../pages/chat/SidePanel'
 
 /** The panel's own width, stood in for (this test DOM has no layout). */
 const PANEL = 400
@@ -128,7 +131,7 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')!
     Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
       configurable: true,
-      get(this: HTMLElement) { return this.dataset.testid === 'side-panel-root' ? PANEL : real.get!.call(this) },
+      get(this: HTMLElement) { return this.dataset.testid === 'side-panel-root' || this.dataset.testid === 'side-panel-loading' ? PANEL : real.get!.call(this) },
     })
     onTestFinished(() => { Object.defineProperty(HTMLElement.prototype, 'offsetWidth', real) })
     // A test that waits on the screen between two halves of one swipe must not
@@ -205,7 +208,8 @@ describe('ChatPage — a two-finger trackpad swipe moves the right side panel on
     swipe(chat(container), 20, 4)
     expect(swipe(chat(container), 20, 5)).toBe(5)
     expect(sliding()).toBe(true)
-    expect(slot.contains(screen.getByTestId('side-panel-root'))).toBe(true)
+    // Waits across LazySidePanel's lazyRetry import of SidePanel (first mount in this file).
+    expect(slot.contains(await screen.findByTestId('side-panel-root', {}, { timeout: 5000 }))).toBe(true)
     await waitFor(() => expect(spacerW()).toBeCloseTo(100, 0))
     swipe(chat(container), 20, 5)
     await waitFor(() => expect(spacerW()).toBeCloseTo(200, 0))

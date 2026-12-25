@@ -44,7 +44,7 @@ from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.tracing import provider, runs
 
@@ -584,10 +584,19 @@ def traced(source: object, events: Any) -> Any:
 
 # ── tool spans ────────────────────────────────────────────────────────────
 
+
+class _OpenTool(NamedTuple):
+    """An open tool call's owner turn, span and role; ``span`` is ``None`` while built."""
+
+    turn: TurnTrace
+    span: Any
+    role: str
+
+
 _lock = threading.Lock()
 _open_turns: dict[str, TurnTrace] = {}
-#: ``(scope, tool_call_id) -> (turn, span, role)``; ``span`` is ``None`` while built.
-_open_tools: dict[tuple[str, str], tuple[TurnTrace, Any, str]] = {}
+#: Keyed by ``(scope, tool_call_id)``.
+_open_tools: dict[tuple[str, str], _OpenTool] = {}
 _ended_tools: OrderedDict[tuple[str, str], None] = OrderedDict()
 #: Roll-ups of the child turns under each open spawn tool span, by its span id (R3).
 _rollups: dict[str, runs.Rollup] = {}
@@ -798,7 +807,7 @@ def tool_started(
             if dropped:
                 _open_tools.clear()
             role = _tool_role(tool_name)
-            _open_tools[key] = (turn, None, role)
+            _open_tools[key] = _OpenTool(turn, None, role)
         if dropped:
             logger.warning("tool span registry full: ending %d open tool spans", len(dropped))
             for _owner, stale, _role in dropped:
@@ -826,7 +835,7 @@ def tool_started(
         )
         with _lock:
             if key in _open_tools:
-                _open_tools[key] = (turn, span, role)
+                _open_tools[key] = _OpenTool(turn, span, role)
                 if role == ROLE_SPAWN and len(_rollups) < _MAX_OPEN:
                     _rollups[format(span.get_span_context().span_id, "016x")] = runs.Rollup()
                 return

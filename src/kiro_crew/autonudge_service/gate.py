@@ -28,8 +28,14 @@ from kiro_crew.autonudge_service.model import (
     NudgeLoop,
     is_channel_key,
 )
+from kiro_crew.autonudge_service.patrol_floor import (
+    _PATROL_BACKSTOP_SECS,
+    _floor_check_is_quiet,
+    _patrol_backstop,
+)
 from kiro_crew.autonudge_service.subject import (
     _JUDGE_PR_SEEN_REMARKS,
+    _PR_FACTS_STILL_COMPUTING,
     _pr_facts_as_last_settled,
     _pr_facts_digest,
     _pr_observation_of,
@@ -93,7 +99,9 @@ _JUDGE_QUIET_STREAK_FLOOR_DEFAULT = _MAX_QUIET_STREAK
 #: since the last delivered turn. Equal to the shipped floor (10 ticks, about
 #: hourly): the conductor's goal skill treats that turn as an active check of each
 #: open item, so it is worth having on the shipped cadence. A worker's report and a
-#: stalled worker are still WAKEs the probe raises on its own.
+#: stalled worker are still WAKEs the probe raises on its own. At the floor the code
+#: check (:mod:`kiro_crew.probes.ledger_floor_check`) runs first and the turn is spent
+#: only when it finds something, or when :data:`_PATROL_BACKSTOP_SECS` has passed.
 _IDLE_LEDGER_QUIET_FLOOR = _MAX_QUIET_STREAK
 
 #: Quiet ticks before the floor turn of a pull-request watch that only waits on a
@@ -297,6 +305,20 @@ def _reading_blockers(facts: Any) -> tuple[list[str], bool]:
     return failed, conflicting
 
 
+def _conflict_still_computing(facts: Any) -> bool:
+    """Whether every conflict fact of *facts* still reads GitHub's recompute placeholder.
+
+    After the base moves, GitHub answers ``UNKNOWN`` mergeability and merge state for a
+    while; such a reading is no evidence either way about a conflict.
+    """
+    if not isinstance(facts, Mapping):
+        return False
+    return all(
+        str(facts.get(name) or "").upper() == placeholder
+        for name, placeholder in _PR_FACTS_STILL_COMPUTING.items()
+    )
+
+
 def _newly_blocked(monitor: MonitorState) -> list[str]:
     """Blockers in the published reading that the last DELIVERED turn did not carry.
 
@@ -341,7 +363,12 @@ def _delivery_basis(loop: NudgeLoop) -> _DeliveryBasis | None:
     monitor = loop.monitor
     if monitor is None:
         return None
-    failed, conflicting = _reading_blockers(monitor.last_observation)
+    facts = monitor.last_observation
+    failed, conflicting = _reading_blockers(facts)
+    if _conflict_still_computing(facts):
+        # GitHub has not settled mergeability yet, so the reading says nothing about a
+        # conflict: keep the flag already delivered, as the digest keeps the settled value.
+        conflicting = monitor.delivered_conflicting
     return (
         monitor,
         loop.message,
@@ -679,15 +706,28 @@ async def _publish_pr_observation(
     )
     judged_remarks = judged.get("remarks")
     seen = {str(ident) for ident in (judged_remarks if isinstance(judged_remarks, list) else [])}
+    judged_bodies = judged.get("bodies")
+    seen_bodies = judged_bodies if isinstance(judged_bodies, dict) else {}
     # Recorded as DATA on the reading, never acted on here: WHICH remarks are new
     # is a fact the judge weighs against the owner's criterion, and a core that
     # decided on it would be the comparator this design removes.
+    #
+    # An EDITED remark is new too: the judge never saw its current body, and a scrub
+    # that refuses the edit must count as a fresh loss or a quiet verdict on the rest
+    # holds the wake. A remark with no stored digest (a baseline written before
+    # digests were kept) can show no edit, so it falls back to the id alone.
     ids: list[str] = []
+    bodies: dict[str, str] = {}
     for row in facts.get("remarks") or []:
         if isinstance(row, dict):
             ident = str(row.get("id", ""))
+            body_digest = str(row.get("body_digest", "") or "")
             ids.append(ident)
-            row["first_seen_this_tick"] = ident not in seen
+            # Kept even when empty: a blank review that later gains text is an edit.
+            bodies[ident] = body_digest
+            prior_body = seen_bodies.get(ident)
+            edited = isinstance(prior_body, str) and prior_body != body_digest
+            row["first_seen_this_tick"] = ident not in seen or edited
     observed_at = float(getattr(observation, "observed_at", 0.0) or time.time())
     binding = (monitor.kind, monitor.target)
     try:
@@ -745,7 +785,10 @@ async def _publish_pr_observation(
     # rather than assigned for the same reason the evidence collector returns its
     # cursors -- every path that leaves before the commit has to leave the baseline
     # exactly as it was.
-    staged_baseline: dict = {"digest": this_digest, "remarks": ids[:_JUDGE_PR_SEEN_REMARKS]}
+    kept_ids = ids[:_JUDGE_PR_SEEN_REMARKS]
+    staged_baseline: dict = {"digest": this_digest, "remarks": kept_ids}
+    if kept_ids:
+        staged_baseline["bodies"] = {ident: bodies[ident] for ident in kept_ids}
     if settled:
         staged_baseline["settled"] = settled
     return unchanged, staged_baseline
@@ -893,6 +936,7 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         worker_closed=self._worker_closed,
         worker_looping=self._worker_looping,
         worker_loop_held=self._worker_loop_held,
+        worker_background=self._worker_background,
     )
     if probe is None:
         return False
@@ -1468,7 +1512,27 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         monitor.quiet_ticks += 1
         monitor.quiet_streak += 1
         monitor.last_observed_at = time.time()
-        if monitor.quiet_streak >= _quiet_floor(loop, monitor):
+        backstop = _patrol_backstop(loop, monitor)
+        if backstop == "due":
+            logger.info(
+                "AutoNudge: loop %s delivered no turn for %d s -- the patrol backstop "
+                "delivers this tick",
+                loop.id,
+                _PATROL_BACKSTOP_SECS,
+            )
+        floor_reached = monitor.quiet_streak >= _quiet_floor(loop, monitor)
+        if (
+            floor_reached
+            and backstop == "clear"
+            and await _floor_check_is_quiet(self, loop, monitor, _ledger_is_idle(loop, monitor))
+        ):
+            # The code check found nothing the floor turn would act on. The streak
+            # restarts, so the check runs again one floor later, and the backstop
+            # above bounds how long this can repeat.
+            monitor.quiet_streak = 0
+            self._persist_soon()
+            return True
+        if floor_reached or backstop == "due":
             # Floor reached: deliver anyway. The gate can only see the
             # SUBJECT, and a loop whose duty is to act while the subject is
             # quiet -- refresh a heartbeat, chase a silent reviewer, rebase
@@ -1504,11 +1568,12 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
             # the store keeps the pre-increment streak and the next quiet tick
             # reaches the floor again.
             monitor.floor_fire_pending = True
-            logger.info(
-                "AutoNudge: loop %s hit the quiet-streak floor after %d quiet ticks",
-                loop.id,
-                _quiet_floor(loop, monitor),
-            )
+            if floor_reached:
+                logger.info(
+                    "AutoNudge: loop %s hit the quiet-streak floor after %d quiet ticks",
+                    loop.id,
+                    _quiet_floor(loop, monitor),
+                )
             # Persisted AFTER the reset, not before it: a restart reading a
             # streak that was never reset would deliver one extra turn and
             # under-count the floor.
@@ -1854,6 +1919,7 @@ async def _terminal_still_holds(
         worker_closed=self._worker_closed,
         worker_looping=self._worker_looping,
         worker_loop_held=self._worker_loop_held,
+        worker_background=self._worker_background,
     )
     if (
         target is None

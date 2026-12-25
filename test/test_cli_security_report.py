@@ -157,10 +157,12 @@ def test_the_audit_chain_state_follows_the_verification_result(
 
 def test_a_rule_pinned_only_by_an_unused_profile_is_not_counted_as_on(tmp_path, monkeypatch):
     rule = next(r for r in builtin_denied_rules() if r["id"] == "credential-exfil-s3-cp")
-    off = json.dumps({"disabled_ids": [rule["id"]]})
+    # The owner turned every rule on, then this one off.
+    on = [r["id"] for r in builtin_denied_rules()]
+    off = json.dumps({"enabled_ids": on, "disabled_ids": [rule["id"]]})
     (tmp_path / "home" / "denied_commands.json").write_text(off, encoding="utf-8")
     pin = rule["pattern"]
     monkeypatch.setattr(governance_profiles, "all_profile_pinned_commands", lambda: (pin,))
     fact = cli_security_report.build_report()["facts"]["denied_rules"]
     assert fact["enabled"] == fact["builtin_total"] + fact["edition_total"] - 1  # off, as saved
-    assert fact["profile_pinned"] == 1 and fact["locked_by_policy"] == 1
+    assert fact["profile_pinned"] == 1 and fact["locked_by_policy"] == 0

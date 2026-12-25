@@ -125,6 +125,10 @@ _WORKER = textwrap.dedent("""\
         if depth == 2 and (directory / 'root-exit').exists():
             sys.exit(0)
         time.sleep(0.02)
+    if not (directory / 'finish').exists():
+        # The escape hatch, not a cleanup: a test that needs the tree reclaimed
+        # rejects a member that ended this way (``_assert_reclaimed``).
+        (directory / f'{depth}.deadline').write_text('', encoding='utf-8')
     if child is not None:
         child.wait(timeout=10)
     """)
@@ -266,6 +270,47 @@ def _ledger_lines(home, name):
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
 
+def _assert_reclaimed(directory):
+    """No member of the tree ended through its own 60 s escape hatch."""
+    hatched = sorted(path.name for path in directory.glob("*.deadline"))
+    assert not hatched, f"members exited on their own deadline, not by cleanup: {hatched}"
+
+
+async def _finish_left_pending(root_pid):
+    """Finish, as the gateway's cleanup tick does, a tree its owner's pass left pending.
+
+    An owner's teardown runs ONE bounded drain pass. On a loaded shard that pass
+    can end before every member is confirmed: out of its budget
+    (``WindowsTreeDrainPending``), or on a member caught mid-exit whose identity
+    cannot be read yet. The product then keeps the exact pins for the cleanup
+    sweep rather than dropping them, and the members it has not signalled yet
+    keep running until that sweep. So the owner call must leave the tree either
+    retired or pending under its root's pin, never neither, and the sweep the
+    cleanup loop runs (``session_pid.cleanup_orphaned_session_roots``) finishes
+    it. Without this the test waits out the workers' own 60 s escape hatch and
+    then fails on the root's PID record.
+    """
+    pending = list(pc._PENDING_WINDOWS_TREE_CLEANUPS.values())
+    if not pending:
+        return
+    pinned = [root_pid in state.handles for state in pending]
+    lost = "the owner's drain neither retired the tree nor kept its root pinned for the sweep"
+    assert pinned == [True], lost
+
+    def _swept():
+        session_pid.cleanup_orphaned_session_roots()
+        return not pc._PENDING_WINDOWS_TREE_CLEANUPS
+
+    await async_wait_until(
+        _swept,
+        off_loop=True,
+        describe=lambda: (
+            "trees still pending cleanup: "
+            f"{sorted(state.root_pid for state in pc._PENDING_WINDOWS_TREE_CLEANUPS.values())}"
+        ),
+    )
+
+
 @pytest.mark.asyncio
 async def test_repeated_windows_provider_shutdown_reclaims_entire_tree(tmp_path, monkeypatch):
     """Three owner lifetimes drain all generations, not just the root PID."""
@@ -381,8 +426,10 @@ async def test_windows_owner_shutdown_reclaims_children_after_root_exit(tmp_path
             assert all(_identity(*item)[2] is None for item in tree.identities[1:])
 
             await _bounded(provider.shutdown(), what="provider shutdown after root exit")
+            await _finish_left_pending(rt.pid)
 
             await _assert_exited(tree.identities)
+            _assert_reclaimed(tree.directory)
             assert _ledger_lines(tmp_path, "kiro_pids.txt") == []
             assert _ledger_lines(tmp_path, "kiro_session_pids.txt") == []
 

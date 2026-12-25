@@ -4,7 +4,15 @@ Creates a zip archive of all KiroCrew settings and memory for download
 via the dashboard, and restores from uploaded zip archives. Designed to
 work over HTTP for remote users (e.g. Linux Cloud Desktop → macOS browser).
 
-Credentials (.env, session secrets) are always excluded from exports.
+The export is a backup of this install. It leaves out Kiro Crew's own credential
+files by exact name wherever they sit (``EXPORT_EXCLUDE``: ``.env``,
+``.local_secret``, ``sel_hmac.key``, ``telemetry_salt``), and the top of the data
+home is an allowlist, so the secrets vault (``.vault``) is never selected. The
+settings documents, the memory, the files it carries from ``workspace/``,
+``plan_memory/`` and ``skills/``, and ``crons.json`` and ``hooks.json`` are
+copied as written: a token typed into a setting, a cron job's ``env`` values and
+any secret written into a job's or a hook's command go into the archive. A
+script job's vault grant (``secret_env``) holds only the secret's name.
 """
 
 from __future__ import annotations
@@ -66,10 +74,12 @@ from kiro_crew.history import (
     memory_mode_from_header_line,
 )
 from kiro_crew.home_path_rewrite import (
+    _project_paths,
     _read_path_file,
     archive_home,
     rewrite_staged_paths,
     this_home,
+    unmoved_folders,
 )
 from kiro_crew.mcp_cron import _log_cron_denial, _vet_shell_command
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME, is_host_local_store_state
@@ -132,6 +142,7 @@ from kiro_crew.portability_templates import (
     unbundled_agent_templates,
 )
 from kiro_crew.portability_vetting import (
+    _disable_imported_mcp_servers,
     _disable_imported_script_hooks,
     _read_manifest_bytes,
     _sanitize_imported_crons,
@@ -158,7 +169,11 @@ from kiro_crew.snapshot import (
     _merge_named_stores,
     _merge_notifications,
     _refuse_corrupt_source_databases,
+    _settings_installed_by_replace,
+    _settings_kept_by_replace,
+    _settings_withheld_by_replace,
     _staging_is_pinned,
+    _windows_cannot_write,
     adopt_archive_crons_name,
     host_local_installable,
 )
@@ -213,23 +228,29 @@ def _read_archive_object(path: Path) -> dict:
     return doc
 
 
-def _move_home_paths(snap: Path, summary: dict) -> frozenset[str]:
+def _move_home_paths(snap: Path, summary: dict) -> tuple[frozenset[str], dict[str, str]]:
     """Move the staged archive's saved folder paths from its home to this one.
 
     Before either mode copies anything, so both install the moved paths. `project_dir` is
     only read here, to work out the archive's home; a restore never installs it. Returns the
     file names of the staged transcripts whose folder could not be moved: such a chat
     opens in the default workspace, and `_merge_sessions` counts the ones it installs.
+    Beside them, when this home is unknown (Windows) and nothing moves, it returns the
+    saved project folders (`_project_paths`), not yet looked up: once its trees are
+    restored, the import counts the ones it installs that are not on this computer
+    (`unmoved_folders`) as ``home_paths_unmoved``. Else an empty dict.
     """
-    # This home first: when it is unknown (Windows) no path the archive names is looked at.
+    # This home first: when it is unknown, the archive's home is never worked out.
     new_home = this_home()
-    old_home = archive_home(snap) if new_home is not None else None
-    if old_home is None or new_home is None:
-        return frozenset()
+    if new_home is None:
+        return frozenset(), _project_paths(snap)
+    old_home = archive_home(snap)
+    if old_home is None:
+        return frozenset(), {}
     rewrite = rewrite_staged_paths(snap, old_home, new_home)
     if rewrite.moved:
         summary["home_paths_moved"] = rewrite.moved
-    return rewrite.cleared_chats
+    return rewrite.cleared_chats, {}
 
 
 def _workspace_dir_verdict(staged: Path, mc: Path) -> tuple[Path | None, str | None]:
@@ -394,7 +415,7 @@ def _merge_settings(
     vetted: dict[str, object],
     summary: dict,
     channel_settings: ChannelSettings | None,
-) -> None:
+) -> bool:
     """Apply the archive's settings documents the way Merge applies everything: never overwrite.
 
     Per document, not per setting. A document this install LACKS is installed from the
@@ -418,8 +439,10 @@ def _merge_settings(
     Every document the archive carried that this Merge did not apply is named in
     ``summary["settings_kept"]``. The entries are the four file names above, never
     archive-authored text, so the list is bounded by construction (at most four).
+    Returns whether it installed the archive's ``config.json``.
     """
     kept: list[str] = []
+    config_restored = False
 
     def _keep(name: str, label: str, note: str = _KEPT_NOTE) -> None:
         kept.append(name)
@@ -447,6 +470,7 @@ def _merge_settings(
             else:
                 if installed:
                     summary["items"].append("config (restored)")
+                    config_restored = True
                 else:
                     _keep("config.json", "config")
 
@@ -497,6 +521,7 @@ def _merge_settings(
 
     if kept:
         summary["settings_kept"] = kept
+    return config_restored
 
 
 def _listing(directory: Path) -> dict[str, os.DirEntry]:
@@ -614,7 +639,7 @@ def _merge_sessions(
     *,
     allow_unpinned: bool,
     cleared: frozenset[str] = frozenset(),
-) -> None:
+) -> frozenset[str]:
     """Add the archive's dashboard chats this install does not have yet.
 
     Never overwrites: a transcript whose file name already exists here is left as
@@ -636,10 +661,11 @@ def _merge_sessions(
     installed transcripts are in *cleared*, the ones whose folder `_move_home_paths`
     dropped (left out when none). Copy failures roll back only this call's
     files under the stem lock and use the existing items/refused_merges reporting.
-    An archive without a ``sessions/`` tree records nothing.
+    An archive without a ``sessions/`` tree records nothing. Returns the file names
+    of the transcripts it installed.
     """
     if not _real_dir(_listing(snap).get(SESSIONS_DIR_NAME)):
-        return
+        return frozenset()
     src = snap / SESSIONS_DIR_NAME
     entries = _listing(src)
     threads_dir = entries.get(THREADS_DIR_NAME)
@@ -650,6 +676,7 @@ def _merge_sessions(
     dest = mc / SESSIONS_DIR_NAME
     history = ConversationLog(base_dir=dest)
     added = existing = withheld = failed = project_cleared = 0
+    installed: set[str] = set()
     for name in sorted(entries):
         entry = entries[name]
         stem = _chat_stem(name)
@@ -717,6 +744,7 @@ def _merge_sessions(
                             )
                         continue
                 added += 1
+                installed.add(name)
                 if name in cleared:
                     project_cleared += 1
     summary["sessions_added"] = added
@@ -731,6 +759,7 @@ def _merge_sessions(
         f"sessions (merged: {added} added, {existing} already here, {withheld} withheld, "
         f"{failed} failed)"
     )
+    return frozenset(installed)
 
 
 def _read_session_mtimes(zf: zipfile.ZipFile) -> dict[str, float]:
@@ -796,6 +825,7 @@ def apply_import_zip(
     memory_only: bool = False,
     agent_templates: tuple[str, ...] = (),
     folder_merge: FolderMerge | None = None,
+    include_settings: bool = False,
 ) -> dict:
     """Extract and apply an import zip.
 
@@ -805,7 +835,11 @@ def apply_import_zip(
             never overwrites memory, crons, workspace files or skills, and installs
             an archive settings document only where this install has none -- never
             the ``config.local.json`` overlay -- naming each it kept in
-            ``settings_kept`` (see `_merge_settings`). Replace restores all four.
+            ``settings_kept`` (see `_merge_settings`). Replace restores ui-prefs and the
+            notification settings, and installs ``config.json``, ``config.local.json`` and
+            ``hooks.json`` over an existing file only with *include_settings*; it names
+            each one it kept in ``settings_kept`` and fills a missing one regardless, except
+            a ``config.local.json`` beside a kept ``config.json`` (``settings_not_installed``).
         channel_settings: the running gateway's notification-settings store, so a
             restored mute applies at once and is not written back over by the
             in-memory copy. ``None`` (no gateway in this process) loads one from disk.
@@ -963,10 +997,13 @@ def apply_import_zip(
             if unmoved:
                 raise ValueError(f"Import refused: {unmoved}")
         cleared: frozenset[str] = frozenset()
+        unmoved_saved: dict[str, str] = {}
+        # The folders in `unmoved_saved` that a config or chat this import installs names.
+        unmoved_installed: set[str] = set()
         if memory_only:
             summary["components"] = ["memory"]
         else:
-            cleared = _move_home_paths(snap, summary)
+            cleared, unmoved_saved = _move_home_paths(snap, summary)
 
         # Re-vet imported cron commands before ANY path below consumes
         # crons.json (merge, copy, or replace). An import archive is
@@ -996,8 +1033,19 @@ def apply_import_zip(
         # Script hooks get the same treatment as command/script crons: they run a
         # shell command on their own when their event fires, so they arrive off.
         disabled_hooks = _disable_imported_script_hooks(snap / "hooks.json")
-        if disabled_hooks:
-            summary["disabled_hooks"] = disabled_hooks
+        # A data-home mcp.json server starts its command (or is connected to) at the
+        # next agent session, so it arrives switched off too. Only a Replace installs
+        # the file; a Merge never does, so only a Replace names them.
+        disabled_mcp_servers = []
+        if mode == "replace":
+            from kiro_crew.snapshot import SourceComponentUnsound
+
+            try:
+                disabled_mcp_servers = _disable_imported_mcp_servers(snap / "mcp.json")
+            except OSError as exc:
+                raise SourceComponentUnsound(str(exc)) from exc
+        # Published below, once a branch has said whether this import installed the file.
+        hooks_installed = False
 
         # Before EITHER branch, for the same reason the cron re-vet is: both branches copy
         # the tree below. No export writes these entries, so an archive carrying one was
@@ -1077,16 +1125,49 @@ def apply_import_zip(
                         vetted_settings["notification_settings.json"],
                     )
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
+                # Taken before the replace: afterwards every name exists and none looks kept.
+                kept_settings = _settings_kept_by_replace(snap, mc, None, include_settings)
+                withheld_settings = _settings_withheld_by_replace(snap, mc, None, include_settings)
+                installed_settings = _settings_installed_by_replace(
+                    snap, mc, None, include_settings
+                )
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
                     # Every component but `dashboard`: this import adds the archive's
                     # chat folders itself, without overwriting this install's
                     # (`import_folders` below).
                     replaced = [c for c in COMPONENTS if c != "dashboard"]
-                    _do_replace(snap, mc, replaced, allow_unpinned=not staging_pinned)
+                    _do_replace(
+                        snap,
+                        mc,
+                        replaced,
+                        allow_unpinned=not staging_pinned,
+                        include_settings=include_settings,
+                    )
                 finally:
                     host_local_installable.reset(token)
             summary["items"].append("full replace")
+            if kept_settings:
+                summary["settings_kept"] = kept_settings
+            # Not "kept": this install has no such file, and the archive's is not installed.
+            if withheld_settings:
+                summary["settings_not_installed"] = withheld_settings
+            # Named so the result can say that the archive's config is now in effect and
+            # may not come from this install: a picked file, or one this install lacked.
+            if installed_settings:
+                summary["settings_installed"] = installed_settings
+            hooks_installed = "hooks.json" in installed_settings
+            if disabled_mcp_servers and (mc / "mcp.json").is_file():
+                summary["disabled_mcp_servers"] = disabled_mcp_servers
+            # Replace installs each config document that passed the vetting, except the
+            # ones it kept: a kept config.json names no folder this install now uses.
+            unmoved_installed.update(
+                folder
+                for name, folder in unmoved_saved.items()
+                if name in vetted_settings
+                and name not in kept_settings
+                and name not in withheld_settings
+            )
             if "ui-prefs.json" in vetted_settings:
                 summary["ui_prefs_restored"] = True
         else:
@@ -1155,7 +1236,9 @@ def apply_import_zip(
                 else:
                     summary["items"].append("hooks (skipped, already exists)")
 
-            _merge_settings(mc, vetted_settings, summary, channel_settings)
+            config_installed = _merge_settings(mc, vetted_settings, summary, channel_settings)
+            if config_installed and "config.json" in unmoved_saved:
+                unmoved_installed.add(unmoved_saved["config.json"])
 
             if (snap / "notifications.jsonl").is_file():
                 if (mc / "notifications.jsonl").is_file():
@@ -1228,9 +1311,19 @@ def apply_import_zip(
         # names, and chats are not one of them, so an archive -- with chats or
         # without -- never deletes or overwrites a chat this install already has.
         # The chat folders follow the same rule (`dashboard.folder_portability`).
+        # A hook the import did not install changed nothing, so it is not reported.
+        if disabled_hooks and (hooks_installed or "hooks (copied)" in summary["items"]):
+            summary["disabled_hooks"] = disabled_hooks
         if not memory_only:
             import_folders(snap, summary, folder_merge or merge_folders_on_disk(mc))
-        _merge_sessions(snap, mc, summary, allow_unpinned=not staging_pinned, cleared=cleared)
+        chats = _merge_sessions(
+            snap, mc, summary, allow_unpinned=not staging_pinned, cleared=cleared
+        )
+        unmoved_installed.update(folder for name, folder in unmoved_saved.items() if name in chats)
+        # Looked up only now that every tree this import restores is in place.
+        absent = unmoved_folders(unmoved_installed)
+        if absent:
+            summary["home_paths_unmoved"] = len(absent)
 
     if agent_templates and not memory_only:
         _install_agent_templates(zip_path, sorted(set(agent_templates)), summary)
@@ -1337,11 +1430,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.portability_templates import (  # noqa: F401
         _MANAGED_TEMPLATES,
+        _PREVIEW_DECLARED_KEYS,
+        _PREVIEW_DECLARES_MAX_CHARS,
         _SUBAGENT_REF_KEYS,
         _TEMPLATE_STEM_RE,
         _UNREADABLE_MEMBER,
         _archive_agent_templates,
         _clip,
+        _declared,
         _installed_specs,
         _installed_template_names,
         _template_refs_in_spec,
@@ -1350,7 +1446,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.portability_vetting import (  # noqa: F401
         _UNREADABLE_STORE,
         _publish_staged_cron_store,
-        _read_staged_cron_store,
         _read_staged_store_bytes,
         _sanitize_cron_text,
     )

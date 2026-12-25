@@ -16,18 +16,22 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn, Input } from '../../components/ui'
 import { fmtPercent, fmtUnit } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
-import { useKiroSignInOffered } from '../developer/useKiroSignInOffered'
+import { reportForError } from '../../utils/errorReport'
+import { useKiroSignInOfferedQuery } from '../developer/useKiroSignInOffered'
 import { useOpenKiroSignIn } from '../developer/useOpenKiroSignIn'
 import { DecisionsHostedKeyField } from './DecisionsHostedKeyField'
 import {
   DECISIONS_PROVIDER_QUERY_KEY,
+  DECISIONS_RUNTIME_QUERY_KEY,
   PRESET_HOSTED,
   PRESET_NONE,
+  RUNTIME_BUSY,
   allModelsRefused,
   isRefusedHostedDefault,
   isRefusedSageMaker,
   providerPermitted,
   savedEntryNotAnswering,
+  refreshDecisionsReads,
   stillSendingSentence,
 } from './decisionsProviderQuery'
 
@@ -215,8 +219,6 @@ function SageMakerFields({
 const RAM_REPORT_SLACK_GB = 1.5
 /** How often the card re-reads the runtime while a model is being prepared. */
 export const RUNTIME_POLL_MS = 2000
-/** States in which the runtime is still working toward `running`. */
-const RUNTIME_BUSY = new Set(['downloading', 'installing', 'starting'])
 
 export { DECISIONS_PROVIDER_QUERY_KEY, PRESET_NONE }
 
@@ -340,7 +342,23 @@ function EntryAction({ label, disabled }: { label: string; disabled: boolean }) 
   // The one action kind means "sign in to the Kiro account". A build that offers no
   // Kiro sign-in has no page for the button to open, so none is drawn there; nor
   // while the build's answer has not arrived. The entry's reason line still shows.
-  const offered = useKiroSignInOffered()
+  // A read that failed is said in the button's place, so the reason does not point
+  // at a button that is not there.
+  const { offered, error } = useKiroSignInOfferedQuery()
+  if (offered === undefined && error) {
+    return (
+      // No hand-off: an unsaved key may be typed in the hosted provider's entry, and
+      // asking the agent unmounts this card with it.
+      <ErrorNotice
+        variant="inline"
+        title={i18nT('components.kiroSignInNotice.config_unavailable')}
+        message={i18nT('components.kiroSignInNotice.config_unavailable_detail')}
+        report={reportForError(error)}
+        messagePlacement="below"
+        testId="decisions-entry-action-error"
+      />
+    )
+  }
   if (offered !== true) return null
   return (
     <div>
@@ -420,7 +438,7 @@ export function DecisionsProviderPicker({
   // read, so nothing is polled on a gateway that is not preparing anything.
   const providerBusy = RUNTIME_BUSY.has(providerQ.data?.runtime?.state ?? '')
   const runtimeQ = useQuery<DecisionsLocalRuntimeData>({
-    queryKey: [...DECISIONS_PROVIDER_QUERY_KEY, 'runtime'],
+    queryKey: DECISIONS_RUNTIME_QUERY_KEY,
     queryFn: () => api.getDecisionsLocalRuntime(),
     enabled: providerBusy,
     retry: false,
@@ -453,12 +471,7 @@ export function DecisionsProviderPicker({
     },
     // The endpoint moved, so the consent row's "sent to" line and the config read
     // both change with it.
-    onSettled: () =>
-      Promise.all([
-        qc.invalidateQueries({ queryKey: DECISIONS_PROVIDER_QUERY_KEY }),
-        qc.invalidateQueries({ queryKey: ['decisionsConsent'] }),
-        qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
-      ]),
+    onSettled: () => refreshDecisionsReads(qc),
   })
   const removeMut = useMutation({
     mutationFn: (id: string) => api.removeDecisionsLocalModel(id),
@@ -494,9 +507,13 @@ export function DecisionsProviderPicker({
   // The models an edition added; none on a gateway without one, or an older gateway.
   const entries: DecisionsModelEntry[] = Array.isArray(data.entries) ? data.entries : []
   const entryOf = (id: string) => entries.find(e => e.id === id)
+  // On a host whose glibc is older than the presets' torch needs, the gateway starts
+  // no local model, so each preset is drawn not available, with that floor.
+  const hostGlibc = data.host_glibc ?? null
+  const hostRefused = (id: string) => hostGlibc !== null && data.presets.some(p => p.id === id)
   // An entry that is listed but not available now cannot be chosen either: the gateway
   // refuses the write, so its row is locked the way a refused model's is.
-  const unavailableId = (id: string) => entryOf(id)?.available === false
+  const unavailableId = (id: string) => entryOf(id)?.available === false || hostRefused(id)
   const lockedId = (id: string) => blockedId(id) || unavailableId(id)
   // An older gateway reports no SageMaker fields and would refuse the body.
   const sageMakerOffered = typeof data.sagemaker_available === 'boolean'
@@ -513,7 +530,7 @@ export function DecisionsProviderPicker({
     providerBusy && !pollFailed && polled && typeof polled.runtime === 'object' && Array.isArray(polled.installed) ? polled : undefined
   const presets = live ? data.presets.map(p => ({ ...p, installed: live.installed.includes(p.id) })) : data.presets
   const totalGb = memQ.data
-  const recommended = recommendedPreset(presets.filter(p => !blockedId(p.id)), totalGb)
+  const recommended = recommendedPreset(presets.filter(p => !lockedId(p.id)), totalGb)
   // A refused model still saved in the settings: the gateway reports `active: "none"`
   // for it, but "No model" is not what is saved, so no option is chosen; the saved one
   // is marked as saved and refused instead (`drawnChosen` for what is drawn).
@@ -555,7 +572,10 @@ export function DecisionsProviderPicker({
   const sageMakerReady = !sageMakerChosen || (sageMakerAvailable && smValue.endpoint_name !== '' && smValue.region !== '')
   const canSave = needsSave && sageMakerReady && !frozen && !saveMut.isPending && !lockedId(chosen)
   const save = () => saveMut.mutate(sageMakerChosen ? { preset: chosen, sagemaker: smValue } : { preset: chosen })
-  const removable = presets.filter(p => p.installed && p.id !== data.active && p.id !== runtime?.preset)
+  // Weights whose environment never built are removable too: nothing else frees them.
+  const removable = presets.filter(
+    p => (p.installed || p.downloaded === true) && p.id !== data.active && p.id !== runtime?.preset,
+  )
   // Every option the picker offers is refused; "No model" is then the only choice.
   const allBlocked = allModelsRefused({ ...data, presets })
   // The button names the model it would switch to, so a pending pick under another
@@ -677,11 +697,17 @@ export function DecisionsProviderPicker({
             {i18nT('pages.developer.featurePreviewsTab.decisions_provider_blocked')}
           </span>
         )}
-        {/* An edition's entry that is not available now: its own reason, as given. The
-            administrator's line above wins when both hold. */}
+        {/* An option that is not available now: the glibc floor for a preset, else an
+            edition entry's own reason, as given. The administrator's line above wins
+            when both hold. */}
         {!blockedId(id) && unavailableId(id) && (
           <span className="text-[12px] text-warn" data-testid="decisions-entry-reason">
-            {entryOf(id)?.reason || i18nT('pages.developer.featurePreviewsTab.decisions_entry_unavailable')}
+            {hostGlibc !== null && hostRefused(id)
+              ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_glibc_too_old', {
+                  required: hostGlibc.required,
+                  found: hostGlibc.found,
+                })
+              : entryOf(id)?.reason || i18nT('pages.developer.featurePreviewsTab.decisions_entry_unavailable')}
           </span>
         )}
       </span>
@@ -809,8 +835,9 @@ export function DecisionsProviderPicker({
           disabled={frozen || saveMut.isPending || blockedId(PRESET_SAGEMAKER)}
           available={sageMakerAvailable}
           // Only once saved, and only while the fields still show that saved
-          // endpoint: an unsaved draft is not "this endpoint" yet.
-          notSending={!consentOn && data.active === PRESET_SAGEMAKER && sameSageMaker(smValue, data.sagemaker)}
+          // endpoint: an unsaved draft is not "this endpoint" yet. Not where the administrator
+          // refuses it: the step the line gives, turning the switch on, is held there.
+          notSending={!consentOn && !blockedId(PRESET_SAGEMAKER) && data.active === PRESET_SAGEMAKER && sameSageMaker(smValue, data.sagemaker)}
         />
       )}
       {entries.filter(e => e.position !== 'first').map(entryOption)}
@@ -834,23 +861,29 @@ export function DecisionsProviderPicker({
             <RuntimeStatus
               status={chosenRuntime}
               onRetry={() => saveMut.mutate({ preset: chosenPreset.id })}
-              retryDisabled={frozen || saveMut.isPending || blockedId(chosenPreset.id)}
+              retryDisabled={frozen || saveMut.isPending || lockedId(chosenPreset.id)}
               consentOn={consentOn}
               refused={blockedId(chosenPreset.id)}
             />
           ) : (
             <p className="text-[12px] text-muted m-0" data-testid="decisions-preset-note">
-              {/* A refused model gets the administrator's answer, not steps it cannot
-                  take; "press the button below" only while that button is drawn. */}
+              {/* A refused model gets the administrator's answer and a preset this host
+                  cannot install its glibc floor, not steps they cannot take; "press the
+                  button below" only while that button is drawn. */}
               {blockedId(chosenPreset.id)
                 ? i18nT('pages.developer.featurePreviewsTab.decisions_configured_blocked')
-                : !chosenPreset.installed
-                  ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_download_note', {
-                      size: gigabytes(chosenPreset.download_bytes),
+                : hostGlibc !== null && hostRefused(chosenPreset.id)
+                  ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_glibc_too_old', {
+                      required: hostGlibc.required,
+                      found: hostGlibc.found,
                     })
-                  : needsSave
-                    ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_ready')
-                    : i18nT('pages.developer.featurePreviewsTab.decisions_provider_downloaded')}
+                  : !chosenPreset.installed
+                    ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_download_note', {
+                        size: gigabytes(chosenPreset.download_bytes),
+                      })
+                    : needsSave
+                      ? i18nT('pages.developer.featurePreviewsTab.decisions_provider_ready')
+                      : i18nT('pages.developer.featurePreviewsTab.decisions_provider_downloaded')}
             </p>
           )}
           {/* What running it costs the rest of the machine, before and while it runs. */}

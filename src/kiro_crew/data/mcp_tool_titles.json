@@ -4,6 +4,7 @@
     "spawn_continue": "Continue sub-agent",
     "spawn_steer": "Steer sub-agent",
     "spawn_release": "Release sub-agent",
+    "spawn_stop": "Stop sub-agent",
     "spawn_list": "List sub-agents",
     "spawn_status": "Read sub-agent status",
     "spawn_sub_agents": "Run sub-agents",
@@ -14,6 +15,7 @@
     "learn_remove": "Remove lesson",
     "learn_update": "Change lesson tier",
     "pinned_memory": "Manage pinned memory",
+    "memory_rate": "Rate memory",
     "session_ledger_read": "Read progress log",
     "session_ledger_record": "Log progress step",
     "skill_search": "Search skills",
@@ -39,6 +41,7 @@
     "reset_conversation": "Reset conversation",
     "chat_tag": "Tag session",
     "chat_rename": "Rename session",
+    "section_marker": "Mark section end",
     "suggest_followup": "Suggest follow-ups",
     "request_server": "Request MCP server",
     "propose_hook": "Propose hook",
@@ -73,6 +76,7 @@
     "knowledge_list_sources": "List knowledge sources",
     "knowledge_add_document": "Add knowledge document",
     "knowledge_dedup": "Deduplicate knowledge",
+    "knowledge_remove_source": "Remove knowledge source",
     "search_chat_history": "Search chat history",
     "get_chat_session": "Read chat session",
     "list_sessions": "List sessions",
@@ -104,7 +108,8 @@
     "resource_subscribe": "Subscribe to resource",
     "resource_subscriptions": "List resource subscriptions",
     "resource_unsubscribe": "Unsubscribe from resource",
-    "aws_access": "Ask for AWS access"
+    "aws_access": "Ask for AWS access",
+    "permissions": "Ask for a Slack role or permission card"
   },
   "kirocrew-dashboard": {
     "chat_folder_tree": "Read folder tree",

@@ -809,6 +809,62 @@ def test_a_board_from_before_the_stamp_existed_still_folds() -> None:
     assert value["dropped"] == 0
 
 
+def _board(slot: str, generation: str, creates: int, **header: Any) -> list[Entry]:
+    """One board as its conductor records it: a goal, then *creates* item creates."""
+    goal = _work(slot, "goal", goal=f"{generation} goal", generation=generation, **header)
+    return [goal] + [
+        _work(slot, "create", item_id=f"it-{generation}-{n}", generation=generation, **header)
+        for n in range(creates)
+    ]
+
+
+def _work_items(entries: list[Entry], slot: str) -> int:
+    """How many items the ``work`` fold bound to *slot* holds over the same entries: the
+    board's own count, which the tree's ``items`` for that board has to agree with."""
+    start = projection.initial("work")
+    bind = projection._FOLDS["work"].bind_slot
+    assert bind is not None
+    bind(start.state, slot)
+    return len(projection.projection_of(projection.advance(start, entries)).value["items"])
+
+
+@pytest.mark.parametrize("earlier", [5, 30, 200])
+def test_a_new_generation_counts_only_its_own_items(earlier) -> None:
+    """A board swept and dispatched again under its slot is a new board, so its own
+    items are the new board's alone, as the ``work`` fold's board holds them."""
+    entries = _board(ROOT, "g1", earlier) + _board(ROOT, "g2", 2)
+    row = _row(_fold(entries), ROOT)
+    assert row["generation"] == "g2"
+    assert row["items"] == _work_items(entries, ROOT) == 2
+
+
+def test_a_sub_board_regenerated_in_the_roots_log_counts_only_its_own_items() -> None:
+    """The same through the root's log, which holds a sub-board's records relayed up."""
+    entries = [
+        _work(ROOT, "goal", goal="root goal", generation="r1"),
+        _work(ROOT, "create", item_id="it-a", generation="r1"),
+    ]
+    for generation, creates in (("m1", 12), ("m2", 3)):
+        for index, entry in enumerate(_board(MID, generation, creates, parent_item="it-a")):
+            entry.data["relay"] = f"mid-unit:{generation}-{index}"
+            entries.append(entry)
+    row = _row(_fold(entries), MID)
+    assert row["parent"] == ROOT
+    assert row["items"] == 3
+
+
+def test_a_new_board_keeps_its_count_while_the_earlier_boards_ids_leave_the_map(
+    monkeypatch,
+) -> None:
+    """The window rows the full map drops here are the earlier board's ids, and the
+    new board's own items are its two creates all the same."""
+    _small_map(monkeypatch, first=2, window=2)
+    state = _state(_board(ROOT, "g1", 4) + _board(ROOT, "g2", 2))
+    assert list(state["owner"]) == ["it-g1-0", "it-g1-1", "it-g2-0", "it-g2-1"]
+    assert state["omitted"] == 2
+    assert state["boards"][ROOT]["items"] == 2
+
+
 @pytest.mark.parametrize("filler", ["a", "\u4e2d", "\U0001f600"])
 def test_the_goal_is_clamped_in_characters_not_bytes(filler) -> None:
     """CHARACTERS, the unit every clamp in the module counts in -- and the unit the row
@@ -912,8 +968,8 @@ def test_a_full_item_map_drops_the_oldest_uncited_window_row(monkeypatch) -> Non
     # ``it-3`` is cited, so it stays; ``it-4`` and then ``it-5`` made room.
     assert list(state["owner"]) == ["it-0", "it-1", "it-2", "it-3", "it-6"]
     assert state["omitted"] == 2
-    # ``items`` counts the ids the map holds, so with ``omitted`` it covers every create.
-    assert state["boards"][ROOT]["items"] == 5
+    # ``items`` counts the board's creates, so the two rows leaving the map leave it be.
+    assert state["boards"][ROOT]["items"] == 7
 
 
 def test_a_full_item_map_whose_every_window_row_is_cited_refuses_the_new_id(
@@ -958,14 +1014,15 @@ def test_only_the_work_entry_type_moves_the_fold() -> None:
     assert fold.touched_by_type(WORK_ENTRY_TYPE)
 
 
-def test_the_fold_state_version_moved_once_for_the_item_window() -> None:
-    """The item map keeps a window of the newest ids, so a savepoint written by a map
-    that refused them is retired and the tree refolds cold.
+def test_the_fold_state_version_moved_for_the_item_window_and_the_board_count() -> None:
+    """The item map keeps a window of the newest ids, and a board's ``items`` counts its
+    own board's creates only, so a savepoint written under either earlier rule is
+    retired and the tree refolds cold.
 
     Pinned because the number is what a savepoint file carries, and a fold resuming a
-    state of another shape would answer with the older map.
+    state of another shape would answer with the older map or the older count.
     """
-    assert projection._FOLDS[FOLD].state_version == projection._FOLD_STATE_VERSION_BASE + 1
+    assert projection._FOLDS[FOLD].state_version == projection._FOLD_STATE_VERSION_BASE + 2
 
 
 def test_the_state_survives_a_json_round_trip() -> None:

@@ -1592,6 +1592,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _expected_replay_tree,
         _fetched_tip_oid,
         _full_head_id,
+        _run_bounded,
     )
 
 

@@ -4,13 +4,15 @@
 of a finished workflow's `[Workflow completion event]`. A result that says
 ``~/reports/q3.md`` names a file under the home folder; listing it as
 ``/reports/q3.md`` sends the launching agent to a file at the filesystem root
-that does not exist. The same holds for ``${HOME}/...`` and ``$(pwd)/...``.
+that does not exist. The same holds for ``${HOME}/...``, ``$(pwd)/...`` and
+``%USERPROFILE%/...``.
 An absolute path is listed as before, whatever punctuation stands before it.
 """
 
 from __future__ import annotations
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.workflow_inject import _collect_artifact_paths, _summarize
@@ -38,6 +40,7 @@ def gateway(request, monkeypatch):
         "draft at ~/proj-/drafts/q3.md",
         "mail in ~/me@host/inbox/q3.md",
         "kept in ${HOME}/a:b/c/q3.md",
+        "Wrote %USERPROFILE%/reports/q3.md",
     ],
     ids=[
         "tilde",
@@ -47,23 +50,11 @@ def gateway(request, monkeypatch):
         "dash-folder",
         "at-folder",
         "colon-folder",
+        "percent-var",
     ],
 )
 def test_a_relative_path_is_not_listed_cut_to_the_root(gateway, text: str) -> None:
     assert _paths(text) == []
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "~/reports/q3.md /tmp/out/q3.md",
-        "(~/reports/q3.md, /tmp/out/q3.md)",
-        "`$(pwd)/q3.md` and `/tmp/out/q3.md`",
-        '["~/reports/q3.md","/tmp/out/q3.md"]',
-    ],
-)
-def test_an_absolute_path_after_a_relative_one_is_still_listed(gateway, text: str) -> None:
-    assert _paths(text) == ["/tmp/out/q3.md"]
 
 
 @pytest.mark.parametrize(
@@ -76,6 +67,16 @@ def test_an_absolute_path_after_a_relative_one_is_still_listed(gateway, text: st
         "path=/tmp/out/q3.md",
         "[report](/tmp/out/q3.md)",
         "{/tmp/out/q3.md}",
+        *named_cases(
+            "test_an_absolute_path_after_a_relative_one_is_still_listed",
+            "text",
+            [
+                "~/reports/q3.md /tmp/out/q3.md",
+                "(~/reports/q3.md, /tmp/out/q3.md)",
+                "`$(pwd)/q3.md` and `/tmp/out/q3.md`",
+                '["~/reports/q3.md","/tmp/out/q3.md"]',
+            ],
+        ),
     ],
 )
 def test_an_absolute_path_is_still_listed(gateway, text: str) -> None:

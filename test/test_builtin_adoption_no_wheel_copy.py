@@ -307,6 +307,15 @@ async def test_a_host_that_skipped_the_last_copy_adopts_as_one_that_booted_it(
         pytest.param(NEWEST, {**NEWEST, "workerAutoApprove": True}, id="permission_family"),
         pytest.param(NEWEST, {**NEWEST, "sessionApproval": True}, id="session_approval"),
         pytest.param(OLDER, {**OLDER, "chatSlots": True}, id="chat_slots"),
+        # An on/off permission an automatic update waits for the owner on.
+        pytest.param(NEWEST, {**NEWEST, "agentTurns": True}, id="update_gated_flag"),
+        # The member-thread scope on a session control both copies hold: STAGE's
+        # re-check answers as the swap does.
+        pytest.param(
+            {**NEWEST, "sessionApproval": True},
+            {**NEWEST, "sessionApproval": True, "memberThreads": True},
+            id="member_threads",
+        ),
     ],
 )
 async def test_a_pin_that_declares_more_than_the_frozen_copy_is_held_back(host, frozen, pinned):

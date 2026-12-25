@@ -140,13 +140,13 @@ def test_the_stash_holds_bytes() -> None:
 def test_the_stash_is_bounded_by_total_bytes() -> None:
     now = time.time()
     stale_exp = now + sd._TOKEN_TTL_SECS - sd._IN_FLIGHT_GRACE_SECS - 1
-    big = "x" * (sd._MAX_BYTES // 4)
+    big = "x" * (sd._MAX_TOTAL_BYTES // 4)
     with sd._lock:
         for i in range(8):
             sd._stash[f"d{i}"] = (stale_exp, big, None)
         assert sd._prune(now) is True
         total = sum(len(html) for _, html, _ in sd._stash.values())
-        assert total <= sd._MAX_BYTES, "the stash grew past its byte cap"
+        assert total <= sd._MAX_TOTAL_BYTES, "the stash grew past its byte cap"
 
 
 def test_a_stash_full_of_in_flight_documents_reports_no_room() -> None:
@@ -247,10 +247,10 @@ def test_the_stash_caps_still_bound_it() -> None:
     src = sd.__file__ or ""
     with open(src, encoding="utf-8") as fh:
         body = fh.read()
-    assert "_MAX_ENTRIES" in body and "_MAX_BYTES" in body
+    assert "_MAX_ENTRIES" in body and "_MAX_TOTAL_BYTES" in body
     prune = body[body.index("def _prune(") : body.index("def _audit(")]
     assert (
-        "_MAX_ENTRIES" in prune and "_MAX_BYTES" in prune
+        "_MAX_ENTRIES" in prune and "_MAX_TOTAL_BYTES" in prune
     ), "_prune stopped consulting one of its caps"
 
     """The control that actually holds when the client binding cannot.
@@ -562,12 +562,82 @@ async def test_an_oversize_document_is_refused(monkeypatch) -> None:
     assert not sd._stash
 
 
+#: The host's wrapper around an artifact (theme, height reporter, link bridge) is
+#: tens of KB; 256 KiB leaves it room without making the document much larger.
+_HOST_WRAPPER = 256 * 1024
+
+
+@pytest.mark.asyncio
+async def test_a_max_size_artifact_with_its_wrapper_is_minted() -> None:
+    """The store keeps up to ARTIFACT_MAX_CONTENT_BYTES; the viewer must open it."""
+    from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES
+
+    resp = await sd.api_stash_sandbox_doc(
+        _mint_req({"html": "x" * (ARTIFACT_MAX_CONTENT_BYTES + _HOST_WRAPPER)})
+    )
+    # An artifact the store accepted must not be refused by the viewer's mint.
+    assert resp.status == 200, json.loads(resp.body)
+    assert len(sd._stash) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_max_size_artifact_fits_beside_the_in_flight_budget() -> None:
+    """Four large dashboard documents in flight must not refuse an artifact."""
+    from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES
+
+    now = time.time()
+    pending = b"x" * (8 * 1024 * 1024)  # one object shared by every entry
+    with sd._lock:
+        for i in range(4):
+            sd._stash[f"inflight{i}"] = (now + sd._TOKEN_TTL_SECS, pending, None)
+
+    resp = await sd.api_stash_sandbox_doc(
+        _mint_req({"html": "x" * (ARTIFACT_MAX_CONTENT_BYTES + _HOST_WRAPPER)})
+    )
+    assert resp.status == 200, json.loads(resp.body)
+    assert len(sd._stash) == 5, "an in-flight document was evicted to make room"
+
+
+@pytest.mark.asyncio
+async def test_a_relayed_pane_is_refused_a_document_its_relay_cannot_serve() -> None:
+    """The hub's doc relay 502s a body past SCAN_MAX_BYTES; the mint says too_large."""
+    from kiro_crew.dashboard.instance_pane_body_redaction import SCAN_MAX_BYTES
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    req = _mint_req({"html": "x" * (SCAN_MAX_BYTES + 1)})
+    req.headers = {PANE_RELAY_MARKER: "1"}
+    resp = await sd.api_stash_sandbox_doc(req)
+    assert resp.status == 413
+    assert json.loads(resp.body)["code"] == "too_large"
+    assert not sd._stash
+
+    # At the relay's limit it still mints, and a direct request is not held to it.
+    at_limit = _mint_req({"html": "x" * SCAN_MAX_BYTES})
+    at_limit.headers = {PANE_RELAY_MARKER: "1"}
+    assert (await sd.api_stash_sandbox_doc(at_limit)).status == 200
+    direct = _mint_req({"html": "x" * (SCAN_MAX_BYTES + 1)})
+    direct.headers = {}
+    assert (await sd.api_stash_sandbox_doc(direct)).status == 200
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("payload", [{}, {"html": ""}, {"html": 5}, []])
 async def test_a_request_without_usable_html_is_refused(payload: object) -> None:
     resp = await sd.api_stash_sandbox_doc(_mint_req(payload))
     assert resp.status == 400
     assert json.loads(resp.body)["code"] == "bad_html"
+
+
+@pytest.mark.asyncio
+async def test_a_body_over_the_request_limit_is_refused_as_too_large() -> None:
+    """A retry sends the same body, so the viewer must be told it is too large."""
+    req = MagicMock()
+    req.remote = "127.0.0.1"
+    req.json = AsyncMock(side_effect=web.HTTPRequestEntityTooLarge(max_size=10, actual_size=20))
+    resp = await sd.api_stash_sandbox_doc(req)
+    assert resp.status == 413
+    assert json.loads(resp.body)["code"] == "too_large"
+    assert not sd._stash
 
 
 @pytest.mark.asyncio
@@ -646,7 +716,7 @@ def test_both_routes_are_registered() -> None:
 
 @pytest.mark.asyncio
 async def test_an_mcp_app_keeps_what_its_inline_frame_grants() -> None:
-    """An MCP App stashed for a relayed pane keeps its declared origins and forms.
+    """A stashed MCP App keeps its declared origins and forms.
 
     Its inline frame's CSP admits its `connectDomains` and `baseUriDomains` and
     the frame grants `allow-forms`; a meta policy can only narrow this header,
@@ -716,6 +786,25 @@ async def test_a_malformed_mcp_app_policy_refuses_the_mint(policy: object) -> No
     assert not sd._stash
 
 
+@pytest.mark.asyncio
+async def test_two_large_mcp_apps_minted_together_both_fit() -> None:
+    """Every MCP App mints here, and the PDF viewer's document is 4.3 MB.
+
+    Two apps mounting at once are both in flight before either frame fetches
+    its document, so the stash must hold both rather than refuse the second.
+    """
+    app = "x" * 4_336_789
+    urls = []
+    for _ in range(2):
+        resp = await sd.api_stash_sandbox_doc(_mint_req({"html": app, "mcp_app": {}}))
+        assert resp.status == 200, resp.body
+        urls.append(json.loads(resp.body)["url"])
+    for url in urls:
+        doc_id, secret = _split(url)
+        served = await sd.serve_sandbox_doc(_serve_req(doc_id, secret))
+        assert len(served.body) == len(app)
+
+
 def test_the_stash_bound_counts_a_policy_too() -> None:
     # Every field the stash retains counts against the same byte bound.
     long_source = "https://" + "a" * 280 + ".example"
@@ -732,7 +821,7 @@ async def test_a_stashed_mcp_app_is_capped_by_the_policy_its_inline_frame_inheri
     # An inline MCP App frame inherits the dashboard document's own CSP, and the
     # stricter policy wins per directive. The stashed app carries that policy
     # as a second one, so a declared origin the dashboard does not admit stays
-    # blocked when relayed, exactly as it is inline.
+    # blocked when stashed, exactly as it was inline.
     resp = await sd.api_stash_sandbox_doc(
         _mint_req({"html": "<p>app</p>", "mcp_app": {"connect": ["https://api.example.com"]}})
     )

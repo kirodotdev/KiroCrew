@@ -137,6 +137,10 @@ def build_session_context(
     native_documents: Mapping[str, str] | None = None,
     _keeps_stored_context: bool | None = None,
     loads_project_memory: bool = False,
+    agent_prompt_block: str = "",
+    user_memory_loaded: frozenset[str] = frozenset(),
+    current_agent: str | None = None,
+    spawns_forbidden: bool = False,
 ) -> str:
     """Build context for a new session (memory + skills + history).
 
@@ -165,6 +169,12 @@ def build_session_context(
     when the session head (:mod:`kiro_crew.session_head`) holds
     that exact text; otherwise they are sent as always.
 
+    *agent_prompt_block* is the agent prompt the caller's message carries in its
+    ``[AGENT SYSTEM PROMPT]`` block, ``""`` when it carries none; on Claude Code it
+    includes the part the session's system prompt holds instead. With the launch
+    record it decides whether ``[CRITICAL RULES]`` repeat the ask policy or point
+    at the agent prompt that holds it (``output_contract._critical_rules_for``).
+
     *served_model* is the model id the live session reports serving, passed only
     for a harness whose own system prompt names no model
     (:func:`kiro_crew.agent_sdk.served_model_identity.crew_states_served_model`);
@@ -174,7 +184,13 @@ def build_session_context(
     *loads_project_memory* is the live provider's record that this session's harness
     loads the project's own memory files (``LLMProvider.loads_project_memory``); it
     only decides whether the steering load and a member's essentials leave
-    ``AGENTS.md`` out on Claude Code.
+    ``AGENTS.md`` out on Claude Code. *user_memory_loaded* names the user's own
+    memory files Claude Code loaded (``LLMProvider.user_memory_loaded``): a steering
+    document that is one of them is left out too.
+
+    *current_agent* is the agent a minimal start's ``[CURRENT AGENT]`` line names, when the
+    conversation runs on the prompt of another one than *agent*. *spawns_forbidden* is
+    ``build_message``'s own; only ``[TOOL NAMES]`` reads it here.
 
     *context_groups* selects which switchable groups are injected (see
     ``SWITCHABLE_CONTEXT_GROUPS``). ``None`` injects all of them. An omitted
@@ -192,6 +208,7 @@ def build_session_context(
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
     from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.mate_worker import is_own_worker_execution, is_told_of_own_library
 
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
         execution_context, session_key, member, memory_store, blocks_reads
@@ -233,30 +250,40 @@ def build_session_context(
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
             loads_project_memory=loads_project_memory,
+            own_library=is_told_of_own_library(execution_context),
+            own_worker=is_own_worker_execution(execution_context),
+            user_memory_loaded=user_memory_loaded,
         )
 
     # Minimal V1 is date/time + agent identity (~30-50k tokens less per cron
     # run). Private V2 also carries the full essential envelope.
     if minimal_context:
         parts.append(current_date_block())
-        agent_label = agent or "kirocrew"
+        agent_label = current_agent or agent or "kirocrew"
         parts.append(f"[CURRENT AGENT] {agent_label}\n")
         if session_key:
             runtime = ctx._runtime_display_name(session_key, runtime_source)
-            parts.append(f"[RUNTIME] {runtime}\n")
+            parts.append(_sections.runtime_head(runtime))
         parts.append("\n")
         # Minimal runs still render tool-call pills in the dashboard, so the
         # UI-language contract (chrome, not style) is kept; empty on "auto".
-        _min_cfg = ctx.KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        _min_cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         parts.append(
             ctx._build_ui_language_section(
                 _min_cfg,
                 frame_delivered=ctx._response_preferences_apply(session_key or "", runtime_source),
             )
         )
+        parts.append(_sections.workflow_language_line(_min_cfg, session_key or "", runtime_source))
         # A minimal run still calls Kiro Crew's tools, so it gets the same
         # naming and loading rule for its harness.
-        parts.append(_tool_names.tool_names_block(provider_type))
+        parts.append(
+            _tool_names.tool_names_block(
+                provider_type, agent, session_key=session_key, spawns_forbidden=spawns_forbidden
+            )
+        )
         # A cron run can be asked which model it is too; nothing when no id came.
         parts.append(_sections.active_model_block(served_model))
         logger.debug(
@@ -310,7 +337,14 @@ def build_session_context(
     # RENDER for any agent that emits them; the opt-out only stops MANDATING them.
     held = native_documents or {}
     if ctx._agent_includes_crew_context(agent):
-        rules = ctx._critical_rules_for(session_key, runtime_source)
+        rules = ctx._critical_rules_for(
+            session_key,
+            runtime_source,
+            agent=agent,
+            provider_type=provider_type,
+            held=held,
+            agent_prompt=agent_prompt_block,
+        )
         if _session_head.holds(held, _session_head.RULES_KEY, rules):
             blocks.charge_held(rules)
         else:
@@ -325,12 +359,22 @@ def build_session_context(
     agent_label = agent or "kirocrew"
     if session_key:
         runtime = ctx._runtime_display_name(session_key, runtime_source)
-        append_required(_sections.runtime_identity_block(agent_label, runtime))
+        # The same resolution that picks the critical-rules variant.
+        append_required(
+            _sections.runtime_identity_block(
+                agent_label,
+                runtime,
+                person_reads=ctx._resolve_runtime_source(session_key, runtime_source)
+                not in _sections.AGENT_READ_SOURCES,
+            )
+        )
 
     # How this harness names and loads an MCP tool; prompts and skills point
     # here instead of naming a loader. Required, not budgeted: without it a
     # worker's first ``work_brief`` call can fail and it never reports.
-    tool_names = _tool_names.tool_names_block(provider_type)
+    tool_names = _tool_names.tool_names_block(
+        provider_type, agent, session_key=session_key, spawns_forbidden=spawns_forbidden
+    )
     if tool_names and _session_head.holds(held, _session_head.TOOL_NAMES_KEY, tool_names):
         blocks.charge_held(tool_names)
     elif tool_names:
@@ -343,13 +387,10 @@ def build_session_context(
     if active_model:
         append_required(active_model)
 
-    # Crew-member operating mode: only for a member's pinned DM session, and
-    # only where the backend can mount the session_* tools the block teaches.
-    # circular import: this file sits below kiro_crew.members in the layering.
-    from kiro_crew.members import DM_SLOT_MODE as _member_mode
+    from kiro_crew.config import load_memo
 
     # One config read per build, shared by every gate below.
-    _cfg = ctx.KiroCrewConfig.load()
+    _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
 
     # Config toggles (memory.inject_memory / memory.inject_lessons, under
     # memory.persistence_enabled) are applied here, the one method every
@@ -358,23 +399,17 @@ def build_session_context(
     # a parent's per-spawn choice, not the operator's standing config.
     effective_groups = ctx._config_scoped_groups(store_groups, _cfg)
 
-    from kiro_crew.crewmate_harness import crewmate_for_session
-
-    _crewmate_key = crewmate_for_session(_cfg, session_key)
-    if mode == _member_mode and ctx._member_dispatch_held(
-        member_dispatch_mounted, _cfg, _crewmate_key
-    ):
-        from kiro_crew.member_mate_tools import binding_has_ledger_tools
-
-        _crewmate = _cfg.agents.get(_crewmate_key)
-        # A crewmate's chat runs on the shared conductor template, so
-        # ``agent_label`` names that template. The block must name the crewmate,
-        # by the same name its [MEMBER IDENTITY] block uses: the config key, not
-        # the slug-like ``member_id``.
-        _crewmate_name = _crewmate_key or agent_label
-        append_required(
-            _member.operating_mode_block(_crewmate_name, ledger=binding_has_ledger_tools(_crewmate))
-        )
+    # Crew-member operating mode: only for a member's pinned DM session, and
+    # only where the backend can mount the session_* tools the block teaches.
+    _mode_block = _member.operating_mode_part(
+        _cfg,
+        mode=mode,
+        session_key=session_key,
+        dispatch_mounted=member_dispatch_mounted,
+        agent_label=agent_label,
+    )
+    if _mode_block:
+        append_required(_mode_block)
 
     # Legacy member-DM identity. Private V2 has already derived its owner
     # from the memory binding and reserved its separate envelope. Four
@@ -408,6 +443,8 @@ def build_session_context(
             include_briefing=not blocks_reads,
             desk_withheld=ctx._desk_withheld(execution_context, desk_member),
             dispatch_mounted=member_dispatch_mounted,
+            own_library=is_told_of_own_library(execution_context),
+            own_worker=is_own_worker_execution(execution_context),
         )
         if _member_section:
             append_required(_member_section)
@@ -421,6 +458,7 @@ def build_session_context(
             frame_delivered=ctx._response_preferences_apply(session_key or "", runtime_source),
         )
     )
+    append_required(_sections.workflow_language_line(_cfg, session_key or "", runtime_source))
     _mark("preamble")
 
     # Name any group the parent withheld, before the sections themselves, so
@@ -465,6 +503,7 @@ def build_session_context(
         project=project,
         steering_off=steering_off,
         loads_project_memory=loads_project_memory,
+        user_memory_loaded=user_memory_loaded,
     )
     if steering_ctx:
         append_required(
@@ -600,7 +639,14 @@ def build_session_context(
     # shares it.
     if inject_skills:
         required_skills, skills_ctx = _inclusion.skill_parts(
-            self, globs=skill_globs, project=project, caps=caps, lazy_skills=lazy_skills
+            self,
+            globs=skill_globs,
+            project=project,
+            caps=caps,
+            lazy_skills=lazy_skills,
+            provider_type=provider_type,
+            agent=agent,
+            session_key=session_key,
         )
         for required_skill in required_skills:
             append_required(required_skill)

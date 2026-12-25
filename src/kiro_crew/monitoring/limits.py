@@ -42,13 +42,18 @@ def coerce_runtime_ceiling(value: object) -> int:
     if type(value) is int and 1 <= value <= MAX_RUNTIME_CEILING_SECS:
         return value
     if value is not None:
-        logger.warning(
+        # Once per disk read of the config files: ``load()`` runs this on every call.
+        # Local, like this module's other config imports.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+        _warn_agent_field_once(
             "monitoring.max_runtime_secs=%r is not an integer between 1 and %d; "
             "using the shipped ceiling of %d seconds (%s) instead",
             value,
             MAX_RUNTIME_CEILING_SECS,
             DEFAULT_RUNTIME_CEILING_SECS,
             describe_duration(DEFAULT_RUNTIME_CEILING_SECS),
+            log=logger.warning,
         )
     return DEFAULT_RUNTIME_CEILING_SECS
 

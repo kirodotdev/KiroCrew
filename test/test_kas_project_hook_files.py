@@ -303,7 +303,7 @@ def test_a_cron_session_projected_for_a_schedule_runs_none(layout):
 
 
 def test_aidlc_hook_files_that_the_converter_keeps(layout):
-    """AI-DLC's five kiro-ide files: the three with no regex matcher run once on."""
+    """AI-DLC's kiro-ide files run once on, the regex-matcher guard included."""
     _home, checkout = layout
     for name, trigger in (
         ("aidlc-session-start.json", "SessionStart"),
@@ -334,9 +334,12 @@ def test_aidlc_hook_files_that_the_converter_keeps(layout):
         ],
     )
     consent.set_choice(checkout, True)
-    events = sorted(h.event for h in project_hook_files_for_gating(str(checkout)))
-    assert HOOK_EVENT_PRE_TOOL_USE not in events
-    assert len(events) == 3
+    hooks = project_hook_files_for_gating(str(checkout))
+    events = sorted(h.event for h in hooks)
+    assert HOOK_EVENT_PRE_TOOL_USE in events
+    assert len(events) == 4
+    (guard,) = [h for h in hooks if h.event == HOOK_EVENT_PRE_TOOL_USE]
+    assert guard.matcher_mode == "regex"
 
 
 def _rows(monkeypatch, checkout: Path, agent: str) -> list[tuple[str, dict]]:
@@ -419,6 +422,31 @@ def test_an_unreadable_hook_file_withholds_every_auto_approval(layout, source):
         with pytest.raises(consent.HookFilesUnreadable):
             project_hook_files_for_gating(str(checkout))
         assert pre_tool_hook_matchers("a1", {}, checkout=str(checkout)) == ("*",)
+    finally:
+        guard.chmod(0o644)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user"
+)
+@pytest.mark.parametrize("kas", ["off", "on"])
+def test_a_claude_yes_keeps_the_kas_choice_for_an_unreadable_hook_file(layout, kas):
+    # A Claude-settings yes never turns a KAS off into a yes: the unreadable file
+    # blocks nothing then. A KAS on still blocks tool calls for the unreadable file.
+    _home, checkout = layout
+    guard = _hook_file(checkout, "guard.json", [_guard_hook()])
+    consent.set_choice(checkout, kas == "on", tier="kas")
+    consent.set_choice(checkout, True, tier="claude")
+    guard.chmod(0)
+    try:
+        if kas == "off":
+            assert consent.crew_choice(checkout) == consent.OFF
+            assert project_hook_files_for_gating(str(checkout)) == []
+            assert pre_tool_hook_matchers("a1", {}, checkout=str(checkout)) == ()
+        else:
+            with pytest.raises(consent.HookFilesUnreadable):
+                project_hook_files_for_gating(str(checkout))
+            assert pre_tool_hook_matchers("a1", {}, checkout=str(checkout)) == ("*",)
     finally:
         guard.chmod(0o644)
 

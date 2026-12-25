@@ -138,6 +138,7 @@ def _with_real_mirror_store(state, tmp_path, monkeypatch) -> SessionMap:
         "find_mirror_sessions",
         "mirror_accepts_inbound",
         "batched_save",
+        "slack_owner_dm_mark",
     ):
         setattr(sessions, name, getattr(store, name))
 

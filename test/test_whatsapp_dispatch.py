@@ -511,6 +511,30 @@ def test_stop_acts_on_the_members_bucket_when_that_is_the_live_one():
     assert [t for _, t in transport.sent] == [STOPPED_TEXT]
 
 
+@pytest.mark.parametrize(
+    "still_held,reply",
+    [
+        # A turn still building its prompt holds the session with no provider
+        # turn; the Stop ``stop_turn`` recorded ends it before the prompt goes out.
+        (True, "STOPPED_TEXT"),
+        # The turn finished during the cancel and gave the session back.
+        (False, "STOP_NOTHING_RUNNING_TEXT"),
+    ],
+)
+def test_stop_on_an_idle_outcome_follows_whether_the_session_is_still_held(still_held, reply):
+    from kiro_crew.whatsapp import transport_dispatch as td
+
+    d, _client, sessions, transport = _make(busy=True)
+
+    async def stop_turn(key):
+        sessions._busy = still_held
+        return "idle"
+
+    sessions.stop_turn = stop_turn  # type: ignore[attr-defined]
+    asyncio.run(d._handle_stop(_GROUP))
+    assert [t for _, t in transport.sent] == [getattr(td, reply)]
+
+
 def test_a_repeat_stop_while_compacting_forces_and_keeps_the_shared_queue():
     """The first /stop during a compaction is declined; the second inside the
     window forces. The force keeps the queue: under a unified ``dm_scope`` it

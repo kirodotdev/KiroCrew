@@ -8,6 +8,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { i18nT } from '../i18n/t'
+import { searchByName } from '../guide/findByName'
 
 let phone = true
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => phone }))
@@ -211,4 +212,24 @@ describe('hooks page on a phone', () => {
     expect(document.querySelector('table')).not.toBeNull()
     expect(screen.queryByTestId('hooks-phone-list')).toBeNull()
   })
+})
+
+// Every row has the same switch, so a guide tells them apart by the row's name, the hook's.
+describe('ui.find of one hook row switch', () => {
+  for (const width of ['desktop', 'phone'] as const) {
+    it(`lands on the named hook's switch on the ${width}`, async () => {
+      phone = width === 'phone'
+      const realRect = HTMLElement.prototype.getBoundingClientRect
+      HTMLElement.prototype.getBoundingClientRect = () => ({ top: 0, left: 0, width: 40, height: 20, right: 40, bottom: 20, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+      try {
+        renderPage()
+        await screen.findByText('Release guard')
+        const label = i18nT('pages.hooksPage.disable_hook')
+        expect(searchByName({ label }, document, () => true).result).toBe('ambiguous')
+        const r = searchByName({ label, container: 'Release guard' }, document, () => true)
+        expect(r.result).toBe('found')
+        expect(r.element?.closest(phone ? '[data-testid="hooks-phone-item"]' : 'tr')?.textContent).toContain('Release guard')
+      } finally { HTMLElement.prototype.getBoundingClientRect = realRect }
+    })
+  }
 })

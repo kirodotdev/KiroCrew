@@ -379,7 +379,12 @@ def _sanitize_mcp_spec(
         scan.diagnostic("mcp_servers", "credential_bearing_server")
         return None
 
-    fields = set(spec)
+    # An empty `env`/`headers` (`claude mcp add` writes `"env": {}`) carries nothing to copy.
+    fields = {
+        key
+        for key, value in spec.items()
+        if not (key in ("env", "headers") and isinstance(value, (dict, list)) and not value)
+    }
     has_command = "command" in fields
     has_url = "url" in fields
     if has_command == has_url:

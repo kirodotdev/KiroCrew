@@ -5,14 +5,23 @@ A command job runs ``job.command`` as written: the gateway never hands the job's
 ``run_command_sandboxed`` with the command text and no message). And the tool's
 own schema bounds ``timeout``, so the description states that range, read from
 ``CRON_ADD_SCHEMA`` here so the two cannot drift.
+
+A job a dashboard chat schedules runs on its own session, so its ``channel`` and
+``persistent_session`` descriptions, and the ``cron_add`` reply, say where its
+results go instead of promising that chat.
 """
 
 from __future__ import annotations
 
 import inspect
+from unittest.mock import patch
+
+import pytest
 
 from kiro_crew.cron_script import run_command_sandboxed
+from kiro_crew.mcp_cron import _call_tool_inner
 from kiro_crew.mcp_cron_tool_list import _list_tools
+from kiro_crew.mcp_instructions import CRON
 from kiro_crew.validation_parts.cron_schemas import CRON_ADD_SCHEMA
 
 
@@ -60,3 +69,122 @@ def test_send_to_session_docstring_names_the_not_creator_refusal():
     doc = ScriptContext.send_to_session.__doc__ or ""
     assert "another creator made" in doc
     assert "not_creator" in doc
+
+
+def test_the_session_call_texts_name_the_bot_refusal_and_what_to_use_instead():
+    """A cron bound to a Bot is refused the session calls; each text says so and names notify."""
+    from kiro_crew.cron_script_context import ScriptContext
+
+    texts = [_cron_add_properties()["script"]["description"]] + [
+        getattr(ScriptContext, name).__doc__ or ""
+        for name in ("open_session", "send_to_session", "set_session_mode")
+    ]
+    for text in texts:
+        assert "member_scope_denied" in text
+        assert 'notify(text, session="origin")' in text
+
+
+def test_the_channel_description_does_not_promise_a_dashboard_chat_the_results():
+    """A dashboard chat's agent job delivers to the bell and its own tab, not to the chat."""
+    text = _cron_add_properties()["channel"]["description"]
+    assert "If omitted, posts in the originating thread/DM." not in text
+    assert "A job scheduled from a dashboard chat" in text
+    assert "the dashboard bell and, by default, its own chat tab" in text
+    assert "send_message(session='origin')" in text
+
+
+def test_the_persistent_session_description_says_the_session_is_the_jobs_own():
+    text = _cron_add_properties()["persistent_session"]["description"]
+    assert "conversational reminders" not in text
+    assert "not the chat that scheduled it" in text
+
+
+def test_the_cron_instructions_keep_the_defaults_for_jobs_that_build_on_their_own_runs():
+    assert "conversational reminders" not in CRON
+    assert "jobs that build on their own earlier runs keep all three defaults" in CRON
+
+
+def _reply(args: dict, **row: str) -> str:
+    """cron_add's reply for *args* when the stored row holds an id, name, zone, schedule and *row*.
+
+    The note reads cron_add's inputs, and from the row only the Bot add_job captured, so a
+    mocked store row is enough.
+    """
+    every = {"kind": "every", "every_secs": 300, "cron_expr": None, "at_ts": None}
+    fields = {"id": "abc12345", "name": "j", "timezone": "", "schedule": type("S", (), every)()}
+    fields.update(row)
+    with patch("kiro_crew.mcp_cron.CronService") as svc_cls:
+        svc_cls.return_value.add_job.return_value = type("Row", (), fields)()
+        reply = _call_tool_inner("cron_add", {"name": "j", "message": "m", "every": 300, **args})
+    assert "Added job: abc12345" in reply
+    return reply
+
+
+# The command cases are about the reply, not native Windows' refusal of a command cron.
+@pytest.mark.usefixtures("command_crons_run_here")
+class TestTheReplyNamesWhereADashboardJobDelivers:
+    """``cron_add`` from a dashboard chat says where the results go, since it is not that chat."""
+
+    @pytest.fixture(autouse=True)
+    def _dashboard_caller(self, _floor_monkeypatch, tmp_path):
+        _floor_monkeypatch.setattr("kiro_crew.cron._DEFAULT_DIR", tmp_path)
+        _floor_monkeypatch.setattr("kiro_crew.mcp_cron.config_dir", lambda: tmp_path)
+        _floor_monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:chat-9")
+        _floor_monkeypatch.delenv("KIROCREW_CHANNEL_ID", raising=False)
+
+    def test_a_one_shot_agent_job_names_its_tab_the_bell_and_its_removal(self):
+        result = _call_tool_inner(
+            "cron_add", {"name": "repro-agent", "message": "ping", "delay": 120}
+        )
+        assert "Added job" in result
+        assert (
+            'go to its own chat tab "Cron: repro-agent" and the bell, not to this chat.' in result
+        )
+        assert "this one-time job removes itself, so cron_list no longer lists it." in result
+
+    @pytest.mark.parametrize(
+        ("args", "where"),
+        [
+            ({}, 'its own chat tab "Cron: j" and the bell'),
+            (
+                {"persistent_session": False, "new_chat_per_run": True},
+                "a new chat tab for each run and the bell",
+            ),
+            ({"persistent_session": False}, "the bell"),
+            ({"hide_in_chat": True}, "the bell"),
+            ({"command": "echo hi"}, "the bell"),
+            ({"notify_only": True}, "the bell"),
+            # A Bot's chat gets only its agent jobs' results (note_cron_result).
+            ({"command": "echo hi", "member_id": "mate-1"}, "the bell"),
+            ({"notify_only": True, "member_id": "mate-1"}, "the bell"),
+        ],
+    )
+    def test_each_kind_names_where_it_lands(self, args, where):
+        reply = _reply(args)
+        assert f" On the dashboard, this job's results go to {where}, not to this chat." in reply
+        assert "this one-time job removes itself" not in reply
+
+    # A Bot's agent job also reports to the Bot's chat; a silent job sends nothing.
+    @pytest.mark.parametrize(
+        ("args", "row"),
+        [({"silent": True}, {}), ({"member_id": "mate-1"}, {"member_id": "mate-1"})],
+    )
+    def test_no_note_when_the_chat_gets_the_result_or_nothing_is_sent(self, args, row):
+        assert "On the dashboard" not in _reply(args, **row)
+
+    def test_a_job_whose_row_names_the_bot_the_creator_is_gets_no_note(self):
+        """add_job records the creating Bot's member though cron_add named none."""
+        assert "On the dashboard" not in _reply({}, member_id="mate-1")
+        assert "On the dashboard" in _reply({"command": "echo hi"}, member_id="mate-1")
+
+    def test_a_script_job_gets_no_note(self, _floor_monkeypatch):
+        """A script's ``Done``/``Report`` message reaches the chat that scheduled it."""
+        _floor_monkeypatch.setattr(
+            "kiro_crew.mcp_cron.resolve_script_path", lambda spec: (spec, None)
+        )
+        _floor_monkeypatch.setattr("kiro_crew.mcp_cron._vet_script_file", lambda path: "")
+        assert "On the dashboard" not in _reply({"script": "s.py:run"})
+
+    def test_a_slack_thread_gets_no_note(self, _floor_monkeypatch):
+        _floor_monkeypatch.setenv("KIROCREW_SESSION_KEY", "slack:1712793600.000100")
+        assert "On the dashboard" not in _reply({})

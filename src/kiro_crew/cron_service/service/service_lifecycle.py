@@ -3,7 +3,7 @@
 :meth:`~kiro_crew.cron.CronService.create` builds the service off the event loop and
 moves an unreadable store aside under the store lock; ``start`` loads the jobs, runs
 the loop-stall breaker and arms the timer; ``stop`` cancels the reaper, the timer and
-every run, saves the run records the store lock refused, and waits, bounded, for the
+every run, saves the run records and removals the store lock refused, and waits, bounded, for the
 notices of the runs it interrupted.
 
 Each function here is a :class:`~kiro_crew.cron.CronService` member: the class binds
@@ -16,7 +16,7 @@ Instance fields written: ``_loop``, ``_reaper_task``, ``_running``, ``_timer_tas
 ``quarantined_store``.
 
 Instance fields read: ``_held_run_records``, ``_history``, ``_interrupt_alerts``, ``_jobs``,
-``_load_failed``, ``_path``.
+``_load_failed``, ``_path``, ``_pending_removals``.
 """
 
 from __future__ import annotations
@@ -177,15 +177,15 @@ async def stop(self: CronService) -> None:
             await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
         except asyncio.CancelledError:
             # A run not yet settling is still in its callback's teardown, which
-            # the cut ends, as it always has, so the run files before the exit.
+            # the cut ends, so the run files before the exit.
             for claim in claims:
                 if not claim.settling and claim.task is not None:
                     claim.task.cancel()
             raise
     self._claims.clear()
-    # A record the store lock refused is held in memory only; save it before
+    # A record or a removal the store lock refused is held in memory only; save it before
     # this process goes, or the next one finds the job due again.
-    if self._held_run_records:
+    if self._held_run_records or self._pending_removals:
         await asyncio.to_thread(self._flush_held_run_records)
     notices = set(self._interrupt_alerts)
     if notices:

@@ -17,8 +17,6 @@ export const DENSE_LABELS = 300
 export const KEEP_TOPIC_PX = 24
 /** Rank added to a name already shown, so a settle keeps it before it adds others. */
 export const KEEP_RANK = 1e6
-/** A faded experience never drops below this opacity, so it stays findable. */
-export const MIN_ALPHA = 0.45
 /** Place replacement labels this long after the view stops moving. */
 export const SETTLE_MS = 120
 /** Tiles that arrive within this long of each other join the drawing together. */
@@ -50,6 +48,9 @@ export const SELECT_HINT_BOX = (size: Size, touch = false) => touch
   : { x: 0, y: size.height - 44, width: 200, height: 44 }
 /** Zoom step of the + and − buttons and keys. */
 export const ZOOM_STEP = 1.6
+/** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). Kept here, not in
+ *  MemoryGraphDetail, so the Knowledge graph reads it without importing the memory detail's modules. */
+export const PANEL_PX = 360
 /** On-screen link length (CSS px) where a link starts to fade, and where it is a trace. */
 export const LINK_NEAR_PX = 60
 export const LINK_FAR_PX = 220

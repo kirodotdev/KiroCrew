@@ -87,7 +87,8 @@ def build_scenario(rows: list[dict], name: str) -> tuple[dict[str, Any], Omitted
     captured user row are counted in *omitted*, not given to the earlier turn. An
     ``inject`` row ends it only when its ``injectKind`` opens new work
     (``TURN_OPENING_INJECT_KINDS``); a refusal note or a recovery stays inside the turn,
-    as the dispatcher keeps working in it. The rows
+    as the dispatcher keeps working in it, and so does a wake steered into the running
+    turn (a ``nudge`` row with ``meta.steer``), which opened no turn. The rows
     one call leaves (its call, then its approval or refusal) count once. A tool is
     asserted only when its row recorded the tool's own name: the eval runner names a
     call from that field and never from a display title, so an assertion built from a
@@ -121,9 +122,10 @@ def build_scenario(rows: list[dict], name: str) -> tuple[dict[str, Any], Omitted
             role in ("user", "nudge")
             and isinstance(row_meta, dict)
             and row_meta.get("steer") is True
-            and row_meta.get("steerState") in not_taken
+            and (role == "nudge" or row_meta.get("steerState") in not_taken)
         ):
-            # It neither opens a turn nor closes the one it was sent into.
+            # It neither opens a turn nor closes the one it was sent into. A wake
+            # steered into the running turn (a ``nudge`` row) opened none either.
             continue
         if role == "user" and isinstance(content, str) and content.strip():
             if len(turns) >= MAX_TURNS:
@@ -143,11 +145,10 @@ def build_scenario(rows: list[dict], name: str) -> tuple[dict[str, Any], Omitted
         ):
             open_turn = False
         elif role == "tool" and not dropped:
-            meta = row.get("meta")
-            meta = meta if isinstance(meta, dict) else {}
+            meta = row_meta if isinstance(row_meta, dict) else {}
+            call_id = meta.get("tool_call_id")
             if not open_turn:
                 # One call's rows count once, as inside a captured turn.
-                call_id = meta.get("tool_call_id")
                 if not (isinstance(call_id, str) and call_id in automated_ids):
                     automated += 1
                 if isinstance(call_id, str) and call_id:
@@ -155,7 +156,6 @@ def build_scenario(rows: list[dict], name: str) -> tuple[dict[str, Any], Omitted
                 continue
             tool = meta.get("tool_name")
             called = _clean(tool) if isinstance(tool, str) and tool else None
-            call_id = meta.get("tool_call_id")
             # A denied or approved call writes a second row under the same call id.
             if isinstance(call_id, str) and call_id in seen[-1]:
                 if called and calls[-1][seen[-1][call_id]] is None:

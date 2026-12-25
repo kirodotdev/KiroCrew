@@ -13,9 +13,9 @@ Instance fields written: ``_activated_model``, ``_drain_mode_reports``, ``_last_
 ``_mode_frame_superseded``, ``_next_id``, ``_oauth_emitted_servers``,
 ``_pending_oauth_requests``, ``_stale_eligible``, ``_stdin_lock``, ``_stdin_stalled``.
 
-Instance fields read: ``_active_tool_calls``, ``_agent``, ``_buffer``, ``_cancel_grace_secs``, ``_cancel_ts``,
+Instance fields read: ``_active_tool_calls``, ``_agent``, ``_agent_version``, ``_buffer``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``_kill_sent``, ``_mcp_report``, ``_mode_frame_awaited``,
-``_native_skill_projection``, ``_process``, ``_session_id``, ``_stderr_lines``,
+``_native_skill_projection``, ``_process``, ``_session_id``, ``_session_key``, ``_stderr_lines``,
 ``_stderr_task``, ``_turn_done``, ``memory_mode``.
 """
 
@@ -29,7 +29,7 @@ import time
 from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, TypeVar
 
-from kiro_crew import kiro_sandbox_conflict
+from kiro_crew import kiro_sandbox_conflict, platform_compat
 from kiro_crew.acp import kas_wire, raw_sdk_tasks, transport_framing
 from kiro_crew.acp._dispatch import DRAIN_YIELD_AFTER_S, _loggable_request_id
 from kiro_crew.acp._frame_record import record_frame, record_sent_frame
@@ -60,6 +60,7 @@ from kiro_crew.acp.transport_framing import (
 from kiro_crew.acp.types import (
     METHOD_AGENT_SWITCHED,
     METHOD_MCP_OAUTH_REQUEST,
+    METHOD_SESSION_CLOSE,
     METHOD_SESSION_FORK,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_NEW,
@@ -88,6 +89,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS,
     ADVERTISED_PROMPT_TYPE,
 )
+from kiro_crew.computer_use.live_source import WireTurns, own_turn
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway.claim import send_agent_binding, stub_entry_agents
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
@@ -130,6 +132,11 @@ def _jsonrpc_error_code(error: object) -> int | None:
 # The request id an agent-started turn reads under. This client's ids start at 1
 # and only grow, so no response can match it.
 _AGENT_STARTED_REQUEST_ID = -1
+# A wait for one of these closes or replaces the session it reads for (a
+# fresh-conversation reset), so between turns its claim starts no hold of its own.
+_SESSION_REPLACING_METHODS = frozenset(
+    {METHOD_SESSION_CLOSE, METHOD_SESSION_NEW, METHOD_SESSION_LOAD, METHOD_SESSION_RESUME}
+)
 # `_meta["_claude/origin"].kind` values claude-agent-acp puts on the closing
 # usage_update of a cycle Claude Code ran on its own (its AUTONOMOUS_RESULT_ORIGINS).
 # A user turn's closing usage_update carries {"kind": "human"}, outside this set.
@@ -208,7 +215,8 @@ def _ends_agent_started_turn(msg: JsonRpcMessage) -> bool:
     if not isinstance(meta, dict) or "_claude/origin" not in meta:
         return "cost" in update
     origin = meta["_claude/origin"]
-    return isinstance(origin, dict) and origin.get("kind") in _CLAUDE_AUTONOMOUS_ORIGIN_KINDS
+    source = origin.get("kind") if isinstance(origin, dict) else None
+    return isinstance(source, str) and source in _CLAUDE_AUTONOMOUS_ORIGIN_KINDS
 
 
 def _supersedes(newer: JsonRpcMessage, older: JsonRpcMessage) -> bool:
@@ -301,7 +309,12 @@ async def _send_request(
     }:
         from kiro_crew.agent_sdk.project_mcp_holds import hold_session_params
 
-        params = await hold_session_params(self.backend, self._agent, params)
+        params = await hold_session_params(
+            self.backend,
+            self._agent,
+            params,
+            agent_version=getattr(self, "_agent_version", None),
+        )
     projection = getattr(self, "_native_skill_projection", None)
     if projection is not None:
         params = projection.request(method, params)
@@ -332,7 +345,7 @@ async def _send_request(
             await self._write_request_bounded(data, req_id, method, before_write=before_write)
     except (BrokenPipeError, ConnectionResetError) as exc:
         raise AcpProcessDied(f"ACP process pipe broken: {exc}") from exc
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
     return req_id
 
 
@@ -373,6 +386,11 @@ async def _write_request_bounded(
     ``ensure_ready`` kills the child before spawning its replacement.
     """
     assert self._process is not None and self._process.stdin is not None
+    from kiro_crew.acp.launch import refuse_moved_workspace_on_open
+
+    # Every request frame passes here, so a session-open frame checks its bound
+    # working directory last, with nothing written yet.
+    await refuse_moved_workspace_on_open(method, getattr(self, "_session_key", None))
     result = await write_request_frame_bounded(
         self._process.stdin,
         self._stdin_write_lock(),
@@ -488,7 +506,7 @@ async def _send_response(
             await self._write_response_bounded(data, request_id, before_write=before_write)
     except (BrokenPipeError, ConnectionResetError) as exc:
         raise AcpProcessDied(f"ACP process pipe broken: {exc}") from exc
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
 
 
 async def _send_error(self: AcpClient, request_id: str | int, code: int, message: str) -> None:
@@ -507,7 +525,7 @@ async def _send_error(self: AcpClient, request_id: str | int, code: int, message
         await self._write_response_bounded(data, request_id)
     except (BrokenPipeError, ConnectionResetError) as exc:
         raise AcpProcessDied(f"ACP process pipe broken: {exc}") from exc
-    self._last_activity = time.monotonic()
+    self._last_activity = platform_compat.awake_now()
 
 
 # ── Idle reader ──
@@ -532,6 +550,7 @@ def _install_idle_reader(self: AcpClient) -> None:
     if self._idle_reader_installed:
         return
     self._idle_reader_installed = True
+    self._live_wire = WireTurns()
     gate = self._agent_turn_gate = asyncio.Lock()
     read_message, prompt_loop, kill_process, reset_state = (
         self._read_message,
@@ -557,7 +576,13 @@ def _install_idle_reader(self: AcpClient) -> None:
             or msg is None
             or not (
                 _starts_agent_turn(msg, self.backend)
-                or (msg.method is not None and _ends_agent_started_turn(msg))
+                or (
+                    msg.method is not None
+                    and _ends_agent_started_turn(msg)
+                    # A hold with no hand-off yet starts at the turn's first
+                    # frame: an end marker before it closes nothing.
+                    and (bool(held) or self._agent_turn_pending())
+                )
             )
             or len(held) + len(self._buffer) >= (self._buffer.maxlen or 0)
         ):
@@ -574,6 +599,7 @@ def _install_idle_reader(self: AcpClient) -> None:
 
     def reset() -> None:
         self._cancel_idle_reader()
+        self._live_wire = WireTurns()
         reset_state()
 
     # A prompt entry point resets _cancelled and _turn_done and writes its
@@ -636,15 +662,32 @@ def _claiming_stdout(
     On a pending hand-off the claim also keeps the turn's frames for it: what
     *read* reads of them is held, and goes back to the front of ``_buffer`` in
     arrival order when *read* returns, so the turn still starts on its first
-    frame and the hand-off stands.
+    frame and the hand-off stands. A claim that stops the idle reader between
+    turns of a live session takes its place the same way, so a turn the agent
+    starts while *read* reads is handed off by the restarted reader. Between
+    turns, a wait that closes or replaces the session starts no hold of its own.
     """
 
     @functools.wraps(read)
     async def claimed(*args: Any, **kwargs: Any) -> _R:
+        # Nested claims and a session's own start never stop a running reader.
+        idle_reader = self._idle_reader
+        stops_idle_reader = idle_reader is not None and not idle_reader.done()
         await self._claim_stdout()
         held: list[JsonRpcMessage] | None = None
         hold_end: asyncio.Event | None = None
-        if self._agent_turn_held is None and self._agent_turn_pending():
+        # Not inside a prompt, whose turn reads those frames as its own, nor in a
+        # wait that closes or replaces the session. A running reader means no
+        # hand-off is pending (_maybe_start_idle_reader).
+        between_turns = (
+            stops_idle_reader
+            and kwargs.get("method") not in _SESSION_REPLACING_METHODS
+            and self.on_agent_turn is not None
+            and bool(self._session_id)
+            and not self._prompts_in_flight
+            and self._turn_done.is_set()
+        )
+        if self._agent_turn_held is None and (self._agent_turn_pending() or between_turns):
             held = self._agent_turn_held = []
             hold_end = self._agent_turn_hold_end = asyncio.Event()
         try:
@@ -678,6 +721,7 @@ async def _read_turn(
     """
     first_unsent_id = self._next_id
     unanswered_steering = self._unanswered_steering_ids()
+    start = self._agent_turn_start if req_id == _AGENT_STARTED_REQUEST_ID else None
     await self._claim_stdout()
     try:
         # An end marker read before this turn's first activity belongs to an
@@ -697,6 +741,7 @@ async def _read_turn(
                 if msg.method is None and isinstance(msg.id, int) and msg.id >= first_unsent_id:
                     self._buffer.appendleft(msg)
                 else:
+                    own_turn(getattr(self, "_session_key", ""), msg)
                     yield action, msg
                     saw_activity = saw_activity or _starts_agent_turn(msg, self.backend)
                     if saw_activity:
@@ -714,6 +759,8 @@ async def _read_turn(
                 yield "complete", JsonRpcMessage(id=req_id, result=result)
                 return
     finally:
+        if self._live_wire is not None:
+            self._live_wire.reader_left(prompt=req_id, wake=start.live_turn if start else None)
         self._release_stdout()
 
 
@@ -822,6 +869,7 @@ async def _idle_read_loop(self: AcpClient) -> None:
                 continue
             held = [frame for frame in held if not _supersedes(msg, frame)]
             held.append(msg)
+            raw_sdk_tasks.note_idle_agent_end(self, msg)
             if _starts_agent_turn(msg, self.backend):
                 start = msg
                 break
@@ -925,7 +973,7 @@ async def _read_message(
         # (RecursionError) and an integer past the int-string digit limit.
         parsed = parse_json_object_line(text)
         if parsed is None:
-            self._last_activity = time.monotonic()
+            self._last_activity = platform_compat.awake_now()
             if self.memory_mode == "persistent":
                 logger.debug("Skipping a line from ACP that is not a JSON object: %.100s", text)
             return None
@@ -958,12 +1006,22 @@ async def _read_message(
                 await asyncio.sleep(0)
                 last_yield = time.monotonic()
             continue
-        self._last_activity = time.monotonic()
+        self._last_activity = platform_compat.awake_now()
         if (
             self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS
             or self.backend in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
         ):
             self._note_advertised_commands(msg)
+        # Here, the one place a frame leaves the wire: what _buffer replays was told already.
+        # Not while a session starts, whose load replays the turns it had.
+        if self._live_wire is not None and self._session_id:
+            self._live_wire.frame(
+                getattr(self, "_session_key", ""),
+                msg,
+                starts=_starts_agent_turn(msg, self.backend),
+                # A reply may answer a later request here, which ends no turn (``_read_turn``).
+                ends=msg.method is not None and _ends_agent_started_turn(msg),
+            )
         return msg
 
 
@@ -977,8 +1035,31 @@ ADVERTISED_COMMAND_NAME_MAX_CHARS = 128
 ADVERTISED_COMMAND_DESCRIPTION_MAX_CHARS = 1024
 ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS = 256
 
+#: The count each omission warning of :func:`bounded_commands` last named, per session.
+#: A session re-sends its whole list (KAS after each prompt's answer, claude after its
+#: first prompt), so a WARNING names a session's omission once, and again only when it
+#: grows; the repeats go to DEBUG. Bounded: a key already held is updated in place, and a
+#: new key at the bound evicts the oldest one, whose session is then told once more.
+_SAID_OMITTED: dict[tuple[str, str], int] = {}
+_SAID_OMITTED_MAX = 1024
 
-def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
+
+def _say_omitted(what: str, session_id: str, count: int, message: str, *args: object) -> None:
+    """Log *message* at WARNING when *count* is more than this session's last *what*
+    omission named, at DEBUG otherwise."""
+    key = (what, session_id)
+    if count <= _SAID_OMITTED.get(key, 0):
+        logger.debug(message, *args)
+        return
+    if key not in _SAID_OMITTED and len(_SAID_OMITTED) >= _SAID_OMITTED_MAX:
+        del _SAID_OMITTED[next(iter(_SAID_OMITTED))]
+    _SAID_OMITTED[key] = count
+    logger.warning(message, *args)
+
+
+def bounded_commands(
+    session_id: str, commands: Any, *, prompts_only: bool = False
+) -> list[dict[str, str]]:
     """The name and description of each command in *commands*, scrubbed, within the
     bounds.
 
@@ -986,8 +1067,11 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
     string the harness reports back (``client_permissions._scrub_observed``). A row
     KAS marks ``_meta.kiro.type: "prompt"`` also keeps ``type`` and, when it is a
     string within the name's bound, its ``originalName`` as ``original_name``, which
-    the slash gate matches a typed ``/<name>`` against. What a bound leaves out is
-    counted and logged once per list.
+    the slash gate matches a typed ``/<name>`` against. With *prompts_only* (a KAS
+    list, which only that gate reads) every other row is skipped before the bounds
+    count it: KAS lists each custom agent and skill ahead of its prompts, so a host
+    with a few hundred of them would otherwise put every prompt past the bound. What
+    a bound leaves out is counted, and logged once per session until it grows.
     """
     rows = commands if isinstance(commands, list) else []
     # Read over the whole list, before any bound drops a row: KAS looks a prompt up
@@ -1007,6 +1091,9 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
         name = command.get("name") if isinstance(command, dict) else None
         if not isinstance(name, str) or not name:
             continue
+        prompt = name not in shadowed and _kas_row_type(command) == ADVERTISED_PROMPT_TYPE
+        if prompts_only and not prompt:
+            continue
         if len(name) > ADVERTISED_COMMAND_NAME_MAX_CHARS:
             overlong += 1
             continue
@@ -1020,21 +1107,28 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
             "name": _scrubbed(name),
             "description": _scrubbed(text)[:ADVERTISED_COMMAND_DESCRIPTION_MAX_CHARS],
         }
-        if name not in shadowed:
+        if prompt:
             row.update(_prompt_fields(command))
         kept.append(row)
+    session = session_id[:ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS]
     if omitted:
-        logger.warning(
+        _say_omitted(
+            "past the bound",
+            session,
+            omitted,
             "session %s advertised %d command(s) past the %d kept; the kept list omits them",
-            session_id[:ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS],
+            session,
             omitted,
             ADVERTISED_COMMANDS_MAX,
         )
     if overlong:
-        logger.warning(
+        _say_omitted(
+            "name over its bound",
+            session,
+            overlong,
             "session %s advertised %d command(s) with a name over %d characters; the "
             "kept list omits them",
-            session_id[:ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS],
+            session,
             overlong,
             ADVERTISED_COMMAND_NAME_MAX_CHARS,
         )
@@ -1065,7 +1159,9 @@ def _note_advertised_commands(self: AcpClient, msg: JsonRpcMessage) -> None:
     Each ``available_commands_update`` replaces the whole list, scrubbed and kept
     within the bounds of :func:`bounded_commands`. The session id rides along
     because ``new_conversation`` swaps the session on this same process; a list
-    naming an id over its bound is not kept.
+    naming an id over its bound is not kept. The ``/`` menu reads every row of a
+    harness that runs its own commands; any other list here is KAS's, which only
+    the slash gate reads, so only its prompt rows are kept.
     """
     kind, update = _session_update_kind(msg)
     commands = update.get("availableCommands")
@@ -1074,7 +1170,9 @@ def _note_advertised_commands(self: AcpClient, msg: JsonRpcMessage) -> None:
     session_id = str(msg.params.get("sessionId") or "")
     if len(session_id) > ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS:
         return
-    self._advertised_commands = (session_id, tuple(bounded_commands(session_id, commands)))
+    menu = self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS
+    kept = bounded_commands(session_id, commands, prompts_only=not menu)
+    self._advertised_commands = (session_id, tuple(kept))
 
 
 def _scrubbed(text: str) -> str:
@@ -1381,7 +1479,10 @@ async def _drain_notifications(
         if remaining <= 0:
             break
         if until_declared:
-            if not self._mcp_report.still_starting(until_declared):
+            # MCP turned off for the session: none of them will report.
+            if self._mcp_report.governance_off or not self._mcp_report.still_starting(
+                until_declared
+            ):
                 break
             # No idle exit: a slow server is quiet while it boots.
             idle_remaining = remaining

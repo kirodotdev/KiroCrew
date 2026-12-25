@@ -32,7 +32,7 @@ from kiro_crew.agent_switch_command import LiveDefaultAgent
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
-from kiro_crew.imessage.client import redact_handle
+from kiro_crew.imessage.client import proves_nothing_was_sent, redact_handle
 from kiro_crew.imessage.commands import HELP_TEXT, ConversationState, parse_command
 from kiro_crew.imessage.renderer import IMessageRenderer
 from kiro_crew.imessage.rpc import RpcError, RpcTransportError
@@ -80,6 +80,20 @@ if TYPE_CHECKING:
     from kiro_crew.session import SessionManager
 
 logger = logging.getLogger(__name__)
+
+# Each kind of busy notice is sent at most once per session per this long. It is an
+# interval and not a per-turn limit because the notice has to stay true: a person
+# told "please resend in a minute" who does so, with the session still busy, must
+# be told again. The notice names a minute because a resend inside this interval
+# gets no notice of its own. At this length a burst of 400 messages in 3 minutes
+# gets at most 6 notices of a kind, and no turn has to be tracked.
+BUSY_NOTICE_INTERVAL_S = 30.0
+
+
+def _busy_now() -> float:
+    """Monotonic clock for the busy-notice interval, a seam for tests."""
+    return time.monotonic()
+
 
 # /stop's three replies. The cancel is COOPERATIVE (it only writes
 # session/cancel), so the turn stops at its next safe point: "stopping".
@@ -135,6 +149,16 @@ class IMessageDispatcher:
         self.transport: "IMessageTransport | None" = None
         self._default_agent = LiveDefaultAgent()
         self._conv = ConversationState(seed_fn=self._seed_gen, bucket_fn=self._resolve_agent)
+        # Session keys whose /compact prompt this dispatcher is running; the
+        # mid-turn steer reads it.
+        self._compacting: set[str] = set()
+        # When each ``(session_key, handle, kind)`` of busy notice was last sent, on
+        # ``_busy_now``. Only the notice is limited: every message is still steered
+        # or refused. The handle is part of the key because a unified ``dm_scope``
+        # gives every handle one session key, and the notice goes to one handle.
+        # Pruned on each write, so it holds only entries inside the interval.
+        self._busy_noticed: dict[tuple[str, str, str], float] = {}
+        self._busy_notice_inflight: dict[tuple[str, str, str], bool] = {}
         # Held on self: the watcher holds the owner WEAKLY, so a subscription
         # dropped here would be collected and the applier would silently stop
         # firing.
@@ -171,6 +195,20 @@ class IMessageDispatcher:
 
     # -- Advisory delivery ---------------------------------------------------
 
+    async def _send_notice(self, handle: str, text: str) -> tuple[bool, bool]:
+        """Send one notice; return whether it landed or provably never started."""
+        try:
+            assert self.client is not None, "IMessageDispatcher.client must be set"
+            await self.client.send(handle, text)
+        except (RpcError, RpcTransportError) as exc:
+            logger.warning(
+                "imessage: advisory notice to %s not delivered: %s",
+                redact_handle(handle),
+                exc,
+            )
+            return False, proves_nothing_was_sent(exc)
+        return True, False
+
     async def _notify(self, handle: str, text: str) -> bool:
         """Deliver an advisory notice, best-effort; did it land?
 
@@ -183,17 +221,8 @@ class IMessageDispatcher:
         The answer matters to one caller: ``/stop``'s compaction decline arms
         its escalation only on a notice that landed.
         """
-        try:
-            assert self.client is not None, "IMessageDispatcher.client must be set"
-            await self.client.send(handle, text)
-        except (RpcError, RpcTransportError) as exc:
-            logger.warning(
-                "imessage: advisory notice to %s not delivered: %s",
-                redact_handle(handle),
-                exc,
-            )
-            return False
-        return True
+        delivered, _ = await self._send_notice(handle, text)
+        return delivered
 
     # -- Turn dispatch (transport's dispatch callback) -----------------------
 
@@ -263,6 +292,7 @@ class IMessageDispatcher:
         )
         if session_key is None:
             return  # folded into the running turn
+        gen = self._conv.current_gen(handle)
         conversation_id = f"imessage:{handle}"
         agent = self._resolve_agent(handle)
 
@@ -322,7 +352,7 @@ class IMessageDispatcher:
                 persist=lambda user_text, reply, is_new: self._persist_turn(
                     session_key, user_text, reply, is_new, agent
                 ),
-                notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
+                notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider, gen=gen),
                 audit_caller=f"imessage:{redact_handle(handle)}",
                 after_persist=_surface_new_session,
                 # The live roster ``authorize`` admitted this handle against.
@@ -355,19 +385,56 @@ class IMessageDispatcher:
         steer = getattr(provider, "steer", None)
         has_active = getattr(provider, "has_active_turn", None)
         live = has_active is None or bool(has_active())
+        # A compaction (this dispatcher's /compact or hard-threshold compaction, or
+        # Crew's automatic one) runs a prompt that answers nothing, so a message
+        # steered into it is never answered: it gets the resend reply instead.
         steered = bool(
             live
+            and session_key not in self._compacting
+            and not compaction_in_flight(self.sessions, session_key)
             and getattr(provider, "supports_steer", False)
             and steer is not None
             and await steer(inbound.text)
         )
-        if steered:
-            await self._notify(inbound.handle, "⏳ Folded into the reply in progress.")
-        else:
-            await self._notify(
-                inbound.handle,
-                "⏳ Still working on the previous message — please resend in a moment.",
-            )
+        # The kinds are limited separately: a refused message is dropped, so the
+        # person must hear it even when a "folded" notice came just before.
+        kind = "folded" if steered else "resend"
+        now = _busy_now()
+        noticed = (session_key, inbound.handle, kind)
+        last = self._busy_noticed.get(noticed)
+        if noticed in self._busy_notice_inflight:
+            self._busy_notice_inflight[noticed] = True
+            return
+        if last is not None and now - last < BUSY_NOTICE_INTERVAL_S:
+            return
+        # Record before the send so concurrent messages cannot all pass the check.
+        # Only a definitive pre-dispatch rejection clears this write. An unknown
+        # outcome keeps the interval because the notice may have reached the person.
+        self._busy_noticed = {
+            k: t for k, t in self._busy_noticed.items() if now - t < BUSY_NOTICE_INTERVAL_S
+        }
+        self._busy_noticed[noticed] = now
+        text = (
+            "⏳ Folded into the reply in progress."
+            if steered
+            else "⏳ Still working on the previous message — please resend in a minute."
+        )
+        self._busy_notice_inflight[noticed] = False
+        try:
+            _, not_started = await self._send_notice(inbound.handle, text)
+            if not_started:
+                self._busy_noticed.pop(noticed, None)
+                if self._busy_notice_inflight[noticed]:
+                    replacement_now = _busy_now()
+                    cutoff = replacement_now - BUSY_NOTICE_INTERVAL_S
+                    self._busy_noticed = {k: t for k, t in self._busy_noticed.items() if t > cutoff}
+                    self._busy_noticed[noticed] = replacement_now
+                    self._busy_notice_inflight[noticed] = False
+                    _, not_started = await self._send_notice(inbound.handle, text)
+                    if not_started:
+                        self._busy_noticed.pop(noticed, None)
+        finally:
+            self._busy_notice_inflight.pop(noticed, None)
 
     async def _handle_stop(self, handle: str) -> None:
         """Abort the reply running on this handle's session; mirrors the Weixin ``/stop``.
@@ -425,7 +492,10 @@ class IMessageDispatcher:
                         ack = _STOPPING
                         arm_cancelled_turn(self.sessions, session_key, outcome)
                     elif outcome == "no_turn":
-                        ack = _NOTHING_RUNNING
+                        # No provider turn. A session still held is most often a turn
+                        # still building its prompt, which the Stop recorded above
+                        # ends unprompted; a released one finished in between.
+                        ack = _STOPPING if self.sessions.is_busy(session_key) else _NOTHING_RUNNING
                     else:
                         logger.warning(
                             "imessage /stop: cancel returned %r for %s", outcome, session_key
@@ -487,7 +557,7 @@ class IMessageDispatcher:
             self.conv_log.set_title(session_key, title)
 
     async def _maybe_notice(
-        self, inbound: "IMessageInbound", session_key: str, provider: Any
+        self, inbound: "IMessageInbound", session_key: str, provider: Any, *, gen: int
     ) -> None:
         """Context-length handling, surfaced as a separate message post-turn.
 
@@ -495,15 +565,22 @@ class IMessageDispatcher:
         forces a compaction so the window never overflows. Notices go out as
         their own messages and are kept out of the persisted turn so they're
         never replayed as assistant speech.
+
+        *gen* is the chat's generation when the turn began. Once ``/new`` has moved
+        the chat on, the notices and the chat's once-per-conversation flag belong
+        to the fresh conversation, so the old turn neither speaks nor touches it.
         """
         assert self.client is not None
         handle = inbound.handle
+        current = self._conv.current_gen(handle) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft, hard = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, handle, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, handle, session_key, pct
+            ):
                 await self._notify(handle, context_recycle_warning())
             return
         if pct >= soft:
@@ -515,7 +592,9 @@ class IMessageDispatcher:
                 logger.debug("imessage: context notice skipped — %s compacts itself", unsupported)
                 return
         if pct >= hard:
-            self._conv.clear_awaiting(handle)
+            if current:
+                self._conv.clear_awaiting(handle)
+            self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
@@ -524,15 +603,19 @@ class IMessageDispatcher:
                     timeout=self.sessions.compact_wait_budget_secs()
                 )
                 if cr["type"] == "completed":
-                    await self._notify(
-                        handle,
-                        "🗜️ Context was near its limit, so it was compacted automatically.",
-                    )
+                    # ``/new`` may have moved the chat on while the compaction ran.
+                    if self._conv.current_gen(handle) == gen:
+                        await self._notify(
+                            handle,
+                            "🗜️ Context was near its limit, so it was compacted automatically.",
+                        )
                 else:
                     logger.warning("imessage hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("imessage hard-threshold compaction failed", exc_info=True)
-        elif pct >= soft and not self._conv.is_awaiting(handle):
+            finally:
+                self._compacting.discard(session_key)
+        elif pct >= soft and current and not self._conv.is_awaiting(handle):
             self._conv.set_awaiting(handle)
             await self._notify(
                 handle,
@@ -560,6 +643,7 @@ class IMessageDispatcher:
             else:
                 await self._notify(handle, "ℹ️ There's no conversation to compact yet.")
             return
+        self._compacting.add(session_key)
         try:
             provider = self.sessions.get_provider(session_key)
             if provider is None:
@@ -590,4 +674,5 @@ class IMessageDispatcher:
             logger.exception("imessage /compact failed for %s", session_key)
             await self._notify(handle, "⚠️ Compaction failed — please try again.")
         finally:
+            self._compacting.discard(session_key)
             self.sessions.release(session_key)

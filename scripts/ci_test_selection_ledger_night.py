@@ -5,7 +5,7 @@
 
 It restores the ledger the last pass kept, reads a bounded part of the
 pull-request runs since `SINCE` with `scripts/ci_test_selection_ledger.py`, then
-reports on the whole ledger, then reads the Windows shard retry's new records
+reports on the whole ledger, then reads the backend shard retry's new records
 with `scripts/ci_shard_retry_ledger.py`. `DIR` ends holding `ledger.jsonl`,
 `summary.md`, `retries.jsonl` and, unless the rates are withheld, `rates.json`,
 with `notes.jsonl` once a pass has read: the one artifact the workflow uploads,
@@ -50,10 +50,10 @@ when it holds one. An archive without it, or with one that does not read as
 notes, restores none: no note then labels a failure, and the pass goes on.
 `unread.jsonl` (the runs a pass could not read) and `retries.jsonl` (the shard
 retry rows read so far) are restored the same way. Before the pass reads, each
-restored row of a test that passed its retry on a branch of the repository,
-not of a fork, is laid over the notes as a `retried` note (`fold_retries`),
-which labels a Windows failure of its file elsewhere `flake` for as long as a
-span is kept, where the rows are kept a week. The records a pass reads come
+restored row of a test that passed its retry on a Windows shard, on a branch
+of the repository, not of a fork, is laid over the notes as a `retried` note
+(`fold_retries`), which labels a Windows failure of its file elsewhere `flake`
+for as long as a span is kept, where the rows are kept a week. The records a pass reads come
 after its report, so they label failures from the next pass on.
 
 What a pass spends

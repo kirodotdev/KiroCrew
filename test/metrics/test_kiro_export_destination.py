@@ -18,6 +18,7 @@ loopback receiver standing in for the endpoint.
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import hashlib
 import http.server
@@ -320,6 +321,13 @@ class TestProvider:
         text = _format_recording_status(KiroCrewConfig.load())
         assert "Collectors:  kiro-telemetry (included by this build)" in text
         assert "also sent to the metrics destination" in text
+
+    def test_the_switch_help_names_it(self):
+        """The help the config schema serves for both switches names the export."""
+        helps = {f.name: f.metadata["help"] for f in dataclasses.fields(TelemetryConfig)}
+        assert "Kiro telemetry" in helps["enabled"]
+        assert "no network egress" not in helps["enabled"]
+        assert "Kiro telemetry" in helps["beacon_enabled"]
 
     @pytest.mark.parametrize("hidden_by", ["ci", "lts", "tests"])
     def test_it_is_not_listed_where_it_must_not_send(self, home, monkeypatch, hidden_by):

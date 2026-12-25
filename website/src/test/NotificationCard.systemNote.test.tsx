@@ -23,8 +23,8 @@ const note = (over: Partial<Notification> = {}): Notification => ({
 describe('a gateway-written note', () => {
   afterEach(async () => { await i18next.changeLanguage('en') })
 
-  // The turn-limit, default-model, folder Default agent and Kiro CLI on Kiro Agent notes.
-  it.each(['turn_limit', 'default_model_applied', 'default_model_failed', 'folder_agent_label', 'folder_agent_key', 'kiro_cli_on_kas'] as const)('renders the %s copy in the dashboard language', async (id) => {
+  // The turn-limit, default-model and folder Default agent notes.
+  it.each(['turn_limit', 'default_model_applied', 'default_model_failed', 'folder_agent_label', 'folder_agent_key'] as const)('renders the %s copy in the dashboard language', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ i18n: { id, params: { surface: 'discord', folders: 'Jira Tickets (jira-ticket)' } } })} />)
     const copy = zh.components.notifications.systemNote
@@ -38,6 +38,7 @@ describe('a gateway-written note', () => {
   it.each([
     'chat_stopped_signed_out', 'chat_stopped_error', 'chat_stopped_connection_dropped', 'chat_stopped_agent_restarting',
     'chat_stopped_unrecovered', 'chat_stopped_busy', 'chat_stopped_refused', 'chat_stopped_stalled',
+    'chat_stopped_step_limit',
   ] as const)('renders the %s copy in the dashboard language', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: '⚠️ A chat stopped', body: 'English body', i18n: { id } })} />)
@@ -150,6 +151,31 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
   })
 
+  // Many chats a restart turned off share one note: the one-chat title, a counted body.
+  it.each([
+    ['trust_turned_off_in_chats', 'trust_turned_off_by_restart'],
+    ['reads_turned_off_in_chats', 'reads_turned_off_by_restart'],
+  ] as const)('renders the %s copy with its count', async (id, titleId) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id, params: { count: 149 } } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy[`${id}_body_other`].replace('{{count}}', '149').replaceAll('{{productName}}', 'Kiro Crew')
+    expect(screen.getByText(copy[`${titleId}_title`])).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
+  // A plural form can serve counts other than one (Russian picks it for 21), so every
+  // counted body sends the reader to each chat, never to one.
+  it.each(['trust_turned_off_in_chats', 'reads_turned_off_in_chats'] as const)(
+    'renders the %s copy for 21 chats in Russian as a note about each chat',
+    async (id) => {
+      await i18next.changeLanguage('ru')
+      const body = i18next.t(`components.notifications.systemNote.${id}_body`, { count: 21, productName: 'Kiro Crew' })
+      expect(body).toContain('21 чат ')
+      expect(body).toContain('в каждом чате')
+    },
+  )
+
   // Auto-approve that a restart kept: one shared title, a body for a grant with no end and one with time left.
   it.each([
     ['auto_approve_kept_until_stop', {}],
@@ -175,6 +201,61 @@ describe('a gateway-written note', () => {
       .reduce((text, [name, value]) => text.replace(`{{${name}}}`, String(value)), copy[`${id}_body`])
       .replaceAll('{{productName}}', 'Kiro Crew')
     expect(screen.getByText(copy.auto_approve_dropped_title)).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
+  // Auto-approve that expired while monitor loops ran: one shared title, a body per wording, counted.
+  it.each(['auto_approve_expired_unattended', 'auto_approve_expired_unattended_policy'] as const)('renders the %s copy in the dashboard language', async (id) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'safety_override', title: 'English title', body: 'English body', i18n: { id, params: { loops: 2 } } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy.auto_approve_expired_unattended_title)).toBeInTheDocument()
+    expect(screen.getByText(copy[`${id}_body`].replace('{{loops}}', '2').slice(0, 140))).toBeInTheDocument()
+  })
+
+  // A resource subscription that used its wakes for the day: the copy names it, its server, the limit and the day.
+  it('renders the resource_wake_budget_paused copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    const params = { subscription: 'rsub_0000000000000007', server: 'crux', limit: 48, day: '2026-12-11' }
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id: 'resource_wake_budget_paused', params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = Object.entries(params).reduce((text, [name, value]) => text.replace(`{{${name}}}`, String(value)), zh.pages.chat.gatewayNotice.resource_wake_budget_paused)
+    expect(screen.getByText(copy.resource_wake_budget_paused_title)).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
+  // An overnight restart that came back on the version it left: the copy names the version it did not install.
+  it('renders the overnight_update_not_installed copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'update', title: 'English title', body: 'English body', i18n: { id: 'overnight_update_not_installed', params: { version: '0.16.0' } } })} />)
+    const copy = zh.components.notifications.systemNote
+    const title = copy.overnight_update_not_installed_title.replace('{{productName}}', 'Kiro Crew').replace('{{version}}', '0.16.0')
+    expect(screen.getByText(title)).toBeInTheDocument()
+    expect(screen.getByText(copy.overnight_update_not_installed_body.replace('{{productName}}', 'Kiro Crew'))).toBeInTheDocument()
+  })
+
+  // A send owed to a linked Slack thread that a failed Slack reconnect left with no client: one copy per send.
+  it.each(['slack_reply_not_delivered', 'slack_approval_not_posted', 'slack_thread_not_tidied'] as const)('renders the %s copy in the dashboard language', async (id) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy[`${id}_title`])).toBeInTheDocument()
+    expect(screen.getByText(copy[`${id}_body`])).toBeInTheDocument()
+  })
+
+  // A held Slack message a failed Slack reconnect left undelivered: one copy per kind of message and of place, one title.
+  it.each([
+    'slack_undelivered_text_named', 'slack_undelivered_text_dm', 'slack_undelivered_text_channel',
+    'slack_undelivered_voice_memo_named', 'slack_undelivered_voice_memo_dm', 'slack_undelivered_voice_memo_channel',
+    'slack_undelivered_attachment_named', 'slack_undelivered_attachment_dm', 'slack_undelivered_attachment_channel',
+    'slack_undelivered_message_named', 'slack_undelivered_message_dm', 'slack_undelivered_message_channel',
+  ] as const)('renders the %s copy in the dashboard language', async (id) => {
+    await i18next.changeLanguage('zh-CN')
+    const params = { text: 'deploy now', channel: 'general' }
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id, params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy[`${id}_body`].replace('{{text}}', params.text).replace('{{channel}}', params.channel)
+    expect(screen.getByText(copy.slack_undelivered_title)).toBeInTheDocument()
     expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
   })
 

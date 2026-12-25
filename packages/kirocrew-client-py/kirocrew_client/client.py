@@ -994,6 +994,10 @@ class KiroCrewClient:
         is different: the entry is put back and the first such error is
         raised, so a retry can resend it.
 
+        The Gateway counts ``maxAge`` from the POST, so an entry buffered with
+        ``max_age`` is sent with the life it has left, and one whose life has
+        run out is skipped (not counted as dropped).
+
         The dropped count is also stored in ``last_flush_dropped``, including
         when the call raises, so entries dropped before a transient failure are
         still reported.
@@ -1007,6 +1011,11 @@ class KiroCrewClient:
         dropped = 0
         last_exc: Exception | None = None
         for entry in to_flush:
+            max_age = entry.max_age
+            if max_age is not None:
+                max_age = entry.injected_at + max_age - time.time()
+                if max_age <= 0:
+                    continue
             try:
                 await self._post(
                     f"/api/chat/slots/{quote(slot_id, safe='')}/context",
@@ -1014,7 +1023,7 @@ class KiroCrewClient:
                         "content": entry.content,
                         "source": entry.source,
                         "ephemeral": entry.ephemeral,
-                        "maxAge": entry.max_age,
+                        "maxAge": max_age,
                     },
                 )
             except KiroCrewError as exc:

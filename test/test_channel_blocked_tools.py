@@ -220,6 +220,7 @@ def test_dispatch_tuple_names_the_verbs_that_start_work():
         "spawn_list",
         "spawn_status",
         "spawn_release",
+        "spawn_stop",
         "workflow_status",
         "workflow_result",
         "workflow_list",

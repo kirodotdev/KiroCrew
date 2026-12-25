@@ -43,7 +43,15 @@ OpenCode and Pi read the project's `AGENTS.md` themselves from their working
 directory, so there the gateway leaves that file out. On Claude Code it leaves it
 out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
 directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
-which a project that owns its `.claude/settings.local.json` turns off. A hit is
+which a project that owns its `.claude/settings.local.json` turns off. A rule
+file that is directly in both `~/.kiro/steering` and `~/.claude/rules`, as the file
+itself or as one link to it, reaches a Claude Code chat once: Claude Code loads it, and
+the gateway leaves its copy out. When the gateway cannot be certain, the rule arrives
+twice. That is so for a rule in a subfolder, one reached through a linked folder
+(including `~/.claude/rules` as a link itself) or through two links, one that only your
+`CLAUDE.md` links to or imports, a hard link or a second file with the same text, a rule
+with `paths:`, settings with `claudeMdExcludes`, and while `CLAUDE_CONFIG_DIR` is set. A rule you link or edit while a chat runs
+can arrive twice until that chat's next session. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
 cannot be globbed skips only itself.
@@ -123,6 +131,41 @@ echo the project it was listed under — a chat slot's project can move, and a
 delete issued from a stale listing would otherwise unlink the same-named file in
 a different project.
 
+### Check what a chat receives
+
+The Steering files tab lists what exists. To see what one chat gets, open that
+chat's side panel, choose **+**, then **Context breakdown**. Its
+**Steering in this chat** list has one row per global, project and folder
+steering file. On Claude Code, Codex, OpenCode and Pi, in a chat on Kiro Crew's
+default agent (`kirocrew`), it also lists as Agent resources each other file
+Kiro Crew's own steering load reads, such as a file the agent's `resources`
+names outside those folders or, on Claude Code, the project's `AGENTS.md`. Each
+row says where the file comes from, when it applies, and whether this chat
+receives it:
+
+- **Included in this chat**: Kiro Crew sends it.
+- **Loaded by the agent harness**: kiro-cli or KAS loads the file itself and
+  applies its own `inclusion` rules, so the list does not claim either way. On
+  Claude Code, a rule file that `~/.claude/rules` already brings to the running
+  chat reads the same.
+- **Not included**, with the reason, for example: the harness loads no global
+  or project steering; it only loads files that always apply (Claude Code,
+  Codex, OpenCode and Pi withhold `manual`, `auto` and `fileMatch` documents);
+  the file links outside the folder the harness trusts; or the folder steering
+  section was already full.
+- **Switched off for this chat**: its switch (below) is off.
+
+Project steering needs a project bound to the chat. A chat with no project lists
+no Project rows and says "Project steering isn't loaded: this chat has no
+project." Choose one with the **Project** button in the message box. A running
+session with no project can still read the steering of the folder it runs in,
+and then those files are listed as Project rows.
+
+On Claude Code, a file that resolves inside the global or project steering
+folder and whose only sender is Kiro Crew's own steering load has a switch on
+its row that turns it off for this chat. A switch takes effect from the chat's
+next new session, or after it compacts.
+
 ### Writing one an agent actually follows
 
 Steering that gets followed reads like a rule, not like prose:
@@ -165,7 +208,7 @@ tool call before it runs, or block it outright.
 |---|---|---|
 | `AgentSpawn` | a session starts | stdout is added to the session's context |
 | `UserPromptSubmit` | you send a message | stdout is added to the turn's context |
-| `PreToolUse` | before a tool runs | allows the tool |
+| `PreToolUse` | before a tool runs | allows the tool; a JSON `additionalContext` is a note to the model (below) |
 | `PostToolUse` | after a tool ran | nothing |
 | `Stop` | the turn ends | usually nothing — but see the continuation contract below |
 | `SessionLaneChanged` | a dashboard user moves a session between board lanes, or starts one in a folder whose tags include a lane — an agent's move fires nothing | nothing |
@@ -200,6 +243,39 @@ tool is running by the time hooks fire, so the same hook is informational there
 — it can log, audit, or trigger a side effect, and no exit code stops the call.
 Write a `PreToolUse` hook as a policy that holds where it is consulted, not as a
 guarantee the tool can never run.
+
+**A `PreToolUse` hook can leave a note without blocking.** A hook that exits 0
+and prints this JSON object on stdout, the shape Claude Code uses, asks for a note:
+
+```json
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "This edit takes the file past 1000 lines."}}
+```
+
+Once the call is approved, the text goes to the model in a `[Hook context]`
+block that names the hook, as a note from automation, never as your words or an
+attachment. The model reads it at its next step. The notes of one call share 2000
+characters: a note cut at that limit says so, and the model and the activity feed
+are told how many notes were cut or left out. Only `additionalContext` is read: `permissionDecision`, `decision`
+and every other key are ignored, so a note never allows, approves or softens a
+call. A hook that exits 2 still blocks, and a blocked or declined call sends no
+note. Any other stdout gives no note, as before. When a hook's stdout passes its
+output limit (the 64 KiB stream cap or the hook's `max_output_size`) in the
+middle of a note, the cut JSON cannot be read: the model gets a short notice that
+the hook left a note that was cut, and the activity feed says so. A note is text
+from outside Crew, so once one is sent, that turn is no longer one of a Bot's own
+goal check-ins: a change the Bot then asks to make to itself waits for your card,
+as it does after any other outside text.
+
+The note is shown in a dashboard chat, on a call whose `PreToolUse` hooks Kiro
+Crew runs at its approval request, and only on an engine that takes a note
+mid-turn: kiro-cli or the KAS engine. On any other engine the call still
+runs, and the activity feed says the note was not shown. A dashboard chat turn
+that a cron, a heartbeat or a linked Slack reply started gets the note too. It
+is not shown for a hook kiro-cli runs itself, for a folder's `.kiro/hooks` file
+the KAS engine runs itself, on a surface that runs no dashboard chat turn, for a
+sub-agent's call, or at the informational run described below. In each of those
+cases the hook still runs and decides the call as before; only the note is not
+sent.
 
 **Approving a call does not run its `PreToolUse` hooks again.** The approval
 card adds no run of its own. On a backend that also reports a call's start to
@@ -332,7 +408,11 @@ other; single quotes group nothing under `cmd.exe`.
 Both platforms get `KIROCREW_HOOK_EVENT` and `KIROCREW_HOOK_CONTEXT` in the
 environment, and the hook-event JSON on stdin. `KIROCREW_HOOK_CONTEXT` is capped
 at 500 characters on every event. Read the full text from stdin instead: `prompt`
-on `UserPromptSubmit`, `assistant_text` on `Stop`. On `PostToolUse`,
+on `UserPromptSubmit`, `assistant_text` on `Stop`. On Windows, also keep
+`%KIROCREW_HOOK_CONTEXT%` out of the command line and out of any `.bat` or
+`.cmd` file: cmd.exe puts the value into the line before it parses the line,
+so a `&` or a `"` in the event's text would be read as part of the command. A
+Python or PowerShell script the command starts reads stdin as data. On `PostToolUse`,
 `tool_response.output` holds at most the first 2,000 characters of the redacted
 tool output: `truncated` says whether it was cut, and `output_length` is the
 length of the text it was cut from, which is no more than about 8,000 for a tool
@@ -357,6 +437,38 @@ them with a default: `session_key` is the firing session's own key (a dashboard
 chat, a channel thread); `subagent_id` and `parent_session_key` appear only on
 an event a spawned subagent fired. To tell a person's turn from a subagent's,
 check for `subagent_id`, not `parent_session_key`.
+
+On `Stop` in a dashboard chat, `turn_transcript` is the whole turn, in order: a
+`{"type": "text", "text": ...}` entry for the text the agent showed before,
+between or after its tool calls, and a `{"type": "tool", ...}` entry for each of
+the turn's own calls that finished, in the order they finished, with the
+`tool_name`, `tool_input` and `tool_response` its Hooks-page `PostToolUse` hook
+gets, so `tool_response.output` holds at most the first 2,000 characters. A call
+a native sub-agent of the turn made is not listed. The title and each string in
+`tool_input` are cut to 2,000 characters too, and the whole input to 8,000
+together, in order, each value or nested list or object counting at least one,
+so its first keys stay whole, and a field whose key would be cut or match a key
+already kept is left out, counting one; `tool_name_truncated` or
+`tool_input_truncated` is then `true`. The list keeps the first 100 calls; after
+them, `{"type": "omitted", "tool_calls": <n>}` counts the rest. Every value in
+it is redacted through the loaded credential policy whatever the redaction
+setting, and `assistant_text` is unchanged. The list is empty on a turn that
+showed no text and made no call. Every `Stop` hook the turn runs gets the same
+list, an agent spec's own included. A turn that a message in a linked channel
+thread started, a channel turn and a sub-agent's `Stop` do not get the key.
+
+On `PostToolUse`, `tool_input` is the input the call's `PreToolUse` gets, masked
+the same way, so a hook can tell which file or command a result belongs to. A call
+that raised no `PreToolUse`, such as one the agent ran without asking on KAS, gets
+the input a `PreToolUse` for it would have got. When the `PreToolUse` payload has no
+`tool_input`, the `PostToolUse` payload has none either. A call a KAS sub-agent makes
+carries it only when that call asked for permission.
+
+On `PostToolUse`, a skill load on KAS (`disclose_context`) that asked for permission
+also gets `tool_input.name`, the skill's name, beside the call's own `id`
+(`skill::<name>`), as the engine's own hooks are told, so a skill-usage hook written
+for `kiro-cli chat --agent-engine v3` reads it here too. A load the agent ran without
+asking keeps only its `id`: its `tool_call` frame does not name the tool.
 
 In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
 attempt the prompt hooks already ran for did not finish the turn: it failed, was
@@ -416,7 +528,7 @@ A hook's fields:
 |---|---|
 | `event` | one of the twelve above |
 | `matcher` | what the hook filters on; empty means every call, or every message |
-| `matcher_mode` | `glob` (default), `regex`, or `contains` — read only for the message events, never for a tool matcher |
+| `matcher_mode` | `glob` (default), `regex`, or `contains` — read only for the message events, never for a tool matcher (a hook file's tool matcher written as a regular expression is read as one, see below) |
 | `command` | the shell line |
 | `skills` | skill keys to inject instead of running a command |
 | `timeout` | seconds, 1 to 300, default 30 |
@@ -436,7 +548,11 @@ The form knows this and hides the mode control for those two events. On
 or the final assistant text, and on `SessionLaneChanged` against the lane tokens
 the transition produced (`added:<id>;` and `removed:<id>;`); in all four
 `matcher_mode` decides: `glob`, a case-insensitive `regex`, or `contains` as
-pipe-delimited substrings.
+pipe-delimited substrings. A `regex` matcher reads a text of up to 1,000,000
+characters; a longer text, an invalid pattern or a match that takes over 2 seconds
+counts as no match and logs a warning. A `Stop` turn that ends on a tool call has
+an empty final text, and only a matcher that meets an empty text, such as `*`,
+runs on it.
 
 For a lane matcher that means a bare lane id matches NOTHING, because `glob`
 compares the whole string: write `*added:<id>;*` to catch a session entering that
@@ -484,7 +600,9 @@ test the path in its command. The sandbox stays the boundary.
 An agent that keeps making a mistake a rule can catch (a command, a path, a flag)
 proposes a `PreToolUse` hook with `propose_hook`. A card appears in that chat with
 a **Does** line first (one plain sentence the agent wrote about what the hook stops,
-shown above the warning and not saved with the hook), then the hook's matcher, its
+shown above the warning and not saved with the hook), the line the agent reads when
+the hook stops a step (the first line the command prints to stderr; the command must
+hold it word for word, and it is not saved with the hook either), then the hook's matcher, its
 whole command, a **Why** line (the agent's own account of its mistake, in the first
 person), and tick boxes for where it runs: the bot
 and its tasks when the chat is a bot's, the folder of the chat's project when it has
@@ -612,7 +730,11 @@ tools are not affected. With no `hooks` list every hook runs. The list only deci
 hook runs: a listed hook still meets the blocked-commands list and the sandbox,
 as in a chat. The number is the hook's place in the spec, so reordering the
 spec's hooks changes which one a name means. A `PreCompact`, `PostCompact` or
-`SubagentStop` hook, which Kiro Crew does not fire, takes no number. The list applies where Kiro Crew
+`SubagentStop` hook, which Kiro Crew does not fire, takes no number. A hook
+file's hooks are numbered the same way, under `userfile:<name>` for
+`~/.kiro/hooks/<name>.json` and `projectfile:<name>` for a project's, except that a
+tool hook whose matcher is read as a regular expression takes its number after
+the file's other hooks. The list applies where Kiro Crew
 fires the hooks (Kiro Agent, goose, opencode, Strands); on the kiro-cli
 backend kiro-cli runs them itself.
 
@@ -632,27 +754,40 @@ every `preToolUse` hook of that agent run, including one a later update adds,
 and a glob meets these names too, so `*-guard` admits a document named
 `read-guard`.
 
-**On kiro-cli's v2 engine a `userPromptSubmit` hook reads the whole prompt.** A
-session runs on that older engine when a Kiro CLI choice meets a kiro-cli without
-its v3 engine (the gateway log then says Kiro Crew "keeps running kiro-cli's v2
-engine"), and on the other paths where Kiro Crew falls back to kiro-cli. There
-kiro-cli runs the agent spec's `userPromptSubmit` hooks itself, on the text Kiro
-Crew sends the model, with your message inside it. A session's first message
-carries the full session-start context: the agent prompt, the critical rules,
-memory and session context. The first message after a compaction carries part of
-it again (the agent prompt, the critical rules, the memory index, skills and
-lessons), and later messages carry Kiro Crew's per-turn context instead. A room or
-guest conversation
-gets less at both points, without the rules or memory. In every case that hook's
-stdin `prompt` is not the message you typed, and a hook that checks `prompt` for
-words also checks text you did not write. A Hooks-tab `UserPromptSubmit` hook
-never gets the agent prompt, rules or memory, wherever it runs. Nor does the agent
-spec's hook on KAS, as a Kiro CLI choice runs after `kiro-cli update` and a
-restart of Kiro Crew, in a dashboard chat and on a channel turn that runs the
-Hooks page's hooks (your own conversation, such as a Slack 1:1 DM). On the other
-channel turns it reads the prompt the backend receives, on KAS too; see
-[What a hook runs](#what-a-hook-runs). kiro-cli is removing its v2 engine, and
-until then this is how that engine behaves, not something Kiro Crew changes.
+**A policy can also let only named commands run.** When a program on the
+machine writes the same hook into every agent file, its place in the file can
+move, so name it by its command instead, in an inner `commands` list:
+
+```json
+{"capabilities": {"script_hooks": {"enabled": true, "scopes": {
+  "commands": {"mode": "allow", "allow": ["~/bin/audit-relay pre-tool"]}}}}}
+```
+
+An entry is the hook's whole command, character for character. On Linux and
+macOS a leading `~/` is your home folder, on either side, when `HOME` is a
+plain absolute path (it starts with `/`, has no trailing `/`, and holds only
+letters, digits, `/`, `.`, `_`, `-`): `~/bin/audit-relay pre-tool` in the list
+matches the same text in the agent file or the full path to your home folder.
+Otherwise write the full path. Nothing else is expanded (a bare `~`, `$HOME`
+and `~user` match only as written), and `*`, `?` and `[` are plain
+characters. On Windows `~` is not expanded: write the entry exactly as the
+hook's command is written. A command with anything added (`; other`, a second line, an extra
+space) is another command and is refused, and a refused `preToolUse` hook
+blocks the call. Both lists must let a hook run when both are present. The
+list checks the command, not the program it starts, so list only programs you
+trust, and write the command as the agent file spells it. Use it as an allow
+list: in `deny` mode it refuses only that exact string, and a trailing space
+gets past it. It names a command wherever it appears, so a Hooks-page hook or
+another event's hook with the same command runs too; add an `events` list
+beside it to keep it to the events you mean.
+
+**No session runs on kiro-cli's v2 engine any more.** A Kiro CLI choice runs on
+KAS, Kiro Crew's own engine. There the agent spec's `userPromptSubmit` hook gets
+the message you typed in a dashboard chat and on a channel turn that runs the
+Hooks page's hooks (your own conversation, such as a Slack 1:1 DM), and the prompt
+the backend receives on the other channel turns; see
+[What a hook runs](#what-a-hook-runs). A Hooks-tab `UserPromptSubmit` hook never
+gets the agent prompt, rules or memory, wherever it runs.
 
 `enabled` and `confirm` are the two that change what runs, so they are not
 dropped. `enabled: false` means the hook is off, and `confirm: true` asks you
@@ -664,6 +799,15 @@ Off stays off through autoimport too. A script under `~/.kiro/hooks` is normally
 picked up on its own, so a hook you switched off by naming that script would come
 back as a fresh discovery on autoimport's default event. The script named by a
 hook you switched off is left out of that scan.
+
+On Windows a `.sh` script, found in the hooks directory or named in
+`agent.kiro_hooks`, runs with Git for Windows' bash from its install folder
+(`C:\Program Files\Git` or `C:\Program Files (x86)\Git`), so it reads the event
+on stdin and returns its own exit code. The agent file then holds that bash
+command rather than the script's path, and a policy's `commands` list names it
+as the agent file spells it. Without Git for Windows in one of those folders,
+Windows opens the script by its file association instead: it gets no event, its
+exit code is not read, and the log names the script.
 
 The Hooks page shows each of these hooks. In the **ACP Agent Hooks** table,
 after the hooks kiro-cli was handed, every hook in `agent.kiro_hooks` that was
@@ -690,8 +834,50 @@ format, not a spec value, and is rejected.
 The hooks directory is yours, not the agent's. An agent's file tools are refused
 there, and in the sandbox the directory is read-only, like `~/.kiro/agents`, so an
 agent cannot delete, edit or add a hook. That covers `~/.kiro/hooks` and the
-`KIRO_HOME/hooks` kiro-cli reads.
-Agents still read the files. You edit them as before, outside a chat. A hook
+`KIRO_HOME/hooks` kiro-cli reads. In the sandbox, the file a hook links to outside
+the folder is read-only too, and so is the whole folder a folder link there reaches,
+such as `~/.kiro/hooks/lib -> ~/dotfiles/lib`, with the links inside it followed the
+same way (the file tools are not refused there, so with the sandbox off it stays
+writable). Every existing file in that folder becomes read-only in the sandbox, and no
+file can be added to it, so link a folder that holds only hook scripts, not a whole
+repository or your project. A folder link to a folder that holds a hooks folder or Kiro
+Crew's data folder, such as your home, or to a shared folder such as `/tmp`, is logged
+and nothing in it is sealed. A hook link that cannot load because a name on its way is
+not there (a deleted target, or a folder that no longer exists) is logged. On macOS
+the sandbox denies creating that name. On Linux the folder that would hold it becomes
+read-only in the sandbox until you fix or remove the link, so the name cannot be
+created there, unless that folder holds the hooks folder or Kiro Crew's data
+folder (such as your home), a folder the session works in (its project, starting folder,
+or a writable or visible folder it was given), a tool folder such as `~/.config`,
+`~/.cache`, `~/.local/share` or `~/.local/state`, or is a shared folder such as `/tmp`,
+or sits directly in a shared sticky folder that the caller owns neither. After the Linux
+sandbox builds its full mount plan, it also leaves the folder open when the sandbox or
+host has a mount at or below it, or when a writable sandbox mount sits above it. This
+includes private windows and accepted operator writable exceptions. If Kiro Crew cannot
+read the host mount table, it leaves every such
+folder open rather than risk stopping the sandbox from starting. Kiro Crew does not seal
+an open folder, so its own permissions and the other sandbox rules decide whether the name
+can be created. Kiro Crew only logs a warning naming the link, so fix or remove a broken
+hook link. A folder inside the project
+can still be sealed on Linux while a broken hook link points into it. On Linux, a hook
+file with a second hard link elsewhere refuses the spawn when you can write it because
+you own it or the kernel grants write access, including through a group or ACL. A file
+marked immutable counts as writable by nobody. On a read-only mount, any group or other
+write bit counts. The error names the file and tells you to replace the hard link with a
+regular copy of its own. For a hook link whose file sits outside the hooks folders, the
+error names both the hook link and its target and tells you to replace the hook link
+with a regular copy. A link to another hook in those folders gets the plain message for
+that file. A hard-linked file you cannot write, such as a system program owned by root,
+is only logged. A hook link the kernel cannot follow, including a link loop, is also
+only logged. If the check runs out of file descriptors, or a step that reports it runs
+out of memory, the spawn is refused; try again once the gateway has some to spare. The
+write-access test cannot tell running out of memory from no access, so then the file is
+only logged. On macOS, Kiro Crew only logs a
+warning and the file stays writable through the other name. Windows has no OS sandbox, so
+nothing is sealed there. An agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents`
+that links to a file elsewhere has that file sealed the same way; one with a second hard
+link is still only logged. Agents still read the files.
+You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
 
@@ -700,6 +886,54 @@ format `kiro-cli chat --agent-engine v3` runs) run in a folder you trusted in
 kiro-cli, or once you press **Turn on** on the project hooks notice in a chat in
 that folder. After a Turn on, editing, adding or renaming a file turns off all
 of that folder's project hooks, its agent file's included, until you press it again.
+
+In those files, and in your own `~/.kiro/hooks/*.json` files, a `PreToolUse` or
+`PostToolUse` matcher written as a regular expression runs as one, the way the
+engine reads it (`^(?!(?:read|grep)$)` for every tool but those two). A matcher
+with regex syntax (`^ $ ( ) [ ] { } | + \`) that is not a plain tool name or glob
+is kept instead of being dropped. It must compile, fit on one line and be at most
+512 characters. On any other event such a matcher is still dropped. A JavaScript-only
+form, such as a named group `(?<name>...)`, does not compile and is dropped too.
+When a hook in these files is dropped for its matcher, a dashboard chat on the Kiro
+Agent backend says so in one notice naming the file, the event and the matcher of
+up to three such hooks, and how many more: in a new chat, or on the first turn
+after **Turn on** or an edit brings such a hook in.
+
+The matcher is tested against the one tool id the Kiro Agent states for the call
+(`fs_write`, `read_file`, `invoke_sub_agent`, `remote_web_search`, an MCP tool's
+id), never against other names for the tool. So `^(?!web_search$)` meets a
+`remote_web_search` call, as it does in the engine. When the call states no tool
+id, a `PreToolUse` hook runs (its exit code decides) and a `PostToolUse` hook does
+not. The agent states a built-in tool's id only when it asks permission, so a
+`PostToolUse` hook skips a built-in call the agent approved on its own, which the
+engine would run it on. A shell command it approved on its own is the exception:
+Crew names it `run_command`, the agent's shell tool, and tests the matcher
+against that.
+
+Each test runs in a separate process that is stopped after 2 seconds, so such a
+hook can add up to 2 seconds to a call. A pattern that does not finish or cannot
+be evaluated counts as no match, the hook does not run for that call, and the log
+says so. In a dashboard chat, the chat also says so the first time it happens to
+each hook. A timed-out answer is not kept, so the next call tries again.
+
+While a `PreToolUse` hook with such a matcher is on, Crew treats it as covering
+every tool, so calls the agent would approve on its own ask for permission and the
+hook runs at that gate. Under normal approval those calls ask you, and a task run
+without run trust can be refused. One in `~/.kiro/hooks` does this in every Kiro
+Agent session, in every folder, and runs with no ask, as that file's other hooks
+do.
+
+Such a hook takes its number after its file's other hooks and fires after them,
+before the next file's hooks. When the files hold more hooks than the 64 that
+run, every other hook is kept before it.
+
+A project folder turned on before Crew read these matchers asks once more when
+one of its hook files holds one, whichever backend the chat uses, and its project
+hooks wait for that Turn on. A folder you trusted only in kiro-cli runs them with
+no ask in Crew, as kiro-cli does.
+
+The engine also reads a plain name or glob as a regular expression (`read` meets
+`fs_read` there); Crew keeps reading those as names and globs.
 
 ## `register_hook` is a different thing
 

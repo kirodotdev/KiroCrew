@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import re
+from collections import Counter
 from types import ModuleType
 from typing import Any
 
@@ -437,20 +439,16 @@ def _apply_response(result: object) -> dict[str, Any]:
 
 
 def _apply_import(
-    source_ids: list[str],
+    plan: dict[str, Any],
     selected: set[tuple[str, str]],
     cron_service: object | None,
     vector_store: object | None,
     lesson_store: object | None,
     conflict_strategy: str,
 ) -> object:
-    backend = _backend()
-    plan = _select_fresh_plan(
-        backend.preview_import(source_ids=source_ids),
-        selected,
-    )
-    return backend.apply_import(
-        plan,
+    """Apply one phase's share of the request's fresh plan."""
+    return _backend().apply_import(
+        _select_fresh_plan(copy.deepcopy(plan), selected),
         cron_service=cron_service,
         vector_store=vector_store,
         lesson_store=lesson_store,
@@ -473,10 +471,16 @@ def _merge_import_results(
         "conflicts": [],
         "item_outcomes": [],
     }
-    seen_diagnostics: set[str] = set()
+    # Every phase's result repeats the plan's and the scan's diagnostics, while
+    # one result lists one entry per item that collided or failed (three
+    # conflicting skills are three identical entries). So an entry is kept as
+    # many times as the one result that lists it most, and the counts match
+    # ``item_outcomes``.
+    held: Counter[str] = Counter()
     for result in results:
         if not isinstance(result, dict):
             raise RuntimeError("invalid import result")
+        in_result: Counter[str] = Counter()
         imported = result.get("imported", {})
         if isinstance(imported, dict):
             for category, count in imported.items():
@@ -495,11 +499,14 @@ def _merge_import_results(
             value = result.get(key)
             if isinstance(value, list):
                 for item in value:
-                    marker = json.dumps(item, sort_keys=True, separators=(",", ":"))
-                    if key == "item_outcomes" or marker not in seen_diagnostics:
+                    if key == "item_outcomes":
                         merged[key].append(item)
-                        if key != "item_outcomes":
-                            seen_diagnostics.add(marker)
+                        continue
+                    marker = key + json.dumps(item, sort_keys=True, separators=(",", ":"))
+                    in_result[marker] += 1
+                    if in_result[marker] > held[marker]:
+                        merged[key].append(item)
+                        held[marker] += 1
     if not merged["imported_count"]:
         merged["imported_count"] = sum(merged["imported"].values())
     return merged
@@ -679,6 +686,16 @@ async def api_onboarding_import_apply(request: web.Request) -> web.Response:
         vector_store = getattr(memory, "vector_store", None)
     try:
         async with _IMPORT_LOCK:
+            # One fresh plan for the whole request, checked against every pick
+            # before either phase writes: a pick that went stale while the
+            # review was open (servers removed from the other tool's config)
+            # refuses the apply with nothing imported. Each phase applies its
+            # own share of this plan, and the engine re-scans the source, so a
+            # change after this check imports what is there.
+            plan = _select_fresh_plan(
+                await asyncio.to_thread(_backend().preview_import, source_ids=source_ids),
+                selected,
+            )
             config_selected = {pair for pair in selected if pair[1] != "mcp_servers"}
             mcp_selected = {pair for pair in selected if pair[1] == "mcp_servers"}
             results: list[object] = []
@@ -693,7 +710,7 @@ async def api_onboarding_import_apply(request: web.Request) -> web.Response:
                 results.append(
                     await run_config_write(
                         _apply_import,
-                        source_ids,
+                        plan,
                         config_selected,
                         cron_service,
                         vector_store,
@@ -707,7 +724,7 @@ async def api_onboarding_import_apply(request: web.Request) -> web.Response:
                 results.append(
                     await asyncio.to_thread(
                         _apply_import,
-                        source_ids,
+                        plan,
                         mcp_selected,
                         cron_service,
                         vector_store,

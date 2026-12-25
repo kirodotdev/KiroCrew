@@ -33,7 +33,7 @@
  * its other languages. The generator rejects an unknown id or locale, a blank or
  * duplicate term, and a term that only repeats the label.
  */
-import { PREVIEW_ARTIFACT_DEPLOY, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
+import { PREVIEW_ARTIFACT_DEPLOY, PREVIEW_AUTOMATIONS, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
 import { LOCATIONS as apps } from './areas/apps'
 import { LOCATIONS as artifacts } from './areas/artifacts'
 import { LOCATIONS as capabilities } from './areas/capabilities'
@@ -114,6 +114,11 @@ export const SEARCH_TERMS: Record<string, UiSearchTerms> = {
     en: ['installed skills', 'my skills', 'skill list'],
     'zh-CN': ['已安装的技能', '我的技能', '技能列表'],
   },
+  // The tab where steering files are kept; what one chat receives is the side
+  // panel's Context breakdown (areas/chat.ts), which answers "steering files" too.
+  'tab.capabilities.steering': {
+    en: ['steering files'],
+  },
   // Settings > Developer holds the internals pages (logs, system metrics,
   // memory graph, MCP pool) and the feature previews.
   'settings.tab.developer': {
@@ -187,11 +192,8 @@ export const SEARCH_TERMS: Record<string, UiSearchTerms> = {
   'setting:chat.subagent-model': {
     'zh-CN': ['worker 模型', '子 agent 用的模型', '子任务模型'],
   },
-  'setting:about.update-the-gateway-automatically': {
-    'zh-CN': ['自动更新', '关闭自动更新', '不要自动更新', '网关更新'],
-  },
-  'setting:about.install-app-updates-automatically': {
-    'zh-CN': ['自动更新', '关闭自动更新', '桌面应用自动更新'],
+  'setting:about.update-overnight': {
+    'zh-CN': ['自动更新', '夜间更新', '关闭自动更新', '不要自动更新', '网关更新', '桌面应用自动更新'],
   },
   'setting:about.release-notes': {
     'zh-CN': ['发布说明', 'changelog 在哪', '新功能'],
@@ -240,27 +242,34 @@ export type UiLocationId = keyof typeof UI_LOCATIONS
 export const PREVIEW_FLAG_ENABLERS: Record<string, string> = {
   [PREVIEW_ARTIFACT_DEPLOY]: 'developer.artifact-deploy',
   [PREVIEW_WEBHOOKS]: 'developer.webhooks',
+  [PREVIEW_AUTOMATIONS]: 'developer.automations-tab',
   [PREVIEW_SESSION_ENVIRONMENTS]: 'developer.session-environments',
   [PREVIEW_CONNECTED_COMPUTERS]: 'developer.connected-computers',
   [PREVIEW_EXPLORE]: 'developer.explore',
-  [PREVIEW_DASHBOARD_STALE_FIELDS]: 'developer.mark-out-of-date-dashboard-fields',
 }
 
 /** Single settings a panel draws only while a preview flag is on, on a tab that
  *  is not itself gated (e.g. Display > Explore). Keyed by setting id. */
 export const SETTING_PREVIEW: Record<string, string> = {
   'general.explore': PREVIEW_EXPLORE,
-  // Feature Previews draws the stale-wake switch only while the stale-fields mark is on.
-  'developer.wake-bots-to-update-out-of-date-fields': PREVIEW_DASHBOARD_STALE_FIELDS,
 }
 
-/** Single settings a panel draws only while a `UI_CONDITIONS` condition holds.
- *  Keyed by setting id. */
-export const SETTING_CONDITION: Record<string, string> = {
+/** Single settings a panel draws only while one or more `UI_CONDITIONS` conditions
+ *  hold, all of them together. Keyed by setting id. */
+export const SETTING_CONDITION: Record<string, string | readonly string[]> = {
   // Display > View draws Channels' switch only while Channels is turned on.
   'display.show-channels': 'page_turned_on',
   // Display > Terminal draws the Ctrl+C / Ctrl+V switch only off macOS.
   'display.ctrl-c-and-ctrl-v-copy-and-paste': 'not_macos',
+  // A Decisions point's panel draws its consent switches only while consent stands
+  // (`scopeOffered` in DecisionsCard); the last two below need one more condition each.
+  'developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction': 'decisions_consent_stands',
+  'developer.also-send-snippets-of-recalled-memories-so-jev-can-drop-the-ones-that-do-not-help': 'decisions_consent_stands',
+  'developer.also-send-what-a-watching-loop-has-found': 'decisions_consent_stands',
+  // The screenshot switch: only while the browser point's outline switch is on too.
+  'developer.also-send-screenshots-of-the-agent-s-browser-tab': ['decisions_consent_stands', 'decisions_browser_outlines_on'],
+  // The sub-agent task switch: only while decisions.model_route_derive is true too.
+  'developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls': ['decisions_consent_stands', 'model_route_derive_on'],
 }
 
 /** Settings tabs `SettingsPage` hides behind a preview flag (its `buildTabs` filter).

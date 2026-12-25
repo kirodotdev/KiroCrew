@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """check_harness_parity.py — keep the Kiro harness first-class on lines a change adds.
 
-Kiro Crew drives one first-class agent harness, ``kiro-cli``
-(``ACP_BACKEND_KIRO``, spelled ``""``), plus adapted ones: the
-``ACP_BACKEND_CLAUDE`` seam, KAS, and whatever a bring-your-own adapter
-registers next. An added harness may only adapt itself to the seams the Kiro
-harness already runs through; it may not move, widen, or generalize them.
+Kiro Crew drives one first-class agent harness, KAS on Kiro Crew's own engine
+(``ACP_BACKEND_KAS``; the removed Kiro CLI harness's stored ``"kiro"`` reads as
+KAS, per the docs/decisions entry that drops kiro-cli), plus adapted ones: the
+``ACP_BACKEND_CLAUDE`` seam and whatever a bring-your-own adapter registers
+next. An added harness may only adapt itself to the seams the Kiro harness
+already runs through; it may not move, widen, or generalize them.
 
 The defect class this gate catches is *silent capture*: a call site that spells
 "this is Kiro" as the ABSENCE of another harness. It reads correctly with two
@@ -230,11 +231,26 @@ class Violation:
     def render(self) -> str:
         excerpt = self.text.strip()[:160]
         return (
-            f"{self.path}:{self.line_no}: [{self.rule.rule_id} / "
+            f"{_shown(self.path)}:{self.line_no}: [{self.rule.rule_id} / "
             f"{self.rule.invariant}] {self.rule.message}\n"
             f"    {excerpt}\n"
             f"    fix: {self.rule.fix}"
         )
+
+
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
+def _shown(name: str) -> str:
+    """``scripts/git_names.shown``: a printed name is never more than one line."""
+    return _git_names().shown(name)
 
 
 def in_scope(path: str) -> bool:
@@ -330,18 +346,20 @@ def scan_lines(path: str, lines: list[str], only: set[int]) -> Iterable[Violatio
 
 
 def git(args: list[str]) -> str:
+    # Bytes, decoded here: text mode turns a CR inside a name into a newline.
     return subprocess.run(
-        ["git", *args],
+        _git_names().git_argv(*args),
         cwd=REPO_ROOT,
         capture_output=True,
         check=True,
-        encoding="utf-8",
-        errors="replace",
-    ).stdout
+        env=_git_names().git_env(),
+    ).stdout.decode("utf-8", "replace")
 
 
 def tracked_files() -> list[str]:
-    return [p for p in git(["ls-files"]).splitlines() if in_scope(p)]
+    # `-z`: line output C-quotes a name with a quote, a backslash, a control
+    # character or a non-ASCII byte, and the quoted spelling fails in_scope.
+    return [p for p in git(["ls-files", "-z"]).split("\0") if p and in_scope(p)]
 
 
 _SCOPE_MODULE = None
@@ -438,7 +456,7 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # verb is captured live, the same id answered before and 'not found' after.
     "ACP_BACKENDS_SESSION_EVICTION": None,
     "ACP_BACKENDS_CREW_OAUTH_BRIDGE": None,
-    # claude-agent-acp 0.113.0: a second session/new and a session/close on one
+    # claude-agent-acp 0.115.0: a second session/new and a session/close on one
     # process; the closed id answers 'Resource not found', the new one still answers.
     "ACP_BACKENDS_CLIENT_NEW_CONVERSATION": None,
     # KAS 0.66.70: the settings channel's neverDefer flips the probe tool's
@@ -462,11 +480,11 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # Strands CLI 0.2.3: a second process with a changed --mcp-config loads the
     # same session; the added server's tool is offered, a withdrawn one's is not.
     "ACP_BACKENDS_MCP_RELAUNCH_RELOAD": None,
-    # claude-agent-acp 0.113.0: a `/compact` prompt run as the SDK's own command
+    # claude-agent-acp 0.115.0: a `/compact` prompt run as the SDK's own command
     # inside session/prompt.
     "ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS": None,
     "ACP_BACKENDS_NATIVE_WORKFLOWS": None,
-    # claude-agent-acp 0.113.0: session/new with _meta.claudeCode.emitRawSDKMessages, then
+    # claude-agent-acp 0.115.0: session/new with _meta.claudeCode.emitRawSDKMessages, then
     # the _claude/sdkMessage task_* frames of a background shell and a Workflow run
     # (acp_frames/claude/raw-sdk-tasks-live.jsonl).
     "ACP_BACKENDS_RAW_SDK_TASKS": None,
@@ -475,6 +493,9 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # The set above under the name of what it means; the same three captures.
     "ACP_BACKENDS_COMPACTION_REPORTED": frozenset({"codex", "kas", "kiro"}),
     "ACP_BACKENDS_APPROVE_FOR_ME": None,
+    # kiro-cli: the tool_call `_meta.kiro` server and tool names and the terminal
+    # update's `rawOutput` MCP result text a relayed spawn mark is confirmed by.
+    "ACP_BACKENDS_SPAWN_CALL_RECEIPTS": None,
 }
 
 # Coverage is opt-out: every ``ACP_BACKENDS_*`` set is in X_FEATURE_SETS, here, or
@@ -486,7 +507,10 @@ X_REGISTRATION_PENDING: dict[str, str] = {
     "ACP_BACKENDS_FORK_AT_MESSAGE": "claude _meta.jetbrains.air.fork.messageId fork",
     "ACP_BACKENDS_META_IDENTITY": "goose _meta tool identity channel",
     "ACP_BACKENDS_NATIVE_TODOS": "claude native /todos prompt command",
-    "ACP_BACKENDS_AGENT_STARTED_TURNS": 'claude _meta["_claude/origin"] end-of-turn marker',
+    "ACP_BACKENDS_AGENT_STARTED_TURNS": (
+        'claude _meta["_claude/origin"] end-of-turn marker; kas session_info_update '
+        "turn_start / turn_end of a background job's wake"
+    ),
 }
 
 # Sets that are not X features, each with why. A set joins here only when its
@@ -507,6 +531,10 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: a restore by id",
     "ACP_BACKENDS_RESUME_WITHOUT_LOAD": "standard ACP: session/resume capability",
     "ACP_BACKENDS_LOAD_WITHOUT_MODES": "standard ACP: session/load result shape",
+    "ACP_BACKENDS_CREW_NAMES_SESSION": (
+        "standard ACP (unstable): session/set_title and the name session/new carries, "
+        "sent only where sessionCapabilities.title is advertised"
+    ),
     "ACP_BACKENDS_CWD_BOUND_SESSIONS": "standard ACP: whether session/load is sent for a moved cwd",
     "ACP_BACKENDS_SESSION_MCP_ARRAY": "standard ACP: session/new mcpServers array",
     "ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY": (
@@ -544,6 +572,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
         "standard ACP: session/cancel naming a subagents-form child that granted cancel"
     ),
     "ACP_BACKENDS_TOOL_TITLE_REFINEMENT": "standard ACP: a tool_call_update's title",
+    "ACP_BACKENDS_SETTLED_TOOL_CALL": "standard ACP: a tool_call's own terminal status",
     "ACP_BACKENDS_COMPACTION_SUMMARY": (
         "standard ACP: compaction_summary_chunk and a completed compaction_update's summary"
     ),
@@ -1427,7 +1456,7 @@ def enforce_diff(base: str) -> int:
             "so the harness identity tests in them were never checked:"
         )
         for path in unreadable:
-            print(f"  {path}")
+            print(f"  {_shown(path)}")
         return 1
 
     return report(found, enforcing=True, base=base)
@@ -1459,7 +1488,7 @@ def main(argv: list[str]) -> int:
                 "the harness identity tests in them were never checked:"
             )
             for path in unreadable:
-                print(f"  {path}")
+                print(f"  {_shown(path)}")
             return 1
         found = [v for p in explicit for v in scan_file(p)]
         return report(found, enforcing=True, base=None)

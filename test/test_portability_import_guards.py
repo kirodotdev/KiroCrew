@@ -23,6 +23,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from denied_builtins_on import keystone_with_builtins_on
 
 from kiro_crew import platform_compat, portability, snapshot
 from kiro_crew.cron_service.store import _CRONS_FILE
@@ -301,7 +302,9 @@ def _import_names(zip_path, tmp_path, mode="merge"):
     return summary, names
 
 
-def test_import_drops_cron_command_that_would_run_arbitrary_shell(tmp_path):
+def test_import_drops_cron_command_that_would_run_arbitrary_shell(tmp_path, monkeypatch):
+    # Every built-in rule ships off; the owner turned the pipe-to-shell rows on.
+    keystone_with_builtins_on(monkeypatch)
     # SEC KC-11: a cron ``command`` runs via ``sh -c`` outside the ACP hook flow.
     # The import path wrote crons.json verbatim, so a crafted "backup" scheduled
     # arbitrary execution. It must now be dropped by the same storage-time guard
@@ -393,6 +396,7 @@ def test_a_malformed_crons_store_is_replaced_not_installed(tmp_path, payload):
     from kiro_crew.cron import CronService
 
     svc = CronService.__new__(CronService)
+    svc._dir = target
     svc._path = target / _CRONS_FILE
     svc._path_writable = True  # a fixed path: nothing re-resolves it
     svc._jobs = []
@@ -408,7 +412,8 @@ def test_a_malformed_crons_store_is_replaced_not_installed(tmp_path, payload):
     assert svc._jobs == []
 
 
-def test_a_dropped_cron_command_is_audited(tmp_path):
+def test_a_dropped_cron_command_is_audited(tmp_path, monkeypatch):
+    keystone_with_builtins_on(monkeypatch)
     # The dropped command never reaches the ACP permission/hook flow, so this is
     # the only place the denial can be recorded. Silently dropping it would leave
     # no audit trail for a rejected scheduled command.
@@ -564,7 +569,8 @@ def test_a_malformed_job_cannot_reach_the_cron_loader(tmp_path):
     from kiro_crew.cron import CronService
 
     svc = CronService.__new__(CronService)
-    svc._path = tmp_path / "target_mc" / _CRONS_FILE
+    svc._dir = tmp_path / "target_mc"
+    svc._path = svc._dir / _CRONS_FILE
     svc._path_writable = True  # a fixed path: nothing re-resolves it
     svc._jobs = []
     svc._running = {}

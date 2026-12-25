@@ -1,0 +1,2 @@
++593
+security/soft_confirm.py: the soft-confirm matcher for cloud CLI commands that cannot be undone (catalog loader, argv reader, flag rules, the person_ask source and the unattended audit row).

@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import append_line, atomic_write, retry_read_sharing_window
 from kiro_crew.config.paths import config_dir
 from kiro_crew.owner_only_files import ensure_directory, owner_only_opener_for
 from kiro_crew.runtime_ownership import PidRefcount
@@ -233,6 +233,7 @@ def _track_session_pid(pid: int, start_token: str | None = None) -> None:
     with _session_pid_file_lock():
         path = _session_pid_file_path()
         ensure_directory(path.parent)
+        _drop_cut_entry(path)
         if path.exists():
             lines = _read_pid_file_text(path).splitlines()
             kept: list[str] = []
@@ -274,8 +275,31 @@ def _track_session_pid(pid: int, start_token: str | None = None) -> None:
                 if not _rewrite_pid_file(path, "\n".join(kept) + "\n"):
                     raise OSError(f"could not record root PID {pid} in {path}")
                 return
-        with open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path)) as f:
-            f.write(f"{entry}\n")
+        _append_pid_entry(path, entry)
+
+
+def _drop_cut_entry(path: Path) -> None:
+    """Remove a last entry with no newline; the caller holds that file's lock.
+
+    Its writer died partway through it, so its pid may be cut short and name another
+    process. Ending the line, as the next append would, makes it a valid entry.
+    Cut in place, which a full disk allows; the open refuses a symlink, on Windows too.
+    """
+    if path.exists():
+        no_link = platform_compat.open_create_no_reparse
+        with open(path, "r+b", opener=lambda name, _flags: no_link(name)) as f:
+            data = f.read()
+            if not data.endswith(b"\n"):
+                f.truncate(data.rfind(b"\n") + 1)
+
+
+def _append_pid_entry(path: Path, entry: str) -> None:
+    """Append one line to a tracking file; the caller holds that file's lock.
+
+    A refused append raises and leaves no part of its line behind: a fragment would
+    be glued to the next root's entry, which no reader could then parse.
+    """
+    append_line(path, entry, opener=owner_only_opener_for(path))
 
 
 @contextmanager
@@ -292,7 +316,11 @@ def _pid_file_lock():  # type: ignore[no-untyped-def]
 
 
 def _read_pid_file_text(path: Path) -> str:
-    """A PID tracking file's text; raises ``OSError`` exactly as ``read_text`` does.
+    """A PID tracking file's text; raises ``OSError`` as ``read_text`` does.
+
+    A Windows sharing violation is retried inside the bounded budget first
+    (off the event loop only), so another program's brief hold on the file does
+    not end the boot sweep.
 
     The files hold ASCII digits and colons, so a byte that is not UTF-8 is
     damage, and a strict decode would raise ``UnicodeDecodeError`` -- which no
@@ -301,7 +329,9 @@ def _read_pid_file_text(path: Path) -> str:
     field they sit in fails its ``int()`` parse and each reader's
     malformed-entry rule applies to it exactly as to an ASCII-garbled one.
     """
-    return path.read_text(encoding="utf-8", errors="replace")
+    return retry_read_sharing_window(
+        lambda: path.read_text(encoding="utf-8", errors="replace"), path
+    )
 
 
 def _rewrite_pid_file(path: Path, content: str) -> bool:
@@ -524,6 +554,37 @@ def _session_pid_entry_index(my_gw_pid: int) -> dict[int, tuple[str, str | None]
     return index
 
 
+def _ledger_pairs() -> list[tuple[int, int]]:
+    """``(gateway pid, child pid)`` of each ledger line; raises ``OSError``.
+
+    Read-only, under the file's own lock. A line whose gateway pid does not parse
+    as a positive integer (a byte that is not UTF-8 included) is skipped, as the
+    boot sweep has already pruned it; a child pid that does not parse reads as 0.
+    """
+    path = _session_pid_file_path()
+    with _session_pid_file_lock():
+        if not path.exists():
+            return []
+        text = _read_pid_file_text(path)
+    pairs: list[tuple[int, int]] = []
+    for line in text.splitlines():
+        parts = line.strip().split(":")
+        if len(parts) not in (2, 3):
+            continue
+        gw_pid = _pid_field(parts[0])
+        if gw_pid > 0:
+            pairs.append((gw_pid, _pid_field(parts[1])))
+    return pairs
+
+
+def _pid_field(field: str) -> int:
+    """*field* as a pid, or 0 when it does not parse as one."""
+    try:
+        return int(field)
+    except ValueError:
+        return 0
+
+
 def retained_gateway_pids() -> frozenset[int]:
     """The gateway pids that still have an entry in ``kiro_session_pids.txt``.
 
@@ -538,24 +599,17 @@ def retained_gateway_pids() -> frozenset[int]:
     does: a gateway-pid field it lands in fails its parse and the line is skipped,
     as the boot sweep has already pruned it.
     """
-    path = _session_pid_file_path()
-    with _session_pid_file_lock():
-        if not path.exists():
-            return frozenset()
-        text = _read_pid_file_text(path)
-    lines = text.splitlines()
-    retained: set[int] = set()
-    for line in lines:
-        parts = line.strip().split(":")
-        if len(parts) not in (2, 3):
-            continue
-        try:
-            gw_pid = int(parts[0])
-        except ValueError:
-            continue
-        if gw_pid > 0:
-            retained.add(gw_pid)
-    return frozenset(retained)
+    return frozenset(gw_pid for gw_pid, _child in _ledger_pairs())
+
+
+def recorded_session_pids(gw_pid: int) -> frozenset[int]:
+    """The agent runtime pids the ledger records for gateway *gw_pid*, alive or not.
+
+    Read-only, like :func:`retained_gateway_pids`, and it raises ``OSError`` for a
+    ledger that cannot be read: the private desktop refuses to start on that answer,
+    since an agent runtime it cannot see may run outside the sandbox.
+    """
+    return frozenset(child for gw, child in _ledger_pairs() if gw == gw_pid and child > 0)
 
 
 def retire_windows_tree_tracking(root_pid: int) -> None:
@@ -570,8 +624,8 @@ def _track_pid(pid: int) -> None:
     with _pid_file_lock():
         path = _pid_file_path()
         ensure_directory(path.parent)
-        with open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path)) as f:
-            f.write(f"{pid}\n")
+        _drop_cut_entry(path)
+        _append_pid_entry(path, str(pid))
 
 
 def _track_child_pids(pids: Mapping[int, object], parent_pid: int = 0) -> None:
@@ -588,16 +642,17 @@ def _track_child_pids(pids: Mapping[int, object], parent_pid: int = 0) -> None:
     with _pid_file_lock():
         path = _pid_file_path()
         ensure_directory(path.parent)
+        _drop_cut_entry(path)
         existing = set(_read_pid_file_text(path).splitlines()) if path.exists() else set()
-        with open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path)) as f:
-            for pid in pids:
-                key = f"{pid}:{parent_pid}"
-                if any(e == key or e.startswith(key + ":") for e in existing):
-                    continue
-                token = _recorded_start_token(pids[pid])
-                entry = f"{key}:{token}" if token else key
-                f.write(f"{entry}\n")
-                existing.add(entry)
+        for pid in pids:
+            key = f"{pid}:{parent_pid}"
+            if any(e == key or e.startswith(key + ":") for e in existing):
+                continue
+            token = _recorded_start_token(pids[pid])
+            entry = f"{key}:{token}" if token else key
+            # One append per child: when the disk fills, the children that fit stay recorded.
+            _append_pid_entry(path, entry)
+            existing.add(entry)
 
 
 def _recorded_start_token(record: object) -> str | None:

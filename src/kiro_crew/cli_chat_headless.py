@@ -10,14 +10,16 @@ the dashboard does, as its owner:
    over the peer-verified transport) and exchange it for the session cookie;
 2. open one chat slot -- in conductor mode on the agent ``crew_mode.crew_mode_agent``
    resolves, so slot create stamps it the way a Crew Mode chat is stamped;
-3. with ``--approval-mode trust``, set Trust on THAT slot only (``POST
-   /api/chat/mode``, which the gateway audits as a mode change); workers it creates
-   inherit it at ``session_create``;
+3. with ``--approval-mode trust``, open THAT slot on Trust (the create's ``start_mode``,
+   seeded and audited as the owner's start mode is, so a declared YOLO grant stays
+   on); workers it creates inherit it at ``session_create``;
 4. send the seed, then poll until the run is done, asks a person, or hits
-   ``--timeout`` / ``--budget``.
+   ``--timeout`` / ``--budget``. With ``--detach`` the CLI waits only until the
+   seed's turn has started, prints the chat and exits: the run is then the
+   gateway's, as a chat opened from the dashboard is, and nothing here stops it.
 
-Design: docs/request-for-change/rfc-builtin-eval.md §12. Nothing on the gateway
-side changes: every request is one the dashboard owner can already make.
+Design: docs/request-for-change/rfc-builtin-eval.md §12. Every request is one the
+dashboard owner can already make, the create's ``start_mode`` aside.
 """
 
 from __future__ import annotations
@@ -63,6 +65,7 @@ STATUS_EXIT = {
     "no_gateway": EXIT_NO_GATEWAY,
     "incomplete": EXIT_INCOMPLETE,
     "interrupted": EXIT_INTERRUPTED,
+    "detached": EXIT_DONE,
 }
 
 #: The flags that only mean something with ``--headless``.
@@ -71,15 +74,24 @@ HEADLESS_ONLY = (
     "approval_mode",
     "until_done",
     "cwd",
+    "folder",
+    "title",
     "timeout",
     "budget",
     "json",
     "idle_grace",
     "keep_open",
     "continue_slot",
+    "detach",
 )
+#: The flags that only mean something while the CLI owns the run, so a
+#: ``--detach`` run refuses them: it hands the run to the gateway and exits.
+_OWNED_RUN_FLAGS = ("until_done", "idle_grace", "timeout", "budget", "keep_open", "continue_slot")
 #: What a ``--continue-slot`` key may hold: it goes into request paths.
 _SLOT_KEY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")
+#: The longest ``--title`` the run sends: ``POST /api/chat/slots`` keeps ``title[:200]``,
+#: so a longer one is refused rather than cut without notice.
+_MAX_TITLE = 200
 
 #: Seconds between status reads. Overridable for tests.
 POLL_SECS = float(os.environ.get("KIROCREW_HEADLESS_POLL_SECS") or 5.0)
@@ -89,6 +101,11 @@ DEFAULT_TIMEOUT_SECS = 6 * 3600.0
 #: How long a finished background agent's result can be held before it reaches its
 #: parent: ``subagent_parts.run_limits._RESET_TIMEOUT + _TEARDOWN_REPORT_GRACE``.
 _DELIVERY_GRACE_SECS = 60.0
+#: How long a ``--detach`` run waits for the agent's first output on its seed (a
+#: row, its answer still streaming, or live thinking, :func:`seed_turn_started`)
+#: before it gives up and closes the chat. It covers admission, the backend spawn
+#: and the wait on the agent's MCP servers, and the agent's first output after them.
+_DETACH_START_SECS = 180.0
 #: How long each sign-in request waits: as long as ``kirocrew token`` waits for the
 #: same mint, since a gateway that is up but busy can take 12-14 s to answer.
 _SIGN_IN_TIMEOUT_SECS = 20.0
@@ -125,6 +142,10 @@ class Options:
     until_done: bool = False
     idle_grace: float = 900.0
     cwd: str = ""
+    #: The sidebar folder the new chat is filed in: an id or a path of existing folders.
+    folder: str = ""
+    #: The new chat's title, instead of ``headless <UTC time>``.
+    title: str = ""
     timeout: float = DEFAULT_TIMEOUT_SECS
     budget: float = 0.0
     json: bool = False
@@ -132,6 +153,8 @@ class Options:
     keep_open: bool = False
     #: The open chat whose next turn this run sends, instead of opening one.
     continue_slot: str = ""
+    #: Return once the seed's turn has started and leave the run to the gateway.
+    detach: bool = False
 
 
 @dataclass
@@ -211,6 +234,9 @@ def options_from_args(args: argparse.Namespace) -> Options:
             raise UsageError(f"--{flag.replace('_', '-')} must be a finite number")
         if value is not None and value < 0:
             raise UsageError(f"--{flag.replace('_', '-')} must not be negative")
+    # No length cap here: the folder resolver refuses an over-long path itself.
+    folder = _text_flag(args, "folder")
+    title = _text_flag(args, "title", _MAX_TITLE)
     continue_slot = getattr(args, "continue_slot", None) or ""
     if continue_slot and not (len(continue_slot) <= 128 and set(continue_slot) <= _SLOT_KEY_CHARS):
         raise UsageError("--continue-slot must be a slot key (letters, digits, _ . : -)")
@@ -220,6 +246,27 @@ def options_from_args(args: argparse.Namespace) -> Options:
             "--continue-slot takes no --agent, --cwd, --model or --approval-mode: "
             "the chat keeps its own"
         )
+    if continue_slot and (folder or title):
+        # Both name a chat at its creation; the open chat keeps where it is filed and
+        # its title, and a rename or a move is the dashboard's.
+        raise UsageError(
+            "--continue-slot takes no --folder or --title: they apply to a new chat only"
+        )
+    detach = bool(getattr(args, "detach", False))
+    if detach:
+        # Supplied is what counts, a zero (`--timeout 0`) included: each of these
+        # parses to None, False or "" when it was not given. Compared by identity,
+        # since `0.0 == False` would read a supplied zero as absent.
+        def supplied(value: Any) -> bool:
+            return value is not None and value is not False and value != ""
+
+        owned = next((f for f in _OWNED_RUN_FLAGS if supplied(getattr(args, f, None))), "")
+        if owned:
+            # A detached run is the gateway's: no CLI is left to enforce a cap,
+            # wait for done or close the chats, so a flag that promises one is refused.
+            raise UsageError(
+                f"--detach takes no --{owned.replace('_', '-')}: the run is not watched"
+            )
     return Options(
         message=message,
         mode=mode,
@@ -229,12 +276,53 @@ def options_from_args(args: argparse.Namespace) -> Options:
         until_done=bool(args.until_done),
         idle_grace=900.0 if args.idle_grace is None else float(args.idle_grace),
         cwd=cwd,
+        folder=folder,
+        title=title,
         timeout=DEFAULT_TIMEOUT_SECS if args.timeout is None else float(args.timeout),
         budget=float(args.budget or 0),
         json=bool(args.json),
         keep_open=bool(getattr(args, "keep_open", False)),
         continue_slot=continue_slot,
+        detach=detach,
     )
+
+
+def _text_flag(args: argparse.Namespace, name: str, limit: int | None = None) -> str:
+    """``--<name>`` stripped: refused when given empty, over *limit* or with a control character."""
+    raw = getattr(args, name, None)
+    if raw is None:
+        return ""
+    value = str(raw).strip()
+    if not value:
+        raise UsageError(f"--{name} must not be empty")
+    if limit is not None and len(value) > limit:
+        raise UsageError(f"--{name} must be at most {limit} characters")
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise UsageError(f"--{name} must not contain control characters (a newline, a tab)")
+    return value
+
+
+def resolve_folder(client: "GatewayClient", ref: str) -> tuple[str, str]:
+    """``(folder_id, error)`` for ``--folder``, against the gateway's folder tree.
+
+    Resolved by the folder tools' own chokepoint, as ``session_create``'s ``folder``
+    is, but read-only: an unknown folder is an error, never created, so the chat is
+    not filed somewhere the caller did not name.
+    """
+    # Imported here: the module brings the MCP client helpers, which only a run with
+    # --folder needs.
+    from kiro_crew.mcp_dashboard import _resolve_chat_folder_id
+
+    rows = client.call("GET", "/api/chat/folders")
+    if not isinstance(rows, list):
+        return "", "could not read the sidebar folders"
+    folder_id, err = _resolve_chat_folder_id(ref, [r for r in rows if isinstance(r, dict)])
+    if err:
+        return "", f"--folder: {err}"
+    if not folder_id:
+        # "root" or "/" name the top level, which is where a chat with no --folder goes.
+        return "", "--folder names the top level; leave --folder out for that"
+    return folder_id, ""
 
 
 def refuse_headless_flags_without_headless(args: argparse.Namespace) -> str:
@@ -388,12 +476,14 @@ def usage_credits(slots: set[str], since: float) -> float:
     is not enough: it sits on the turn's reply row, so a turn that ends on tool calls
     with no reply (a conductor turn that stops after ``autonudge_stop``) has no
     footer and its credits were missed. The window starts at the run's own start, so
-    a run of any length keeps every turn it paid for.
+    a run of any length keeps every turn it paid for. The read is
+    ``usage_rows.slot_turn_rows``, outside ``kiro_crew.dashboard.handlers``, so counting
+    a run's credits does not import that package.
     """
-    from kiro_crew.dashboard.handlers.usage import slot_turn_usage
+    from kiro_crew.usage_rows import slot_turn_rows
 
     days = max(time.time() - since, 0.0) / 86400
-    return sum(float(row.get("credits", 0.0)) for k in slots for row in slot_turn_usage(k, days))
+    return sum(float(row.get("credits", 0.0)) for k in slots for row in slot_turn_rows(k, days))
 
 
 def ledger_items(client: "GatewayClient", slot: str) -> list[dict[str, Any]]:
@@ -473,16 +563,61 @@ def last_agent_turn(messages: list[dict[str, Any]]) -> tuple[str, str]:
     harness hook ended with only an advisory shows its output, so it reads as the
     turn's answer. The runner's empty-response notice (``EMPTY_TURN_NOTICE_KIND``)
     reads as an error: once the chat is idle, it is how a turn that gave up on an
-    empty reply ends. Other notices are not turn output.
+    empty reply ends. Other notices are not turn output. The text-less row a turn's
+    file changes ride on is read past to the row that ended its turn, unless a later
+    turn's row comes first.
     """
+    from kiro_crew.dashboard.system_notices import TURN_ROW_ROLES, is_file_changes_row
+
+    # The row a turn's file changes ride on, read past to the row that ended its turn.
+    files_row: dict[str, Any] | None = None
     for msg in reversed(messages or []):
+        if files_row is None and is_file_changes_row(msg):
+            files_row = msg
+            continue
         role = _turn_role(msg)
         if role in ("assistant", "error", "system"):
             content = msg.get("content")
             return role, content if isinstance(content, str) else json.dumps(content)
         if role == "user":
-            return "", ""
-    return "", ""
+            break
+        if files_row is not None and role in TURN_ROW_ROLES:
+            break  # a later turn (a tool row, no opener) ended quietly on it
+    return ("assistant", "") if files_row is not None else ("", "")
+
+
+#: The rows only an agent that ran writes for its turn: its answer, the slot read's
+#: ``streaming`` row of that answer while it is still being written, its tool steps,
+#: and the asks its event stream raises for a person (a ``permission`` row before a
+#: tool step, an ``elicitation`` row for an MCP server's question), either of which
+#: can be the stream's first event.
+_AGENT_RAN_ROLES = frozenset(
+    {"assistant", "streaming", "tool", "tool_call", "tool_result", "permission", "elicitation"}
+)
+
+
+def seed_turn_started(detail: dict[str, Any]) -> bool:
+    """Whether one slot read shows the agent running the newest user row's turn.
+
+    The evidence is the agent's own output: a row in :data:`_AGENT_RAN_ROLES` after
+    the newest user row (a ``streaming`` row only with text), or the live
+    ``thinking`` the read carries while a turn task streams it. ``running`` and
+    ``activity`` are not evidence: the slot reads
+    as running (``activity`` as ``admission`` or ``turn``) from the moment the
+    gateway accepts the turn, through the backend spawn, its handshake and the MCP
+    readiness wait, and a turn that fails there writes its error row only later.
+    """
+    if detail.get("thinking"):
+        return True
+    for msg in reversed(detail.get("messages") or []):
+        role = _turn_role(msg)
+        if role == "user":
+            return False
+        if role == "streaming" and not msg.get("content"):
+            continue
+        if role in _AGENT_RAN_ROLES:
+            return True
+    return False
 
 
 def newest_user_text(messages: list[dict[str, Any]]) -> str:
@@ -767,7 +902,8 @@ def run(
     poll = POLL_SECS if poll_secs is None else poll_secs
     res = Result(mode=opts.mode, approval_mode=opts.approval_mode or "none", cwd=opts.cwd)
     t0 = clock()
-    if getattr(getattr(cfg, "work_ledger", None), "remote_dispatch", False) is True:
+    remote = getattr(getattr(cfg, "work_ledger", None), "remote_dispatch", False) is True
+    if remote and not opts.detach:
         # A worker placed on a remote crew is reachable only through the conductor's
         # own session tools, so this CLI could not stop it on timeout or budget.
         # shortcut: refused while `work_ledger.remote_dispatch` is on (read once, at
@@ -792,8 +928,15 @@ def run(
     if opts.continue_slot:
         return _continue(opts, client, res, t0, clock, sleep, poll)
     create: dict[str, Any] = {
-        "title": "headless " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        "title": opts.title or "headless " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     }
+    if opts.folder:
+        # Resolved before the create, so an unknown folder opens no chat at all.
+        folder_id, folder_error = resolve_folder(client, opts.folder)
+        if folder_error:
+            res.error = folder_error
+            return res
+        create["folder_id"] = folder_id
     if agent:
         create["agent"] = agent
     if agent_kind:
@@ -802,6 +945,10 @@ def run(
         # The run sets the project itself right after the create (`--cwd`), so the
         # owner's `session_folder_root` must not mint a folder it would abandon.
         create["no_session_folder"] = True
+    if opts.approval_mode == "trust":
+        # Seeded at create: `POST /api/chat/mode` is a person's pick, which ends a
+        # declared YOLO grant on every chat.
+        create["start_mode"] = "trust"
     slot = client.call("POST", "/api/chat/slots", create)
     res.slot = str(slot.get("key") or "")
     if not res.slot:
@@ -932,12 +1079,18 @@ def _seed_and_poll(
             }
     elif created_agent:
         res.agent["name"] = created_agent
+    if opts.approval_mode == "trust" and slot.get("trust") is not True:
+        why = (
+            "the approval_modes policy does not allow it"
+            if slot.get("default_mode_refused") == "policy"
+            else "the gateway did not apply it"
+        )
+        res.error = f"slot {res.slot} did not open in Trust: {why}"
+        return _stop(client, run_slots, res, "error")
     if opts.cwd:
         # The chat's own project, not a folder: a folder per run would outlive it
         # and fill the owner's folder cap.
         client.call("POST", f"/api/chat/slots/{res.slot}/project", {"project": opts.cwd})
-    if opts.approval_mode == "trust":
-        client.call("POST", "/api/chat/mode", {"slot": res.slot, "mode": "trust"})
     if opts.model:
         client.call("POST", f"/api/chat/slots/{res.slot}/model", {"model": opts.model})
     client.call(
@@ -953,7 +1106,48 @@ def _seed_and_poll(
             "run_id": res.run_id,
         },
     )
+    if opts.detach:
+        return _detach(client, res, run_slots, t0, clock, sleep, poll)
     return _poll(opts, client, res, run_slots, t0, clock, sleep, poll, since, settled)
+
+
+def _detach(
+    client: GatewayClient,
+    res: Result,
+    run_slots: set[str],
+    t0: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    poll: float,
+) -> Result:
+    """Hand the started run to the gateway and return without owning it.
+
+    The seed's turn must be seen starting first (:func:`seed_turn_started`: the
+    agent wrote a row for it or is streaming its thinking), so a refused seed is
+    reported once its chat is idle, as is one that fails before the agent runs
+    (backend spawn, sign-in, MCP readiness). Its chat is stopped and closed while
+    this run still owns it. Once the turn has started nothing here stops or closes
+    anything: the chat runs on the gateway as one opened from the dashboard does,
+    its own loops and wakes keep it going, and the person stops it from the dashboard.
+    """
+    while True:
+        sleep(poll)
+        res.wall_s = clock() - t0
+        # One read: its rows and its thinking are the same moment, so a turn that
+        # is refused between two reads cannot pass as started.
+        detail = client.call("GET", f"/api/chat/slots/{res.slot}") or {}
+        role, text = last_agent_turn(detail.get("messages") or [])
+        if seed_turn_started(detail):
+            res.status = "detached"
+            res.started = True
+            return res
+        if not turn_busy(detail) and role in ("error", "system") and text:
+            # Once the same slot read is idle, the gateway refused or failed the seed.
+            res.error = text[:300]
+            return _stop(client, run_slots, res, classify_failure(text))
+        if res.wall_s >= _DETACH_START_SECS:
+            res.error = f"the seed's turn did not start within {int(_DETACH_START_SECS)} s"
+            return _stop(client, run_slots, res, "error")
 
 
 def _poll(

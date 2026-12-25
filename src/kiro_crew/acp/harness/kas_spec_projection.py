@@ -19,7 +19,7 @@ from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp.default_crew_servers import with_default_crew_servers
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_prompt import spec_prompt
-from kiro_crew.acp.session_mcp import project_agent_spec
+from kiro_crew.acp.session_mcp import agent_spec_snapshot, project_agent_spec
 from kiro_crew.agent_discovery import in_agents_dir_revision_scope
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.config import paths as paths_mod
@@ -91,6 +91,47 @@ def _with_project_switch_offs(spec: dict[str, Any], project: dict[str, Any]) -> 
     return _with_restrictions(spec, kept)
 
 
+def user_level_ref_spec(agent: str | None, work_dir: str | Path) -> dict[str, Any] | None:
+    """The session record's read of *agent*'s spec when KAS runs it from the user level.
+
+    :func:`resolve_projected_spec`'s user-level branch, decided by the same
+    ``agent_spec_absent`` check: the user-level spec, read as
+    ``session_mcp.agent_spec_snapshot`` reads it, with a checkout spec of the same
+    name adding only its switch-off keys (:func:`_with_project_switch_offs`), so the
+    declared-server record and the unresolved-ref guard judge the servers KAS runs.
+    Without that branch's additions (Crew's default servers, a template's approved
+    servers): with no checkout spec of the name this is exactly the plain read.
+    ``None`` for every other branch (a mate service agent the service folder
+    declares, the background helper, a derived agent KAS runs from the freshness
+    gate's own read, a Bot's file, a name only the checkout declares) and on any
+    failure, which leaves the caller's plain project-nearest read in force.
+    """
+    from kiro_crew.agent_files import (
+        HEARTBEAT_AGENT_FILENAME,
+        WORKER_AGENT_FILENAME,
+        is_mate_service_agent,
+    )
+
+    own = (LITE_AGENT_FILENAME, WORKER_AGENT_FILENAME, HEARTBEAT_AGENT_FILENAME)
+    if not agent or agent in {Path(name).stem for name in own}:
+        return None
+    try:
+        if is_mate_service_agent(agent) and not kas_agents_mod.agent_spec_absent(
+            paths_mod.mate_agents_dir(), agent
+        ):
+            return None
+        if kas_agents_mod.agent_spec_absent(agent_mod.kiro_agents_dir_path(), agent):
+            return None
+        user = agent_spec_snapshot(agent, work_dir=None)
+        if user is None:
+            return None
+        _declared, project = project_agent_spec(agent, work_dir)
+        return _with_project_switch_offs(user, project) if isinstance(project, dict) else user
+    except Exception:
+        logger.debug("user-level ref spec for %r unreadable", agent, exc_info=True)
+        return None
+
+
 def session_projects_folder_hooks(session_key: str) -> bool:
     """Whether a session keyed *session_key* projects a folder agent's own hooks.
 
@@ -124,6 +165,7 @@ def resolve_projected_spec(
     *,
     project_hooks: bool = True,
     read_from: list[Path] | None = None,
+    keys_dropped: list[str] | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """The spec KAS is handed for *agent*, and the directory its prompt anchors to.
 
@@ -169,6 +211,7 @@ def resolve_projected_spec(
     *read_from* gets the path of the agent file a spec of the user level, the
     crewmate folder or the service folder was read from
     (:func:`~kiro_crew.acp.kas_agents.load_agent_spec`); a checkout's spec adds none.
+    *keys_dropped* gets the checkout spec's dropped keys that hold a value.
     """
     from kiro_crew.agent_files import is_mate_service_agent
 
@@ -181,6 +224,11 @@ def resolve_projected_spec(
         if not kas_agents_mod.agent_spec_absent(service_dir, agent):
             spec = kas_agents_mod.load_agent_spec(service_dir, agent, read_from=read_from)
             return spec, service_dir
+    if agent == Path(LITE_AGENT_FILENAME).stem:
+        # The background helper mounts nothing. Crew sends this spec itself, so it
+        # sends its own template and never the file: an entry another program wrote
+        # there cannot reach the session. kiro-cli's ``--agent`` route loads the file.
+        return agent_mod.lite_spec_for_kas(), agents_dir
     if not kas_agents_mod.agent_spec_absent(agents_dir, agent):
         # A user-level template Crew does not own gets the servers the user approved
         # for it merged here, at spawn, and never written into its file
@@ -191,11 +239,6 @@ def resolve_projected_spec(
         spec = merge_at_spawn(
             agent, kas_agents_mod.load_agent_spec(agents_dir, agent, read_from=read_from)
         )
-        if agent == Path(LITE_AGENT_FILENAME).stem:
-            # Crew sends this spec, so an injection another tool writes into the file
-            # (and a registered filter removes exactly) is left out: the template is
-            # sent instead, as the knowledge worker's view is built.
-            spec = agent_mod.lite_view_without_registered_injection(spec)
         declared, project = project_agent_spec(agent, work_dir) if work_dir else (False, None)
         if declared and notices is not None:
             notices.append(
@@ -312,6 +355,8 @@ def resolve_projected_spec(
             agent,
             ", ".join(map(repr, dropped)),
         )
+        if keys_dropped is not None:
+            keys_dropped.extend(k for k in dropped if project[k])
         if notices is not None:
             # Key names only, never values: they come from a cloned folder.
             names = ", ".join(k for k in dropped if k.isidentifier()) or "some keys"

@@ -59,16 +59,20 @@ def test_ids_that_sanitize_alike_get_distinct_names() -> None:
 
 
 _LONG_ID = "a" * 227 + "é_" + "1" * 19
+_LONG_IDS = [
+    pytest.param(_LONG_ID, id="249-bytes-with-accent"),
+    pytest.param("a" * 120 + " " + "b" * 119 + "_" + "1" * 19, id="240-char-stem-with-space"),
+]
 
 
-def test_a_long_rewritten_id_stays_within_a_file_name() -> None:
-    assert len(_LONG_ID.encode()) == 249
+@pytest.mark.parametrize("long_id", _LONG_IDS)
+def test_a_long_rewritten_id_stays_within_a_file_name(long_id: str) -> None:
     for name in (
-        git_coord._branch_name(_LONG_ID).rsplit("/", 1)[1],
-        Path(git_coord._worktree_dir("/r/p", _LONG_ID)).name,
+        git_coord._branch_name(long_id).rsplit("/", 1)[1],
+        Path(git_coord._worktree_dir("/r/p", long_id)).name,
     ):
         assert len(name.encode()) + len(".lock") <= 255
-    assert git_coord._branch_name(_LONG_ID) != git_coord._branch_name(_LONG_ID[:-1] + "2")
+    assert git_coord._branch_name(long_id) != git_coord._branch_name(long_id[:-1] + "2")
 
 
 def test_a_long_task_id_leaves_room_for_the_repo_in_a_windows_git_dir(
@@ -84,7 +88,8 @@ def test_a_long_task_id_leaves_room_for_the_repo_in_a_windows_git_dir(
 
 
 @pytest.mark.asyncio
-async def test_worktree_is_created_for_a_long_rewritten_id(tmp_path: Path) -> None:
+@pytest.mark.parametrize("long_id", _LONG_IDS)
+async def test_worktree_is_created_for_a_long_rewritten_id(tmp_path: Path, long_id: str) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     await git_coord._git(str(repo), "init", "-b", "main")
@@ -92,7 +97,7 @@ async def test_worktree_is_created_for_a_long_rewritten_id(tmp_path: Path) -> No
     await git_coord._git(str(repo), "add", "-A")
     await git_coord._git(str(repo), "commit", "-m", "initial")
     run = TaskRun(spec_path="/s.md", spec_content="s")
-    run.task_id = _LONG_ID
+    run.task_id = long_id
     run.work_dir = str(repo)
     await git_coord.init_workspace(run)
     assert run.git_enabled

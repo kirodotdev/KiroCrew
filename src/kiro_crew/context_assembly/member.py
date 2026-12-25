@@ -22,6 +22,8 @@ New member layers and envelope rules belong here.
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly import agent_spec as _agent_spec
@@ -33,6 +35,35 @@ if TYPE_CHECKING:
     from kiro_crew.folder_steering import SteeringCollection
 
 logger = logging.getLogger("kiro_crew.context")
+
+
+def harness_loads_global_steering(provider_type: str | None) -> bool:
+    """Whether the harness behind *provider_type* loads ``~/.kiro/steering`` itself.
+
+    Asked of the backend that carries the label
+    (``SessionCapabilities.loads_steering_natively``). A label no known backend
+    carries, ``None`` and ``""`` answer False.
+
+    shortcut: the harness reads the tree under its Kiro home (``KIRO_HOME``), while
+    the essentials read the host ``~/.kiro``; under a relocated ``KIRO_HOME`` the
+    two differ, so this answers False and the essentials keep their copy. Drop
+    the check once the essentials read the Kiro home's tree.
+    """
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
+    from kiro_crew.config.paths import kiro_home
+
+    backend = backend_of_provider_label(provider_type)
+    if backend is None or not capabilities_for(backend).loads_steering_natively:
+        return False
+    return os.path.realpath(kiro_home()) == os.path.realpath(Path.home() / ".kiro")
+
+
+def essential_envelope_cap(allowance: int = 0) -> int:
+    """The member essentials ceiling, including generated prompt text."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    return ctx.ESSENTIAL_MAX_CHARS + allowance
 
 
 def _essential_part_cost(source: str, body: str) -> int:
@@ -52,6 +83,7 @@ def _fit_folder_steering_into_envelope(
     *,
     identity: str,
     owner: str,
+    allowance: int = 0,
 ) -> list[tuple[str, str]]:
     """The prefix of *folder_docs* that fits the essentials envelope beside *documents*.
 
@@ -66,10 +98,11 @@ def _fit_folder_steering_into_envelope(
     (``FOLDER_STEERING_OMISSION_SOURCE``) states the counts, and fitted
     documents are given back from the tail until it fits, so the notice is the
     last thing to go. If even a minimal notice does not fit, the turn gets no
-    folder steering, logged at warning.
+    folder steering, logged at warning. *allowance* is ``render_essentials``'s.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
+    cap = essential_envelope_cap(allowance)
     if isinstance(folder_docs, ctx.SteeringCollection):
         candidates = folder_docs.documents
         ceilings = folder_docs.omissions
@@ -77,7 +110,7 @@ def _fit_folder_steering_into_envelope(
         candidates = folder_docs
         ceilings = []
     try:
-        used = len(ctx.render_essentials(documents, identity=identity))
+        used = len(ctx.render_essentials(documents, identity=identity, allowance=allowance))
     except ctx.MemberEssentialContextError:
         # The member's own essentials already exceed the envelope; the caller's
         # render raises with its own diagnostic. Folder steering adds nothing.
@@ -94,7 +127,7 @@ def _fit_folder_steering_into_envelope(
         # scrubbed spelling is what the envelope carries.
         source = _markers._scrub_member_payload(source)
         cost = _essential_part_cost(source, body)
-        if used + cost > ctx.ESSENTIAL_MAX_CHARS:
+        if used + cost > cap:
             break
         used += cost
         fitted.append((source, body))
@@ -112,7 +145,7 @@ def _fit_folder_steering_into_envelope(
             "cap",
             omitted=dropped,
             total=len(candidates),
-            budget_chars=ctx.ESSENTIAL_MAX_CHARS,
+            budget_chars=cap,
         )
         lines = [ctx.render_omission_notice(omission) for omission in ceilings]
         if dropped:
@@ -126,7 +159,7 @@ def _fit_folder_steering_into_envelope(
         # renderer enforces only characters. So the notice alone may take ONE
         # slot past ``count_room``, or a full member would lose folder steering
         # without a trace.
-        if used + _essential_part_cost(*notice) <= ctx.ESSENTIAL_MAX_CHARS:
+        if used + _essential_part_cost(*notice) <= cap:
             logger.debug(
                 "folder steering truncated for member %s: %d of %d documents fit the envelope",
                 owner,
@@ -143,7 +176,7 @@ def _fit_folder_steering_into_envelope(
                 "[FOLDER STEERING OMISSION: this folder declares steering that does not fit "
                 "beside this member's own essentials; none of it is loaded.]",
             )
-            if used + _essential_part_cost(*minimal) <= ctx.ESSENTIAL_MAX_CHARS:
+            if used + _essential_part_cost(*minimal) <= cap:
                 logger.warning(
                     "folder steering omitted entirely for member %s: only the minimal notice fits",
                     owner,
@@ -159,7 +192,12 @@ def _fit_folder_steering_into_envelope(
 
 
 def _fit_member_guides_into_envelope(
-    documents: list[tuple[str, str]], guides: frozenset[str], *, identity: str, owner: str
+    documents: list[tuple[str, str]],
+    guides: frozenset[str],
+    *,
+    identity: str,
+    owner: str,
+    allowance: int = 0,
 ) -> tuple[list[tuple[str, str]], int]:
     """``(documents, guides left out)`` so an over-budget envelope renders, not refuses.
 
@@ -171,14 +209,15 @@ def _fit_member_guides_into_envelope(
     that is all that fits. A fitting envelope is returned unchanged. A core that
     does not fit beside even the short notice is returned as is, so
     ``render_essentials`` refuses it with its own diagnostic. Nothing is read
-    here: a source the readers refused has already raised.
+    here: a source the readers refused has already raised. *allowance* is
+    ``render_essentials``'s.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import ESSENTIAL_OMISSION_SOURCE
 
-    cap = ctx.ESSENTIAL_MAX_CHARS
+    cap = essential_envelope_cap(allowance)
     try:
-        used = len(ctx.render_essentials([], identity=identity))
+        used = len(ctx.render_essentials([], identity=identity, allowance=allowance))
     except ctx.MemberEssentialContextError:
         return documents, 0  # the identity alone overflows; the caller's render refuses
     costs = [_essential_part_cost(*document) for document in documents]
@@ -311,11 +350,6 @@ _MEMBER_HOW_YOU_WORK = _MEMBER_HOW_YOU_WORK_COMMON + _MEMBER_BRIEFING_ITEM + _ME
 #: the ``kirocrew-mate`` tools (:func:`member_mate_tools.binding_has_mate_tools`).
 _MATE_TOOLS_IDENTITY = _prompt("conductor.mate_tools_identity")
 
-#: The same sentence while the crewmate's Dynamic capabilities preview is off
-#: (``kiro_crew.crewmate_dynamic_capabilities``): no find_capabilities or
-#: request_capabilities, and a worker's gap goes to the user as one line.
-_MATE_TOOLS_IDENTITY_MANUAL = _prompt("conductor.mate_tools_identity_manual")
-
 #: The same sentence for a crewmate whose sessions do not load those tools: the
 #: user makes each of these changes on the crewmate's own pages.
 _NO_MATE_TOOLS_IDENTITY = _prompt("conductor.no_mate_tools_identity")
@@ -363,10 +397,15 @@ def member_soul(member: str, *, member_is_id: bool) -> tuple[str, bool]:
     if not member:
         return "", False
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
     from kiro_crew.members import read_member_soul
 
     try:
-        slug, name, _crew = _resolve_member(ctx.KiroCrewConfig.load(), member, strict=member_is_id)
+        slug, name, _crew = _resolve_member(
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
+            member,
+            strict=member_is_id,
+        )
     except (ctx.MemberSlugError, ValueError):
         return "", False
     text, voice = read_member_soul(slug, name)
@@ -386,6 +425,10 @@ def build_member_section(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     soul_override: tuple[str, bool] | None = None,
+    dashboard_state: Any = None,
+    crew_text_out: list[str] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -393,6 +436,18 @@ def build_member_section(
     ``[DASHBOARD]`` block after it, exactly as they sit in the section, so a
     delivery can acknowledge them apart from the rest: both change on their own,
     the briefing on an edit and the block on every ``dashboard_save``.
+
+    ``crew_text_out``, when given, receives each piece of Kiro Crew's own text
+    the identity carries (the Slack seat's brief), so the essentials cap can
+    count it on top as it counts a conductor's charter.
+
+    ``own_library`` is ``mate_worker.is_told_of_own_library`` for the turn: false when its
+    documents go to the Global library, and for a delegate on another template.
+    ``own_worker`` is ``mate_worker.is_own_worker_execution`` for the turn.
+
+    ``dashboard_state`` is the dashboard's state (``ContextBuilder.dashboard_state``),
+    handed to the ``[DASHBOARD]`` block so it reads the session folds of the unit
+    the Dashboard tab draws; ``None`` reads the slot's newest unit.
 
     Layer ownership (precedence is the injection order — earlier outranks
     later — with ONE stated exception: layer 3's header explicitly claims
@@ -452,9 +507,10 @@ def build_member_section(
     which chat paths already run off-loop.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
 
     try:
-        cfg = ctx.KiroCrewConfig.load()
+        cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         slug, member, crew = _resolve_member(cfg, member, strict=strict)
     except (ctx.MemberSlugError, ValueError):
         if strict:
@@ -537,20 +593,20 @@ def build_member_section(
         # ordinary chat, a cron turn or a delegate on this member's store is
         # not that thread, so the sentence goes with the desk layers.
         identity.append(_prompt("conductor.dm_thread"))
+        # A Slack grant delivers into this thread, and only a tool call answers on
+        # Slack: said once here, where a compaction re-injects it.
+        from kiro_crew.channel_host.bot_grant import slack_chat_brief
+
+        slack_brief = slack_chat_brief(crew_key)
+        if slack_brief:
+            identity.append(slack_brief)
+            if crew_text_out is not None:
+                crew_text_out.append(slack_brief)
         # The member's own record, named here so the model knows the tools exist
         # (Tool Search defers their schemas): what is its to change at once and
         # what is the user's to grant through a card. Only when its sessions
         # actually load them: a spec without the server gets the pages instead.
-        from kiro_crew import crewmate_dynamic_capabilities
-
-        # This crewmate's own Dynamic capabilities preview, off by default.
-        manual = crewmate_dynamic_capabilities.restricted_for(member)
-        if not has_mate_tools:
-            mate_tools_identity = _NO_MATE_TOOLS_IDENTITY
-        elif manual:
-            mate_tools_identity = _MATE_TOOLS_IDENTITY_MANUAL
-        else:
-            mate_tools_identity = _MATE_TOOLS_IDENTITY
+        mate_tools_identity = _MATE_TOOLS_IDENTITY if has_mate_tools else _NO_MATE_TOOLS_IDENTITY
         # The ledger tools are named only where this chat's spec mounts them
         # (``member_mate_tools.binding_ledger_off_reason``) AND the operating-mode
         # block is taught: its sentence is about tasks handed to workers, which a turn
@@ -603,18 +659,14 @@ def build_member_section(
         if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
             parts.append(_prompt("conductor.pinned_memory_item"))
         # Every crewmate-only concept and tool, named once in one compact block.
-        # Its worker line names request_capabilities only while this crewmate's
-        # Dynamic capabilities preview is on
-        # (``kiro_crew.crewmate_dynamic_capabilities``).
-        from kiro_crew import crewmate_dynamic_capabilities
-
-        parts.append(
-            _prompt(
-                "conductor.crew_log_section_manual"
-                if crewmate_dynamic_capabilities.restricted_for(member)
-                else "conductor.crew_log_section"
-            )
-        )
+        parts.append(_prompt("conductor.crew_log_section"))
+    # Only a Bot with a member id has a knowledge library of its own; without one
+    # its documents go to the Global library, so it is told nothing of this.
+    row_member_id = getattr(crew, "member_id", "")
+    if own_library and row_member_id:
+        parts.append(_prompt("worker.knowledge" if own_worker else "conductor.knowledge_item"))
+        if crew_text_out is not None:
+            crew_text_out.append(parts[-1])
     if rules:
         # The header names what it outranks. Without the protocol layer there
         # is no "working protocol above" to name, so that clause goes with it.
@@ -671,7 +723,7 @@ def build_member_section(
         # is paid for on every build.
         from kiro_crew import dashboard_agentic
 
-        dashboard = dashboard_agentic.turn_block(slug, member)
+        dashboard = dashboard_agentic.turn_block(slug, member, state=dashboard_state)
         if dashboard:
             parts.append("\n\n" + dashboard)
             if volatile_from is None:
@@ -706,7 +758,10 @@ def build_v2_essentials(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     loads_project_memory: bool = False,
+    user_memory_loaded: frozenset[str] = frozenset(),
     soul_override: tuple[str, bool] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
@@ -738,7 +793,9 @@ def build_v2_essentials(
     the project's memory files (``LLMProvider.loads_project_memory``). With
     ``provider_type`` it decides whether the harness reads ``<project>/AGENTS.md``
     itself, the same answer the steering load takes, and the snapshot then leaves
-    that file out.
+    that file out. ``user_memory_loaded`` names the user's own memory files
+    Claude Code loaded (``LLMProvider.user_memory_loaded``): a guide that is one of them
+    is left out, a core document never is.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import (
@@ -769,6 +826,7 @@ def build_v2_essentials(
         context_groups, _inclusion.CONTEXT_GROUP_PROJECT
     )
     briefing: list[str] = []
+    crew_text: list[str] = []
     identity = builder._build_member_section(
         owner,
         strict=True,
@@ -777,6 +835,9 @@ def build_v2_essentials(
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing,
         soul_override=soul_override,
+        crew_text_out=crew_text,
+        own_library=own_library,
+        own_worker=own_worker,
     )
     # A validation pass measures the largest envelope any harness can build,
     # so it keeps inheritance and never reads kiro-cli's opt-out. On a normal
@@ -791,6 +852,14 @@ def build_v2_essentials(
         and ctx.label_inherits_kiro_defaults(provider_type)
     ):
         inherits_default_resources = ctx.member_inherits_default_resources(project)
+    # A harness that loads the global steering tree itself would get it twice
+    # if the snapshot sent it too. A validation pass keeps it, as it keeps
+    # inheritance.
+    loads_global_steering = (
+        profile_overrides is None
+        and include_project
+        and harness_loads_global_steering(provider_type)
+    )
     # A validation pass keeps the file, as it keeps inheritance.
     reads_agents_md = (
         profile_overrides is None
@@ -803,6 +872,9 @@ def build_v2_essentials(
     # profile anchors and recall note appended below) is never left out; every
     # other document the readers return is a guide the fit below may drop whole.
     core_sources: set[str] = set()
+    # A prompt Kiro Crew writes for its own agent (a conductor's charter) is not
+    # the user's to trim, so it rides on top of the cap the rest shares.
+    generated_sources: set[str] = set()
     # A Bot with a Soul of its own has it in its member section, so the folder's
     # SOUL.md (shared by every Bot working there) is left out for it.
     project_soul = not (
@@ -817,7 +889,9 @@ def build_v2_essentials(
         include_project=include_project,
         inherits_default_resources=inherits_default_resources,
         harness_reads_agents_md=reads_agents_md,
+        harness_loads_global_steering=loads_global_steering,
         core_sources_out=core_sources,
+        generated_sources_out=generated_sources,
         template_dir=template_dir,
         project_soul=project_soul,
     )
@@ -832,7 +906,9 @@ def build_v2_essentials(
             include_project=include_project,
             inherits_default_resources=inherits_default_resources,
             harness_reads_agents_md=reads_agents_md,
+            harness_loads_global_steering=loads_global_steering,
             core_sources_out=core_sources,
+            generated_sources_out=generated_sources,
             template_dir=template_dir,
             project_soul=project_soul,
         ):
@@ -842,6 +918,21 @@ def build_v2_essentials(
                 )
             sources[source] = body
         documents = list(sources.items())
+    # A guide Claude Code loads itself from ``~/.claude/rules`` would reach
+    # the member twice. A validation pass keeps it, as it keeps inheritance.
+    if profile_overrides is None and include_project:
+        from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
+        harness_loaded = _agent_spec.claude_loaded_user_files(
+            provider_type, project, user_memory_loaded=user_memory_loaded
+        )
+        documents = [
+            (source, body)
+            for source, body in documents
+            if source in core_sources
+            or not os.path.isabs(source)
+            or strip_extended_length_prefix(Path(source).resolve()) not in harness_loaded
+        ]
     # Folder steering rides INSIDE the member's essentials envelope, after the
     # template/project documents (which keep precedence) and before the memory
     # files; the native envelope keeps their bodies (none is host-native). The
@@ -904,16 +995,25 @@ def build_v2_essentials(
     # Guides first, then folder steering into what is left. Every guide
     # sits before ``folder_insert_at`` and the notice is appended last, so the
     # insertion point moves back by exactly the number left out.
+    allowance = sum(
+        _essential_part_cost(source, body)
+        for source, body in documents
+        if source in generated_sources
+    )
+    # Kiro Crew's own text in the identity (the Slack seat's brief) is not the
+    # user's: it rides on top of the cap too, so a grant never fails the desk.
+    # Measured from what the identity build inserted, never looked up again.
+    allowance += sum(len(ctx._neutralize_structural_markers(text)) + 1 for text in crew_text)
     documents, left_out = _fit_member_guides_into_envelope(
-        documents, guide_sources, identity=identity, owner=owner
+        documents, guide_sources, identity=identity, owner=owner, allowance=allowance
     )
     folder_insert_at -= left_out
     if folder_docs:
         fitted = _fit_folder_steering_into_envelope(
-            documents, folder_docs, identity=identity, owner=owner
+            documents, folder_docs, identity=identity, owner=owner, allowance=allowance
         )
         documents[folder_insert_at:folder_insert_at] = fitted
-    envelope = render_essentials(documents, identity=identity)
+    envelope = render_essentials(documents, identity=identity, allowance=allowance)
     if briefing_out is not None and briefing:
         # Neutralized as render_essentials neutralizes the identity around it.
         briefing_out.append(ctx._neutralize_structural_markers(briefing[0]))
@@ -931,6 +1031,7 @@ def build_v2_essentials(
                     for source, body in documents
                 ],
                 identity=identity,
+                allowance=allowance,
             )
         )
     return envelope
@@ -962,6 +1063,39 @@ def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
     if ledger:
         block += ledger_rules_block("conductor.patrol")
     return block
+
+
+def operating_mode_part(
+    cfg: Any,
+    *,
+    mode: str,
+    session_key: str | None,
+    dispatch_mounted: bool | None,
+    agent_label: str,
+) -> str:
+    """:func:`operating_mode_block` for a turn that carries it, or ``""``.
+
+    One gate for both turns that do: the session start, and the first turn after a
+    compaction, which drops the block with the rest of the session start. A member's
+    pinned DM slot gets it while its session holds the dispatch tools
+    (``member_gates._member_dispatch_held``).
+
+    A crewmate's chat runs on the shared conductor template, so *agent_label* names
+    that template. The block must name the crewmate, by the same name its
+    ``[MEMBER IDENTITY]`` block uses: the config key, not the slug-like ``member_id``.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.crewmate_harness import crewmate_for_session
+    from kiro_crew.member_mate_tools import binding_has_ledger_tools
+    from kiro_crew.members import DM_SLOT_MODE
+
+    if mode != DM_SLOT_MODE:
+        return ""
+    crewmate = crewmate_for_session(cfg, session_key)
+    if not ctx._member_dispatch_held(dispatch_mounted, cfg, crewmate):
+        return ""
+    ledger = binding_has_ledger_tools(cfg.agents.get(crewmate))
+    return operating_mode_block(crewmate or agent_label, ledger=ledger)
 
 
 def ledger_rules_block(key: str) -> str:

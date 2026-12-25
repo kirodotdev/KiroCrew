@@ -97,6 +97,35 @@ describe('crew webhook pane — lists only this crew\'s bindings', () => {
     await waitFor(() => expect(screen.getByText('Poller')).toBeInTheDocument())
   })
 
+  it('lists a token pinned to another agent once a hook is registered on this crew\'s memory', async () => {
+    // A token pinned to any agent can deliver to the hook, and that turn runs on
+    // the store the registration recorded. A V1 store keeps the bare hook id.
+    mockApi.webhooks.mockResolvedValue(view(
+      [token({ label: 'Deploy bot', agent: 'deploy' })],
+      { contexts: [{ hook_id: 'review-pr-123', store_id: 'radar' }] },
+    ))
+    renderPane({ name: 'radar', kiro_agent: 'kirocrew', memory_store: 'radar' })
+    await waitFor(() => expect(screen.getByText('Deploy bot')).toBeInTheDocument())
+  })
+
+  it('does not list it for a hook registered on another crew\'s memory, whatever its id says', async () => {
+    mockApi.webhooks.mockResolvedValue(view(
+      [token({ label: 'Deploy bot', agent: 'deploy' })],
+      { contexts: [{ hook_id: 'radar:review-pr-123', store_id: 'radarx' }] },
+    ))
+    renderPane({ name: 'radar', kiro_agent: 'kirocrew', memory_store: 'radar' })
+    await waitFor(() => expect(screen.getByTestId('crew-webhook-empty')).toBeInTheDocument())
+  })
+
+  it('does not list it for a crew on the shared memory when a Global chat registered a hook', async () => {
+    mockApi.webhooks.mockResolvedValue(view(
+      [token({ label: 'Deploy bot', agent: 'deploy' })],
+      { contexts: [{ hook_id: 'review-pr-123', store_id: 'default' }] },
+    ))
+    renderPane()
+    await waitFor(() => expect(screen.getByTestId('crew-webhook-empty')).toBeInTheDocument())
+  })
+
   it('lists a token pinned to the declared name a file-name binding runs', async () => {
     // An older row stores the template's file name; dispatch runs the name the
     // file declares, which is the crew's own name here and what the token pins.

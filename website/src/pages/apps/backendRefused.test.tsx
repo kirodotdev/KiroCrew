@@ -68,6 +68,7 @@ describe('backendRefusedNotice', () => {
 const WARN_ON = 'pages.appsPage.action_warnings_enabled'
 const WARN_GONE = 'pages.appsPage.action_warnings_uninstalled'
 const WARN_OFF = 'pages.appsPage.action_warnings_disabled'
+const WARN_UPDATED = 'pages.appsPage.action_warnings_updated'
 
 describe('appActionNotice', () => {
   it('says which action landed, then names the gateway warnings', () => {
@@ -130,6 +131,17 @@ describe('useAppUpdates — a refused backend is a warning', () => {
 
     expect(setSuccess).not.toHaveBeenCalled()
     expect(setError).toHaveBeenLastCalledWith(`${KEY} ${JSON.stringify({ name: 'Docs', reason: REASON })}`)
+  })
+
+  it('a Sync whose gateway names a cron entry it did not schedule reports it through setError', async () => {
+    const warning = "cron 'notes/tick' was not scheduled: Script file not found: scripts/tick.py"
+    apiUpdateApp.mockResolvedValueOnce({ ok: true, warnings: [warning] })
+    const { result, setError, setSuccess } = setupUpdates(false)
+
+    await act(async () => { await result.current.runUpdate('notes') })
+
+    expect(setSuccess).not.toHaveBeenCalled()
+    expect(setError).toHaveBeenLastCalledWith(`${WARN_UPDATED} ${JSON.stringify({ name: 'Notes', warnings: warning })}`)
   })
 
   it('an update without a refusal still reports success', async () => {

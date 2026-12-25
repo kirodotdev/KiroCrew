@@ -148,13 +148,6 @@ GET /api/apps/aws-control/shares
 POST /api/apps/aws-control/shares/{id}/forget
 GET /api/apps/blob
 * /api/apps/deploy-web/{tail}
-POST /api/apps/dev-fleet/create-release-worktree
-POST /api/apps/dev-fleet/pod-token
-POST /api/apps/dev-fleet/pod/down
-GET /api/apps/dev-fleet/pod/list
-POST /api/apps/dev-fleet/pod/restart
-GET /api/apps/dev-fleet/pod/status
-POST /api/apps/dev-fleet/pod/up
 POST /api/apps/install
 POST /api/apps/market/install
 POST /api/apps/market/install/confirm

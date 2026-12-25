@@ -7,7 +7,9 @@ import { useWindowWidth } from '../../../hooks/useWindowWidth'
 import { useRailWidth } from '../../../hooks/useRailWidth'
 import { openActivityToTab, openActivityPanel, truncateAfterIndex, appendMessage, replaceMessages, toggleActivity } from '../../../store/chatSlice'
 import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../../lib/panelToggleShortcuts'
+import { useSafeAreaSideX } from '../../../lib/safeAreaSideX'
 import { usePanelTerminalsPending } from '../../../hooks/usePanelTabs'
+import type { SideTerminalAsk } from '../SidePanel'
 import { useSelectionQuoteAsk } from '../../../chat-core/composer/selectionActions'
 import { api, type PlanStepInput } from '../../../api/client'
 import { safeSetItem } from '../../../utils/safeStorage'
@@ -119,6 +121,8 @@ export function useMessageActions({
   const handleEditResend = useCallback((index: number, ts: string, newContent: string): boolean | void => {
     if (!activeSlot || slotRunning || activeSlotRemoteBound) return false
     const snapshot = [...messagesRef.current]
+    // The edited row's own id, never a guess: a just-sent row has none yet.
+    const mid = snapshot[index]?.ts === ts ? snapshot[index].meta?.mid : undefined
     dispatch(truncateAfterIndex(index))
     dispatch(appendMessage({ role: 'user', content: newContent, cls: '', ts: new Date().toISOString() }))
     announceSent?.(newContent)
@@ -142,7 +146,7 @@ export function useMessageActions({
       dispatch(replaceMessages(snapshot))
       // Name the server's reason, or the restored edit reads as a lost click.
       showRefusedPress('edit_resend', e)
-    })
+    }, typeof mid === 'string' ? mid : undefined)
   }, [activeSlot, slotRunning, activeSlotRemoteBound, messagesRef, store, dispatch, setRegenerating, showRefusedPress, announceSent])
 
   // ⌘↑ / Ctrl+Up: open the LAST user message in the existing
@@ -256,13 +260,14 @@ export function useMessageActions({
   //    shrinks when the panel opens, which would oscillate beside <-> fill.
   const railWidth = useRailWidth()
   const winW = useWindowWidth()
+  const insetX = useSafeAreaSideX()
   // sidebarWidth is the width ChatSidebar reports its root paints at, already
   // held to this view and this window (see sidebarPaintWidth); the stored
   // preference stays with the sidebar for a wider window or for board view.
   // The embed chat frame and the pop-out session window mount no sidebar, so the
   // shared stored width takes no room from their row. A companion chat keeps it:
   // in the main window that chrome is really beside it.
-  const effectiveSidebarWidth = embedChatFrame ? 0 : clampSidebarWidth({ stored: sidebarWidth, winW, railW: railWidth })
+  const effectiveSidebarWidth = embedChatFrame ? 0 : clampSidebarWidth({ stored: sidebarWidth, winW: winW - insetX, railW: railWidth })
   const toggleAct = useCallback(() => {
     // Opening with no tabs shows the empty-state launcher grid (no seeded
     // default view) -- the user picks what to open.
@@ -276,21 +281,29 @@ export function useMessageActions({
     window.addEventListener('toggle-activity-panel', h)
     return () => window.removeEventListener('toggle-activity-panel', h)
   }, [toggleAct])
-  // A closed panel only reveals an existing, restored terminal. A ready,
-  // visible SidePanel handles focusing or creating a terminal itself.
+  // A closed panel reveals an existing, restored terminal. With none, it cannot
+  // start one (the chat's placement is unread here), so it asks the chat page's
+  // SidePanel to answer this press for this chat at its first ready moment;
+  // each press is a new ask, answered once.
+  // Closing the panel drops the ask. A ready, visible SidePanel handles focusing
+  // or creating a terminal itself.
   const terminalsPending = usePanelTerminalsPending()
+  const [sideTerminalAsk, setSideTerminalAsk] = useState<SideTerminalAsk | null>(null)
+  const dropSideTerminalAsk = useCallback(() => setSideTerminalAsk(null), [])
+  useEffect(() => { if (!activityOpen) setSideTerminalAsk(null) }, [activityOpen])
   useEffect(() => {
     if (activityOpen) return
     const h = () => {
       if (!terminalsPending) {
         const last = tabsCtl.tabs.filter(t => t.kind === 'terminal').at(-1)
         if (last) tabsCtl.setActive(last.id)
+        else if (activeSlot) setSideTerminalAsk({ slot: activeSlot })
       }
       dispatch(openActivityPanel())
     }
     window.addEventListener(TOGGLE_SIDE_TERMINAL_EVENT, h)
     return () => window.removeEventListener(TOGGLE_SIDE_TERMINAL_EVENT, h)
-  }, [activityOpen, terminalsPending, tabsCtl, dispatch])
+  }, [activityOpen, terminalsPending, tabsCtl, activeSlot, dispatch])
   // Bridge explicit view requests (e.g. the /side slash command dispatches
   // openActivityToTab('side')) into the tab model.
   const activityTab = useAppSelector(s => s.chat.activityTab)
@@ -329,6 +342,6 @@ export function useMessageActions({
   }, [planTaskId, navigate, showActionError])
   return {
     handleEditResend, editLast, setEditLast, editSeqRef, farmPassRef, handleEditConsumed, renderUserContentCb, lastRole, streamTick, transcriptHot, railWidth, winW,
-    effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan,
+    effectiveSidebarWidth, toggleAct, handleSpeak, handleApplyPlan, sideTerminalAsk, dropSideTerminalAsk,
   }
 }

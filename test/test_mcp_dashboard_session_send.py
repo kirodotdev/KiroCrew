@@ -102,6 +102,28 @@ class TestOutcomeReports:
         assert "pending-steer" in out
         assert "Queued" not in out and "Steered" not in out
 
+    def test_a_held_steer_reply_names_the_unconfirmed_ending(self) -> None:
+        """A held steer can also end ``unconfirmed``: neither delivered nor queued.
+        A reply that only says "do not re-send it" leaves the sender waiting on a
+        steer that will never run."""
+        out, _ = _send(
+            {"target": "chat-2", "message": "stop that", "steer": True},
+            {
+                "ok": True,
+                "target": "chat-2",
+                "started": False,
+                "steered": False,
+                "pending_steer": True,
+                "steer_id": "abc",
+                "steer_state": "pending-steer",
+            },
+        )
+        assert "Do not re-send it while it reads pending-steer, delivered or queued." in out
+        assert "unconfirmed@<time>" in out
+        assert "it may not have run and it is not queued" in out
+        assert "session_read_message" in out
+        assert "send it again if the target did not act on it" in out
+
     def test_a_re_sent_steer_still_on_its_way_is_reported_as_such(self) -> None:
         out, _ = _send(
             {"target": "chat-2", "message": "stop that", "steer": True},

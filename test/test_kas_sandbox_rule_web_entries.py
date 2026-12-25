@@ -312,6 +312,8 @@ def _kas_runtime(monkeypatch, policy: str):
     rt, _, _ = _make_runtime()
     rt._can_load_session = True
     rt._acp_backend = ACP_BACKEND_KAS
+    # The start id the runtime read at spawn; a record without one is refused.
+    rt._start_time = "start-1"
     sent: list[tuple[str, dict]] = []
     users = {"name": "their-server", "command": "/usr/bin/true", "args": [], "env": []}
     crew = [_element("kirocrew-core", "tok-chat"), _element("kirocrew-cron", "tok-chat")]
@@ -484,8 +486,10 @@ async def test_a_refused_start_waits_for_the_early_pin_of_the_session_it_keeps(
         "the start the sandbox rule refused once",
     )
     assert handle.session_id == "sid-2"
-    # The refused session's effort does not count for the session the start keeps.
-    assert provider._start_effort_applied is False
+    # The refused session's effort does not count for the session the start keeps: the
+    # live session's own task holds the start's effort, and pushes it below.
+    assert slot.task is handle.start_pin_task and not slot.task.done()
+    assert provider._start_effort_applied is True
     finish = asyncio.ensure_future(kas_start_pin.finish_early_pin(slot))
     try:
         await async_wait_until(

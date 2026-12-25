@@ -61,16 +61,18 @@ class TestComponentJsonIsValidatedBeforeInstall:
         assert "crons.json" in out and "could not be read as JSON" in out, out
         assert not (home / _CRONS_FILE).exists()
 
-    def test_a_byte_order_mark_is_refused_where_the_reader_keeps_it(self, home, tmp_path, capsys):
-        """The cron store's file reader parses the decoded text as is: a marked file is no jobs."""
+    def test_a_byte_order_mark_restores_because_the_scheduler_loads_it(
+        self, home, tmp_path, capsys
+    ):
+        """The scheduler parses the store's bytes (``decode_store``), mark and all."""
         bundle = _bundle(tmp_path, b'\xef\xbb\xbf{"jobs": []}', name="bom")
         rc = snap.restore_main(
             [str(bundle), "--mode", "replace", "--force", "--components", "crons"]
+            + unpinnable_argv()
         )
         out = capsys.readouterr().out
-        assert rc == 1, out
-        assert "could not be read as JSON" in out, out
-        assert not (home / _CRONS_FILE).exists()
+        assert rc == 0, out
+        assert (home / _CRONS_FILE).is_file()
 
     def test_a_json_array_is_refused_because_the_reader_expects_an_object(
         self, home, tmp_path, capsys

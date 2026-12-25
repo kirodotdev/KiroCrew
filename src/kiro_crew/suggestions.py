@@ -17,6 +17,7 @@ from aiohttp import web
 from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.background_failure_log import log_background_failure
 from kiro_crew.context import ContextBuilder
+from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.dashboard.chat_title import _ui_language
 from kiro_crew.history import TranscriptWithheld, is_incognito_transcript
 from kiro_crew.llm_helpers import run_bg_oneliner
@@ -174,7 +175,9 @@ def _exchange_lines(messages: list[dict], offered: set[str]) -> list[str]:
             asked = None if content.strip() in offered else content[:_EXCERPT_CHARS]
             exchanges.append((asked, ""))
         elif message.get("role") == "assistant" and exchanges:
-            exchanges[-1] = (exchanges[-1][0], content[:_EXCERPT_CHARS])
+            # A reply can quote web or tool text, so it loses forged prompt markers.
+            reply = neutralize_untrusted_text(content[:_EXCERPT_CHARS])
+            exchanges[-1] = (exchanges[-1][0], reply)
     lines: list[str] = []
     for asked, reply in exchanges[-3:]:
         if asked is not None:
@@ -286,14 +289,16 @@ def _coerce_suggestion(item: object) -> Suggestion | None:
     return {"text": text, "kind": kind if kind in SUGGESTION_KINDS else _DEFAULT_KIND}
 
 
+def _strip_markdown_fence(text: str) -> str:
+    if not text.startswith("```"):
+        return text
+    lines = text.split("\n")
+    return "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:]).strip()
+
+
 def _parse_suggestions(text: str) -> list[Suggestion]:
     """Parse LLM response into a list of {text, kind} suggestions."""
-    text = text.strip()
-    # Strip markdown fences if present
-    if text.startswith("```"):
-        lines = text.split("\n")
-        text = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
-        text = text.strip()
+    text = _strip_markdown_fence(text.strip())
 
     try:
         result = json.loads(text)

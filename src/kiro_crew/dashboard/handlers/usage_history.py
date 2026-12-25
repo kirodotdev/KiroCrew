@@ -14,6 +14,7 @@ from collections import Counter
 from typing import Any
 
 from kiro_crew import model_registry
+from kiro_crew import usage_rows as _usage_rows
 from kiro_crew.dashboard.handlers.usage_spend import _finite_number
 from kiro_crew.dashboard.handlers.usage_store import (
     _parse_row_day,
@@ -36,10 +37,11 @@ _TOKEN_CACHE_KEY: tuple[tuple[str, float, int], ...] | None = None
 _TOKEN_CACHE_TS: float = 0.0
 
 
-_TOKEN_CACHE_TTL = 120  # 2 min
+_TOKEN_CACHE_TTL = 2 * 60
 
 
-_TOKEN_HISTORY_DAYS = 30
+#: The shard retention window, the one ``kirocrew usage`` and the spend chart read.
+_TOKEN_HISTORY_DAYS = _usage_rows.WINDOW_DAYS
 
 
 def _parse_token_history() -> dict[str, Any]:
@@ -134,13 +136,19 @@ def _parse_token_history() -> dict[str, Any]:
                     daily_cache_create[day] += cc
                     daily_cache_read[day] += cr
                     daily_cost[day] = daily_cost.get(day, 0.0) + cost
-                    provider = obj.get("provider", "")
+                    # A name that is not a string (a number, a list, an object) reads
+                    # as a missing one: grouping by it would raise on the set add or
+                    # the sort below.
+                    provider = obj.get("provider")
+                    provider = provider if isinstance(provider, str) else ""
+                    stored_model = obj.get("model")
+                    stored_model = stored_model if isinstance(stored_model, str) else ""
                     # Per-model aggregation. For claude_code records, canonicalize
                     # the stored model string so pre/post-migration records (raw
                     # provider id vs canonical key) aggregate into ONE bucket.
                     # canonicalize_for_provider no-ops for other providers, so
                     # opencode/kiro model namespaces are never rewritten.
-                    model = model_registry.canonicalize_for_provider(obj.get("model", ""), provider)
+                    model = model_registry.canonicalize_for_provider(stored_model, provider)
                     if model:
                         seen_models.add(model)
                         if day not in daily_models:

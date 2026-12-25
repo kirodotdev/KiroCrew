@@ -25,6 +25,7 @@ below builds a fresh one, so neither touches that cache.
 """
 
 import http.server
+import socketserver
 import threading
 import urllib.error
 import urllib.request
@@ -34,6 +35,7 @@ import pytest
 from loopback_servers import LoopbackHTTPServer
 
 from kiro_crew.loopback_http import build_loopback_opener, loopback_urlopen
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 CANARY = "canary-not-a-real-secret"
@@ -400,6 +402,53 @@ class TestTcpVerifiedUrlopen:
         assert result.code == 200
         assert isinstance(captured["conn"], _TCPVerifyHTTPConnection)
         assert seen["sock"] is fake_sock
+
+    def test_without_a_deadline_the_connection_is_the_stdlib_one(self) -> None:
+        import socket
+
+        from kiro_crew.loopback_http import _TCPVerifyHTTPConnection
+
+        conn = _TCPVerifyHTTPConnection("127.0.0.1:5476", verify_peer=None)
+        assert conn._create_connection is socket.create_connection
+
+    def test_a_deadline_ends_the_exchange_however_the_peer_paces_its_bytes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A peer that sends a byte every 29 s keeps a 30 s wait alive forever; the
+        deadline still ends the exchange, in the head as anywhere else. On the test's
+        clock, which only the peer moves."""
+        from kiro_crew import loopback_http
+
+        clock = ManualClock()
+        clock.install(monkeypatch, loopback_http)
+
+        class _Dribble(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                while self.rfile.readline() not in (b"\r\n", b""):
+                    pass
+                try:
+                    for byte in b"HTTP/1.1 200 OK\r\nX-Paced: " + b"a" * 2_000:
+                        self.wfile.write(bytes([byte]))
+                        clock.advance(29)
+                except OSError:
+                    return  # the client hung up at its deadline
+
+        server = socketserver.TCPServer(("127.0.0.1", 0), _Dribble)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/api/token/local"
+            with pytest.raises(TimeoutError, match="ran past its deadline"):
+                loopback_http.tcp_verified_urlopen(
+                    urllib.request.Request(url),
+                    30,
+                    deadline=clock.monotonic() + 60,  # flake-ok: a manual-clock instant
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(FALLBACK_TIMEOUT_SECS)
+        assert not thread.is_alive()
 
 
 def _loopback_senders(socket_path):

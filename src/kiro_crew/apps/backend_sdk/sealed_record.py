@@ -9,11 +9,10 @@ sandbox would fail on the seal.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from kiro_crew.apps import sealed_record_sdk
-from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV
+from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV, spawned_app_name
 
 __all__ = ["SealedRecordUnreadable", "read_sealed_record"]
 
@@ -36,7 +35,7 @@ def read_sealed_record(app_name: str | None = None) -> dict[str, Any] | None:
     an error reading it); treat that as "cannot trust it", never as "no record". It
     blocks on the filesystem: call it off the event loop.
     """
-    own = os.environ.get(APP_NAME_ENV, "").strip()
+    own = spawned_app_name()
     if not own:
         raise LookupError(
             f"no app name: read_sealed_record is for a backend the gateway spawned (it "

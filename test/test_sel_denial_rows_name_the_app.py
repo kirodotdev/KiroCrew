@@ -74,6 +74,7 @@ GATE_MODULES = (
     "dashboard/handlers/project_hooks_consent.py",
     "dashboard/handlers/redacted_reveal.py",
     "dashboard/handlers/secrets.py",
+    "dashboard/handlers/session_ledger.py",
     "dashboard/handlers/source_providers.py",
     "dashboard/handlers/terminal.py",
     "dashboard/messaging_api/feishu_settings.py",

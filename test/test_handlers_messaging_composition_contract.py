@@ -129,7 +129,7 @@ _BASE_NAMES = frozenset("""
         read_bounded_json read_config_text read_panel_records read_state read_tombstone
         record_panel_dismissal_outcome redact_credentials redact_exfiltration_urls
         redact_for_display rehydrate_slot_from_history_async remember_slack_options
-        run_to_completion slack_options_owner_key slot_owner_snapshot sole_direct_target
+        run_to_completion slack_options_owner_key slot_owner_snapshot owner_direct_target
         stored_folder_name subagent_event_slot validate_tool_args warm_project_agents_for_spawn
         web
     """.split())
@@ -1694,6 +1694,36 @@ def test_a_config_json_that_is_not_an_object_is_corrupt_to_the_savers(
         {"error": "config.json is corrupt"},
     )
     assert cfg.read_text(encoding="utf-8") == "[1]"
+
+
+@pytest.mark.parametrize(
+    ("channel", "body"),
+    [
+        ("slack", {"show_thinking": True}),
+        ("wecom", {"session_folder": "Team"}),
+        ("telegram", {"show_thinking": True}),
+        ("discord", {"show_thinking": True}),
+    ],
+)
+def test_a_config_json_write_failure_is_a_named_500_from_the_savers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, channel: str, body: dict
+) -> None:
+    """A read-only or full data folder answers ``config_write_failed``, not aiohttp's bare 500."""
+    import kiro_crew.config.loader as loader
+
+    def _refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(loader, "update_config_locked", _refuse)
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    assert _saver_put(monkeypatch, tmp_path, channel, body) == (
+        500,
+        {"error": "failed to write config file", "code": "config_write_failed"},
+    )
+    assert cfg.read_text(encoding="utf-8") == "{}"
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == ""
 
 
 @pytest.mark.parametrize(

@@ -69,7 +69,7 @@ class _Session:
         self.approved.append(request_id)
         return True
 
-    async def reject_tool(self, request_id):
+    async def reject_tool(self, request_id, reason: str = ""):
         self.rejected.append(request_id)
 
 

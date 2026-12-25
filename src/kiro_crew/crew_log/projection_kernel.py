@@ -147,7 +147,10 @@ def carried_state(entry: Entry, name: str, slot: str) -> "dict[str, Any] | None"
         state = json.loads(encoded)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(state, dict) or not _state_matches_fold(name, state):
+    if not isinstance(state, dict):
+        return None
+    state = {**dict(_FOLDS[name].carried_defaults), **state}
+    if not _state_matches_fold(name, state):
         return None
     return state
 

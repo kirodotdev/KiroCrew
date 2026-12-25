@@ -123,6 +123,16 @@ def _available_memory_gb(**options: Any) -> float:
     return _facade_first(host_memory, "_available_memory_gb")(**options)
 
 
+def agent_memory_total_gb() -> float:
+    """The memory agents can use in total, in GB (``host_memory.agent_memory_total_gb``)."""
+    return _facade_first(host_memory, "agent_memory_total_gb")()
+
+
+def _gateway_available_memory_gb() -> float:
+    """Available memory for work inside this process (``subagent._gateway_available_memory_gb``)."""
+    return _facade_first(host_memory, "_gateway_available_memory_gb")()
+
+
 def out_of_view_memory_pressure_file() -> Any:
     """The out-of-view memory cgroup file, or None (``subagent.out_of_view_memory_pressure_file``)."""
     return _facade_first(host_memory, "out_of_view_memory_pressure_file")()
@@ -143,9 +153,19 @@ def _agents_slice_available_gb() -> float:
     return _facade_first(host_memory, "_agents_slice_available_gb")()
 
 
+def _agents_slice_binding() -> tuple[Any, float]:
+    """The binding agents-slice level and its headroom (``subagent._agents_slice_binding``)."""
+    return _facade_first(host_memory, "_agents_slice_binding")()
+
+
 def _container_cgroup_available_gb(**options: Any) -> float:
     """The container cgroup's memory headroom in GB (``subagent._container_cgroup_available_gb``)."""
     return _facade_first(host_memory, "_container_cgroup_available_gb")(**options)
+
+
+def gateway_cgroup_levels() -> list[tuple[int, float]]:
+    """The caps on this process alone, per level (``subagent.gateway_cgroup_levels``)."""
+    return _facade_first(host_memory, "gateway_cgroup_levels")()
 
 
 def _dedicated_start_price_gb(*args: Any, **options: Any) -> float:

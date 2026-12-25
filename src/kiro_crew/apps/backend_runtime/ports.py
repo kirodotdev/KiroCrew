@@ -11,8 +11,11 @@ never by the port merely being open.
 from __future__ import annotations
 
 import logging
+import os
 import socket
+import threading
 import time
+import weakref
 from typing import Any
 
 from kiro_crew import platform_compat
@@ -21,6 +24,7 @@ from kiro_crew.apps.backend_runtime.pidfile import _proc_start_time, _read_pidfi
 from kiro_crew.apps.backend_runtime.probe import _health_probe
 from kiro_crew.apps.backend_runtime.tracking import _lock, _processes, _spawn_publication_owner
 from kiro_crew.apps.manager import get_app_manifest
+from kiro_crew.platform_compat_ancestry import process_ancestry
 
 logger = logging.getLogger(_FACADE)
 
@@ -44,6 +48,93 @@ _PORT_PROBE_TIMEOUT = 0.15  # cheap loopback gate before the costly port->PID lo
 
 
 _allocated_ports: dict[str, int] = {}  # app_name -> port
+# Every backend child this gateway spawned, Popen -> app name, from the spawn until
+# the child exits. Weakly held, so this record keeps no stopped backend's ``Popen``
+# (and its OS handle) alive. Guarded by ``_lock``. It answers only "which app's process
+# is this" for a session-less internal call, so a backend still starting or being
+# stopped keeps its app's scope; it admits nothing, and the owner-token mint never
+# reads it (see ``spawned_backend_owner``).
+_spawned_children: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
+# POSIX: root pid -> (app name, the root's start id) for the same children, kept after
+# the root exits for as long as its process group has members, so a worker that outlives
+# the root is still its app's. Guarded by ``_lock``.
+_spawned_sessions: dict[int, tuple[str, str | None]] = {}
+# Windows: root ``Popen`` -> app name for the same children, kept after the root exits
+# for as long as the Job of its cleanup tree has members. Strongly held: the ``Popen``
+# holds the process handle, so while a record exists its pid cannot be reused and names
+# no other tree in the cleanup registry. Guarded by ``_lock``.
+_spawned_job_roots: dict[Any, str] = {}
+# Held across a backend's spawn and its entry above, and by every lookup, so no
+# lookup can run between a child starting and its attribution being recorded.
+_spawn_attribution_lock = threading.Lock()
+
+
+def _prune_exited_children_locked() -> None:
+    """Drop children that have exited, releasing their handles. Caller holds ``_lock``."""
+    for proc in [p for p in _spawned_children if p.poll() is not None]:
+        del _spawned_children[proc]
+    running = {proc.pid for proc in _spawned_children}
+    for root in [r for r in _spawned_sessions if r not in running]:
+        if not _exited_root_left_workers(root):
+            del _spawned_sessions[root]
+    for proc in [p for p in _spawned_job_roots if p.poll() is not None]:
+        if _spawned_job_members(proc.pid) == []:
+            del _spawned_job_roots[proc]
+
+
+def _spawned_job_members(root: int) -> list[int] | None:
+    """The live members of the Job kept for the Windows backend *root*.
+
+    Empty when it keeps no Job (none was assigned, or its tree retired, which ends
+    every member first). None when the Job is there but could not be read.
+    """
+    members = platform_compat.windows_tree_job_member_pids(root)
+    if members is None and not platform_compat.windows_tree_keeps_job(root):
+        return []
+    return members
+
+
+def _exited_root_left_workers(root: int) -> bool:
+    """Whether the process group *root* led still has members after *root* exited.
+
+    The kernel does not reuse a pid while a group carries it, so a live process with
+    that pid means the group emptied and the pid is someone else's now.
+    """
+    return platform_compat.pgroup_exists(root) and not platform_compat.pid_exists(root)
+
+
+def _leads_recorded_session(leader: int, start_id: str | None, running: dict[int, Any]) -> bool:
+    """Whether the session *leader* names is still the recorded backend root's.
+
+    A live leader must have the root's start id: another one is a later process that was
+    given the pid. A leader with no readable start id is the root while its unreaped
+    ``Popen`` holds the pid (*running*), or once it exited and left workers.
+    """
+    now = platform_compat.get_process_start_id(leader)
+    if now is None or start_id is None:
+        return leader in running or _exited_root_left_workers(leader)
+    return now == start_id
+
+
+def _attributed_spawn(app_name: str, start: Any) -> Any:
+    """Run *start* (which spawns a backend child) and record the child for *app_name*.
+
+    The child is recorded before any attribution lookup can run, so a call it makes
+    while starting is already its app's. Exited children are pruned on each spawn,
+    so a restart releases the handles of the backends it replaced.
+    """
+    with _spawn_attribution_lock:
+        proc = start()
+        # Nothing has polled the child yet, so its pid is its own even if it exited.
+        start_id = platform_compat.get_process_start_id(proc.pid) if proc.pid > 0 else None
+        with _lock:
+            _prune_exited_children_locked()
+            _spawned_children[proc] = app_name
+            if platform_compat.IS_POSIX and proc.pid > 0:
+                _spawned_sessions[proc.pid] = (app_name, start_id)
+            elif platform_compat.IS_WINDOWS and proc.pid > 0:
+                _spawned_job_roots[proc] = app_name
+    return proc
 
 
 class PortUnavailableError(RuntimeError):
@@ -361,6 +452,80 @@ def spawned_backend_owner(pid: int) -> str | None:
     for name, root in roots:
         if _pid_is_self_or_descendant_of(pid, root):
             return str(name)
+    return None
+
+
+def spawned_child_app(pid: int) -> str | None:
+    """The app whose backend child, spawned by this gateway, owns *pid*.
+
+    Wider than :func:`spawned_backend_owner`: it also answers for a child that is
+    still starting or is being stopped, so it never mints an owner token. A call it
+    attributes is admitted only inside that app's scope. An unreaped child's pid
+    cannot be recycled, so a live entry is a process this gateway started.
+
+    Matched by the whole chain of *pid*'s parents (:func:`process_ancestry`), however
+    long: one of them is the backend's root or, on POSIX, *pid* or one of them is still in
+    the OS session that root led, also after the root itself exited. On Windows also by
+    the Job the backend's cleanup tree keeps.
+
+    Two limits of naming a process by its parents, where this answers None:
+
+    * a detached worker: neither its chain of parents nor the session of any process in
+      that chain leads to a backend. On POSIX the backend's session also stops counting
+      once the root exited and left its process group empty. On Windows the worker broke
+      away from the Job, or its backend was given none, and then lost a parent (or the
+      clock was set back between its start and its parent's);
+    * on a Linux host whose ``/proc`` is mounted with ``hidepid=``, a worker below a
+      process that runs as another user, or below a hidden one whose session leader
+      does: the readable part of the chain ends there.
+
+    Raises ``OSError`` when nothing matched and that proves nothing: a backend's Job or
+    one of *pid*'s parents could not be read, or a backend exited during the lookup.
+    *pid* may then be a backend's, so the caller must not take it for a process of no app.
+    """
+    with _spawn_attribution_lock, _lock:
+        _prune_exited_children_locked()
+        roots = {proc.pid: (proc, name) for proc, name in _spawned_children.items()}
+        sessions = dict(_spawned_sessions)
+        # Holds each ``Popen``, so its pid stays its own for the reads below.
+        job_roots = list(_spawned_job_roots.items())
+
+    def session_app(process: int) -> str | None:
+        leader = os.getsid(process) if sessions else 0
+        name, start_id = sessions.get(leader, ("", None))
+        return name if name and _leads_recorded_session(leader, start_id, roots) else None
+
+    try:
+        name = session_app(pid)
+    except (OSError, OverflowError):
+        name = None  # Exited, or not readable: the ancestry below still answers.
+    if name:
+        return name
+    unread: list[int] = []
+    for proc, name in job_roots:
+        members = _spawned_job_members(proc.pid)
+        if members is None:
+            unread.append(proc.pid)
+        elif pid in members:
+            return name
+    if pid in roots:
+        return roots[pid][1]
+    if roots or sessions:
+        # A parent that exits in between has no session to read: that raises here too.
+        chain = process_ancestry(pid)
+        found = (roots[p][1] if p in roots else session_app(p) for p in chain)
+        above = next((app for app in found if app), None)
+        # Still the same chain after its sessions are read, so none of them was read from
+        # a later process that took an exited parent's pid.
+        if process_ancestry(pid) != chain:
+            raise OSError(f"the parents of process {pid} changed while it was looked up")
+        # A backend that exits hands its workers to another parent, and its pid back.
+        if any(proc.poll() is not None for proc, _name in roots.values()):
+            raise OSError(f"an app backend exited while process {pid} was looked up")
+        if above is not None:
+            return above
+    if unread:
+        raise OSError(f"Job members unreadable for app backend root pid(s) {unread}")
     return None
 
 

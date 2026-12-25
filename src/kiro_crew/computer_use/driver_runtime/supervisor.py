@@ -479,7 +479,7 @@ class DriverSupervisor:
     def _blocked_at_launch(self, how: str, message: str = "") -> "DriverUnavailable":
         """Latch a launch the OS stopped (endpoint security software, policy) for
         this gateway's life, and return the refusal. Never retried by itself."""
-        message = message or install_mod.blocked_message(how, install_mod.current_os())
+        message = message or install_mod.blocked_message(how)
         with self._state_lock:
             self._last_error = message
             self._blocked = how

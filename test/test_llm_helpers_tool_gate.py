@@ -11,6 +11,7 @@ be dead at runtime while all of them stayed green.
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from unittest.mock import MagicMock
 
@@ -35,8 +36,9 @@ async def _no_sleep(_seconds: float) -> None:
 
 # Tripped by the always-enforced deny checks in _resolve_permission, which run
 # for every approval policy — including AUTO_APPROVE, which is what a cron with
-# approval_mode="auto" uses.
-_DENIED_TITLE = "rm -rf /"
+# approval_mode="auto" uses. A self-protection floor with no toggle, so it refuses
+# with no built-in rule turned on (every built-in ships off).
+_DENIED_TITLE = "kirocrew restart"
 _BENIGN_TITLE = "Read README.md"
 
 
@@ -814,6 +816,7 @@ async def test_read_only_policy_classifies_a_read_the_grant_also_matches():
         tool_kind="read",
         tool_name="fs_read",
         mcp_identity_trusted=True,
+        raw_tool_params={"path": os.path.abspath("README.md")},
     )
     provider = _ScriptedProvider(_permission_script(event))
 
@@ -916,6 +919,7 @@ def _read_only_event(**overrides) -> LLMEvent:
         title="Read README.md",
         request_id="r1",
         tool_kind="read",
+        raw_tool_params={"path": os.path.abspath("README.md")},
     )
     fields.update(overrides)
     return LLMEvent(**fields)
@@ -1237,3 +1241,49 @@ async def test_one_retry_retires_one_stall():
     )
 
     assert seen == [("stall", True), ("approved", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_call_frame_is_audited_as_issued_not_as_approved():
+    """The tool_call frame comes before the call's permission request, so its
+    audit row records the call, and the approver's answer is the one verdict a
+    declined call leaves."""
+    from unittest.mock import patch
+
+    import kiro_crew.sel as sel_mod
+
+    provider = _ScriptedProvider(
+        [
+            LLMEvent(kind=EVENT_TOOL_CALL, title=_BENIGN_TITLE, tool_call_id="c1"),
+            LLMEvent(
+                kind=EVENT_PERMISSION_REQUEST,
+                title=_BENIGN_TITLE,
+                request_id="r1",
+                tool_call_id="c1",
+            ),
+            LLMEvent(kind=EVENT_COMPLETE, text=""),
+        ]
+    )
+    audit = MagicMock()
+
+    async def _nobody_approves(_event) -> bool:
+        return False
+
+    # The decision row reads ``sel`` at call time; the frame row reads the
+    # ``_sel`` binding the facade mirrors into its parts.
+    with (
+        patch.object(sel_mod, "sel", lambda: audit),
+        patch.object(llm_helpers, "_sel", lambda: audit),
+    ):
+        await stream_and_collect(
+            provider,  # type: ignore[arg-type]
+            "q",
+            approval_policy=ToolApprovalPolicy.HOOK_BASED,
+            hooks=None,
+            on_tool_approval=_nobody_approves,
+            retry_transient=False,
+        )
+
+    assert provider.rejected == ["r1"]
+    outcomes = [c.kwargs.get("outcome") for c in audit.log_tool_invocation.call_args_list]
+    assert outcomes == ["invoked", "rejected"], outcomes

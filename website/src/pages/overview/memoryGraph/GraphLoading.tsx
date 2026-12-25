@@ -62,7 +62,7 @@ export function GraphBar({ progress, labelledBy, stages, className }: {
   // With no number yet the bar shows its empty track: a number usually follows
   // within a second, and a sweep segment standing right of where the fill will
   // start reads as the bar going back. Only a wait that has had no number for
-  // SWEEP_AFTER_MS (an older gateway, Windows, a child that never reports) sweeps.
+  // SWEEP_AFTER_MS (an older gateway, a child that never reports) sweeps.
   const [sweeping, setSweeping] = useState(false)
   useEffect(() => {
     if (value !== null) return

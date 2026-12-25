@@ -23,7 +23,7 @@ from knowledge_bundle_ownership_helpers import (  # noqa: F401 -- fixtures are r
 )
 
 from kiro_crew.dashboard.handlers.knowledge import _validate_knowledge_bundle
-from kiro_crew.knowledge.store import BUNDLE_STATE_KEY_COL, KnowledgeBundleError
+from kiro_crew.knowledge.store import BUNDLE_STATE_KEY_COL, NOT_IN_BUNDLE, KnowledgeBundleError
 
 
 class TestStateTextMustBeBindable:
@@ -362,7 +362,7 @@ class TestAnUndeclaredSourceReferenceIsRefused:
                 }
             ],
         }
-        with pytest.raises(KnowledgeBundleError, match="items.source_id"):
+        with pytest.raises(KnowledgeBundleError, match=NOT_IN_BUNDLE):
             importer.import_bundle(bundle)
         assert importer.db.execute("SELECT COUNT(*) AS n FROM items").fetchone()["n"] == 0
 
@@ -372,7 +372,7 @@ class TestAnUndeclaredSourceReferenceIsRefused:
                 {"id": "loc1", "item_id": "no-such-item", "source_id": "no-such-source"}
             ]
         }
-        with pytest.raises(KnowledgeBundleError, match="source_locations.source_id"):
+        with pytest.raises(KnowledgeBundleError, match=NOT_IN_BUNDLE):
             importer.import_bundle(bundle)
 
     def test_an_id_this_store_holds_is_refused_just_the_same(self, importer):
@@ -393,7 +393,7 @@ class TestAnUndeclaredSourceReferenceIsRefused:
             ]
         }
 
-        with pytest.raises(KnowledgeBundleError, match="items.source_id"):
+        with pytest.raises(KnowledgeBundleError, match=NOT_IN_BUNDLE):
             importer.import_bundle(bundle)
 
         assert (

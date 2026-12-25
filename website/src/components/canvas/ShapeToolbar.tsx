@@ -3,11 +3,12 @@
  * with the shape type, the fill and colour, the outline and its weight, and delete.
  */
 
-import { AlignCenter, AlignLeft, AlignRight, Ban, Bold, ChevronDown, Circle, Diamond, Ellipsis, Menu as LinesIcon, Slash, Square, SquareDashed, SquareSlash, StickyNote, Strikethrough, Trash2 } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, Ban, Bold, ChevronDown, Circle, Diamond, Ellipsis, Menu as LinesIcon, Slash, Square, SquareDashed, SquareSlash, StickyNote, Strikethrough, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { defaultAlign, defaultFontSize, type BorderStyle, type EmphasisStyle, type FillMode, type Shape, type ShapeKind, type StrokeWeight, type Swatch, type TextAlign } from './canvasModel'
+import { useShortcutLabels } from './canvasShortcuts'
 import { STROKE_WIDTH } from './shapeLook'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { FLOAT_SHADOW, TOOLBAR_PANEL } from './canvasPaint'
@@ -80,16 +81,17 @@ function Toggle({ on, label, title = label, onClick, children }: { on: boolean |
  */
 export function EmphasisToggles({ shapes, onEmphasis }: { shapes: Shape[]; onEmphasis: (style: EmphasisStyle, on: boolean) => void }) {
   const { t } = useTranslation()
-  const styles: { style: EmphasisStyle; label: string; icon: ReactNode }[] = [
-    { style: 'bold', label: t('components.canvas.bold'), icon: <Bold size={16} /> },
-    { style: 'strike', label: t('components.canvas.strikethrough'), icon: <Strikethrough size={16} /> },
+  const { ctrl, shiftCtrl } = useShortcutLabels()
+  const styles: { style: EmphasisStyle; label: string; keys: string; icon: ReactNode }[] = [
+    { style: 'bold', label: t('components.canvas.bold'), keys: ctrl('B'), icon: <Bold size={16} /> },
+    { style: 'strike', label: t('components.canvas.strikethrough'), keys: shiftCtrl('X'), icon: <Strikethrough size={16} /> },
   ]
   return (
     <>
-      {styles.map(({ style, label, icon }) => {
+      {styles.map(({ style, label, keys, icon }) => {
         const all = shapes.length > 0 && shapes.every(s => s[style])
         const state = all ? true : shapes.some(s => s[style]) ? 'mixed' : false
-        return <Toggle key={style} on={state} label={label} onClick={() => onEmphasis(style, !all)}>{icon}</Toggle>
+        return <Toggle key={style} on={state} label={label} title={t('components.canvas.with_shortcut', { label, keys })} onClick={() => onEmphasis(style, !all)}>{icon}</Toggle>
       })}
     </>
   )
@@ -108,12 +110,13 @@ interface Props {
   onBorderHex: (hex: string, final: boolean, fresh: boolean) => void
   onShadow: (on: boolean) => void
   onAlign: (a: TextAlign) => void
+  onTextTop: (top: boolean) => void
   onSize: (px: number) => void
   onEmphasis: (style: EmphasisStyle, on: boolean) => void
   onDelete: () => void
 }
 
-export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight, onBorder, onBorderColor, onHex, onBorderHex, onShadow, onAlign, onSize, onEmphasis, onDelete }: Props) {
+export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight, onBorder, onBorderColor, onHex, onBorderHex, onShadow, onAlign, onTextTop, onSize, onEmphasis, onDelete }: Props) {
   const { t } = useTranslation()
   const kinds: { kind: ShapeKind; label: string; icon: ReactNode }[] = [
     { kind: 'rect', label: t('components.canvas.tool_rect'), icon: <Square size={16} /> },
@@ -144,6 +147,8 @@ export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight
     ? texted[0].fontSize ?? defaultFontSize(texted[0].kind) : undefined
   const align = texted.length && texted.every(s => (s.align ?? defaultAlign(s.kind)) === (texted[0].align ?? defaultAlign(texted[0].kind)))
     ? texted[0].align ?? defaultAlign(texted[0].kind) : undefined
+  // Only a rectangle, ellipse or diamond centres its text, so only those can move it to the top.
+  const topable = texted.filter(s => s.kind === 'rect' || s.kind === 'ellipse' || s.kind === 'diamond')
   const aligns: { align: TextAlign; label: string; icon: ReactNode }[] = [
     { align: 'left', label: t('components.canvas.align_left'), icon: <AlignLeft size={16} /> },
     { align: 'center', label: t('components.canvas.align_center'), icon: <AlignCenter size={16} /> },
@@ -216,9 +221,25 @@ export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight
       {texted.length > 0 && (
         <>
           <Menu label={t('components.canvas.align')} icon={aligns.find(a => a.align === align)?.icon ?? <AlignCenter size={16} />}>
-            {close => aligns.map(a => (
-              <Item key={a.align} label={a.label} selected={align === a.align} onClick={() => { onAlign(a.align); close() }}>{a.icon}</Item>
-            ))}
+            {close => (
+              <>
+                {aligns.map(a => (
+                  <Item key={a.align} label={a.label} selected={align === a.align} onClick={() => { onAlign(a.align); close() }}>{a.icon}</Item>
+                ))}
+                {topable.length > 0 && (
+                  <>
+                    <div className="-mx-1 my-1 border-t border-border" role="separator" />
+                    <div className="px-2.5 pb-0.5 pt-1 text-[11px] font-medium uppercase tracking-wide text-muted">{t('components.canvas.vertical')}</div>
+                    <Item label={t('components.canvas.vertical_middle')} selected={topable.every(s => s.valign !== 'top')} onClick={() => { onTextTop(false); close() }}>
+                      <AlignVerticalJustifyCenter size={16} />
+                    </Item>
+                    <Item label={t('components.canvas.vertical_top')} selected={topable.every(s => s.valign === 'top')} onClick={() => { onTextTop(true); close() }}>
+                      <AlignVerticalJustifyStart size={16} />
+                    </Item>
+                  </>
+                )}
+              </>
+            )}
           </Menu>
           <TextSizeMenu size={size} onSize={onSize} />
           {rule}

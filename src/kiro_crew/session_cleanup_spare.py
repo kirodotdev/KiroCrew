@@ -16,7 +16,7 @@ Every runtime pid is read inside the pool that owns the spare
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.metrics.chat_runtime_share import record_reclaimed, record_rss_sample
@@ -57,15 +57,21 @@ def rss_limit_for(cleanup: SessionCleanup, pid: int, rss: int | None = None) -> 
     return limit
 
 
-def note_tick_sizes(sessions: list[tuple[str, int, Any]], rss_by_pid: dict[int, int]) -> None:
+def note_tick_sizes(
+    sessions: list[tuple[str, int, Any]], rss_by_pid: dict[int, int], live: Mapping[str, Any]
+) -> None:
     """Hand one RSS tick's tree sizes to the conductor's worker growth wake.
 
     rfc-resource-control.md §4.3. Here rather than in ``session_cleanup`` (at its
     line cap); the work is ``resource_pressure.note_watchdog_sizes``. Never raises.
+
+    *live* is the session registry after the tick's recycles. A session it no
+    longer holds as the same object (the tick reset it, or the key changed hands
+    in the tick's awaits) is left out: its size was a process that is gone.
     """
     from kiro_crew.notifications.resource_pressure import note_watchdog_sizes
 
-    note_watchdog_sizes(sessions, rss_by_pid)
+    note_watchdog_sizes([entry for entry in sessions if live.get(entry[0]) is entry[2]], rss_by_pid)
 
 
 def note_rss_measured(pid: int, rss: int) -> None:

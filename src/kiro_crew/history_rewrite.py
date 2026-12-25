@@ -74,7 +74,9 @@ def _streamable_head(path: Path) -> tuple[bytes, str] | None:
     """``(line 0 as bytes, as text)`` when the rows after it can be copied in chunks.
 
     None for a file that is absent, has no row after line 0, or whose line 0 is
-    not UTF-8 or holds another ``splitlines`` boundary.
+    not UTF-8 or holds another ``splitlines`` boundary. A line 0 ending in
+    ``\\r\\n`` (``append_line`` on Windows) comes back as text ending in ``\\n``,
+    as the whole-file read's universal newlines give it.
     """
     try:
         with open(path, "rb") as src:
@@ -88,26 +90,44 @@ def _streamable_head(path: Path) -> tuple[bytes, str] | None:
         head = head_raw.decode("utf-8")
     except UnicodeDecodeError:
         return None
+    if head.endswith("\r\n"):
+        head = head[:-2] + "\n"
     if "\r" in head or len(head.splitlines()) != 1:
         return None
     return head_raw, head
 
 
-def _copy_rows(path: Path, head_raw: bytes, fd: int, digest: Any = None) -> None:
+class KeepHead:
+    """The type of :data:`KEEP_HEAD`."""
+
+
+#: Returned by a ``replace_head`` callback for a line 0 that stays as it is.
+KEEP_HEAD = KeepHead()
+
+
+def _copy_rows(path: Path, head_raw: bytes, fd: int | None, digest: Any = None) -> None:
     """Write the rows after *head_raw* in *path* to *fd*, one chunk at a time.
 
+    *fd* ``None`` writes nothing and only runs the checks below.
+
     Raises :class:`_NotStreamable` when line 0 differs from *head_raw*, or a row
-    holds a ``\\r`` or bytes that are not UTF-8. *digest*, when given, is fed
-    every byte of *path*, line 0 included.
+    holds a ``\\r`` not followed by ``\\n`` or bytes that are not UTF-8. A
+    ``\\r\\n`` row end is copied as it is. *digest*, when given, is fed every
+    byte of *path*, line 0 included.
     """
     decoder = codecs.getincrementaldecoder("utf-8")()
+    # A chunk that ends in "\r" is checked against the next chunk's first byte.
+    pending_cr = False
     with open(path, "rb") as src:
         if src.read(len(head_raw)) != head_raw:
             raise _NotStreamable
         if digest is not None:
             digest.update(head_raw)
         while chunk := src.read(_STREAM_CHUNK):
-            if b"\r" in chunk:
+            if pending_cr and not chunk.startswith(b"\n"):
+                raise _NotStreamable
+            pending_cr = chunk.endswith(b"\r")
+            if chunk.count(b"\r") != chunk.count(b"\r\n") + pending_cr:
                 raise _NotStreamable
             # Rows are written ASCII-escaped, so the decode check is
             # usually skipped; a sequence split across chunks is still fed.
@@ -118,9 +138,13 @@ def _copy_rows(path: Path, head_raw: bytes, fd: int, digest: Any = None) -> None
                     raise _NotStreamable from None
             if digest is not None:
                 digest.update(chunk)
+            if fd is None:
+                continue
             view = memoryview(chunk)
             while view:
                 view = view[os.write(fd, view) :]
+    if pending_cr:
+        raise _NotStreamable
     try:
         decoder.decode(b"", final=True)
     except UnicodeDecodeError:
@@ -129,7 +153,7 @@ def _copy_rows(path: Path, head_raw: bytes, fd: int, digest: Any = None) -> None
 
 def rewrite_head_streaming(
     path: Path,
-    replace_head: Callable[[str], bytes | None],
+    replace_head: Callable[[str], bytes | KeepHead | None],
     *,
     fsync: bool,
     replace_budget_s: float | None,
@@ -139,13 +163,19 @@ def rewrite_head_streaming(
     Gives the same bytes as reading the file, splitting it with
     ``splitlines(keepends=True)``, swapping ``lines[0]`` and joining it again, but
     holds one chunk of the transcript at a time instead of several whole copies.
-    *replace_head* gets line 0 as text and returns the new line 0 as bytes, or
-    ``None`` to write nothing (then this returns False). Returns None, having
-    written nothing, for any file the chunked copy cannot reproduce exactly: one
-    that is absent or has no row after line 0, a line 0 that is not UTF-8 or
-    holds another ``splitlines`` boundary, and rows with a ``\\r`` (the whole-file
-    read translates it) or bytes that are not UTF-8 (it raises on them). The
-    caller then takes its whole-file path. The caller holds the transcript lock.
+    The one difference: ``\\r\\n`` row ends (the rows ``append_line`` writes on
+    Windows) are kept as they are, where the whole-file read turns them into
+    ``\\n``. *replace_head* gets line 0 as text and returns the new line 0 as
+    bytes, or ``None`` to write nothing (then this returns False). It returns
+    :data:`KEEP_HEAD` for a line 0 that would be written back unchanged: the
+    rows still get every check the copy makes, nothing is written, and this
+    returns False, or None when a check fails. Returns None,
+    having written nothing, for a file the chunked copy cannot handle: one that
+    is absent or has no row after line 0, a line 0 that is not UTF-8 or holds
+    another ``splitlines`` boundary, and rows with a ``\\r`` not followed by
+    ``\\n`` (the whole-file read translates it) or bytes that are not UTF-8 (it
+    raises on them). The caller then takes its whole-file path. The caller holds
+    the transcript lock.
     """
     # No handle on *path* may be open when atomic_write renames over it: on
     # Windows os.replace cannot swap a file another handle holds. So line 0 is
@@ -157,6 +187,12 @@ def rewrite_head_streaming(
     head_raw, head = read
     new_head = replace_head(head)
     if new_head is None:
+        return False
+    if isinstance(new_head, KeepHead):
+        try:
+            _copy_rows(path, head_raw, None)
+        except _NotStreamable:
+            return None
         return False
 
     def copy_rows(fd: int) -> None:
@@ -617,14 +653,22 @@ class HistoryRewriteCoordinator:
         # data a page read checks again, so a failure here only leaves it out.
         from kiro_crew import history_archive_text
 
+        # A row an earlier rotation already archived (an open tab saved its whole
+        # window back into the file) is not archived again: the segment that holds
+        # it stays, and a second copy per append is what filled disks.
         try:
-            plan = history_archive_text.rotation_plan(self._log._dir, path, dropped, kept)
+            copies = history_archive_text.already_archived(self._log._dir, path.stem, dropped)
+        except (OSError, RecursionError):
+            copies = set()
+        to_archive = [line for i, line in enumerate(dropped) if i not in copies]
+        try:
+            plan = history_archive_text.rotation_plan(self._log._dir, path, to_archive, kept)
         except (OSError, RecursionError):
             plan = None
         try:
             archived = _facade_archive_lines(
                 path.stem,
-                dropped,
+                to_archive,
                 reason="rotate",
                 base=self._log._dir,
             )
@@ -640,6 +684,7 @@ class HistoryRewriteCoordinator:
                 exc_info=True,
             )
             return
+        history_archive_text.remember_segment(archived, to_archive)
 
         # Retained row offsets have changed.  Reset consolidation progress and
         # advance the content identity so any in-flight consolidation or derived

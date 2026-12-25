@@ -1,13 +1,11 @@
-import LeanCase.Spec
+import LeanCase.Proofs.A2
 namespace LeanCase.Proofs
-open LeanCase Hedge
+open LeanCase
 
 theorem A3 : A3_stmt := by
-  intro h
-  induction h with
-  | leaf n => intro ts st; rfl
-  | fork l r ihl ihr =>
-    intro ts st
-    simp only [encode, List.append_assoc, List.cons_append, List.nil_append]
-    rw [ihl, ihr]
-    rfl
+  intro n
+  induction n with
+  | zero => simp [sprouts]
+  | succ n ih =>
+    rw [show 2 * (n + 1) = 2 * n + 2 by omega, A2]
+    omega

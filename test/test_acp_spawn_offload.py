@@ -607,6 +607,53 @@ class TestSpawnFailureCannotLeaveAnUntrackedProcess:
         assert client._child_pids == {}
 
     @pytest.mark.asyncio
+    async def test_client_spawn_records_no_child_that_exited_before_the_capture(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A child with no start id gets no tracking row: the orphan sweep could
+        not tell an unrelated process that takes its number later from it."""
+        monkeypatch.setattr(runtime_process_tree, "walk_observes_descendants", lambda: True)
+        monkeypatch.setattr(runtime_process_tree, "EARLY_WALK_SETTLE_DELAY", 0)
+        client = AcpClient(work_dir=tmp_path / "workspace", session_key="k")
+        root, alive, exited = UNALLOCATABLE_PID, UNALLOCATABLE_PID - 1, UNALLOCATABLE_PID - 2
+
+        mock_proc = MagicMock()
+        mock_proc.pid = root
+        mock_proc.returncode = None
+        mock_proc.stderr = None
+
+        with (
+            patch("kiro_crew.acp.client._resolve_kiro_bin", return_value="/usr/bin/kiro-cli"),
+            patch.object(client_mod, "ensure_agent_materialized"),
+            patch(
+                "kiro_crew.acp.client.wrap_argv",
+                return_value=(["/usr/bin/kiro-cli", "acp"], None),
+            ),
+            patch(
+                "asyncio.create_subprocess_exec",
+                new_callable=AsyncMock,
+                return_value=mock_proc,
+            ),
+            patch.object(client_mod, "finish_suspended_spawn"),
+            patch(
+                "kiro_crew.platform_compat.get_process_start_id",
+                side_effect=lambda pid: None if pid == exited else "77",
+            ),
+            patch.object(client_mod, "_read_basename", return_value=b"node"),
+            patch.object(client_mod, "_get_child_pids", return_value=[alive, exited]),
+            patch("kiro_crew.session._track_pid"),
+            patch("kiro_crew.session._track_session_pid"),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await client._spawn()
+
+        await _stop_stderr_drain(client)
+
+        assert client._child_pids == {alive: ("77", b"node")}
+        rows = (tmp_path / "kiro_pids.txt").read_text(encoding="utf-8").split()
+        assert rows == [f"{alive}:{root}:77"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("resolver", ["live", "over_budget"])
     async def test_client_spawn_reports_the_failure_at_error(
         self, tmp_path, caplog, monkeypatch, resolver

@@ -97,8 +97,8 @@ class DriverBlocked(InstallError):
     never tries to get around the block.
     """
 
-    def __init__(self, how: str, os_id: str) -> None:
-        super().__init__(STAGE_BLOCKED, blocked_message(how, os_id))
+    def __init__(self, how: str) -> None:
+        super().__init__(STAGE_BLOCKED, blocked_message(how))
         self.how = how
 
 
@@ -147,15 +147,17 @@ def blocked_how(
     return None
 
 
-def blocked_message(how: str, os_id: str) -> str:
-    """The plain, model-safe reason shown in setup and in every tool refusal."""
-    text = (
+def blocked_message(how: str) -> str:
+    """The plain, model-safe reason shown in setup and in every tool refusal.
+
+    Only this driver is ever blocked, and it runs only on Linux and Windows, which
+    both have a built-in driver to keep using.
+    """
+    return (
         f"The driver was stopped as soon as it started ({how}). Security software on "
-        "this computer is probably blocking it. Ask your IT team to allow the open-source driver"
+        "this computer is probably blocking it. Ask your IT team to allow the open-source "
+        "driver, or keep using the built-in driver."
     )
-    if os_id == OS_WINDOWS:
-        return text + ", or keep using the built-in driver."
-    return text + "."
 
 
 class UnsafeArchiveMember(InstallError):
@@ -402,7 +404,7 @@ def check_version(
     except OSError as exc:
         how = blocked_how(error=exc)
         if how:
-            raise DriverBlocked(how, current_os()) from exc
+            raise DriverBlocked(how) from exc
         return f"the driver did not report its version ({exc})"
     except subprocess.TimeoutExpired as exc:
         return f"the driver did not report its version ({exc})"
@@ -410,7 +412,7 @@ def check_version(
     if how:
         # Killed at launch (endpoint security software on a managed computer): say
         # so, rather than "version '?'". One attempt, no retry, no workaround.
-        raise DriverBlocked(how, current_os())
+        raise DriverBlocked(how)
     words = [word.removeprefix("v") for word in (done.stdout or "").split()]
     if done.returncode != 0 or DRIVER_VERSION not in words:
         printed = (done.stdout or done.stderr or "").strip().splitlines()[:1]

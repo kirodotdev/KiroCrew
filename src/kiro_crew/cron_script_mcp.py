@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
@@ -70,7 +71,14 @@ class McpToolError(RuntimeError):
 
     Either the MCP server answered the call with an error, or the tool is one the
     user switched off, which is refused before any server is started.
+
+    *returned* is the error's text when the server sent it, which can hold a confirm
+    token the server hands out, and ``""`` when the runtime refused the call itself.
     """
+
+    def __init__(self, message: str, returned: str = "") -> None:
+        super().__init__(message)
+        self.returned = returned
 
 
 def _joined_text(content: object) -> str:
@@ -223,8 +231,15 @@ class McpToolClient:
         #     cron deny-set at all -- is covered by the same control instead of a
         #     second copy of it.
         proc_env = _clean_cron_env()
+        # A managed entry's own pins (``agent._managed_mcp_env``) are dropped
+        # without a warning.
+        from kiro_crew import agent as _agent
+
         proc_env.update(
-            sanitize_spec_env((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY)
+            sanitize_spec_env(
+                ((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY),
+                pinned=_agent._managed_mcp_env(),
+            )
         )
         if self._session_key:
             # Hard-assigned (not setdefault) AFTER both overlays, for the same
@@ -249,8 +264,13 @@ class McpToolClient:
             # working directory when it starts then walks the whole home tree on every
             # run: builder-mcp took 18 s there and 1 s in an empty directory.
             self._server_cwd = tempfile.mkdtemp(prefix="mcp-cwd-")
+            # Imported here: no helper server's import budget lists the deploy engine
+            # (test_mcp_helper_after_first_calls_budget).
+            from kiro_crew.deploy.engine import aws_spawn_command
+
             self._proc = popen_limited(
-                sandboxed_argv,
+                # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                aws_spawn_command(sandboxed_argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=self._stderr_file,
@@ -332,8 +352,21 @@ class McpToolClient:
             self._request.start()
             return
         assert self._proc.stdin is not None
-        self._proc.stdin.write(json.dumps(msg) + "\n")
-        self._proc.stdin.flush()
+        try:
+            self._proc.stdin.write(json.dumps(msg) + "\n")
+            self._proc.stdin.flush()
+        except OSError:
+            # A launcher that refuses its sandbox can exit before this write lands.
+            with self._capture_lock:
+                tail = self._stderr_tail()
+            text = (
+                f"MCP server '{self._server_name}' closed its input during "
+                f"'{msg.get('method')}'; stderr tail: {tail or '(empty)'}"
+            )
+            typed = self._sandbox_refusal(str(msg.get("method")), text, tail)
+            if typed is None:
+                raise
+            raise typed from None
 
     def _recv(self) -> dict | None:
         """The next line the server wrote as a JSON object, or ``None`` at EOF.
@@ -449,6 +482,30 @@ class McpToolClient:
         self._stop_grace_secs = 0.0
         return TimeoutError(f"MCP server '{self._server_name}' {what}")
 
+    @staticmethod
+    def _sandbox_refusal(method: str, text: str, tail: str) -> Exception | None:
+        """A ``SandboxUnavailableError`` when *method* is ``initialize`` and the stderr
+        *tail* starts with Seatbelt's own refusal line, else ``None``.
+
+        Typed so cron preview can tell a nested Seatbelt from any other exit.
+        """
+        # Imported here, not at module top: this module's served names are
+        # mirrored by the cron_script facade, and these two are not part of it.
+        from kiro_crew.sandbox import SandboxUnavailableError
+        from kiro_crew.sandbox_unavailable import _classify_unavailable
+
+        # shortcut: only Seatbelt's own refusal line counts. The shared
+        # is_sandbox_init_failure_output also takes any "sandbox-exec:" line,
+        # which a missing server binary prints too, and importing it would cross
+        # the agent-SDK boundary. Widen when another backend's wording is seen.
+        refusal = re.compile(
+            r"^\s*(?:sandbox-exec:\s*sandbox_apply\b|sandbox\s+initialization\s+failed)",
+            re.IGNORECASE | re.MULTILINE,
+        )
+        if method != "initialize" or not refusal.search(tail):
+            return None
+        return SandboxUnavailableError(text, kind=_classify_unavailable(False), detail=tail)
+
     def _local_answer(self, method: str, req_id: int) -> dict:
         """The local server's answer to *req_id*, read line by line from its stdout."""
         name = getattr(self, "_server_name", "?")
@@ -458,10 +515,14 @@ class McpToolClient:
                 rc = self._proc.poll()
                 with self._capture_lock:
                     tail = self._stderr_tail()
-                raise RuntimeError(
+                text = (
                     f"MCP server '{name}' disconnected during '{method}' "
                     f"(rc={rc}); stderr tail: {tail or '(empty)'}"
                 )
+                typed = self._sandbox_refusal(method, text, tail)
+                if typed is not None:
+                    raise typed
+                raise RuntimeError(text)
             if msg.get("id") == req_id:
                 return msg
         raise RuntimeError(f"MCP server '{name}' did not respond to '{method}' within 1000 lines")
@@ -521,13 +582,15 @@ class McpToolClient:
     def call_tool(self, name: str, arguments: dict) -> str:
         r = self._rpc("tools/call", {"name": name, "arguments": arguments})
         if "error" in r:
-            raise McpToolError(f"MCP tool error: {r['error']}")
+            error = str(r["error"])
+            raise McpToolError(f"MCP tool error: {error}", returned=error)
         result = r.get("result", {})
         # A payload only in ``structuredContent`` reaches the script as its JSON.
         result = _structured_text.with_structured_text(result) or result
         content = result.get("content", [])
         if result.get("isError"):
-            raise McpToolError(f"MCP tool error: {_joined_text(content) or 'unknown error'}")
+            text = _joined_text(content)
+            raise McpToolError(f"MCP tool error: {text or 'unknown error'}", returned=text)
         return _joined_text(content)
 
     def is_running(self) -> bool:

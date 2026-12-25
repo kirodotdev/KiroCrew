@@ -54,6 +54,14 @@ MODEL_ID_LITERAL_PATTERN = (
     r"opus-[0-9]|sonnet-[0-9]|haiku-[0-9]|fable-[0-9]|gpt-[0-9])"
 )
 
+# The model ``kirocrew eval run --suite tasks`` pins every arm to unless
+# ``--crew-model`` / ``--claude-model`` name another: one model, spelled as each
+# harness names it, so the arms compare. A benchmark measures one stated model on
+# purpose, so these are pins, not runtime defaults; an account without the model has
+# its runs refused at start, which the runner records as VOID.
+EVAL_CREW_MODEL = "claude-opus-5.5"
+EVAL_CLAUDE_MODEL = "claude-opus-5-5"
+
 # Last-resort defaults, used only when model_registry.json did not load, so a
 # corrupt registry cannot brick the claude_code provider. _FALLBACK_PROVIDER_IDS
 # maps every claude_code canonical key and alias to its Bedrock provider id, so
@@ -88,6 +96,14 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
     "claude-sonnet-5.5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5[1m]": "global.anthropic.claude-sonnet-5-5[1m]",
+    "opus-5.6-1m": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5.6": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5-6": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5-6[1m]": "global.anthropic.claude-opus-5-6[1m]",
+    "sonnet-5.6-1m": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5.6": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5-6": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5-6[1m]": "global.anthropic.claude-sonnet-5-6[1m]",
     "haiku-5.5-1m": "global.anthropic.claude-haiku-5-5[1m]",
     "haiku": "global.anthropic.claude-haiku-5-5[1m]",
     "claude-haiku-5.5": "global.anthropic.claude-haiku-5-5[1m]",
@@ -916,7 +932,25 @@ def resolve_wire_model_id(model_id: str, provider: str) -> str:
         matches = _family_alias_matches(model_id, provider, adv)
     if not matches:
         return model_id
-    return preferred_advertised_spelling(matches)
+    return preferred_advertised_spelling(_with_1m_spellings(model_id, matches, adv))
+
+
+def _with_1m_spellings(model_id: str, matches: Sequence[str], adv: Sequence[str]) -> list[str]:
+    """*matches* plus each one's advertised ``[1m]`` spelling, for a 1M pin.
+
+    A bare family alias (``sonnet``) and its ``sonnet[1m]`` share no normalized
+    key with a dotted 1M pin, so only the bare one matches; offering the 1M one
+    lets :func:`preferred_advertised_spelling` pick it, the id the seed keeps.
+    A key-compare match already holds its ``[1m]`` sibling (the key folds the
+    window marker), so only the family-alias fallback gains an id here. A 1M
+    pin carries the window marker or has a 1M served window
+    (:func:`_registry_window`, so a 200K substitution alias stays 200K).
+    """
+    if not (_is_1m_id(model_id) or (_registry_window(model_id) or 0) >= 1_000_000):
+        return list(matches)
+    by_lower = {a.lower(): a for a in adv}
+    extra = [by_lower[f"{m.lower()}[1m]"] for m in matches if f"{m.lower()}[1m]" in by_lower]
+    return [*matches, *extra]
 
 
 def _family_alias_matches(model_id: str, provider: str, adv: Sequence[str]) -> list[str]:
@@ -963,12 +997,12 @@ def _build_indices() -> None:
     _DEFAULTS.clear()
     for key, entry in _REGISTRY.items():
         for provider, pid in entry.get("providers", {}).items():
-            idx = _CANONICAL_INDEX.setdefault(provider, {})
-            idx[key] = key  # canonical key resolves to itself
+            canonical_of = _CANONICAL_INDEX.setdefault(provider, {})
+            canonical_of[key] = key
             if pid:
-                idx[pid] = key  # provider id -> canonical
+                canonical_of[pid] = key
             for alias in entry.get("aliases", []):
-                idx.setdefault(alias, key)  # alias -> canonical (first wins)
+                canonical_of.setdefault(alias, key)
             if entry.get("default"):
                 _DEFAULTS.setdefault(provider, key)
     for provider, idx in _CANONICAL_INDEX.items():

@@ -275,8 +275,11 @@ class TestTheChannelsHoldAsBefore:
             if asks.search(path.read_text(encoding="utf-8"))
         )
 
+        # The cron feed redacts a scheduled run's text for its tab's live stream
+        # record, as the dashboard's wire does.
         assert callers == [
             "dashboard/chat_turn/stream_chunks.py",
+            "slack/gateway_runtime/cron_dispatch.py",
             "subagent_manager/run_turn.py",
             "workflows/agent_exec.py",
         ]

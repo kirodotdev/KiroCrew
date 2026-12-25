@@ -29,6 +29,9 @@ from __future__ import annotations
 
 import ast
 import importlib
+import json
+import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -36,6 +39,8 @@ import pytest
 
 import kiro_crew.security as facade
 from kiro_crew.security import _exports
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _is_type_checking(test: ast.expr) -> bool:
@@ -191,3 +196,93 @@ class TestPatchMirroring:
                 assert not hasattr(submodule, unowned)
         finally:
             delattr(facade, unowned)
+
+
+#: Runs in a fresh interpreter, where no gate submodule has loaded yet: eight threads
+#: read ``security.argv_floor`` and run a gate that needs it, all at once.
+_FIRST_USE_PROBE = """
+import json, sys, threading
+import kiro_crew.security as security
+
+before = "kiro_crew.security.argv_floor" in sys.modules
+start = threading.Barrier(8)
+seen, reasons = [], []
+
+def first_use():
+    start.wait()
+    seen.append(security.argv_floor)
+    reasons.append(security.is_denied("git push origin main"))
+
+threads = [threading.Thread(target=first_use) for _ in range(8)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+print(json.dumps({
+    "before": before,
+    "one_module": all(m is sys.modules["kiro_crew.security.argv_floor"] for m in seen),
+    "count": len(seen),
+    "denied": [bool(r) for r in reasons],
+    "bound": "argv_floor" in vars(security),
+}))
+"""
+
+#: The same fresh interpreter, with the submodule made unimportable before its first use.
+_UNIMPORTABLE_PROBE = """
+import json, sys
+import kiro_crew.security as security
+
+sys.modules["kiro_crew.security.argv_floor"] = None  # the import system raises on this
+outcome = {}
+for label, read in (
+    ("attribute", lambda: security.argv_floor),
+    ("defaulted", lambda: getattr(security, "argv_floor", None)),
+    ("gate", lambda: security.is_denied("git push origin main")),
+):
+    try:
+        outcome[label] = repr(read())
+    except ImportError:
+        outcome[label] = "ImportError"
+print(json.dumps(outcome))
+"""
+
+
+def _run_fresh(code: str) -> dict:
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=False,
+        **UTF8_TEXT,
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.xdist_group(name="security_facade_cold_start")
+class TestSubmodulesOnFirstUse:
+    """A gate submodule is imported on its first read, and the read never fails open."""
+
+    def test_every_submodule_on_first_use_is_a_submodule_and_declared(self) -> None:
+        for name in facade._ON_FIRST_USE:
+            module = getattr(facade, name)
+            assert module is sys.modules[f"kiro_crew.security.{name}"], name
+            assert name in facade.__all__ and name in dir(facade), name
+
+    def test_a_name_on_first_use_is_not_also_a_re_export(self) -> None:
+        assert sorted(facade._ON_FIRST_USE & set(facade._EXPORTS)) == []
+
+    def test_concurrent_first_use_gets_one_module_and_a_denial(self) -> None:
+        after = _run_fresh(_FIRST_USE_PROBE)
+        assert after["before"] is False, "argv_floor loaded at import: the check is blind"
+        assert after["one_module"] and after["count"] == 8
+        assert after["denied"] == [True] * 8
+        assert after["bound"], "the import system did not bind the submodule on the package"
+
+    def test_an_unimportable_submodule_raises_and_the_gate_does_not_pass(self) -> None:
+        """A gate whose owner cannot load raises; it never answers ``None`` (allowed)."""
+        assert _run_fresh(_UNIMPORTABLE_PROBE) == {
+            "attribute": "ImportError",
+            "defaulted": "ImportError",
+            "gate": "ImportError",
+        }

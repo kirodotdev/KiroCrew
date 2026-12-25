@@ -33,6 +33,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import sandbox_launcher, sandbox_launcher_program, sandbox_plan
+from kiro_crew.sandbox_unavailable import launcher_refusal
 from kiro_crew.testing.module_table import load_private_copy
 
 try:
@@ -90,7 +91,14 @@ def payload(**overrides: Any) -> dict[str, Any]:
         "stand_in_roots": [],
     }
     # Emitted only when the operator configured the read-only layer.
-    optional = {"operator_readonly_dirs", "operator_writable_dirs"}
+    optional = {
+        "config_file_display",
+        "operator_readonly_dirs",
+        "operator_writable_dirs",
+        "bus_sockets",
+        "keep_session_bus",
+        "tmux_tmpdir",
+    }
     unknown = set(overrides) - set(base) - optional
     assert not unknown, f"not a payload key: {sorted(unknown)}"
     base.update(overrides)
@@ -443,6 +451,15 @@ def test_the_rendered_program_is_the_module_with_one_substitution(tmp_path: Path
     assert line.startswith("_PLAN = {") and line.endswith("}\n") and line.count("\n") == 1
 
 
+def test_the_program_held_deflated_inflates_to_the_source_read_at_import() -> None:
+    """The renderer keeps the program deflated, and hands out exactly the text it read."""
+    held = sandbox_launcher._PROGRAM_SOURCE_ZLIB
+    assert isinstance(held, bytes)
+    source = sandbox_launcher.launcher_program_source()
+    assert source == sandbox_launcher._read_program_source() == program_on_disk()
+    assert len(held) < len(source.encode("utf-8")) // 2
+
+
 def test_the_rendered_plan_line_is_the_payload(tmp_path: Path) -> None:
     plan = _plan(tmp_path)
     rendered = sandbox_launcher.render_namespace_launcher(plan)
@@ -528,7 +545,7 @@ def test_a_renderer_loaded_without_its_program_imports_and_refuses_every_render(
 def _refused(package: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The renderer imported over *package* imports, and refuses every render."""
     renderer = _renderer_loaded_over(package, monkeypatch)
-    assert renderer._PROGRAM_SOURCE is None
+    assert renderer._PROGRAM_SOURCE_ZLIB is None
     with pytest.raises(RuntimeError, match="could not be read"):
         renderer.render_namespace_launcher(_plan(tmp_path))
 
@@ -649,7 +666,9 @@ def test_a_program_without_exactly_one_plan_placeholder_is_not_rendered(
 
     body = program_on_disk().replace(sandbox_launcher.PLAN_PLACEHOLDER, "")
     monkeypatch.setattr(
-        sandbox_launcher, "_PROGRAM_SOURCE", body + sandbox_launcher.PLAN_PLACEHOLDER * placeholders
+        sandbox_launcher,
+        "_PROGRAM_SOURCE_ZLIB",
+        sandbox_launcher._compressed(body + sandbox_launcher.PLAN_PLACEHOLDER * placeholders),
     )
     with pytest.raises(RuntimeError, match="exactly one plan placeholder"):
         sandbox_launcher.render_namespace_launcher(_plan(tmp_path))
@@ -731,6 +750,51 @@ def test_the_parent_maps_the_child_to_its_own_ids_and_exits_with_its_code(
     ]
     assert reaped == [_CHILD_PID]
     assert released == b"x"  # the child was told the maps are written
+
+
+@pytest.mark.parametrize(
+    ("stop", "marked"),
+    [(SystemExit("sandbox: BLOCKED -- cannot pin /x to mask it"), b"x"), (None, b"")],
+    ids=["stops-before-the-exec", "execs"],
+)
+def test_the_child_marks_a_stop_before_the_exec_on_the_spawners_descriptor(
+    stop: SystemExit | None, marked: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child half of ``main``: the descriptor the spawner named leaves the environment,
+    is not inherited by the exec, and gets one byte only when the launcher stops first."""
+    read_end, write_end = os.pipe()
+    os.set_inheritable(write_end, True)  # as ``pass_fds`` hands it over
+    inherited: list[bool] = []
+
+    def _enter(_launch: program.Launch, c2p_w: int, p2c_r: int) -> None:
+        os.close(c2p_w)
+        os.close(p2c_r)
+
+    def _run(_launch: program.Launch, _argv: list[str]) -> None:
+        inherited.append(os.get_inheritable(write_end))
+        if stop is not None:
+            raise stop
+
+    monkeypatch.setenv("KIROCREW_HOST_PID", "0")
+    monkeypatch.setenv(program.LAUNCH_REFUSED_FD_ENV, str(write_end))
+    monkeypatch.setattr(program.os, "fork", lambda: 0)
+    monkeypatch.setattr(program, "enter_namespaces", _enter)
+    monkeypatch.setattr(program, "run_child", _run)
+    exited: SystemExit | None = None
+    try:
+        program.main(payload(), libc=RecordingLibc(), argv=["/a"])
+    except SystemExit as exc:
+        exited = exc
+    finally:
+        os.close(write_end)
+    try:
+        written = os.read(read_end, 2)
+    finally:
+        os.close(read_end)
+    assert exited is stop
+    assert written == marked
+    assert inherited == [False]
+    assert program.LAUNCH_REFUSED_FD_ENV not in os.environ
 
 
 # A whole child run.
@@ -1112,6 +1176,165 @@ def test_entering_namespaces_signals_the_parent_and_pins_propagation(tmp_path: P
     assert libc.unshared == [program._CLONE_NEWUSER, program._CLONE_NEWNS]
     assert run.nondumpable is True
     assert libc.calls[0].target == b"/" and libc.calls[0].flags == (1 << 18) | 16384
+
+
+def _denying(real, code: int, denied):  # noqa: ANN001, ANN202
+    """*real*, a path call, failing with *code* for each path *denied* accepts."""
+
+    def _call(path, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if denied(os.fsdecode(path)):
+            raise OSError(code, os.strerror(code), path)
+        return real(path, *args, **kwargs)
+
+    return _call
+
+
+def _pin_refusal(  # noqa: ANN202
+    tmp_path,
+    monkeypatch,
+    code,
+    denied,
+    nondumpable=True,
+    stat_denied=True,
+    worked=True,  # noqa: ANN001
+):
+    """The refusal of pinning a directory while path calls fail for *denied* paths.
+
+    With *stat_denied* false only ``os.open`` fails, as it does for a missing read permission.
+    *worked* is whether ``/`` could be looked up before the launcher turned non-dumpable.
+    """
+    target = tmp_path / "home" / ".kiro"
+    target.mkdir(parents=True)
+    run = launch(tmp_path)
+    run.nondumpable = nondumpable
+    run.root_lookup_worked = worked
+    with monkeypatch.context() as mp:
+        mp.setattr(program.os, "open", _denying(os.open, code, denied))
+        if stat_denied:
+            mp.setattr(program.os, "stat", _denying(os.stat, code, denied))
+        return target, refusal(program._pin_mount_path, run, str(target), stat.S_ISDIR)
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM])
+def test_a_pin_denied_with_every_lookup_names_the_other_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    # A seccomp supervisor that cannot read a non-dumpable caller's path denies every
+    # lookup, so the pin's own line would blame a home directory the user can open fine.
+    target, message = _pin_refusal(tmp_path, monkeypatch, code, lambda path: True)
+    assert message is not None
+    # The way out comes first: a line that only names seccomp helps nobody restart.
+    assert message.startswith(
+        "sandbox: BLOCKED -- Kiro Crew was most likely started inside another tool's sandbox"
+    )
+    assert "start it again from a plain terminal, outside that tool" in message
+    assert f"cannot pin {target} to mask it: [Errno {code}]" in message
+    assert "seccomp supervisor" in message
+    # The other tool's sandbox is the cause, so turning ours off is never the advice.
+    assert "agent.sandbox" not in message
+    assert launcher_refusal(message) == ("no_backend", message, "")
+
+
+@pytest.mark.parametrize(
+    "code, only_target, nondumpable",
+    [
+        pytest.param(errno.EACCES, True, True, id="only-the-target-is-denied"),
+        pytest.param(errno.EACCES, False, False, id="still-dumpable"),
+        pytest.param(errno.EMFILE, False, True, id="descriptor-table-full"),
+        pytest.param(errno.EIO, False, True, id="disk-error"),
+    ],
+)
+def test_a_pin_that_fails_for_another_reason_keeps_its_own_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    only_target: bool,
+    nondumpable: bool,
+) -> None:
+    # A restart from another terminal fixes none of these.
+    target, message = _pin_refusal(
+        tmp_path, monkeypatch, code, lambda path: not only_target or path != "/", nondumpable
+    )
+    assert message is not None
+    assert message.startswith(f"sandbox: BLOCKED -- cannot pin {target} to mask it: [Errno {code}]")
+    assert "another tool" not in message
+
+
+def test_a_root_denied_all_along_is_not_blamed_on_another_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A host policy (an LSM profile, a plain seccomp filter) denies "/" whether or not the
+    # caller is dumpable, so turning non-dumpable is not what denied the pin.
+    target, message = _pin_refusal(
+        tmp_path, monkeypatch, errno.EACCES, lambda path: True, worked=False
+    )
+    assert message is not None
+    assert message.startswith(f"sandbox: BLOCKED -- cannot pin {target} to mask it:")
+    assert "another tool" not in message
+
+
+@pytest.mark.parametrize("denied_from_the_start", [True, False])
+def test_the_root_lookup_is_recorded_before_the_launcher_turns_nondumpable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denied_from_the_start: bool
+) -> None:
+    libc = RecordingLibc()
+    run = launch(tmp_path, libc=libc)
+    denying = [denied_from_the_start]
+    real_prctl = libc.prctl
+
+    def _prctl(*args: int) -> int:
+        denying[0] = True
+        return real_prctl(*args)
+
+    libc.prctl = _prctl  # type: ignore[method-assign]
+    c2p_r, c2p_w = os.pipe()
+    p2c_r, p2c_w = os.pipe()
+    os.write(p2c_w, b"x")
+    try:
+        with monkeypatch.context() as mp:
+            denied = _denying(os.stat, errno.EACCES, lambda path: denying[0] and path == "/")
+            mp.setattr(program.os, "stat", denied)
+            message = refusal(program.enter_namespaces, run, c2p_w, p2c_r)
+    finally:
+        os.close(c2p_r)
+        os.close(p2c_w)
+    assert message is None, "the record refused a launch"
+    assert run.root_lookup_worked is not denied_from_the_start
+
+
+def test_an_unlistable_root_is_not_blamed_on_another_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A mode-0711 "/" refuses a listing open and still resolves every path below it.
+    target, message = _pin_refusal(
+        tmp_path, monkeypatch, errno.EACCES, lambda path: True, stat_denied=False
+    )
+    assert message is not None
+    assert message.startswith(f"sandbox: BLOCKED -- cannot pin {target} to mask it:")
+    assert "another tool" not in message
+
+
+def test_a_denied_status_file_does_not_stop_a_launch_whose_pins_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A host policy may deny a path the masks never need. Naming the other tool explains
+    # a refusal that already happened; it never adds one.
+    libc = RecordingLibc()
+    run = launch(tmp_path, libc=libc)
+    c2p_r, c2p_w = os.pipe()
+    p2c_r, p2c_w = os.pipe()
+    os.write(p2c_w, b"x")
+    try:
+        with monkeypatch.context() as mp:
+            denied = _denying(os.open, errno.EACCES, lambda path: path == "/proc/self/status")
+            mp.setattr(program.os, "open", denied)
+            message = refusal(program.enter_namespaces, run, c2p_w, p2c_r)
+    finally:
+        # enter_namespaces closes c2p_w and p2c_r itself; this test owns the rest.
+        os.close(c2p_r)
+        os.close(p2c_w)
+    assert message is None
+    assert libc.unshared == [program._CLONE_NEWUSER, program._CLONE_NEWNS]
 
 
 @pytest.mark.parametrize("step, expected", [(0, "unshare(NEWUSER)"), (1, "unshare(NEWNS)")])
@@ -1521,6 +1744,9 @@ def test_without_prctl_the_spawn_is_refused(tmp_path: Path) -> None:
     run = launch(tmp_path, libc=libc)
     message = refusal(program.drop_privileges, run)
     assert message is not None and "exposes no prctl(2)" in message
+    # agent.sandbox_allow_unsandboxed_exec is read only when no backend was found, so
+    # it cannot lift a refusal from this launcher; agent.sandbox='off' can.
+    assert "agent.sandbox='off'" in message and "sandbox_allow_unsandboxed_exec" not in message
     assert refusal(program.install_seccomp, run) is None
 
 
@@ -1548,6 +1774,7 @@ def test_an_unknown_architecture_is_refused(
     monkeypatch.setattr(program._plat, "machine", lambda: "riscv64")
     message = refusal(program.install_seccomp, launch(tmp_path))
     assert message is not None and "no seccomp syscall table for machine 'riscv64'" in message
+    assert "agent.sandbox='off'" in message and "sandbox_allow_unsandboxed_exec" not in message
     with pytest.raises(ValueError):
         program.seccomp_program("riscv64")
 

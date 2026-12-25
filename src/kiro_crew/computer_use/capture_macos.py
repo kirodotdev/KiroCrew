@@ -23,12 +23,31 @@ would over-report by the downscale factor (verified: a 1676x1320 window encodes 
 1280x1008), and a wrong size in the result would make a model reason about a
 resolution it is not going to get.
 
+A frame whose pixels show one colour, or nothing at all, is dropped before it is
+encoded (:mod:`blank_frame`, the check every driver shares) and omitted as
+``OMITTED_BLANK_FRAME``.
+
+The window is re-read around every capture (:mod:`capture_identity`): its owner,
+layer and bounds just before and just after, through
+:func:`macos_ffi.window_identity`. A frame whose window moved, changed size, closed or
+changed owner in between, or could not be read, is not kept; the round is tried once
+more and then the frame is omitted as ``OMITTED_WINDOW_CHANGED``, so a window that
+changes while it is captured attaches no frame of it. The two reads are compared with
+each other, not with the walk, so a change between the walk and the capture is not
+seen.
+
 The encoded frame has exactly one other consumer: :mod:`screencast`, called from
 ``service.snapshot`` through ``floors.emit_live_frame``, relays these
 same bytes to the dashboard's floating live view. It is a relay, not a second
 capture — no extra ``CGWindowListCreateImage`` call, no timer, no full-screen
 grab — and it re-checks ``has_secure`` plus the permitted screenshot channel
-before anything leaves the process.
+before anything leaves the process. The owner's live stream is the one other
+caller: :mod:`live_capture_macos` walks the window again and captures it through
+:func:`capture_window_frame`, the same floor and re-check without the spool.
+
+The setup desktop check measures a frame through :func:`measure_snapshot_image`:
+the same floor, window re-check and encode, with the bytes kept in memory only.
+Nothing is spooled, so no file is written and nothing can be relayed.
 
 Accepted residual risk, stated here because a reviewer will find it: the persisted
 JPEGs live in a ``0o700`` temp dir the agent can reach with ``fs_read``. That is
@@ -41,19 +60,24 @@ and why the directory is ring-trimmed. It is not claimed to be closed.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import tempfile
 import time
 from dataclasses import replace
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import floors, macos_ffi
+from kiro_crew.computer_use import capture_identity, floors, macos_ffi
+from kiro_crew.computer_use.blank_frame import BlankFrame
+from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.types import (
     DEFAULT_SCREENSHOT_JPEG_QUALITY,
     DEFAULT_SCREENSHOT_MAX_PX,
     MAX_SCREENSHOT_MAX_PX,
     MIN_SCREENSHOT_MAX_PX,
+    OMITTED_BLANK_FRAME,
     OMITTED_CAPTURE_FAILED,
+    OMITTED_WINDOW_CHANGED,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
     SCREENSHOT_KEEP,
@@ -73,6 +97,32 @@ _QUALITY_SCALE = 100.0
 # routine (a get_state followed by a mutating action's re-snapshot) and a
 # second-resolution name would collide and silently overwrite.
 _TIMESTAMP_SCALE = 1000
+
+#: The most pixels one frame holds on macOS and Windows. A vision model scales a
+#: larger image down to about this area before reading it, so a larger frame costs
+#: more and its printed scale does not match the image the model reads: a point it
+#: takes off the image lands short of the control.
+SCREENSHOT_PIXEL_BUDGET = 1_150_000
+
+
+def budget_long_edge(bounds: "tuple[float, float, float, float] | None", max_px: int) -> int:
+    """The long edge to encode a window of *bounds* at: *max_px*, or shorter.
+
+    Shorter when a frame of the window's shape at *max_px* would hold more than
+    :data:`SCREENSHOT_PIXEL_BUDGET` pixels. Only the shape counts, so points and
+    pixels give the same edge. The capture and the encoder each round the short
+    side, so it is allowed two pixels more than the shape gives: the edge ``e`` is
+    the largest with ``e * (e * short / long + 2)`` inside the budget. *max_px*
+    unchanged for a window with no size.
+    """
+    if not bounds:
+        return max_px
+    long_side, short_side = max(bounds[2], bounds[3]), min(bounds[2], bounds[3])
+    if short_side <= 0:
+        return max_px
+    ratio = short_side / long_side
+    edge = int((math.sqrt(1.0 + ratio * SCREENSHOT_PIXEL_BUDGET) - 1.0) / ratio)
+    return min(max_px, edge)
 
 
 def shots_dir() -> str:
@@ -127,13 +177,38 @@ def capture_snapshot_image(
     * the window id is unknown.
 
     A capture that is ATTEMPTED and attaches nothing returns the snapshot with
-    ``image_omitted`` set to ``OMITTED_CAPTURE_FAILED`` instead, so the renderer
-    can say so: the capture or encode produced no bytes (a closed window yields a
-    NULL image — verified, not a crash), or persisting failed. The same retry-loop
-    reasoning as the secure note applies to a failure the model cannot see.
+    ``image_omitted`` set instead, so the renderer can say so:
+    ``OMITTED_WINDOW_CHANGED`` when the window read before the capture was not the
+    snapshot app's, or the read after it differed, in both tries;
+    ``OMITTED_BLANK_FRAME`` when the captured pixels showed one colour or nothing at
+    all (:mod:`blank_frame`);
+    ``OMITTED_CAPTURE_FAILED`` when the capture or encode produced no bytes (a closed
+    window yields a NULL image, verified, not a crash), or persisting failed. The
+    same retry-loop reasoning as the secure note applies to a failure the model
+    cannot see.
 
     Never raises. The accessibility tree is the primary channel, so a capture
     failure must degrade the result rather than fail the observation.
+    """
+    captured = capture_window_frame(snap, max_px=max_px, quality=quality)
+    if not captured.image_jpeg:
+        return captured
+    path = persist_jpeg(captured.image_jpeg)
+    if not path:
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+    # The live-view mirror is offered by ``service.snapshot`` once the frame is
+    # spooled, from one place for every backend; nothing is relayed from here.
+    return replace(captured, image_path=path)
+
+
+def capture_window_frame(snap: Snapshot, *, max_px: int, quality: int) -> Snapshot:
+    """Capture *snap*'s window into memory: the floor, the window re-check, the encode.
+
+    The half of :func:`capture_snapshot_image` before the spool, and the whole capture
+    of the owner's live stream (:mod:`live_capture_macos`), which never writes a file.
+    The snapshot comes back unchanged when the floor withholds the window, with
+    ``image_omitted`` set when an attempted capture attached nothing, and otherwise
+    with the JPEG and its encoded size. Never raises.
     """
     # The always-on floor (secure element, truncated walk, unknown window), read
     # from the one predicate every backend shares. ``service.snapshot`` applies it
@@ -142,13 +217,16 @@ def capture_snapshot_image(
     if not floors.screenshot_permitted(snap):
         return snap
 
-    raw, width, height = _encode_window(snap.app, max_px=max_px, quality=quality)
-    if not raw:
-        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
-
-    path = persist_jpeg(raw)
-    if not path:
-        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+    frame = capture_identity.capture_unchanged(
+        lambda: _window_identity(snap.app.window_id),
+        lambda: _encode_window(snap.app, max_px=max_px, quality=quality),
+        pid=snap.app.pid,
+    )
+    if frame is None:
+        return replace(snap, image_omitted=OMITTED_WINDOW_CHANGED)
+    raw, width, height, omitted = frame
+    if omitted:
+        return replace(snap, image_omitted=omitted)
     # ``dataclasses.replace``, NOT a field-by-field rebuild. Enumerating the fields
     # here made this function silently lossy: every field added to ``Snapshot``
     # afterwards was dropped whenever a screenshot was attached, and the shape of the
@@ -158,20 +236,38 @@ def capture_snapshot_image(
     # element-frame origin line from exactly those responses.) ``replace`` cannot go
     # stale; ``test_attaching_a_screenshot_preserves_EVERY_other_snapshot_field``
     # pins it field-by-field over the whole dataclass.
-    captured = replace(
-        snap,
-        image_jpeg=raw,
-        image_path=path,
-        image_width=width,
-        image_height=height,
-    )
-    # The live-view mirror is offered by ``service.snapshot`` once the frame is
-    # spooled, from one place for every backend; nothing is relayed from here.
-    return captured
+    return replace(snap, image_jpeg=raw, image_width=width, image_height=height)
 
 
-def _encode_window(app: AppRef, *, max_px: int, quality: int) -> tuple[bytes, int, int]:
-    """Capture + encode one window. Returns ``(bytes, width, height)``.
+def measure_snapshot_image(snap: Snapshot, *, max_px: int = MIN_SCREENSHOT_MAX_PX) -> Snapshot:
+    """Capture and encode *snap*'s window for the desktop check, and keep nothing.
+
+    :func:`capture_window_frame` at the smallest long edge: the same floor, window
+    re-check and encode as :func:`capture_snapshot_image`, so a window the floor
+    withholds comes back unchanged, and a capture that attaches nothing sets the same
+    ``image_omitted`` code. A frame sets ``image_jpeg`` and the encoded size, so the
+    caller can measure it, and nothing is spooled: no file is written and no
+    ``image_path`` is set, so nothing can relay it. The capture is a direct one, so on
+    macOS 15 and later it is what makes macOS ask whether the responsible app may
+    capture the screen. Never raises.
+    """
+    return capture_window_frame(snap, max_px=max_px, quality=DEFAULT_SCREENSHOT_JPEG_QUALITY)
+
+
+def _window_identity(window_id: int) -> "WindowIdentity | None":
+    """The window's owner, layer and bounds now, or ``None`` when they cannot be read."""
+    try:
+        return macos_ffi.window_identity(window_id)
+    except Exception:
+        logger.debug("could not re-read window %s around its capture", window_id, exc_info=True)
+        return None
+
+
+def _encode_window(app: AppRef, *, max_px: int, quality: int) -> tuple[bytes, int, int, str]:
+    """Capture + encode one window. Returns ``(bytes, width, height, omitted)``.
+
+    *omitted* is the ``OMITTED_*`` code when there are no bytes: a blank frame, or any
+    other failure, and ``""`` with an image.
 
     Clamps *max_px* and *quality* here rather than trusting the caller: the MCP
     schemas validate agent input, but this function is also reachable from config,
@@ -181,12 +277,16 @@ def _encode_window(app: AppRef, *, max_px: int, quality: int) -> tuple[bytes, in
     clamped_px = max(MIN_SCREENSHOT_MAX_PX, min(int(max_px), MAX_SCREENSHOT_MAX_PX))
     clamped_quality = max(1, min(int(quality), 100)) / _QUALITY_SCALE
     try:
-        return macos_ffi.capture_window_jpeg(
+        raw, width, height = macos_ffi.capture_window_jpeg(
             app.window_id, max_px=clamped_px, quality=clamped_quality
         )
+    except BlankFrame:
+        logger.debug("window capture of %s produced a blank frame", app.label)
+        return b"", 0, 0, OMITTED_BLANK_FRAME
     except Exception:
         logger.debug("window capture failed for %s", app.label, exc_info=True)
-        return b"", 0, 0
+        return b"", 0, 0, OMITTED_CAPTURE_FAILED
+    return raw, width, height, "" if raw else OMITTED_CAPTURE_FAILED
 
 
 def persist_jpeg(raw: bytes) -> str:
@@ -310,8 +410,12 @@ def trim_shots_dir(keep: int = SCREENSHOT_KEEP) -> int:
 
 
 __all__ = [
+    "SCREENSHOT_PIXEL_BUDGET",
+    "budget_long_edge",
     "capture_snapshot_image",
+    "capture_window_frame",
     "ensure_shots_dir",
+    "measure_snapshot_image",
     "persist_jpeg",
     "shots_dir",
     "trim_shots_dir",

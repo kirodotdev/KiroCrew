@@ -60,7 +60,6 @@ def settle_bot_chat_projection(session_key: str, custom_agents: list) -> list:
 
     mcp_servers = check_and_filter_projection(session_key, mcp_servers, name_transform=_cn)
     if mcp_servers != own.get("mcpServers"):
-        # Some entries were stripped; rebuild the custom agent dict.
         own = dict(own)
         own["mcpServers"] = mcp_servers
         if custom_agents:

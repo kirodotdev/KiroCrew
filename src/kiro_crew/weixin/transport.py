@@ -89,6 +89,9 @@ KNOWN_USERS_CAP = 512
 #: about the real iLink id length, so it never drops or truncates a message.
 MAX_RETAINED_USER_ID_LEN = 256
 
+#: Wait after iLink answers with its frequency limit (``RATE_LIMIT_ERRCODE``).
+_RATE_LIMIT_BACKOFF_SECS = 30
+
 # iLink renders Markdown natively; DM-only; no threads. ``files_inbound=True``
 # because inbound image/voice/file items are downloaded from the WeChat CDN and
 # AES-128-ECB decrypted (weixin/media.py) then handed to the shared attachment
@@ -502,7 +505,7 @@ class WeixinTransport(MessagingTransport):
                     await asyncio.sleep(600)
                     continue
                 if errcode == RATE_LIMIT_ERRCODE:
-                    await asyncio.sleep(30)  # iLink frequency limit — back off
+                    await asyncio.sleep(_RATE_LIMIT_BACKOFF_SECS)
                     continue
                 if errcode is not None:
                     # Unknown protocol error: still back off. Without this an
@@ -616,13 +619,15 @@ class WeixinTransport(MessagingTransport):
         """
         return user_id not in self._allowed
 
-    def _dedup(self, msg_id: str) -> bool:
-        """True if already seen within the TTL window (drop duplicates)."""
-        now = time.time()
-        # opportunistic prune
+    def _prune_expired_seen(self, now: float) -> None:
         for k, ts in list(self._seen.items()):
             if now - ts >= MESSAGE_DEDUP_TTL_SECONDS:
                 self._seen.pop(k, None)
+
+    def _dedup(self, msg_id: str) -> bool:
+        """True if already seen within the TTL window (drop duplicates)."""
+        now = time.time()
+        self._prune_expired_seen(now)
         if msg_id in self._seen:
             return True
         self._seen[msg_id] = now

@@ -154,6 +154,7 @@ async def test_activity_locates_ids_in_the_overview_without_reading_node_tiles(e
         memory_graph_activity._located_frame, name, "recall", ["user.n0", "user.n29"]
     )
     assert frame["layout"] == overview["layout"]
+    assert frame["ids"] == [_gid(env, name, "user.n0"), _gid(env, name, "user.n29")]
     assert set(frame["clusters"]) == {_gid(env, name, "user.n0"), _gid(env, name, "user.n29")}
     assert set(frame["clusters"].values()) <= {c["id"] for c in overview["clusters"]}
     assert frame["store"] == ("" if name == "default" else name)
@@ -1415,7 +1416,7 @@ async def test_start_up_builds_a_stale_layout_and_leaves_a_current_one_and_an_em
     # not try that store again; the read path retries on its own clock.
     memory_graph_service.graph_for(_db(env, "default"))._build.proc.kill()
     body = await _get(env, api.api_memory_graph_overview, "default")
-    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert body["status"] == memory_graph_service.STATUS_FAILED
     assert memory_graph_service.graph_for(_db(env, "default"))._build is None
     assert memory_graph_service.start_due_build(stores) is False
     assert started == [_db(env, "default")]
@@ -1465,18 +1466,11 @@ async def test_start_up_skips_a_store_whose_upkeep_is_off(env, monkeypatch):
     assert started == [] and asked == ["member-alice"]
 
 
-def _tied(monkeypatch, tied: bool) -> None:
-    """Tie the build child to the gateway, or not (the plain child)."""
-    monkeypatch.setattr(memory_graph_files, "child_tied_to_gateway", lambda: tied)
-
-
 @pytest.fixture
-def stopping(monkeypatch):
-    """The process-wide stop signal is set, where the child is tied to the
-    gateway: no new build child is admitted."""
+def stopping():
+    """The process-wide stop signal is set: no new build child is admitted."""
     from kiro_crew import shutdown_event
 
-    _tied(monkeypatch, True)
     shutdown_event.set()
     try:
         yield
@@ -1546,9 +1540,7 @@ def _half_written(out: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
-async def test_a_failed_build_removes_its_journal_only_when_tied(env, monkeypatch, tied):
-    _tied(monkeypatch, tied)
+async def test_a_failed_build_removes_its_journal(env, monkeypatch):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     outs: list[Path] = []
@@ -1559,19 +1551,16 @@ async def test_a_failed_build_removes_its_journal_only_when_tied(env, monkeypatc
         return _ExitedBuild(1)
 
     _spawned(monkeypatch, failed)
-    for _ in range(2):
+    for status in (memory_graph_service.STATUS_BUILDING, memory_graph_service.STATUS_FAILED):
         body = await _get(env, api.api_memory_graph_overview, name)
-        assert body["status"] == memory_graph_service.STATUS_BUILDING
+        assert body["status"] == status
 
     assert not outs[0].exists()
-    # Untied, the journal waits for the next build's start.
-    assert Path(f"{outs[0]}-journal").exists() is not tied
+    assert not Path(f"{outs[0]}-journal").exists()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
-async def test_a_stop_whose_wait_times_out_removes_the_files_only_when_tied(env, monkeypatch, tied):
-    _tied(monkeypatch, tied)
+async def test_a_stop_whose_wait_times_out_removes_the_files(env, monkeypatch):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     outs: list[Path] = []
@@ -1593,14 +1582,12 @@ async def test_a_stop_whose_wait_times_out_removes_the_files_only_when_tied(env,
         graph.stop()
 
     assert proc.killed
-    # Untied, the wait raises before the file is removed.
-    assert outs[0].exists() is not tied
-    assert Path(f"{outs[0]}-journal").exists() is not tied
+    assert not outs[0].exists()
+    assert not Path(f"{outs[0]}-journal").exists()
 
 
 @pytest.mark.asyncio
 async def test_the_stop_ends_each_child_and_removes_its_output_and_journal(env, monkeypatch):
-    _tied(monkeypatch, True)
     outs: dict[str, Path] = {}
 
     def spawn(db_path, out):
@@ -1682,7 +1669,6 @@ def _graph_lines(caplog) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monkeypatch):
-    _tied(monkeypatch, True)
     name = "member-alice"
     _seed(_tier(env, name), 30)
     built = await _built_copy(env, name, 1.25)
@@ -1730,40 +1716,9 @@ async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monke
 
 
 @pytest.mark.asyncio
-async def test_untied_a_built_file_is_opened_only_to_reconcile_and_logs_nothing(
-    env, monkeypatch, caplog
-):
-    _tied(monkeypatch, False)
-    name = "member-alice"
-    _seed(_tier(env, name), 30)
-    # Even a file that carries a build time is not read for it before adoption.
-    built = await _built_copy(env, name, 1.25)
-    _spawned(monkeypatch, _finished_from(built))
-    opened: list[Path] = []
-    real = memory_graph_service.LayoutSidecar
-
-    def sidecar(path, *args, **kwargs):
-        opened.append(Path(path))
-        return real(path, *args, **kwargs)
-
-    caplog.set_level("INFO", logger=memory_graph_service.logger.name)
-    body = await _get(env, api.api_memory_graph_overview, name)
-    assert body["status"] == memory_graph_service.STATUS_BUILDING
-    monkeypatch.setattr(memory_graph_service, "LayoutSidecar", sidecar)
-    body = await _get(env, api.api_memory_graph_overview, name)
-    assert body["status"] == memory_graph_service.STATUS_READY
-
-    # The one sidecar made on the work file is the reconcile's, before its adoption.
-    work_file = memory_graph_files.building_name(os.getpid())
-    assert opened == [_layout_file(env, name).with_name(work_file)]
-    assert _graph_lines(caplog) == []
-
-
-@pytest.mark.asyncio
 async def test_the_loop_adopts_its_own_build_and_the_next_start_builds_nothing(
     env, monkeypatch, caplog
 ):
-    _tied(monkeypatch, True)
     name = "member-alice"
     _seed(_tier(env, name), 30)
     built = await _built_copy(env, name, 2.5)
@@ -1889,9 +1844,9 @@ async def test_a_child_that_lost_its_gateway_is_not_adopted_even_with_a_whole_fi
         return _ExitedBuild(OWNER_GONE_EXIT)
 
     _spawned(monkeypatch, spawn)
-    for _ in range(2):
+    for status in (memory_graph_service.STATUS_BUILDING, memory_graph_service.STATUS_FAILED):
         body = await _get(env, api.api_memory_graph_overview, name)
-        assert body["status"] == memory_graph_service.STATUS_BUILDING
+        assert body["status"] == status
     graph = memory_graph_service.graph_for(_db(env, name))
     assert graph.sidecar.meta() is None
     assert not outs[0].exists()
@@ -1899,7 +1854,6 @@ async def test_a_child_that_lost_its_gateway_is_not_adopted_even_with_a_whole_fi
 
 @pytest.mark.asyncio
 async def test_each_attempt_writes_its_own_work_file_and_only_its_own_is_adopted(env, monkeypatch):
-    _tied(monkeypatch, True)
     name = "member-alice"
     _seed(_tier(env, name), 30)
     outs: list[Path] = []
@@ -1933,32 +1887,3 @@ async def test_each_attempt_writes_its_own_work_file_and_only_its_own_is_adopted
     assert graph.refresh(_tier(env, name)) == memory_graph_service.STATUS_READY
     assert graph.sidecar.meta() is not None
     assert left.read_bytes() == b"not a layout"
-
-
-@pytest.mark.asyncio
-async def test_untied_a_read_builds_whatever_the_stop_signal(env, monkeypatch, caplog):
-    from kiro_crew import shutdown_event
-
-    _tied(monkeypatch, False)
-    name = "member-alice"
-    _seed(_tier(env, name), 30)
-    outs: list[Path] = []
-
-    def plain(_db, out):
-        # What the plain child leaves: a whole layout with no build time.
-        outs.append(_build_here(env, name, Path(out)))
-        return _ExitedBuild(0)
-
-    _spawned(monkeypatch, plain)
-    caplog.set_level("INFO", logger=memory_graph_service.logger.name)
-    shutdown_event.set()
-    try:
-        body = await _get(env, api.api_memory_graph_overview, name)
-    finally:
-        shutdown_event.clear()
-    assert body["status"] == memory_graph_service.STATUS_BUILDING
-    # The plain child's work file, named by the pid alone.
-    assert [p.name for p in outs] == [memory_graph_files.building_name(os.getpid())]
-    body = await _get(env, api.api_memory_graph_overview, name)
-    assert body["status"] == memory_graph_service.STATUS_READY
-    assert _graph_lines(caplog) == []

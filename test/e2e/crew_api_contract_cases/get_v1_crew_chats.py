@@ -6,10 +6,14 @@ from typing import Any
 
 from e2e.crew_api_contract_spec import APP, OWNER, Case
 
+from kiro_crew.dashboard.crew_api_chat_rows import FIELDS
+
 
 def _is_a_list_of_chats(body: Any) -> None:
     assert body["object"] == "list", body
     assert all(row["object"] == "chat" for row in body["data"]), body
+    # Every row carries exactly the allowlist: nothing the dashboard's row has leaks.
+    assert all(set(row) == set(FIELDS) for row in body["data"]), body
     assert [entry["state"] for entry in body["instances"]] == ["ok"], body
 
 

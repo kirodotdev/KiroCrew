@@ -533,7 +533,7 @@ those cards are no longer answerable.
   `security_posture_sinks_delivery.py`, "Channel cards"
   (`messaging/cards/render.py`), because the renderer becomes an egress
   redaction site. Phase 1 redacts only through `display_safe_for`, which the
-  registry's call check does not count, so it adds none (see Phase 1). That file is watched by Sensitive Change Review. Later
+  registry's call check does not count, so it adds none (see Phase 1). Later
   phases edit only the wording of the rows whose redaction call moves into the
   renderer ("Slack code-channel posts", the `slack/blocks.py` and
   `slack/format.py` rows, "Teams rendered message text"). No row is removed,
@@ -624,7 +624,8 @@ declared `Fit.CUT`.
    picker and approval picker need them. Recommendation: yes,
    in Phase 3, with the same rule as `Button`: gateway-owned action id, and
    option values that are lookup keys.
-5. **One Sensitive Change Review edit in Phase 1.** Is one new row in
+5. **One posture-registry row, in the first phase whose renderer calls a
+   redactor directly.** Is one new row in
    `security_posture_sinks_delivery.py` acceptable, plus row wording updates
    as surfaces move? Without that row the renderer would be an unregistered
    egress site.

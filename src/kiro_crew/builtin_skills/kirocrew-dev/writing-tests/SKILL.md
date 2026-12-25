@@ -72,8 +72,9 @@ Work down this list. Each item is a real leak that has happened here.
 
 ### 1a. Temp directories — register the destruction in the SAME scope
 
-Prefer `tmp_path`. If you need `mkdtemp()`, register cleanup with `addCleanup` on the
-**next line** — never an `rmtree` in `tearDown`, because `unittest` skips `tearDown`
+Use `tmp_path` or `tmp_path_factory.mktemp()`: semgrep's `kirocrew.test-shared-tmp-dir`
+refuses a bare `mkdtemp()` in tests. In a unittest class, an autouse fixture method sets
+`self.root = tmp_path / "..."`. Never an `rmtree` in `tearDown`, because `unittest` skips `tearDown`
 entirely when `setUp` raises, so that shape leaks on exactly the failing runs nobody
 watches. The before/after example is in testing-conventions.md § Rules.
 
@@ -228,7 +229,8 @@ teardown, but write the test so it would not need to.
 The rootdir conftest traps the stdlib spawn funnels and refuses a
 `systemctl`/`launchctl` invocation carrying a **mutating verb**. Read-only queries
 (`show`, `cat`, `is-active`) are allowed and need no stub. A test reaching the make-live
-cutover path must stub **both** `_run_cmd` and `_dropin_path`.
+cutover path must stub **both** `gateway_cutover.host_tools.run_tool` and
+`gateway_cutover.service._dropin_path`.
 
 ## Rule 2 — Determinism: seven classes, one correct fix each
 

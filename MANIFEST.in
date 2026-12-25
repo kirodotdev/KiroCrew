@@ -21,6 +21,7 @@ include src/kiro_crew/py.typed
 include src/kiro_crew/BUILD_VERSION
 include src/kiro_crew/slack-manifest.yaml
 include src/kiro_crew/crewmate_prompts.json
+include src/kiro_crew/security/soft_confirm_catalog.json
 
 # --- The built dashboard SPA --------------------------------------------------
 # Excluded from package_data globs and .gitignored, but it MUST ship so that a
@@ -42,6 +43,8 @@ recursive-include src/kiro_crew/agent_panel_templates *.html
 # on purpose -- that is the TemplateSpec registry package, and a card page that does not
 # use that framework must not sit under the gate that requires a registry row.
 recursive-include src/kiro_crew/dashboard_card_pages *.html
+# The official theme packs, for the same reason.
+recursive-include src/kiro_crew/official_themes *
 # Dashboard-template pages, for the same reason: a page missing from the sdist is
 # missing from the wheel built out of it, and a page that never shipped renders an
 # empty card with every gate green.
@@ -58,6 +61,8 @@ recursive-include src/kiro_crew/connections *.json
 recursive-include src/kiro_crew/data *.json
 recursive-include src/kiro_crew/decisions/local_servers *.py *.txt
 recursive-include src/kiro_crew/apps *.json
+# The App Kit seam level files: apps/app_sdk_level.py reads them at import.
+include src/kiro_crew/apps/sdk_levels/*.txt
 # ATTRIBUTION.md / README.md under a builtin app carry the upstream-author credit
 # for apps ported from third-party work; Apache-2.0 attribution must ship.
 recursive-include src/kiro_crew/apps *.md

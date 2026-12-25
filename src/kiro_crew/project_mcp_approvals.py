@@ -16,9 +16,10 @@ of the servers the person approved.
 * :func:`approve` is the card's Apply, through the dashboard's owner-only route. It
   records the launch only when the file still holds the one the card showed.
 * Gateway boot records the servers of known folders once
-  (:func:`begin_boot_migration`): it reads the folder list at boot and scans the
-  folders in the background. A check waits up to :data:`MIGRATION_WAIT_SECS` for
-  that scan; until it is written, nothing counts as approved.
+  (:func:`begin_boot_migration`): it writes the record, still empty, and reads the
+  folder list at boot, then scans the folders in the background. A check waits up
+  to :data:`MIGRATION_WAIT_SECS` for that scan; until it is written, nothing counts
+  as approved.
 
 The record sits beside the shared-server launch approvals
 (:data:`kiro_crew.mcp_gateway.launch_approval.APPROVALS_DIR`), so the same read-only
@@ -466,13 +467,19 @@ def begin_boot_migration() -> Callable[[], None] | None:
 
     ``None`` when a record already exists. Reads only the record's presence and
     ``recent_projects.json`` here, so a project picked after boot is never
-    recorded as approved. Until the returned scan ends, a check waits up to
+    recorded as approved. The record is written first, holding no server and
+    ``"migrated": False``, so a scan that fails or never ends is not run again
+    at a later boot. Until the returned scan ends, a check waits up to
     :data:`MIGRATION_WAIT_SECS` for it (:func:`check_folder`).
     """
     path = store_path()
     with _LOCK:
         if os.path.lexists(path):
             return None
+        try:
+            _write_store(path, {"version": _VERSION, "folders": {}, "migrated": False})
+        except OSError:
+            logger.warning("project MCP approvals: could not write the first record", exc_info=True)
     folders = list(dict.fromkeys(_known_folders()))
     _MIGRATION_SETTLED.clear()
 
@@ -486,27 +493,45 @@ def begin_boot_migration() -> Callable[[], None] | None:
 
 
 def seal_without_migration(home: str | os.PathLike[str] | None = None) -> bool:
-    """Write an empty record that needs no first scan, when none exists; whether it did.
+    """Seal the record against the first scan, writing an empty one if none exists; whether it did.
 
     For a restore that installs another install's ``recent_projects.json``: the first
     scan (:func:`begin_boot_migration`) records the servers of those folders as
-    approved, and nobody approved them on this install. The record is never removed
-    again, even when the restore that wrote it fails.
+    approved, and nobody approved them on this install. A record the first scan has
+    not filled yet (``"migrated": False``) is sealed the same way, keeping what it
+    holds. The record is never removed again, even when the restore that wrote it
+    fails.
     """
     path = store_path(home)
     with _LOCK:
         if os.path.lexists(path):
-            return False
-        _write_store(path, {"version": _VERSION, "folders": {}, "migrated": True})
+            doc = _read_store(path)
+            if doc is None or doc.get("migrated") is not False:
+                return False
+        else:
+            doc = {"version": _VERSION, "folders": {}}
+        _write_store(path, {**doc, "migrated": True})
     return True
 
 
 def _migrate(path: Path, folders: list[str]) -> None:
-    """Record the servers of *folders*. Blocking; never raises."""
+    """Record the servers of *folders*. Blocking; never raises.
+
+    A folder that cannot be read is skipped, so its servers ask.
+    """
     try:
-        servers = [s for folder in folders for s in folder_servers(folder)]
+        servers: list[ProjectServer] = []
+        for folder in folders:
+            try:
+                servers.extend(folder_servers(folder))
+            except OSError:
+                logger.warning(
+                    "project MCP approvals: could not read %s; its servers ask",
+                    folder,
+                    exc_info=True,
+                )
         with _LOCK:
-            # An approval made during the scan wrote a record first; it is kept.
+            # An approval made during the scan is in the record already; it is kept.
             doc = _read_store(path, strict=True) or {
                 "version": _VERSION,
                 "folders": {},
@@ -520,6 +545,7 @@ def _migrate(path: Path, folders: list[str]) -> None:
                 recorded = doc["folders"].get(server.folder, {}).get(server.file, {})
                 if server.name not in recorded:
                     _record(doc, server)
+            doc["migrated"] = True
             _write_store(path, doc)
     except Exception:  # noqa: BLE001 - a failed scan approves nothing
         logger.warning("project MCP approvals: could not write the first record", exc_info=True)

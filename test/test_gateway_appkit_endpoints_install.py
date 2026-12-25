@@ -338,7 +338,9 @@ class TestRegistryInstallStream:
         # Stub register_app to avoid touching real bridges
         monkeypatch.setattr(
             "kiro_crew.apps.routes.register_app",
-            lambda name: type("R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": []})(),
+            lambda name: type(
+                "R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": [], "left_out": []}
+            )(),
         )
 
         async with self._make_client() as client:
@@ -367,7 +369,10 @@ class TestRegistryInstallStream:
         """When install fails, done event should contain the error."""
 
         async def _fake_install(
-            name: str, log_lines: list[str] | None = None, agent_tools_consent: Any = ()
+            name: str,
+            log_lines: list[str] | None = None,
+            agent_tools_consent: Any = (),
+            grants_consent: Any = None,
         ) -> dict[str, Any]:
             if log_lines is not None:
                 log_lines.append("cloning...")
@@ -404,7 +409,10 @@ class TestRegistryInstallStream:
         """needsClientInstall results should be forwarded in the done event."""
 
         async def _fake_install(
-            name: str, log_lines: list[str] | None = None, agent_tools_consent: Any = ()
+            name: str,
+            log_lines: list[str] | None = None,
+            agent_tools_consent: Any = (),
+            grants_consent: Any = None,
         ) -> dict[str, Any]:
             return {
                 "ok": False,
@@ -438,7 +446,10 @@ class TestRegistryInstallStream:
         """Unhandled exceptions should be caught and streamed as done error."""
 
         async def _fake_install(
-            name: str, log_lines: list[str] | None = None, agent_tools_consent: Any = ()
+            name: str,
+            log_lines: list[str] | None = None,
+            agent_tools_consent: Any = (),
+            grants_consent: Any = None,
         ) -> dict[str, Any]:
             if log_lines is not None:
                 log_lines.append("starting...")
@@ -555,7 +566,9 @@ class TestRegistryInstallStreamSecurity:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.routes.register_app",
-            lambda name: type("R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": []})(),
+            lambda name: type(
+                "R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": [], "left_out": []}
+            )(),
         )
 
         async with self._make_client() as client:
@@ -600,7 +613,9 @@ class TestRegistryInstallStreamSecurity:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.routes.register_app",
-            lambda name: type("R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": []})(),
+            lambda name: type(
+                "R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": [], "left_out": []}
+            )(),
         )
 
         async with self._make_client() as client:

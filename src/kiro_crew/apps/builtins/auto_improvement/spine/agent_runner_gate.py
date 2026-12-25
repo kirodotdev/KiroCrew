@@ -29,6 +29,8 @@ from kiro_crew.hooks import (
     hook_gate_kwargs,
     hooks_config_from_config_dict,
 )
+from kiro_crew.platform_compat import IS_WINDOWS
+from kiro_crew.security.shell_normalizer import _strip_win_program_suffix
 
 #: The facade's logger, named from this package so the app loader's copy shares it too.
 logger = logging.getLogger(f"{__package__}.agent_runner")
@@ -287,6 +289,52 @@ _SHELL_BINARIES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish", 
 _MAX_UNWRAP_DEPTH = 6
 
 
+def _program(word: str) -> str:
+    """The program *word* runs, as the tables name it: its last path part, in lower case.
+
+    On Windows a ``\\`` ends a path part too, and a trailing ``.exe``, ``.cmd`` or ``.bat``
+    is dropped, as the core command check reads it: ``C:\\Git\\cmd\\GIT.EXE`` is ``git``.
+    """
+    name = word.rsplit("/", 1)[-1].lower()
+    if IS_WINDOWS:
+        name = _strip_win_program_suffix(name.rsplit("\\", 1)[-1])
+    return name
+
+
+def _cmd_args(args: list[str]) -> list[str] | None:
+    """The words ``cmd`` runs: those after its first ``/c``, ``/k`` or ``/r`` (any case).
+
+    The switch may be glued to another switch or to the line (``/s/c``, ``/c"git push"``);
+    the rest of that word is then the line's first word. ``None`` without such a switch.
+    """
+    for i, word in enumerate(args):
+        hits = [at for s in ("/c", "/k", "/r") if (at := word.lower().find(s)) >= 0]
+        if word.startswith("/") and hits:
+            tail = word[min(hits) + 2 :]
+            return ([tail] if tail else []) + args[i + 1 :]
+    return None
+
+
+def _cmd_pieces(text: str) -> list[str]:
+    """``text`` cut as cmd cuts a line: at ``&``, ``|`` or a newline outside ``"`` pairs.
+
+    Outside quotes a ``^`` makes the next character text; ``'`` and ``\\`` are always text.
+    Each piece starts after any ``(`` that opens a block, where its command starts.
+    """
+    pieces: list[str] = []
+    quoted, start, i = False, 0, 0
+    while i < len(text):
+        if text[i] == '"':
+            quoted = not quoted
+        elif not quoted and text[i] == "^":
+            i += 1
+        elif not quoted and text[i] in "&|\n":
+            pieces.append(text[start:i])
+            start = i + 1
+        i += 1
+    return [piece.lstrip(" \t(") for piece in [*pieces, text[start:]]]
+
+
 def shell_command_refusal(command: object) -> str:
     """A reason string when ``command`` must be refused, else ``""``.
 
@@ -365,6 +413,10 @@ def _refusal(text: str, *, depth: int) -> str:
     # the quote-aware split above only ADDS commands to check. The quote-blind split is
     # always run too, so whatever it finds stays refused.
     segments += _segments(text)
+    if IS_WINDOWS and "\\" in text:
+        # cmd and PowerShell read a backslash as a path separator, where both splits drop
+        # an unquoted one (`C:\Git\cmd\git.exe` reads as `C:Gitcmdgit.exe`): read it so too.
+        segments += _segments(text.replace("\\", "/"))
     # Both splits usually find the same commands; check each distinct one once, so the
     # cost of nested wrappers does not multiply per level.
     for words in map(list, dict.fromkeys(map(tuple, segments))):
@@ -373,7 +425,7 @@ def _refusal(text: str, *, depth: int) -> str:
             words = words[1:]
         if not words:
             continue
-        binary = words[0].rsplit("/", 1)[-1].lower()
+        binary = _program(words[0])
 
         # A shell's `-c` argument is a nested script: re-analyze it from the top so
         # separators and further wrappers inside it are seen too.
@@ -387,6 +439,29 @@ def _refusal(text: str, *, depth: int) -> str:
                         return reason
                     break
             # Fall through: a shell invoked WITHOUT -c still gets its own args checked below.
+
+        # On Windows, PowerShell runs what follows `-Command` or a prefix of it (`-c`,
+        # `-Comm`): re-analyze it from the top, as for `sh -c`.
+        if IS_WINDOWS and binary in ("powershell", "pwsh"):
+            for i, word in enumerate(words[1:], start=1):
+                flag = word.lower()
+                if flag.startswith("-c") and "-command".startswith(flag):
+                    if reason := _refusal(" ".join(words[i + 1 :]), depth=depth + 1):
+                        return reason
+                    break
+
+        # cmd runs the line after `/c`, `/k` or `/r`: read it as its words joined, and,
+        # as for a wrapper, re-quoted when arguments follow a first word that holds no
+        # space or is a program path (a `/` or `\` before its first space); cmd drops the
+        # quotes around any other first word. The line as written, for cmd's `/s` quotes,
+        # is read after this loop.
+        if IS_WINDOWS and binary == "cmd" and (line := _cmd_args(words[1:])):
+            first = line[0].partition(" ")[0]
+            quoted = len(line) > 1 and (first == line[0] or "/" in first or "\\" in first)
+            readings = [" ".join(line)] + ([shlex.join(line)] if quoted else [])
+            for inner in dict.fromkeys(readings):
+                if reason := _refusal(inner, depth=depth + 1):
+                    return reason
 
         # `eval` joins its arguments and runs them as a script. Re-check that script
         # whole, before any option or VAR=value stripping: the wrapper path would drop
@@ -446,8 +521,16 @@ def _refusal(text: str, *, depth: int) -> str:
                         # Only consume it if it is not itself a command we know — otherwise a
                         # crafted `env --unset curl git push` would eat the very binary we must
                         # inspect. A recognized command is left in place to be checked.
-                        nxt = wrapped[0].rsplit("/", 1)[-1].lower()
+                        nxt = _program(wrapped[0])
                         if nxt in _FORBIDDEN_SUBCOMMANDS or nxt in _FORBIDDEN_BINARIES:
+                            plain = wrapped[0].rsplit("/", 1)[-1].lower()
+                            if plain not in (*_FORBIDDEN_SUBCOMMANDS, *_FORBIDDEN_BINARIES):
+                                # Known only by its Windows spelling (`git.exe`), the word can
+                                # still be this option's value: judge it consumed, too.
+                                at = len(words) - len(wrapped) - 1  # the option's index
+                                consumed = [*words[:at], f"{opt}={wrapped[0]}", *words[at + 2 :]]
+                                if reason := _refusal(shlex.join(consumed), depth=depth + 1):
+                                    return reason
                             break
                         wrapped = wrapped[1:]
             for _ in range(_COMMAND_WRAPPERS[binary]):
@@ -496,6 +579,27 @@ def _refusal(text: str, *, depth: int) -> str:
         for path in forbidden:
             if tuple(rest[: len(path)]) == path:
                 return f"{binary} {' '.join(path)} cannot mutate state here"
+    if IS_WINDOWS:
+        # cmd's `/s` runs a line starting with `"` without its first and last `"`, which only
+        # the text as written still holds: in each command that cmd or a wrapper runs, read
+        # the first such cmd line so. It ends at its command's end, so chained cmds stay flat.
+        # Its commands come from the quote-aware split and from the line cut as cmd cuts it.
+        stripped: list[str] = []
+        for piece in "".join(out).replace("\x00", "\x01").split("\x01") + _cmd_pieces(text):
+            raw = piece.split()
+            while raw and "=" in raw[0] and not raw[0].startswith("-"):
+                raw = raw[1:]
+            if not raw or _program(raw[0].strip("\"'")) not in ("cmd", *_COMMAND_WRAPPERS):
+                continue
+            for i, word in enumerate(raw):
+                line = _cmd_args(raw[i + 1 :]) if _program(word.strip("\"'")) == "cmd" else None
+                if line is not None and (joined := " ".join(line)).startswith('"'):
+                    head, _, tail = joined[1:].rpartition('"')
+                    stripped.append(head + tail)
+                    break
+        for inner in dict.fromkeys(stripped):
+            if reason := _refusal(inner, depth=depth + 1):
+                return reason
     return ""
 
 

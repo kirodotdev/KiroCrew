@@ -157,3 +157,30 @@ async def test_a_first_open_is_unfiled(tmp_path, monkeypatch):
         assert response.status == 200, await response.text()
     slot = state._slots["fresh"]
     assert (slot.folder_id, slot.tags, slot.pinned) == ("", [], False)
+
+
+@pytest.mark.asyncio
+async def test_a_reopen_into_a_colored_folder_keeps_the_sessions_own_color(tmp_path, monkeypatch):
+    """A folder's color goes to a new chat only, never over the reopened session's own."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard.chat_api.slot_lifecycle import close_slot
+
+    state, app = _make_route(tmp_path, monkeypatch)
+    state._folders[1]["color"] = "#22c55e"
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(
+            "/api/chat/slots", json={"name": "nightly", "title": "Nightly"}
+        )
+        assert response.status == 200, await response.text()
+        slot = state._slots["nightly"]
+        slot.append("user", "run 1 report")
+        slot.color_hex = "#ef4444"
+        await close_slot(state, slot, slot.key)
+        response = await client.post(
+            "/api/chat/slots", json={"name": "nightly", "title": "Nightly", "folder_id": "other"}
+        )
+        assert response.status == 200, await response.text()
+
+    reopened = state._slots["nightly"]
+    assert (reopened.folder_id, reopened.color_hex) == ("other", "#ef4444")

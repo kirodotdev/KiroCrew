@@ -88,6 +88,9 @@ vi.mock('../components/AppHost', async () => {
   return { default: MockAppHost }
 })
 
+// The pages mount AppHost through its lazy wrapper; here it is the mock above, at once.
+vi.mock('../components/LazyAppHost', async () => ({ default: (await import('../components/AppHost')).default }))
+
 function ProbeApp({ name, active }: { name: string; active: boolean }) {
   const [busy, setBusy] = useState(false)
   const status = useKeepAlive(busy)

@@ -11,6 +11,7 @@ have.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -29,11 +30,15 @@ from kiro_crew.agent_files import (
 )
 from kiro_crew.agent_files import HEARTBEAT_AGENT_FILENAME as _HEARTBEAT_FILENAME
 from kiro_crew.agent_files import WORKER_AGENT_FILENAME as _WORKER_AGENT_FILENAME
-from kiro_crew.agent_materialization import auto_approve, managed_mcp, skill_resources
+from kiro_crew.agent_materialization import (
+    auto_approve,
+    heartbeat_tools,
+    managed_mcp,
+    skill_resources,
+)
 from kiro_crew.agent_spec_creds_agent import with_creds_agent_binary
 from kiro_crew.agent_spec_format import parse_markdown_spec, without_volatile_mcp_env
 from kiro_crew.context_assembly.output_contract import ASK_CORE, WORKER_ASK_TAIL
-from kiro_crew.platform import safe_context_call
 
 #: The keys the worker spec MIRRORS from the resolved default agent spec, so its
 #: superset claim holds against the agent the user actually runs rather than
@@ -92,23 +97,10 @@ def heartbeat_mirrored_servers() -> tuple[str, ...]:
     (:func:`_mirrored_surface`) and the freshness check read one list, and the
     approval allowlist names the same servers.
 
-    Fail-closed like every context read: a ``PlatformCompositionError`` re-raises,
-    any other lookup failure (an older companion without the method) degrades to
-    the core list.
+    A failed lookup degrades to the core list (:func:`heartbeat_tools.heartbeat_pins`).
     """
-    empty: frozenset[str] = frozenset()
-    pins: frozenset[str] = safe_context_call(
-        lambda: frozenset(agent_mod.current_context().slack_gate.heartbeat_safe_tools()),
-        fallback=empty,
-        log_message="heartbeat_safe_tools lookup failed; mirroring core only",
-    )
-    prefixes: set[str] = set()
-    for entry in pins:
-        if not isinstance(entry, str) or not entry.startswith("@") or "/" not in entry:
-            continue
-        server = entry[1:].split("/", 1)[0]
-        if server and server not in HEARTBEAT_MIRRORED_SERVERS:
-            prefixes.add(server)
+    servers = {pin[1:].split("/", 1)[0] for pin in heartbeat_tools.heartbeat_pins()}
+    prefixes = servers.difference(HEARTBEAT_MIRRORED_SERVERS, {""})
     return HEARTBEAT_MIRRORED_SERVERS + tuple(sorted(prefixes))
 
 
@@ -1292,7 +1284,8 @@ def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
     disk was built from the default as it stood. That is what makes a missing or
     unwritable SIDECAR recoverable -- the bookkeeping is how freshness is proven
     cheaply next time, not what makes the spec correct -- while an unreadable DEFAULT
-    is not, because there is nothing to derive from.
+    is not, because there is nothing to derive from. A rebuilt missing mirror whose
+    sidecar CAN be written must also show its derive recorded the current default.
     """
     agent = Path(_WORKER_AGENT_FILENAME).stem
     shadow = agent_mod._project_shadow_of(agent, work_dir)
@@ -1333,8 +1326,17 @@ def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
     # reaching the spawn through it would arrive as "could not be re-derived", which
     # sends an operator looking for the wrong fault.
     mirror_path = agents_dir / _WORKER_AGENT_FILENAME
-    _refuse_foreign_worker_spec(mirror_path, agent_mod._read_spec_capped(mirror_path))
-    if not _derived_spec_matches_default(agent):
+    mirror_spec = agent_mod._read_spec_capped(mirror_path)
+    _refuse_foreign_worker_spec(mirror_path, mirror_spec)
+    fresh = mirror_spec is not None and _derived_spec_matches_default(agent)
+    if mirror_spec is None and _default_surface_fingerprint(agent) is None:
+        raise DerivedSpecStale(
+            f"{mirror_path} is missing or not readable as a spec, and {default_path} cannot "
+            "be read to rebuild it; refusing to start the worker on an unknown generation"
+        )
+    older = f"mirrors an older generation of {default_path}"
+    stale = older if mirror_spec is not None else "is missing or not readable as a spec"
+    if mirror_spec is None or not fresh:
         # Attributed for the same reason as the foreign-spec refusal above, and
         # ahead of the re-derive rather than after it: where this data home does
         # not own the agents directory the write is refused, and because
@@ -1343,20 +1345,38 @@ def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
         # generation mismatch, with nothing naming the directory or the remedy.
         if agent_mod._declined_foreign_spec_write(mirror_path):
             raise DerivedSpecStale(
-                f"{mirror_path} mirrors an older generation of {default_path}, and this "
-                f"instance's data home does not own {agents_dir}, so the mirror cannot be "
-                "re-derived; refusing to start the worker rather than run grants absent "
-                "from the default agent. To let this instance own its specs, remove the "
-                "stale kirocrew*.json specs from that directory and restart"
+                f"{mirror_path} {stale}, and this instance's data home does not own "
+                f"{agents_dir}, so the mirror cannot be re-derived; refusing to start the "
+                "worker rather than run grants absent from the default agent. To let this "
+                "instance own its specs, remove the stale kirocrew*.json specs from that "
+                "directory and restart"
             )
-        agent_mod.logger.info(
-            "Worker spec predates the default agent spec; re-deriving before spawn"
-        )
-        if not rederive_worker_agent("a stale mirror observed on the spawn path"):
+        agent_mod.logger.info("Worker spec %s %s; re-deriving before spawn", mirror_path, stale)
+        # A rebuilt MISSING mirror is re-checked; cleared first, only a real derive records it.
+        try:
+            if mirror_spec is None:
+                agent_state.set_mirrored_stat(agent, None)
+                agent_state.set_mirrored_from(agent, None)
+        except Exception:  # noqa: BLE001 — no writable sidecar: a re-derive alone suffices
+            mirror_spec = {}
+        for _ in range(_DEFAULT_SPEC_OBSERVATION_ATTEMPTS):
+            if not rederive_worker_agent("a stale mirror observed on the spawn path"):
+                raise DerivedSpecStale(
+                    f"{mirror_path} {stale} and could not be re-derived; refusing to start "
+                    "the worker rather than run grants absent from the default agent"
+                )
+            if mirror_spec is not None or (
+                (expected := _default_surface_fingerprint(agent)) is not None
+                and agent_mod._read_spec_capped(mirror_path) is not None
+                and agent_state.get_mirrored_from(agent) == expected
+            ):
+                break
+        else:
+            with contextlib.suppress(Exception):
+                agent_state.set_mirrored_stat(agent, None)
             raise DerivedSpecStale(
-                f"{agents_dir / _WORKER_AGENT_FILENAME} mirrors an older generation of "
-                f"{default_path} and could not be re-derived; refusing to start the "
-                "worker rather than run grants absent from the default agent"
+                f"{mirror_path} was re-derived but its derive did not record the current "
+                f"{default_path}; refusing to start the worker"
             )
 
 
@@ -1371,9 +1391,11 @@ def rederive_worker_agent(reason: str) -> bool:
     server mounted and auto-approved on the worker until the next gateway boot, which
     is exactly the window a dispatched worker runs in.
 
-    ONE caller in the product: the spawn-path freshness gate
-    (:func:`_require_fresh_worker_spec`), which re-derives a mirror it finds stale. The
-    boot path calls :func:`_install_worker_agent` directly. Public and named anyway,
+    Two callers in the product: the spawn-path freshness gate
+    (:func:`_require_fresh_worker_spec`), which re-derives a mirror it finds stale, and
+    the boot app pass (``apps/backend_runtime/startup.py``), which re-derives one its
+    reconcile or start wave left stale, before the MCP broker's first overlay pass. The boot
+    rebuild calls :func:`_install_worker_agent` directly. Public and named anyway,
     because the next writer of ``kirocrew.json`` needs one obvious thing to call rather
     than a reason to rediscover this -- the spawn gate covers a writer nobody names,
     but a writer that CAN re-derive eagerly should not have to reach for a private
@@ -1388,8 +1410,8 @@ def rederive_worker_agent(reason: str) -> bool:
     does so after its own MCP transaction has committed and released.
 
     Returns whether the re-derive ran. Best-effort and never raises: a failed
-    re-derive leaves the previous worker spec in place, which is stale rather than
-    broken, and must not fail the app operation that triggered it.
+    re-derive leaves the previous worker spec, if any, in place, which is stale rather
+    than broken, and must not fail the app operation that triggered it.
     """
     try:
         _install_worker_agent()
@@ -1402,9 +1424,9 @@ def rederive_worker_agent(reason: str) -> bool:
 
 
 #: Command-line filters the heartbeat copy removes from a copied server's ``args``, so
-#: every read tool on that server surfaces to the heartbeat agent. Approval is enforced
-#: gateway-side by the heartbeat allowlist (``_heartbeat_approval``), not by
-#: per-agent MCP filtering.
+#: every read the spec's ``tools`` names is served, whatever the main agent filters out.
+#: Approval is enforced gateway-side by the heartbeat allowlist (``_heartbeat_approval``),
+#: not by per-agent MCP filtering.
 _HEARTBEAT_STRIPPED_FLAGS: tuple[str, ...] = (
     "--include-tools",
     "--include-tool-tags",
@@ -1496,8 +1518,8 @@ def _heartbeat_copy_mismatch(
         {"mcpServers": servers}
     ) != without_volatile_mcp_env({"mcpServers": expected}):
         return "its mcpServers differ from the default spec's mirrored entries"
-    if copy_spec.get("tools") != [f"@{name}" for name in expected]:
-        return "its tools differ from the servers it mounts"
+    if copy_spec.get("tools") != heartbeat_tools.heartbeat_tool_refs(expected):
+        return "its tools differ from the ones a heartbeat can call"
     return None
 
 

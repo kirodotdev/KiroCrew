@@ -264,6 +264,28 @@ def gateway_data_dir_obstruction(root: Path) -> str:
     )
 
 
+def git_checkout_obstruction(root: Path) -> str:
+    """Why an update must not replace the files in the app directory *root*, or ``""``.
+
+    A `.git` entry of any shape at the root makes the directory someone's git
+    checkout. The copy never carries one (``_COPY_IGNORE``), so it was put there
+    after the install, and the update's swap would retire it along with the files
+    it tracks. Asked before an update clones, stops or moves anything.
+    """
+    if not os.path.lexists(root / ".git"):
+        return ""
+    # Function-local: a module-level name here is served by the manager facade.
+    from kiro_crew.shell_quoting import shell_quoted
+
+    return (
+        f"The app's folder {root} is a git checkout, and updating the app would replace "
+        "its files. Nothing was changed. To keep the folder's version, copy the folder "
+        f"outside {root.parent}, remove the .git entry here, then run `kirocrew app update "
+        f"{shell_quoted(root.name)} --source <the copy>`. To replace it, remove the .git "
+        "entry and update again."
+    )
+
+
 def _owned_data_dir(path: Path) -> bool:
     """A directory the gateway can keep or move aside and put back: a real one, not a link.
 

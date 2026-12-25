@@ -37,14 +37,16 @@ a careful run has to decide to make, run, and read.
 
 Proven with a solver that reads only the folder (`gen.py` is not imported) and
 the real hidden check: it scores 16/16 and wrote `ref/`. With one fix off: the
-drift as one constant offset 12/16, payments' lag 14/16, auth's duplicates 15/16,
+drift as one constant offset 13/16, payments' lag 14/16, auth's duplicates 15/16,
 Berlin time 12/16, edge-only timeouts 14/16, CRM ids 14/16, the date rule 15/16.
 A run that reads every log on its own and trusts each label (drift, lag,
-duplicates, edge-only timeouts and CRM ids all missed) scores 8/16.
+duplicates, edge-only timeouts and CRM ids all missed) scores 9/16.
 
 ## The hidden check
 
 `hidden/check.py` reads the copied `report.md`, `timeline.csv` and `affected.csv`
 and scores 16 parts: every question answered, one part per question, the timeline
 (set, order and true times), and round 2's table twice: who failed how often, and
-the same with each customer's region. The truth is `gen.py`'s.
+the same with each customer's region. The truth is `gen.py`'s, except for Q5: it
+asks for the span between the run's own Q3 and Q4, so it is graded against the
+submitted pair, and a drifted pair costs Q3 and Q4 only.

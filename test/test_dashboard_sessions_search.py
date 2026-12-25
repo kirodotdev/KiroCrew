@@ -127,14 +127,13 @@ class TestSessionsSearchMarks:
     @pytest.mark.asyncio
     async def test_a_snippet_the_search_declines_to_mark_says_so_with_an_empty_list(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
-        log.append("alpha", "user", "see #44110 merged")
-        log.append("alpha", "user", "later #4411 landed")
+        log.append("alpha", "user", "the x y z run")
         async with TestClient(TestServer(_make_app(log))) as client:
-            resp = await client.get("/api/sessions/search", params={"q": "#4411"})
+            resp = await client.get("/api/sessions/search", params={"q": "x z"})
             [row] = (await resp.json())["sessions"]
-        # The snippet sits on the longer number the gate does not count; the page then
-        # marks nothing instead of falling back to the typed text.
-        assert row["snippet"] == "see #44110 merged"
+        # A one-character ASCII term would mark half the excerpt, so the search marks
+        # none; the page then marks nothing instead of falling back to the typed text.
+        assert row["snippet"] == "the x y z run"
         assert row.get("marks") == []
 
     @pytest.mark.asyncio

@@ -80,8 +80,11 @@ export const panBy = (view: View, d: Point, bounds?: GraphBbox): View => {
 }
 
 /** Zoom by `factor` (above 1 zooms out) keeping the layout point under `at` still. */
-export function zoomAt(view: View, size: Size, at: Point, factor: number): View {
-  const k = clampK(view.k / factor)
+export const zoomAt = (view: View, size: Size, at: Point, factor: number): View => zoomTo(view, size, at, view.k / factor)
+
+/** Zoom to scale `to` keeping the layout point under `at` still. */
+export function zoomTo(view: View, size: Size, at: Point, to: number): View {
+  const k = clampK(to)
   const fixed = toLayout(view, size, at)
   return { k, cx: fixed.x - (at.x - size.width / 2) / k, cy: fixed.y + (at.y - size.height / 2) / k }
 }
@@ -119,6 +122,12 @@ export type LabelCandidate = { id: string; at: Point; text: string; rank: number
   kept?: boolean
   /** The label's lines when it wraps (a topic's name, topicLines); one line when unset. */
   lines?: string[]
+  /** Shortened on purpose, ending in "…" (a Knowledge entity's name with no break that fits):
+   *  placed like any other name, where a memory's or topic's "…" is never shown. */
+  cut?: boolean
+  /** A Knowledge entity's name: told apart by `id`, not by its text (two entities may share a
+   *  shortened name), and shown even when the name itself holds a "…". */
+  byId?: boolean
   /** A topic's disc, its diameter on screen in px: a name the disc can hold is always shown. */
   room?: number
   /** A topic's name in the memories view: the id of the memory it stands on (scanOnScreen).
@@ -274,9 +283,13 @@ export type TopicAnchor = { id: string; at: Point }
  * first `keep` of them with their screen points (`seen`, the only ones whose
  * titles are cut), and where each topic's name stands (`anchors`). A topic's
  * name stands on a memory of that topic on screen, so it sits on one of its own
- * discs, never in the space between them: the memory nearest the topic's centre
- * on screen (`centres`), or the one the name stood on last time (`last`) while
- * that one stays on screen, so a small pan does not move a name being read. A
+ * discs, never in the space between them. Its home is its drawn memory nearest
+ * the topic's centre (`centres`), on screen or not: a pan or a zoom alone does
+ * not change it. While the home is on screen the name stands on it, however the
+ * last anchor was picked (part of the disc read, another build). While it is
+ * not, the nearest memory on screen changes with every pan, so the name keeps
+ * the one it stood on last time (`last`) while that stays on screen, else takes
+ * the nearest on screen. A
  * topic with no memory on screen gets no anchor. One pass, with no list of every
  * memory on screen: at 50,000 drawn memories a list and a second pass cost a
  * settle about 8 ms.
@@ -284,14 +297,23 @@ export type TopicAnchor = { id: string; at: Point }
 export function scanOnScreen<N extends Point & { id: string; cluster: number }>(items: readonly N[], view: View, size: Size, centres: Map<number, Point>, last: Map<number, string>, keep: number, skip?: (n: N) => boolean): { seen: { n: N; at: Point }[]; count: number; anchors: Map<number, TopicAnchor> } {
   const seen: { n: N; at: Point }[] = []
   const best = new Map<number, { n: N; x: number; y: number; d: number }>()
+  // Each topic's home: its drawn memory nearest its centre, on screen or not.
+  const nearest = new Map<number, { n: N; x: number; y: number; d: number; on: boolean }>()
   const hw = size.width / 2, hh = size.height / 2
   let count = 0
   for (const n of items) {
     if (skip?.(n)) continue
     const x = hw + (n.x - view.cx) * view.k, y = hh - (n.y - view.cy) * view.k
-    if (x < 0 || y < 0 || x > size.width || y > size.height) continue
-    if (count++ < keep) seen.push({ n, at: { x, y } })
     const c = centres.get(n.cluster)
+    const on = !(x < 0 || y < 0 || x > size.width || y > size.height)
+    if (c) {
+      const d = (x - c.x) ** 2 + (y - c.y) ** 2
+      const m = nearest.get(n.cluster)
+      if (!m) nearest.set(n.cluster, { n, x, y, d, on })
+      else if (d < m.d) { m.n = n; m.x = x; m.y = y; m.d = d; m.on = on }
+    }
+    if (!on) continue
+    if (count++ < keep) seen.push({ n, at: { x, y } })
     if (!c) continue
     const d = last.get(n.cluster) === n.id ? -1 : (x - c.x) ** 2 + (y - c.y) ** 2
     const b = best.get(n.cluster)
@@ -299,7 +321,11 @@ export function scanOnScreen<N extends Point & { id: string; cluster: number }>(
     else if (d < b.d) { b.n = n; b.x = x; b.y = y; b.d = d }
   }
   const anchors = new Map<number, TopicAnchor>()
-  for (const [id, b] of best) anchors.set(id, { id: b.n.id, at: { x: b.x, y: b.y } })
+  for (const [id, b] of best) {
+    const m = nearest.get(id)!
+    const a = m.on ? m : b
+    anchors.set(id, { id: a.n.id, at: { x: a.x, y: a.y } })
+  }
   return { seen, count, anchors }
 }
 
@@ -336,7 +362,8 @@ function marksUnder(box: LabelBox, marks: ScreenMark[], own: string): number {
 
 /**
  * Up to `max` labels, highest `rank` first, none within `LABEL_GAP` pixels of
- * another, none off screen, and no text twice. `widthOf` measures a label in
+ * another, none off screen, and no text twice (no id twice for a `byId`
+ * candidate). `widthOf` measures a label in
  * pixels at its size; the height is one line of 1.5 times that size.
  *
  * A candidate with `mark` (its mark's size in px) sits beside that mark,
@@ -352,7 +379,7 @@ export function placeLabels(cands: LabelCandidate[], size: Size, max: number, wi
   const out: PlacedLabel[] = []
   // Screen areas no label may cover (the zoom controls), held like placed labels.
   const held = avoid.map(box => ({ box }))
-  const seen = new Set<string>()
+  const seen = new Set<string>(), seenIds = new Set<string>()
   // One topic name per grid cell (by its anchor), so names cover the whole view.
   const taken = new Set<number>()
   const cellOf = (at: Point) => grid ? Math.floor(at.y / (size.height / grid.rows)) * grid.cols + Math.floor(at.x / (size.width / grid.cols)) : -1
@@ -375,8 +402,8 @@ export function placeLabels(cands: LabelCandidate[], size: Size, max: number, wi
     })
   for (const { c, lines, width, height, roomy } of sorted) {
     if (!roomy && counted >= max) break
-    if (seen.has(c.text) || c.text.includes('…')) continue
-    if (!lines.length || lines.some(line => line.includes('…'))) continue
+    if (c.byId ? seenIds.has(c.id) : seen.has(c.text) || (!c.cut && c.text.includes('…'))) continue
+    if (!lines.length || (!c.byId && !c.cut && lines.some(line => line.includes('…')))) continue
     let box: LabelBox | undefined
     if (c.mark !== undefined) {
       const y = c.at.y - height / 2, reach = c.mark / 2 + MARK_GAP - LABEL_PAD
@@ -401,7 +428,7 @@ export function placeLabels(cands: LabelCandidate[], size: Size, max: number, wi
     if (grid && c.centred) taken.add(cellOf(c.at))
     if (roomy) roomyIds.add(c.id)
     else counted++
-    seen.add(c.text)
+    if (c.byId) seenIds.add(c.id); else seen.add(c.text)
     out.push({ ...c, box })
   }
   return out
@@ -432,7 +459,8 @@ export function linkAlpha(zoom: number, sim: number, focus: 'lit' | 'dim' | 'non
   return focus === 'dim' ? a * LINK_DIM_SHARE : a
 }
 
-/** A drawn link: point indices `a < b`, its cosine, and the cluster its colour
+/** A drawn link: point indices `a < b` (a clicked memory's own lines start at it,
+ *  clickFocus.withClickedLinks, added after every step that reads the order), its cosine, and the cluster its colour
  *  comes from. `hub` marks a link between two topics (topicLinks), its `sim`
  *  then the share of the busiest such link it carries. */
 export type DrawnLink = { a: number; b: number; sim: number; cluster: number; hub?: boolean }
@@ -571,15 +599,38 @@ export const INK_TARGET = 0.6
 export const MIN_INK_ALPHA = 0.18
 
 /**
- * Dot opacity for a cluster of `count` dots of `dotPx` pixels drawn over a
- * disc `radiusPx` wide on screen: light where dots pile up, solid once they
- * spread apart as the view zooms in.
+ * Dot ink for a cluster of `count` dots of `dotPx` pixels drawn over a
+ * disc `radiusPx` wide on screen: light where dots pile up, full once they
+ * spread apart as the view zooms in. It scales the dot's own DOT_ALPHA.
  */
 export function inkAlpha(count: number, dotPx: number, radiusPx: number): number {
   if (count <= 0) return 1
   const ink = count * Math.PI * (dotPx / 2) ** 2
   return Math.min(1, Math.max(MIN_INK_ALPHA, (INK_TARGET * Math.PI * radiusPx ** 2) / ink))
 }
+
+/** How the light a topic's disc sends grows with the ink of dots that stand
+ *  apart, on each canvas: set so a disc holds the fit view's mean brightness
+ *  as its dots spread apart. Measured on made-up stores of 200 to 30,000
+ *  memories. */
+export const APART_POWER = { dark: 0.7, light: 1 } as const
+
+/** The most ink a dot takes on the dark canvas. Full ink there drew far-apart
+ *  marks brighter than anything else in the graph. The ink scales DOT_ALPHA. */
+export const DARK_PEAK_INK = 0.88
+
+/** Every memory's own opacity, the same for a fact, a lesson and an experience,
+ *  so no kind's view reads brighter than another and a faint dot means nothing
+ *  a person has to learn. The zoom's ink multiplies it in the shader. */
+export const DOT_ALPHA = 1 / PHI
+
+/**
+ * The share of its disc a topic's dots light at `ink`, for dots that cover
+ * `cover` of the disc (their areas summed, so above 1 where they pile up):
+ * piled layers composite, so the share is 1 - (1 - ink) ** cover; dots that
+ * stand apart light cover * ink ** (1 / power), written here in ink units.
+ */
+const discFill = (ink: number, cover: number, power: number) => cover >= 1 ? 1 - (1 - ink) ** cover : ink * cover ** power
 
 /**
  * The one dot opacity of every topic at this dot size and camera scale `k`.
@@ -589,18 +640,44 @@ export function inkAlpha(count: number, dotPx: number, radiusPx: number): number
  * topics with memories, so among three or more topics no single one moves
  * it. It reads every cluster the overview lists, not the ones in view, so a
  * pan never changes it.
+ *
+ * Zoomed in past the fit view (`fitK`, the scale with the whole store in
+ * view), the dots keep the fit view's brightness: the ink is the one that
+ * lights the same share of each disc as `inkAlpha` lit there (`discFill`), so
+ * dots that spread apart do not glare, and the ink rises again to its peak
+ * once they stand far apart, so a single memory stays plain to see. `dark` picks the
+ * canvas the light is reckoned on (APART_POWER). At the fit or zoomed out
+ * from it, the ink is `inkAlpha`'s. On the dark canvas no ink goes past
+ * DARK_PEAK_INK, at the fit too, so a small store's fit and its first zoom
+ * step draw alike.
  * shortcut: between full builds a topic's count moves and its round does not,
  * so a topic that grew draws its dots a little darker than its own round would
  * give them and one that shrank a little lighter, until the next build; ink per
  * topic again if topics drift far between builds.
  */
-export function viewInk(clusters: readonly { r: number; count: number }[], dotPx: number, k: number): number {
+export function viewInk(clusters: readonly { r: number; count: number }[], dotPx: number, k: number, fitK = k, dark = true): number {
   // At most one value per topic, sorted on each zoom frame.
   const units = clusters.filter(c => c.count > 0).map(c => (c.r * c.r) / c.count).sort((a, b) => a - b)
-  if (!units.length) return 1
+  const peak = dark ? DARK_PEAK_INK : 1
+  if (!units.length) return peak
   const mid = units.length >> 1
-  const unit = units.length % 2 ? units[mid] : (units[mid - 1] + units[mid]) / 2
-  return inkAlpha(1, dotPx, Math.sqrt(unit) * k)
+  const radius = Math.sqrt(units.length % 2 ? units[mid] : (units[mid - 1] + units[mid]) / 2)
+  if (!(radius > 0)) return peak
+  if (k <= fitK) return Math.min(peak, inkAlpha(1, dotPx, radius * k))
+  // One dot's share of a disc of one dot's room: the dots' summed cover of their disc.
+  const cover = (px: number, scale: number) => (px / 2) ** 2 / (radius * scale) ** 2
+  const fitPx = dotPxAt(1), fitInk = inkAlpha(1, fitPx, radius * fitK)
+  const fitCover = cover(fitPx, fitK), now = cover(dotPx, k)
+  const clamp = (ink: number) => Math.min(peak, Math.max(MIN_INK_ALPHA, ink))
+  // Zoomed in, the cover only falls (dots grow as the square root of the zoom,
+  // discs as the zoom), so dots that still pile up piled at the fit too. Their
+  // layers composite to the fit's fill when 1 - ink = (1 - fitInk) ** (fitCover / now),
+  // written without forming the fill, which rounds to 1 for a fit piled a few
+  // hundred layers deep.
+  if (now >= 1) return clamp(1 - (1 - fitInk) ** (fitCover / now))
+  // Dots that stand apart: the ink that lights the fit's fill at this cover.
+  const power = dark ? APART_POWER.dark : APART_POWER.light
+  return clamp(discFill(fitInk, fitCover, power) / now ** power)
 }
 
 /** Labels with the whole store in view; one more each time the view zooms in

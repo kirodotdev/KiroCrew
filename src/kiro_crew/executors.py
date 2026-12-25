@@ -30,6 +30,12 @@ is an ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues.  The ma
 * :func:`local_auth_executor` -- the local-owner process check, for
   ``/api/token/local`` and the relay viewer token route, so a full default
   executor cannot hold that check for minutes.
+* :func:`channel_settings_executor` -- the config, credential and SDK reads behind
+  ``GET /api/<channel>/config``. The Messaging Channels page sends ten at once, so
+  while they hang they hold every connection the browser has to the gateway.
+* :func:`result_check_executor` -- the ``submit_result`` tool's schema check
+  (``crew_api_structured_output.submit``), whose ``pattern`` checks run seconds
+  of bounded child processes, so retried app turns queue among themselves.
 * :func:`relay_viewer_executor` -- the relay viewer routes' settings, credential,
   initial sign-in and marker reads, plus control-plane DNS, so the desktop app's
   Crew token mint does not wait behind unrelated work. Refresh-lock work stays
@@ -56,12 +62,15 @@ import functools
 import logging
 import os
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.subprocess_pool import SubprocessPoolExecutor
+
+if TYPE_CHECKING:
+    from kiro_crew.embed_admission_wait import Admission
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +85,7 @@ __all__ = [
     "cron_queue_depth",
     "discovery_executor",
     "local_auth_executor",
+    "result_check_executor",
     "system_metrics_executor",
     "relay_viewer_executor",
     "embed_executor",
@@ -88,6 +98,8 @@ __all__ = [
     "crew_log_executor",
     "memory_preparation_executor",
     "governance_executor",
+    "identity_executor",
+    "guard_executor",
     "cron_gate_executor",
     "tool_gate_executor",
     "run_in_tool_gate_pool",
@@ -129,7 +141,8 @@ _MAX_KIRO_SPAWN_WORKERS = 2
 
 # Cron jobs can run 300s (the default timeout) and several can be due in the
 # same tick, so they queue among themselves here instead of evicting the
-# maintenance sweeps.
+# maintenance sweeps.  The gateway replaces this default with the owner's
+# ``cron.max_workers`` at boot (:func:`size_cron_pool_for_gateway`).
 _MAX_CRON_WORKERS = 4
 
 # How long a cron call may sit in the queue before it is reported as
@@ -155,6 +168,11 @@ _MAX_STATIC_ASSET_WORKERS = 4
 # The token mint's local-owner check is one short ``/proc`` peer lookup, run only
 # after the local secret matched, so two threads cover every legitimate caller.
 _MAX_LOCAL_AUTH_WORKERS = 2
+
+# One result check can run a bounded child process per ``pattern`` string, seconds in
+# all, and the tool retries while the first check still runs; two workers let one
+# app turn's check overlap another's, and a burst of retries queues among itself.
+_MAX_RESULT_CHECK_WORKERS = 2
 
 # ``/api/system`` coalesces its collections behind one lock, so only one runs at a
 # time and a second thread would never be used.
@@ -193,6 +211,20 @@ _APP_EMBED_BATCH_WORKERS = 1
 # starve the orphan sweeps.  Own bounded pool so externally-paced governance I/O
 # queues among ITSELF, never evicting the maintenance sweeps.
 _MAX_GOVERNANCE_WORKERS = 4
+
+# The channel settings GETs. A browser sends at most six requests at a time and
+# each read takes milliseconds, so four workers serve several open tabs.
+_MAX_CHANNEL_SETTINGS_WORKERS = 4
+
+# Every turn awaits its pid-mapping and session-token writes before it starts.
+# The cleanup sweeps can hold every mc-maint worker for minutes, so these writes
+# get their own pool and never queue behind housekeeping.
+_MAX_IDENTITY_WORKERS = 2
+
+# The host memory guard's pass (its process-tree scans and its stop) runs while memory
+# is critical, so it never queues behind the cleanup sweeps on mc-maint either.  The
+# pass is single-flight and runs its steps one after another, so one worker is enough.
+_MAX_GUARD_WORKERS = 1
 
 # Cron FIRE-TIME gates get their OWN pool, not the governance one above, because
 # that pool is paced by REMOTE senders (one submit per inbound message, plus the
@@ -270,6 +302,12 @@ _TOOL_GATE_QUEUE_WAIT_SECS = 15.0
 # fast one; excess images queue among THEMSELVES here, never evicting the
 # maintenance sweeps or head-of-line blocking any other pool's work.
 _MAX_IMAGE_WORKERS = 2
+
+# Copying a file a brokered MCP server named in its own temp folder
+# (``mcp_gateway.temp_result_copy``) takes as long as the file is big, and the
+# server chooses the file. Its own pool, so a slow copy queues only behind other
+# copies, never in front of the maintenance pool's result and sweep work.
+_MAX_TEMP_COPY_WORKERS = 2
 
 # STT inference is the longest work here: minutes of CPU on a meeting-length
 # recording, and the first call for a model size can block on a multi-GB weight
@@ -391,14 +429,22 @@ _cron_pool: ThreadPoolExecutor | None = None
 _discovery_pool: ThreadPoolExecutor | None = None
 _static_asset_pool: ThreadPoolExecutor | None = None
 _local_auth_pool: ThreadPoolExecutor | None = None
+_result_check_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _system_metrics_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _relay_viewer_pool: ThreadPoolExecutor | None = None
 _embed_pool: ThreadPoolExecutor | None = None
 _memory_background_pool: ThreadPoolExecutor | None = None
 _recall_pool: ThreadPoolExecutor | None = None
 _image_pool: ThreadPoolExecutor | None = None
+_temp_copy_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _stt_pool: ThreadPoolExecutor | None = None
 _governance_pool: ThreadPoolExecutor | None = None
+_channel_settings_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
+_channel_settings_build: Future[ThreadPoolExecutor] | None = None  # the latest off-loop build
+# Never held with _lock: this build runs beside event-loop lookups of the other pools.
+_channel_settings_lock = threading.Lock()
+_identity_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
+_guard_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _cron_gate_pool: ThreadPoolExecutor | None = None
 _tool_gate_pool: ThreadPoolExecutor | None = None
 _path_resolve_pool: SubprocessPoolExecutor | None = None
@@ -531,6 +577,18 @@ def cron_executor() -> ThreadPoolExecutor:
     return _cron_pool
 
 
+def size_cron_pool_for_gateway(size: object) -> None:
+    """Give this process the owner's ``cron.max_workers``; call before :func:`cron_executor`.
+
+    The gateway calls it with the config it loaded at boot, so the size is read
+    off the event loop and once. Anything but a whole number of 1 or more keeps
+    the current size.
+    """
+    global _MAX_CRON_WORKERS
+    if isinstance(size, int) and not isinstance(size, bool) and size >= 1:
+        _MAX_CRON_WORKERS = size
+
+
 def cron_queue_depth() -> int:
     pool = _cron_pool
     if pool is None:
@@ -600,6 +658,25 @@ def local_auth_executor() -> ThreadPoolExecutor:
     return _local_auth_pool
 
 
+def result_check_executor() -> ThreadPoolExecutor:
+    """Return the pool for ``submit_result``'s schema check, creating it on first use.
+
+    Threads are named ``mc-result``. Kept off the default executor: a schema with
+    ``pattern`` strings runs one bounded child process per string, so a few app
+    turns could otherwise hold every default worker for many seconds.
+    """
+    global _result_check_pool
+    if _result_check_pool is None:
+        with _lock:
+            if _result_check_pool is None:
+                _result_check_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_RESULT_CHECK_WORKERS,
+                    thread_name_prefix="mc-result",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _result_check_pool
+
+
 def system_metrics_executor() -> ThreadPoolExecutor:
     """Return the pool for ``/api/system``'s metrics collection, creating it on first use.
 
@@ -661,6 +738,20 @@ def image_executor() -> ThreadPoolExecutor:
     return _image_pool
 
 
+def temp_copy_executor() -> ThreadPoolExecutor:
+    """Return the pool that copies files out of MCP servers' temp folders (``mc-temp-copy``)."""
+    global _temp_copy_pool
+    if _temp_copy_pool is None:
+        with _lock:
+            if _temp_copy_pool is None:
+                _temp_copy_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_TEMP_COPY_WORKERS,
+                    thread_name_prefix="mc-temp-copy",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _temp_copy_pool
+
+
 def stt_executor() -> ThreadPoolExecutor:
     """Return the process-wide STT inference pool, creating it on first use.
 
@@ -709,6 +800,8 @@ def path_resolve_executor() -> SubprocessPoolExecutor:
                 _path_resolve_pool = SubprocessPoolExecutor(
                     workers=_MAX_PATH_RESOLVE_WORKERS,
                     thread_name_prefix="mc-pathres",
+                    # A spare per app-row listing kind (security.paths_targets._listed_rows).
+                    submit_workers=_MAX_PATH_RESOLVE_WORKERS + 2,
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _path_resolve_pool
@@ -896,6 +989,82 @@ def governance_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _governance_pool
+
+
+def channel_settings_executor() -> ThreadPoolExecutor:
+    """Return the process-wide channel settings read pool, creating it on first use.
+
+    Threads are named ``mc-chanset``. Separate from the default executor, so the
+    Messaging Channels page still answers while that pool is full. The constructor
+    starts threads, so event-loop code awaits :func:`channel_settings_pool_off_loop`.
+    """
+    global _channel_settings_pool
+    pool = _channel_settings_pool
+    if pool is None:
+        with _channel_settings_lock:
+            pool = _channel_settings_pool
+            if pool is None:
+                pool = _channel_settings_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_CHANNEL_SETTINGS_WORKERS,
+                    thread_name_prefix="mc-chanset",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return pool  # not the global: a shutdown may have cleared it since
+
+
+async def channel_settings_pool_off_loop() -> ThreadPoolExecutor:
+    """Return the :func:`channel_settings_executor` pool, built off the event loop if missing.
+
+    The build borrows one :func:`subprocess_executor` worker, never the default
+    executor, which may be full. Callers that arrive during a build share it, and
+    the shield keeps it going for the others when one of them is cancelled. If it
+    fails they all raise, and the next call starts a new build. The pool is read
+    again after the build, so one shut down meanwhile is never returned.
+    """
+    global _channel_settings_build
+    while (pool := _channel_settings_pool) is None:
+        build = _channel_settings_build
+        if build is None or build.done():
+            build = subprocess_executor().submit(channel_settings_executor)
+            _channel_settings_build = build
+        await asyncio.shield(asyncio.wrap_future(build))
+    return pool
+
+
+def identity_executor() -> ThreadPoolExecutor:
+    """Return the process-wide turn-identity pool, creating it on first use.
+
+    Threads are named ``mc-identity``.  Runs the pid-mapping and session-token
+    writes a turn awaits before it starts, apart from :func:`maintenance_executor`.
+    """
+    global _identity_pool
+    if _identity_pool is None:
+        with _lock:
+            if _identity_pool is None:
+                _identity_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_IDENTITY_WORKERS,
+                    thread_name_prefix="mc-identity",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _identity_pool
+
+
+def guard_executor() -> ThreadPoolExecutor:
+    """Return the process-wide memory-guard pool, creating it on first use.
+
+    Threads are named ``mc-guard``.  Runs the guard pass's ``/proc`` walks and its
+    stop, apart from :func:`maintenance_executor`.
+    """
+    global _guard_pool
+    if _guard_pool is None:
+        with _lock:
+            if _guard_pool is None:
+                _guard_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_GUARD_WORKERS,
+                    thread_name_prefix="mc-guard",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _guard_pool
 
 
 def cron_gate_executor() -> ThreadPoolExecutor:
@@ -1325,9 +1494,7 @@ TURN_BUILD_ADMISSION_TIMEOUT_SECS = 60.0
 _ADMISSION_BUSY = "Memory is busy, so this message could not be prepared. Try again in a moment."
 
 
-def _loop_admission(
-    loop: asyncio.AbstractEventLoop, admission_key: str, workers: int
-) -> asyncio.Semaphore:
+def _loop_admission(loop: asyncio.AbstractEventLoop, admission_key: str, workers: int) -> Admission:
     """The per-loop admission semaphore stored under *admission_key*, created once.
 
     One object per (loop, key), sized to *workers* on first use. Both the direct
@@ -1338,12 +1505,14 @@ def _loop_admission(
     """
     admission = getattr(loop, admission_key, None)
     if admission is None:
-        admission = asyncio.Semaphore(workers)
+        from kiro_crew.embed_admission_wait import Admission  # lazy: MCP listing budget
+
+        admission = Admission(workers)
         setattr(loop, admission_key, admission)
     return admission
 
 
-def _memory_admission(loop: asyncio.AbstractEventLoop) -> asyncio.Semaphore:
+def _memory_admission(loop: asyncio.AbstractEventLoop) -> Admission:
     """The per-loop MEMORY-build admission semaphore, created on first use.
 
     One shared object per event loop, so :func:`run_in_embed_pool` and
@@ -1373,8 +1542,9 @@ class _AdmissionSlot:
     :meth:`release` is still idempotent as a backstop.
     """
 
-    def __init__(self, sem: asyncio.Semaphore) -> None:
+    def __init__(self, sem: Admission, token: object) -> None:
         self._sem = sem
+        self._token = token
         self._released = False
         self._handed_off = False
 
@@ -1390,7 +1560,7 @@ class _AdmissionSlot:
         """Release the slot once; later calls are no-ops."""
         if not self._released:
             self._released = True
-            self._sem.release()
+            self._sem.give_back(self._token)
 
 
 async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
@@ -1410,12 +1580,14 @@ async def acquire_embed_admission(timeout: float) -> _AdmissionSlot:
     leaves nothing to restore. ``release`` is synchronous, so a caller can settle
     the slot from a suspension-free cleanup path.
     """
+    from kiro_crew.embed_admission_wait import acquire  # lazy: MCP listing budget
+
     sem = _memory_admission(asyncio.get_running_loop())
     try:
-        await asyncio.wait_for(sem.acquire(), timeout=timeout)
+        token = await acquire(sem, "a reserved prompt build", timeout)
     except asyncio.TimeoutError as exc:
         raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
-    return _AdmissionSlot(sem)
+    return _AdmissionSlot(sem, token)
 
 
 async def run_in_embed_pool(
@@ -1514,18 +1686,18 @@ async def _run_admitted(
     """
     loop = asyncio.get_running_loop()
     if held is None:
-        admission = _loop_admission(loop, admission_key, workers)
-        if timeout is None:
-            from kiro_crew.embed_admission_wait import acquire_unbounded  # lazy: MCP listing budget
+        from kiro_crew.embed_admission_wait import acquire  # lazy: MCP listing budget
 
-            await acquire_unbounded(admission, workers)
-        else:
-            try:
-                await asyncio.wait_for(admission.acquire(), timeout=timeout)
-            except asyncio.TimeoutError as exc:
-                raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
+        admission = _loop_admission(loop, admission_key, workers)
+        holder = getattr(call, "func", call)
+        try:
+            token = await acquire(
+                admission, getattr(holder, "__qualname__", type(holder).__name__), timeout
+            )
+        except asyncio.TimeoutError as exc:
+            raise EmbedAdmissionTimeout(_ADMISSION_BUSY) from exc
         # An unreserved call releases the per-loop semaphore it just acquired.
-        release = admission.release
+        release: Callable[[], None] = functools.partial(admission.give_back, token)
     else:
         # A pre-reserved slot holds the semaphore; its guarded release goes to the build future.
         release = held.release
@@ -1562,10 +1734,12 @@ def shutdown_maintenance_executor() -> None:
     global _pool, _subprocess_pool, _cron_pool, _discovery_pool, _embed_pool, _recall_pool
     global _memory_background_pool
     global _static_asset_pool, _local_auth_pool, _system_metrics_pool, _relay_viewer_pool
-    global _governance_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
+    global _governance_pool, _identity_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
+    global _temp_copy_pool, _guard_pool, _channel_settings_pool
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
+    global _result_check_pool
     with _lock:
         pool, _pool = _pool, None
         subprocess_pool, _subprocess_pool = _subprocess_pool, None
@@ -1575,13 +1749,17 @@ def shutdown_maintenance_executor() -> None:
         discovery_pool, _discovery_pool = _discovery_pool, None
         static_asset_pool, _static_asset_pool = _static_asset_pool, None
         local_auth_pool, _local_auth_pool = _local_auth_pool, None
+        result_check_pool, _result_check_pool = _result_check_pool, None
         system_metrics_pool, _system_metrics_pool = _system_metrics_pool, None
         relay_viewer_pool, _relay_viewer_pool = _relay_viewer_pool, None
         embed_pool, _embed_pool = _embed_pool, None
         memory_background_pool, _memory_background_pool = _memory_background_pool, None
         recall_pool, _recall_pool = _recall_pool, None
         governance_pool, _governance_pool = _governance_pool, None
+        identity_pool, _identity_pool = _identity_pool, None
+        guard_pool, _guard_pool = _guard_pool, None
         image_pool, _image_pool = _image_pool, None
+        temp_copy_pool, _temp_copy_pool = _temp_copy_pool, None
         cron_gate_pool, _cron_gate_pool = _cron_gate_pool, None
         tool_gate_pool, _tool_gate_pool = _tool_gate_pool, None
         stt_pool, _stt_pool = _stt_pool, None
@@ -1606,6 +1784,8 @@ def shutdown_maintenance_executor() -> None:
         static_asset_pool.shutdown(wait=False, cancel_futures=True)
     if local_auth_pool is not None:
         local_auth_pool.shutdown(wait=False, cancel_futures=True)
+    if result_check_pool is not None:
+        result_check_pool.shutdown(wait=False, cancel_futures=True)
     if system_metrics_pool is not None:
         system_metrics_pool.shutdown(wait=False, cancel_futures=True)
     if relay_viewer_pool is not None:
@@ -1618,8 +1798,20 @@ def shutdown_maintenance_executor() -> None:
         recall_pool.shutdown(wait=False, cancel_futures=True)
     if governance_pool is not None:
         governance_pool.shutdown(wait=False, cancel_futures=True)
+    # After the subprocess pool's stop, which cancels a build still queued there. A build
+    # past the queue but not yet at this lock makes a new pool, as any getter called now does.
+    with _channel_settings_lock:
+        channel_settings_pool, _channel_settings_pool = _channel_settings_pool, None
+    if channel_settings_pool is not None:
+        channel_settings_pool.shutdown(wait=False, cancel_futures=True)
+    if identity_pool is not None:
+        identity_pool.shutdown(wait=False, cancel_futures=True)
+    if guard_pool is not None:
+        guard_pool.shutdown(wait=False, cancel_futures=True)
     if image_pool is not None:
         image_pool.shutdown(wait=False, cancel_futures=True)
+    if temp_copy_pool is not None:
+        temp_copy_pool.shutdown(wait=False, cancel_futures=True)
     if cron_gate_pool is not None:
         cron_gate_pool.shutdown(wait=False, cancel_futures=True)
     if tool_gate_pool is not None:

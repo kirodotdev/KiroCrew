@@ -24,8 +24,12 @@ from kiro_crew.shared_crew.contracts import (
 )
 from kiro_crew.shared_crew.presence import (
     DRAFT_IDLE_SECONDS,
+    KEPT_DRAFT_MAX_SECONDS,
+    MAX_KEPT_DRAFTS,
     PresenceRegistry,
     handle_activity_frame,
+    handle_kept_draft_frame,
+    kept_draft_refused_frame,
 )
 
 OWNER = Principal(
@@ -157,6 +161,165 @@ def test_an_open_frame_reaches_the_registry(clock):
     frame = {"session_key": "s1", "activity": "viewing", "draft": "open"}
     handle_activity_frame(state, "tab", OWNER, frame, dashboard_user=True)
     assert draft_hold.owner_drafting(state, "s1")
+
+
+# -- kept drafts ------------------------------------------------------------------------
+
+
+def test_a_kept_draft_outlasts_the_idle_window_until_cleared(registry, clock):
+    assert registry.keep_draft("tab", OWNER, "s1", True).accepted
+    registry.keep_draft("tab", OWNER, "s2", True)
+    clock.now += DRAFT_IDLE_SECONDS * 10
+    registry.sweep()
+    assert registry.draft_open_seconds("s1") == PRESENCE_TTL_SECONDS
+    assert registry.draft_open_seconds("s2") == PRESENCE_TTL_SECONDS
+    registry.keep_draft("tab", OWNER, "s1", False)
+    assert registry.draft_open_seconds("s1") == 0
+    assert registry.draft_open_seconds("s2") == PRESENCE_TTL_SECONDS
+
+
+def test_a_kept_draft_stops_holding_sends_past_its_ceiling(registry, clock):
+    state = MagicMock()
+    state._shared_crew_presence = registry
+    body = {"hold_for_draft": True}
+    registry.keep_draft("tab", OWNER, "s1", True)
+    clock.now += KEPT_DRAFT_MAX_SECONDS - 1
+    assert registry.draft_open_seconds("s1") == 1
+    assert draft_hold.hold_answer(state, "s1", body, person_send=False).status == 409
+    clock.now += 1
+    assert registry.draft_open_seconds("s1") == 0
+    assert draft_hold.hold_answer(state, "s1", body, person_send=False) is None
+
+
+def test_a_fresh_open_report_renews_a_kept_draft(registry, clock):
+    registry.keep_draft("tab", OWNER, "s1", True)
+    clock.now += KEPT_DRAFT_MAX_SECONDS - 10
+    registry.keep_draft("tab", OWNER, "s1", True)
+    clock.now += 20
+    assert registry.draft_open_seconds("s1") == PRESENCE_TTL_SECONDS
+    clock.now += KEPT_DRAFT_MAX_SECONDS - 20
+    assert registry.draft_open_seconds("s1") == 0
+    registry.keep_draft("tab", OWNER, "s1", True)
+    assert registry.draft_open_seconds("s1") == PRESENCE_TTL_SECONDS
+
+
+def test_a_lapsed_kept_draft_leaves_the_activity_lapse_alone(registry, clock):
+    registry.keep_draft("kept", OWNER, "s1", True)
+    clock.now += KEPT_DRAFT_MAX_SECONDS
+    registry.report("tab", OWNER, "s1", Activity.TYPING)
+    for _ in range(DRAFT_IDLE_SECONDS // 10 - 1):
+        clock.now += 10
+        registry.report("tab", OWNER, "s1", Activity.VIEWING, draft_open=True)
+    assert registry.draft_open_seconds("s1") == 10
+    clock.now += 10
+    registry.report("tab", OWNER, "s1", Activity.VIEWING, draft_open=True)
+    assert registry.draft_open_seconds("s1") == 0
+
+
+def test_reporting_another_session_leaves_kept_drafts_open(registry):
+    registry.keep_draft("tab", OWNER, "s1", True)
+    registry.report("tab", OWNER, "s2", Activity.VIEWING)
+    registry.close_draft("tab", "s1")
+    assert registry.draft_open_seconds("s1") > 0
+
+
+def test_disconnecting_ends_kept_drafts(registry):
+    registry.keep_draft("a", OWNER, "s1", True)
+    registry.keep_draft("b", OWNER, "s1", True)
+    registry.disconnect("a")
+    assert registry.draft_open_seconds("s1") > 0
+    registry.disconnect("b")
+    assert registry.draft_open_seconds("s1") == 0
+
+
+def test_an_unknown_principal_keeps_no_draft_that_counts(registry):
+    registry.keep_draft("tab", Principal.unknown(), "s1", True)
+    assert registry.draft_open_seconds("s1") == 0
+
+
+def test_kept_drafts_are_bounded_per_connection_and_clearing_frees_room(registry):
+    for n in range(MAX_KEPT_DRAFTS):
+        assert registry.keep_draft("tab", OWNER, f"s{n}", True).accepted
+    assert registry.keep_draft("tab", OWNER, "s0", True).accepted
+    assert registry.keep_draft("tab", OWNER, "one-more", True).reason == "registry_full"
+    registry.keep_draft("tab", OWNER, "s0", False)
+    assert registry.keep_draft("tab", OWNER, "one-more", True).accepted
+
+
+def test_kept_draft_connections_are_bounded(clock):
+    registry = PresenceRegistry(clock=clock, wall_clock=clock, max_connections=1)
+    assert registry.keep_draft("a", OWNER, "s1", True).accepted
+    assert registry.keep_draft("b", OWNER, "s1", True).reason == "registry_full"
+    assert registry.keep_draft("b", OWNER, "s1", False).accepted
+
+
+def _frame_state(clock):
+    state = MagicMock()
+    state._slots = {"s1": object()}
+    state._shared_crew_presence = PresenceRegistry(clock=clock, wall_clock=clock)
+    return state
+
+
+def test_a_kept_draft_frame_holds_only_for_a_dashboard_user(clock):
+    state = _frame_state(clock)
+    frame = {"type": "shared_crew.kept_draft", "session_key": "s1", "draft": "open"}
+    assert not handle_kept_draft_frame(state, "tab", OWNER, frame, dashboard_user=False).accepted
+    assert handle_kept_draft_frame(state, "tab", OWNER, frame, dashboard_user=True).accepted
+    assert draft_hold.owner_drafting(state, "s1")
+    empty = {**frame, "draft": "empty"}
+    assert handle_kept_draft_frame(state, "tab", OWNER, empty, dashboard_user=True).accepted
+    assert not draft_hold.owner_drafting(state, "s1")
+
+
+def test_only_a_cap_refusal_earns_a_refused_reply(clock):
+    state = _frame_state(clock)
+    frame = {"type": "shared_crew.kept_draft", "session_key": "s1", "draft": "open"}
+    for n in range(MAX_KEPT_DRAFTS):
+        held = {**frame, "session_key": f"k{n}"}
+        result = handle_kept_draft_frame(state, "tab", OWNER, held, dashboard_user=True)
+        assert kept_draft_refused_frame(held, result) is None
+    full = handle_kept_draft_frame(state, "tab", OWNER, frame, dashboard_user=True)
+    assert kept_draft_refused_frame(frame, full) == {
+        "type": "shared_crew.kept_draft_refused",
+        "session_key": "s1",
+        "reason": "registry_full",
+    }
+    denied = handle_kept_draft_frame(state, "other", OWNER, frame, dashboard_user=False)
+    assert kept_draft_refused_frame(frame, denied) is None
+
+
+def test_a_kept_draft_sent_before_restore_holds_once_the_session_opens(clock):
+    state = _frame_state(clock)
+    del state._slots["s1"]
+    frame = {"type": "shared_crew.kept_draft", "session_key": "s1", "draft": "open"}
+    assert handle_kept_draft_frame(state, "tab", OWNER, frame, dashboard_user=True).accepted
+    assert not draft_hold.owner_drafting(state, "s1")
+    state._slots["s1"] = object()
+    assert draft_hold.owner_drafting(state, "s1")
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        {"session_key": "s1"},
+        {"session_key": "s1", "draft": "maybe"},
+        {"session_key": "", "draft": "open"},
+        {"session_key": "x" * 257, "draft": "open"},
+        {"draft": "open"},
+        "not a frame",
+    ],
+)
+def test_a_malformed_kept_draft_frame_is_refused(clock, frame):
+    state = _frame_state(clock)
+    assert not handle_kept_draft_frame(state, "tab", OWNER, frame, dashboard_user=True).accepted
+    assert not draft_hold.owner_drafting(state, "s1")
+
+
+def test_a_kept_draft_frame_stores_no_text(clock):
+    state = _frame_state(clock)
+    frame = {"session_key": "s1", "draft": "open", "text": "TOP-SECRET-DRAFT"}
+    handle_kept_draft_frame(state, "tab", OWNER, frame, dashboard_user=True)
+    assert "TOP-SECRET-DRAFT" not in repr(vars(state._shared_crew_presence))
 
 
 # -- the hold decision ------------------------------------------------------------------
@@ -308,6 +471,23 @@ async def test_the_owners_own_send_is_not_held(chat_state, registry):
         data = await resp.json()
     assert resp.status == 200, data
     assert data.get("code") != "owner_drafting"
+
+
+@pytest.mark.asyncio
+async def test_a_kept_draft_holds_an_opted_in_send_past_the_idle_window(
+    chat_state, registry, clock
+):
+    registry.keep_draft("tab", OWNER, "s1", True)
+    clock.now += DRAFT_IDLE_SECONDS * 5
+    async with _client(chat_state, app_name="app-A") as client:
+        body = {"slot": "s1", "message": "later", "hold_for_draft": True}
+        resp = await client.post("/api/chat", json=body)
+        data = await resp.json()
+        assert resp.status == 409 and data["code"] == "owner_drafting", data
+        assert data["retry_after"] == draft_hold.MAX_RETRY_AFTER_SECONDS
+        registry.keep_draft("tab", OWNER, "s1", False)
+        resp = await client.post("/api/chat", json=body)
+        assert resp.status == 200, await resp.json()
 
 
 @pytest.mark.asyncio

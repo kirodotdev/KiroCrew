@@ -12,6 +12,7 @@ import { namedCeiling } from './namedCeiling'
 import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { readIndexCss } from './indexCssSource'
 import App, { NavBadge } from '../App'
+import { api } from '../api/client'
 import { sseConnected, sseDisconnected, markSlotUnread } from '../store/dashboardSlice'
 import { openActivityPanel, sseSubagentQueued } from '../store/chatSlice'
 import { SHORTCUTS_ENABLED_KEY } from '../hooks/useKeyboardShortcuts'
@@ -21,7 +22,8 @@ import { FEATURE_REQUEST_PROMPT_FALLBACK } from '../prompts/featureRequest'
 import { consumeChatHandoff } from '../utils/errorReport'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 
-/** Chrome the side tracks never get: the header's own `pl-2 pr-3` (20px) plus the
+/** Chrome the side tracks never get: the header's own `pl-rail-offset-2 pr-rail-offset-3` (20px off
+ *  a side rail) plus the
  *  two 12px track gaps. Subtracted before reasoning about a group's width —
  *  leaving the padding out is what first put the width factor 2vw too high. */
 const TOPBAR_GAPS = 44
@@ -332,7 +334,9 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
-      expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+      // The write goes out before React commits the chapter's close, so the
+      // removal is waited for on its own; one read here can see the old DOM.
+      await waitFor(() => expect(screen.queryByText('Pick your look')).not.toBeInTheDocument())
     })
 
     it('"Skip all" in Import setup ends first run there', async () => {
@@ -347,6 +351,10 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
+      // Same race as the Customize "Skip all": the chapter closes after the
+      // write, so the checks below read the DOM only once it has.
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument())
       expect(screen.queryByRole('dialog', { name: 'Privacy' })).not.toBeInTheDocument()
       expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
     })
@@ -363,6 +371,8 @@ describe('App routing', () => {
 
       await waitFor(() =>
         expect(api.updateThemeConfig).toHaveBeenCalledWith({ onboarded: true }))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument())
       expect(screen.queryByRole('dialog', { name: 'Privacy' })).not.toBeInTheDocument()
       expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
     })
@@ -476,6 +486,66 @@ describe('App routing', () => {
         await waitFor(() => expect(screen.queryByTestId('first-run-owner-check-error')).not.toBeInTheDocument())
         // The owner's first run then goes on: Import (nothing found) hands to Customize.
         expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+      })
+
+      it('/onboarding with a failed owner check offers the retry to a returning owner, and Try again plays the replay', async () => {
+        const api = await existingUser()
+        vi.mocked(api.viewerOwnerOk).mockRejectedValue(new Error('502'))
+        renderWithProviders(<App />, { route: '/onboarding' })
+
+        // Chain: the failed owner check -> the route holds the replay -> the notice, over /chat.
+        const notice = await screen.findByTestId('first-run-owner-check-error', {}, { timeout: 5000 })
+        expect(await screen.findByTestId('chat-page', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+
+        vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+        fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
+        // Chain: the owner check -> the held replay -> the empty import scan -> its completion write -> the tour.
+        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(screen.queryByTestId('first-run-owner-check-error')).not.toBeInTheDocument()
+      })
+
+      it('/onboarding held by a failed owner check is dropped once the owner leaves the chat', async () => {
+        const api = await existingUser()
+        vi.mocked(api.onboardingImportScan).mockClear()
+        vi.mocked(api.viewerOwnerOk).mockRejectedValue(new Error('502'))
+        renderWithProviders(<App />, { route: '/onboarding' })
+        // Chain: the failed owner check -> the route holds the replay -> the notice, over /chat.
+        await screen.findByTestId('first-run-owner-check-error', {}, { timeout: 5000 })
+        await screen.findByTestId('chat-page', {}, { timeout: 5000 })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Schedule' }))
+        await screen.findByTestId('schedule-page', {}, { timeout: 5000 })
+        expect(screen.queryByTestId('first-run-owner-check-error')).not.toBeInTheDocument()
+
+        vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+        await act(async () => { await rendered.queryClient.refetchQueries({ queryKey: ['shared-crew', 'viewer', 'owner-ok'] }) })
+        await shellSettled()
+        await act(async () => {})
+        expect(api.onboardingImportScan).not.toHaveBeenCalled()
+        expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+      })
+
+      it.each([
+        ['the boot read failed', true, 'first-run-boot-read-error'],
+        ['the boot read and the owner check both failed', false, 'first-run-owner-check-error'],
+      ])('/onboarding in a browser with no flags offers the retry when %s, and Try again plays the replay', async (_name, ownerAnswers, testId) => {
+        const api = await existingUser()
+        localStorage.clear()
+        vi.mocked(api.themeBoot).mockRejectedValueOnce(new Error('502'))
+        if (!ownerAnswers) vi.mocked(api.viewerOwnerOk).mockRejectedValueOnce(new Error('502'))
+        renderWithProviders(<App />, { route: '/onboarding' })
+
+        // Chain: the owner check settles -> the route holds the replay -> the notice.
+        const notice = await screen.findByTestId(testId, {}, { timeout: 5000 })
+        // The replay was asked for, so its failure is announced as blocking.
+        expect(within(notice).getByRole('alert')).toBeInTheDocument()
+        expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
+
+        fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
+        // Chain: the failed reads again -> the held replay -> the empty import scan -> its completion write -> the tour.
+        expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+        expect(screen.queryByTestId(testId)).not.toBeInTheDocument()
       })
 
       it('lets the on-hold notice be dismissed, so it never keeps the composer covered', async () => {
@@ -754,6 +824,13 @@ describe('App routing', () => {
     expect(scroller.className).toContain(mask)
     setOverflow(0)
     expect(scroller.className).not.toContain(mask)
+    // It scrolls only up and down: a finger gets vertical pans only, and a
+    // sideways offset that arrives another way is put back to 0.
+    expect(scroller).toHaveClass('touch-pan-y')
+    let left = 4
+    Object.defineProperty(scroller, 'scrollLeft', { configurable: true, get: () => left, set: (v: number) => { left = v } })
+    act(() => { scroller.dispatchEvent(new Event('scroll')) })
+    expect(scroller.scrollLeft).toBe(0)
   })
 
   it('keeps the overflow toggle visible while expanded (no disappear / layout shift)', async () => {
@@ -1109,9 +1186,9 @@ describe('App routing', () => {
     renderWithProviders(<App />, { route: '/chat' })
     const toggle = await screen.findByTitle(/more app/i)
     // Hover -> the portaled label mounts (collapsed rows carry no inline text).
-    // Ten apps plus Task Runner's row, which the Apps group lists with them.
+    // Ten apps; Task Runner's row is off on a new install, so it is not among them.
     fireEvent.mouseEnter(toggle)
-    expect(await screen.findByText('5 more')).toBeInTheDocument()
+    expect(await screen.findByText('4 more')).toBeInTheDocument()
     // Press it the way a mouse does: pointerdown -> focus -> click. Neither the
     // focus the press produces nor the surviving hover state may leave a label
     // on screen — and the dismissal must be immediate, with no fade-out: the
@@ -1120,7 +1197,7 @@ describe('App routing', () => {
     fireEvent.pointerDown(toggle)
     fireEvent.focus(toggle)
     act(() => { toggle.click() })
-    expect(screen.queryByText('5 more')).toBeNull()
+    expect(screen.queryByText('4 more')).toBeNull()
     expect(screen.queryByText('Show less')).toBeNull()
     // ...and the press still did its job: dismissing the label must not swallow
     // the toggle's own activation (the title flips once the list is expanded).
@@ -1187,18 +1264,24 @@ describe('App routing', () => {
     }
   })
 
-  it('opens Search Everywhere from the glass header trigger', () => {
-    renderWithProviders(<App />, { route: '/chat' })
-    const trigger = screen.getByRole('button', { name: 'Search sessions, files, and commands' })
-    // The trigger IS the Liquid Glass pane (components/Glass.tsx, rendered as
-    // the button): the material carries the edge, so the control has no border,
-    // fill or utility radius of its own -- only the hover tint step and the
-    // neutral rest shadow every pane wears.
-    expect(trigger).toHaveClass('liquid-glass', 'glass-hover', 'glass-shadow')
-    expect(trigger).not.toHaveClass('border-border', 'bg-card', 'rounded-md', 'rounded-full')
-    fireEvent.click(trigger)
-    expect(screen.getByRole('dialog', { name: 'Search everywhere' })).toBeInTheDocument()
-    return shellSettled()
+  describe('with the Command Bar off', () => {
+    afterEach(() => { vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } } as never) })
+    it('opens Search Everywhere from the glass header trigger', async () => {
+      // Command Bar off: the palette loads on the first open, after the setting is read.
+      vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { command_bar_enabled: false } } as never)
+      renderWithProviders(<App />, { route: '/chat' })
+      const trigger = screen.getByRole('button', { name: 'Search sessions, files, and commands' })
+      // The trigger IS the Liquid Glass pane (components/Glass.tsx, rendered as
+      // the button): the material carries the edge, so the control has no border,
+      // fill or utility radius of its own -- only the hover tint step and the
+      // neutral rest shadow every pane wears.
+      expect(trigger).toHaveClass('liquid-glass', 'glass-hover', 'glass-shadow')
+      expect(trigger).not.toHaveClass('border-border', 'bg-card', 'rounded-md', 'rounded-full')
+      fireEvent.click(trigger)
+      // Waits across QuickSearchSurface's lazyRetry import of CommandPalette.
+      expect(await screen.findByRole('dialog', { name: 'Search everywhere' }, { timeout: 5000 })).toBeInTheDocument()
+      return shellSettled()
+    })
   })
 
   it('renders the search trigger in the header centre track, not as a positioned overlay', () => {

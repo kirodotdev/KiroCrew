@@ -528,15 +528,19 @@ export default function CrewAvatarBuilder({
   // editor with every unsaved crew edit in it. Cancel the default at the
   // window for the pane's lifetime; the drop zone's own handlers still run
   // first (bubbling) and stop propagation is not needed because both listen
-  // for the same default-cancelling outcome.
+  // for the same default-cancelling outcome. The dragenter is cancelled too:
+  // when a drag update moves onto a new element, Blink and WebKit dispatch
+  // only the dragenter and hold the dragover for the next update, so a drop
+  // right after that crossing reaches the page only when the dragenter was
+  // cancelled. Every drag is cancelled, not only file drags: a dropped link
+  // also loads by default, and WebKit can hide the Files type from a drag.
   useEffect(() => {
     if (!open || pane !== 'picture') return
     const swallow = (e: DragEvent) => { e.preventDefault() }
-    window.addEventListener('dragover', swallow)
-    window.addEventListener('drop', swallow)
+    const dragEvents = ['dragenter', 'dragover', 'drop'] as const
+    for (const type of dragEvents) window.addEventListener(type, swallow)
     return () => {
-      window.removeEventListener('dragover', swallow)
-      window.removeEventListener('drop', swallow)
+      for (const type of dragEvents) window.removeEventListener(type, swallow)
     }
   }, [open, pane])
 

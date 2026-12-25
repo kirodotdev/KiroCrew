@@ -51,6 +51,9 @@ GATEWAY_NOTICE_EMPTY_TURN_AFTER_WORK = "empty_turn_after_work"
 GATEWAY_NOTICE_EMPTY_TURN_CONTINUING = "empty_turn_continuing"
 GATEWAY_NOTICE_EMPTY_TURN_CONTINUING_AFTER_WORK = "empty_turn_continuing_after_work"
 GATEWAY_NOTICE_COMPACTION_CONTINUING = "compaction_continuing"
+# A banner-only turn (a leaked provider token-budget status) whose one
+# continuation is unavailable or already spent.
+GATEWAY_NOTICE_PROVIDER_BUDGET_ARTIFACT_GIVE_UP = "provider_budget_artifact_give_up"
 
 # Model-fallback ``notice`` rows.
 GATEWAY_NOTICE_MODEL_ACCESS_FALLBACK = "model_access_fallback"
@@ -127,11 +130,19 @@ GATEWAY_NOTICE_MEMBER_HARNESS_ELSEWHERE = "member_harness_elsewhere"
 # (``agent_no_tools_notice``). ``notice_args``: ``agent``.
 GATEWAY_NOTICE_AGENT_NO_TOOLS = "agent_no_tools"
 # MCP servers that wait for a client secret or the organization sign-in
-# (``chat_turn/mcp_auth_blocked_notice``), one server or several. ``notice_args``:
+# (``chat_turn/mcp_auth_blocked_notice``), one server or several: a refused OAuth
+# client that may need a secret, a ``client-credentials`` server that does, and
+# the organization sign-in. ``notice_args``:
 # ``servers`` (a JSON list of the names shown), ``more`` (how many more) and, on
 # the organization rows, ``idp`` (the identity provider's display name, or "").
 GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SINGLE = "mcp_client_secret_needed_single"
 GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SEVERAL = "mcp_client_secret_needed_several"
+GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SINGLE = (
+    "mcp_client_credentials_secret_needed_single"
+)
+GATEWAY_NOTICE_MCP_CLIENT_CREDENTIALS_SECRET_NEEDED_SEVERAL = (
+    "mcp_client_credentials_secret_needed_several"
+)
 GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SINGLE = "mcp_organization_sign_in_needed_single"
 GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SEVERAL = "mcp_organization_sign_in_needed_several"
 
@@ -168,7 +179,9 @@ GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART = "turn_interrupted_restart"
 GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE = "turn_interrupted_close"
 
 # A capability a member's saved config needs but its backend cannot honour
-# (``turn_failures``). Fixed text; no args.
+# (``turn_failures``). ``notice_args``: ``setting`` (the harness it runs on),
+# ``picked`` (1 when the chat does not follow a bot's setting) and ``harnesses``
+# (a JSON list of the stored ids of the harnesses that can; absent on older rows).
 GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED = "capability_tool_limits_unsupported"
 
 # The KAS signed-out ``error`` row (``kind = auth_required``). Its English is
@@ -183,8 +196,9 @@ GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED = "windows_spawn_blocked"
 
 # An agent start refused because an update removed the folder this gateway runs
 # from (``AcpInstallRemoved``). Its English is
-# ``install_removed.install_removed_message``; the interpreter it names rides in
-# ``notice_args["path"]``.
+# ``install_removed.install_removed_message``; ``notice_args["restart"]`` is 1
+# when a restart from this process can run (the card then offers its restart
+# button), 0 when only quitting and opening Kiro Crew again is left.
 GATEWAY_NOTICE_INSTALL_REMOVED = "install_removed"
 
 # A session start whose managed MCP servers missed the KAS readiness deadline
@@ -223,8 +237,21 @@ GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
 # out (``chat_turn/first_event_wait``). ``notice_args`` holds ``seconds`` (int).
 GATEWAY_NOTICE_FIRST_EVENT_WAIT = "first_event_wait"
 
+# A Kiro Workflows run's chat whose turn showing Kiro Agent's end-of-run reply
+# read nothing (``chat_turn/segment_flush``, the observe turn). Fixed text; no args.
+GATEWAY_NOTICE_WORKFLOW_NO_REPLY = "workflow_no_reply"
+
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"
+
+# A Run in terminal's output the chat's next-turn queue refused
+# (``dashboard/terminal_run_output``): full, or still credential-shaped. No args.
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL = "terminal_output_not_queued_full"
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_SECRET = "terminal_output_not_queued_secret"
+# The command was copied, did not run, or ran in a tab the gateway cannot read.
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_READ = "terminal_output_not_read"
+# The output is queued and no turn starts for it (``dashboard/terminal_run_wake``).
+GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING = "terminal_output_waiting"
 
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
@@ -239,6 +266,18 @@ GATEWAY_TOOL_STALLED_GIVE_UP_TEXT = "⟳ Tool appeared stalled — please retry.
 GATEWAY_SESSION_STUCK_TEXT = "Session stuck — please start a new chat."
 GATEWAY_SHARED_RUNTIME_RESTARTING_TEXT = (
     "The agent process this chat shares kept restarting — please retry."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT = (
+    "Paste the command's output into your message if the agent needs it."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT = (
+    "Paste the output yourself if the agent needs it. It looked like a password or key."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_READ_TEXT = (
+    "The agent can't see this command's output. Paste it into your message if the agent needs it."
+)
+GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
+    "The agent gets this command's output with your next message."
 )
 
 

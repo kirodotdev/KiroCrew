@@ -9,6 +9,10 @@ request then reaches Kiro Crew's gate, where the hold routes it to a person.
 This is the route to the gate, not the safety argument. On an engine with no
 such rule the call runs unasked, finds no recorded approval, and is refused by
 the gateway (``aws_vend.access``).
+
+On a host that is not served (``aws_vend.resolve.host_is_served``) no rule is
+added: nothing is handed out there, so a card could only grant nothing. The
+call runs unasked and the tool refuses it with the reason and the agent's step.
 """
 
 from __future__ import annotations
@@ -33,8 +37,9 @@ def with_access_ask(policy: Any) -> Any:
         return policy
     from kiro_crew.acp.batch_guard import _auto_approved
     from kiro_crew.acp.kas_permissions import _chunked_rules
+    from kiro_crew.aws_vend.resolve import host_is_served
 
-    if not _auto_approved(rules, RESOURCE):
+    if not _auto_approved(rules, RESOURCE) or not host_is_served():
         return policy
 
     out = dict(policy)

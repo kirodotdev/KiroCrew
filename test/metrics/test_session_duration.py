@@ -1241,6 +1241,12 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             "activation id -- not the session registry's dict[str, _SessionEntry], "
             "and it writes no crumb, so a removal there cannot leave one behind"
         ),
+        "agent_sdk.kas_step_identity": (
+            "a KAS workflow step's tool-call identity caches, an OrderedDict[str, "
+            "_Caches] keyed by step session id and bounded by an LRU -- not the "
+            "session registry, and it writes no crumb, so dropping a step's caches "
+            "cannot leave one behind"
+        ),
         "shared_crew.send_race": (
             "the send-race registry's OrderedDict[str, _Session] of per-session "
             "send revisions, bounded by an idle-only LRU -- not the session registry, "
@@ -1250,6 +1256,12 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             "the live browser card hub's dict[str, LiveSession] of per-chat card "
             "state, dropped when the chat's tab closes -- not the session registry, "
             "and it writes no crumb, so dropping a card cannot leave one behind"
+        ),
+        "computer_use.live_source": (
+            "the Computer Use live view's DrivingRegistry, a dict[str, _Driving] of which "
+            "window each session's computer use calls drive, bounded at "
+            "MAX_TRACKED_SESSIONS by evicting an idle entry -- not the session registry, "
+            "and it writes no crumb, so evicting an entry cannot leave one behind"
         ),
     }
 

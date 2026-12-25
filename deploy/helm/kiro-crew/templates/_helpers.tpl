@@ -99,7 +99,7 @@ crew-hub mutated, because agent tools then need those credentials.
 {{- toPrettyJson $cfg -}}
 {{- end -}}
 
-{{/* kiro-cli settings that point it, and the engine it runs, at the stage's endpoints (kiroEndpoints wins). */}}
+{{/* The seed settings/cli.json: the stage's runtime and control plane endpoints (kiroEndpoints wins). */}}
 {{- define "kiro-crew.cliSettingsJson" -}}
 {{- $s := dict -}}
 {{- with include "kiro-crew.kiro" . | fromJson -}}
@@ -207,8 +207,8 @@ include "kiro-crew.kiro" . | fromJson):
                       built-in URL for the Region, which covers only
                       kiroLeaseRegions
   runtime, controlPlane, endpointRegion
-                      kiro-cli's endpoints: set in alpha and gamma, empty (the
-                      client defaults) in prod
+                      the seed settings/cli.json endpoints: set in alpha
+                      and gamma, empty (the client defaults) in prod
 <host> is <stage>-<region> in alpha and gamma and <region> in prod.
 workloadIdentity.audience, relay.leaseUrl and kiroEndpoints win when set. A
 value that needs the Region fails the render when there is none.
@@ -246,6 +246,16 @@ value that needs the Region fails the render when there is none.
 {{- end -}}
 {{- if .Values.relay.enabled -}}
 {{- if .Values.relay.leaseUrl -}}
+{{- /* Kiro Crew sends the lease credential to a host name only on the default
+https port, so another port would render cleanly and be refused at start.
+The check covers host names other than localhost: an IP literal is either
+loopback, which the client takes on any port, or refused on every port. */ -}}
+{{- $leaseHost := (urlParse .Values.relay.leaseUrl).host -}}
+{{- $leasePort := regexFind ":[0-9]+$" $leaseHost -}}
+{{- $leaseName := regexReplaceAll ":[0-9]*$" $leaseHost "" | lower -}}
+{{- if and $leasePort (ne $leasePort ":443") (not (regexMatch "^(localhost|[0-9.]+|\\[.*\\])$" $leaseName)) -}}
+{{- fail (printf "relay.leaseUrl names port %s: Kiro Crew sends the lease credential only on the default https port (443)" (trimPrefix ":" $leasePort)) -}}
+{{- end -}}
 {{- $_ := set $out "leaseUrl" .Values.relay.leaseUrl -}}
 {{- else if and (not $region) (or $stage (eq .Values.relay.credential.source "workloadIdentity")) -}}
 {{- fail $missing -}}

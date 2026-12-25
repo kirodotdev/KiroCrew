@@ -34,6 +34,9 @@ import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
 import { BAR_STACK_FLOOR_REM, useBarStackCap } from './useBarStackCap'
+import { useBotMessagingSwitcherSlot } from './botMessaging/useBotMessaging'
+import { trailLeadShown } from './botMessaging/headerTrail'
+import { OwnChatBackOpener, WorkingTranscriptMenuRow, WorkingTranscriptOpener, transcriptSwitchShown, useBotHomeStream } from './botMessaging/BotHomeStream'
 
 interface MembersPageThreadHeaderProps {
   layout: MembersPageLayout
@@ -114,7 +117,7 @@ export function MembersPageThreadHeader({
   navigate, location, setSearchParams, profile, openQuick, createHeld, importHeld, active, onOpenSearch,
 }: MembersPageThreadHeaderProps) {
   const { t } = useTranslation()
-  const { rosterPinned, switcherSlotRef, setRosterPin, panelVisible, showOpener } = layout
+  const { rosterPinned, switcherSlotRef, setRosterPin, panelVisible, showOpener, isMobile } = layout
   const { pillFaceRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile, togglePanel } = profileCard
   const { rosterDrawerOpen, rosterDrawerMounted, openRosterDrawer, rosterDrawerAvailable, sidePanelPhase } = drawers
   const { isRunning, orderedMembers, toggleStar, starPending } = rosterView
@@ -123,6 +126,11 @@ export function MembersPageThreadHeader({
     threadHeaderRef, setSwitcherOpenRequest, switcherOpenRequest, topbarSlot, headerInBar, pillActivity,
   } = threadView
   const { automationOf, isLoopOn, signalsOf } = rosterSignals
+  // bot messaging (dev builds only): a channel covering the thread hosts the
+  // folded switcher in its own header, so it stays reachable there.
+  const channelSwitcherSlot = useBotMessagingSwitcherSlot()
+  const home = useBotHomeStream(active.slug)
+  const switcherHost = rosterPinned ? null : channelSwitcherSlot
   const { faceFlight } = profileFlight
   const { openMember } = navigation
   const othersUnread = useMemo(
@@ -144,6 +152,27 @@ export function MembersPageThreadHeader({
   const leadCellRef = useRef<HTMLDivElement>(null)
   const trailCellRef = useRef<HTMLDivElement>(null)
   const stackCap = useBarStackCap(headerInBar, barHeaderRef, leadCellRef, trailCellRef)
+  const switcher = (
+    <CrewmateSwitcher
+      members={orderedMembers}
+      activeName={active.name}
+      signals={signalsOf}
+      automationOf={automationOf}
+      onPick={(name) => {
+        const m = orderedMembers.find((row) => row.name === name)
+        if (m) void openMember(m)
+      }}
+      onCreate={createHeld ? undefined : openQuick}
+      canImport={!importHeld}
+      // Desktop only: a phone has no roster column, so a tap on the switcher
+      // (a channel header hosts it there) opens its list instead.
+      onShowRoster={isMobile ? undefined : () => setRosterPin(true)}
+      onToggleStar={toggleStar}
+      starPending={starPending}
+      openRequest={switcherOpenRequest}
+      faceOnStageFor={entranceFaceHidden ? active.name : ''}
+    />
+  )
   const threadHeader = (
     <header
       ref={headerInBar ? barHeaderRef : threadHeaderRef}
@@ -154,7 +183,7 @@ export function MembersPageThreadHeader({
       // push the switcher and the panel opener down to its middle.
       className={headerInBar
         ? 'relative grid grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-1.5 w-full min-w-0 h-full'
-        : 'absolute top-0 inset-x-0 z-20 grid grid-cols-[1fr_minmax(0,auto)_1fr] items-start gap-2 px-3 py-2 pointer-events-none'}
+        : 'absolute top-0 inset-x-0 z-20 grid grid-cols-[1fr_minmax(0,auto)_1fr] items-start gap-2 pl-rail-offset-3 pr-rail-offset-3 py-2 pointer-events-none'}
       data-testid="member-thread-header"
       data-in-topbar={headerInBar ? '' : undefined}
     >
@@ -188,23 +217,7 @@ export function MembersPageThreadHeader({
           className={`hidden md:flex duration-200 motion-reduce:transition-none ${rosterPinned ? 'opacity-0 invisible transition-[opacity,visibility]' : 'opacity-100 visible transition-opacity'}`}
           data-testid="crewmate-switcher-slot"
         >
-        <CrewmateSwitcher
-          members={orderedMembers}
-          activeName={active.name}
-          signals={signalsOf}
-          automationOf={automationOf}
-          onPick={(name) => {
-            const m = orderedMembers.find((row) => row.name === name)
-            if (m) void openMember(m)
-          }}
-          onCreate={createHeld ? undefined : openQuick}
-          canImport={!importHeld}
-          onShowRoster={() => setRosterPin(true)}
-          onToggleStar={toggleStar}
-          starPending={starPending}
-          openRequest={switcherOpenRequest}
-          faceOnStageFor={entranceFaceHidden ? active.name : ''}
-        />
+        {switcherHost ? createPortal(switcher, switcherHost) : switcher}
         </div>
         <HeaderControl
           inBar={headerInBar}
@@ -407,14 +420,30 @@ export function MembersPageThreadHeader({
             (#18325): there a bare icon sat on scrolled text. Bare in the
             shell bar, like the bell beside it and the Sessions bar. */}
         {/* A Bot chat has no session menu, so its channel link's pause,
-            unlink and connect live here, beside the opener (a link to the
-            channel settings while nothing can be connected). Only on
+            unlink and connect live here, beside the opener, while it has a
+            link or a channel it can connect to. Only on
             the CONFIRMED slot: these rows write, and a cached or roster key
             can name a session the thread endpoint refused. */}
         {/* Two peers at most (`max-two-buttons-per-row`): with the channel
             chip on screen, Search is the first row of its menu; without it,
             Search is a button of its own in the chip's place. */}
-        <BotLinkedChannels slotKey={confirmedSlot} inBar={headerInBar} onOpenSearch={onOpenSearch} searchFallback={onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />} />
+        {/* With a home channel, its Working transcript switch takes Search's place:
+            the transcript is where the Bot's own chat, and its search, still are.
+            Behind a linked channel's chip it is the menu's first row. */}
+        {/* In the Bot's own chat Back to messages is a button; beside the
+            panel opener it stands alone (`headerTrail`: two at most). */}
+        {home.ownChat && <OwnChatBackOpener inBar={headerInBar} />}
+        {trailLeadShown(home.ownChat, showOpener) && (
+        <BotLinkedChannels
+          slotKey={confirmedSlot}
+          inBar={headerInBar}
+          onOpenSearch={(home.channel && !home.transcript) || home.ownChat ? undefined : onOpenSearch}
+          leadRow={transcriptSwitchShown(home) ? <WorkingTranscriptMenuRow bot={active.slug} /> : null}
+          searchFallback={home.ownChat ? null : transcriptSwitchShown(home)
+            ? <WorkingTranscriptOpener bot={active.slug} inBar={headerInBar} />
+            : onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />}
+        />
+        )}
         {showOpener && <PanelOpener inBar={headerInBar} pressed={panelVisible} onToggle={togglePanel} />}
       </div>
       {/* The unread column (issue #19045), hanging under the switcher

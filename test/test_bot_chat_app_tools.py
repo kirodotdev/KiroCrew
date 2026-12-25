@@ -1180,6 +1180,7 @@ def test_the_shared_runtime_entry_settles_the_record_from_what_it_hands_the_sess
     monkeypatch.setattr(setup, "injection_server_names", lambda *a, **k: frozenset())
     monkeypatch.setattr(setup, "pooled_session_servers", lambda *a, **k: [])
     monkeypatch.setattr(setup, "_ref_spec_snapshot", lambda *a, **k: None)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home-unset"))
     monkeypatch.setattr(setup_owner, "with_ipc_pickups", lambda servers, **k: servers)
     rt = AcpRuntime(work_dir=str(tmp_path), acp_backend=ACP_BACKEND_CODEX)
 
@@ -1261,6 +1262,9 @@ def test_the_shared_runtime_withholds_the_array_when_the_seed_lags(tmp_path, wor
     assert out is not None and out.servers == []
     # Record must reflect the withheld array.
     assert tools._MOUNTED.get("atlas") == {}
+    # Each server of the withheld array is named failed on the report, and why.
+    assert {s.name for s in out.spec_dropped} == {"kirocrew-core", f"{APP}:team"}
+    assert all("new session" in s.reason for s in out.spec_dropped)
 
 
 def test_the_shared_runtime_offloads_the_seed_check_so_the_lock_does_not_block_the_loop(
@@ -1382,6 +1386,7 @@ def test_the_preview_going_off_mid_projection_drops_the_app_servers_it_records_a
     monkeypatch.setattr(setup, "injection_server_names", lambda *a, **k: frozenset())
     monkeypatch.setattr(setup, "pooled_session_servers", lambda *a, **k: [])
     monkeypatch.setattr(setup, "_ref_spec_snapshot", lambda *a, **k: None)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home-unset"))
     monkeypatch.setattr(setup_owner, "with_ipc_pickups", lambda servers, **k: servers)
     acp_backend = ACP_BACKEND_CLAUDE if backend == "claude" else ACP_BACKEND_CODEX
     rt = AcpRuntime(work_dir=str(tmp_path), acp_backend=acp_backend)

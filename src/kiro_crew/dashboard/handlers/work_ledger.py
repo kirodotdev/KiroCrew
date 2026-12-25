@@ -87,6 +87,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _reaches_a_channel,
         _readmit_caller,
         _refuse_non_internal,
+        _refuse_unattested,
         _worker_binding,
         caller_admission_with_route,
         contained_channel_caller,
@@ -94,6 +95,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         session_is_bound_worker,
     )
     from kiro_crew.dashboard.handlers.work_ledger_conductor import (  # noqa: F401
+        _DISPATCH_GUIDANCE_FIELDS,
         _RELEASE_LOCKS,
         CODE_WORKER_RELEASE_UNRECORDED,
         DISPATCH_FIELD,
@@ -103,6 +105,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _close_warning,
         _count_crew_mode_run,
         _count_recorded,
+        _dispatch_guidance,
         _ensure,
         _forward_remote_decide,
         _is_code_channel_worker,
@@ -148,11 +151,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _QUERY_TRUE,
         _UNPLACED_WHY,
         _bar_is_placed,
+        _conductor_slot_open,
         _find_slot,
         _goal_line,
         _passes_filters,
         _published_payload,
         _read_options,
+        _reads_open_board,
         _remote_dispatch_on,
         _remote_row_fields,
         _row_with_flags,
@@ -210,6 +215,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _validation_code,
     )
     from kiro_crew.dashboard.handlers.work_ledger_worker import (  # noqa: F401
+        _CODE_DONE_WITH_RUNNING_JOBS,
         _CODE_DONE_WITHOUT_EVIDENCE,
         _WORKER_REPORT_FIELDS,
         APPROVAL_ANSWERED_TEXT,
@@ -220,9 +226,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         STEER_NO_UNIT,
         STEER_NOT_RECORDED,
         STEER_NOT_WAITING,
+        STEER_STORE_UNREADABLE,
         _approval_ask_of,
+        _closed_state,
+        _dropped,
+        _in_job_wake_turn,
         _last_report_id,
         _report,
+        _running_jobs,
         _steer_unit,
         _waits_on_approval,
         _work_report,
@@ -252,6 +263,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         unit_for_session_key,
     )
     from kiro_crew.dashboard import (  # noqa: F401
+        ready_worker,
         session_control,
         session_control_replay,
         session_managers,
@@ -300,4 +312,5 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         WORK_MAX_DEPTH_MAX,
         WORK_MAX_DEPTH_MIN,
         WORK_MAX_RETIRE_REASON_CHARS,
+        merge_deliverables,
     )

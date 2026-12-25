@@ -1,6 +1,6 @@
 """PR Readiness holds a revision on a red Screenshot Evidence, and only on it.
 
-Screenshot Evidence is one of four policies in the `PR Policy` job
+Screenshot Evidence is one of the policies in the `PR Policy` job
 (`pr-policy.yml`). A red run of that job may be red for PR Size, PR Scope or
 Cross-Platform Portability alone, and none of those holds readiness. Every
 policy step is `continue-on-error`, and the jobs API answers `success` for such

@@ -13,10 +13,11 @@ the patch surface callers and tests use. Logs under that module's logger.
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import Any
 
-from kiro_crew import mcp_cleanup
+from kiro_crew import mcp_cleanup, verdict_log
 from kiro_crew.acp import kas_engine_features as engine
 from kiro_crew.acp import kas_env_launch, session_label
 from kiro_crew.acp.kas_app_identity import gateway_bound_port
@@ -65,8 +66,8 @@ _CREDENTIAL_BEARING_FIELDS = ("env", "headers")
 #: Per server: the withheld ``env`` key names, the fields anything went from, and
 #: whether it is a stdio server (one with a ``command``, the kind the gateway routes).
 #: Three field values say the server does not run at all rather than run without a
-#: setting: :data:`NOT_RUN_REGISTRY`, :data:`NOT_RUN_INSECURE_URL` and
-#: :data:`NOT_RUN_SCOPE_MUTED`.
+#: setting: :data:`NOT_RUN_REGISTRY`, :data:`NOT_RUN_REGISTRY_IF_GOVERNED` and
+#: :data:`NOT_RUN_INSECURE_URL`.
 WithheldOut = dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]]
 
 #: Registry mode is on, so Crew withholds a server it did not author.
@@ -76,13 +77,27 @@ NOT_RUN_REGISTRY = "registry"
 NOT_RUN_REGISTRY_IF_GOVERNED = "registry-if-governed"
 #: A plain ``http`` url to a non-loopback host, which KAS refuses.
 NOT_RUN_INSECURE_URL = "insecure-url"
-#: A declared server its ``tools`` asks for that an MCP config scope switches off.
-NOT_RUN_SCOPE_MUTED = "scope-muted"
 
 
 #: Crew-internal bookkeeping on a rewritten entry. Never belongs on the wire: an
 #: unknown field can fail a strict schema, and it means nothing to the backend.
 _WRAPPER_MARKERS = ("_kirocrew_mcp_gateway_wrapped", "_mc_mcp_gateway_wrapped")
+
+#: The :mod:`kiro_crew.verdict_log` key labels of one server's lines.
+_DECLARE_VERDICT = "not declaring"
+_CREDENTIAL_VERDICT = "credential fields"
+
+
+def _end_field_verdicts(agent_id: str, name: str) -> None:
+    """This pass skips *name*'s fields, so its credential-field and oauth lines end."""
+    verdict_log.end(logger, (_CREDENTIAL_VERDICT, agent_id, name))
+    verdict_log.end(logger, (engine.OAUTH_VERDICT, agent_id, name))
+
+
+def _say_not_declared(agent_id: str, name: str, message: str, *args: object) -> None:
+    """Say that *name* is not declared, which ends the lines about its fields."""
+    _end_field_verdicts(agent_id, name)
+    verdict_log.say(logger, (_DECLARE_VERDICT, agent_id, name), message, *args)
 
 
 def spec_withheld_codes(
@@ -156,9 +171,9 @@ def _project_mcp_servers(
 
     *withheld_out*, when given, maps each declared server Crew did not author that
     lost something to the credential filter onto ``(env key names, fields, stdio)``. Names
-    only, never a value, for :mod:`kiro_crew.acp.kas_withheld_notice`. A server the agent's
-    ``tools`` names that only a config scope mutes goes there too, as
-    :data:`NOT_RUN_SCOPE_MUTED`: the agent asks for tools it will not get.
+    only, never a value, for :mod:`kiro_crew.acp.kas_withheld_notice`. A server an MCP
+    config scope switches off is not recorded there: the user switched it off, and the
+    start notice does not say so.
 
     Six subtractions, each load-bearing:
 
@@ -268,6 +283,9 @@ def _project_mcp_servers(
     for name, entry in servers.items():
         if not isinstance(name, str) or not name or not isinstance(entry, dict):
             continue
+        # Every start projects the agent again: say a withhold once, again on a change.
+        verdict = (_DECLARE_VERDICT, agent_id, name)
+        say = functools.partial(_say_not_declared, agent_id, name)
         managed = name in MANAGED_MCP_SERVER_NAMES
         if mcp_server_muted_in_any_store(name, entry, scope_muted=scope_muted):
             # ``mcp_server_muted_in_any_store`` is ``mcp_entry_is_muted`` plus the config scopes
@@ -294,18 +312,14 @@ def _project_mcp_servers(
                 )
             else:
                 why = "an MCP config scope disables it, so the user switched it off"
-                from kiro_crew.mcp_gateway.rewriter_spec import _named_in_tools
-
-                if withheld_out is not None and _named_in_tools({name: entry}, spec.get("tools")):
-                    withheld_out[name] = ((), (NOT_RUN_SCOPE_MUTED,), bool(entry.get("command")))
                 if dropped_out is not None:
                     dropped_out[name] = WITHHELD_SWITCHED_OFF
-            logger.info("agent %r: not declaring MCP server %r — %s", agent_id, name, why)
+            say("agent %r: not declaring MCP server %r — %s", agent_id, name, why)
             continue
         if name in gated_off:
             if dropped_out is not None:
                 dropped_out[name] = WITHHELD_FEATURE_OFF
-            logger.info(
+            say(
                 "agent %r: not declaring MCP server %r: its spec_gate is closed, so a "
                 "fresh spec would not declare it, and its backend would advertise no "
                 "tools and hold the session's MCP readiness until it times out",
@@ -320,6 +334,8 @@ def _project_mcp_servers(
         ):
             # User servers only. Crew's own stay stdio so the session-level hoist
             # still stamps their session token; a pointer has no slot for it.
+            verdict_log.end(logger, verdict)
+            _end_field_verdicts(agent_id, name)
             out[name] = engine.registry_pointer(entry)
             continue
         if registry_mode and withheld_out is not None:
@@ -333,7 +349,7 @@ def _project_mcp_servers(
                 # Only the registry policy's own withhold: a marked entry outside
                 # registry mode is one kiro-cli drops for the marker, not a policy.
                 dropped_out[name] = WITHHELD_REGISTRY
-            logger.info(
+            say(
                 "agent %r: withholding MCP server %r — %s",
                 agent_id,
                 name,
@@ -347,6 +363,7 @@ def _project_mcp_servers(
                 ),
             )
             continue
+        verdict_log.end(logger, verdict)
         if managed and registry_mode and not warned_about_the_marker:
             # Deliberately NOT conditional on the entry carrying the marker. A
             # spec materialized while the mode was off has unmarked managed
@@ -389,6 +406,7 @@ def _project_mcp_servers(
             # first place; this ordering is what makes the answer here true on its
             # own rather than by trusting that. It is the order
             # :func:`kiro_crew.acp.session_mcp.session_mcp_servers` uses.
+            _end_field_verdicts(agent_id, name)
             continue
         projected = {k: v for k, v in entry.items() if k not in _WRAPPER_MARKERS}
         projected.pop("autoApprove", None)
@@ -493,8 +511,11 @@ def _project_mcp_servers(
         elif withheld_out is not None and withheld and not managed:
             fields = tuple(field.split(" ", 1)[0] for field in withheld)
             withheld_out[name] = (tuple(sorted(dropped_env)), fields, stdio)
+        fields_verdict = (_CREDENTIAL_VERDICT, agent_id, name)
         if withheld:
-            logger.info(
+            verdict_log.say(
+                logger,
+                fields_verdict,
                 "agent %r: not relaying %s for MCP server %r — the field can carry "
                 "a credential. The server is still declared; it may need its "
                 "credentials supplied another way.",
@@ -502,5 +523,7 @@ def _project_mcp_servers(
                 "/".join(withheld),
                 name,
             )
+        else:
+            verdict_log.end(logger, fields_verdict)
         out[name] = session_label.with_kas_label(projected, session_key if labelled else None)
     return out

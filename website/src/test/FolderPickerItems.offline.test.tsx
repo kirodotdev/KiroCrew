@@ -9,9 +9,10 @@ import type React from 'react'
 import { render } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { createTestStore } from './helpers'
-import { sseConnected } from '../store/dashboardSlice'
+import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { FolderPickerItems } from '../components/FolderMoveSubmenu'
 import type { ChatFolder } from '../types'
+import en from '../i18n/locales/en.manual.json'
 
 const folders: ChatFolder[] = [{ id: 'f1', name: 'Alpha', order: 0 }]
 
@@ -22,13 +23,14 @@ function Item(props: Record<string, unknown>) {
 }
 
 /** No `connected` prop is passed anywhere here: the component must read it itself. */
-function mount(connected: boolean, offlineVerb?: string) {
+function mount(connected: boolean | 'connecting', offlineVerb?: string, onNewFolder?: () => void) {
   const onPick = vi.fn()
   const store = createTestStore()
-  if (connected) store.dispatch(sseConnected())
+  // Offline is an outage: the first socket has closed. The boot state reads as connecting.
+  if (connected !== 'connecting') store.dispatch(connected ? sseConnected() : sseDisconnected())
   render(
     <Provider store={store}>
-      <FolderPickerItems folders={folders} onPick={onPick} Item={Item} offlineVerb={offlineVerb} />
+      <FolderPickerItems folders={folders} onPick={onPick} Item={Item} offlineVerb={offlineVerb} onNewFolder={onNewFolder} newFolderLabel="New folder…" />
     </Provider>,
   )
   return onPick
@@ -93,6 +95,23 @@ describe('a folder destination row, gateway offline', () => {
     // Absent, not false: the offline affordance is applied only while offline, so a
     // connected row keeps its own disabled state with nothing contradicting it.
     expect(rows[1]['aria-disabled']).toBeUndefined()
+  })
+})
+
+describe('a folder destination row, while the first socket opens (#53269)', () => {
+  it.each([
+    ['folder-move-offline-reason', undefined],
+    ['folder-move-new-folder-offline', vi.fn()],
+  ])('keeps its name, says what the top bar says beside %s, and still refuses', (testId, onNewFolder) => {
+    const onPick = mount('connecting', undefined, onNewFolder)
+    expect(rows.map(r => r['aria-label'])).toEqual(['No folder (root)', 'Alpha', ...(onNewFolder ? ['New folder…'] : [])])
+    for (const row of rows) {
+      expect(row.title).toBe(en.app.gateway_connecting)
+      expect(row['aria-disabled']).toBe(true)
+      expect(select(row).defaultPrevented).toBe(true)
+    }
+    expect(onPick).not.toHaveBeenCalled()
+    expect(document.querySelector(`[data-testid="${testId}"]`)?.textContent).toBe(en.app.gateway_connecting)
   })
 })
 

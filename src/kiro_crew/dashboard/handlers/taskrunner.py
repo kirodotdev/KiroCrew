@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
@@ -14,10 +15,13 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import git_coord
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers._shared import (
+    _run_of_key,
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
@@ -70,6 +74,11 @@ _RESULT_SLOTS_ATTR = "_task_result_slots"
 _RESULT_SLOTS_MAX = 512
 
 
+#: The ask the plan chat opens with, ahead of the plan, so the agent's first turn
+#: helps refine the plan before it runs instead of summarizing or starting it.
+PLAN_CHAT_ASK = "Review this plan and suggest improvements before it runs."
+
+
 #: Statuses a run passes through on its way to the one it settles on during cleanup.
 _SETTLING_STATUS = {"cancelling": "cancelled", "pausing": "paused"}
 
@@ -98,7 +107,7 @@ async def _open_result_slot(state: DashboardState, task_id: str, execution):
     session_key = task_review_session_key(task_id, token)
     await asyncio.to_thread(bind_session_execution, session_key, execution)
     slot = state.get_or_create_slot(
-        f"{TASK_REVIEW_SLOT_PREFIX}{token}",
+        ClearedName(f"{TASK_REVIEW_SLOT_PREFIX}{token}"),
         linked_session_key=session_key,
         memory_mode=execution.memory_mode,
     )
@@ -113,7 +122,8 @@ async def _task_result_slot(request: web.Request, state: DashboardState, task_id
     """The chat slot continuing one completion of *task_id*, and whether it is new.
 
     A run attempt in one state (the run's start time and status) opens one slot per
-    *branch*, ``plan`` or ``review``. While that slot is open every call returns it
+    *branch*: ``review``, or ``plan:`` and a digest of the plan summary, so an edited
+    plan opens a slot of its own. While that slot is open every call returns it
     with ``False``, so a repeated click lands on the conversation already working in
     the run's directory instead of starting a second agent there. A retry's or a
     resume's new start time opens a new slot, as does the run reaching its outcome
@@ -307,7 +317,7 @@ def _validate_spec_path(raw: str) -> tuple[str | None, str]:
     canonical = validate_file_path(raw)
     if canonical is None:
         anchored = os.path.abspath(os.path.expanduser(raw))
-        if is_sensitive_resolved_path(anchored):
+        if is_sensitive_resolved_path(anchored, follow_expansions=False):
             return None, "access_denied"
         return None, "invalid_spec_path"
     if ".." in Path(raw).parts or not Path(canonical).is_file():
@@ -457,6 +467,12 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     false``. ``"memory_default": true`` (sent only by the model's ``task_run``
     when the call named no include_memory) lets ``agent.subagent_memory`` decide.
     """
+    from kiro_crew.messaging import owner_grants
+
+    # Read before the first await, as ``api_spawn`` reads it; it only takes grants away.
+    withheld = owner_grants.dispatch_withheld(
+        request.app["state"], request.headers.get("X-Session-Key", ""), run_of_key=_run_of_key
+    )
     owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.start")
     if owner_denied is not None:
         return owner_denied
@@ -574,7 +590,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         run_id = "" if run_principal is None else str(runner.mint_task_id(spec_path))
         if run_id and not await link_run(run_admission, run_id):
             raise _RunNotLinked
-        with principal_scope(run_principal):
+        with principal_scope(run_principal), owner_grants.dispatching(withheld):
             task_id = await state.task_runner.start_background(
                 spec_path,
                 agent=agent,
@@ -886,7 +902,7 @@ async def api_taskrunner_retry(request: web.Request) -> web.Response:
 
 
 async def api_taskrunner_plan_context(request: web.Request) -> web.Response:
-    """GET /api/taskrunner/{task_id}/plan-context — return plan text for chat pre-fill."""
+    """GET /api/taskrunner/{task_id}/plan-context — return a planned run's plan text."""
     denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan_context")
     if denied is not None:
         return denied
@@ -965,7 +981,11 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     # Handle planned runs — send to chat for optimization
     if run.status == "planned":
         summary = state.task_runner.plan_to_chat_context(task_id)
-        slot, fresh = await _task_result_slot(request, state, task_id, "plan")
+        # Editing the plan's steps leaves the run's start time and status unchanged,
+        # so the plan chat is keyed on the summary it sends: an edited plan opens a
+        # new chat with the current plan, and an unchanged one returns the open chat.
+        plan_digest = hashlib.sha256(summary.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        slot, fresh = await _task_result_slot(request, state, task_id, f"plan:{plan_digest}")
         if not fresh:
             return web.json_response({"ok": True, "slot": slot.key, "task_id": task_id})
         slot.title = f"Plan: {run.task_id}"
@@ -973,7 +993,8 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         # does not hand the name to the auto-titler, whose fallback echoes the summary.
         slot._titled = True
         slot._title_origin = "user"
-        slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
+        message = f"{PLAN_CHAT_ASK}\n\n{summary}"
+        slot.append("user", message, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
         from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
 
         # The summary is composed by the task runner, not typed by anyone, so the
@@ -984,7 +1005,7 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
             _run_chat(
                 state,
                 slot,
-                summary,
+                message,
                 _directive_user_origin=False,
                 _turn_actor="gateway",
                 _text_injected=True,
@@ -1005,7 +1026,7 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     lines = [f"# Task Review: {spec_name}\n"]
     lines.append(f"**Status**: {run.status} | **Steps**: {len(run.tasks)}\n")
     # A git run works in its own worktree, which the run removes as it ends
-    # (``git_coord.finalize``; a retried run keeps it). Once it is gone, the work
+    # (``git_coord.finalize``). Once it is gone, the work
     # is on the run's branch in the repository the worktree came from.
     worktree_gone = bool(
         run.worktree_path and run.branch_name and run.repo_root
@@ -1017,7 +1038,8 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     if run.branch_name:
         lines.append(f"**Branch**: `{run.branch_name}`\n")
     lines.append("## Original Spec\n")
-    lines.append(run.spec_content[:3000] if run.spec_content else "(no spec)")
+    spec_text = run.spec_content or run.original_input
+    lines.append(cut_head(spec_text, 3000) if spec_text else "(no spec)")
     lines.append("\n## Step Results\n")
     for s in run.tasks:
         if s.status == TaskStatus.PASSED:
@@ -1030,7 +1052,7 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
             icon = "Skipped:"
         lines.append(f"{icon} **Step {s.index}: {s.title}**")
         if s.error:
-            lines.append(f"  Error: {s.error[:300]}")
+            lines.append(f"  Error: {cut_head(s.error, 300)}")
     if run.error:
         lines.append(f"\n## Task Error\n{run.error}")
     if run.lessons_learned:
@@ -1120,7 +1142,11 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
 
 
 async def api_taskrunner_plan(request: web.Request) -> web.Response:
-    """POST /api/taskrunner/plan — decompose input into a plan without executing."""
+    """POST /api/taskrunner/plan — decompose input into a plan without executing.
+
+    ``"include_memory": false`` plans and later runs every step without the memory
+    group, as on ``api_taskrunner_start``.
+    """
     owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan")
     if owner_denied is not None:
         return owner_denied
@@ -1166,6 +1192,8 @@ async def api_taskrunner_plan(request: web.Request) -> web.Response:
             execution_context=execution,
             # The owner pressed Plan and watches the banner; an app token does not.
             start_priority=owner_start_priority(request),
+            # Only an explicit false withholds memory, as on start.
+            include_memory=body.get("include_memory") is not False,
         )
         state.task_runner._plan_task = asyncio.current_task()
         # Shared Crew fair admission for the planning model call, charged to the
@@ -1300,7 +1328,7 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     assert body is not None  # read_bounded_json returns (dict, None) on success
     agent = body.get("agent", "")
     # bool("false") is True: the shared reader maps the usual spellings, and any
-    # other value keeps the same truth test as before.
+    # other value keeps the plain ``bool()`` truth test.
     fresh = body.get("fresh", False)
     fresh = _coerce_bool(fresh, bool(fresh))
     workspace_dir = body.get("workspace_dir", "")
@@ -1387,11 +1415,14 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
         if task_id:
             run = await state.task_runner.update_plan(task_id, steps)
         else:
-            new_id, task_dir = await _claim_plan_dir(state.task_runner._work_dir)
             original_input = str(body.get("original_input", ""))
             from kiro_crew.taskrunner_parts.run_inputs import start_folder
 
+            # Both are read before the directory is claimed: no wait lies between the
+            # claim and the run's registration, so a cancel cannot leave the directory.
             origin_project = await start_folder(origin, "")
+            name = await asyncio.to_thread(state.task_runner._auto_name, original_input)
+            new_id, task_dir = await _claim_plan_dir(state.task_runner._work_dir)
             run = Project(
                 spec_path="",
                 spec_content="",
@@ -1400,7 +1431,7 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
                 status="planned",
                 task_id=new_id,
                 work_dir=str(task_dir),
-                name=state.task_runner._auto_name(original_input),
+                name=name,
                 execution_context=execution,
                 origin_project=origin_project,
             )
@@ -1543,10 +1574,10 @@ async def _run_refine(
                 )
                 await client.reject_tool(event.request_id)
             elif event.kind == EVENT_COMPLETE:
-                # A refine the backend never finished is not a finished spec: the
-                # error branch below sets status "error", and the partial text is
-                # still broadcast with it, so it reads as cut off.
-                unfinished = unfinished_turn_error(event, state._refine_text)
+                # A refine the backend never finished, or cut at a limit, is not a
+                # finished spec: the error branch below sets status "error", and the
+                # partial text is still broadcast with it, so it reads as cut off.
+                unfinished = unfinished_turn_error(event, state._refine_text, limits_fail=True)
                 if unfinished is not None:
                     raise unfinished
                 break

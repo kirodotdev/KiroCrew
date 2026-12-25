@@ -49,6 +49,7 @@ from kiro_crew.work_ledger_records import (
     _as_str,
     _now_iso,
     _settle_goal_base,
+    coerce_guidance,
     logger,
 )
 from kiro_crew.work_ledger_rules import (
@@ -56,6 +57,7 @@ from kiro_crew.work_ledger_rules import (
     _require_artifacts,
     _require_choice,
     _require_count,
+    _require_deliverables,
     _require_discussion,
     _require_pr,
     _require_text,
@@ -96,6 +98,7 @@ from kiro_crew.work_vocab import (
     WORK_ASK_WHAT_CHARS,
     WORK_ASK_WHY_CHARS,
     WORK_REASON_STATUSES,
+    merge_deliverables,
     verdict_after_report,
     worker_statuses,
 )
@@ -199,7 +202,8 @@ def ensure_conductor(
 ) -> ConductorRecord:
     """Create *slot_key*'s ledger if absent, and return the record either way.
 
-    Idempotent; never overwrites an existing goal, round or depth. Use
+    Idempotent; never overwrites an existing goal, round or depth. A header that is
+    present but unreadable is refused ``no_ledger``, not replaced. Use
     ``apply_conductor_action(slot_key, "goal", ...)`` to change the goal.
 
     *depth* and *parent_item* are server-owned (from :func:`child_depth`, never a
@@ -221,6 +225,9 @@ def ensure_conductor(
         existing = read_conductor(slot_key, strict=True)
         if existing is not None:
             return existing
+        # A strict read answers None for torn, empty or oversized content too.
+        if (directory / _CONDUCTOR_FILE).exists():
+            return _header_under_lock(slot_key, "it was not recreated")
         record = ConductorRecord(
             slot_key=slot_key,
             goal=checked_goal,
@@ -257,6 +264,7 @@ def apply_conductor_action(
     concurrency_cap: Any = None,
     new_goal: Any = None,
     pending_wake_at: Any = None,
+    guidance: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Write the fields the CONDUCTOR owns, and append the one event that explains it.
 
@@ -266,7 +274,9 @@ def apply_conductor_action(
 
     Actions and their fields:
 
-    ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id.
+    ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id;
+                ``guidance`` is the server's own ``{name, path, hash}`` record of a
+                ``work_dispatch``'s worker guidance, never a model's value.
     ``bind``    ``item_id``, ``worker_session_key`` — writes the binding file.
     ``decide``  ``item_id``, ``decision``, optional ``round_number``.
     ``verdict`` ``item_id``, ``verdict``, optional ``fails`` and, on ``pending``,
@@ -305,7 +315,7 @@ def apply_conductor_action(
             "event": None,
         }
     if action == "create":
-        return _create_item(slot_key, record, title, acceptance, round_number)
+        return _create_item(slot_key, record, title, acceptance, round_number, guidance)
     return _write_item_action(
         slot_key,
         record,
@@ -428,6 +438,7 @@ def _create_item(
     title: Any,
     acceptance: Any,
     round_number: Any,
+    guidance: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Mint one item under the conductor lock.
 
@@ -470,6 +481,7 @@ def _create_item(
             state="open",
             round=checked_round,
             created_at=_now_iso(),
+            guidance=coerce_guidance(guidance),
         )
         # The last refusal, before the first write: ``_commit_item_locked`` measures
         # the item again, but by then the header below is on disk.
@@ -825,10 +837,14 @@ def apply_worker_report(
     reason: Any = None,
     wake_at: Any = None,
     discussion: Any = None,
+    deliverables: Any = None,
 ) -> dict[str, Any]:
     """Write the fields the WORKER owns: ``status``, ``reason``, ``wake_at``,
-    ``summary``, ``artifacts``, ``pr``, ``discussion`` and ``last_report_at``.
-    Nothing else is reachable from here.
+    ``summary``, ``artifacts``, ``pr``, ``discussion``, ``deliverables`` and
+    ``last_report_at``. Nothing else is reachable from here.
+
+    ``deliverables`` ADDS rows to the item's list (:func:`merge_deliverables`), stamped
+    with this report's ``last_report_at``; a report without it keeps the list.
 
     ``reason`` rides only on ``blocked`` / ``question``, and ``wake_at`` (when the
     worker will resume) only on ``progress``. Every report replaces those two and
@@ -866,6 +882,7 @@ def apply_worker_report(
             )
     checked_wake_at = _require_wake_at(wake_at, checked_status)
     checked_discussion = _require_discussion(discussion)
+    checked_deliverables = _require_deliverables(deliverables)
     checked_id = _require_item_id(item_id)
 
     with item_lock(slot_key, checked_id, create=False):
@@ -886,6 +903,9 @@ def apply_worker_report(
         if checked_pr is not None:
             item.pr = checked_pr
         item.last_report_at = _now_iso()
+        item.deliverables = merge_deliverables(
+            item.deliverables, checked_deliverables, item.last_report_at
+        )
         # Set only by a remote filing; a local report replaces it, as the fold does.
         item.received_at = None
         event = _commit_item_locked(
@@ -915,9 +935,10 @@ def apply_guard_report(slot_key: str, item_id: str, *, summary: Any) -> dict[str
             )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
-        if item.status == "done" or item.reason is not None:
-            # A ``done`` waits on the conductor's acceptance, and a reason names who
-            # must act; a question here would replace either. None: nothing written.
+        if (item.status == "done" and item.verdict != "fail") or item.reason is not None:
+            # A ``done`` waits on the conductor's acceptance (one it ruled ``fail`` is
+            # back with the worker), and a reason names who must act; a question here
+            # would replace either. None: nothing written.
             return None
         item.status = "question"
         item.reason = None

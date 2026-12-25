@@ -103,10 +103,21 @@ _CORE_OWNED_TOP_KEYS: frozenset = frozenset({"voice_reply", "connections", "sel"
 #     GET /api/channels/presets. No SCHEMA_REGISTRY entry.
 _CORE_OWNED_TOP_LIST_KEYS: frozenset = frozenset({"channel_presets"})
 
-#: Kept for the callers and tests that read or patch it. Validation always runs
-#: now: the in-house Draft-07 checker (``config.schema_check``) replaced
-#: jsonschema, which no Kiro Crew process imports any more. ``False`` still turns
-#: validation off, the survival path the tests exercise.
+# Top-level config.json RECORDS this core writes for itself, as opposed to the
+# settings above that an operator writes and a core module reads. Warning
+# "unrecognized" about them is the same false positive -- the product put them
+# there -- but they are kept out of _CORE_OWNED_TOP_KEYS, whose members each
+# name a reader (test_config_core_owned_sections.py pins that). Like those, they
+# round-trip through _extra_sections (they are NOT reserved, which save() drops),
+# and they are excluded only in the shape the writer emits, a JSON object.
+#   * removedTools -- the shipped tools a person removed in the dashboard's Agent
+#     Config tab, written by dashboard/agent_admin/agent_config.py
+#     (``_record_removed_tools``, ``PUT /api/agent/config``).
+_CORE_WRITTEN_TOP_RECORD_KEYS: frozenset = frozenset({"removedTools"})
+
+#: Validation runs through the in-house Draft-07 checker (``config.schema_check``);
+#: jsonschema is not imported. Callers and tests read or patch this flag, and
+#: ``False`` turns validation off, the path the tests exercise.
 _HAS_JSONSCHEMA = True
 
 # Config-validation warnings are part of the loader's observable contract, so
@@ -121,7 +132,8 @@ MALFORMED_BACKEND_FLOOR = "\x00malformed-acp-backend"
 
 # Deprecated fields survive load and save, so repeated config reads cannot clear
 # their warning. A digest remembers each observed field value for this process
-# without retaining configured credentials in the warning registry.
+# without retaining configured credentials in the warning registry. Step 2b's
+# approve patterns are remembered here the same way.
 _REPORTED_DEPRECATED_FIELDS: set[tuple[str, bytes]] = set()
 _DEPRECATED_WARNING_LOCK = threading.Lock()
 
@@ -290,12 +302,14 @@ def _actual_type_name(value: object) -> str:
 #:   and ``governance._confirm_tool_patterns`` reads it, or a present non-list
 #:   value, as an unknown list, so the writers and the gate withhold instead.
 #:
-#: * ``agent`` (the section): ``agent.kas_persist_mcp_sign_in`` defaults to on,
-#:   so an overlay whose ``agent`` is not an object (``{"agent": null}``) and
-#:   replaces the base file's section would, repaired to absent, drop a stored
-#:   ``false`` and start storing OAuth tokens. Preserved, ``_coerced_section``
-#:   records ``agent`` as degraded and ``kas_secret_storage.persistence_enabled``
-#:   reads it as off, so sign-ins stay in memory.
+#: * ``agent`` (the section): ``agent.kas_persist_mcp_sign_in`` and
+#:   ``agent.kas_api_key_sign_in`` default to on, so an overlay whose ``agent`` is
+#:   not an object (``{"agent": null}``) and replaces the base file's section
+#:   would, repaired to absent, drop a stored ``false`` and start storing OAuth
+#:   tokens or hand ``KIRO_API_KEY`` to the engine. Preserved, ``_coerced_section``
+#:   records ``agent`` as degraded, and ``kas_secret_storage.persistence_enabled``
+#:   and ``auth.bridge.api_key_sign_in_setting`` read it as off, so sign-ins stay
+#:   in memory and the key stays unused.
 #:
 #: * ``workspaces``: the table names WHERE the Global V1 memory workspaces
 #:   live, some possibly at absolute directories outside the data home, and the
@@ -338,6 +352,12 @@ def _actual_type_name(value: object) -> str:
 #:   never repaired to ``""``: the section builder passes it through and
 #:   ``RelaySettings.validate`` refuses it, naming the setting.
 #:
+#: * ``dashboard.feature_previews``: absent turns ``installed_app_crew_api`` on
+#:   (``FEATURE_PREVIEW_DEFAULT_ON``), so repairing a ``false`` written in place of the
+#:   map to absent would turn it ON. Preserved, the loader
+#:   (``loader_builders._feature_previews``) reads a value that is not an object as
+#:   every default-on preview off.
+#:
 #: Exact-match only: this is a per-path judgment, not a subtree rule. The
 #: registry is only half of a fix — a preserved value changes nothing unless a
 #: gate reads it: for most paths the loader RECORDS the degradation and a gate
@@ -351,6 +371,7 @@ _FAIL_CLOSED_PATHS = frozenset(
         "publish.allowed_destinations",
         "dashboard",
         "dashboard.tailscale",
+        "dashboard.feature_previews",
         "memory",
         "workspaces",
         "hooks",
@@ -710,13 +731,16 @@ def validate_config_data(data: dict) -> dict:
     # otherwise lose the one warning that tells the operator it is being ignored.
     # A core-owned section whose reader keeps a list instead
     # (_CORE_OWNED_TOP_LIST_KEYS) is excluded only when its value is a list, for
-    # the same reason.
+    # the same reason. A record this core writes for itself
+    # (_CORE_WRITTEN_TOP_RECORD_KEYS) is excluded only in the object shape its
+    # writer emits.
     known_top_keys = {e.path for e in SCHEMA_REGISTRY if "." not in e.path and e.path != "*"}
     declared_app_keys = set(_APP_OWNED_TOP_KEYS)
     declared_app_keys.update(_installed_extension_config_keys())
     app_owned_sections = {k for k in declared_app_keys if isinstance(data.get(k), dict)}
     core_owned_sections = {k for k in _CORE_OWNED_TOP_KEYS if isinstance(data.get(k), dict)}
     core_owned_lists = {k for k in _CORE_OWNED_TOP_LIST_KEYS if isinstance(data.get(k), list)}
+    core_records = {k for k in _CORE_WRITTEN_TOP_RECORD_KEYS if isinstance(data.get(k), dict)}
     unknown = sorted(
         set(data.keys())
         - known_top_keys
@@ -724,6 +748,7 @@ def validate_config_data(data: dict) -> dict:
         - app_owned_sections
         - core_owned_sections
         - core_owned_lists
+        - core_records
     )
     if unknown:
         logger.warning("Config: unrecognized top-level keys: %s", ", ".join(unknown))
@@ -762,6 +787,29 @@ def validate_config_data(data: dict) -> dict:
                 entry.help,
             )
 
+    # 2b. An approve pattern in the MCP wire spelling, bare or after the ``Running: ``
+    # title prefix, grants nothing to an MCP call whose identity is verified: the gate
+    # matches those only as ``@server/tool`` or ``Running: @server/tool``
+    # (``gate_tiers._tier_operator_grants``). Warned once per pattern, like step 2.
+    hooks = data.get("hooks")
+    approve = hooks.get("auto_approve_tools") if isinstance(hooks, dict) else None
+    for pattern in approve if isinstance(approve, list) else ():
+        spelled = pattern.lower() if isinstance(pattern, str) else ""
+        if spelled.startswith("running:"):
+            spelled = spelled[len("running:") :].lstrip()
+        if not spelled.startswith("mcp__"):
+            continue
+        warning_key = ("hooks.auto_approve_tools", hashlib.sha256(repr(pattern).encode()).digest())
+        with _DEPRECATED_WARNING_LOCK:
+            if warning_key in _REPORTED_DEPRECATED_FIELDS:
+                continue
+            _REPORTED_DEPRECATED_FIELDS.add(warning_key)
+        logger.warning(
+            "Config: hooks.auto_approve_tools pattern %r never approves an MCP call whose "
+            "identity is verified; write it as '@<server>/<tool>'",
+            pattern,
+        )
+
     # 3. Normalize case-insensitive enum fields before validation
     agent = data.get("agent")
     if isinstance(agent, dict) and isinstance(agent.get("log_level"), str):
@@ -782,8 +830,9 @@ def validate_config_data(data: dict) -> dict:
     # recognized spelling becomes its bool here, before the type check sees it,
     # and anything else unreadable becomes False. The loader applies the same
     # rule (``fields._coerce_bool``) for a host without ``jsonschema``.
-    if "auto_update" in data and not isinstance(data["auto_update"], bool):
-        data["auto_update"] = _coerce_bool(data["auto_update"], False)
+    for key in ("auto_update", "overnight_update"):
+        if key in data and not isinstance(data[key], bool):
+            data[key] = _coerce_bool(data[key], False)
 
     # 3c. A retired verbosity level is renamed, not rejected: the enum check
     # would otherwise delete it and drop the user back to the verbose default.
@@ -843,22 +892,24 @@ def validate_config_data(data: dict) -> dict:
     if isinstance(agent, dict):
         for harness_key in ("acp_backend", "member_acp_backend"):
             if harness_key in agent and not isinstance(agent[harness_key], str):
-                from kiro_crew.acp_backends import (
+                from kiro_crew.agent_sdk.backends import (
                     backend_to_stored,
-                    floor_label,
+                    fallback_backend,
                     governance_floor_backend,
+                    landing_label,
                 )
 
+                # Named by where the loader lands it (``fallback_backend``), so a
+                # policy that denied the floor is not reported as the floor.
                 logger.warning(
-                    "Ignoring agent.%s %r (not a backend id); using the %s floor",
+                    "Ignoring agent.%s %r (not a backend id); using %s",
                     harness_key,
                     agent[harness_key],
-                    floor_label(),
+                    landing_label(fallback_backend()),
                 )
-                # ``agent.acp_backend`` gets a marker, not ``"kiro"``: a stored Kiro
-                # CLI pick can run on KAS (``KIRO_SELECTION_BACKEND``), and this is
-                # the floor for an unusable value, not that pick. The loader reads
-                # the marker as the floor (``_read_backend_choice``).
+                # ``agent.acp_backend`` gets a marker, not a backend id: the loader
+                # reads it as where an unusable choice lands (``_read_backend_choice``),
+                # the floor unless a policy denied it.
                 agent[harness_key] = (
                     MALFORMED_BACKEND_FLOOR
                     if harness_key == "acp_backend"
@@ -883,6 +934,14 @@ def validate_config_data(data: dict) -> dict:
         for name in SHADOW_RETIRED_STAGES:
             if memory.get(name) == "shadow":
                 memory[name] = "enforce"
+    # 3g. A bare ``normal`` in ``dashboard.default_approval_mode`` is the old default
+    # every full save wrote; the loader reads it as All chats off
+    # (``_default_approval_mode_from``), so it is checked as ``off`` and loads quietly.
+    dashboard = data.get("dashboard")
+    if isinstance(dashboard, dict) and dashboard.get("default_approval_mode") == "normal":
+        from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF
+
+        dashboard["default_approval_mode"] = ALL_CHATS_OFF
 
     # 4. Preserve numeric values written by older config writers.
     _coerce_legacy_numeric_values(data, JSON_SCHEMA)
@@ -890,7 +949,6 @@ def validate_config_data(data: dict) -> dict:
     # 5. Run schema validation (``schema_check``: jsonschema's errors, in its order)
     validator = _schema_validator(JSON_SCHEMA)
     if not validator.is_valid(data):
-        # Collect all errors (including nested ones)
         for err in validator.iter_errors(data):
             dot_path = _dot_path_from_json_path(err.absolute_path)
             if not dot_path:

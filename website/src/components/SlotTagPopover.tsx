@@ -4,7 +4,7 @@ import { X, Check, Plus, CornerDownLeft, Search } from 'lucide-react'
 import type { ChatTag } from '../types'
 import { api } from '../api/client'
 import { useAppSelector } from '../store'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { useTagPopover } from '../hooks/useTagPopover'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { usePointerMotion } from '../hooks/usePointerMotion'
@@ -140,6 +140,7 @@ export default function SlotTagPopover() {
   const slot = useAppSelector(s => (slotKey ? slotRowByKey(s.dashboard.slots, slotKey) : undefined))
   // A local read off cached slot state, so it opens offline; only the writes gate.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const offlineVerb = i18nT('utils.offline.change_tags')
   const queryClient = useQueryClient()
   const ime = useImeGuard()
@@ -832,7 +833,7 @@ export default function SlotTagPopover() {
           {createName && (
             <button role="option" aria-selected={false} data-testid="slot-tag-create" {...rowProps(CREATE_ROW)}
               className={`flex items-center gap-2 px-2 py-1 rounded text-left cursor-pointer border-none transition-all ${rowTone(CREATE_ROW, false)} ${connected ? '' : 'opacity-40'}`}
-              {...offlineProps(connected, offlineVerb, i18nT('components.slotTagPopover.create_tag_named', { name: createName }))}
+              {...offlineProps(connected, offlineVerb, i18nT('components.slotTagPopover.create_tag_named', { name: createName }), connecting)}
               onClick={() => createTag(createName)}>
               <Plus size={12} className="text-accent shrink-0" aria-hidden="true" />
               {/* Inline-size containment keeps a long draft from widening the
@@ -847,7 +848,7 @@ export default function SlotTagPopover() {
             return (
               <button key={t.id} role="option" aria-selected={on} {...rowProps(t.id)}
                 className={`flex items-center gap-2 px-2 py-1 rounded text-left cursor-pointer border-none transition-all ${rowTone(t.id, on)} ${connected ? '' : 'opacity-40'}`}
-                {...offlineProps(connected, offlineVerb, t.name)}
+                {...offlineProps(connected, offlineVerb, t.name, connecting)}
                 onClick={() => toggle(t.id)}>
                 <span className="w-3 h-3 rounded-sm border border-border shrink-0" style={{ background: t.color }} />
                 <span className="flex-1 truncate">{t.name}</span>
@@ -869,7 +870,7 @@ export default function SlotTagPopover() {
           <OfflineReasonRow
             testId="tag-offline-reason"
             className={`${REASON_ROW_WIDTH} mt-2 px-1`}
-            message={i18nT('utils.offline.gateway_offline_reconnect', { action: offlineVerb })}
+            message={connecting ? i18nT('app.gateway_connecting') : i18nT('utils.offline.gateway_offline_reconnect', { action: offlineVerb })}
           />
         )}
       </div>
