@@ -2505,7 +2505,10 @@ no longer destroy older turns.
   old tool-blocked inject there hides a new `[STEERING …]` note the page will
   draw. The last reply row drawn there takes the versions. When none is drawn
   there, the previous reply stays, as for an empty turn: a re-run blocked again
-  that wrote only its note. The other way round cannot happen: the press stops
+  that wrote only its note. Its rows stay after that reply, so a reply with no
+  stats of its own or of its own turn's note shows that run's stats, and the
+  next press stores them, and that run's sub-agent record, with the reply's
+  version. The other way round cannot happen: the press stops
   at every user row but a steer taken back before the turn read it, so the old
   rows hold no other, and every walk steps past those, so a row hidden once the
   swap has run is hidden on the window as it stands too
