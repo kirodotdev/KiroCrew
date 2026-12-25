@@ -841,7 +841,7 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
             # the launcher.
             if page_refresh.job_owner(job) is None or page_refresh.script_intact(str(job.script)):
                 raise
-            reason = page_refresh.TAMPERED_ERROR
+            reason = page_refresh.script_refusal(job) or page_refresh.TAMPERED_ERROR
         else:
             reason = _vet_script_file(script_path)
         if (
@@ -850,11 +850,10 @@ def vet_job_at_fire_time(job: CronJob) -> str | None:
             and not page_refresh.script_intact(str(job.script))
         ):
             # The file went or changed after `run_refusal` read it: the same refusal
-            # (and the owner's alert) as one changed before, whichever step saw it.
-            _audit_fire_time_decision(
-                job.id, "dashboard_refresh_script", "denied", page_refresh.TAMPERED_ERROR
-            )
-            return page_refresh.TAMPERED_ERROR
+            # (and, for a change, the owner's alert) as before, whichever step saw it.
+            told = page_refresh.script_refusal(job) or page_refresh.TAMPERED_ERROR
+            _audit_fire_time_decision(job.id, "dashboard_refresh_script", "denied", told)
+            return told
         if reason:
             _audit_fire_time_decision(job.id, "cron_script_body", "denied", reason)
             return reason

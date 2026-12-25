@@ -752,11 +752,10 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                     "SEL logging failed in cron script fire-time deny path",
                     exc_info=True,
                 )
-            # A changed file is told; a missing one is refused but is no change.
-            changed = gate_reason == _refresh.TAMPERED_ERROR and await asyncio.to_thread(
-                _refresh.script_changed, job
+            # A changed file is told; a missing one (MISSING_ERROR) is no change.
+            await self._alert_cron_failure(
+                job, gate_reason, denied=True, changed_script=gate_reason == _refresh.TAMPERED_ERROR
             )
-            await self._alert_cron_failure(job, gate_reason, denied=True, changed_script=changed)
             return None
         # Run in sandboxed subprocess via wrap_argv()
         script_timeout = job.timeout or 30
@@ -964,9 +963,11 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                 # The launcher's own words for a refusal that compared no digest
                 # (unpinned) or that today's policy made on verified bytes.
                 compared = err != page_refresh.UNPINNED_ERROR and not result.get("policy_refused")
-                told = (
-                    page_refresh.TAMPERED_ERROR if page_refresh.job_owner(job) and compared else err
-                )
+                # The launcher's refusal does not tell a changed file from a gone one.
+                changed = compared and await asyncio.to_thread(page_refresh.script_changed, job)
+                told = err
+                if page_refresh.job_owner(job) and compared:
+                    told = page_refresh.TAMPERED_ERROR if changed else page_refresh.MISSING_ERROR
                 job.clear_carried_result()
                 job.last_status = "error"
                 job.last_error = redact(told)
@@ -984,7 +985,6 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                     )
                 # A changed-script alert only for a digest that was compared: an
                 # unpinned refusal compared nothing.
-                changed = compared and await asyncio.to_thread(page_refresh.script_changed, job)
                 await self._alert_cron_failure(job, told, denied=True, changed_script=changed)
                 return None
             unrecorded = page_refresh.unrecorded_reason(job, err)
@@ -1111,11 +1111,8 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                 "SEL logging failed in cron script claim-time deny path",
                 exc_info=True,
             )
-        if exc.reason == _refresh.TAMPERED_ERROR and await asyncio.to_thread(
-            _refresh.script_changed, job
-        ):
-            # Changed after the owner's yes: told, as at fire time and at launch. A file
-            # that is gone is refused, but it is no change.
+        if exc.reason == _refresh.TAMPERED_ERROR:
+            # Changed after the owner's yes: told, as at fire time and at launch.
             await self._alert_cron_failure(job, exc.reason, denied=True, changed_script=True)
         return None
     except CronVetOverran as exc:

@@ -413,9 +413,9 @@ _LIFE: list[tuple[str, Any, Any, dict[str, Any]]] = [
         ),
     ),
     (
-        # Refused as at fire, but a file that is gone is no change: no alert.
+        # Refused on its own reason: a file that is gone is no change, so no alert.
         "script gone",
-        page_refresh.TAMPERED_ERROR,
+        page_refresh.MISSING_ERROR,
         None,
         dict(
             ran=False,

@@ -534,62 +534,149 @@ def test_two_syncs_install_the_newer_version_whatever_order_they_resume_in(
 
 
 class _FiringStore(_Store):
-    """``_Store`` with the fire-time path's settlement: a started run goes through the
-    gate, and a refusal is an uncounted denial on the job, alerted when the gate's
-    reason is a changed script (``cron_exec``'s rule)."""
+    """``_Store`` with the cron service's changed-script report: the denial on every
+    enabled job of the file, then one alert deduplicated by the job's failure hash, as
+    the gateway's alert is. Any dispatch fails the test: a report starts nothing."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.denials: list[str] = []
         self.alerts: list[str] = []
+        self.reports: list[tuple[list[str], str]] = []
 
-    def trigger_run(self, job_id: str, *, on_done: Any = None, **_kw: Any) -> bool:
-        (job,) = [j for j in self.jobs if j.id == job_id]
-        reason = page_refresh.run_refusal(job)
-        if reason:
+    def trigger_run(self, *_a: Any, **_k: Any) -> bool:
+        raise AssertionError("a changed script is reported, never dispatched")
+
+    async def report_changed_script_async(self, job_ids: list[str], reason: str) -> None:
+        intact = [page_refresh.script_changed(j) for j in self.jobs if j.id in job_ids]
+        assert all(intact), "reported before the approved bytes go back"
+        self.reports.append((list(job_ids), reason))
+        hit = [j for j in self.jobs if j.id in job_ids and j.enabled]
+        for job in hit:
             job.last_status, job.last_error = "error", reason
-            self.denials.append(job_id)
-            if reason == page_refresh.TAMPERED_ERROR and page_refresh.script_changed(job):
-                self.alerts.append(job_id)
-        if on_done is not None:
-            on_done()
-        return True
+        if hit and getattr(hit[0], "last_failure_hash", "") != reason:
+            hit[0].last_failure_hash = reason
+            self.alerts.append(hit[0].id)
 
 
-def _approved_then_changed(monkeypatch, tmp_path) -> tuple[_FiringStore, Any]:
+def _approved_then_changed(monkeypatch, tmp_path, *, body: Any = None) -> tuple[_FiringStore, Any]:
     store = _FiringStore()
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
     (job,) = store.jobs
     job.enabled, job.last_status, job.last_error = True, "ok", ""
-    page_refresh._spec_file(job.script).write_text("def refresh(ctx):\n    pass  # edited\n")
+    path = page_refresh._spec_file(job.script)
+    if isinstance(body, bytes):
+        path.write_bytes(body)
+    else:
+        path.write_text(body or "def refresh(ctx):\n    pass  # edited\n")
     monkeypatch.setattr(page_refresh, "_roster", lambda: ({"ada-bot"}, {"ada-bot": "ada"}, True))
     return store, job
 
 
+def test_the_cron_service_writes_the_denial_first_and_alerts_once(tmp_path) -> None:
+    """Under the store lock: the denial on every enabled job of the file; after it,
+    one alert; then its dedup hash saved, so a second report of the same change on
+    the same job is not sent (the gateway's alert dedups on it). Nothing runs."""
+    from kiro_crew.cron import CronService
+
+    svc = CronService(base_dir=tmp_path)
+    svc._load()
+    a = svc.add_job(name="a", message="m", every_secs=600)
+    b = svc.add_job(name="b", message="m", every_secs=600)
+    off = svc.add_job(name="off", message="m", every_secs=600)
+    svc.enable_job(off.id, False)
+    told: list[str] = []
+
+    async def alert(job: Any, reason: str) -> None:
+        fresh = CronService(base_dir=tmp_path)
+        fresh._load()
+        assert fresh.get_job(job.id).last_error == reason  # written before the alert
+        if job.last_failure_hash != "h":
+            told.append(job.id)
+            job.last_failure_hash = "h"
+
+    svc.set_changed_script_alert(alert)
+
+    async def report_twice() -> None:
+        for _ in range(2):
+            await svc.report_changed_script_async([a.id, b.id, off.id], "Error: changed")
+            await asyncio.gather(*svc._timeout_alerts)  # the alert runs off the caller
+
+    asyncio.run(report_twice())
+    fresh = CronService(base_dir=tmp_path)
+    fresh._load()
+    assert told == [a.id]
+    assert [fresh.get_job(j).last_error for j in (a.id, b.id)] == ["Error: changed"] * 2
+    assert fresh.get_job(off.id).last_error is None and fresh.get_job(a.id).last_failure_hash == "h"
+
+
 def test_a_heartbeat_then_a_restart_tell_one_changed_script_once(monkeypatch, tmp_path) -> None:
-    """The Heartbeat finds the change and tells it through the fire-time path; the
-    restart's sync finds the same change, says nothing more, and repairs the file."""
+    """The Heartbeat finds the change and tells it; the restart's sync finds the same
+    change, the hash holds the second alert back, and the file is repaired."""
     store, job = _approved_then_changed(monkeypatch, tmp_path)
     assert asyncio.run(page_refresh.run_page_refresh(store, "ada-bot", "ada")) == 0
     asyncio.run(page_refresh.sync_all(store))
-    assert store.denials == [job.id] and store.alerts == [job.id]
+    assert store.alerts == [job.id] and job.last_error == page_refresh.TAMPERED_ERROR
     assert page_refresh.script_intact(job.script) and job.enabled is False
 
 
 def test_a_start_up_sync_tells_a_changed_script_before_it_repairs_it(monkeypatch, tmp_path) -> None:
     store, job = _approved_then_changed(monkeypatch, tmp_path)
     asyncio.run(page_refresh.sync_all(store))
-    assert store.denials == [job.id] and store.alerts == [job.id]
+    assert store.alerts == [job.id] and store.reports == [([job.id], page_refresh.TAMPERED_ERROR)]
     assert page_refresh.script_intact(job.script) and job.enabled is False
 
 
-def test_a_missing_file_is_repaired_without_a_changed_script_alert(monkeypatch, tmp_path) -> None:
+def test_a_missing_file_is_refused_on_its_own_reason_and_no_alert(monkeypatch, tmp_path) -> None:
     store, job = _approved_then_changed(monkeypatch, tmp_path)
     page_refresh._spec_file(job.script).unlink()
-    asyncio.run(page_refresh.run_page_refresh(store, "ada-bot", "ada"))
+    assert page_refresh.run_refusal(job) == page_refresh.MISSING_ERROR
     asyncio.run(page_refresh.sync_all(store))
     assert store.alerts == [] and page_refresh.script_intact(job.script)
+
+
+def test_a_missing_file_does_not_hide_a_later_change(monkeypatch, tmp_path) -> None:
+    store, job = _approved_then_changed(monkeypatch, tmp_path)
+    job.last_status, job.last_error = "error", page_refresh.MISSING_ERROR
+    job.last_failure_hash = page_refresh.MISSING_ERROR  # its own hash, apart
+    asyncio.run(page_refresh.sync_all(store))
+    assert store.alerts == [job.id]
+
+
+def test_two_types_on_one_changed_file_get_one_alert(monkeypatch, tmp_path) -> None:
+    store = _FiringStore()
+    entries = [
+        {"type": "ci", "every_min": 10, "script": _SRC},
+        {"type": "deploys", "every_min": 10, "script": _SRC},
+    ]
+    _applied(monkeypatch, tmp_path, 3, entries)
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    for job in store.jobs:
+        job.enabled = True
+    page_refresh._spec_file(store.jobs[0].script).write_text("def refresh(ctx):\n    pass\n")
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert len(store.reports) == 1 and sorted(store.reports[0][0]) == sorted(
+        j.id for j in store.jobs
+    )
+    assert len(store.alerts) == 1
+
+
+def test_a_file_over_the_cap_is_a_change(monkeypatch, tmp_path) -> None:
+    from kiro_crew.artifact_store.dashboard_refresh import MAX_SCRIPT_BYTES
+
+    store, job = _approved_then_changed(monkeypatch, tmp_path, body=b"#" * (MAX_SCRIPT_BYTES + 1))
+    assert page_refresh.script_changed(job)
+    assert page_refresh.run_refusal(job) == page_refresh.TAMPERED_ERROR
+    asyncio.run(page_refresh.sync_all(store))
+    assert store.alerts == [job.id]
+
+
+def test_a_renamed_type_over_a_changed_file_is_told_without_a_run(monkeypatch, tmp_path) -> None:
+    """A run would answer RETIRED before it read the bytes; the report reads them."""
+    store, job = _approved_then_changed(monkeypatch, tmp_path)
+    _applied(monkeypatch, tmp_path, 4, [{"type": "checks", "every_min": 10, "script": _SRC}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert store.alerts == [job.id]
 
 
 def test_a_new_version_the_bot_applies_is_not_a_changed_script(monkeypatch, tmp_path) -> None:
@@ -598,7 +685,7 @@ def test_a_new_version_the_bot_applies_is_not_a_changed_script(monkeypatch, tmp_
     newer = _SRC + "# v2\n"
     _applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 10, "script": newer}])
     asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
-    assert store.denials == [] and store.alerts == []
+    assert store.reports == [] and store.alerts == []
 
 
 def test_an_unreadable_store_stops_the_sync_before_any_file_goes(monkeypatch, tmp_path) -> None:
@@ -776,7 +863,7 @@ def test_a_refresh_file_that_is_gone_is_refused_before_its_path_is_resolved(
     monkeypatch.setattr(mcp_cron_vet, "_vet_cron_capability_governance", lambda **_kw: None)
     monkeypatch.setattr(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None)
     monkeypatch.setattr(mcp_cron_vet, "resolve_script_path", resolve)
-    assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
+    assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.MISSING_ERROR
 
 
 @pytest.mark.parametrize("gone", [True, False], ids=["gone", "back-intact"])
@@ -805,7 +892,7 @@ def test_a_refresh_file_gone_after_its_check_is_refused_not_failed(
     monkeypatch.setattr(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None)
     monkeypatch.setattr(mcp_cron_vet, "resolve_script_path", resolve)
     if gone:
-        assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
+        assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.MISSING_ERROR
     else:
         with pytest.raises(FileNotFoundError):
             mcp_cron_vet.vet_job_at_fire_time(job)
@@ -926,7 +1013,8 @@ def test_a_file_changed_during_the_body_scan_is_the_changed_refusal(monkeypatch,
     monkeypatch.setattr(mcp_cron_vet, "_audit_fire_time_decision", lambda *_a: None)
     monkeypatch.setattr(mcp_cron_vet, "resolve_script_path", lambda spec, **_kw: (spec, "refresh"))
     monkeypatch.setattr(mcp_cron_vet, "_vet_script_file", scan_meanwhile)
-    assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.TAMPERED_ERROR
+    # Gone, not changed: refused on its own reason, with no changed-script alert.
+    assert mcp_cron_vet.vet_job_at_fire_time(job) == page_refresh.MISSING_ERROR
 
 
 def test_a_file_changed_after_the_repair_read_is_not_written_back(monkeypatch, tmp_path) -> None:
@@ -1531,8 +1619,8 @@ def test_one_read_decides_the_digest_and_todays_policy(monkeypatch, tmp_path) ->
     (job,) = store.jobs
     job.enabled = True
     reads: list[str] = []
-    real = page_refresh._read_body
-    monkeypatch.setattr(page_refresh, "_read_body", lambda spec: reads.append(spec) or real(spec))
+    real = page_refresh._file_state
+    monkeypatch.setattr(page_refresh, "_file_state", lambda spec: reads.append(spec) or real(spec))
     assert page_refresh.run_refusal(job) is None and len(reads) == 1
     reads.clear()
     assert page_refresh.turn_on_refusal(job) is None and len(reads) == 1
@@ -1730,8 +1818,10 @@ def test_the_fire_and_claim_column_of_the_state_table(
     reason = page_refresh.run_refusal(job)
     if job_state == "off":
         assert reason == page_refresh.OFF_ERROR
-    elif script != "same":
+    elif script == "changed":
         assert reason == page_refresh.TAMPERED_ERROR  # the changed-script alert
+    elif script != "same":
+        assert reason == page_refresh.MISSING_ERROR  # refused, but no change: no alert
     elif not recording:
         assert isinstance(reason, page_refresh.RefreshSkip)
     elif job_state == "bot-paused":

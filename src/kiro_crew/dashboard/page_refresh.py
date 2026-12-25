@@ -153,9 +153,9 @@ async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
             )
             continue
         if refusal == TAMPERED_ERROR:
-            # A changed file is told now, through the fire-time path, not left to a
-            # tick a restart's repair may come before.
-            await report_changed(crons, job)
+            # A changed file is told now, not left to a tick a restart's repair may
+            # come before.
+            await report_changed(crons, [job])
             continue
         if refusal:
             # The fire-time gate refuses it too; skipped here so it starts no run, and its
@@ -239,75 +239,55 @@ def script_intact(spec: str) -> bool:
     reads and runs only those (``cron_script_verified``), so a swap after this check
     runs nothing it did not verify.
     """
-    body = _read_body(spec)
-    want = _spec_file(spec).stem.rpartition("_")[2]
-    return body is not None and hashlib.sha256(body).hexdigest() == want
+    return _file_state(spec)[0] == "intact"
 
 
-def _read_body(spec: str) -> bytes | None:
-    """The bytes of the file a job spec names, or ``None`` when it cannot be read.
-    Blocking IO."""
+def _file_state(spec: str) -> tuple[str, bytes | None]:
+    """``(state, bytes)`` of the file a job spec names, read once: ``"intact"`` (the
+    bytes its name hashes), ``"changed"`` (other bytes, or over the cap no approved
+    script reaches), or ``"missing"`` (gone or unreadable: no change). Blocking IO."""
     from kiro_crew.artifact_store.dashboard_refresh import MAX_SCRIPT_BYTES
-    from kiro_crew.hooks import safe_read_file_bytes_nolink
+    from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 
     try:
         # The guarded reader: no link at the name, a regular file, bounded, and the
         # opened file must be inside crons/ (a stored spec can name anything).
-        return safe_read_file_bytes_nolink(
+        body = safe_read_file_bytes_nolink(
             str(_spec_file(spec)),
             str(scripts_dir(_ANY_SLUG).parent.parent),
             max_bytes=MAX_SCRIPT_BYTES,
         )
+    except FileTooLargeError:
+        return "changed", None
     except Exception:
-        return None
+        body = None
+    if body is None:
+        # A link put at the name is a change; anything else unreadable is not one.
+        return ("changed" if _spec_file(spec).is_symlink() else "missing"), None
+    want = _spec_file(spec).stem.rpartition("_")[2]
+    return ("intact" if hashlib.sha256(body).hexdigest() == want else "changed"), body
 
 
 def script_changed(job: Any) -> bool:
     """Whether a refresh job's file is there and holds other bytes than its name hashes:
     a change. A missing or unreadable file is not one. Blocking IO."""
-    if job_owner(job) is None:
-        return False
-    spec = str(getattr(job, "script", ""))
-    body = _read_body(spec)
-    return body is not None and (
-        hashlib.sha256(body).hexdigest() != _spec_file(spec).stem.rpartition("_")[2]
-    )
+    return job_owner(job) is not None and _file_state(str(job.script))[0] == "changed"
 
 
-#: How long a sync or a Heartbeat waits for the fire-time refusal of a changed script.
-_REPORT_WAIT_S: Final[float] = 30.0
-
-
-async def report_changed(crons: Any, job: Any) -> None:
-    """Tell the owner once that an approved refresh script changed: start the job, so
-    the fire-time gate refuses it (an uncounted denial and the deduplicated changed-
-    script alert, ``cron_exec``), and wait for that run to end. Nothing launches: the
-    gate refuses before it. Only an enabled job, the owner's yes, and only a change
-    (:func:`script_changed`); a job whose last outcome is already that refusal was
-    told, so one changed file is one denial and one alert, whichever place finds it.
-
-    shortcut: when a run of the job is already in flight or claims are held for a
-    restart, nothing is started here; that run's own gates refuse and tell it. Upgrade
-    if a restart window must report a change by itself.
-    """
-    if getattr(job, "enabled", False) is not True:
-        return
-    if getattr(job, "last_status", "") == "error" and getattr(job, "last_error", "") == (
-        TAMPERED_ERROR
-    ):
-        return
-    if not await asyncio.to_thread(script_changed, job):
-        return
-    done = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    try:
-        started = crons.trigger_run(job.id, on_done=lambda: loop.call_soon_threadsafe(done.set))
-    except Exception:
-        logger.warning("page refresh: job %s's change was not reported", job.id, exc_info=True)
-        return
-    if started:
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(done.wait(), _REPORT_WAIT_S)
+async def report_changed(crons: Any, jobs: list[Any]) -> None:
+    """Tell the owner that an approved refresh script changed, once per file: the
+    enabled jobs on a changed file get the fire-time denial written under the store
+    lock, and the alert goes out after it (``CronService.report_changed_script_async``).
+    Nothing is dispatched. Called before any repair."""
+    by_file: dict[str, list[str]] = {}
+    for job in jobs:
+        if getattr(job, "enabled", False) is True and await asyncio.to_thread(script_changed, job):
+            by_file.setdefault(str(job.script), []).append(job.id)
+    for job_ids in by_file.values():
+        try:
+            await crons.report_changed_script_async(job_ids, TAMPERED_ERROR)
+        except Exception:
+            logger.warning("page refresh: a changed script was not reported", exc_info=True)
 
 
 def turn_on_refusal(job: Any) -> str | None:
@@ -463,6 +443,14 @@ UNREADABLE_PAGE_ERROR: Final[str] = (
 
 
 #: The deny reason a run of a refresh job the page in force does not declare fails with.
+#: The deny reason for a refresh job whose file is gone or unreadable: no change, so no
+#: changed-script alert, and a reason apart from ``TAMPERED_ERROR``, so its failure hash
+#: never stands in for a later change.
+MISSING_ERROR: Final[str] = (
+    "Error: this Dashboard refresh script's file is missing, so it will not run. Ask the "
+    "Bot to apply its page again to restore it."
+)
+
 #: The deny reason for a refresh script whose body today's policy refuses.
 POLICY_SCRIPT_ERROR: Final[str] = (
     "Error: this Dashboard refresh script is refused by the current policy ({why}), so it "
@@ -571,10 +559,10 @@ def script_refusal(job: Any) -> str | None:
         return None
     from kiro_crew.artifact_store.dashboard_refresh import script_policy_refusal
 
-    spec = str(getattr(job, "script", ""))
-    body = _read_body(spec)
-    want = _spec_file(spec).stem.rpartition("_")[2]
-    if body is None or hashlib.sha256(body).hexdigest() != want:
+    state, body = _file_state(str(getattr(job, "script", "")))
+    if state == "missing":
+        return MISSING_ERROR  # gone or unreadable: refused, but no change
+    if state == "changed" or body is None:
         return TAMPERED_ERROR
     try:
         text = body.decode("utf-8-sig")
@@ -883,13 +871,13 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     swapped = await asyncio.to_thread(_swapped_specs, slug, entries)
     gone: set[str] = set()
     turned_off: set[str] = set()
+    # Told BEFORE the approved bytes go back, once per file: after the write nothing
+    # shows that the file was changed.
+    await report_changed(crons, [j for j in jobs if getattr(j, "script", "") in swapped])
     for job in jobs:
         # Any job on a file about to be written back, whatever its type: a page may
         # move a script to another type, and the old type's job runs the same file.
         if getattr(job, "script", "") in swapped:
-            # Told BEFORE the approved bytes go back: after the write nothing shows that
-            # the file was changed.
-            await report_changed(crons, job)
             if getattr(job, "enabled", False):
                 if await crons.enable_job_async(job.id, False):
                     turned_off.add(job.id)

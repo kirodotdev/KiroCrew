@@ -798,3 +798,54 @@ def _record_crew_api_stop_locked(
             job.crew_api_response, job.crew_api_run_at, job.crew_api_status = before
             raise
         return True
+
+
+async def report_changed_script_async(self: CronService, job_ids: list[str], reason: str) -> None:
+    """The fire-time denial of a changed script, found outside a run: written on the
+    enabled jobs *job_ids* (one file) under the store lock, then one alert through the
+    gateway's hook (:meth:`set_changed_script_alert`) after the lock, then its dedup
+    hash kept, so the same change on the same job is not sent again. Nothing runs.
+
+    shortcut: the hash is the alert text's, which names no digest, so a second, other
+    change of the same job inside the reminder window is not told again; and a gateway
+    that dies between the denial and the alert leaves only the denial in Schedule.
+    """
+    first = await asyncio.to_thread(self._deny_changed_script_locked, job_ids, reason)
+    alert = self._changed_script_alert
+    if first is None or alert is None:
+        return
+
+    async def _tell(job: CronJob, send: Any) -> None:
+        await send(job, reason)
+        await asyncio.to_thread(self._keep_failure_dedup_locked, job)
+
+    # Off the caller's path (an apply holds its page lock): tracked with the other
+    # alerts in flight, as a timed-out run's is.
+    task = asyncio.get_running_loop().create_task(_tell(first, alert))
+    self._timeout_alerts.add(task)
+    task.add_done_callback(self._timeout_alerts.discard)
+
+
+def _deny_changed_script_locked(
+    self: CronService, job_ids: list[str], reason: str
+) -> CronJob | None:
+    with self._file_lock():
+        self._sync_for_write()
+        hit = [j for j in self._jobs if j.id in job_ids and j.enabled]
+        for job in hit:
+            job.last_status, job.last_error, job.fire_time_denied = "error", reason, True
+        if hit:
+            self._save()
+        return copy.copy(hit[0]) if hit else None
+
+
+def _keep_failure_dedup_locked(self: CronService, told: CronJob) -> None:
+    with self._file_lock():
+        self._sync_for_write()
+        for job in self._jobs:
+            if job.id == told.id:
+                job.last_failure_hash, job.last_failure_at = (
+                    told.last_failure_hash,
+                    told.last_failure_at,
+                )
+                self._save()

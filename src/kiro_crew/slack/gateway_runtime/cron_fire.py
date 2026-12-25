@@ -554,6 +554,10 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     # A run its deadline ends never returns to _cron_callback, whose failure
     # paths are the only ones that alert; the service hands it back here.
     self.cron_svc.set_timeout_alert(self._alert_cron_timeout)
+    # A changed page refresh script a sync or a Heartbeat found: the fire-time alert.
+    self.cron_svc.set_changed_script_alert(
+        lambda job, reason: self._alert_cron_failure(job, reason, denied=True, changed_script=True)
+    )
     # A run the service's stop cuts short is filed cancelled and not retried,
     # so the owner is told here rather than left with only the history row.
     self.cron_svc.set_interrupt_alert(self._alert_cron_interrupted)

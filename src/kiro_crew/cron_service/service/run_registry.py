@@ -263,6 +263,12 @@ def set_refresh_callback(self: CronService, cb: Any) -> None:
     self._push_refresh = cb
 
 
+def set_changed_script_alert(self: CronService, cb: Any) -> None:
+    """Set the coroutine function ``cb(job, reason)`` that tells the owner a page
+    refresh script changed, for a change found outside a run (``report_changed_script_async``)."""
+    self._changed_script_alert = cb
+
+
 def set_timeout_alert(self: CronService, cb: Any) -> None:
     """Set the coroutine function ``cb(job, detail)`` that tells the user a run timed out.
 
