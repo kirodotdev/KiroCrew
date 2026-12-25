@@ -7043,7 +7043,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
 
   Known limits: when one command sends the same output to a file and to the terminal
   (`cmd > log > /dev/tty`), zsh copies it in the background, so the last lines can come after
-  the end mark. The terminal shows them and the exit code is right; the report lacks them. A job a prompt hook starts does not count as
+  the end mark. The terminal shows them and the exit code is right; the report lacks them. When one line of a block empties `preexec_functions` and a later line of it puts it back,
+  the report can miss the first line's output; the exit code is right. A job a prompt hook starts does not count as
   the command's. A `preexec` hook that puts itself last at every prompt and prints text adds
   that text to the output; the end and the exit code stay right (powerlevel10k's is such a
   hook and prints none). Their `DEBUG` trap fires for our hooks. `set` shows the id.
