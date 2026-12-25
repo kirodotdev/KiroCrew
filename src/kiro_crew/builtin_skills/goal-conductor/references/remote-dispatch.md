@@ -101,7 +101,18 @@ it again to retry. A remote row adds `worker_instance_id`, `crew_state`,
 **Reports reach you by a pull.** The hub pulls every report the worker filed
 since the last pull from each open remote item's crew, in order, and files each
 as an ordinary report, so
-`accept_eval.py`, `accept` and `close` work as for a local item. Your
+`accept_eval.py`, `accept` and `close` work as for a local item, with one
+exception: `accept_eval` reading your ledger (no `items` document) does not
+judge a `file` or `git_commit` bar of an item bound to a crew, or unbound with
+a last report a crew filed (`received_at`) and a crew as its newest retired
+binding, because its path may be on a crew's machine and this hub can only
+check its own disk. It lists that item under `skipped`, with a reason
+naming the crew:
+read what the worker did on that crew (`session_read_message(crew=)`, in an
+owner turn) and record the verdict yourself, or give the item a bar this hub
+can check, such as `pr_checks`, and run `accept_eval` again. A document you hand the
+evaluator yourself has no row to say the item is remote, so leave such an
+item out of it. Your
 work-ledger patrol pulls once per tick, before it reads the ledger, with no
 model turn, so a remote `done`, `blocked`, `question` or `reply` wakes you at
 the next tick like a local one; a `work_ledger_read` pulls too. Nothing pulls

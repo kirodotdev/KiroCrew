@@ -35,7 +35,7 @@ from test_remote_dispatch_hub_ingest import (
 )
 from work_ledger_projection_helpers import CONDUCTOR
 
-from kiro_crew import work_ledger
+from kiro_crew import work_ledger, work_verify
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
 from kiro_crew.dashboard.handlers import remote_ingest
@@ -695,6 +695,47 @@ def test_a_local_report_after_a_retire_keeps_the_remote_workers_row(recorded, pe
         assert [(r["seq"], r["ref"], r.get("worker_instance_id")) for r in rows] == both
         folded = hub.fold_recorded(recorded)["items"][item_id]["deliverables"]
         assert [(r["seq"], r["ref"], r.get("worker_instance_id")) for r in folded] == both
+
+    asyncio.run(go())
+
+
+def test_select_done_takes_a_local_done_released_after_a_retired_crews_done(recorded, peer):
+    bar = {"kind": "file", "path": "/srv/hub/handover.md"}
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        status, body = await helpers._record(
+            CONDUCTOR, {"action": "accept", "item_id": item_id, "acceptance": bar}
+        )
+        assert status == 200, body
+        peer.report("done", "crew done", "2026-11-01T07:00:00+00:00")
+        await _read(peer)
+        await _down_for(peer, item_id, 31)
+        on_crew = work_verify.ON_CREW.format(kind="file", crew=CREW)
+        assert work_verify.select_done(await _read(peer), item_id) == (
+            [],
+            [{"id": item_id, "why": on_crew}],
+        )
+        helpers._SLOTS[helpers.WORKER] = helpers._Slot(created_by=CONDUCTOR)
+        status, body = await helpers._record(
+            CONDUCTOR, {"action": "bind", "item_id": item_id, "worker_session_key": helpers.WORKER}
+        )
+        assert status == 200, body
+        status, body = await helpers._report(
+            helpers.WORKER,
+            {"status": "done", "summary": "mine", "artifacts": {"file": bar["path"]}},
+        )
+        assert status == 200, body
+        assert (
+            await routes.release_deleted_worker(hub._state(peer), f"dashboard_{helpers.WORKER}")
+            is None
+        )
+        board = await _read(peer)
+        row = _row(board, item_id)
+        assert not row.get("worker_session_key") and not row.get("received_at")
+        assert row["retired_bindings"][-1]["worker_instance_id"] == CREW
+        entries, skipped = work_verify.select_done(board, item_id)
+        assert [entry["id"] for entry in entries] == [item_id] and skipped == []
 
     asyncio.run(go())
 

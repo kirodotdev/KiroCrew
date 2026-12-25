@@ -430,10 +430,6 @@ def _skill_script(name: str) -> ModuleType:
     return module
 
 
-#: The acceptance kinds whose spec names a local path, and that path's field.
-_SCREENED_PATH_FIELDS: dict[str, str] = {"file": "path", "git_commit": "repo"}
-
-
 def _screen_file_item(item: Any) -> tuple[Any, dict[str, str] | None]:
     """An item with its local path screened, or the ``refused`` result in its place.
 
@@ -451,7 +447,7 @@ def _screen_file_item(item: Any) -> tuple[Any, dict[str, str] | None]:
     kind = accept.get("kind")
     # A non-string kind (a list, say) is unhashable; it is the evaluator's own
     # per-item error, and must not abort the batch here.
-    field = _SCREENED_PATH_FIELDS.get(kind) if isinstance(kind, str) else None
+    field = work_verify.PATH_FIELDS.get(kind) if isinstance(kind, str) else None
     if field is None:
         return item, None
     path = accept.get(field)
