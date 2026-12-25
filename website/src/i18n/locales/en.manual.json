@@ -9186,6 +9186,7 @@
       "cancel_waiting_run": "Cancel this run before it starts",
       "waiting_to_start": "Waiting",
       "starts_by": "Starts by {{time}}",
+      "one_shot_missed_while_paused": "Missed its time while paused",
       "last_ran_at": "Last run {{time}}",
       "started_at": "Started {{time}}",
       "last_run_failed": "Failed",

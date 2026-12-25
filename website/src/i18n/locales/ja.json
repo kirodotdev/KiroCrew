@@ -16002,6 +16002,7 @@
       "cancel_waiting_run": "開始前にこの実行をキャンセル",
       "waiting_to_start": "待機中",
       "starts_by": "{{time}}までに開始",
+      "one_shot_missed_while_paused": "一時停止中に実行時刻が過ぎました",
       "last_ran_at": "前回の実行 {{time}}",
       "started_at": "{{time}}に開始",
       "last_run_failed": "失敗",
