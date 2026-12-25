@@ -25,6 +25,11 @@ from kiro_crew.config.memory_sections import dream_mode_from
 from kiro_crew.config.section_builders import _build_memory_config
 from kiro_crew.vector_memory import VectorMemoryStore
 
+# On one worker: this module grows a worker by about 30 MiB,
+# which the worker keeps for the rest of the run (testing-conventions.md,
+# "Writing a test that is cheap on memory", rule 6).
+pytestmark = pytest.mark.xdist_group(name="memory_once_test_memory_dream")
+
 _T0 = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
 _SIG = "test-space"
 

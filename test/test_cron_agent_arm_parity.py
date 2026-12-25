@@ -56,6 +56,11 @@ from kiro_crew.session_allocation_parts.errors import SessionClosingError
 from kiro_crew.slack import gateway as gw_mod
 from kiro_crew.testing.wait import finished
 
+# On one worker: this module grows a worker by about 50 MiB (two mocked gateways per test),
+# which the worker keeps for the rest of the run (testing-conventions.md,
+# "Writing a test that is cheap on memory", rule 6).
+pytestmark = pytest.mark.xdist_group(name="memory_once_test_cron_agent_arm_parity")
+
 #: A job id of the shape ``uuid4().hex[:8]``, as every stored job has.
 _JOB_ID = "7c2e91d4"
 #: The reply that ends the run, the same for both arms so their notes compare equal.
