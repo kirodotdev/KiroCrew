@@ -1049,6 +1049,62 @@ def asking_senders(request: Any, state: Any) -> tuple[str, ...]:
     return merge(sender_of(request), asking_turn_senders(request, state))
 
 
+def _teammate_wrote_in(state: Any, session_key: str) -> bool:
+    """Whether a Shared Crew teammate may have written in the chat *session_key*: one of
+    its participants is not the owner. True when that cannot be told (no such chat, or a
+    sub-agent's or workflow's session), and False with the preview off. Never raises."""
+    if _crew_is_owners_alone():
+        return False
+    try:
+        from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+        from kiro_crew.shared_crew.owner import owner_principal_ids
+        from kiro_crew.shared_crew.participants import ordered
+
+        get_slot = getattr(state, "get_slot", None)
+        slot = get_slot(dashboard_slot_key(session_key)) if callable(get_slot) else None
+        if not session_key.startswith("dashboard:") or slot is None:
+            return True
+        owner = owner_principal_ids(str(getattr(state, "owner_id", "") or ""))
+        return any(person.get("id") not in owner for person in ordered(slot))
+    except Exception:  # noqa: BLE001 -- unreadable may be a teammate's
+        logger.warning("could not read who wrote in %s", session_key, exc_info=True)
+        return True
+
+
+async def continuation_senders_known(state: Any, conv_id: str, parent_session: str) -> bool:
+    """Make sure a continuation of the sub-agent conversation *conv_id* names everyone its
+    earlier runs rested on, and say whether it may follow the chat's mode.
+
+    This process holds them while it holds a run of it (``turn_sender.of_conversation``).
+    After a restart they are read back from the runs' records into the manager's kept
+    senders. A record that says nothing (an older build's) leaves them unknown: then the
+    continuation follows no mode where a teammate may have written (:func:`_teammate_wrote_in`),
+    and as before elsewhere.
+    """
+    import asyncio
+
+    from kiro_crew.shared_crew import turn_sender
+
+    manager = getattr(state, "subagents", None)
+    if manager is None:
+        return True
+    key = f"subagent:{conv_id}"
+    kept = manager.__dict__.setdefault("_conversation_senders", {})
+    agents = getattr(manager, "_agents", None) or {}
+    if key in kept or any(turn_sender._conversation_of(run) == key for run in agents.values()):
+        return True
+    try:
+        saved = await asyncio.to_thread(turn_sender.recorded_conversation, key)
+    except Exception:  # noqa: BLE001 -- unread is unknown
+        logger.warning("could not read the records of %s", key, exc_info=True)
+        saved = None
+    if saved is None:
+        return not _teammate_wrote_in(state, parent_session)
+    if saved:
+        kept[key] = turn_sender.merge(kept.pop(key, ()), saved)
+    return True
+
+
 def stop_revoked_runs_following(state: Any) -> None:
     """End following the chat's mode for every live sub-agent run a teammate who is not
     admitted now started (:func:`stop_following_chat_mode`), so no reader of the run's

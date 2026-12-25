@@ -483,6 +483,16 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             # Refused before the run saw any of it: it changes nothing. A provider that
             # raised or answered no may still have it, so that steer stands.
             turn_sender.run_steer_refused(steered, token)
+        elif token is not None and turn_sender.run_steer_added(steered, token):
+            # Saved with the run's record, so a continuation after a restart names them.
+            try:
+                await state.subagents._write_state_off_loop(
+                    steered,
+                    "teammate senders",
+                    **{turn_sender.RECORD_SENDERS_KEY: list(steered._spawn_senders)},
+                )
+            except Exception:  # noqa: BLE001 -- the live run still holds them
+                logger.warning("senders of %s could not be saved", agent_id, exc_info=True)
     if not ok:
         if detail == "not_found":
             native = _native_child_refusal(state, agent_id)

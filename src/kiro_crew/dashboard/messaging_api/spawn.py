@@ -1007,7 +1007,12 @@ async def api_spawn(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_entry import admitted_scope
 
     _card_seen = bool(parent_session) and card_turn_seen(request, parent_session)
-    _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
+    _follows = (
+        arrived_follows
+        and senders_known
+        and bool(parent_session)
+        and parent_session == caller_session
+    )
     with (
         admitted_scope(child_admission),
         deny_override.spawn_mode(state, _follows, arrived_senders),
@@ -1375,6 +1380,8 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     # `continue_conversation` is synchronous. Doing it here keeps the gateway
     # responsive even when the recorded path lives on a stalled mount.
     resumed_cwd = await asyncio.to_thread(state.subagents.recorded_cwd, conv_id)
+    # After a restart the conversation's earlier runs are read back from their records.
+    senders_known = await deny_override.continuation_senders_known(state, conv_id, parent_session)
     from kiro_crew.shared_crew.admission_entry import admit_subagent
 
     child_admission = await admit_subagent(request, state, parent_session)

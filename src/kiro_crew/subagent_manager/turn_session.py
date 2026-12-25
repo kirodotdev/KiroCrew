@@ -1158,6 +1158,10 @@ async def persist_spawn_records(
         # session, so a marked run's record never names one without its mark.
         if getattr(info, "_owner_grants_withheld", False) is True:
             state_update["owner_grants_withheld"] = True
+        # Who the run rests on, so a continuation after a restart still names them.
+        from kiro_crew.shared_crew.turn_sender import RECORD_SENDERS_KEY, merge
+
+        state_update[RECORD_SENDERS_KEY] = list(merge(getattr(info, "_spawn_senders", ())))
         cleanup_cwd = str(getattr(info, "_session_cwd", ""))
         if cleanup_cwd:
             state_update["cwd"] = cleanup_cwd

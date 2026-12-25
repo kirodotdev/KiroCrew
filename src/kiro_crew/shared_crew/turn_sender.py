@@ -42,6 +42,7 @@ from typing import Any
 
 __all__ = [
     "NO_SENDER",
+    "RECORD_SENDERS_KEY",
     "ROW_SENDERS_KEPT",
     "RUN_STEER_NOT_DELIVERED",
     "Senders",
@@ -55,9 +56,12 @@ __all__ = [
     "of_row",
     "of_rows",
     "of_turn",
+    "recorded",
+    "recorded_conversation",
     "reached",
     "rights_hold",
     "row_noted_at_end",
+    "run_steer_added",
     "run_steer_refused",
     "run_steered",
     "sender_of",
@@ -374,6 +378,12 @@ def run_steered(info: Any, senders: object, *, stops_following: bool = False) ->
     return token
 
 
+def run_steer_added(info: Any, token: object) -> bool:
+    """Whether the steer *token* names, not refused, added someone the run rests on."""
+    entry = _holds(info, "_steer_holds").get(token)
+    return entry is not None and bool(entry[1])
+
+
 def run_steer_refused(info: Any, token: object) -> None:
     """Take back what the steer *token* names did to the run, for a steer the run refused
     before it saw any of it: senders no other steer still names, and, once no steer is
@@ -418,13 +428,49 @@ def keep_conversation(kept: dict[str, Senders], run: Any) -> None:
         del kept[next(iter(kept))]
 
 
+#: A run's ``state.json`` field: who it rests on (:data:`Senders` as a list), written with
+#: its session record and when a steer adds someone. A record without it was written by
+#: a build that kept none, so whose words the run ran is not known.
+RECORD_SENDERS_KEY = "spawn_senders"
+
+
+def recorded(record: Any) -> Senders | None:
+    """Who the run whose ``state.json`` is *record* rests on, or ``None`` when it says
+    nothing (a record an older build wrote)."""
+    held = record.get(RECORD_SENDERS_KEY) if isinstance(record, dict) else None
+    if not isinstance(held, list):
+        return None
+    return merge(tuple(key for key in held if isinstance(key, str)))
+
+
+def recorded_conversation(conversation_key: str) -> Senders | None:
+    """Everyone the saved runs of the sub-agent conversation *conversation_key* rested on,
+    read from their records, or ``None`` when one of them says nothing (:func:`recorded`).
+    For a continuation no run of which this process holds (after a restart). BLOCKING."""
+    from kiro_crew.subagent_persistence import _subagents_dir
+    from kiro_crew.subagent_persistence_state import read_state
+
+    found: list[Senders] = []
+    base = _subagents_dir()
+    for folder in base.iterdir() if base.is_dir() else ():
+        record = read_state(folder.name) if folder.is_dir() else None
+        if not isinstance(record, dict):
+            continue
+        key = str(record.get("conversation_key") or "") or f"subagent:{folder.name}"
+        if key != conversation_key:
+            continue
+        senders = recorded(record)
+        if senders is None:
+            return None
+        found.append(senders)
+    return merge(*found)
+
+
 def of_conversation(agents: Any, conversation_key: str, kept: Any = None) -> Senders:
     """Everyone the earlier runs of the sub-agent conversation *conversation_key* rested
-    on, as this process holds them (live records, and *kept* by :func:`keep_conversation`):
-    a continuation of it runs their words too.
-
-    shortcut: held in memory only, so a continuation after a restart rests on its asker
-    alone; upgrade by saving the senders with the run's record."""
+    on, as this process holds them (live records, and *kept* by :func:`keep_conversation`
+    or read back from the runs' records after a restart): a continuation of it runs their
+    words too."""
     if not conversation_key:
         return NO_SENDER
     runs = list((agents or {}).values())
