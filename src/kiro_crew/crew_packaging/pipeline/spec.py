@@ -115,7 +115,7 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
 _HOST_PATH_RE = re.compile(
     r"/(?:(?<![\w.~%/\\})\]-]/)|(?<=(?i:file):///)|(?<=(?i:skill):///)"
     r"|(?<=-[A-Za-z]/)(?<![\w.-]-[A-Za-z]/))"
-    r"(?:(?:home|Users)/[^\s/]|root(?![\w.-])|mnt/[A-Za-z]/)"
+    r"(?:(?:home|Users)/[^\s/]|root(?![\w-]|\.\w)|mnt/[A-Za-z]/)"
     r"|:(?<=[A-Za-z]:)(?:(?<!\w.:)|(?<=-[A-Za-z].:)(?<![\w.-]-[A-Za-z].:))[\\/]"
     r"|\\\\(?<!\\\\\\)[^\s\\/]+\\[^\s\\/]"
 )

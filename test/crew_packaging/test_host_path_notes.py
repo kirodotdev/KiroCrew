@@ -26,16 +26,16 @@ PATH_KEPT, NAME_KEPT = "absolute host path kept", "build account name kept"
 
 # fmt: off
 HOST_PATHS = [
-    "/home/a", "hi from /home/a/proj", "--dir=/Users/a/x", "first line\n/home/a", "/root",
-    "cd /root && run", "/root/x", "/mnt/c/Users/a", "file:///home/a/proj/**",
-    "skill:///Users/a/skills/**/SKILL.md", "C:\\Users\\a", "c:/Users/a", "see D:\\data\\x for more",
-    "file:///C:/Users/a", "skill://d:\\skills\\**", "\\\\server\\share\\file", "-I/home/a/inc",
-    "-v/Users/a:/data", "-IC:\\inc", "FILE:///home/a",
+    "/home/a", "hi from /home/a/x", "--dir=/Users/a/x", "first line\n/home/a", "/root", "/root/x",
+    "cd /root && run", "/mnt/c/Users/a", "file:///home/a/**", "skill:///Users/a/**/SKILL.md",
+    "C:\\Users\\a", "c:/Users/a", "see D:\\x now", "file:///C:/Users/a", "skill://d:\\skills\\**",
+    "\\\\server\\share\\file", "-I/home/a/inc", "-v/Users/a:/data", "-IC:\\inc", "FILE:///home/a",
+    "/root.", "The files are in /root.", "(/root.)",
 ]
 LOOK_ALIKES = [
-    "and/or", "http://host/home/x", "https://host:8080/root", "https://host/Users/a/b", "version C:1",
-    "./home/x", "../Users/y", "${BASE}/home/y", "~/home/z", "/rootfs", "/root.txt", "/usr/bin/node",
-    "/mnt/data/x", "/home/", "//server/share", "a\\b", "", "x-I/home/a", "1C:\\a", "_C:/a", "/users/42",
+    "and/or", "http://host/home/x", "http://h:80/root", "https://h/Users/a", "version C:1", "./home/x",
+    "../Users/y", "${BASE}/home/y", "~/home/z", "/rootfs", "/root.txt", "/root.d/x", "/root.5", "/root-ca",
+    "/usr/bin/node", "/mnt/data/x", "/home/", "//server/share", "a\\b", "", "x-I/home/a", "1C:\\a", "_C:/a", "/users/42",
 ]
 ISSUE_SPEC = {
     "name": "frontdesk", "prompt": "You are the front desk.", "description": f"owner {ACCOUNT} on HOST-FAKE",
