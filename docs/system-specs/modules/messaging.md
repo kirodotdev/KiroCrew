@@ -6060,6 +6060,34 @@ then carries it (`mark_needs_reinjection`). A tab the owner moved to another age
 agent, and the channel refuses the guest on the live session. The owner's message goes in the
 same way there, because the guest's next turn can resume that session.
 
+**A group's tab.** The session of a Webex space, of a Feishu group and of the operator in a
+WhatsApp group (`is_shared_session_key`) answers into the group, and it keeps what the owner
+sends from the dashboard tab, so a later reply can tell it to every member. The tab's turn is
+therefore built as the channel builds a group turn: `minimal_context`, and without the folder
+and its guidance, the board, the persona and what a script hook prints
+(`turn_locals._shared_session`). Nothing of that kind joins the turn at a tool call either: no
+lesson's trigger is checked, a PreToolUse hook's note is not steered, and a hook that refuses a
+call still does, but the model is told only that a hook refused it. The owner reads the hook's
+name and words in the activity feed. The channel's own group turn puts in no output of the
+Hooks page either. Only that page's PreToolUse guard runs there, and the model is told its
+reason when it refuses a call, as on every channel turn. What the agent's own hooks print does
+go in there. Trust and YOLO work in the tab as in every other dashboard chat, the
+`[APPROVAL MODE]` note included. Claude Code runs such a session with its auto-memory off,
+whoever starts it ([claude-code-provider](claude-code-provider.md), "An incognito or temporary
+chat").
+
+What an engine loads by itself at every start stays. The group's first message from the channel
+already starts it that way, so the tab adds nothing: kiro-cli and KAS load the steering files in
+`~/.kiro/steering`, and Claude Code loads the operator's `~/.claude/CLAUDE.md`,
+`~/.claude/rules` and the hooks in their Claude settings. Crew keeps Claude Code's `user`
+settings source in such a session, since the operator's permission rules and the hooks that
+refuse a call come from it. What was put into that chat stays too: the project picked for the
+tab, a queued note, a `$skill` the owner types, the checklist, change-card results, and a
+declarative message rule, which the channel's own group turn applies too. A group on a Bot gets
+the Bot's identity, rules and guides, but not its saved preferences and projects, on the
+channel's own turns as well (`_agent_includes_cross_session_context`). A Discord thread and a
+Telegram forum topic are not in the set: their own turns carry the operator's context.
+
 Two further gates run in `receive`, both before a turn is dispatched:
 
 - **1:1 chats only.** Group traffic (`chattype` other than `single`) is refused
@@ -7860,7 +7888,8 @@ Keying the decision on who typed the current message leaks one turn later, becau
 the operator addressing the agent in that group injects their memory, lessons and
 skills into the shared session and ACP replays native history, so a member's own
 minimal-context turn can still be answered out of it. A group turn is therefore
-minimal for EVERYONE, the operator included. The cost is deliberate: the self-chat
+minimal for EVERYONE, the operator included, whether they write in the group or in its
+dashboard tab ("A group's tab" above). The cost is deliberate: the self-chat
 and DMs are where context-rich work belongs, and anything the agent says in a group
 is visible to the group regardless.
 
@@ -8424,7 +8453,8 @@ runs with `minimal_context=True` regardless of who sent it. The property that
 matters belongs to the CONVERSATION rather than to the sender — a group's key is
 the group, so one session serves every member, and an allow-listed sender
 addressing the agent in a group would otherwise inject their private context
-into a reply the whole group reads. The p2p session is where context-rich work
+into a reply the whole group reads. The same holds for the group's dashboard tab
+("A group's tab"). The p2p session is where context-rich work
 belongs. WhatsApp's extra `not is_operator` clause does not transfer: its
 transport is the operator's own account and can tell the operator from a peer,
 whereas Feishu has a bot identity and authorises against `allowed_open_ids`,
@@ -8467,7 +8497,10 @@ graceful degradation, and long-message chunking.
 4. **Wire dispatch** (`<channel>/transport_dispatch.py`): mirror
    `slack/transport_dispatch.py` — acquire the session (namespaced
    `session_key`), build context, construct the `Renderer` + `TurnDriver`, and
-   `await driver.run(message)`. Reuse the neutral `TurnDriver` unchanged.
+   `await driver.run(message)`. Reuse the neutral `TurnDriver` unchanged. A channel
+   whose group turns pass `minimal_context=True` also goes into
+   `_MINIMAL_GROUP_CHANNELS` (`messaging/dispatch_tools.py`), so the group's
+   dashboard tab leaves out the same.
 
 5. **Register + gate.** Add one `ChannelDescriptor` to `builtin_channel_descriptors()` in `kiro_crew/channels.py` — the single place that knows every channel — carrying `channel_type`, the `maybe_start_<channel>` boot factory, and the credential keys / `required_config` its readiness answer needs. `messaging/registry.py` owns the descriptor type and the boot/shutdown loops; it must not import a channel package (the `<channel> -> messaging` direction is pinned in `messaging/dispatch.py`), which is why the roster lives above both. `channel_type` is the ONE identity everywhere: governance member id, `MessagingTransport.channel_type`, session-key segment, config section name, dashboard badge prefix. Slack's descriptor carries `start=None` because its socket-client lifecycle is host-managed. Then route the channel's inbound events to your dispatch, and keep the channel's own `enabled` gate off until validated.
 

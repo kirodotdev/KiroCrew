@@ -73,18 +73,17 @@ def approval_mode_part(
     auto_approves: bool,
     directive_user_origin: bool,
     interactive: bool,
-    minimal_context: bool,
     session_key: str | None,
 ) -> str:
     """The ``[APPROVAL MODE]`` note for this turn, or ``""``.
 
-    Only a turn a person sent (*directive_user_origin*) on an interactive,
-    full-context session whose tool approvals the chat's own grant answers
-    (*auto_approves*, from the caller that owns the slot). A cron, a wake, a
-    sub-agent's session and a peer send never get it, whatever the flag says:
-    none of them is answered by that grant today.
+    Only a turn a person sent (*directive_user_origin*) on an interactive session
+    whose tool approvals the chat's own grant answers (*auto_approves*, from the
+    caller that owns the slot). A minimal build does not matter: the owner's turn from
+    a group's tab is one. A cron, a wake, a sub-agent's session and a peer send never
+    get it: none of them is answered by that grant today.
     """
-    if not (auto_approves and directive_user_origin and interactive) or minimal_context:
+    if not (auto_approves and directive_user_origin and interactive):
         return ""
     if (session_key or "").startswith("subagent:"):
         return ""

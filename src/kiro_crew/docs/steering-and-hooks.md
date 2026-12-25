@@ -228,7 +228,10 @@ on the path where the gateway is the one approving the call:
 
 - **0** — a delivered allow.
 - **2** — a delivered deny. stderr goes to the model, so write a reason the agent
-  can act on.
+  can act on. In the dashboard tab of a group chat (a Webex space, a Feishu or
+  WhatsApp group) or of a channel guest, other people read what the agent answers,
+  so the model is told only that a hook refused the call. The activity feed shows
+  you the hook and its reason.
 - **anything else**, including a timeout, a crash, a command that will not
   execute, and a plain exit 1 — the gate did not decide, so it resolves to
   **deny** and the tool is blocked. This is deliberate: breaking or deleting a
@@ -273,7 +276,8 @@ runs, and the activity feed says the note was not shown. A dashboard chat turn
 that a cron, a heartbeat or a linked Slack reply started gets the note too. It
 is not shown for a hook kiro-cli runs itself, for a folder's `.kiro/hooks` file
 the KAS engine runs itself, on a surface that runs no dashboard chat turn, for a
-sub-agent's call, or at the informational run described below. In each of those
+sub-agent's call, in the tab of a group chat or a channel guest (see exit code 2
+above), or at the informational run described below. In each of those
 cases the hook still runs and decides the call as before; only the note is not
 sent.
 

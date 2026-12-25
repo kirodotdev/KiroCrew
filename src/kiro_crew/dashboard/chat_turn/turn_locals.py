@@ -178,6 +178,11 @@ class _ChatTurn:
     # it names. The guest's next turn runs on this session, or resumes it, and reads what is in
     # it, so the message goes in without what the owner keeps beside the chat. Set at admission.
     _guest_session: "bool"
+    # Others read this session: the guest above, or a group whose one session answers every
+    # member (``is_shared_session_key``). The message goes in on the minimal build, as the channel's
+    # own does, without folder, board, persona or hook output. A group's agent has its tools, so
+    # its session still takes what was put into this very chat. Set at admission.
+    _shared_session: "bool"
     # This attempt sent its hooks' agentSpawn output (a first prompt) or took the kept-copy
     # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
     _agent_spawn_context_sent: "bool"
@@ -649,6 +654,7 @@ class _ChatTurn:
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False
         self._guest_session = False
+        self._shared_session = False
         self._applied_turn_effort = ""
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
