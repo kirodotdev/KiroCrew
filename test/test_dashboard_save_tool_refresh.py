@@ -161,3 +161,47 @@ def test_the_store_writes_nothing_when_the_record_changed_kind(tmp_path):
     with pytest.raises(ArtifactConflictError):
         store.update(art.slug, content="# changed", expected_kind="dashboard")
     assert store.get(art.slug).content == "# notes"
+
+
+@pytest.mark.asyncio
+async def test_a_page_with_every_stored_part_refused_is_repaired_step_by_step(monkeypatch, store):
+    """The worst case: stored widgets that no longer bind, a type today's redactor
+    masks and a script Schedule would show masked, all at once. Each refused save
+    names one part to fix, the scripts first, and following the messages always
+    ends in a saved page."""
+    import json
+
+    from kiro_crew import widgets_preview
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: True)
+    masked_script = {
+        **_ENTRY,
+        "type": "deploys",
+        "script": _SRC + f"TOKEN = {github_classic()!r}\n",
+    }
+    async with _client(monkeypatch) as client:
+        assert (await _save(client, {**_package_body(), "refresh": [_MASKED_ENTRY]})).status == 200
+        [slug] = store.records
+        stored = json.loads(store.records[slug].content)
+        stored["refresh"].append(masked_script)  # stored under an older policy
+        stored["widgets"] = [{"id": "build-health"}]  # binds nothing the model declares
+        store.records[slug].content = json.dumps(stored)
+        _mask_type(monkeypatch)
+
+        first = await _save(client, _package_body())
+        first_error = (await first.json())["error"]
+        renamed = await _save(client, {**_package_body(), "refresh": [_ENTRY, masked_script]})
+        renamed_error = (await renamed.json())["error"]
+        scripts_gone = await _save(client, {**_package_body(), "refresh": []})
+        scripts_gone_error = (await scripts_gone.json())["error"]
+        saved = await _save(client, {**_package_body(), "refresh": [_ENTRY], "widgets": []})
+        assert saved.status == 200, await saved.text()
+
+    assert first.status == 400 and "stored refresh scripts no longer pass" in first_error
+    # A save that sends refresh is checked as sent: the masked script is named.
+    assert renamed.status == 400 and "refresh[1].script" in renamed_error
+    # With the scripts repaired, the stored widgets are what is left to fix.
+    assert scripts_gone.status == 400 and "widgets" in scripts_gone_error
+    final = parse_package(store.records[slug].content)
+    assert final["refresh"] == [_ENTRY] and "widgets" not in final
