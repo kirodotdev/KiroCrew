@@ -268,6 +268,18 @@ class AgentConfig:
             "one-click reset) or the server's command, args, env or url changes. 0 turns it off.",
         ),
     )
+    scratch_rescue_cap_gb: int = field(
+        default=10,
+        metadata=_meta(
+            "Scratch Rescue Size Cap (GB)",
+            "Total size, in GB, of <data home>/rescue, where the hourly scratch sweep saves "
+            "the unpushed commits (a git bundle) and uncommitted changes (a patch) of a dead "
+            "agent's git repositories before it deletes them. Each saved entry is deleted 14 "
+            "days after it was saved; while the folder is over this size, the oldest entries "
+            "are deleted first. Work larger than this on its own is moved whole into the "
+            "scratch quarantine instead. Values below 1 count as 1.",
+        ),
+    )
     acp_backend: str = field(
         default=DEFAULT_ACP_BACKEND,
         metadata=_meta(

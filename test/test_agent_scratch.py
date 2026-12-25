@@ -1158,11 +1158,28 @@ def _symlink_or_skip(link: Path, target: Path) -> None:
         pytest.skip("symlinks unavailable")
 
 
+def _no_git_for_the_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the sweep's own git missing, so a tree's work cannot be saved on its own."""
+
+    from kiro_crew import agent_scratch_rescue
+
+    def _missing() -> str:
+        raise agent_scratch_rescue.RescueFailed("no git program was found")
+
+    monkeypatch.setattr(agent_scratch_rescue, "_git_bin", _missing)
+
+
 @pytest.mark.skipif(_GIT is None, reason="needs a git binary")
 class TestGitTreesAreQuarantined:
-    """A dead, idle tree holding a git repository is moved whole, never deleted."""
+    """A dead, idle tree holding a git repository whose work the sweep cannot save
+    (here: its git is missing) is moved whole, never deleted. The save itself is in
+    ``test_agent_scratch_rescue.py``."""
 
     LATER = 2 * sc._UNOWNED_GRACE_SECONDS
+
+    @pytest.fixture(autouse=True)
+    def _fallback(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+        _no_git_for_the_sweep(_floor_monkeypatch)
 
     @pytest.fixture
     def upstream(self, tmp_path: Path) -> Path:
@@ -1685,7 +1702,7 @@ class TestGitTreesAreQuarantined:
 
         assert self._sweep_later() == 0
         assert _snapshot(path) == before
-        assert list(sc.quarantine_dir().iterdir()) == []
+        assert not sc.quarantine_dir().exists()  # made, then removed again once empty
         assert "could not be moved" in caplog.text
 
     def test_a_tree_marked_active_before_the_final_look_is_not_moved(

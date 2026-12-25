@@ -32,7 +32,7 @@ def _kept_unowned(root: Path) -> list[Path]:
     return [
         root / name
         for name in names
-        if name != scratch.QUARANTINE_DIRNAME
+        if name not in (scratch.QUARANTINE_DIRNAME, scratch.RESCUE_TMP_DIRNAME)
         and not scratch._ALLOCATED_NAME.fullmatch(name)
         and scratch._is_plain_dir(root / name)
         and not os.path.lexists(root / name / scratch.OWNER_FILENAME)
