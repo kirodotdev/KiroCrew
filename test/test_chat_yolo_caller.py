@@ -12,7 +12,9 @@ from kiro_crew import safety_override as so
 from kiro_crew.dashboard import chat_yolo
 
 
-def test_the_arm_audit_names_its_caller(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_arm_audit_names_its_caller(
+    home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811 -- the fixture
+) -> None:
     _boot()
     chat_yolo.set_available(True)
     calls: list[dict] = []
