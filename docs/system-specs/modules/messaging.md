@@ -6042,8 +6042,25 @@ buckets, as on WhatsApp. `is_guest` reads membership alone, never the open
 toggle, so a reload that closes admission while a guest's message is still
 being ingested cannot hand that message the operator posture. The guest's transcript rows carry `TOOLLESS_TURN_AGENT` as their agent, so
 the dashboard slot surfaced from them after a restart binds the guest key to the
-tool-less agent too. Two further gates run in `receive`, both before a turn
-is dispatched:
+tool-less agent too. So do WhatsApp's, whose operator chats name the agent the channel
+answers with. A transcript line with no agent leaves the slot the one its session key
+was built under (`link.session_key_agent`), whether the key is known when the slot is
+surfaced or a later pass finds it.
+
+Focusing a guest's tab starts no session. Any other start from the tab, such as a message the
+owner sends there, starts the session as the channel does (`guest_allocation_kwargs`: the
+tool-less agent, no crew, the session's own work directory), because the guest's next message
+runs on it and is refused on a session that runs another agent. The guest's next reply is also
+written from what that session holds, so the owner's message goes in on the minimal build,
+without what the owner keeps beside the chat: project, folder, board, persona, queued context,
+change-card results, checklist, hook output and what a declarative message hook adds
+(`turn_locals._guest_session`). The channel starts a guest's session with the text of the
+agent it answers with, which a start from the tab does not have, so the guest's next message
+then carries it (`mark_needs_reinjection`). A tab the owner moved to another agent runs that
+agent, and the channel refuses the guest on the live session. The owner's message goes in the
+same way there, because the guest's next turn can resume that session.
+
+Two further gates run in `receive`, both before a turn is dispatched:
 
 - **1:1 chats only.** Group traffic (`chattype` other than `single`) is refused
   and SEL-audited (`denied_group_chat`). A WeCom group is a shared disclosure
@@ -7794,8 +7811,9 @@ also passes an explicit `cwd`, the session's own work directory under the
 workspace root (`_toolless_turn_work_dir`), so the acquisition is a cold start
 there and never a warm-pool claim: a pooled process was spawned in the operator's
 project cwd, where a project-local spec of the same name would shadow the
-generated one. The spec is the enforcement, so it holds only where the spec is
-what the harness mounts:
+generated one. Both come from `_toolless_allocation_kwargs`, which a start from the
+session's dashboard tab passes too. The spec is the enforcement, so it holds only
+where the spec is what the harness mounts:
 `drive_turn` reads the provider's backend and refuses the turn unless
 `routing_for(backend)` is `Routing.AGENT_SPEC` (kiro, kas). A harness that reads
 no agent spec keeps its own native tools, and one a project has pre-approved

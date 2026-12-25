@@ -122,6 +122,7 @@ def build_message(
     tab_notices: list[Callable[[bool], None]] | None = None,
     include_channel_history: bool = True,
     quick_prompts: bool = True,
+    message_hooks: bool = True,
     shared_crew: bool = False,
     conductor_thread: bool = False,
     judge_reply: bool = False,
@@ -265,6 +266,9 @@ def build_message(
 
     *quick_prompts* off sends a leading quick-prompt token as written: the
     dashboard passes it for a chat option tap, whose label the model wrote.
+
+    *message_hooks* off leaves out what the owner's declarative message hooks (context
+    rules and transforms) add: the dashboard passes it for a channel guest's session.
 
     Pass *code_channel_text* for a Slack code channel the session did not open
     (``slack.code_channels.joined``): the channel's record and its earlier
@@ -431,7 +435,7 @@ def build_message(
         agent, project or template_dir, session_key
     )
     store_groups = _inclusion._spec_scoped_groups(keeps_stored, context_groups)
-    hook_result = self.hooks.on_message(text)
+    hook_result = self.hooks.on_message(text) if message_hooks else ctx.HookResult.passthrough()
 
     parts: list[str] = []
     # Set together with the user's text part when user_text_range is given.

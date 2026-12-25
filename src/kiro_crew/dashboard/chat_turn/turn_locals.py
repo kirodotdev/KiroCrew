@@ -172,6 +172,10 @@ class _ChatTurn:
     _admission_slot: "Any"
     _activity_after_terminal: "int"
     _allocation_kwargs: "dict[str, Any]"
+    # The tab shows a channel guest's conversation (``is_guest_session_key``), whichever agent
+    # it names. The guest's next turn runs on this session, or resumes it, and reads what is in
+    # it, so the message goes in without what the owner keeps beside the chat. Set at admission.
+    _guest_session: "bool"
     # This attempt sent its hooks' agentSpawn output (a first prompt) or took the kept-copy
     # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
     _agent_spawn_context_sent: "bool"
@@ -640,6 +644,7 @@ class _ChatTurn:
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False
+        self._guest_session = False
         self._applied_turn_effort = ""
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
