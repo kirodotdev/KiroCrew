@@ -987,6 +987,7 @@ if _typing.TYPE_CHECKING:
         repository_bound_grant_denied,
         set_app_provenance,
         trusted_app_repository,
+        unknown_permissions_warnings,
         update_app,
         verified_signer,
     )
