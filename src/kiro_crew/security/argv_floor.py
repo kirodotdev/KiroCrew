@@ -145,6 +145,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GIT_PUBLISH_SUBST_PROGRAM_RE,
         _PROCESS_SUBSTITUTION_SAFE_CHARS,
         _PROTECTED_BRANCHES,
+        _PS_BLOCK_COMMENT_RE,
         _PUSH_ALL_BRANCHES_OPTS,
         _PUSH_NO_VALUE_OPTS,
         _PUSH_NO_VALUE_SHORTS,
@@ -166,6 +167,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _process_substitution_word_is_opaque,
         _push_segment_targets_protected,
         _split_git_words,
+        _windows_push_word_as_run,
+        _windows_run_protected_tags,
         _windows_words_hold_git_push,
     )
     from kiro_crew.security.argv_floor_git_grammar import (  # noqa: F401

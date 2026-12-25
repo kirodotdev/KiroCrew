@@ -9,13 +9,19 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard import deferred_approvals
+from kiro_crew.dashboard.approval_opener import (
+    OpenerMarks,
+    marks_of,
+    marks_to_reopen,
+    opener_of,
+)
+from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_utils import HOST_DECLINE_CAUSE_META_KEY
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_META_KEY, override_decision
 from kiro_crew.dashboard.grant_answers import (
     ANSWERED_BY_SESSION,
     answered_by_a_mode,
     swept_by_yolo,
-    takes_answers,
 )
 from kiro_crew.dashboard.state import (
     APPROVAL_ANSWERED_RECOVERY_PREFIX,
@@ -42,7 +48,10 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.host_refusals import _take_over_refusal
     from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
-    from kiro_crew.dashboard.chat_turn.turn_entry import _session_stop_generation
+    from kiro_crew.dashboard.chat_turn.turn_entry import (
+        _directive_reply_optional,
+        _session_stop_generation,
+    )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 #: What the agent reads as the reason its call did not run yet.
@@ -70,6 +79,8 @@ async def _defer_approval(
     """
     slot = turn.slot
     earlier = turn._call_yeses.pop(event.tool_call_id or "", [])
+    from kiro_crew.shared_crew import decisions as shared_decisions
+
     entry = slot._deferred_approvals[card.request_id] = deferred_approvals.DeferredApproval(
         card.request_id,
         card.future,
@@ -81,6 +92,15 @@ async def _defer_approval(
         _decision_log(turn, event),
         turn._tool_group,
         earlier=earlier,
+        asked_by=marks_of(
+            turn,
+            key,
+            asker=shared_decisions.approval_initiator(card.state, slot, card.decision_id),
+            # As its retry has it (``turn_ledgers._queue_recovery``): a person who wrote
+            # into the turn since is owed the usual mirror.
+            reply_only=turn._mirror_reply_only is True
+            and (not turn._directive_channel_origin or _directive_reply_optional(turn)),
+        ),
     )
     turn._approval_deferred = True
     # Before the first await below: a turn cancelled there still leaves a card someone
@@ -301,7 +321,10 @@ async def _finish_deferred(
         if cards.get(entry.request_id) is entry:
             del cards[entry.request_id]
     if kept is not None:
-        await _pass_on_answer(turn, entry.card.state, entry.card.slot, entry.key, *kept)
+        card = entry.card
+        await _pass_on_answer(
+            turn, card.state, card.slot, entry.key, *kept, asked_by=entry.asked_by
+        )
 
 
 async def _keep_deferred(
@@ -475,8 +498,12 @@ async def _pass_on_answer(
     key: str,
     answer: deferred_approvals.LateAnswer,
     text: str,
+    *,
+    asked_by: OpenerMarks = OpenerMarks(),
 ) -> None:
     """Tell the agent about *answer*: inside *turn*, the card's own, else in a turn of its own.
+
+    That turn opens with the marks of *asked_by*, the one *turn*'s cards ask for.
 
     Another turn that runs now is waited for and told nothing: a person in a linked channel
     may have started it, and the call and the typed reason are not theirs to read. So is
@@ -491,7 +518,7 @@ async def _pass_on_answer(
     answers = slot._late_answers
     try:
         if task is not None and not task.done():
-            if not turn._over and takes_answers(slot, turn):
+            if not turn._over and opener_of(slot, turn) == asked_by.opener:
                 told = await steer_notice_into_refused_turn(slot._acp_client, text)
             await asyncio.wait({task})
     finally:
@@ -507,13 +534,33 @@ async def _pass_on_answer(
         return
     from kiro_crew.dashboard.chat_utils_injected_rows import APPROVAL_ANSWERED_PROMPT_KIND
     from kiro_crew.dashboard.slot_buffers import flush_restored_hold
+    from kiro_crew.shared_crew import turn_gate
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
     # A person's click starts this turn, so a note held for them goes above its row.
     flush_restored_hold(slot, logger=logger)
-    slot.enqueue_or_run_prompt(
-        text,
-        functools.partial(_run_chat, _synthetic_payload=True, _text_injected=True),
-        state,
-        gateway_prompt_kind=APPROVAL_ANSWERED_PROMPT_KIND,
-    )
+    marks = marks_to_reopen(slot, asked_by)
+    waiting = {item["id"] for item in slot._queue}
+    # Started now it is charged to the same person as from the queue (``queue_drain``), and
+    # is no part of the turn this task was made in.
+    asker = turn_gate.queued_initiator([{"meta": {MESSAGE_AUTHOR_META_KEY: marks.author}}])
+    with turn_gate.independent_turn(), turn_gate.initiated_by(asker):
+        slot.enqueue_or_run_prompt(
+            text,
+            functools.partial(
+                _run_chat,
+                _synthetic_payload=True,
+                _text_injected=True,
+                # It can hold a person's words, and a skill they name there is only named.
+                _expansions_off=True,
+                **marks.run_kwargs(),
+            ),
+            state,
+            extra_meta={EXPANSIONS_OFF_META_KEY: True, **marks.entry_meta()},
+            author=marks.author,
+            gateway_prompt_kind=APPROVAL_ANSWERED_PROMPT_KIND,
+        )
+    for item in slot._queue:
+        if item["id"] not in waiting:
+            marks.stamp(item)
     state.push_slots_update()

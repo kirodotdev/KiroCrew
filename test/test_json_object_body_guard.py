@@ -166,6 +166,10 @@ _CAP_REASONS = {
 #: opt-out, ``"<default>"`` for the shared 64 KB ceiling, or the literal
 #: expression passed for a per-route cap.
 _CAP_REGISTER: dict[str, tuple[str, str]] = {
+    # An attach-route body: an app, a destination, a port, a label and a flag, so 4 KiB is
+    # the cap (the attach route reads it, and check and detach through ``_own_host``).
+    "handlers_hosts_attach.py::api_hosts_attach": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    "handlers_hosts_attach.py::_own_host": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     # Pre-existing capped sites -- the bounded read's live consumers.
     "chat_pins.py::api_chat_pins_create": ("<default>", _BOUNDED_BY_DEFAULT),
     # One field: a title of at most 200 characters, or a language model's id.

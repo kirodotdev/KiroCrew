@@ -2353,6 +2353,10 @@
       "mode_switch_label": "Mode",
       "mode_system": "System",
       "pick_your_look": "Pick your look",
+      "saved_answers_missing_other": "Describe your role again.",
+      "saved_answers_missing_role": "Pick your role again.",
+      "saved_answers_missing_tech": "Pick your technical level again.",
+      "saved_answers_not_refreshed": "We could not check for newer answers.",
       "skip": "Skip",
       "tell_kiro_about_you": "Tell Kiro about you",
       "your_role": "Your role"

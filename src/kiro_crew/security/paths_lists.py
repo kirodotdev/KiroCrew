@@ -458,6 +458,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
     # Whoever can open the socket drives the user's Chrome, so only the gateway may.
     "browser-harness-ipc",
+    # The attach lane's ssh control sockets: a connect is a shell on the attached
+    # machine, so only the gateway's ssh children may; also sandbox-masked.
+    "ssh-attach",
     # Kiro's Chromium profile. Cookies from a takeover login live here, and the
     # agent must never read them as a file; also sandbox-masked.
     "browser-profile",
