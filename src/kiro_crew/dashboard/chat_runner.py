@@ -506,6 +506,7 @@ from kiro_crew.dashboard.steer_settle import (
     settle_consumed_steers,
 )
 from kiro_crew.dashboard.turn_dispatch import (
+    claim_turn_limit,
     spawn_guarded_turn,
     tool_approval_timeout_secs,
 )
@@ -878,6 +879,7 @@ def _hands_off_queue_on_exit(
         state: DashboardState, slot: _ChatSlot, /, *args: _P.args, **kwargs: _P.kwargs
     ) -> None:
         turn_exit = _TurnExit()
+        turn_exit.session_key = effective_session_key(slot)
         closing = False
         setup_failed = False
         # A Dashboard card's turn is registered for its whole length, so the spawn gate
@@ -902,6 +904,7 @@ def _hands_off_queue_on_exit(
         # agent-started turn is left out: its cycle already runs natively, and
         # only its own stream can cancel it.
         turn_exit.runner = asyncio.current_task()
+        claim_turn_limit(turn_exit.runner)
         turn_exit.live_turn = _track_live_turn(effective_session_key(slot))
         if kwargs.get("_agent_started") is not True:
             slot._preparing_turn = turn_exit
@@ -1807,10 +1810,15 @@ async def _run_chat(
         # than by remembering a scattered call. The producer is best-effort (it
         # swallows its own errors), and skips app-owned chats and muted
         # sessions; a retry arm leaves `died_notice` None, so an auto-recovering
-        # turn is silent. The step-limit arm runs before the Stop hook, so its note
-        # rings unless the person took the chat back after it (_step_limit_still_owed).
+        # turn is silent. The time limit's note is the tail's (``_notify_turn_limit``),
+        # which this turn's own note, or a person's Stop, settles here.
+        turn_exit.bell_settled = bool(turn.died_notice) or _stop_pressed(turn)
+        # The step-limit arm runs before the Stop hook, so its note rings unless the
+        # person took the chat back after it (_step_limit_still_owed). A Stop or a close
+        # while a give-up arm or the cleanup above awaits settles the error note too.
         if turn.died_notice and (
-            turn.died_notice != "chat_stopped_step_limit" or _step_limit_still_owed(turn)
+            turn.died_notice not in ("chat_stopped_step_limit", "chat_stopped_error")
+            or _step_limit_still_owed(turn)
         ):
             _notify_turn_died(turn, turn.died_notice)
         await _turn_release_handles(turn)
