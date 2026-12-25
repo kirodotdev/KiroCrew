@@ -88,13 +88,18 @@ def test_a_pass_whose_scan_fails_forgets_nothing(tmp_path, monkeypatch):
     _scan(monkeypatch, {"app-a": "1.0.0"})
     _scan(monkeypatch, {})
 
+    scans, forgets = [], []
+
     def unreadable():
+        scans.append(1)
         raise OSError(errno.EIO, "apps folder not listed")
 
     monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", unreadable)
+    monkeypatch.setattr(ae, "_forget_removed", lambda app_root: forgets.append(1))
     monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **kw: [])
     monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda app: tmp_path / app)
     ae.drain_once()
+    assert scans == [1] and forgets == []  # the scan was tried, and failed
     assert "app-a" in app_consent._named
 
 
