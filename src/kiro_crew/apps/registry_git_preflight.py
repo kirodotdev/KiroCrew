@@ -16,6 +16,11 @@ Git for Windows only changes the PATH stored for new processes. So a miss there
 also looks in Git for Windows' fixed install folders, and a hit is put at the front of
 this process's ``PATH``: the refusal's Retry then finds the git the user just
 installed, and every later spawn resolves the same one.
+
+An install for the current user only goes under ``%LOCALAPPDATA%\\Programs\\Git``.
+That folder is user-writable, so ``trusted_git_bin`` never answers with it and it is
+never put on ``PATH``, where a lookup of any other program would search it too. The
+registry's git spawns run that ``git.exe`` by its absolute path (:func:`per_user_git`).
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ import shutil
 import sys
 from typing import Any
 
+from kiro_crew import env_node_windows
 from kiro_crew.platform_compat_trust import trusted_git_bin
 from kiro_crew.program_resolution import VIA_NOT_FOUND, path_via, resolution_record
 
@@ -55,12 +61,25 @@ def git_download_url(platform: str | None = None) -> str:
     return _GIT_DOWNLOAD_PAGE + "linux"
 
 
+def per_user_git(platform: str | None = None) -> str | None:
+    """The absolute ``git.exe`` of a Git for Windows installed for the current user only.
+
+    ``None`` off Windows. For the registry's git spawns, after their own lookup misses.
+    """
+    if (sys.platform if platform is None else platform) != "win32":
+        return None
+    local = env_node_windows.roots(os.path.expanduser("~"), None)["localappdata"]
+    git = os.path.join(local, "Programs", "Git", "cmd", "git.exe")
+    return git if os.path.isfile(git) else None
+
+
 def git_on_path(platform: str | None = None) -> bool:
-    """Whether ``git`` resolves on this process's ``PATH``, after the Windows lookup.
+    """Whether the registry has a ``git`` to run: on ``PATH``, or by the Windows lookup.
 
     On Windows a miss asks :func:`~kiro_crew.platform_compat_trust.trusted_git_bin`,
-    the one Git for Windows resolver, and puts the folder of its hit at the
-    front of ``PATH``. Each answer logs which git that is, and where it came from
+    the one trusted Git for Windows resolver, and puts the folder of its hit at the
+    front of ``PATH``; when that misses too, it asks :func:`per_user_git` and leaves
+    ``PATH`` alone. Each answer logs which git that is, and where it came from
     (:mod:`kiro_crew.program_resolution`).
     """
     found = shutil.which("git")
@@ -73,8 +92,10 @@ def git_on_path(platform: str | None = None) -> bool:
         return False
     git = trusted_git_bin()
     if git is None:
-        logger.info("registry git %s", resolution_record("git", None, VIA_NOT_FOUND))
-        return False
+        own = per_user_git(platform)
+        via = "per_user_install" if own else VIA_NOT_FOUND
+        logger.info("registry git %s", resolution_record("git", own, via))
+        return own is not None
     os.environ["PATH"] = os.path.dirname(git) + os.pathsep + os.environ.get("PATH", "")
     # No path value: CodeQL reads any trusted_* answer as a secret. The next
     # call finds this git on PATH and logs its file.

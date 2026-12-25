@@ -76,6 +76,12 @@ class _Relay:
     def agent_targets(self) -> list[str]:
         return []
 
+    def session_context_ids(self) -> list[str]:
+        return []
+
+    def opening(self) -> bool:
+        return False
+
 
 class _Provider:
     """An edition credential provider with a name, a fingerprint and defaults."""
@@ -1332,7 +1338,7 @@ def test_fd_at_or_above_keeps_an_fd_already_above_the_floor_and_makes_it_inherit
     read_fd, write_fd = os.pipe()
     try:
         assert not os.get_inheritable(read_fd)
-        assert supervisor._fd_at_or_above(read_fd, read_fd) == read_fd
+        assert supervisor.fd_at_or_above(read_fd, read_fd) == read_fd
         assert os.get_inheritable(read_fd)
     finally:
         os.close(read_fd)
@@ -1494,7 +1500,7 @@ def test_fd_at_or_above_moves_a_low_fd_up_even_with_free_slots_below_the_floor()
     low, spare = r, w
     floor = max(r, w) + 40
     os.close(spare)  # a second free slot below the floor, next to *low*
-    moved = supervisor._fd_at_or_above(low, floor)
+    moved = supervisor.fd_at_or_above(low, floor)
     assert moved >= floor
     assert os.get_inheritable(moved)
     with pytest.raises(OSError):

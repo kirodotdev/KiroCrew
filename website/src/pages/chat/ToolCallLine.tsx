@@ -16,6 +16,7 @@ import { lazyRetry } from '../../components/lazyRetry'
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import type { ChatMessage } from '../../types'
 import { ToolDetails } from './ToolDetails'
+import { QuietToolNotice, isSilentCall } from './QuietToolNotice'
 import { extractDenyDetail, extractDenyNotice } from '../../utils/denyReason'
 import { registerToolPill } from '../../store/toolPillRegistry'
 import { ROW_PILL_BUTTON_CLASS, ROW_PILL_WRAPPER_CLASS } from './rowPill'
@@ -120,9 +121,9 @@ registerModuleStateReset(resetOpenedDiffCards)
 const SLIDE_DURATION = 0.22
 const SLIDE_EASE = [0.4, 0, 0.2, 1] as const
 
-// ── Shell elapsed line threshold ──
-// The "Running · Ns" line under a shell pill exists so a reader can tell that a
-// LONG command is still going. Most shell calls (a grep, a git show) return well
+// ── Elapsed line threshold ──
+// The "Running · Ns" line under a tool pill exists so a reader can tell that a
+// LONG call is still going. Most tool calls (a grep, a git show) return well
 // under a second, and a line under every one of them is noise: the elapsed clock
 // only ticks once a second, so a call that finishes before its first tick reads
 // a meaningless "0s". The line therefore waits until the command has run this
@@ -331,6 +332,9 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
       auto: !!e.auto,
       ts: e.ts || 0,
       executionStartedAt: e.execution_started_at || 0,
+      // `ts` moves with each refinement of the call; `created_at` does not.
+      startedAt: e.created_at || e.ts || 0,
+      outputAt: e.output_at || 0,
       hasEntry: true,
       // Older ACP update frames may omit is_shell; execute is the stable
       // tool-kind value used by the transport and keeps those frames live.
@@ -377,7 +381,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
     // parse it for the meta-row time renderer. Falls to 0 if unparseable —
     // fmtTime hides the row when ts is 0.
     ts: typeof message.ts === 'number' ? message.ts : (message.ts ? Date.parse(String(message.ts)) || 0 : 0),
-    executionStartedAt: 0,
+    executionStartedAt: 0, startedAt: 0, outputAt: 0,
     // Treat the message as having an entry when persisted I/O is available,
     // so the empty-state copy only shows for truly bare historical messages.
     hasEntry: !!(metaInput || metaOutput),
@@ -458,10 +462,17 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // A merged row is one row for several calls, so it reads as running until
   // the last of them has returned. Followers draw nothing of their own.
   const slotRunning = bg ? ((s.chat.slotRun[bg]?.state ?? 'idle') !== 'idle') : s.chat.slotRunning
-  const runMemberRunning = isRun && slotRunning && runMembers.slice(1).some(m => {
-    const e = index.logById.get(m.meta?.tool_call_id as string)
-    return !!e && !toolReturned(e) && !e.turn_ended && !e.rejected
+  const unfinished = !isRun || !slotRunning ? [] : runMembers.flatMap(m => {
+    const id = m.meta?.tool_call_id as string // no log entry: a reload restored the call, so its row times it
+    const e: ToolActivity | undefined = index.logById.get(id) ?? (isRestoredRowRunning(index, m, slotRunning) ? { type: 'tool', text: '', tool_call_id: id, ts: new Date(m.ts ?? '').getTime() || 0 } : undefined)
+    return e && isNewestOccurrence(index, e.tool_call_id, m) && !toolReturned(e) && !e.turn_ended && !e.rejected ? [{ ...e, output: e.output || (m.meta?.output as string | undefined) || '' }] : []
   })
+  const runMemberRunning = unfinished.length > 0
+  const idReused = !isNewestRow && !runMemberRunning && !!index.toolMsgsById.get(toolCallId ?? '')?.includes(message)
+  // A merged row times its running calls: from the oldest start, quiet since the newest start or output.
+  const executionStartedAt = runMemberRunning ? Math.min(...unfinished.map(e => e.execution_started_at || e.created_at || e.ts)) : entry.executionStartedAt
+  const outputAt = runMemberRunning ? Math.max(...unfinished.map(e => e.output_at || e.created_at || e.ts)) : entry.outputAt
+  const untimedOutput = runMemberRunning ? unfinished.map(e => e.output_at ? '' : e.output).join('') : entry.outputAt ? '' : entry.output
   // Every member's output, lead first: its newest tool-log entry's output when
   // the log has one, else the output persisted on the row (history). The
   // details panel lists them all, so a later member's result stays reachable.
@@ -475,6 +486,7 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // Only match when tool_call_id is present on both sides — prevents batched approvals from
   // incorrectly lighting up all pills as pending approval.
   const hasPendingPerm = !isDone && !!toolCallId && index.pendingPermIds.has(toolCallId)
+  const silent = isSilentCall(entry.toolName, entry.toolKind, entry.mcpServer, entry.trustedToolName)
   const waitState = readWaitState(s, slot, waitSlotKey, toolCallId, isWaitToolTitle(entry.toolName), hasPendingPerm, entry.fromLog, isDone, overlay)
   // External focus signal (e.g. ChatInput's "Jump to tool" link) aimed at this pill.
   const focusId = s.chat.focusToolCallId
@@ -492,7 +504,7 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // A waiting first-use AWS card: the row shows the card's text (the resolved
   // account and role), not the words the agent asked with.
   const input = hasPendingPerm && perm?.meta?.aws_first_use === '1' ? String(perm.meta.tool_input || '') : entry.input
-  return { ...entry, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
+  return { ...entry, executionStartedAt, outputAt, untimedOutput, idReused, silent, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
 }
 
 type ToolRowView = ReturnType<typeof selectToolRowView>
@@ -577,7 +589,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const noticeServer = (message.meta?.mcp_server as string | undefined) || ''
 
   // Every store fact this row draws, in ONE subscription (selectToolRowView).
-  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, executionStartedAt, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
+  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, startedAt, executionStartedAt, outputAt, untimedOutput, idReused, silent, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
     useAppSelector(s => selectToolRowView(s, slot, message, toolCallId, label, crewItemsOverlay), sameToolRowView)
 
   const isRun = runMembers.length > 1
@@ -607,7 +619,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
     || isAskQuestionToolName(askToolTitle)
     || askToolTitle === `${ASK_QUESTION_SERVER}/ask_question`
   )
-  const liveShellActivity = (isShell || isAskTool) && turnRunning && !hasPendingPerm
+  const liveShellActivity = turnRunning && !hasPendingPerm && !waitState && !idReused // a reused id's log entry is the newest row's call
 
   // ── `wait` countdown ──
   // Matched to this pill by tool NAME, not by id: the wait_id is minted inside
@@ -655,7 +667,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // survives remount, and records when execution actually began after
   // approval, so it wins. Then the in-mount approval instant, then the tool
   // log ts (tool issuance time), then the mount for brand-new calls.
-  const activityStart = executionStartedAt || approvalResolvedAt || ts || mountedAt
+  const activityStart = executionStartedAt || approvalResolvedAt || startedAt || ts || mountedAt
   const [endingWait, setEndingWait] = useState(false)
   // The refused End-wait press. Previously the button only rolled back to its
   // idle label, so a transport failure looked like a press that did nothing.
@@ -1462,11 +1474,12 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
             this secondary line starts exactly where the pill's label text
             does. (The outer wrapper's gap-1 is between pill and file chip —
             not the icon-to-label gap.) */}
-        <div className="ml-5 mt-1 text-[12px] leading-5 text-muted" data-testid="shell-activity">
+        <div className="ml-5 mt-1 flex flex-wrap gap-x-3 text-[12px] leading-5 text-muted" data-testid="shell-activity">
           <span className="sr-only" aria-live="polite">{activityLabel}</span>
           <span aria-hidden="true" className="tabular-nums font-mono">
             {activityLabel} · <ShellElapsedLabel anchor={activityStart} />
           </span>
+          {!silent && <QuietToolNotice slot={waitSlotKey} start={activityStart} untimedOutput={untimedOutput} outputAt={outputAt} />}
         </div>
       </StatusRow>
       <StatusRow show={showWaitCountdown} snap={transcriptHot}>

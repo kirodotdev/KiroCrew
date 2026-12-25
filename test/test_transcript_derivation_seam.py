@@ -68,12 +68,7 @@ PLAIN_READS = frozenset(
 # goes through the derivation seam. Keep this sorted; a stale entry fails too.
 PLUMBING: frozenset[tuple[str, str]] = frozenset(
     {
-        # An app's test snapshotting a transcript it wrote, to assert it survives.
-        (
-            "kiro_crew/apps/builtins/auto_improvement/tests/test_auto_improvement_members.py",
-            "recent",
-        ),
-        # The same read through the App Kit seam: an app's own saved slot rows
+        # A plain read through the App Kit seam: an app's own saved slot rows
         # (ChatSlotSDK.transcript), only when the transcript records that app as owner.
         ("kiro_crew/apps/chat_slot_sdk.py", "_read_messages_with_rotated_head"),
         # An inbox delivery's receipt: a yes/no search for one delivery id, no row leaves it.

@@ -941,9 +941,14 @@ async def api_crons_create(request: web.Request) -> web.Response:
         )
         member_id = validate_string_field(body, "member_id", max_len=MAX_SHORT_STRING)
     except ValidationError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
+        # A field PATCH validates too gets PATCH's code (it reads no ``schedule``). ``cron``
+        # is spelled out: ``invalid_cron`` is any refusal by the store, on both routes.
+        field = "cron_expression" if exc.field == "cron" else exc.field
+        return web.json_response({"error": str(exc), "code": f"invalid_{field}"}, status=400)
     if not name or not message:
-        return web.json_response({"error": "name and message required"}, status=400)
+        return web.json_response(
+            {"error": "name and message required", "code": "invalid_message"}, status=400
+        )
     every = body.get("every")
     if not every and not cron_expr and schedule:
         # Treat schedule string as cron expr if 5-field, else as interval
@@ -955,7 +960,9 @@ async def api_crons_create(request: web.Request) -> web.Response:
     # because it is the zone an `at_time` clock time is read in.
     if timezone_val and not is_valid_timezone(timezone_val):
         safe_tz, _ = redact_credentials(redact_exfiltration_urls(timezone_val)[0])
-        return web.json_response({"error": f"invalid timezone: {safe_tz!r}"}, status=400)
+        return web.json_response(
+            {"error": f"invalid timezone: {safe_tz!r}", "code": "invalid_timezone"}, status=400
+        )
     # A "local" (or default) clock time is read in the host's zone: have it read
     # before the clock becomes a stored instant, which nothing corrects later.
     from kiro_crew.host_timezone import ensure_host_timezone
@@ -965,7 +972,9 @@ async def api_crons_create(request: web.Request) -> web.Response:
     if at_err is not None:
         return at_err
     if channel and not CHANNEL_ID_RE.fullmatch(channel):
-        return web.json_response({"error": "invalid channel ID format"}, status=400)
+        return web.json_response(
+            {"error": "invalid channel ID format", "code": "invalid_channel"}, status=400
+        )
     channel_target, channel_target_err = await _channel_target_kwargs(request, state, body)
     if channel_target_err is not None:
         return channel_target_err
@@ -1072,11 +1081,15 @@ async def api_crons_create(request: web.Request) -> web.Response:
     if model_raw is not None and not isinstance(model_raw, str):
         # A numeric/bool JSON `model` would raise AttributeError on .strip()
         # (HTTP 500); reject it as a clean 400 instead.
-        return web.json_response({"error": "invalid model format"}, status=400)
+        return web.json_response(
+            {"error": "invalid model format", "code": "invalid_model"}, status=400
+        )
     model_val = (model_raw or "").strip()
     if model_val:
         if len(model_val) > MAX_SHORT_STRING or not _MODEL_NAME_RE.match(model_val):
-            return web.json_response({"error": "invalid model format"}, status=400)
+            return web.json_response(
+                {"error": "invalid model format", "code": "invalid_model"}, status=400
+            )
         # No membership gate: the model dropdown is sourced from the live
         # kiro-cli `--list-models` (via /api/models), not the claude_code
         # registry family, so any well-formed id the CLI advertises is valid.
@@ -1686,11 +1699,15 @@ async def api_cron_update(request: web.Request) -> web.Response:
         model_raw = body["model"]
         if model_raw is not None and not isinstance(model_raw, str):
             # Non-string JSON `model` would raise on .strip() (HTTP 500) — 400.
-            return web.json_response({"error": "invalid model format"}, status=400)
+            return web.json_response(
+                {"error": "invalid model format", "code": "invalid_model"}, status=400
+            )
         m = (model_raw or "").strip()
         if m:
             if len(m) > MAX_SHORT_STRING or not _MODEL_NAME_RE.match(m):
-                return web.json_response({"error": "invalid model format"}, status=400)
+                return web.json_response(
+                    {"error": "invalid model format", "code": "invalid_model"}, status=400
+                )
             # No membership gate: the model dropdown is sourced from the live
             # kiro-cli `--list-models` (via /api/models), not the claude_code
             # registry family, so any well-formed id the CLI advertises is
@@ -1706,7 +1723,9 @@ async def api_cron_update(request: web.Request) -> web.Response:
         ch = (kwargs["channel"] or "").strip() or None
         kwargs["channel"] = ch
         if ch and (len(ch) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(ch)):
-            return web.json_response({"error": "invalid channel ID format"}, status=400)
+            return web.json_response(
+                {"error": "invalid channel ID format", "code": "invalid_channel"}, status=400
+            )
     channel_target, channel_target_err = await _channel_target_kwargs(request, state, body)
     if channel_target_err is not None:
         return channel_target_err
@@ -1728,7 +1747,9 @@ async def api_cron_update(request: web.Request) -> web.Response:
         tz_val = (body["timezone"] or "").strip()
         if tz_val and not is_valid_timezone(tz_val):
             safe_tz, _ = redact_credentials(redact_exfiltration_urls(tz_val)[0])
-            return web.json_response({"error": f"invalid timezone: {safe_tz!r}"}, status=400)
+            return web.json_response(
+                {"error": f"invalid timezone: {safe_tz!r}", "code": "invalid_timezone"}, status=400
+            )
         kwargs["timezone"] = tz_val
     # Checked here, before the store is touched, so a bad value is a 400 the
     # form can name rather than a ValueError from the write. ``null`` is refused
@@ -1791,7 +1812,7 @@ async def api_cron_update(request: web.Request) -> web.Response:
     except CronStoreUnreadable as exc:
         return _cron_unreadable_response(exc)
     except ValueError as e:
-        return web.json_response({"error": str(e)}, status=400)
+        return web.json_response({"error": str(e), "code": "invalid_cron"}, status=400)
     if not job:
         return web.json_response({"error": "job not found"}, status=404)
     # The job's chat tab follows a folder change, AFTER the store commits -- so a

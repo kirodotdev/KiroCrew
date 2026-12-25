@@ -178,9 +178,10 @@ def post_compaction_parts(
     own text for this turn), the CURRENT reply-style preferences (less the style
     level for a *soul_voice* Bot), the Claude Code
     backend's steering resources (same gate as session start) and the CURRENT
-    folder steering. The caller re-injects the ``[CURRENT DATE]`` line, a Bot's operating
-    mode and the member section, the last through the member lifecycle chokepoint. Also
-    starts the session's shown-lesson record again, from the lessons block re-sent here.
+    folder steering. The caller re-injects the UI language, the orientation parts (user
+    profile, workspace, docs), a Bot's operating mode and the member section, the last
+    through the member lifecycle chokepoint. Also starts the session's shown-lesson record
+    again, from the lessons block re-sent here.
 
     A minimal-context turn (shared and guest channel turns, minimal crons) gets back
     only what its minimal session start carried: the agent contract and the

@@ -153,7 +153,7 @@ function LocationProbe() {
 function renderSidebar(folders: ChatFolder[], slots: RootState['dashboard']['slots'] = [], roster: MemberRosterRow[] = radarRoster, path = '/') {
   const store = createTestStore({
     dashboard: {
-      status: {}, connected: true, slots, approvalMode: 'normal',
+      status: {}, connected: true, slotsLoaded: true, slots, approvalMode: 'normal',
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},
       sessionDefaultColor: null, sessionColorsMode: 'tint', sessionColorsPalette: 'horizon', sessionColorsIntensity: 'clear',

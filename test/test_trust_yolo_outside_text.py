@@ -310,7 +310,7 @@ async def test_the_owners_next_typed_turn_follows_the_mode_again(chat_of):
 
 def _continue_is_outside(rows: list[dict[str, Any]]) -> bool:
     """What a Continue of the chat whose window is *rows* reads."""
-    return request_marks(reversed(rows), "").is_outside()
+    return request_marks(reversed(rows), "", SimpleNamespace(key="s")).is_outside()
 
 
 @pytest.mark.parametrize(

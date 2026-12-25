@@ -1,4 +1,4 @@
-"""Per-test floor for the skill catalog's cold-start wait and its shared walks.
+"""Per-test floor for the skill catalog's cold-start wait, its shared walks and skill drafting.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -30,6 +30,20 @@ def _patient_cold_skill_catalog(_floor_monkeypatch):
     import kiro_crew.skills as skills
 
     _floor_monkeypatch.setattr(skills, "_COLD_CATALOG_WAIT_SECS", default_timeout())
+
+
+@per_test_guard
+def _reset_skill_drafting():
+    """No observer and no running wait; a wait that outlives its test then ends as a no-op."""
+
+    def reset():
+        if module := sys.modules.get("kiro_crew.skills_drafting"):
+            module._HOOK = module._CHANGE[0] = None
+            module._RUNNING.clear()
+
+    reset()
+    yield
+    reset()
 
 
 @per_test_guard
