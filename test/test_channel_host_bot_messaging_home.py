@@ -47,9 +47,12 @@ def chat() -> Any:
 
 
 async def _deliver(
-    monkeypatch: pytest.MonkeyPatch, chat: Any, state: Any = None
+    monkeypatch: pytest.MonkeyPatch, chat: Any, state: Any = None, host: Any = None
 ) -> tuple[Any, list[dict[str, Any]]]:
-    """The host's ``deliver`` as bot messaging's start builds it, with a recording harness."""
+    """The host's ``deliver`` as bot messaging's start builds it, with a recording harness.
+
+    *host*, a dict, gets the host's other arguments under ``args`` and ``kwargs``.
+    """
     from kiro_crew.channel_host import deliver as deliver_mod
 
     sent: list[dict[str, Any]] = []
@@ -84,6 +87,8 @@ async def _deliver(
     class _Host:
         def __init__(self, specs: Any, root: Any, deliver: Any, *a: Any, **k: Any) -> None:
             captured["deliver"] = deliver
+            if host is not None:
+                host.update(args=a, kwargs=k)
 
         def server(self, name: str) -> None:
             return None
@@ -107,6 +112,21 @@ async def _deliver(
     monkeypatch.setattr(Routes, "load", lambda self: no_routes())
     await bot_messaging_boot._run_bot_messaging(orch, chat)
     return captured["deliver"], sent
+
+
+@pytest.mark.asyncio
+async def test_the_built_in_host_has_no_channels_gate_and_is_marked_built_in(
+    monkeypatch: pytest.MonkeyPatch, chat: Any
+) -> None:
+    # No channels rule governs bot messaging: its host asks no channels gate,
+    # posts ask only the Bot's messaging grant, and its server's posture gate is
+    # told it is the built-in one.
+    host: dict[str, Any] = {}
+    await _deliver(monkeypatch, chat, host=host)
+    resolve_env, permitted, bot_permitted = host["args"][:3]
+    assert permitted is None
+    assert bot_permitted is bot_messaging_boot.bot_posts_permitted
+    assert host["kwargs"]["builtin"] is True
 
 
 @pytest.mark.asyncio
