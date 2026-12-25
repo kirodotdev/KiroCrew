@@ -1,10 +1,10 @@
-"""Kiro Crew's posture gate kept running, so each bot call can ask which channels it may use.
+"""Kiro Crew's gate kept running, so the history a bot reads gets the text scrub.
 
 The host names the gate in ``CHANNEL_POSTURE_GATE`` (JSON ``{argv, env}``), as it
 does for every channel server. This server starts it once with ``--serve`` and asks
-one JSON line per conversation a bot names: whether the policy's
-``channels.posture.<member>.allowed_channel_ids`` lets this chat use it. No answer,
-a dead gate or anything but ``ok: true`` refuses: the gate fails closed.
+it only for the scrub: no ``channels`` rule, its conversation list included,
+governs bot messaging, a built-in feature. No answer, a dead gate or anything but
+``ok: true`` refuses: the gate fails closed.
 
 The Slack server's gate (``kirocrew_channel_slack.posture``) less the account half:
 bot messaging signs in to no account. A copy, not an import, since each channel
@@ -21,8 +21,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-#: The posture leaf that lists the conversations a channel may use.
-CONVERSATION_LEAF = "allowed_channel_ids"
 #: How long one gate process answers before a fresh one reads the ceiling again.
 # shortcut: a policy change reaches a running server within this time, not at once;
 # ask the gateway's own composed ceiling if that lag ever matters.
@@ -85,11 +83,6 @@ class PostureGate:
             except (OSError, ValueError):
                 self._proc = None
                 return None
-
-    def conversation(self, conversation: str) -> bool:
-        """Blocking: whether this chat may use *conversation*. Run it off the event loop."""
-        verdict = self._ask({"ids": {CONVERSATION_LEAF: conversation}})
-        return isinstance(verdict, dict) and verdict.get("ok") is True
 
     def scrub(self, args: dict[str, Any]) -> dict[str, Any] | None:
         """Blocking: *args* with every string given Kiro Crew's text scrub, or None.

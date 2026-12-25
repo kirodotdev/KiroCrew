@@ -21,7 +21,7 @@ alone, and only while its stored ``home_of`` is the calling bot.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from mcp.server.context import CallNext, HandlerResult, ServerMiddleware, ServerRequestContext
@@ -92,17 +92,13 @@ class Posting:
     Enforced here, at the server's own dispatch, because a bot that reads its action
     key can call this server without Kiro Crew's facade. A bot posts only once the
     host said so (``set_posting``, harness only, asked of the bot's
-    ``capabilities.messaging`` grant and ``channels`` member), so a host that cannot
-    ask the policy leaves it unable to post.
-
-    *conversation*, when set, asks the policy's posture whether this chat may use
-    a conversation; every model tool call that names one is asked, and
-    ``list_conversations`` shows only the ones it allows.
+    ``capabilities.messaging`` grant), so a host that cannot ask the policy leaves
+    it unable to post. No ``channels`` rule applies: bot messaging is a built-in
+    feature, not a chat app.
     """
 
-    def __init__(self, conversation: Callable[[str], Awaitable[bool]] | None = None) -> None:
+    def __init__(self) -> None:
         self.allowed: set[str] = set()
-        self.conversation = conversation
 
 
 class Guard(ServerMiddleware[Any]):
@@ -163,8 +159,4 @@ class Guard(ServerMiddleware[Any]):
         if self.posting is not None and who[1] == AUDIENCE_MODEL:
             if who[0] not in self.posting.allowed:
                 return _error("Kiro Crew's policy does not let this bot use this channel now")
-            conversation = args.get("conversation") if isinstance(args, dict) else None
-            if self.posting.conversation is not None and conversation is not None:
-                if not await self.posting.conversation(str(conversation)):
-                    return _error(f"Kiro Crew's policy does not let this chat use {conversation}")
         return await call_next(ctx)

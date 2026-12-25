@@ -21,12 +21,12 @@ Environment (set by the channel host):
 * ``CHANNEL_HOST_PID``: the host's pid; the server exits once it is gone
   (``__main__``).
 
-* ``CHANNEL_POSTURE_GATE``: JSON ``{argv, env}``, the command that asks Kiro Crew's
-  ``channels.posture`` ceiling whether a conversation may be used (:mod:`posture`).
-  Each bot tool call that names a conversation asks it, and ``list_conversations``
-  shows only the allowed ones. ``read_history``'s messages go through its text
-  scrub (an ``{"args": ...}`` line) before a bot gets them, and are refused when it
-  does not answer. Unset (a test), nothing is asked.
+* ``CHANNEL_POSTURE_GATE``: JSON ``{argv, env}``, Kiro Crew's gate command
+  (:mod:`posture`). Only its text scrub (an ``{"args": ...}`` line) is asked:
+  ``read_history``'s messages go through it before a bot gets them, and are refused
+  when it does not answer. No ``channels`` rule, its conversation list included,
+  governs this built-in server, so no conversation is asked of it. Unset (a test),
+  nothing is asked.
 
 Other ``CHANNEL_*`` values the host passes every server (allowed senders, work
 dirs, the file gate) are not read: membership replaces the sender list, and bot
@@ -122,11 +122,7 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
     gate_spec = parse_gate(env.get("CHANNEL_POSTURE_GATE", ""))
     gate = PostureGate(gate_spec) if gate_spec is not None else None
 
-    async def allowed(conversation: str) -> bool:
-        assert gate is not None
-        return await anyio.to_thread.run_sync(gate.conversation, conversation)
-
-    posting = Posting(allowed if gate is not None else None)
+    posting = Posting()
     mcp: MCPServer[Any] = MCPServer(
         "kirocrew-channel-bot-messaging",
         version="0.1.0",
@@ -149,8 +145,6 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         if only:
             # The Bot's own chat: its home channel alone, by its stored ``home_of``.
             rows = [r for r in rows if r["id"] == only and store.home_of(only) == bot]
-        if posting.conversation is not None:
-            rows = [r for r in rows if await posting.conversation(r["id"])]
         return {"conversations": rows}
 
     @mcp.tool(

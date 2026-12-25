@@ -64,9 +64,10 @@ def _names(ruleset: Any, member: str) -> bool:
 def warn_if_channels_would_hold_it() -> bool:
     """Log a warning when the ``channels`` policy (enterprise or local) or the host
     profile would hold ``bot-messaging`` as a chat app (it refuses the member: a
-    deny that matches it, or an allow list, empty included, that does not), or has
-    an allow or deny entry that matches it: none of that limits bot messaging.
-    Returns whether it warned. Never raises.
+    deny that matches it, or an allow list, empty included, that does not), has
+    an allow or deny entry that matches it, or pins a ``posture`` for it (its
+    conversation list, ``allowed_channel_ids``, included): none of that limits bot
+    messaging. Returns whether it warned. Never raises.
     """
     from kiro_crew.channel_host import bot_messaging
 
@@ -80,20 +81,28 @@ def warn_if_channels_would_hold_it() -> bool:
         ceiling = getattr(current_context(), "governance", None)
         profile = resolve_active_scope(HOST_SESSION_KEY)
         decision = resolve(ceiling, profile, "channels", member)
-        named = any(
-            _names(
-                getattr(policy_level_control(level, "channels"), "members", None),  # type: ignore[arg-type]
-                member,
-            )
+        controls = [
+            policy_level_control(level, "channels")  # type: ignore[arg-type]
             for level in (ceiling, profile)
             if level is not None
-        )
+        ]
+        named = any(_names(getattr(c, "members", None), member) for c in controls)
+        pinned = [
+            f"its {leaf} posture"
+            for c in controls
+            for key, leaves in (getattr(c, "posture", None) or {}).items()
+            if str(key).strip().lower() == member
+            for leaf in leaves
+        ]
     except Exception:  # noqa: BLE001 - a warning only; nothing is gated on it
         logger.debug("bot messaging: could not read the channels policy", exc_info=True)
         return False
-    if decision.permitted and not named:
+    if decision.permitted and not named and not pinned:
         return False
-    logger.warning(CHANNELS_RULE_IGNORED, decision.reason or f"an entry matches {member!r}")
+    why = [decision.reason] if not decision.permitted else []
+    if named and decision.permitted:
+        why.append(f"an entry matches {member!r}")
+    logger.warning(CHANNELS_RULE_IGNORED, "; ".join(why + sorted(set(pinned))))
     return True
 
 

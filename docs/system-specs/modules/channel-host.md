@@ -300,18 +300,27 @@ longer its parent.
   since a post there leads as the owner's.
 - **Channels policy.** Kiro bot messaging is a built-in feature that supports
   Bots, not a chat app, so the `channels` scope does not govern it: its start,
-  its events (no `boot.admit`) and each Bot's posting (`bot_messaging_boot.bot_posts_permitted`,
-  the facade's `connect._serve` under `--builtin`) ask no `channels` rule. Only its
+  its events (no `boot.admit`), each Bot's posting (`bot_messaging_boot.bot_posts_permitted`,
+  the facade's `connect._serve` under `--builtin`) and its own server (no
+  conversation is asked of its posture gate) ask no `channels` rule, its pinned
+  conversation list (`allowed_channel_ids`) included. Only its
   Feature Preview turns it on or off (an LTS build reads every preview off), and
   each Bot's posting still asks the Bot session's `capabilities.messaging` grant.
   When the `channels` policy (enterprise or local) or the host profile would have
   held `bot-messaging` as a chat app (it refuses the member: a matching deny, or an
-  allow list, empty included, that does not list it), or has an allow or deny entry
-  that matches it (its name, `*`, `bot-*`), the start logs one warning that the
+  allow list, empty included, that does not list it), has an allow or deny entry
+  that matches it (its name, `*`, `bot-*`), or pins a `posture` for it (its
+  conversation list included), the start logs one warning, naming each, that the
   policy no longer limits bot messaging and that the `bot_messaging` setting turns
   it on or off (`bot_messaging_boot.warn_if_channels_would_hold_it`). A `channel_servers` entry is
   an outside chat app whatever it is named, so one whose name or `channel_type` is
-  `bot-messaging` is still held by an allowlist that leaves it out.
+  `bot-messaging` is still held by an allowlist that leaves it out, and its events
+  by its pinned conversation list (`boot.admit`). A post a Bot's facade refuses
+  names the refusal's own reason (`ChannelBridge`'s `refusal`), so a
+  `capabilities.messaging` denial is never reported as a channels one. A channel
+  server granted to a Bot under the name `bot-messaging` keeps that name and its
+  tools in the Bot's own chat, which then mounts no home-channel tools, and the
+  chat's spec build logs a warning saying so (`bot_grant.granted_chat_spec`).
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per
   channel per Bot, opened with `session_create` and the Bot's own chat as the
@@ -363,12 +372,12 @@ longer its parent.
   moves it then. A queued event waits while its server is not ready
   (`ChannelHost._deliver_for`), so no Bot turn starts without it. The route and queue files are
   read off the event loop (`Routes.load`, `Delivery.resume`). Each
-  delivery asks the same `channels` policy and posture leaf as any channel
-  server's (`boot.admit`). A membership change reaches no session. The way out is
-  held to the same leaf: the server asks `CHANNEL_POSTURE_GATE`
-  (`kirocrew_channel_bot_messaging/posture.py`) about the conversation each Bot
-  tool call names and refuses one the posture's `allowed_channel_ids` does not
-  allow, and `list_conversations` shows only the allowed ones.
+  delivery asks Bot membership only, no `channels` rule (see *Channels policy*).
+  A membership change reaches no session. The way out is the same: the server
+  asks `CHANNEL_POSTURE_GATE` (`kirocrew_channel_bot_messaging/posture.py`) only
+  for its text scrub, never about a conversation, so a pinned
+  `allowed_channel_ids` neither refuses a Bot's tool call nor hides a channel from
+  `list_conversations`.
 - **A Bot's home channel.** `home-<slug>` (`common.HOME_PREFIX`, which no other
   channel may take: the New channel route makes "Home office" `home_office`; the prefix and the Bot's whole id, so an 80-character Bot id has
   one too) is an ordinary channel made by `open_home` with one Bot,

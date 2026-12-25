@@ -24,8 +24,16 @@ from kiro_crew.slack.gateway import _channel_transport_permitted
 from kiro_crew.testing.wait import await_until
 
 
-def _policy(members: dict[str, Any]) -> dict[str, Any]:
-    return {"version": 1, "boot": {"fail_closed": True}, "channels": {"members": members}}
+def _policy(members: dict[str, Any], posture: dict[str, Any] | None = None) -> dict[str, Any]:
+    channels: dict[str, Any] = {"members": members}
+    if posture is not None:
+        channels["posture"] = posture
+    return {"version": 1, "boot": {"fail_closed": True}, "channels": channels}
+
+
+#: A pinned conversation list (``allowed_channel_ids``) for one member.
+def _pinned(member: str) -> dict[str, Any]:
+    return {member: {"allowed_channel_ids": {"mode": "allow", "allow": ["C1"]}}}
 
 
 ALLOW_SLACK = _policy({"mode": "allow", "allow": ["slack"]})
@@ -60,6 +68,8 @@ async def _start(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         (DENY_BOT_MESSAGING, True),
         (_policy({"mode": "allow", "allow": ["slack", "Bot-Messaging"]}), True),
         (_policy({"mode": "allow", "allow": ["slack"], "deny": ["bot-messaging"]}), True),
+        (_policy({"mode": "deny", "deny": []}, _pinned("bot-messaging")), True),
+        (_policy({"mode": "deny", "deny": []}, _pinned("slack")), False),
     ],
     ids=[
         "no-policy",
@@ -71,6 +81,8 @@ async def _start(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         "deny-it",
         "allow-it",
         "deny-it-beside-an-allow",
+        "pin-its-conversations",
+        "pin-another-apps-conversations",
     ],
 )
 async def test_no_channels_rule_holds_the_start(
@@ -115,10 +127,20 @@ async def test_posting_asks_only_the_bots_messaging_grant(monkeypatch: pytest.Mo
     assert await bot_messaging_boot.bot_posts_permitted("cli_chat", bot_messaging.SERVER) is False
 
 
-@pytest.mark.parametrize(("builtin", "permitted"), [(True, True), (False, False)])
+@pytest.mark.parametrize(
+    ("builtin", "messaging", "refusal"),
+    [
+        (True, None, None),
+        (False, None, "channels"),
+        (True, "messaging is off", "messaging is off"),
+        (False, "messaging is off", "messaging is off"),
+    ],
+)
 def test_the_bots_tool_server_skips_the_channels_gate_only_when_built_in(
-    monkeypatch: pytest.MonkeyPatch, builtin: bool, permitted: bool
+    monkeypatch: pytest.MonkeyPatch, builtin: bool, messaging: str | None, refusal: str | None
 ) -> None:
+    # A refusal names its real reason: a capabilities.messaging denial is never
+    # reported as a channels one, and the built-in server is asked no channels rule.
     import kiro_crew.channel_host.facade_bridge as bridge_mod
     import kiro_crew.platform as platform_mod
     from kiro_crew.channel_host import connect
@@ -126,7 +148,7 @@ def test_the_bots_tool_server_skips_the_channels_gate_only_when_built_in(
 
     _install(DENY_BOT_MESSAGING)
     monkeypatch.setattr(platform_mod, "boot_platform", lambda cfg: None)
-    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k: None)
+    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k: messaging)
     seen: dict[str, Any] = {}
 
     class Bridge:
@@ -144,7 +166,11 @@ def test_the_bots_tool_server_skips_the_channels_gate_only_when_built_in(
         )
         == 0
     )
-    assert seen["permitted"]() is permitted
+    why = seen["refusal"]()
+    if refusal == "channels":
+        assert why and "transport 'bot-messaging'" in why
+    else:
+        assert why == refusal
 
 
 @pytest.mark.asyncio
@@ -167,6 +193,22 @@ async def test_the_bots_page_loads_under_a_policy_that_does_not_name_it(
             assert not (isinstance(body, dict) and "error" in body), path
     finally:
         await boot.stop_channel_host(orch)
+
+
+@pytest.mark.asyncio
+async def test_a_channel_server_entry_that_takes_its_name_keeps_its_conversation_list() -> None:
+    # An outside chat app under the name: its events still go through the
+    # channels gate and its pinned conversation list, as every chat app's do.
+    from kiro_crew.channel_host.host import DROPPED
+
+    _install(_policy({"mode": "deny", "deny": []}, _pinned(bot_messaging.SERVER)))
+
+    def event(conversation: str) -> dict[str, Any]:
+        return {"data": {"conversation_id": conversation}}
+
+    gate = _channel_transport_permitted
+    assert await boot.admit(gate, bot_messaging.SERVER, event("C1")) is True
+    assert await boot.admit(gate, bot_messaging.SERVER, event("C9")) == DROPPED
 
 
 def test_a_channel_server_entry_that_takes_its_name_is_still_held() -> None:
