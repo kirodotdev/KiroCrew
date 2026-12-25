@@ -41,6 +41,27 @@ async def _repo(tmp_path: Path, task_id: str, *, ignore_case: bool = False) -> P
     return run
 
 
+def _emulate_ntfs_case_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the on-disk identity check resolve *old* to *new* case-insensitively.
+
+    The Linux test filesystem is case-sensitive: after a real rename the old
+    spelling is absent, while NTFS resolves both spellings to the single entry
+    the rename left behind even though only the new spelling is listed. The
+    directory walk and symlink checks still run unchanged.
+    """
+
+    def same_disk_entry(old_path: str, new_path: str) -> bool:
+        if Path(old_path).name.casefold() != Path(new_path).name.casefold():
+            return False
+        try:
+            new_st = os.lstat(new_path)
+        except OSError:
+            return False
+        return not git_coord._is_link(new_st)
+
+    monkeypatch.setattr(git_coord, "_same_disk_entry", same_disk_entry)
+
+
 @requires_git
 class TestGitCoordNtfsNames:
     @pytest.fixture(autouse=True)
@@ -58,26 +79,30 @@ class TestGitCoordNtfsNames:
         run = await _repo(tmp_path, "case_rename", ignore_case=True)
         worktree = Path(run.work_dir)
         (worktree / "README.md").rename(worktree / "readme.md")
+        _emulate_ntfs_case_lookup(monkeypatch)
         real_git = git_coord._git
-        calls: list[tuple[str, ...]] = []
+        calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
 
         async def recording_git(work_dir: str, *args: str, **kwargs: object) -> str:
-            calls.append(args)
+            calls.append((args, kwargs))
             return await real_git(work_dir, *args, **kwargs)
 
         monkeypatch.setattr(git_coord, "_git", recording_git)
         sha = await git_coord.commit_step(run, Task(index=1, title="rename readme", description=""))
 
         assert sha
-        bulk_adds = [args for args in calls if "add" in args and "-A" in args]
+        bulk_adds = [args for args, _kw in calls if "add" in args and "-A" in args]
         assert bulk_adds == [("add", "-A", "--ignore-errors")]
-        assert not any("core.ignorecase=false" in args for args in calls)
-        assert ("--literal-pathspecs", "update-index", "--force-remove", "--", "README.md") in calls
-        assert any(
-            args[:5] == ("--literal-pathspecs", "update-index", "--add", "--cacheinfo", "100644")
-            and args[-1] == "readme.md"
-            for args in calls
-        )
+        assert not any("core.ignorecase=false" in args for args, _kw in calls)
+        update_calls = [(args, kw) for args, kw in calls if "update-index" in args]
+        assert [args for args, _kw in update_calls] == [
+            ("--literal-pathspecs", "update-index", "-z", "--index-info")
+        ]
+        payload = update_calls[0][1]["stdin_data"]
+        assert isinstance(payload, bytes)
+        assert payload.startswith(b"0 " + b"0" * 40 + b"\tREADME.md\0")
+        assert payload.endswith(b"\treadme.md\0")
+        assert b"\x00100644 " in payload
         names = (
             await _git(Path(run.repo_root), "ls-tree", "-r", "--name-only", run.branch_name)
         ).splitlines()
@@ -243,9 +268,14 @@ class TestGitCoordNtfsNames:
     ) -> None:
         run = await _repo(tmp_path, "collided_pair")
         worktree = Path(run.work_dir)
+        # Index both spellings directly: NTFS cannot hold both files at once, so
+        # writing two names would overwrite one entry instead of making a pair.
         (worktree / "README.md").write_bytes(b"upper\n")
+        upper = (await _git(worktree, "hash-object", "-w", "README.md")).strip()
         (worktree / "readme.md").write_bytes(b"lower\n")
-        await _git(worktree, "add", "-A")
+        lower = (await _git(worktree, "hash-object", "-w", "readme.md")).strip()
+        await _git(worktree, "update-index", "--add", "--cacheinfo", f"100644,{upper},README.md")
+        await _git(worktree, "update-index", "--add", "--cacheinfo", f"100644,{lower},readme.md")
         await _git(worktree, "commit", "-q", "-m", "both spellings")
         (worktree / "README.md").unlink()
 
@@ -258,7 +288,9 @@ class TestGitCoordNtfsNames:
         await git_coord.finalize(run)
 
     @pytest.mark.asyncio
-    async def test_case_only_rename_preserves_a_tracked_ignored_file(self, tmp_path: Path) -> None:
+    async def test_case_only_rename_preserves_a_tracked_ignored_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         run = await _repo(tmp_path, "ignored_tracked_rename", ignore_case=True)
         worktree = Path(run.work_dir)
         (worktree / ".gitignore").write_bytes(b"*.log\n.env\n")
@@ -269,6 +301,7 @@ class TestGitCoordNtfsNames:
         (worktree / "Report.log").rename(worktree / "report.log")
         (worktree / "report.log").write_bytes(b"updated tracked log\n")
         (worktree / ".ENV").write_bytes(b"SECRET=1\n")
+        _emulate_ntfs_case_lookup(monkeypatch)
 
         sha = await git_coord.commit_step(
             run, Task(index=1, title="rename ignored log", description="")
@@ -288,7 +321,7 @@ class TestGitCoordNtfsNames:
 
     @pytest.mark.asyncio
     async def test_commit_step_updates_a_multi_file_directory_case_rename(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         run = await _repo(tmp_path, "dir_case_rename", ignore_case=True)
         worktree = Path(run.work_dir)
@@ -299,6 +332,7 @@ class TestGitCoordNtfsNames:
         await _git(worktree, "add", "-A")
         await _git(worktree, "commit", "-q", "-m", "docs")
         docs.rename(worktree / "docs")
+        _emulate_ntfs_case_lookup(monkeypatch)
 
         sha = await git_coord.commit_step(
             run, Task(index=1, title="rename docs dir", description="")
@@ -318,26 +352,30 @@ class TestGitCoordNtfsNames:
         await git_coord.finalize(run)
 
     @pytest.mark.asyncio
-    async def test_failed_case_rename_staging_restores_the_old_index_entry(
+    async def test_failed_case_rename_staging_leaves_the_old_index_entry(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         run = await _repo(tmp_path, "rename_rollback", ignore_case=True)
         worktree = Path(run.work_dir)
         (worktree / "README.md").rename(worktree / "readme.md")
+        _emulate_ntfs_case_lookup(monkeypatch)
         real_effect = git_coord._git_effect
         failed = False
 
-        async def fail_first_add(work_dir: str, *args: str) -> None:
+        async def fail_update_index(
+            work_dir: str, *args: str, stdin_data: bytes | None = None
+        ) -> None:
             nonlocal failed
-            if not failed and "update-index" in args and "--add" in args:
+            if not failed and "update-index" in args:
                 failed = True
                 raise RuntimeError("simulated index update failure")
-            await real_effect(work_dir, *args)
+            await real_effect(work_dir, *args, stdin_data=stdin_data)
 
-        monkeypatch.setattr(git_coord, "_git_effect", fail_first_add)
+        monkeypatch.setattr(git_coord, "_git_effect", fail_update_index)
         with pytest.raises(RuntimeError, match="simulated index update failure"):
             await git_coord.commit_step(run, Task(index=1, title="rename readme", description=""))
 
+        assert failed
         index = (await _git(worktree, "ls-files")).splitlines()
         assert "README.md" in index
         assert "readme.md" not in index
@@ -428,10 +466,7 @@ class TestGitCoordNtfsNames:
 
         assert sha
         assert seen_envs
-        assert all(
-            env.get("LC_ALL") == "C" and env.get("LANG") == "C" and env.get("LANGUAGE") == "C"
-            for env in seen_envs
-        )
+        assert all(env.get("LC_ALL") == "C" and env.get("LANGUAGE") == "C" for env in seen_envs)
         assert step.uncommitted_work is True
         blob = await _git(Path(run.repo_root), "show", f"{run.branch_name}:good.txt")
         assert blob == "good\n"
@@ -447,12 +482,17 @@ class TestGitCoordNtfsNames:
     ) -> None:
         run = await _repo(tmp_path, "literal_pathspecs", ignore_case=True)
         worktree = Path(run.work_dir)
-        (worktree / ":draft").write_bytes(b"draft\n")
+        if os.name != "nt":
+            # A colon is not a legal Windows file name character; the bracket
+            # path still checks literal pathspec handling there.
+            (worktree / ":draft").write_bytes(b"draft\n")
         (worktree / "[a].txt").write_bytes(b"a\n")
         await _git(worktree, "--literal-pathspecs", "add", "-A")
         await _git(worktree, "commit", "-q", "-m", "special names")
-        (worktree / ":draft").rename(worktree / ":Draft")
+        if os.name != "nt":
+            (worktree / ":draft").rename(worktree / ":Draft")
         (worktree / "[a].txt").rename(worktree / "[A].txt")
+        _emulate_ntfs_case_lookup(monkeypatch)
         real_git = git_coord._git
         calls: list[tuple[str, ...]] = []
 
@@ -465,14 +505,98 @@ class TestGitCoordNtfsNames:
 
         assert sha
         update_calls = [args for args in calls if "update-index" in args]
-        assert update_calls
-        assert all(args[:2] == ("--literal-pathspecs", "update-index") for args in update_calls)
+        assert update_calls == [("--literal-pathspecs", "update-index", "-z", "--index-info")]
         assert any(args[:3] == ("--literal-pathspecs", "ls-files", "--stage") for args in calls)
         names = (
             await _git(Path(run.repo_root), "ls-tree", "-r", "--name-only", run.branch_name)
         ).splitlines()
-        assert ":Draft" in names
         assert "[A].txt" in names
-        assert ":draft" not in names
         assert "[a].txt" not in names
+        if os.name != "nt":
+            assert ":Draft" in names
+            assert ":draft" not in names
         await git_coord.finalize(run)
+
+    def test_recoverable_add_error_signs_never_accept_a_fatal_index_write(self) -> None:
+        for text in (
+            "error: invalid path 'aux'",
+            "error: unable to add 'nul' to index",
+            "error: unable to index file 'nul'",
+            "error: short read while indexing nul",
+        ):
+            assert git_coord._is_recoverable_add_error(RuntimeError(text))
+        for text in (
+            "fatal: Unable to write new index file",
+            "error: invalid path 'x'\nfatal: unable to write new index file",
+            "fatal: Unable to create 'repo/.git/index.lock': File exists",
+            "error: unable to add x\nindex.lock: File exists",
+        ):
+            assert not git_coord._is_recoverable_add_error(RuntimeError(text))
+
+    @pytest.mark.asyncio
+    async def test_case_rename_fixup_runs_only_when_core_ignorecase_is_true(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        run = await _repo(tmp_path, "ignorecase_gate")
+        worktree = Path(run.work_dir)
+        (worktree / "README.md").rename(worktree / "readme.md")
+        real_git = git_coord._git
+        calls: list[tuple[str, ...]] = []
+
+        async def recording_git(work_dir: str, *args: str, **kwargs: object) -> str:
+            calls.append(args)
+            return await real_git(work_dir, *args, **kwargs)
+
+        monkeypatch.setattr(git_coord, "_git", recording_git)
+        # The same-file check is covered elsewhere; this pins the ignorecase gate.
+        monkeypatch.setattr(git_coord, "_same_disk_entry", lambda old, new: True)
+        await git_coord._replace_case_only_renames(run)
+        assert not [args for args in calls if "update-index" in args]
+        assert (await _git(worktree, "ls-files")).splitlines() == ["README.md"]
+
+        await _git(worktree, "config", "core.ignorecase", "true")
+        await git_coord._replace_case_only_renames(run)
+        update_calls = [args for args in calls if "update-index" in args]
+        assert update_calls == [("--literal-pathspecs", "update-index", "-z", "--index-info")]
+        assert (await _git(worktree, "ls-files")).splitlines() == ["readme.md"]
+        await git_coord.finalize(run)
+
+    @pytest.mark.asyncio
+    async def test_deleted_tracked_path_is_not_paired_with_a_case_variant(
+        self, tmp_path: Path
+    ) -> None:
+        if os.name == "nt":
+            pytest.skip("NTFS resolves both spellings to the same on-disk entry")
+        run = await _repo(tmp_path, "deleted_not_renamed", ignore_case=True)
+        worktree = Path(run.work_dir)
+        (worktree / "Config.json").write_bytes(b"tracked\n")
+        await _git(worktree, "add", "Config.json")
+        await _git(worktree, "commit", "-q", "-m", "track config")
+        (worktree / ".gitignore").write_bytes(b"config.json\n")
+        await _git(worktree, "add", ".gitignore")
+        await _git(worktree, "commit", "-q", "-m", "ignore lower")
+        (worktree / "Config.json").unlink()
+        (worktree / "config.json").write_bytes(b"ignored\n")
+
+        assert git_coord._disk_case_only_renames(str(worktree), ["Config.json"]) == []
+        await git_coord._replace_case_only_renames(run)
+        index = (await _git(worktree, "ls-files")).splitlines()
+        assert "Config.json" in index
+        assert "config.json" not in index
+        await git_coord.finalize(run)
+
+    def test_same_disk_entry_rejects_a_symlink_leaf(self, tmp_path: Path) -> None:
+        target = tmp_path / "target.txt"
+        target.write_bytes(b"x")
+        link = tmp_path / "link.txt"
+        try:
+            link.symlink_to(target)
+        except OSError:
+            pytest.skip("symlinks unavailable on this platform")
+        assert not git_coord._same_disk_entry(str(target), str(link))
+        alias = tmp_path / "alias.txt"
+        try:
+            os.link(target, alias)
+        except OSError:
+            pytest.skip("hard links unavailable on this platform")
+        assert git_coord._same_disk_entry(str(target), str(alias))
