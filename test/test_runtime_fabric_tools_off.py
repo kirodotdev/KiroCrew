@@ -27,6 +27,17 @@ def _props(tool: dict[str, Any]) -> set[str]:
     return set(tool["inputSchema"]["properties"])
 
 
+def test_on_the_agent_roster_stays_last_in_the_spawn_tools_description(monkeypatch):
+    """A harness that cuts a long description then cuts names, and no rule."""
+    from kiro_crew.mcp_tools.spawn_parts import schemas
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    roster = " Valid names right now: probe, scout."
+    monkeypatch.setattr(schemas, "_agent_roster_hint", lambda: roster)
+    said = _tools(mcp_core_tool_list)["spawn_run"]["description"]
+    assert said.endswith(" Name the MCP servers the tasks call in mcp_servers." + roster)
+
+
 @pytest.mark.parametrize(
     "name, sentence",
     [

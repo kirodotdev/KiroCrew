@@ -421,7 +421,9 @@ def listed(tools: list[dict[str, Any]], *, server: str = "") -> list[dict[str, A
         if name in _ADDED_PROPERTIES and isinstance(schema, dict) and isinstance(props, dict):
             schema["properties"] = props = _with_properties(props, _ADDED_PROPERTIES[name])
         if name in _ADDED_SENTENCES:
-            tool["description"] += _ADDED_SENTENCES[name]
+            # The roster stays last: a harness that cuts a long description cuts names only.
+            rules, roster, names = tool["description"].partition(" Valid names right now:")
+            tool["description"] = rules + _ADDED_SENTENCES[name] + roster + names
         if name in _TRUNK_TEXT_TOOLS:
             tool["description"] = fabric_texts.text(f"desc:{name}", tool["description"])
             for arg, prop in (props or {}).items():
