@@ -2604,6 +2604,7 @@
         "browser_preview_off": "App-Browserzugriff ist auf diesem Gateway aus, daher wirkt das noch nicht. Einschalten unter Einstellungen > Entwickler > Funktionsvorschauen.",
         "host_api_heading": "Die App kann auch Teile von {{productName}} außerhalb der App nutzen",
         "host_api_chat": "Sie kann eigene Chats mit dem Agenten starten und darin Nachrichten senden.",
+        "host_api_hosts_attach": "Sie kann dich bitten, einen Rechner, den du schon hast, per SSH anzubinden, und dort Pods als dessen Benutzer ausführen.",
         "host_api_paths": "Pfade, die sie aufruft",
         "host_api_one_segment": "Ein * in der Mitte eines Pfads steht für genau einen beliebigen Teil davon, etwa die ID eines Jobs.",
         "webhook_source_heading": "Diese App nimmt außerdem Anfragen von externen Diensten an",

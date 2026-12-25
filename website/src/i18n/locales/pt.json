@@ -2656,6 +2656,7 @@
         "browser_preview_off": "O acesso de apps ao navegador está desligado neste gateway, então isso ainda não tem efeito. Ligue em Configurações > Desenvolvedor > Prévias de recursos.",
         "host_api_heading": "O app também pode usar partes do {{productName}} fora do app",
         "host_api_chat": "Ele pode iniciar os próprios chats com o agente e enviar mensagens neles.",
+        "host_api_hosts_attach": "Ela pode pedir que você conecte por SSH uma máquina que já tem e executar pods nela como o usuário dessa máquina.",
         "host_api_paths": "Caminhos que ele chama",
         "host_api_one_segment": "Um * no meio de um caminho representa uma única parte dele, como o ID de uma tarefa.",
         "webhook_source_heading": "Este app também aceita solicitações de serviços externos",

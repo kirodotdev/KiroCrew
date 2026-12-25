@@ -964,6 +964,56 @@ on an AWS-profile lane the host's `profile` reads `""` and the name is replaced 
 `<profile>` in the error text the app reads. Every call writes one
 Security Event Log row as `app:<name>` that never carries the profile.
 
+Level 109 lets that app run a pod of a commit on such a host (`apps/host_pods_sdk.py`),
+on any lane that hands out a pod transport (`platform/interfaces_pods.py`: `run` a script,
+`forward` a loopback port). The host runs a fixed program (`cloud/host_pod_job.py`) with a
+verb from a closed list and arguments matched to fixed patterns, so no command line from
+the app reaches it. Core treats every lane as one whose script text and output others may
+read (the built-in lane's Run Command keeps both in the account's command history), so no
+script carries a secret or a byte of the code: the commits travel over the lane's forward
+to a receiver on the host's loopback that keeps only the stream of the size and SHA-256 it
+was started for. The host fetches the rest from the checkout's own upstream, whose URL the
+gateway reads from the checkout's git config (never from the app) and accepts only as
+`https://host/path` with no userinfo, `ssh://[user@]host/path` or `user@host:path`, so no
+credential or option-like value reaches the host's command line; an app sees it as host and
+path only. Core bounds every call into a lane with its own timeout and fails the
+call `host_failed` whatever the lane raises.
+Reads are `GET` or `HEAD` through the host's own `kirocrew pod api`, the credential
+routes refused first and the answer redacted. A pod's sign-in token reaches only the
+machine owner's own dashboard request (`pods_sdk.host_owner_refusal`), through a forward
+whose local end is `127.0.0.1`. The token crosses a port forward only, never a script or its
+output: the host's handout is started with the SHA-256 of a one-time
+secret and mints the token only for the connection that sends that secret. On a host
+booted with systemd the job never starts a unit unless lingering is on, so a job cannot be
+stopped half-way by the end of the command's login; elsewhere it runs as a detached process
+of its own that stops itself at its deadline. A host without `base64`, `gunzip` or `git`, or
+without a Python 3.7 or later, runs nothing (`no_tools`, `no_python`). The app acts only on
+a pod recorded on its own host's launch job.
+
+A machine the owner already has joins as an attached host (lane `ssh_attach`,
+[cloud](cloud.md) "Attached hosts") only through the owner's own dashboard session: the
+attach, list, check and detach routes refuse an app token and a teammate, and an attach
+needs `acknowledged: true` after the page showed the remote user it will run as. The
+destination passes `validate_ssh_host` and follows `--`; no argv weakens the owner's host
+key checking (an unknown key is confirmed in the owner's own terminal, the product never
+writes known hosts), agent and X11 forwarding are off, and a lax configuration is
+reported on the host row. The job never runs `sudo` there (`KCHP_SUDO=no`). A page
+attached for one app cannot check or detach another app's host (`not_this_app`), but the
+gateway cannot tell that page from the owner's Settings, so this is a guardrail recorded
+in the audit row, not a boundary between apps.
+
+A launch, the owner's or an app's, can sign the new host in with the `KIRO_API_KEY` this
+computer saved (`sign_in: "api_key"`, [cloud](cloud.md#sign-in-with-this-computers-kiro-api-key)).
+The launch worker in the gateway reads it from the data home's `.env`, which the sandbox
+masks, so an agent's own shell never holds it, and an app only names the mode. It travels
+sealed, together with the key saved for pods when pods sign in with a key: the host makes
+a one-time X25519 key pair and the payload is sealed to its public half, because `ssm send-command` keeps its parameters and output in AWS's command history and an
+`ssm start-session` is logged by AWS whenever the account turns Session Manager logging
+on. AWS keeps a public key and a payload it cannot open; the host deletes the private key
+before it opens the payload. The key is in no argv, job file, log line, audit row, answer
+or exception text, and `cloud/api_key_handoff.hand_over` calls `assert_human_action` like
+the stack create. No leaf changes disposition: the receive key lives under `run/`.
+
 ### Member memory boundaries
 
 Cold subagent continuation restores app ownership from the canonical
