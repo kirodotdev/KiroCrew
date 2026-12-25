@@ -473,7 +473,7 @@ async def _start_channel_host(
                 )
                 specs = [s for s in specs if s.name not in tokenless]
         nonlocal held
-        held = await asyncio.to_thread(held_back, specs, on, PREVIEW_NAME, orch, set(running))
+        held = await asyncio.to_thread(held_back, specs, on, PREVIEW_NAME, orch, dict(running))
         specs = [s for s in specs if s.name not in held]
         denied = await asyncio.to_thread(
             lambda: {s.name for s in specs if not permitted(s.policy_member)}

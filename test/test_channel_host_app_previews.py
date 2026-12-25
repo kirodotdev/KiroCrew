@@ -4,6 +4,7 @@ entry on the built-in WeCom's own bot is held back (``channel_host.app_previews`
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +19,7 @@ from kiro_crew.channel_host.settings import entry_fingerprint, parse_server
 
 def _entry(kind: str, **env: str) -> dict[str, Any]:
     return {
-        "command": ["/usr/bin/python3", "-P", "-m", f"kirocrew_channel_{kind}"],
+        "command": [sys.executable, "-P", "-m", f"kirocrew_channel_{kind}"],
         "env": {"CHANNEL_REAL": "1", **env},
         "account": "momo",
         "channel_type": kind,
@@ -92,7 +93,7 @@ def test_a_wecom_save_takes_user_ids_and_no_conversation() -> None:
         creating=True,
     )
     entry = bot_channels.build_entry(
-        "wecom", "momo", "Momo", parsed, now=1.0, rev="r1", python="/usr/bin/python3"
+        "wecom", "momo", "Momo", parsed, now=1.0, rev="r1", python=sys.executable
     )
     assert entry["env"]["WECOM_BOT_ID"].startswith("secret://")
     assert entry["env"]["WECOM_BOT_SECRET"].startswith("secret://")
@@ -120,9 +121,17 @@ def test_two_bots_on_one_wecom_bot_are_never_grouped_and_the_second_is_held() ->
     assert sorted(s.name for s in run) == ["wecom-a", "wecom-b"] and shared == {}
     held = app_previews.held_back([b, a], frozenset({"wecom_v2"}), "slack_v2", ORCH_OFF)
     assert held == {"wecom-b": app_previews.SAME_BOT_TWICE}
-    # A save of wecom-a while wecom-b runs: the running Bot keeps its WeCom AI bot.
+    # A save of wecom-a while wecom-b runs on it: the running Bot keeps its WeCom AI bot.
     held = app_previews.held_back(
-        [a, b], frozenset({"wecom_v2"}), "slack_v2", ORCH_OFF, {"wecom-b"}
+        [a, b], frozenset({"wecom_v2"}), "slack_v2", ORCH_OFF, {"wecom-b": b}
+    )
+    assert held == {"wecom-a": app_previews.SAME_BOT_TWICE}
+    # Both run, each on its own bot, and wecom-a is saved onto wecom-z's bot: the one
+    # that runs on that bot id keeps it, whatever the names' order.
+    a_runs = _spec("wecom-a", _entry("wecom", WECOM_BOT_ID="aib-2", WECOM_BOT_SECRET="secret://s"))
+    z = _spec("wecom-z", _entry("wecom", WECOM_BOT_ID="aib-1", WECOM_BOT_SECRET="secret://s"))
+    held = app_previews.held_back(
+        [a, z], frozenset({"wecom_v2"}), "slack_v2", ORCH_OFF, {"wecom-a": a_runs, "wecom-z": z}
     )
     assert held == {"wecom-a": app_previews.SAME_BOT_TWICE}
 
@@ -151,3 +160,37 @@ def test_only_the_wecom_server_gets_the_gateway_s_proxy(
     spec = ServerSpec(member, (), {}, "momo", (BotSpec("momo", "", ("alice",)),), member)
     env = host.ServerProcess(spec, tmp_path, dict)._child_env()
     assert ("HTTPS_PROXY" in env and "NO_PROXY" in env) is gets_proxy
+
+
+def test_a_save_names_the_entry_that_already_uses_a_wecom_bot_id() -> None:
+    servers = {
+        "wecom-z": _entry("wecom", WECOM_BOT_ID="aib-1", WECOM_BOT_SECRET="secret://s"),
+        "slack-x": _entry("slack"),
+    }
+    assert app_previews.wecom_bot_user(servers, "aib-1", "wecom-a") == "wecom-z"
+    # Its own entry, another id, and an empty id use nothing.
+    assert app_previews.wecom_bot_user(servers, "aib-1", "wecom-z") == ""
+    assert app_previews.wecom_bot_user(servers, "aib-2", "wecom-a") == ""
+    assert app_previews.wecom_bot_user(servers, "", "wecom-a") == ""
+    # A hand-written entry named "wecom" with no channel_type runs as WeCom too.
+    bare = _entry("wecom", WECOM_BOT_ID="aib-3")
+    del bare["channel_type"]
+    assert app_previews.wecom_bot_user({"wecom": bare}, "aib-3", "wecom-a") == "wecom"
+
+
+def test_the_save_asks_under_the_config_lock_against_the_entries_as_they_are() -> None:
+    # Another save took the bot id after this one read the config: refused all the same.
+    from kiro_crew.config.loader_config import KiroCrewConfig
+    from kiro_crew.dashboard.handlers.bot_channels import _mutate_entry
+
+    taken = _entry("wecom", WECOM_BOT_ID="aib-1")
+    mutate = _mutate_entry(
+        "wecom-momo",
+        lambda current: _entry("wecom", WECOM_BOT_ID="aib-1"),
+        KiroCrewConfig(),
+        creating=True,
+        wecom_bot_id="aib-1",
+    )
+    with pytest.raises(bot_channels.ChannelRequestError) as refused:
+        mutate({"channel_servers": {"servers": {"wecom-other": taken}}})
+    assert refused.value.code == app_previews.SAME_BOT_TWICE

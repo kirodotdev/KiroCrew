@@ -26,6 +26,7 @@ its state folder for the Bots page, until a person restarts it.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -99,6 +100,34 @@ def _vet_url(url: str, real: bool) -> str:
     if parsed.scheme != "ws" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit("WECOM_WS_URL must be a loopback ws:// fake unless CHANNEL_REAL=1")
     return url
+
+
+def account_dir(state_dir: Path, bot_id: str) -> Path:
+    """The folder WeCom bot *bot_id* keeps its inbox and files in, under the entry's
+    *state_dir*: a new bot id starts empty, a new Secret for the same id keeps all."""
+    return state_dir / "bots" / hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:16]
+
+
+def _highest_id(state_dir: Path, skip: Path | None = None) -> int:
+    """The highest event id any bot id of this entry handed out (but *skip*'s): ids
+    keep rising across bot ids, so the host's cursor, which is the entry's, hides none."""
+    best = 0
+    for path in (state_dir / "bots").glob("*/inbox.json"):
+        if skip is not None and path.parent == skip:
+            continue
+        try:
+            best = max(best, int(json.loads(path.read_text(encoding="utf-8")).get("fetched", 0)))
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return best
+
+
+def _expire_others(state_dir: Path, own: Path, per_file: int) -> None:
+    """Expired files in every other WeCom bot-id folder beside this entry's, a deleted
+    connection's included: no server runs for those to expire them."""
+    for folder in sorted(state_dir.parent.glob("*/bots/*/media")):
+        if folder != own:
+            media_store.MediaStore(folder, per_file).expire()
 
 
 def _write_status(state_dir: Path | None, state: str) -> None:
@@ -216,15 +245,17 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     file_dirs = kit_files.work_dirs(env.get("CHANNEL_WORK_DIRS", ""))
     file_gate = kit_files.file_gate(env.get("CHANNEL_FILE_GATE", ""))
     file_max = int(env.get("CHANNEL_FILE_MAX_BYTES") or kit_files.DEFAULT_MAX_BYTES)
+    # What this connection keeps belongs to its WeCom bot id, not to the entry's name.
+    account = account_dir(state_dir, bot_id) if state_dir else None
     # The server's own folder, which no Bot writes: an allowed sender's files are
     # fetched into it as each message arrives (WeCom's link lives about 5 minutes).
     store = (
         media_store.MediaStore(
-            state_dir / "media",
+            account / "media",
             file_max,
             int(env.get("WECOM_MEDIA_TOTAL_MAX_BYTES") or media_store.TOTAL_MAX_BYTES),
         )
-        if state_dir
+        if account
         else None
     )
     unheard: set[str] = set()
@@ -234,15 +265,20 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         env.get("CHANNEL_ACCOUNT", "default"),
         queue.fetch,
         allow,
-        state_dir / "inbox.json" if state_dir else None,
+        account / "inbox.json" if account else None,
         frozenset(),
         log,
         conversations=(
             json_env(env, "CHANNEL_CONVERSATIONS") if "CHANNEL_CONVERSATIONS" in env else None
         ),
     )
-    # Ids keep rising across a restart: the queue starts after what the inbox saved.
-    queue.next_id = inbox.fetched + 1
+    if state_dir is not None and account is not None:
+        # Back on a bot id after another one's ids moved the host's cursor on: what
+        # this one still holds gets ids above them, so it is read, never acked unseen.
+        inbox.lift_above(_highest_id(state_dir, skip=account))
+    # Ids keep rising across a restart and across bot ids: the queue starts after
+    # what any of this entry's inboxes saved.
+    queue.next_id = max(inbox.fetched, _highest_id(state_dir) if state_dir else 0) + 1
 
     #: One message at a time per chat, in arrival order: the client starts each
     #: callback as its own task, and a file's fetch must not let a later message of
@@ -343,10 +379,13 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     client = WeComClient(bot_id=bot_id, secret=bot_secret, ws_url=url, on_message=on_message)
 
     async def sweep_store(kept: media_store.MediaStore) -> None:
-        """At start and every hour: an idle store keeps nothing past its time."""
+        """At start and every hour: an idle store keeps nothing past its time, and
+        neither do the other bot-id folders, which no server runs for."""
         while True:
             try:
                 await anyio.to_thread.run_sync(kept.sweep)
+                if state_dir is not None:
+                    await anyio.to_thread.run_sync(_expire_others, state_dir, kept.folder, file_max)
             except OSError as exc:
                 log("media_sweep_failed", error=type(exc).__name__)
             await anyio.sleep(media_store.SWEEP_S)
@@ -368,12 +407,19 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         if not shown["state"]:
             show(UNREACHABLE)
 
+    def arm_unreachable() -> None:
+        """Start the minute's wait, unless it runs or the page already says why not."""
+        if not unreachable_mark and not shown["state"]:
+            unreachable_mark.append(
+                asyncio.get_running_loop().call_later(UNREACHABLE_AFTER_S, mark_unreachable)
+            )
+
     def on_status(healthy: bool, reason: str) -> None:
         # Called on the client's loop; the client reports each change once.
         log("wecom_connected" if healthy else "wecom_disconnected", reason=reason)
         if healthy:
-            # Connected again: whatever the page said (a past refusal included) is over.
-            # A refused Secret is answered right after this, and is shown again.
+            # WeCom accepted the subscribe: whatever the page said (a past refusal
+            # included) is over.
             show("")
         elif "disconnected_event" in reason:
             # Another connection took this bot over. The client stopped and will not
@@ -382,16 +428,17 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         elif "credentials rejected" in reason:
             # WeCom refused the Bot ID or Secret: the Bots page says so, not "Connected".
             show(CREDENTIALS_REJECTED)
-        elif not unreachable_mark and not shown["state"]:
-            unreachable_mark.append(
-                asyncio.get_running_loop().call_later(UNREACHABLE_AFTER_S, mark_unreachable)
-            )
+        else:
+            arm_unreachable()
 
     client.on_status = on_status
 
     @asynccontextmanager
     async def lifespan(_server: Any):  # type: ignore[no-untyped-def]
         async with anyio.create_task_group() as tg:
+            # Until WeCom accepts the first subscribe the wait runs too: a start that
+            # never signs in reads "cannot reach" after a minute, not "Connected".
+            arm_unreachable()
             await client.start()
             tg.start_soon(inbox.run)
             if store is not None:

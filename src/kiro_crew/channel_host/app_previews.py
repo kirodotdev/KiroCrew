@@ -14,7 +14,7 @@ and what to do.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -60,17 +60,35 @@ def _bot_id(env: dict[str, str]) -> str:
         return ""
 
 
+def wecom_bot_user(servers: Mapping[str, Any], bot_id: str, skip: str) -> str:
+    """The name of an entry in *servers* other than *skip* that signs in as WeCom
+    *bot_id* (a ``secret://`` reference is read), or ``""``. Blocking."""
+    for name, raw in sorted(servers.items()):
+        # A hand-written entry with no channel_type runs as its name says (parse_server).
+        if name == skip or not isinstance(raw, dict) or raw.get("channel_type", name) != "wecom":
+            continue
+        env = raw.get("env")
+        if (
+            isinstance(env, dict)
+            and bot_id
+            and _bot_id({str(k): str(v) for k, v in env.items()}) == bot_id
+        ):
+            return str(name)
+    return ""
+
+
 def held_back(
     specs: Collection[ServerSpec],
     on: frozenset[str],
     host_preview: str,
     orch: Any,
-    running: Collection[str] = (),
+    running: Mapping[str, ServerSpec] | None = None,
 ) -> dict[str, str]:
     """``{entry name: why}`` for each of *specs* the host does not start now. Blocking.
 
-    Of two entries on one WeCom AI bot, the one in *running* keeps it, so a save never
-    takes the bot from the Bot that has it; else the first by name.
+    A WeCom AI bot belongs to the entry *running* (``{name: the spec it runs}``) has on
+    that bot id now, so a save never takes it from the Bot that has it, even when the
+    saved entry runs too, on another bot. Name order decides only when neither runs on it.
     shortcut: a restart forgets who ran, so name order decides then; keep a record of
     the owner if that ever matters."""
     builtin_bot = str(getattr(orch, "_wecom_bot_id", "") or "")
@@ -78,9 +96,15 @@ def held_back(
     held: dict[str, str] = {}
     #: WeCom bot id -> the entry that runs it: one connection per AI bot.
     taken: dict[str, str] = {}
-    for spec in sorted(specs, key=lambda s: (s.name not in running, s.name)):
+    owners: dict[str, str] = {}
+    for name, ran in sorted((running or {}).items()):
+        ran_id = _bot_id(ran.env) if ran.policy_member == "wecom" else ""
+        if ran_id:
+            owners.setdefault(ran_id, name)
+    ids = {s.name: _bot_id(s.env) if s.policy_member == "wecom" else "" for s in specs}
+    for spec in sorted(specs, key=lambda s: (owners.get(ids[s.name]) != s.name, s.name)):
         member = spec.policy_member
-        bot_id = _bot_id(spec.env) if member == "wecom" else ""
+        bot_id = ids[spec.name]
         if preview_for(member, host_preview) not in on:
             held[spec.name] = PREVIEW_OFF
         elif member == "wecom" and bot_id and bot_id in taken:

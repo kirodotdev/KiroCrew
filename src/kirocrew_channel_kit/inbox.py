@@ -224,6 +224,19 @@ class Inbox:
             "cursor": str(u["update_id"]),
         }
 
+    def lift_above(self, floor: int) -> None:
+        """Give each pending event a cursor above *floor*, in order, when one is not:
+        a caller whose cursor another range of ids moved to *floor* then reads them
+        instead of acking them unseen. Ids stay above every one handed out before."""
+        if not self.events or min(int(e["cursor"]) for e in self.events) > floor:
+            return
+        base = max(self.fetched, floor)
+        for n, event in enumerate(self.events, 1):
+            event["cursor"] = str(base + n)
+        self.fetched = base + len(self.events)
+        self.acked = {}
+        self._save()
+
     def ack(self, bot: str, cursor: int) -> None:
         """*bot* has every event up to *cursor*; drop what no bot still needs."""
         if cursor <= self.acked.get(bot, 0):

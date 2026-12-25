@@ -220,13 +220,15 @@ def _mutate_entry(
     cfg: KiroCrewConfig,
     *,
     creating: bool,
+    wecom_bot_id: str = "",
 ):
     """The ``update_config_locked`` mutation that sets (*build*) or drops *server*.
 
     *build* gets the entry being edited (``None`` on a create) and returns the new
     one, so a kept token's reference is read under the config lock. Refuses
     (``ChannelRequestError``) to touch an entry the Bots page did not write, and a
-    create over an existing entry of that name.
+    create over an existing entry of that name, and (*wecom_bot_id*) a WeCom Bot ID
+    another entry signs in as, against the entries as they are under the lock.
     """
 
     def mutate(data: dict) -> dict:
@@ -254,6 +256,14 @@ def _mutate_entry(
                     "this Bot already has this connection" if creating else "no such connection",
                 )
             servers[server] = build(current)
+            if wecom_bot_id:
+                from kiro_crew.channel_host.app_previews import SAME_BOT_TWICE, wecom_bot_user
+
+                if wecom_bot_user(servers, wecom_bot_id, server):
+                    # One WeCom AI bot, one Bot.
+                    raise bot_channels.ChannelRequestError(
+                        SAME_BOT_TWICE, "another Bot's WeCom connection uses this WeCom AI bot"
+                    )
             # Asked under the config lock, against the other Bots' entries as they
             # are now. The host asks again at its start: this is only the early word.
             from kiro_crew.channel_host.boot import config_applied, config_shared
@@ -369,6 +379,9 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
         server = bot_channels.server_name(kind, slug)
     except bot_channels.ChannelRequestError as exc:
         return _refuse(exc.code, str(exc))
+    # Asked under the config lock (``_mutate_entry``); the tokens stored for it are
+    # dropped again when it is refused.
+    typed_bot_id = str(parsed["tokens"].get("bot_id") or "") if kind == "wecom" else ""
     ct = bot_channels.channel_type(kind)
     rev = secrets_mod.token_hex(6)
     now = time.time()
@@ -395,7 +408,9 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
             kind, slug, bot, parsed, now=now, rev=rev, current=current, relay=relay
         )
 
-    failed = await _write_config(_mutate_entry(server, build, cfg, creating=creating))
+    failed = await _write_config(
+        _mutate_entry(server, build, cfg, creating=creating, wecom_bot_id=typed_bot_id)
+    )
     if failed is not None:
         await _drop_unpublished(vault, set(fresh.values()))
         return failed

@@ -55,6 +55,12 @@ class FakeWeCom:
         self.refuse: dict[str, int] = {}
         #: While set, every new connection is refused, as an outage would.
         self.down = False
+        #: The (bot id, secret) pairs a subscribe is accepted for.
+        self.accept = {(BOT_ID, SECRET)}
+        #: While cleared, a subscribe is never answered: the socket is closed instead.
+        self.ack_subscribe = True
+        #: While set, a subscribe is neither answered nor closed.
+        self.hang = False
         self._runner: web.AppRunner | None = None
         self.port = 0
 
@@ -117,8 +123,12 @@ class FakeWeCom:
             self.frames.append(frame)
             cmd, rid = frame.get("cmd"), frame["headers"]["req_id"]
             body = frame.get("body") or {}
+            if cmd == "aibot_subscribe" and not self.ack_subscribe:
+                break
+            if cmd == "aibot_subscribe" and self.hang:
+                continue
             if cmd == "aibot_subscribe":
-                ok = body == {"bot_id": BOT_ID, "secret": SECRET}
+                ok = (body.get("bot_id"), body.get("secret")) in self.accept
                 await self._ack(ws, rid, 0 if ok else 40058)
                 if ok:
                     self.ws = ws

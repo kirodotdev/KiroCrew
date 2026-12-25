@@ -429,6 +429,16 @@ class TestSubscribeAck:
         assert "credentials" in events[0][1]
 
     @pytest.mark.asyncio
+    async def test_a_rejection_after_a_network_failure_is_still_reported(self) -> None:
+        # No healthy report comes between them now, so the dedupe must not hide it.
+        c = _client()
+        events: list[tuple[bool, str]] = []
+        c.on_status = lambda healthy, reason: events.append((healthy, reason))
+        c._notify_status(False, "connect failed")
+        await c._handle_message(_ack(_SUBSCRIBE_REQ_PREFIX + "abc", 40001))
+        assert events[-1][0] is False and "credentials" in events[-1][1]
+
+    @pytest.mark.asyncio
     async def test_no_vendor_errcode_or_errmsg_reaches_the_log_or_the_badge(self) -> None:
         # Same posture the reply ACK keeps: errmsg can echo the rejected payload,
         # so neither value is logged nor surfaced on the settings badge.
@@ -453,12 +463,13 @@ class TestSubscribeAck:
         assert all("40001" not in r and secret not in r for _, r in events)
 
     @pytest.mark.asyncio
-    async def test_an_accepted_subscribe_reports_nothing(self) -> None:
+    async def test_an_accepted_subscribe_reports_healthy(self) -> None:
+        # Healthy only once WeCom says the subscribe is accepted, not when it is sent.
         c = _client()
         events: list[tuple[bool, str]] = []
         c.on_status = lambda healthy, reason: events.append((healthy, reason))
         await c._handle_message(_ack(_SUBSCRIBE_REQ_PREFIX + "abc", 0))
-        assert events == []
+        assert events == [(True, "")]
 
     @pytest.mark.asyncio
     async def test_a_subscribe_ack_never_marks_a_stream_dead(self) -> None:

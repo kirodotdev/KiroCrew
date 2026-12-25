@@ -765,6 +765,34 @@ class TestRoute:
         apply.assert_awaited_once_with(("slack-momo",))
 
     @pytest.mark.asyncio
+    async def test_a_wecom_save_on_a_bot_id_another_entry_uses_is_refused(self):
+        from kiro_crew.dashboard.handlers import bot_channels as route
+
+        with (
+            _Patched(),
+            patch.object(route, "_preview_on", return_value=True),
+            patch(
+                "kiro_crew.channel_host.app_previews.wecom_bot_user", return_value="wecom-other"
+            ) as users,
+        ):
+            async with TestClient(TestServer(_app())) as client:
+                put = await client.put(
+                    f"/api/members/{MOMO}/channels/wecom",
+                    json={
+                        "member": MOMO,
+                        "create": True,
+                        "tokens": {"bot_id": "aib-1", "secret": "s3cret"},
+                        "allow_senders": ["zhangsan"],
+                    },
+                )
+                body = await put.json()
+        assert put.status == 409, body
+        assert body["code"] == "same_bot_twice"
+        assert users.call_args.args[1:] == ("aib-1", "wecom-momo")
+        # Refused before a token or an entry is written.
+        assert _Vault.store == {} and not config_path().exists()
+
+    @pytest.mark.asyncio
     async def test_a_bot_on_a_harness_without_the_tools_cannot_connect(self):
         with (
             _Patched(),

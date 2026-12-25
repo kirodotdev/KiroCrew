@@ -61,7 +61,7 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   `allowed_bot_ids` pins the bots the server may sign in as.
 - **Files.** An allowed sender's file is fetched and decrypted as its message
   arrives (WeCom's link lives about 5 minutes; a Bot is often busy longer) into the
-  server's own store (`kirocrew_channel_wecom/store.py`, `<state>/media/`, named by
+  server's own store (`kirocrew_channel_wecom/store.py`, `<state>/bots/<bot id>/media/`, named by
   a hash of the id): each file at most `CHANNEL_FILE_MAX_BYTES`, the store at most
   `WECOM_MEDIA_TOTAL_MAX_BYTES` (500 MB), each deleted 24 hours after it arrived
   (the tool's help says so). The fetch is the built-in `download_media`: https on
@@ -82,6 +82,13 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
 - **Proxy.** The host hands the WeCom server (and no other) the gateway's
   `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` (`host._PROXY_MEMBERS`),
   which the built-in client and the file fetch read.
+- **Healthy.** The client reports healthy only when WeCom accepts the subscribe
+  (`WeComClient._handle_subscribe_ack`), not when it sends it, so a socket WeCom
+  closes before answering keeps the outage timer running; the timer also runs from
+  the start, so a first connection that never signs in reads "cannot reach" after
+  a minute. Reports are deduped by kind (`_status_kind`: healthy, credentials,
+  kicked, down), so a refused Secret after a network failure is still reported.
+  The built-in WeCom channel's badge follows the same answers.
 - **Takeover.** WeCom keeps one connection per bot; a new one gets the bot and the
   old one is told `disconnected_event`. The client then stops for good and the
   server writes `status.json` (`{"state": "taken_over"}`) in its state folder; the
@@ -96,10 +103,25 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
 - **One WeCom AI bot, one connection.** `channel_host/app_previews.held_back` does not
   start a WeCom entry whose Bot ID (a `secret://` reference is read) the built-in
   WeCom runs on while it is enabled (`builtin_same_bot`), or that another Bot's
-  WeCom entry already uses (`same_bot_twice`: the running entry keeps the bot, so a
-  save never takes it from the Bot that has it; else the first name); WeCom entries are
+  WeCom entry already uses (`same_bot_twice`: the bot belongs to the entry that runs
+  on that bot id now, even when the saved entry runs too, on another bot; name
+  order only when neither runs on it); WeCom entries are
   never run as one server (`grouping.NEVER_GROUPED`), in every Slack transport.
   The Bots page row says which, and what to do; a restart of a held row answers 409.
+  A save that types a Bot ID another WeCom entry uses (`app_previews.wecom_bot_user`,
+  references read; an entry with no `channel_type` counts by its name) is refused
+  under the config lock, against the entries as they are then, 409
+  `same_bot_twice`; the tokens it stored are dropped again.
+- **State per bot id.** What a connection keeps belongs to its WeCom bot id, not to
+  its entry name: the inbox and the file store sit in `<state>/bots/<sha256 of the
+  bot id, 16 hex>/` (`server.account_dir`). A new bot id starts empty; a new Secret
+  for the same id keeps everything. Event ids keep rising across the entry's bot-id
+  folders (`_highest_id`), so the host's cursor, which is the entry's, hides none;
+  back on a bot id, what it still holds gets ids above the others' (`Inbox.lift_above`),
+  so it is read, never acked unseen. Each sweep (at start and hourly) also expires
+  the files past their 24 hours in every other bot-id folder beside it
+  (`_expire_others`, `MediaStore.expire`, which touches nothing a live writer
+  stages), so a replaced bot's or a deleted connection's files go too.
   The server itself refuses to start an entry with more than one Bot: one Bot's named
   sender would reach the other through its `*`.
 - **Approvals.** On the dashboard card only; WeCom gets no card.

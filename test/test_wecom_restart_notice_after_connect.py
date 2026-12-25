@@ -179,6 +179,10 @@ async def test_a_spooled_wecom_message_is_noticed_once_the_connection_is_up(
                 break
             frame = json.loads(msg.data)
             frames.append(frame)
+            # WeCom answers the subscribe; the client is healthy only once it does.
+            if frame.get("cmd") == "aibot_subscribe":
+                await ws.send_json({"headers": frame["headers"], "errcode": 0, "errmsg": "ok"})
+                continue
             if frame.get("cmd") == "aibot_send_msg":
                 notice_seen.set()
                 await ws.send_json({"headers": frame["headers"], "errcode": 0, "errmsg": "ok"})
@@ -263,7 +267,11 @@ async def test_a_healthy_connection_that_cannot_notice_starts_no_extra_pass(
             msg = await ws.receive()
             if msg.type != aiohttp.WSMsgType.TEXT:
                 break
-            frames.append(json.loads(msg.data))
+            frame = json.loads(msg.data)
+            frames.append(frame)
+            # WeCom answers the subscribe; the client is healthy only once it does.
+            if frame.get("cmd") == "aibot_subscribe":
+                await ws.send_json({"headers": frame["headers"], "errcode": 0, "errmsg": "ok"})
         return ws
 
     app = web.Application()
@@ -375,6 +383,10 @@ async def _held_server(
                 break
             frame = json.loads(msg.data)
             frames.append(frame)
+            # WeCom answers the subscribe; the client is healthy only once it does.
+            if frame.get("cmd") == "aibot_subscribe":
+                await ws.send_json({"headers": frame["headers"], "errcode": 0, "errmsg": "ok"})
+                continue
             if frame.get("cmd") == "aibot_send_msg":
                 await ws.send_json({"headers": frame["headers"], "errcode": 0, "errmsg": "ok"})
         return ws
@@ -531,6 +543,10 @@ async def test_a_clean_close_while_the_notice_is_unacknowledged_is_retried(
                 break
             frame = json.loads(msg.data)
             frames.append(frame)
+            # WeCom answers the subscribe; the client is healthy only once it does.
+            if frame.get("cmd") == "aibot_subscribe":
+                await ws.send_json({"headers": frame["headers"], "errcode": 0, "errmsg": "ok"})
+                continue
             if frame.get("cmd") != "aibot_send_msg":
                 continue
             if first:
@@ -596,8 +612,10 @@ async def test_failed_reconnects_after_a_clean_close_show_their_real_error(
             return web.Response(status=403, text="forbidden")
         ws = web.WebSocketResponse()
         await ws.prepare(request)
-        msg = await ws.receive()  # the subscribe frame, then a clean close
+        msg = await ws.receive()  # the subscribe frame, accepted, then a clean close
         assert msg.type == aiohttp.WSMsgType.TEXT
+        frame = json.loads(msg.data)
+        await ws.send_json({"headers": frame["headers"], "errcode": 0, "errmsg": "ok"})
         await ws.close()
         return ws
 

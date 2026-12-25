@@ -112,6 +112,7 @@ function saveErrorText(e: unknown, t: TFn, name: string, form?: ChannelForm): st
     return t('pages.membersPage.bot_channels_no_tools', { name, harness: refusedHarness(e) })
   }
   if (code === 'relay_needs_channel') return t('pages.membersPage.bot_channels_err_relay_channel')
+  if (code === 'same_bot_twice') return t('pages.membersPage.bot_channels_status_same_bot_twice')
   // Saved, but the running host did not take it: a retry cannot help, a restart does.
   if (code === 'not_applied') return t('pages.membersPage.bot_channels_restart_caption')
   if (code.endsWith('bot_token')) return t('pages.membersPage.bot_channels_err_bot_token')

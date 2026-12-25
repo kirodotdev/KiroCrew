@@ -88,6 +88,15 @@ class MediaStore:
         with self._lock:
             self._sweep()
 
+    def expire(self) -> None:
+        """Delete only the files past *keep_s*, with their records: safe on a folder
+        another process may be writing, since nothing it is staging is touched."""
+        with self._lock:
+            cutoff = self.now() - self.keep_s
+            for path, meta in self._metas():
+                if float(meta.get("at") or 0) < cutoff:
+                    self._drop(path.stem)
+
     def _sweep(self) -> None:
         cutoff = self.now() - self.keep_s
         recorded = set()
