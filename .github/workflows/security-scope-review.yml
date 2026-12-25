@@ -76,10 +76,12 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
       && github.actor != 'dependabot[bot]'
-    # On the label alongside `validate` and `publish`, the lane's other jobs that
-    # hold no credential. Label rather than `group:` for the reason `generate`
-    # gives.
-    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # The CodeBuild fleet for an admitted actor's `opened`/`synchronize` run, on
+    # ci.yml's actor, event and fork policy; every other run keeps the group
+    # label (label rather than `group:` for the reason `generate` gives). This job
+    # checks out the base and runs only its builder, and the head arrives as
+    # objects it never executes.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     permissions:
       contents: read
     continue-on-error: true
@@ -468,7 +470,7 @@ jobs:
             echo "active=true" >> "$GITHUB_OUTPUT"
             echo "actor=$actor" >> "$GITHUB_OUTPUT"
             # Line 3 of the record names an agent sign-off and the person it acted for.
-            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+) grant=([^ ]+) -->$/Agent sign-off on behalf of @\1/p')"
+            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+)( grant=[^ ]+)? -->$/Agent sign-off on behalf of @\1/p')"
             echo "by=${by:-Human judgment by @$actor}" >> "$GITHUB_OUTPUT"
             echo "source=$source" >> "$GITHUB_OUTPUT"
           else
@@ -906,13 +908,20 @@ jobs:
       always()
       && needs.generate.outputs.in_scope == 'true'
       && needs.generate.outputs.override != 'true'
-    # Keeps its `_PERMANENT_EXCEPTIONS` entry: this change does not argue this
-    # job onto the CodeBuild fleet, and the larger-runner group is not the
-    # fleet. Label rather than `group:` for the reason `generate` gives.
-    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # The CodeBuild fleet for an admitted actor's `opened`/`synchronize` run, on
+    # ci.yml's actor, event and fork policy; every other run keeps the group
+    # label (label rather than `group:` for the reason `generate` gives). A fleet
+    # container can reach its CodeBuild project's service role, which the
+    # permissions below do not cover. ci.yml's `backend-test` already runs this
+    # same head on that fleet under this same admission, so the route gives the
+    # pull request's code nothing it does not already have. The Python seed the
+    # other fleet jobs carry is left out here: this checkout is the MERGE ref, so
+    # a local action would be the change under review running ahead of the
+    # base-owned redactor this job stages.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     # `contents: read` and NOTHING else. This job can execute the pull request's own
-    # harness, so it must hold nothing worth reaching: no `id-token`, so no AWS
-    # assume is even possible here, and no scope that could post or patch this
+    # harness, so its token must be worth nothing: no `id-token`, so the Bedrock
+    # role cannot be assumed here, and no scope that could post or patch this
     # lane's verdict.
     permissions:
       contents: read
@@ -1413,14 +1422,17 @@ jobs:
     if: needs.validate.outputs.adjudicate == 'true'
     # Keep `matrix.os` stable: the job name above uses it and so do the per-leg
     # artifact names, so neither the rendered check names nor the fold's report
-    # lookup change. In THIS repository the Linux and Windows legs take the
+    # lookup change. The Linux and Windows legs of an admitted actor's
+    # `opened`/`synchronize` run take the CodeBuild fleet, on the policy and with
+    # the exposure `validate` describes. Every other run in THIS repository keeps the
     # `kirocrew-linux-4-core` / `kirocrew-windows-4-core` larger-runner labels
     # instead of the shared standard pool; the macOS leg stays hosted. Label
-    # rather than `group:` for the reason `generate` gives. The same expression
-    # `fork-security-scope-review.yml`'s `adjudicate` already carries.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
-    # Runs the pull request's OWN classifier at both refs, so it gets the floor: no
-    # id-token, no write scope. Nothing here is worth stealing.
+    # rather than `group:` for the reason `generate` gives. The expression after
+    # the fleet's is the one `fork-security-scope-review.yml`'s `adjudicate`
+    # carries: fork work never reaches the fleet.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && (matrix.os == 'ubuntu-latest' && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || matrix.os == 'windows-latest' && format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', github.run_id, github.run_attempt)) || matrix.os == 'ubuntu-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest') || matrix.os == 'windows-latest' && (github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-windows-4-core' || 'windows-latest') || matrix.os }}
+    # Runs the pull request's OWN classifier at both refs, so its token gets the
+    # floor: no id-token, no write scope.
     permissions:
       contents: read
     # A full-history checkout on the runner fleet can take most of fifteen
@@ -1460,6 +1472,12 @@ jobs:
           # every historical blob up front.
           filter: blob:none
           persist-credentials: false
+
+      # On the fleet's Windows image: native Git Bash on PATH for the bash steps.
+      # The action comes from the BASE checkout above. A base older than the action
+      # has no copy, and the image's own PATH order then picks the shell.
+      - uses: ./.github/actions/setup-windows-tests
+        if: runner.os == 'Windows' && hashFiles('.github/actions/setup-windows-tests/action.yml') != ''
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:

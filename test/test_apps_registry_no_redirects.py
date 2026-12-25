@@ -626,6 +626,7 @@ def test_the_registry_git_is_the_one_on_path_and_none_refuses(monkeypatch):
     monkeypatch.setattr(checkout.shutil, "which", lambda name: "/opt/scoop/git")
     assert _trusted_git() == os.path.abspath("/opt/scoop/git")
     monkeypatch.setattr(checkout.shutil, "which", lambda name: None)
+    monkeypatch.setattr(checkout, "per_user_git", lambda: None)
     assert _trusted_git() == ""
 
 

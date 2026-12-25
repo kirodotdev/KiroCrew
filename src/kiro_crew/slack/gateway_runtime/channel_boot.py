@@ -448,6 +448,11 @@ async def _start_channel_transports(
     from kiro_crew.channel_host.auto_boot import start_auto_events
 
     await start_auto_events(self)
+    # Durable inboxes (``channel_servers.inboxes``): with none, nothing is imported.
+    if self._cfg.channel_servers.inboxes:
+        from kiro_crew.channel_host.inbox_worker import start_inboxes
+
+        start_inboxes(self, self._cfg.channel_servers.inboxes)
     # Tell the sender of whatever the SHUTDOWN GATE refused on the way down
     # that it was never processed. Ordered AFTER the transports
     # because the notice is sent through the channel that received the

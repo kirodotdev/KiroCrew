@@ -301,6 +301,7 @@ async def test_recheck_records_setup_after_configure_then_install(
         audit_writer=lambda *_args, **_kwargs: None,
     )
     installed = False
+    monkeypatch.setattr("kiro_crew.env_windows_path.persisted_path_additions", lambda: ())
     monkeypatch.setattr(sandbox, "detect_backend", lambda: "bwrap")
     monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "standard")
     monkeypatch.setattr(sandbox, "credential_mask_applies", lambda _mode: True)

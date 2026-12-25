@@ -48,11 +48,14 @@ sessions it closes and the ones it counts come from the same slot table; with
 ``close_only`` it closes them and deletes no folder. Only the person's browser may
 send ``close``: an internal-secret caller is refused 403 ``close_forbidden`` and
 closes a session through ``DELETE /api/chat/slots/{slot}`` and its fences instead,
-a dashboard session that is not the owner's (a channel allowlist link) gets 403
-``owner_only`` from ``require_owner_for_dashboard_caller`` as on that route,
 and a root inside a Bot's home refuses ``close`` with 409 ``bot_home_tree``. A root inside a Bot's home
 removes nothing: closing that tree's sessions would end the Bot's work, so every
 folder there stays.
+
+A dashboard session that is not the owner's (a channel allowlist link) gets 403
+``owner_only`` from ``require_owner_for_dashboard_caller`` on every call, the
+dry run included, as on ``DELETE /api/chat/folders/{id}``: the folders are the
+owner's, and the dry run lists their ids. A Shared Crew teammate passes.
 """
 
 from __future__ import annotations
@@ -455,7 +458,8 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
     Person only, like the single-folder delete: an app or crew member is
     refused, because the emptiness of a folder cannot be checked in the same
     lock as the session archive, and the person is the one who can see the
-    preview before confirming.
+    preview before confirming. A dashboard session that is not the owner's is
+    refused every call, the dry run included (see the module docstring).
     """
     state: DashboardState = request.app["state"]
     if (refusal := _refuse_unattributable_caller(state, request)) is not None:
@@ -466,6 +470,13 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
     member = str(request.get(MEMBER_CHAT_PRINCIPAL_KEY) or "")
     if member:
         return _refusal(member, "cleanup")
+    # A dashboard session that is not the owner's (a channel allowlist link)
+    # carries the same empty app claim as the owner's, so neither refusal above
+    # stops it. The folders are the owner's: it deletes none and closes no
+    # session, and the dry run is refused too, because it lists their ids.
+    denied = await require_owner_for_dashboard_caller(request, "chat.folder_cleanup")
+    if denied is not None:
+        return denied
     body, body_err = await read_bounded_json(request, allow_absent=True)
     if body_err is not None:
         return body_err
@@ -517,13 +528,6 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
             {"error": "only the person can close sessions here", "code": "close_forbidden"},
             status=403,
         )
-    if close_only or to_close:
-        # A non-owner dashboard session (a channel allowlist link) carries the same
-        # empty app claim as the owner's, so the browser check above admits it. It
-        # may not close the owner's sessions, as on DELETE /api/chat/slots/{slot}.
-        denied = await require_owner_for_dashboard_caller(request, "chat.folder_cleanup_close")
-        if denied is not None:
-            return denied
     if (close_only or to_close) and root in mate_home_subtree_ids(state._folders):
         # Closing a tree inside a Bot's home would end the Bot's work, and that tree
         # removes no folder either (see the module docstring).

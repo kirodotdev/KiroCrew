@@ -37,10 +37,12 @@ from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
+from kiro_crew.messaging.dispatch import guest_allocation_kwargs, is_guest_session_key
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
 from kiro_crew.requested_start_agent import requested_start_agent
+from kiro_crew.session_compaction_methods import configured_rotation_method
 from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
 
 if TYPE_CHECKING:
@@ -120,6 +122,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.regenerate_swap import rows_before_regenerate_target
     from kiro_crew.dashboard.chat_turn.slash_commands import _refuse_blocked_slash
     from kiro_crew.dashboard.chat_turn.tool_approval import _persistable_session_policy
+    from kiro_crew.dashboard.chat_turn.turn_admission_rotation import _rotation_method_for_session
     from kiro_crew.dashboard.chat_turn.turn_context import (
         _dm_member_binding_changed,
         _message_rewritten_before_build,
@@ -131,12 +134,12 @@ if TYPE_CHECKING:
         _begin_local_turn_marker,
         _local_turn_generation_for,
     )
+    from kiro_crew.dashboard.chat_turn.turn_project_fallback import _fallback_turn_project
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
         _notice_segment_cut,
         _steer_segment_cut,
     )
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (
-        _fallback_turn_project,
         _notice_seed_declined,
         _notice_steer_upgrade,
         _prepare_spec_hooks,
@@ -634,6 +637,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         if slot.memory_store or isinstance(exc, UnknownMemoryStore):
             raise _MemoryUnavailable(f"memory_unavailable: {exc}") from exc
 
+    # Read once for the turn's mid-turn compaction notice, then narrow it after
+    # the session claim to the sessions the coordinator would rotate
+    # (``_rotation_method_for_session``).
+    turn._rotation_method = configured_rotation_method(loaded_cfg)
+
     _require_current_binding(turn)
     if (
         bindings is not None
@@ -999,6 +1007,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # An app-owned kiro-cli turn asks kiro-cli for the app's launch copy;
         # the session keeps the agent's own name as its identity.
         _allocation_kwargs["app_launch_agent"] = _app_launch_agent
+    _guest_kwargs = await guest_allocation_kwargs(session_key, _allocation_kwargs["agent"])
+    _allocation_kwargs.update(_guest_kwargs)
+    turn._guest_session = is_guest_session_key(session_key)
     turn._allocation_kwargs = _allocation_kwargs
 
     # The switch lock is held for the COLD START only: the window it
@@ -1160,8 +1171,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # pick made while this reply runs applies from the next turn), so the
     # rest of the turn reads this snapshot, not the live field: the prompt
     # context, the activity record and the crew log must describe the same
-    # directory kiro-cli is running in.
-    _turn_project = selected_binding[1] or ""
+    # directory kiro-cli is running in. A guest's own session runs in none.
+    _turn_project = "" if _guest_kwargs else selected_binding[1] or ""
     turn._turn_project = _turn_project
     # Published for the summary, so a reload mid-reply names this directory
     # rather than the chip's live pick.
@@ -1202,6 +1213,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         turn.resumed = resumed
         turn._slim_resume_pending = bool(is_new and resumed)
         turn.client = client
+        # Inside the release guard: the claimed lease is let go if this read raises.
+        turn._rotation_method = _rotation_method_for_session(turn, turn._rotation_method)
     except BaseException:
         state.sessions.release(session_key)
         raise

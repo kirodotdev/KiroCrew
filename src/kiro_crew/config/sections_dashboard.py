@@ -87,6 +87,14 @@ FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
 #: ``permissions.crewApi`` gets no grant, so it changes nothing for one).
 FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
 
+#: Feature previews that read as off while a config layer cannot be read, since it may
+#: hold the owner's ``false`` (``edition_locks.effective_previews``): each default-on one,
+#: and ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer.
+FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG: tuple[str, ...] = (
+    *FEATURE_PREVIEW_DEFAULT_ON,
+    "ask_kiro_crew",
+)
+
 
 def previews_replacing_non_object(previews: dict) -> dict:
     """*previews* as it replaces a stored ``dashboard.feature_previews`` that is not an object.
@@ -147,6 +155,12 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: dashboard.handlers.computer_use_desktop_agent refuses a new
+    # ask while it is off, and its State tells the desktop app whether to offer the panel.
+    "ask_kiro_crew",
+    # Has server behavior: dashboard.handlers.automations answers GET /api/automations
+    # (the read-only Automations tab of Customize) only while it is on.
+    "automations",
     # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
     # background compaction for KAS dashboard chats (not cron) and stops Crew's own
     # threshold compaction on them.
@@ -167,6 +181,7 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_oauth",
     "crew_reply_status",
     "explore",
+    "first_run_cards",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
     # installed App's Crew API grant: making it, its token exchange and every use of its
@@ -189,13 +204,6 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
-    # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
-    # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
-    "usage_limit_windows",
-    # Has server behavior: kiro_crew.usage_limit_pause.usage_limit_pause_on makes a
-    # spent usage limit that names its reset hold sub-agents, crons and background
-    # passes until then.
-    "usage_limit_pause",
     "visual_refresh",
     "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
@@ -433,10 +441,9 @@ class DashboardConfig:
             "Session-less internal calls",
             "What the gateway does with an internal call that names no session and comes "
             "from a process it cannot place outside the agent sandbox. 'log' admits it and "
-            "writes a security log row (one per caller and path every 10 minutes; an "
-            "'unchecked' row means the check was skipped while busy, so that caller is "
-            "not yet shown clear); "
-            "'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of "
+            "writes a security log row (one per caller and path every 10 minutes); "
+            "'enforce' refuses it. A caller whose process cannot be identified at all is "
+            "refused in both. Stays 'log' until the log shows no Kiro Crew tool of "
             "this shape. Takes effect on the next call; no restart.",
             enum=["log", "enforce"],
         ),
@@ -608,9 +615,10 @@ class DashboardConfig:
             "Refresh Auto Titles",
             "Re-examine a session's auto-generated title as the conversation "
             "goes on, on the schedule set by title_refresh_every_turns. Off keeps "
-            "the first auto title: the only refresh left is the one after the "
-            "first turn for a title that began as a bare link, a ticket key or "
-            "the truncated first message. Takes effect on the next turn; no restart.",
+            "the first auto title: the only refresh left is one for a title that "
+            "began as a bare link, a ticket key or the truncated first message. It "
+            "comes after the first turn, or after a later one when the model found "
+            "no topic in the first. Takes effect on the next turn; no restart.",
         ),
     )
     title_refresh_every_turns: int = field(
@@ -719,13 +727,14 @@ class DashboardConfig:
             "Seconds the gateway's event loop may go silent before it dumps all "
             "thread stacks and exits. Leave unset for the automatic default: "
             "25 seconds for desktop/foreground launches and 90 seconds for a "
-            "managed systemd/launchd service. An explicit value overrides both. "
+            "managed systemd/launchd service, a pod, or a gateway whose own "
+            "supervisor sets KIROCREW_SUPERVISED=1. An explicit value overrides the "
+            "automatic choice. "
             "Raise it on a host that does heavy subprocess work (long builds, "
             "test suites, many child reaps), which can wedge the loop briefly "
-            "without being genuinely dead. Clamped to 10s..300s. The desktop app's "
-            "liveness probe kills after about a minute independently, so a value "
-            "above that only takes effect for a headless gateway — the desktop "
-            "probe wins first and the stack dump is lost.",
+            "without being genuinely dead. Clamped to 10s..300s. The desktop app "
+            "waits up to about five minutes before it restarts a silent gateway "
+            "(about one minute on a Windows source install).",
             restart=True,
         ),
     )
@@ -782,11 +791,11 @@ class DashboardConfig:
         default=ALL_CHATS_OFF,
         metadata=_meta(
             "All chats mode",
-            "The approval mode the chat picker's All chats pill turned on, or 'off'. "
-            "Pressing a mode's pill puts every open chat you drive on it, a mode you "
-            "picked in a chat included, and plain chats you start from the dashboard "
-            "open on it; pressing the lit pill again turns All chats off, so new chats "
-            "open on Normal and open chats keep the mode they have. 'normal' asks "
+            "The approval mode plain chats you start from the dashboard open on, set in "
+            "Settings > Chat > Sessions > Default Approval Mode; 'off' opens them on "
+            "Normal. Choosing it changes no open chat; 'Apply to open chats' switched on then puts "
+            "every open chat you drive on it, a mode you picked in a chat included. "
+            "'normal' asks "
             "before each tool; 'trust_reads' runs read-only tools and read-only shell "
             "commands without asking; 'approve_for_me' lets the engine approve the "
             "calls it judges safe, where the chat can hold it, and is 'normal' "
@@ -1358,6 +1367,16 @@ class DashboardConfig:
             "effect on the next return; no restart.",
         ),
     )
+    smart_notification: bool = field(
+        default=False,
+        metadata=_meta(
+            "Smart notification",
+            "When it is on, notifications that need nothing from you are no longer "
+            "shown, make no sound, banner or push and are not forwarded to a chat app; "
+            "the bell lists what waits on you and you answer it there. They are still stored, so "
+            "turning it off shows them again. Read at each delivery; no restart.",
+        ),
+    )
     show_unread_dot: bool = field(
         default=True,
         metadata=_meta(
@@ -1383,6 +1402,19 @@ class DashboardConfig:
             "Open the Command Bar launcher on the quick-search shortcut (Cmd+K or "
             "Ctrl+K). Off opens the search palette instead, which also searches "
             "knowledge, skills and prompts.",
+        ),
+    )
+    # Off by default: focus mode starts off on every page load, as it always has.
+    # On, the dashboard opens in focus mode where focus mode is offered (a
+    # desktop-size window that is not a touch screen). Read once per page load.
+    focus_mode_default: bool = field(
+        default=False,
+        metadata=_meta(
+            "Start in focus mode",
+            "Open the dashboard in focus mode, with the top bar and nav rail "
+            "hidden until you move the pointer to the window edge. The shortcut "
+            "and the top bar button still turn it off until the next reload. "
+            "This setting does not apply on a phone or a touch screen.",
         ),
     )
     channels_enabled: bool = field(
@@ -1445,7 +1477,8 @@ class DashboardConfig:
             "'active-then-date' with running sessions first and then the rest, "
             "'unread-then-date' with unread sessions first and then the rest, each "
             "part by last activity, newest first. A view preference only; pinned "
-            "sessions keep their own order. Stored here (not only in the browser) so "
+            "sessions stay on top and follow the selected sort, keeping their own "
+            "drag order only under 'manual'. Stored here (not only in the browser) so "
             "the choice follows the user across browsers and the desktop app.",
             enum=[
                 "date-desc",

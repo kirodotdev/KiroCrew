@@ -70,7 +70,7 @@ its Bot, its Conductor or the bare `!channel` status line.
 | `!dashboard 2h` | Dashboard link with custom duration (max 20h) |
 | `!title <text>` | Set this thread's title (up to 80 characters) |
 | `!stop` | Force-halt the current agent turn in this thread. Bypasses the per-session semaphore and cancels the active task. See "Emergency Stop" below |
-| `!jobs` / `!jobs stop <id>` / `!jobs stop all` | List this thread's background jobs, stop one, or stop every running one. A command only while the **Kiro Agent background jobs** Feature Preview is on. While it is off, `!jobs` is not a command: it gets the reply any unrecognized `!` command gets from that sender, except in a thread linked to a dashboard chat, where the text goes to that chat the way any other message in the thread does. In a thread linked to a dashboard chat it runs nothing and says the jobs are in that chat's Background tasks panel. A thread whose session started with jobs off gets the same "no background jobs" reply as a thread with none. The people who may send `!stop` may send it, in a channel the channels policy allows |
+| `!jobs` / `!jobs stop <id>` / `!jobs stop all` | List this thread's background jobs, stop one, or stop every running one. It is answered at once, even while a turn runs in the thread, and does not stop that turn; one sent with `!queue`, `!temporary` or `!incognito` waits for the turn, as other commands do. In a thread linked to a dashboard chat it runs nothing and says the jobs are in that chat's Background tasks panel. A thread whose session started with jobs off gets the same "no background jobs" reply as a thread with none. The people who may send `!stop` may send it, in a channel the channels policy allows |
 | `!steer <msg>` | While a reply is running, fold `<msg>` into it now. See "Messages sent while a reply runs" below |
 | `!queue <msg>` | While a reply is running, answer `<msg>` after it finishes |
 
@@ -133,7 +133,9 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
 
 `!trust` puts the thread you type it in on Trust before any tool asks. Its tools
 then run without a prompt; the deny list, sensitive paths and your organization's
-policy still refuse what they refuse. The owner and shared users may use it, in DMs
+policy still refuse what they refuse. A
+[cloud command that cannot be undone](blocked-commands.md#cloud-commands-that-ask-once)
+still asks each time, unless `!yolo` is on. The owner and shared users may use it, in DMs
 and channel threads. `!trust off` turns it off, and `status` in place of `off` shows it.
 
 The grant covers that one thread's session and lasts until `!trust off` or a gateway
@@ -159,7 +161,8 @@ may still run without asking. Set that tab to Normal in its approval picker.
 
 A Slack Code channel has its own setting: use `/kirocrew approval trust` there. A
 Conductor thread has its own too: set it from the conductor's chat in the dashboard.
-With Trust on, a shared user's turn in a Conductor thread asks for no approval.
+With Trust on, a shared user's turn in a Conductor thread asks only for a cloud command
+that cannot be undone, and a yes there covers that one call.
 A thread linked to a dashboard chat follows that
 chat: set Trust in the chat's approval picker. The same holds in every thread of a
 channel that a Channel Bot or Channel Conductor answers: the command turns nothing
@@ -213,7 +216,7 @@ steer, a `!stop` is still settling, the channel is in `review` mode, an earlier
 message is already queued, or the reply ended just as the message arrived. In a
 single-session DM, a message in another thread, or at the root while a thread's
 reply runs, is queued so it is answered where you sent it. A
-`!` command, a message with `!temporary` or `!incognito`, a keyword
+`!` command other than `!stop` and `!jobs`, a message with `!temporary` or `!incognito`, a keyword
 command (`status`, `sessions`, `spawn`, `cron`) and a message a hook answers are
 queued too, so they run as commands after the reply instead of reaching the
 agent as text. If a failed steer into the thread's own session may already have
@@ -623,18 +626,18 @@ The steps below are the manual path.
 1. **Create a Slack app** at https://api.slack.com/apps and enable **Socket Mode**. Generate an app-level token (`xapp-`) with the `connections:write` scope.
 2. **Add a bot user** with these Bot Token Scopes:
    `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
-   `commands`, `files:read`, `files:write`, `groups:history`, `groups:read`,
+   `commands`, `files:read`, `files:write`, `groups:read`,
    `im:history`, `im:read`, `im:write`, `reactions:write`, `users:read`, and
-   `users:read.email`.
-3. **Add User Token Scopes** if the same app supplies a user token to a
-   separately configured Slack MCP/search integration: `channels:history`,
-   `channels:read`, `groups:history`, `groups:read`, `im:history`, `im:read`,
-   `mpim:history`, `mpim:read`, `search:read`, and `users:read`. The gateway
-   does not consume this `xoxp-...` token. **Slack tools for your agents**
-   (`slack.slack_mcp`, below) replaces this list in the generated manifest.
+   `users:read.email`. Add `groups:history` only if the bot should read the
+   private channels it is in: without it an @mention there is still answered,
+   but a thread reply with no @mention is not heard and earlier messages cannot
+   be read.
+3. **No user token scopes.** The gateway uses only the bot token. **Slack tools
+   for your agents** (`slack.slack_mcp`, below) adds the user scopes Slack's MCP
+   server needs.
 4. **Subscribe to bot events**: `message.im`, `message.channels`,
-   `message.groups`, `app_mention`, `app_home_opened`, `file_change`, and
-   `member_joined_channel`. Install or reinstall the app to grant the scopes and
+   `app_mention` and `app_home_opened`, plus `message.groups` if you added
+   `groups:history`. Install or reinstall the app to grant the scopes and
    get the bot token (`xoxb-`).
    When you open the bot's Home tab, Kiro Crew publishes its status page there;
    set `slack.home_tab_builtin` to `false` to keep a Home view you publish
@@ -788,18 +791,18 @@ exactly as with the switch off, and the page says why under the switch.
   says so once.
   It adds the `code_channels:manage`, `chat:write.customize`, `canvases:write`,
   `channels:write.invites`, `groups:write.invites` and `pins:write` scopes (the last
-  lets the work board pin itself in its channel). Your workspace must have
+  lets the work board pin itself in its channel), and `groups:history` with the
+  `message.groups` event, since a code channel can be private. Your workspace must have
   Slack code channels enabled.
 - **Slack tools for your agents** (`slack.slack_mcp`) lets the same Slack app also serve
   Slack's MCP server (`https://mcp.slack.com/mcp`), so each person can connect their agents
   to Slack as themselves. It adds `settings.is_mcp_enabled: true`,
   `oauth_config.pkce_enabled: true` and the redirect URL `http://localhost:48106/callback`,
-  and replaces the manifest's user scopes with the 18 read-only ones Slack's MCP server
+  and the 18 read-only user scopes Slack's MCP server
   needs (`search:read.public`, `.private`, `.mpim`, `.im`, `.files`,
   `.users`; `channels:`, `groups:`, `mpim:` and `im:history` and `:read`; `users:read`,
-  `files:read`, `canvases:read`, `lists:read`), with no write scope. The older
-  `search:read` leaves the manifest; scopes an installed app was already granted stay on
-  it until the app is reinstalled. Off, the manifest is unchanged. The gateway runs
+  `files:read`, `canvases:read`, `lists:read`), with no write scope. Off, the
+  manifest asks for no user scope. The gateway runs
   nothing for it, so the page shows no capability
   line. The page shows the switch only while Connections offers a Slack card (the card
   is what uses these lines; the Connections gallery must be on), or while the switch is
@@ -876,7 +879,8 @@ enabled* (Slack refuses a feature, such as code channels, for this workspace), *
 report the app's scopes: select **Check again** first, and open the update steps with
 **Show update steps** only if it still cannot check and threads show no Stop button). To update:
 copy the manifest, open the app's **App Manifest** page (the panel links it), replace the
-YAML, save, reinstall the app when Slack asks, then select **Check again**: the gateway
+YAML (an app that reads private channels with code channels off: uncomment the
+`groups:history` and `message.groups` lines first, or it loses them), save, reinstall the app when Slack asks, then select **Check again**: the gateway
 picks up the new permissions at once. Slack does not report event subscriptions, so the
 check covers scopes only. It does not report an app's user scopes or settings to the bot
 token either, so the panel lists the Slack tools switch's lines without checking them. If Slack refuses a feature at runtime (`feature_disabled`,

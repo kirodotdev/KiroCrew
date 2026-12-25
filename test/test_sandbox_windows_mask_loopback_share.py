@@ -22,6 +22,7 @@ from kiro_crew.security import paths_resolver
 _NT_OS = SimpleNamespace(path=ntpath, sep="\\")
 #: Stand-ins for this machine's own names and addresses (``paths_resolver._own_share_hosts``).
 _OWN = ("MYHOST", "myhost", "10.1.2.3", "fd00::5", "fd00--5.ipv6-literal.net", "DUNCAN-PC")
+_OWN += ("\u0414\u041e\u041c-PC", "fe80::5", "fe80::5%7")  # non-ASCII letters; a link-local one
 
 
 @pytest.mark.parametrize(
@@ -31,11 +32,14 @@ _OWN = ("MYHOST", "myhost", "10.1.2.3", "fd00::5", "fd00--5.ipv6-literal.net", "
         (r"\\localhost\C$\Users", "your user folder"),
         (r"\\127.0.0.1\c$\Users\alice", "your user folder"),
         (r"\\?\UNC\localhost\C$\Users\alice", "your user folder"),
+        (r"\\[::1]\C$\Users\alice", "your user folder"),
+        (r"\\;LanmanRedirector\localhost\C$\Users\alice", "your user folder"),
         (r"\\localhost\C$\Users\alice\.kiro\crew", "the Kiro Crew data folder"),
         (r"\\localhost\C$\kc\checkout", "the Kiro Crew program"),
         (r"\\localhost\C$", "a drive root"),
         (r"\\localhost\C$\Users\alice\work", ""),
         (r"\\fileserver\C$\Users\alice", ""),
+        (r"\\;LanmanRedirector\fileserver\C$\Users\alice", ""),
         (r"\\localhost\share\Users\alice", ""),
         (r"T:\Users\alice", ""),
     ],
@@ -149,6 +153,49 @@ def test_the_write_walk_leaves_a_hidden_file_named_through_the_share(monkeypatch
         r"\\10.1.2.30\C$\x",
         r"\\DUNCAN-PC\C$\..\x",
         r"\\?\UNC\duncan-pc\C$\..\x",
+        r"\\;LanmanRedirector\localhost\C$\x",
+        r"\\.\UNC\;LanmanRedirector\;Z:0000000000012345\127.0.0.1\C$\x",
+        r"\\;LanmanRedirector\fileserver\C$\x",
+        r"\\[::1]\C$\x",
+        r"\\?\UNC\[::1]\C$\x",
+        r"\\0:0:0:0:0:0:0:1\C$\x",
+        r"\\--1.IPV6-LITERAL.NET\C$\x",
+        r"\\0-0-0-0-0-0-0-1.ipv6-literal.net\C$\x",
+        r"\\::ffff:127.0.0.1\C$\x",
+        r"\\127.1\C$\x",
+        r"\\0x7f000001\C$\x",
+        r"\\localhost.\C$\x",
+        r"\\[localhost]\C$\x",
+        r"\\[2001:db8::1]\C$\x",
+        r"\\10.1.515\C$\x",
+        r"\\[fd00:0:0:0:0:0:0:5]\C$\x",
+        r"\\fd00-0-0-0-0-0-0-5.ipv6-literal.net\C$\x",
+        r"\\box.ipv6-literal.net\C$\x",
+        r"\\127.000.000.001\C$\x",
+        r"\\010.001.002.003\C$\x",
+        r"\\::1%1\C$\x",
+        r"\\--1s1.ipv6-literal.net\C$\x",
+        r"\\;WebDavRedirector\localhost\C$\x",
+        r"\\;lanmanredirector\localhost\C$.\x",
+        r"\\;LanmanRedirector\\localhost\C$\x",
+        r"\\;LanmanRedirector\;A\;B\localhost\C$\x",
+        r"\\::1.\C$\x",
+        r"\\[::1].\C$\x",
+        r"\\--1.ipv6-literal.net.\C$\x",
+        r"\\fd00::5%3\C$\x",
+        r"\\fd00--5s3.ipv6-literal.net\C$\x",
+        r"\\fe80--5s7.ipv6-literal.net\C$\x",
+        r"\\fe80--5s12.ipv6-literal.net\C$\x",
+        r"\\fe80::5\C$\x",
+        r"\\fe80::5%07\C$\x",
+        r"\\fe80--5s00.ipv6-literal.net\C$\x",
+        r"\\::1%0\C$\x",
+        r"\\--1s1.ipv6-literal.net\C$\x",
+        r"\\;LanmanRedirector\localhost\D$\..\C$\x",
+        r"\\;LanmanRedirector\localhost\C$\..\..\x",
+        r"//;A/;B/localhost/C$/../D$./x",
+        "\\\\\u0414\u041e\u041c-pc\\C$\\x",
+        "\\\\\u0434\u043e\u043c-pc\\C$\\x",
     ],
 )
 def test_the_launcher_folds_a_loopback_share_as_the_sensitive_path_checks_do(
@@ -156,17 +203,15 @@ def test_the_launcher_folds_a_loopback_share_as_the_sensitive_path_checks_do(
 ) -> None:
     """The launcher imports nothing of Kiro Crew, so it keeps its own copy of the fold,
     given this machine's own names and addresses through its plan."""
-    for hosts in ((), _OWN):
-        ours, theirs = launcher._admin_share_re(hosts), paths_resolver._admin_share_re(
-            frozenset(hosts)
-        )
-        assert (ours.pattern, ours.flags) == (theirs.pattern, theirs.flags)
+    ours, theirs = launcher._ADMIN_SHARE, paths_resolver._ADMIN_SHARE_RE
+    assert (ours.pattern, ours.flags) == (theirs.pattern, theirs.flags)
     monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", True)
-    monkeypatch.setattr(paths_resolver, "_own_share_hosts", lambda: frozenset(_OWN))
-    monkeypatch.setattr(launcher, "_LOOPBACK_ADMIN_SHARE", launcher._admin_share_re(_OWN))
-    assert launcher._fold_loopback_admin_share(path) == (
-        paths_resolver._fold_loopback_admin_share(path)
-    )
+    for hosts in ((), _OWN):
+        monkeypatch.setattr(paths_resolver, "_own_share_hosts", lambda h=hosts: frozenset(h))
+        monkeypatch.setattr(launcher, "_OWN_HOSTS", hosts)
+        assert launcher._fold_loopback_admin_share(path) == (
+            paths_resolver._fold_loopback_admin_share(path)
+        )
 
 
 def test_the_plan_carries_this_machines_own_hosts_to_the_launcher(monkeypatch, tmp_path) -> None:
@@ -182,7 +227,7 @@ def test_the_plan_carries_this_machines_own_hosts_to_the_launcher(monkeypatch, t
     with open(written, encoding="utf-8") as handle:
         assert json.load(handle)["own_hosts"] == ["MYHOST"]
     monkeypatch.setattr(launcher, "os", _NT_OS)
-    monkeypatch.setattr(launcher, "_LOOPBACK_ADMIN_SHARE", launcher._admin_share_re())
+    monkeypatch.setattr(launcher, "_OWN_HOSTS", ())
     home = r"C:\Users\alice"
     body = {"version": launcher.PLAN_VERSION, "hide": [home + r"\.aws"], "home": home}
     body["data_home"] = home + r"\.kiro\crew"
@@ -208,9 +253,8 @@ def test_the_launcher_run_folds_the_plans_own_hosts_before_any_folder_rule(
     r"""``_run`` hands the plan's ``own_hosts`` to the fold before it loads Windows, so
     ``\\MYHOST\C$\Users\alice`` is the user folder for every rule the mask then applies."""
     monkeypatch.setattr(launcher, "os", _NT_OS)
-    # Saved as it is, so teardown restores it; the base, which has no own-host fold, then
-    # fails the assertion below rather than erroring here.
-    monkeypatch.setattr(launcher, "_LOOPBACK_ADMIN_SHARE", launcher._LOOPBACK_ADMIN_SHARE)
+    # Saved as it is, so teardown restores it.
+    monkeypatch.setattr(launcher, "_OWN_HOSTS", launcher._OWN_HOSTS)
 
     def no_windows():
         raise OSError(5, "stopped before any Win32 call")

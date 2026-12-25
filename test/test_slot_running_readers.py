@@ -150,6 +150,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A worker report, the upgrade notice or an app's wake waits for
                 # the crewmate's thread to be free, reservation included.
                 ("mate_thread_wakes.py", "_idle"),
+                # So does the turn a finished terminal command starts.
+                ("terminal_run_wake.py", "_free"),
                 # The app's Bot list reports a reserved thread as busy, like the
                 # owner's roster does.
                 ("handlers/members_app.py", "app_bot_list"),
@@ -347,6 +349,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # (chat_resume_all.collect_interrupted_idle) reads this same
                 # predicate, so the banner's count and the server's total agree.
                 ("slot_projection.py", "turn_in_flight"),
+                # Size rotation waits for a slot no send has reserved, so the turn
+                # on its way does not wait for the rotation's transcript lock.
+                ("chat_persistence_parts/save_transaction.py", "_save_slot_to_history"),
+                ("dashboard_persistence.py", "DashboardPersistenceCoordinator.flush_slot_now"),
             }
         },
         **{
@@ -358,18 +364,29 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("card_send.py", "_thread_is_idle"),
                 ("channel_slots.py", "_window_refresh_is_safe"),
                 ("chat_slack.py", "drain_slack_backfill"),
+                # A Bot's home channel row says whether its own chat runs a turn now.
+                ("crew_api_bot_messaging.py", "_working"),
+                # A Crew API send asks to join the turn executing now, as the composer
+                # does; ``chat_send`` still settles the reservation.
+                ("crew_api_chat_send.py", "_through_the_dashboard"),
                 # The gateway's Connect card is raised for the refused tool call of
                 # the turn executing now, the same admission as the guide caller's.
                 ("connect_card_raise.py", "dashboard_user_turn_slot"),
                 # The synthesis outage re-check fires only on an idle slot: a
                 # running TURN, not a reservation, is what it must not overlap.
                 ("chat_turn/queue_cycle.py", "_arm_synthesis_recheck"),
+                # A sub-agent's card stands under a row of the turn that spawned it,
+                # which is one executing now: a reservation has spawned nothing.
+                ("computer_use_live_runs.py", "spawn_place"),
                 # A guide or card tool call is admitted only from the turn this
                 # slot is executing; a reservation has no tool call yet.
                 ("handlers/guide.py", "_resolve_agent_caller"),
                 # A responsive steer needs a turn executing now; a reserved
                 # slot keeps the queue path.
                 ("responsive_chat.py", "_steer_ready"),
+                # A choice is open only while no turn runs: the send that asks has the
+                # slot reserved itself, so the reservation says nothing here.
+                ("chat_api/send_gates.py", "_wait_over_refusal"),
                 # A restored note hold is flushed only while no turn executes:
                 # the caller's own reservation must not hold the note back.
                 ("slot_buffers.py", "flush_restored_hold"),
@@ -405,6 +422,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # through the same snapshot's `turn` kind.
                 ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),
                 ("session_activity.py", "session_activity_for_key"),
+                # The desktop agent's report reads the snapshot's workflow, sub-agent and
+                # loop kinds only: a running turn it takes from the row, as the sidebar.
+                ("desktop_agent_sessions_state.py", "session_states"),
                 # The side panel's steer into a Crew Mode worker: a RUNNING turn takes
                 # it as a steer, and only an unreserved slot has its queued text
                 # started now, the composer's own two questions.

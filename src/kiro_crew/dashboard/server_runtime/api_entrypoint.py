@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         _kick_config_watch,
         _kick_connections_warm_scavenge,
         _kick_display_verdicts,
+        _kick_driver_removal,
         _kick_kiro_cli_carry_over,
         _kick_local_decision_model,
         _kick_owner_only_sweep,
@@ -106,6 +107,7 @@ async def start_api_server(
     conversation_log: Any = None,
     schedule_memory_preparation: "Callable[[], asyncio.Task[None] | None] | None" = None,
     context_builder: ContextBuilder | None = None,
+    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
 ) -> tuple[web.AppRunner, DashboardState]:
     """Start a minimal API-only server for MCP tool transport (no UI).
 
@@ -137,6 +139,8 @@ async def start_api_server(
         conversation_log=conversation_log,
         context_builder=context_builder,
     )
+    # Before the runner serves a request: a workflow start the model asks for reads it.
+    state.gateway_approval_mode = gateway_approval_mode
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
     from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
@@ -184,6 +188,10 @@ async def start_api_server(
     # whichever thread happens to arrive first.
     state.bind_serving_loop(asyncio.get_running_loop())
     crewmate_feed.start(state)  # the goal and waiting folds a crewmate's page reads
+    # The hosts apps launched are removed once their lifetime passes in this mode too.
+    from kiro_crew.dashboard import cloud_app_hosts_sweep
+
+    cloud_app_hosts_sweep.start(state)
     # Voice settings live in slack/handler's module state and are otherwise
     # loaded only on the Slack startup path (set_orch_cfg) — without this a
     # dashboard-only gateway (no Slack tokens) resets TTS to defaults on
@@ -535,6 +543,7 @@ async def start_api_server(
     _kick_local_decision_model(state)
     _kick_owner_only_sweep(state)
     _kick_display_verdicts(state)
+    _kick_driver_removal(state)
     _kick_kiro_cli_carry_over(state)
     # Parity with start_dashboard: a start with no engine for this pin installs it.
     from kiro_crew.agent_sdk import kas_bundle as _kas_bundle

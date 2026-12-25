@@ -32,7 +32,7 @@
 // link as it is.
 "use strict";
 
-const { SCHEME, deepLinkFromArgv, resolveDeepLink } = require("./deep-link");
+const { DESKTOP_AGENT_PREVIEW_ROUTE, SCHEME, deepLinkFromArgv, resolveDeepLink } = require("./deep-link");
 
 /**
  * @param {object} deps
@@ -40,9 +40,12 @@ const { SCHEME, deepLinkFromArgv, resolveDeepLink } = require("./deep-link");
  *   and, for a non-empty route, send it there. An empty route only raises.
  *   False when there is no window that can take it (the route is kept).
  * @param {{ ask: (request: { front: Promise<string|null> }) => boolean,
- *   askAppQuit: () => void }} [deps.desktopAgent]
- *   the desktop agent's panel: `ask` shows it and answers false when the agent
- *   is not offered (the link then opens its setup page); `askAppQuit` ends its
+ *   askAppQuit: () => void, previewOff: () => boolean,
+ *   reread: () => Promise<unknown> }} [deps.desktopAgent]
+ *   the desktop agent's panel: once `reread` has asked the gateway again, `ask`
+ *   shows it and answers false when the agent is not offered (the link then opens
+ *   its setup page, or its feature preview's switch while `previewOff` answers
+ *   true); `askAppQuit` ends its
  *   listening. Without it `ask` opens the setup page and the quit does nothing.
  * @param {() => Promise<string|null>} [deps.frontApp] the app in front, read
  *   when an ask arrives and handed to `ask` with it (front-app.js)
@@ -91,12 +94,14 @@ function createDeepLinkHandler({ deliver, desktopAgent = null, frontApp = async 
     return false;
   }
 
-  /** Show the panel, or open the agent's setup page when it is not offered. */
-  function showPanel(route, request) {
+  /** Show the panel, or open what turns the agent on: its preview's switch, else its setup page. */
+  function showPanel(setupRoute, request) {
     heldAsk = null;
     let shown = false;
+    let route = setupRoute;
     try {
       shown = desktopAgent !== null && desktopAgent.ask(request) === true;
+      if (!shown && desktopAgent !== null && desktopAgent.previewOff() === true) route = DESKTOP_AGENT_PREVIEW_ROUTE;
     } catch (err) {
       log(`deep link: desktop agent ask failed: ${err && err.message}`);
     }
@@ -106,7 +111,19 @@ function createDeepLinkHandler({ deliver, desktopAgent = null, frontApp = async 
     return true;
   }
 
-  /** Handle one URL from the OS. Returns true when it was applied now. */
+  /** An ask while the app runs: what the gateway answers now decides, since what the
+   *  app read before may have changed. A later link takes its place. True: the
+   *  link is taken, so no caller raises the dashboard's window for it. */
+  function askNow(route, request) {
+    const asked = { route, request };
+    heldAsk = asked;
+    pendingRoute = null;
+    const decide = () => { if (heldAsk === asked) showPanel(route, request); };
+    void Promise.resolve().then(() => desktopAgent.reread()).then(decide, decide);
+    return true;
+  }
+
+  /** Handle one URL from the OS. True when it was applied now, or is an ask being read for. */
   function handleUrl(raw) {
     const resolved = resolveDeepLink(raw);
     if (!resolved.ok) {
@@ -129,7 +146,8 @@ function createDeepLinkHandler({ deliver, desktopAgent = null, frontApp = async 
     if (kind === "ask") {
       // Read as it arrives: the panel may show long after, on a cold launch.
       const request = { front: frontApp() };
-      if (agentReady) return showPanel(resolved.route, request);
+      if (desktopAgent === null) return showPanel(resolved.route, request);
+      if (agentReady) return askNow(resolved.route, request);
       heldAsk = { route: resolved.route, request };
       pendingRoute = null;
       log("deep link: desktop agent not ready, holding kind=ask");
@@ -212,6 +230,12 @@ function applied(route) {
  *   `process.execPath`, which there is the bare electron binary, so on Windows it
  *   would overwrite the installer's per-user handler with one that starts
  *   Electron without this app.
+ * - On Windows the registration carries `--` before the link (`"<exe>" "--"
+ *   "%1"`). Windows pastes the link text raw into `%1`, so a double quote in a
+ *   link a caller did not encode would end the argument and let the rest become
+ *   switches; after `--` Chromium reads no switch. macOS and Linux register as
+ *   before (macOS routes through `open-url`; on Linux the `.desktop` entry is
+ *   the handler and `execPath` inside an AppImage is not the launcher).
  * - `open-url` MUST be registered before `app.whenReady()` resolves on macOS:
  *   a URL that launched the app is delivered during startup and is dropped if
  *   no listener is attached yet. The handler's pending buffer is what makes an
@@ -233,6 +257,8 @@ function applied(route) {
  * @param {string} [deps.platform]
  * @param {boolean} [deps.defaultApp] whether this is a dev run of the stock
  *   electron binary; defaults to `process.defaultApp`
+ * @param {string} [deps.execPath] the binary Windows starts for a link;
+ *   defaults to `process.execPath`
  */
 function installDeepLinks({
   app,
@@ -240,13 +266,17 @@ function installDeepLinks({
   log = () => {},
   platform = process.platform,
   defaultApp = Boolean(process.defaultApp),
+  execPath = process.execPath,
 }) {
   let registered = false;
   if (defaultApp) {
     log(`deep link: dev run (process.defaultApp), not registering ${SCHEME}:// so the installed handler is kept`);
   } else {
     try {
-      registered = app.setAsDefaultProtocolClient(SCHEME);
+      registered =
+        platform === "win32"
+          ? app.setAsDefaultProtocolClient(SCHEME, execPath, ["--"])
+          : app.setAsDefaultProtocolClient(SCHEME);
     } catch (err) {
       log(`deep link: setAsDefaultProtocolClient threw: ${err && err.message}`);
     }
@@ -287,19 +317,27 @@ function installDeepLinks({
  * @param {import('electron').IpcMain} deps.ipcMain
  * @param {ReturnType<typeof createDeepLinkHandler>} deps.handler
  * @param {(contents: object) => boolean} deps.isDashboardContents
+ * @returns {(contents: object) => boolean} whether the document that *contents*, any
+ *   window's, shows now has acked. It loses that when another document commits, so a
+ *   navigation that becomes a download keeps it.
  */
 function installNavigateReady({ app, ipcMain, handler, isDashboardContents }) {
+  const acked = new WeakSet();
   ipcMain.on("navigate-ready", (event) => {
+    if (event && event.sender) acked.add(event.sender);
     if (!event || !isDashboardContents(event.sender)) return;
     handler.navigateReady();
   });
   app.on("web-contents-created", (_event, contents) => {
+    // The main frame's, and never a same-document one.
+    contents.on("did-navigate", () => acked.delete(contents));
     contents.on("did-start-navigation", (_navEvent, _url, isInPlace, isMainFrame) => {
       if (isMainFrame !== true || isInPlace) return;
       if (!isDashboardContents(contents)) return;
       handler.navigationStarted();
     });
   });
+  return (contents) => acked.has(contents);
 }
 
 module.exports = { createDeepLinkHandler, installDeepLinks, installNavigateReady };

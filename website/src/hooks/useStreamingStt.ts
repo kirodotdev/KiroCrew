@@ -9,6 +9,7 @@ import type { TranscriptParts } from '../lib/dictationText'
 import { i18nT } from '../i18n/t'
 import { MAX_TIMER_DELAY_MS } from '../utils/timerDelay'
 import { withBase } from '@/lib/basePath'
+import { captureStopped, voiceSessionSocket } from '../lib/duplexVoice'
 import { dispatchMcNotification, DICTATION_STOPPED_KIND } from './notificationEvent'
 
 /**
@@ -69,7 +70,9 @@ interface Opts {
   onFinal: (text: string, parts: TranscriptParts) => void
   /** Capture ended and finals may still arrive, including an automatic buffer stop. */
   onCaptureStop?: () => void
-  onError?: (msg: string) => void
+  /** *code*: the server's code for the failure, for a caller that acts on the
+   *  cause; the message is in the language of its moment. */
+  onError?: (msg: string, code?: string) => void
   /** Live input level in [0,1] for the recording meter. */
   onLevel?: (v: number) => void
   /** Active capture device: human label + the live track's deviceId. The id is
@@ -304,6 +307,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     onLevelRef.current?.(0)
     setRecording(false)
     const ws = wsRef.current
+    captureStopped(ws)
     if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING) || !flushCaptureRef.current) { cleanup(); return }
     setDraining(true)
     // Keep the port until its final short frame arrives; its acknowledgment
@@ -364,7 +368,9 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const query = opts?.endpoint === 'vad' ? '?endpoint=vad' : ''
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/ws/stt${query}`)
+    const url = `${proto}//${window.location.host}/api/ws/stt${query}`
+    // A hands-free session may run over the duplex provider the owner picked.
+    const ws = opts?.endpoint === 'vad' ? voiceSessionSocket(url) : new WebSocket(url)
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
     /** The asker gave the start up during a later wait: what it built goes as
@@ -442,6 +448,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           onErrorRef.current?.(
             streamErrorMessage(String(msg.code || ''), String(msg.message || '')) ||
             i18nT('hooks.useStreamingStt.stt_error'),
+            String(msg.code || ''),
           )
           rejectReady(new Error(msg.message || 'stt error'))
           // Fatal frames end capture immediately; a native decoder may take

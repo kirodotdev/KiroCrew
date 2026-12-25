@@ -28,6 +28,7 @@ from kiro_crew.cli_config_values import (
     _wide_encoding_reason,
 )
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
+from kiro_crew.config.bot_loss import bot_loss_refusal, holdings
 from kiro_crew.config.loader import (
     ConfigReadError,
     ConfigWriteRefused,
@@ -42,6 +43,7 @@ from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
     _deep_merge,
     drop_extra_section_keys,
+    overlay_keys_not_in_effect,
 )
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
 from kiro_crew.config.sections_dashboard import (
@@ -121,6 +123,46 @@ def _names_sealed_config(exc: OSError) -> bool:
     return False
 
 
+#: The Windows errors the publishing rename over a config file raises when another
+#: program holds it open: access denied (5), sharing violation (32), lock violation
+#: (33). An ACL that denies the change raises 5 too, so the message names both. A
+#: failure built from an errno alone carries no ``winerror``.
+_HELD_FILE_WINERRORS = frozenset({5, 32, 33})
+
+
+def _named_config_file(exc: OSError) -> str | None:
+    """The ``config.json`` or ``config.local.json`` path *exc* names, if it names one.
+
+    A failure in the ``config-provenance`` directory or on a temp names neither.
+    """
+    files = {os.path.realpath(p): p for p in (config_path(), config_local_path())}
+    for name in (exc.filename, exc.filename2):
+        if isinstance(name, (str, bytes, os.PathLike)):
+            named = files.get(os.path.realpath(os.fsdecode(name)))
+            if named is not None:
+                return str(named)
+    return None
+
+
+def _config_read_failure(exc: ConfigReadError, corrupt: str) -> str:
+    """What to print for *exc*: *corrupt*, unless the file was only refused to us.
+
+    On Windows a read of a file another program opened without read sharing fails
+    with ``EACCES`` and no ``winerror``, the same as an ACL that denies the read;
+    either way the file is not corrupt.
+    """
+    cause = exc.__cause__
+    if not platform_compat.IS_WINDOWS or not isinstance(cause, PermissionError):
+        return corrupt
+    named = _named_config_file(cause)
+    if named is None:
+        return corrupt
+    return (
+        f"❌ Could not read {named}: another program may have it open, or you may not "
+        f"have permission to read it. {exc}"
+    )
+
+
 def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     """The operator-facing reason a config write failed inside the agent sandbox.
 
@@ -133,8 +175,17 @@ def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     dispatch so an inherited value can never buy a sandbox bypass, which means it is
     never set by the time this runs. ``None`` for any other failure, so the caller's
     own error path still reports a genuinely read-only or full data home, or an editor
-    the sandbox would not exec.
+    the sandbox would not exec. A Windows denial (:data:`_HELD_FILE_WINERRORS`) that
+    names one of the two files is another program's hold or the file's own permissions,
+    and is reported as that.
     """
+    if isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in _HELD_FILE_WINERRORS:
+        named = _named_config_file(exc)
+        if named is not None:
+            return (
+                f"❌ Could not write {named}: another program may have it open, or you may "
+                f"not have permission to change it. {exc}"
+            )
     if exc.errno not in _SEALED_CONFIG_ERRNOS:
         return None
     if not _names_sealed_config(exc):
@@ -424,6 +475,10 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 # "unchanged" against what is in force now: the base with this
                 # overlay over it. An overlay entry with no ``dir`` keeps the base dir.
                 if not use_local:
+                    # Before the choices below are recorded: a refused file makes none.
+                    loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
+                    if refusal := bot_loss_refusal(holdings(cur), data):
+                        raise ConfigWriteRefused(refusal)
                     _refuse_missing_workspace_dirs(data, cur)
                 else:
                     try:
@@ -698,7 +753,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     update_config_locked(config_path(), mutate=_mutate_base)
                 except ConfigReadError as e:
                     print(
-                        f"❌ Cannot set key in a corrupt config.json: {e}",
+                        _config_read_failure(e, f"❌ Cannot set key in a corrupt config.json: {e}"),
                         file=sys.stderr,
                     )
                     sys.exit(1)
@@ -732,9 +787,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         p = config_path()
         # A dangling link is a config.json that cannot be read, not a fresh install.
         if not p.exists() and not p.is_symlink():
-            cfg = KiroCrewConfig()
-            cfg.save()
-            print(f"👻 Created default config: {p}")
+            try:
+                KiroCrewConfig().save()
+                print(f"👻 Created default config: {p}")
+            except ConfigWriteRefused:
+                pass  # another process wrote the file first: the editor opens that one
         sel().log_api_access(
             caller="cli",
             operation="config_edit",
@@ -760,17 +817,16 @@ def _run_editor(editor: str, path: Path) -> int:
     Ctrl-C is the editor's to handle, but the terminal also sends it to this process
     while the editor runs a shell command, so SIGINT is ignored here until it exits.
 
-    On Windows ``windows_programs.editor_launch`` chooses how it starts, and an editor
-    that ``CreateProcess`` cannot start prints one line here and exits 1.
+    ``windows_programs.editor_launch`` chooses how it starts, and an editor that cannot
+    start, on any platform, prints one line here and exits 1.
     """
     try:
         proc = subprocess.Popen(editor_launch(editor, path), env=dict(os.environ))
     except OSError as e:
-        if not platform_compat.IS_WINDOWS:
-            raise
+        example = "notepad" if platform_compat.IS_WINDOWS else "vi"
         print(
-            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); nothing was "
-            "written. Set EDITOR to one program on PATH with no arguments, e.g. notepad",
+            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); no edit was "
+            f"saved. Set EDITOR to one program on PATH with no arguments, e.g. {example}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -882,7 +938,9 @@ def _edit_config_endorsed(editor: str) -> None:
             return data
 
         try:
-            update_config_locked(config_path(), mutate=_mutate, on_corrupt="reset")
+            update_config_locked(
+                config_path(), mutate=_mutate, on_corrupt="reset", allow_bot_loss=True
+            )
         except (ConfigReadError, ConfigWriteRefused) as e:
             print(f"❌ {e}{kept}", file=sys.stderr)
             sys.exit(1)
@@ -1066,7 +1124,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             update_config_locked(config_path(), mutate=_mutate)
         except ConfigReadError as e:
-            print(f"❌ Cannot edit a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot edit a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
             sys.exit(1)
         except ConfigWriteRefused as e:
             print(f"❌ {e}", file=sys.stderr)
@@ -1126,7 +1187,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             recorded = record_acks(keys)
         except ConfigReadError as e:
-            print(f"❌ Cannot read a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot read a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
             sys.exit(1)
         except ConfigWriteRefused as e:
             print(f"❌ {e}", file=sys.stderr)
@@ -1208,7 +1272,18 @@ def _read_overlay() -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
-def _overlay_shadowing_keys(leaf_paths: list[tuple[str, ...]]) -> set[tuple[str, ...]]:
+def _read_base() -> dict:
+    """Return ``config.json`` as a dict, or ``{}`` when absent or unreadable."""
+    try:
+        raw = json.loads(read_endorsed_config_text(config_path()))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _overlay_shadowing_keys(
+    leaf_paths: list[tuple[str, ...]], overlay: dict | None = None
+) -> set[tuple[str, ...]]:
     """Return the overlay key paths that decide any of *leaf_paths* at load.
 
     The loader deep-merges ``config.local.json`` over ``config.json``: objects
@@ -1217,9 +1292,10 @@ def _overlay_shadowing_keys(leaf_paths: list[tuple[str, ...]]) -> set[tuple[str,
     or a non-object value at one of its ancestors (reported as that ancestor).
     Paths are segment tuples, so a mapping key holding a literal dot (a model
     id such as ``custom.v1``) stays one segment. Reads only; an unreadable
-    overlay carries nothing, as in ``_overlay_keys``.
+    overlay carries nothing, as in ``_overlay_keys``. *overlay* is that document
+    when the caller has read it.
     """
-    raw = _read_overlay()
+    raw = _read_overlay() if overlay is None else overlay
     found = set()
     for parts in leaf_paths:
         cur: object = raw
@@ -1257,14 +1333,20 @@ def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, .
 
     :func:`_overlay_shadowing_keys` over :func:`_written_leaf_paths`, less an empty
     object written where the overlay holds an object: the deep merge keeps the
-    overlay's keys over it, so the write still clears every other key there.
+    overlay's keys over it, so the write still clears every other key there. Less
+    also a path at or under an unmodelled overlay key no reader takes
+    (:func:`kiro_crew.config.resolution.overlay_keys_not_in_effect`); a modelled
+    field of a record the loader builds no record for stays listed. The overlay
+    is read once, so each judgement is of the same document.
     """
     overlay = _read_overlay()
     depth = len(key.split("."))
+    not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig, _read_base())
     return {
         path
-        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value))
+        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay)
         if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
+        and not any(path[: len(root)] == root for root in not_in_effect)
     }
 
 

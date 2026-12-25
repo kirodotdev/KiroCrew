@@ -44,6 +44,50 @@ def _saved(store: WorkflowRunStore, run_id: str) -> dict:
     return json.loads((store.runs_dir / f"{run_id}.json").read_text("utf-8"))
 
 
+def test_a_temp_swapped_after_the_lockdown_does_not_receive_the_record(
+    monkeypatch, tmp_path
+) -> None:
+    """A file put at the temp's name after the DACL step is not written through."""
+    monkeypatch.setattr(store_mod.platform_compat, "IS_POSIX", False)
+    moved: list[Path] = []
+    refused: list[OSError] = []
+    real_restrict = store_mod.platform_compat.restrict_to_owner
+    test_thread = threading.get_ident()
+
+    def _swap_after_lockdown(path) -> None:
+        # Another writer in the runs folder replaces the locked temp with its own file.
+        # Only this test's own save is swapped; any other caller (the SEL writer thread
+        # locking its log) gets the real lockdown.
+        p = Path(path)
+        if threading.get_ident() != test_thread or p.parent != store.runs_dir:
+            real_restrict(path)
+            return
+        aside = p.with_name("locked-original.tmp-aside")
+        try:
+            os.replace(p, aside)  # rename-ok: the test swap
+        except PermissionError as exc:
+            # Windows refuses to rename a file the store still holds open.
+            refused.append(exc)
+            return
+        p.write_text("REPLACEMENT", encoding="utf-8")
+        moved.append(aside)
+
+    monkeypatch.setattr(store_mod.platform_compat, "restrict_to_owner", _swap_after_lockdown)
+    store = WorkflowRunStore(base_dir=tmp_path)
+
+    store.save("wf_000110", {"run_id": "wf_000110", "status": "SECRET-RECORD"})
+
+    published = (store.runs_dir / "wf_000110.json").read_text(encoding="utf-8")
+    if sys.platform == "win32":
+        # The swap cannot happen at all; the original record lands intact.
+        assert refused and not moved
+        assert json.loads(published)["status"] == "SECRET-RECORD"
+    else:
+        assert "SECRET-RECORD" not in published
+        assert published == "REPLACEMENT"
+        assert "SECRET-RECORD" in moved[0].read_text(encoding="utf-8")
+
+
 def test_off_loop_save_locks_down_the_empty_temp_on_any_volume(
     lockdowns, monkeypatch, tmp_path
 ) -> None:
@@ -55,7 +99,9 @@ def test_off_loop_save_locks_down_the_empty_temp_on_any_volume(
 
     store.save("wf_000101", {"run_id": "wf_000101", "status": "done"})
 
-    assert lockdowns == [(store.runs_dir / "wf_000101.json.tmp", 0)]
+    # The empty temp beside the run file, under a random name.
+    assert [(p.parent, size) for p, size in lockdowns] == [(store.runs_dir, 0)]
+    assert lockdowns[0][0].name.endswith(".tmp")
     assert _saved(store, "wf_000101")["status"] == "done"
 
 
@@ -66,7 +112,9 @@ def test_on_loop_save_locks_down_a_local_volume(lockdowns, monkeypatch, tmp_path
 
     store.save("wf_000102", {"run_id": "wf_000102"})
 
-    assert lockdowns == [(store.runs_dir / "wf_000102.json.tmp", 0)]
+    # The empty temp beside the run file, under a random name.
+    assert [(p.parent, size) for p, size in lockdowns] == [(store.runs_dir, 0)]
+    assert lockdowns[0][0].name.endswith(".tmp")
 
 
 @pytest.mark.parametrize("volume", ["remote", "unknown"])

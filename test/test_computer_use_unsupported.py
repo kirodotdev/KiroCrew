@@ -276,15 +276,13 @@ def unsupported_backend(monkeypatch):
     """Pin the process to a driverless platform and install its backend.
 
     An operating system Kiro Crew does not know is the driverless platform: macOS,
-    Windows and Linux each have a driver (Linux runs its built-in one by default,
-    covered in ``test_computer_use_linux_driver.py``, and the upstream one only under
-    ``driver: upstream``, covered in ``test_computer_use_cua_backend.py``), so
-    pointing this fixture at any of them would assert a refusal no driver gives.
+    Windows and Linux each have a driver (Linux's is covered in
+    ``test_computer_use_linux_driver.py``), so pointing this fixture at any of them
+    would assert a refusal no driver gives.
     """
     monkeypatch.setattr(platform_compat, "IS_MACOS", False)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(platform_compat, "IS_LINUX", False)
-    monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "native")
     register_computer_use_backend(None)
     reset_shared_backend()
     service_mod.reset_shared_service()
@@ -322,11 +320,10 @@ class TestRefusalsOnUnsupportedPlatform:
         # Concrete rather than "not supported": a user should learn what is missing.
         assert status.reason == UNKNOWN_PLATFORM_REASON
 
-    def test_linux_native_selects_the_built_in_driver(self, monkeypatch):
+    def test_linux_selects_the_built_in_driver(self, monkeypatch):
         monkeypatch.setattr(platform_compat, "IS_MACOS", False)
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(platform_compat, "IS_LINUX", True)
-        monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "native")
         driver = select_default_backend()
         assert driver.platform_id == PLATFORM_LINUX
         assert not isinstance(driver, UnsupportedBackend)

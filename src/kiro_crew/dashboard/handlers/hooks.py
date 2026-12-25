@@ -21,6 +21,7 @@ import logging
 import secrets
 import sys as _sys
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
@@ -73,6 +74,7 @@ from kiro_crew.dashboard.handlers.hooks_webhook_intake import (
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.execution_context import ExecutionContext, clear_session_execution
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.memory_startup import MemoryStartupUnavailable, wait_for_memory_preparation
 from kiro_crew.metrics.usage_attrs import ORIGIN_WEBHOOK, TRIGGER_WEBHOOK
 from kiro_crew.permission_floor import (
@@ -94,6 +96,15 @@ _HOOK_ANSWER_WAIT_MAX = 300
 
 #: The most answer characters a ``wait`` response carries.
 _HOOK_ANSWER_MAX_CHARS = 20_000
+
+
+def _clip_clusters(text: str, limit: int) -> str:
+    """*text* cut to at most *limit* characters, never inside an emoji or combining cluster.
+
+    A first cluster longer than *limit* gives ``"..."``, so a notification is never empty.
+    """
+    return text[: _grapheme_boundary(text, limit)] or "..."
+
 
 #: Run outcomes whose text is the agent's answer; any other carries none.
 _HOOK_ANSWER_OUTCOMES = frozenset({webhooks.OUTCOME_COMPLETED, webhooks.OUTCOME_DEGRADED})
@@ -774,6 +785,8 @@ async def api_hooks_agent_status(request: web.Request) -> web.Response:
 # The spelling is pinned against the source of truth by the regression tests,
 # which compare it to the real event object's kind.
 _EVENT_PERMISSION_REQUEST_KIND = "permission_request"
+#: The agent-switch event kind, spelled locally for the same reason.
+_EVENT_AGENT_SWITCHED_KIND = "agent_switched"
 
 #: What the MODEL is told when the webhook turn refuses a tool call, keyed by
 #: the SEL ``error`` code the deny branch records: (deny cause, reason). A
@@ -865,6 +878,10 @@ def _capability_refusal_text(
     )
 
 
+class _HookTurnCut(RuntimeError):
+    """The backend ended the turn before it finished; ``args`` is (reason, partial text)."""
+
+
 @trace_surfaces.rooted(trace_surfaces.TRIGGER_WEBHOOK)
 async def _run_hook_inner(
     state: DashboardState,
@@ -880,11 +897,12 @@ async def _run_hook_inner(
 
     ``on_client`` receives the session's provider as soon as it exists, so the
     caller can still read that session's MCP report when this coroutine is
-    cancelled by the timeout or raises.
+    cancelled by the timeout or raises. Raises ``_HookTurnCut`` for a cut turn.
     """
     from dataclasses import replace
 
     from kiro_crew import name_grant
+    from kiro_crew.agent_sdk.drivers import acp_vocab
     from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
     from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.context import _neutralize_structural_markers, session_store_for_turn
@@ -900,6 +918,7 @@ async def _run_hook_inner(
     from kiro_crew.messaging.driver import strip_steering_markers
     from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK  # noqa: F811
     from kiro_crew.session_directive import strip_quoted_markers
+    from kiro_crew.tool_grant_launch_audit import follow_agent_switch, session_served_agent
 
     execution: ExecutionContext = (
         execution_context
@@ -964,10 +983,10 @@ async def _run_hook_inner(
             interactive=False,
             agent=agent,
             resumed=resumed,
-            # Fallback label only: with the session's provider passed below,
-            # build_message builds on the SERVED harness label (`kas` on KAS),
-            # the same rule chat, cron, task and subagent turns follow, so the
-            # skill directory matches what skill_search can load.
+            # Fallback label only. With the session's provider passed below,
+            # build_message builds on the SERVED harness label (`kas` on KAS), as
+            # chat, cron, task and subagent turns do. The skill directory and the
+            # skill_search scope are then the ones a chat on that harness gets.
             provider_type=KiroCrewConfig.load().agent.provider,
             memory_store=memory_store,
             execution_context=execution,
@@ -996,12 +1015,16 @@ async def _run_hook_inner(
     # context build so prompt assembly is not charged to the turn.
     _turn_t0 = time.monotonic()
     spec_gate = SessionSpecGate(client, session_key)
+    # The agent a bound grant is checked against; this session's own switch moves it.
+    served = SimpleNamespace(served_agent=session_served_agent(client))
     # A turn on a live session it adopted, which already holds an earlier turn,
     # can open with the alternation placeholder (``drop_echo``).
     async for event in drop_echo(client.stream(full_message)):
         result_text = refusal.fold(event, result_text)
         if event.kind == EVENT_TEXT_CHUNK:
             result_text += event.text
+        elif event.kind == _EVENT_AGENT_SWITCHED_KIND:
+            follow_agent_switch(served, client, event)
         elif event.kind == _EVENT_PERMISSION_REQUEST_KIND:
             # Webhook turns are headless and their payload is untrusted
             # external input, so the default is DENY. An unanswered request
@@ -1029,6 +1052,9 @@ async def _run_hook_inner(
                         on_queue_timeout=hook_gate_busy,
                         session_key=session_key,
                         agent=agent or "",
+                        # The agent that serves the session, so a bound grant's
+                        # launch is checked.
+                        served_agent=served.served_agent,
                         **hook_gate_kwargs(event),
                     )
                 except Exception:
@@ -1179,9 +1205,17 @@ async def _run_hook_inner(
                 await _steer_host_deny(client, event, _deny_reason, cause=_deny_cause)
                 await client.reject_tool(event.request_id)
         elif event.kind == EVENT_COMPLETE:
-            _complete_event = event
+            # An interrupted completion carries no stop reason; every reader below needs one.
+            _complete_event = (
+                replace(event, stop_reason="error: tool uses interrupted")
+                if getattr(event, "tool_interrupted", False)
+                else event
+            )
             break
-    state.sessions.record_success(session_key)  # sync; record_failure is async
+    stop = acp_vocab.classify_stop_reason(getattr(_complete_event, "stop_reason", ""))
+    finished = stop.is_success or stop.name == acp_vocab.STOP_CLASS_CANCELLED
+    if finished:
+        state.sessions.record_success(session_key)  # sync; record_failure is async
     # Per-interaction telemetry, only for a completion that landed: the loop
     # above also ends on a failed one (e.g. ``error: compaction failed``).
     from kiro_crew.llm_helpers import record_interaction_event
@@ -1223,7 +1257,14 @@ async def _run_hook_inner(
         logger.debug("usage row (webhook) persist failed", exc_info=True)
 
     # kiro-cli's [STEERING steer-…] ack and a quoted directive marker line are protocol.
-    return strip_quoted_markers(strip_steering_markers(result_text))
+    result_text = strip_quoted_markers(strip_steering_markers(result_text))
+    if not finished:  # raised last, so the cut turn's spend is recorded above
+        # Backend text, bound for the log and the run history: redact, then clip.
+        stop_text, _ = redact_exfiltration_urls(stop.stop_reason)
+        stop_text, _ = redact_credentials(stop_text)
+        reason = f"Stopped early: the turn did not finish (stop reason: {stop_text[:60]})"
+        raise _HookTurnCut(reason, result_text)
+    return result_text
 
 
 async def _run_hook_agent(
@@ -1317,6 +1358,13 @@ async def _run_hook_agent(
         result_text = str(exc)
         detail = result_text
         logger.info("Hook agent %s did not start: %s", session_key, result_text)
+    except _HookTurnCut as cut:
+        # The owner still gets the partial text, behind the reason.
+        outcome = "error"
+        detail, partial = cut.args
+        result_text = f"{detail}\n\n{partial}".rstrip()
+        logger.warning("Hook agent %s: %s", session_key, detail)
+        await state.sessions.record_failure(session_key)
     except asyncio.TimeoutError:
         outcome = "timeout"
         result_text = f"Hook agent timed out after {timeout_secs}s"
@@ -1438,7 +1486,12 @@ async def _run_hook_agent(
             # with no handler, so a raising notifier lost the result AND skipped
             # the Slack attempt that might still have succeeded.
             try:
-                state.notify("hook", title, result_text[:2000], meta={"session_key": session_key})
+                state.notify(
+                    "hook",
+                    title,
+                    _clip_clusters(result_text, 2000),
+                    meta={"session_key": session_key},
+                )
                 destinations.append("notifications")
             except Exception:
                 logger.exception("Hook agent: notification delivery failed")
@@ -1447,7 +1500,7 @@ async def _run_hook_agent(
                     channel = await state.slack_client.open_dm(state.owner_id)
                     if channel:
                         await state.slack_client.post_message(
-                            channel, f"*{title}*\n{result_text[:3000]}"
+                            channel, f"*{title}*\n{_clip_clusters(result_text, 3000)}"
                         )
                         destinations.append("Slack DM")
                     else:

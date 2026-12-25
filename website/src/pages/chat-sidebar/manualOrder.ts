@@ -125,7 +125,7 @@ function manualOrderQueue(store: object): { tail: Promise<unknown> } {
   return queue
 }
 
-export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst, sortKey, setSortKey, frozen }: {
+export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst, sortKey, setSortKey, frozen, pendingPinnedSortSave }: {
   localSlots: Slot[]
   pinned: ReadonlySet<string>
   /** The sidebar's running set, which "In progress, then newest" draws first. */
@@ -133,7 +133,8 @@ export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst
   /** The unread set "Unread, then newest" draws first (`useUnreadFirst`). */
   unreadFirst: ReadonlySet<string>
   sortKey: SortKey
-  setSortKey: (key: SortKey) => void
+  setSortKey: (key: SortKey, onSettled?: (ok: boolean) => void) => void
+  pendingPinnedSortSave: { current: Promise<boolean> | null }
   /** While a drag is in flight. */
   frozen: boolean
 }) {
@@ -158,11 +159,22 @@ export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst
     : localSlots.filter(slot => !pinned.has(slot.key))
       .sort((a, b) => compareBySort(a, b, sortKey, slot => !!liftedFirst?.has(slot.key))).map(slot => slot.key)),
   [sortKey, localSlots, pinned, manualRank, liftedFirst])
+  // The pinned rows as a sort other than Manual draws them (empty under
+  // Manual, which draws the stored pinned order): a pinned move there starts
+  // from this order, so the result is the one the person saw.
+  const liveSortedPins = useMemo(() => (sortKey === 'manual' ? [] : localSlots.filter(slot => pinned.has(slot.key))
+    .sort((a, b) => compareBySort(a, b, sortKey, slot => !!liftedFirst?.has(slot.key))).map(slot => slot.key)),
+  [sortKey, localSlots, pinned, liftedFirst])
   // A drop lands in, and a first drag seeds, the order drawn when the drag
   // started: the row model holds the rows in it until the drag ends.
   const heldDrawnOrder = useRef(liveDrawnOrder)
-  if (!frozen) heldDrawnOrder.current = liveDrawnOrder
+  const heldSortedPins = useRef(liveSortedPins)
+  if (!frozen) {
+    heldDrawnOrder.current = liveDrawnOrder
+    heldSortedPins.current = liveSortedPins
+  }
   const drawnOrder = heldDrawnOrder.current
+  const sortedPins = heldSortedPins.current
   const drawnIndex = useMemo(() => new Map(drawnOrder.map((key, index) => [key, index])), [drawnOrder])
   const manualOrderError = useAppSelector(state => state.dashboard.manualOrderError ?? '')
   const setManualOrderErrorText = useCallback((message: string) => { dispatch(setManualOrderError(message)) }, [dispatch])
@@ -224,9 +236,9 @@ export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst
   // from anywhere else. Read when a write fails, after the render that sent it.
   const shownSort = useRef(sortKey)
   useLayoutEffect(() => { shownSort.current = sortKey }, [sortKey])
-  const showSort = useCallback((key: SortKey) => {
+  const showSort = useCallback((key: SortKey, onSettled?: (ok: boolean) => void) => {
     shownSort.current = key
-    setSortKey(key)
+    setSortKey(key, onSettled)
   }, [setSortKey])
   const fail = useCallback((err: unknown, { unsaved = false }: { unsaved?: boolean } = {}) => {
     setManualOrderErrorText(manualMoveFailureText(err, shownSort.current, unsaved))
@@ -256,14 +268,18 @@ export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst
   const offerRef = useRef(offer)
   offerRef.current = offer
   const arm = useCallback((key: string, prevSort: SortKey, plan: UndoPlan) => {
-    setOffer({ id: nextOfferId++, key, prevSort, plan })
+    const id = nextOfferId++
+    setOffer({ id, key, prevSort, plan })
+    return id
   }, [])
-  // Counts drops, sort picks and undos, so a drop that fails late can tell
-  // whether a newer gesture has decided the sort since.
+  // Counts drops, sort picks, undos and pinned moves under Manual, so a write
+  // that fails late can tell whether a newer gesture has decided the sort since.
   const gesture = useRef(0)
-  // The sort a drop switched away from, while no write since that switch has
-  // landed: what a failed drop puts back.
-  const pendingSwitch = useRef<{ from: SortKey } | null>(null)
+  // A sort pick retires pending Undo offers; another unpinned drop does not.
+  const sortPicks = useRef(0)
+  // The sort a drop or a pinned move switched away from, while no write since
+  // that switch has landed: what a failed drop or pin write puts back.
+  const pendingSwitch = useRef<{ from: SortKey; pinned?: true } | null>(null)
 
   /** A drop of *activeKey* onto *overKey* in any sort, or Alt+Arrow past it.
    *  The row lands where the drop showed it, by the same rule the pinned rows
@@ -276,16 +292,18 @@ export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst
     const after = from < to
     const prevSort = sortKey
     const mine = ++gesture.current
+    const sortPickAtDrop = sortPicks.current
     if (sortKey !== 'manual') {
       pendingSwitch.current = { from: sortKey }
       showSort('manual')
     }
     const landed = () => { pendingSwitch.current = null }
     // Nothing has landed since a drop switched to Manual: that switch is put
-    // back, unless a newer gesture has decided the sort since. The notice then
-    // names the sort the list is left in.
+    // back, unless a newer gesture has decided the sort since. A pinned move's
+    // switch is its pin write's to put back. The notice then names the sort
+    // the list is left in.
     const failDrop = (err: unknown, unsaved = false) => {
-      const pendingFrom = pendingSwitch.current?.from
+      const pendingFrom = pendingSwitch.current?.pinned ? undefined : pendingSwitch.current?.from
       if (gesture.current === mine && pendingFrom !== undefined) {
         landed()
         showSort(pendingFrom)
@@ -294,7 +312,12 @@ export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst
     }
     if (latest.current.known) {
       moveIn(manualOrder, activeKey, overKey, after)
-        .then(undoAfter => { landed(); arm(activeKey, prevSort, { kind: 'move', after: undoAfter }) }, err => failDrop(err))
+        .then(undoAfter => {
+          if (sortPicks.current === sortPickAtDrop) {
+            landed()
+            arm(activeKey, prevSort, { kind: 'move', after: undoAfter })
+          }
+        }, err => failDrop(err))
       return
     }
     // Nothing saved yet: the first drag seeds the order on screen with this
@@ -312,14 +335,21 @@ export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst
     })
       // With no follow-up prepared the seed itself failed, so nothing is
       // stored; a failed follow-up leaves another browser's order standing.
-      .then(res => { landed(); arm(activeKey, prevSort, retryPlan ?? { kind: 'clear', rev: res.rev, after: undoAfter }) },
-        err => failDrop(err, retryPlan === undefined))
+      .then(res => {
+        if (sortPicks.current === sortPickAtDrop) {
+          landed()
+          arm(activeKey, prevSort, retryPlan ?? { kind: 'clear', rev: res.rev, after: undoAfter })
+        }
+      }, err => failDrop(err, retryPlan === undefined))
   }, [drawnIndex, drawnOrder, manualOrder, sortKey, showSort, moveIn, prepareMove, write, arm, fail])
 
   /** A sort menu pick. Picking Manual with nothing saved seeds the order on
    *  screen first, so the list does not jump; a stored order, even one saved
    *  by another browser a moment ago, wins while it ranks a live row. */
-  const pickSort = useCallback((key: SortKey) => {
+  const pickSort = useCallback((key: SortKey, onSettled?: (ok: boolean) => void) => {
+    pendingPinnedSortSave.current = null
+    setOffer(null)
+    sortPicks.current += 1
     gesture.current += 1
     pendingSwitch.current = null
     if (key === 'manual' && sortKey !== 'manual' && !latest.current.known && drawnOrder.length > 0) {
@@ -341,8 +371,36 @@ export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst
         if (heldOrderOf(err)?.code !== 'manual_order_exists') fail(err, { unsaved: true })
       })
     }
-    showSort(key)
-  }, [sortKey, drawnOrder, write, fail, showSort])
+    showSort(key, onSettled)
+  }, [sortKey, drawnOrder, write, fail, showSort, pendingPinnedSortSave])
+
+  /** A pinned move paints Manual at once and waits for its save before writing
+   *  the pin order. A failed pin write restores the previous sort unless a
+   *  newer gesture owns it. Pinned moves offer no Undo. */
+  const sortPinnedByHand = useCallback(() => {
+    const prevSort = sortKey
+    const save = new Promise<boolean>(resolve => pickSort('manual', resolve))
+    const mine = gesture.current
+    const switched = { from: prevSort, pinned: true as const }
+    pendingSwitch.current = switched
+    const saved = save.then(ok => {
+      if (pendingPinnedSortSave.current === saved) pendingPinnedSortSave.current = null
+      // The sort overlay already restores a refused pick and reports it.
+      if (!ok && pendingSwitch.current === switched) pendingSwitch.current = null
+      return ok
+    })
+    pendingPinnedSortSave.current = saved
+    const settled = (ok: boolean) => {
+      const stillPending = pendingSwitch.current === switched
+      if (stillPending) pendingSwitch.current = null
+      if (!ok && stillPending && gesture.current === mine) showSort(prevSort)
+    }
+    return { saved, settled }
+  }, [sortKey, pickSort, showSort, pendingPinnedSortSave])
+
+  /** A pinned move under Manual is a newer gesture: an older write that fails
+   *  later leaves the sort alone. */
+  const notePinnedMove = useCallback(() => { gesture.current += 1 }, [])
 
   const undo = useCallback((offerId: number) => {
     const current = offerRef.current
@@ -373,7 +431,7 @@ export function useManualSessionOrder({ localSlots, pinned, running, unreadFirst
   const onHoldChange = useCallback((held: boolean) => setHeldOffer(held ? currentId : null), [currentId])
 
   return {
-    manualRank, drawnIndex, drawnOrder, reorderManual, pickSort, manualOrderError, setManualOrderError: setManualOrderErrorText,
+    manualRank, drawnIndex, drawnOrder, sortedPins, reorderManual, sortPinnedByHand, notePinnedMove, pickSort, manualOrderError, setManualOrderError: setManualOrderErrorText,
     offer, undo, dismiss, bar: { remainingMs, paused, onHoldChange },
   }
 }

@@ -5,7 +5,9 @@ every ``tokens`` row of the daily shards (``<data home>/usage/tokens/YYYY-MM-DD.
 with a parseable local day. This module holds what reads it: the shard walk
 (:func:`shards_in_window`), the row field and slot readers, the row parser
 (:func:`_row_from`), the bounded, cached scan (:func:`load_rows`) and the report the CLI
-prints (:func:`build_report`). They are plain functions over the files, and they live
+prints (:func:`build_report`), and one session's per-turn rows (:func:`slot_turn_rows`),
+which ``kirocrew chat --headless`` sums a run's credits from. They are plain functions over
+the files, and they live
 outside ``kiro_crew.dashboard.handlers`` because importing anything under that package
 runs its ``__init__``, which loads about 1,800 modules: the CLI reads the store without
 them. ``dashboard.handlers.usage_store`` imports the readers from here and the usage
@@ -217,6 +219,115 @@ def _usage_number(value: Any) -> int | float | None:
     if isinstance(value, float) and math.isfinite(value):
         return value
     return None
+
+
+#: Numeric per-turn fields copied from a shard row into a usage-turns row, in
+#: the order the API returns them. One owner: the reader below and its tests
+#: both consume this tuple, so a field added to the recorder shows up in the
+#: API by being added HERE, not by editing two lists that can drift.
+TURN_USAGE_FIELDS: tuple[str, ...] = (
+    "input",
+    "output",
+    "cache_create",
+    "cache_read",
+    "credits",
+    "cost",
+    "duration_ms",
+    "context_used",
+    "context_window",
+)
+
+
+def slot_turn_rows(
+    slot: str,
+    days: float,
+    *,
+    app: str | None = None,
+    until: float | None = None,
+    list_shards: Callable[[float, float | None], list[Path]] | None = None,
+    now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Per-turn usage rows for ONE session, oldest first.
+
+    The per-turn drill-down under ``usage_spend.slot_spend``'s aggregate: each row is
+    one turn's shard record — model, token counts, credits, duration, the
+    context meter, and ``delivered`` where the row records it — for the slot
+    named. Built for the app-facing usage API: an app that runs agent
+    sessions (via app-owned slots) can account for what its own turns cost
+    without reaching into the shard files, whose location and row shape are
+    this module's private contract.
+
+    Per-session per-turn detail stays OUT of the OTEL pipeline because slot keys are
+    unbounded-cardinality labels. Malformed lines and foreign slots are
+    skipped, not errors — a shard is an append-only log written by a live
+    gateway, and a torn tail line is expected during a write.
+
+    ``app`` is the ownership filter for app callers: only rows STAMPED with
+    that app at write time are returned. Ownership recorded on the row is what
+    survives the slot — a live-slot check both leaks on slot-name reuse (a
+    recreated slot vouches for the previous owner's rows) and denies an app
+    its own completed sessions. Rows written before the stamp existed carry no
+    ``app`` and are invisible to app callers: deny-by-default for ownership
+    that was never recorded. ``None`` (the dashboard) reads everything.
+
+    The window is enforced per ROW, not only per shard file: the oldest shard
+    in the window covers a whole day, so without a row-level cutoff a request
+    for N days returns rows up to a day older than asked — wrong in the one
+    place this API exists for, accounting. ``until`` ends the window at that
+    epoch instead of now (see ``usage_store.TimeWindow``).
+
+    The rows are sorted by ``ts``. A shard is named for the local day its rows
+    were written on, so the days' order is not always the turns' order: after
+    the host's time zone moves west, a later turn lands in an earlier day's shard.
+
+    *list_shards* lists the window's shard files, as :func:`shards_in_window` does for
+    the data home's directory, its default, and *now* is the instant an open-ended
+    window ends at (the wall clock when omitted). The usage facade's ``slot_turn_usage``
+    passes its own lister and clock; ``kirocrew chat --headless`` passes neither and
+    reads the data home's shard directory at the wall clock. The row parser and the
+    number guard are this module's: a patch of one through the usage facade does not
+    reach this walk.
+    """
+    lister = shards_in_window if list_shards is None else list_shards
+    timed: list[tuple[float, dict[str, Any]]] = []
+    end = until if until is not None else (time.time() if now is None else now)
+    cutoff = end - days * 86400
+    upper = math.inf if until is None else until
+    for shard_path in lister(days, until):
+        try:
+            with shard_path.open("rb") as fh:
+                for line in bounded_records(fh, shard_path, label="usage"):
+                    try:
+                        obj = json.loads(line)
+                    except (ValueError, RecursionError):  # past the nesting limit
+                        continue
+                    if not isinstance(obj, dict) or obj.get("_type") != "tokens":
+                        continue
+                    if str(obj.get("slot") or "") != slot:
+                        continue
+                    if app is not None and str(obj.get("app") or "") != app:
+                        continue
+                    ts = _parse_row_ts(str(obj.get("ts") or ""))
+                    if ts is None or ts < cutoff or ts >= upper:
+                        # An unparseable timestamp cannot prove it is inside the
+                        # window; accounting excludes what it cannot date.
+                        continue
+                    row: dict[str, Any] = {
+                        "ts": str(obj.get("ts") or ""),
+                        "model": str(obj.get("model") or ""),
+                    }
+                    for field in TURN_USAGE_FIELDS:
+                        value = _usage_number(obj.get(field))
+                        if value is not None:
+                            row[field] = value
+                    if isinstance(obj.get("delivered"), bool):
+                        row["delivered"] = obj["delivered"]
+                    timed.append((ts, row))
+        except (OSError, UnicodeDecodeError):
+            continue
+    # Stable: rows with the same ``ts`` keep the order they were read in.
+    timed.sort(key=lambda pair: pair[0])
+    return [row for _ts, row in timed]
 
 
 #: Keys that are not a session at all, and so are not rows.

@@ -40,7 +40,7 @@ import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import type { usePanelTabs, ViewKind, PanelTab, TabKind } from '../../hooks/usePanelTabs'
 import { offerPanelView, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePinnedViews } from './usePinnedViews'
-import { usePanelTabDescriptors, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
+import { usePanelTabDescriptors, isEditionPanelTabKind, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { appIcon } from '../../apps/appIcons'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useDiffSplit } from '../../hooks/useDiffSplit'
@@ -219,6 +219,8 @@ interface SidePanelProps {
    *  refused chat never writes into the session that owns the key. Unset, the
    *  panel treats `slot` as confirmed. */
   persistSlot?: string
+  /** The chat whose bound app tabs may start now (`McpAppTabBody`'s `mayStart`). */
+  appStartSlot?: string
   /** A storage key for ONE width the host keeps whatever the slot (the Bots
    *  page's `BOTS_SIDE_PANEL_WIDTH_KEY`). Set, the width is read from and saved
    *  to that key alone, never per chat and never the shared seed the chats
@@ -375,7 +377,7 @@ interface SidePanelProps {
  * documents live as tabs instead of replacing the panel.
  */
 export default function SidePanel({
-  tabsCtl, slot, slotOwner, persistSlot, widthKey, onFileOpen, onOpenWorkingTreeDiff, onArtifactOpen, onAddToContext, onComposerInsert,
+  tabsCtl, slot, slotOwner, persistSlot, appStartSlot, widthKey, onFileOpen, onOpenWorkingTreeDiff, onArtifactOpen, onAddToContext, onComposerInsert,
   projectDir, navLinks, navResolving, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource,
   issues, selectedIssueUrl, onSelectIssue, onReconcileIssue,
   onAddSourceToChat, onSubmitComments, connected = true, onFileSave, onClose, panelHidden,
@@ -424,6 +426,8 @@ export default function SidePanel({
     () => (hiddenViews?.has('app') ? [] : allPanelTabDescriptors),
     [hiddenViews, allPanelTabDescriptors],
   )
+  // A pinned edition tab is always in the strip, so the + menu and launcher never offer it.
+  const menuPanelTabDescriptors = useMemo(() => panelTabDescriptors.filter(d => !d.pinned), [panelTabDescriptors])
   // EVERY app frame, every slot, rendered from one stable-keyed list below so a
   // chat switch cannot change a frame's React key and remount its iframe.
   const allAppTabs = useAllAppTabs()
@@ -815,7 +819,7 @@ export default function SidePanel({
     <div
       ref={rootRef}
       data-testid="side-panel-root"
-      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative [--safe-area-rail-left:0px] [--safe-area-rail-right:0px] ${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
+      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? '[--safe-area-rail-left:0px] [--safe-area-rail-right:0px] ' : isMobile ? '' : '[--safe-area-rail-left:0px] '}${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
       style={isBottom
         ? { height: effectiveHeight, maxHeight: '85vh', width: '100%', ...dimTransition }
         : { width: effectiveWidth, maxWidth: '100vw', ...dimTransition }}
@@ -852,7 +856,7 @@ export default function SidePanel({
           frameless Linux paint their caption controls — the panel chrome below
           would sit under them, covered and unclickable. Bottom-docked the strip
           is nowhere near that corner, so it takes no reserve. */}
-      <div data-dynamic-active={dynamicActive ? 'true' : undefined} data-testid="side-panel-strip" className={`side-panel-strip side-panel-strip-cq flex items-end gap-1.5 shrink-0 px-2 pt-2 pb-0 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border${isBottom ? '' : ' focus-caption-reserve'}${summaryPinned ? ' side-panel-strip-summary-pinned' : ''}${bareActive ? ' !hidden' : ''}`}>
+      <div data-dynamic-active={dynamicActive ? 'true' : undefined} data-testid="side-panel-strip" className={`side-panel-strip side-panel-strip-cq flex items-end gap-1.5 shrink-0 pl-rail-offset-2 pr-rail-offset-2 pt-2 pb-0 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border${isBottom ? '' : ' focus-caption-reserve'}${summaryPinned ? ' side-panel-strip-summary-pinned' : ''}${bareActive ? ' !hidden' : ''}`}>
         {/* Pinned views (Changes / Files / Artifacts): always present, fixed at
             the front, non-closable, not draggable, compact. The group's 8px gap
             matches the active chip's corner-piece width, so a piece lands in the
@@ -1044,10 +1048,10 @@ export default function SidePanel({
                 app's own literals — the core has no i18n key for a tab it does not
                 know — so they render descriptor.menuLabel directly rather than
                 through NEW_MENU_LABEL_KEY. No contributing app ⇒ nothing. */}
-            {panelTabDescriptors.length > 0 && (
+            {menuPanelTabDescriptors.length > 0 && (
               <Fragment key="app-panel-tabs">
                 <DropdownMenuSeparator />
-                {panelTabDescriptors.map(d => (
+                {menuPanelTabDescriptors.map(d => (
                   <DropdownMenuItem
                     key={d.kind}
                     className="gap-2.5 py-2"
@@ -1147,7 +1151,9 @@ export default function SidePanel({
       {/* Content area: left + top border (square corner) so the border wraps
           only the content, NOT the tab strip above (which stays borderless). */}
       {confirmDialog}
-      <div className="flex-1 min-h-0 relative">
+      {/* Margins inset the containing block for absolute tab bodies. The
+          children inherit zero rail offsets so the gutter applies once. */}
+      <div data-testid="side-panel-body" className="flex-1 min-h-0 relative ml-[var(--safe-area-rail-left,0px)] mr-[var(--safe-area-rail-right,0px)] *:[--safe-area-rail-left:0px] *:[--safe-area-rail-right:0px]">
         {/* Query-only leading views mount while active. A host can retain a
             visited dashboard so tab switches preserve its drafts and iframe. */}
         {leadingTabs?.filter(lt => lt.id === activeId || lt.keepMounted).map(lt => (
@@ -1187,7 +1193,7 @@ export default function SidePanel({
               {/* App-contributed tabs share the launcher grid, so it presents the
                   full set rather than the "+" menu carrying tabs the launcher
                   hides. This is the one surface that renders menuDescription. */}
-              {panelTabDescriptors.map(d => (
+              {menuPanelTabDescriptors.map(d => (
                 <button
                   key={d.kind}
                   className="flex flex-col items-start gap-1.5 px-3.5 py-3 rounded-xl border border-border bg-transparent hover:bg-bg-hover hover:border-border-strong text-left cursor-pointer transition-colors"
@@ -1223,6 +1229,13 @@ export default function SidePanel({
           // rendering them here too would mount the same body twice. Both
           // body-owning kinds skip: an MCP frame's iframe and an app-contributed
           // tab's `AppHost` are equally destroyed by a key change on chat switch.
+          // An edition tab (`registerPanelTabs`) is the exception: it is not in
+          // `allAppTabs`, so it renders here, mounted only while it is the shown tab.
+          if (isEditionPanelTabKind(t.kind)) return isActive && !isWithheld(t.kind) ? (
+            <div key={`${t.id}:${slot}`} className="absolute inset-0">
+              <AppPanelTabBody kind={t.kind} active={!panelHidden} slot={t.slot ?? slot} />
+            </div>
+          ) : null
           if (t.kind === 'app' || isPanelTabKind(t.kind)) return null
           // Keep the authored document and per-question drafts alive on tab switches.
           // A conductor mode chat keeps the body only while it holds an unsent answer.
@@ -1457,7 +1470,7 @@ export default function SidePanel({
           return (
             <div key={`${tabSlot}\u001F${t.id}`} className="absolute inset-0" style={{ display: shown ? 'block' : 'none' }} aria-hidden={!shown}>
               {t.kind === 'app'
-                ? <McpAppTabBody tab={t} slot={tabSlot} />
+                ? <McpAppTabBody tab={t} slot={tabSlot} mayStart={tabSlot === appStartSlot} />
                 /* `active` means visible to the USER, so it carries `panelHidden` for the
                    reason the `TabBody` above gives: a hidden panel still has a selected
                    tab, and `shown` alone would leave a collapsed panel's app polling and

@@ -1333,6 +1333,7 @@ class TestPinEnforcement:
     async def test_runner_refuses_a_non_dispatchable_default_member_on_an_ordinary_slot(
         self, tmp_path, caplog
     ):
+        from kiro_crew.chat_names import ClearedName
         from kiro_crew.dashboard.chat_runner import _run_chat
 
         name = "crew password=shortvalue"
@@ -1347,7 +1348,8 @@ class TestPinEnforcement:
         state.context_builder.build_message = MagicMock(
             side_effect=AssertionError("context construction must not run")
         )
-        slot = state.get_or_create_slot(slot_key)
+        # A chat from before such a name was refused, as a restore brings it back.
+        slot = state.get_or_create_slot(ClearedName(slot_key))
         # PICKED on an ordinary slot: an agent-less slot is the default template
         # and inherits no member, dispatchable or not.
         slot.agent = name

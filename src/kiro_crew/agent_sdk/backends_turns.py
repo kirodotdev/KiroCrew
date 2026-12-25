@@ -149,16 +149,30 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # awaiting the user is not cancelled by a steer (it is delivered at the SDK's
 # ``later`` priority), and Crew's reject is the adapter's ``reject`` option, a
 # ``deny`` without ``interrupt`` that does not end the turn. So unlike codex a
-# denial drops nothing, and the steer is reported consumed when the turn ends
-# with ``end_turn``; a failed turn queues it, and a cancelled turn queues every
-# steer except the ones a model cycle had already started on, which claude keeps
-# (``acp.steering_wire.ClaudeSteerRuns``). claude runs one adapter per
+# denial drops nothing. The steer is reported consumed while the turn runs, once a
+# model cycle has started on it (``acp.steering_wire.ClaudeSteerRuns``): claude then
+# has it in its conversation, so no later ending queues it, a refusal included. One
+# no cycle had started on is reported when the turn ends with ``end_turn`` and is
+# queued when the turn is cancelled or fails. claude runs one adapter per
 # session, so ``AcpClient`` speaks the request for it, and only when the handshake
 # advertised it. A LIVE capture against claude-agent-acp 0.115.0, driven through
 # ``AcpClient``: ``test/fixtures/acp_frames/claude/steering-live.jsonl``. A steer sent
 # while a Bash call ran was held until the call completed, then sent and answered
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
+#
+# That hold is the fallback. claude-agent-acp also advertises
+# ``agentCapabilities._meta.claudeCode.promptQueueing`` (every release from 0.24.0),
+# and then ``AcpClient`` sends a claude steer as a second ``session/prompt`` instead
+# (``acp.claude_queued_steer``), with no hold: the adapter pushes it onto the
+# running query with no priority, Claude Code reads that as ``next`` and drains it
+# at its next step, beside the next tool result, without backgrounding the running
+# tool, so no steer waits behind a call that never gets a terminal update. The
+# adapter answers the running prompt ``end_turn`` when
+# Claude Code takes the steer in, and the steer's prompt owns the rest of the work,
+# so the turn goes on until that answer. claude stays out of
+# ``ACP_BACKENDS_STEER_CONCURRENT_PROMPT``: the verb is chosen per session, by the
+# advertisement, and the steer keeps this set's capability rows.
 #
 # pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.10.0, driven through
 # Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
@@ -518,14 +532,16 @@ ACP_BACKENDS_SENT_IMAGE_RECORD = frozenset(
 #
 # One reader is the send-once binding in ``build_message``
 # (``context_assembly.turn_message``, through ``LLMProvider.reports_compaction``):
-# in the set the reply-format rules block and the ``[RUNTIME]`` and ``[PROJECT]``
-# lines are bound as the provider's delivery envelopes, so the engine is sent
+# in the set the reply-format rules block and the rest of
+# ``essential_delivery.SEND_ONCE_SLOTS`` (the ``[RUNTIME]`` and ``[PROJECT]`` lines, say)
+# are bound as the provider's delivery envelopes, so the engine is sent
 # each once per conversation and again after a compaction; outside it, and on a
 # harness that is not known, they are sent on every message, so a compaction the
 # harness ran on its own can never leave a conversation without them
 # (harness-parity H6). Its other reader is the slim resume in the same function:
 # in the set, a resume whose caller read the re-injection mark unset re-sends no
-# lessons, owner preferences or steering, since only a compaction takes them out.
+# lessons, owner preferences or steering, since only a compaction takes them out
+# (on claude the steering is re-sent when the new process loads less of it itself).
 ACP_BACKENDS_COMPACTION_REPORTED = ACP_BACKENDS_SENT_IMAGE_RECORD
 
 # How long each backend's provider keeps a conversation's prompt prefix cached
@@ -1057,9 +1073,9 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # gives. Membership lets ``AcpClient.stream_events`` hold the first chunk of each
 # message until the next event and, when a credential error ends the turn right
 # after it, put its text on that error instead of the reply
-# (``acp.failure_text_hold``). It is read only there, so a claude chat on the
-# shared runtime (the ACP runtime sharing preview, off for claude by default)
-# still shows that text as a reply.
+# (``acp.failure_text_hold``). A claude chat on the shared runtime (the ACP
+# runtime sharing preview, off for claude by default) reads membership only to keep
+# that text from marking a steer read, and still shows it as a reply.
 # codex is not a member: its failure text ends the turn on ``end_turn``
 # (``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``), and it runs on the shared
 # runtime, not on ``AcpClient``.

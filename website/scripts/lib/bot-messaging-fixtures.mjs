@@ -1,8 +1,10 @@
 /**
  * Bot messaging's `/v1/crew/bot-messaging/*` routes for gateway-free captures,
  * served through Playwright's `page.route` like every other fixture: seeded
- * channels and DMs, and Bots that answer an @mention (or any DM) with a canned
- * reply. The bodies are the Crew API's own shapes (botMessagingHttpApi.ts).
+ * channels and DMs, each Bot's home channel (`homeOf: <bot>`, opened by
+ * `PUT bots/{bot}/home`), and Bots that answer an
+ * @mention (or any DM or home post) with a canned reply. The bodies are the Crew
+ * API's own shapes (botMessagingHttpApi.ts).
  */
 
 const ME = 'zezhen'
@@ -53,6 +55,27 @@ export function botMessagingFixture() {
       msg('joe', at(8, 55), 'Can you send me the flaky test list?'),
       msg('radar', at(8, 56), 'Sent: 3 tests, all in the history suite.', { thanks: ['joe'] }),
     ] }),
+    // radar's home, a team chat: the owner and two Shared Crew teammates
+    // (Joe, Ana) talk to it in one conversation.
+    conv({ id: 'home-radar', kind: 'channel', name: 'home-radar', homeOf: 'radar', members: ['zezhen', 'joe', 'ana', 'radar'], names: { joe: 'Joe', ana: 'Ana' }, unread: 0, msgs: [
+      msg('zezhen', at(9, 12), 'Can you fix the flaky login test?'),
+      msg('radar', at(9, 14), 'Started a worker for the flaky login test. I will post here when it reports.'),
+      msg('radar', at(10, 2), 'The login test is fixed in PR #56501. CI is green.'),
+      msg('joe', at(10, 4), 'Does it cover the Safari path too?'),
+      msg('radar', at(10, 5), 'Yes. The Safari case now runs in the same suite.'),
+      msg('ana', at(10, 19), 'Nice. I will update the release notes.'),
+      msg('joe', at(10, 20), '@radar once it lands, can you bump the version too?'),
+      msg('radar', at(10, 21), 'Will do right after the merge.'),
+      msg('zezhen', at(10, 40), 'Great. Merged. Bump the version and push.'),
+    ] }),
+    // fixer's home, a solo chat: only the owner talks to it, so it reads as today's Bot chat.
+    conv({ id: 'home-fixer', kind: 'channel', name: 'home-fixer', homeOf: 'fixer', members: ['zezhen', 'fixer'], unread: 2, msgs: [
+      msg('zezhen', at(9, 40), 'Can you open PRs for the two queue bugs?'),
+      msg('fixer', at(9, 41), 'On it.'),
+      msg('fixer', at(9, 50), 'Two PRs opened for the queue.'),
+      msg('fixer', at(9, 58), 'Both are green. Ready for review.'),
+      msg('zezhen', at(10, 3), 'Thanks, reviewing now.'),
+    ] }),
     conv({ id: 'dm-scribe-radar', kind: 'dm', name: 'scribe', members: ['scribe', 'radar'], unread: 1, msgs: [
       msg('scribe', at(9, 12), 'Notes from yesterday are in the PR/FAQ thread.'),
     ] }),
@@ -66,6 +89,16 @@ export function botMessagingFixture() {
     if (method === 'GET' && head === 'users') return [200, USERS]
     if (method === 'GET' && head === 'status') return [200, { server: 'bot-messaging', connected: true, seq, lastDeliveryMs: DELIVERY_MS, lastError: null }]
     if (method === 'GET' && head === 'conversations' && !id) return [200, store.map(listed)]
+    if (method === 'PUT' && head === 'bots' && sub === 'home') {
+      // `id` is the Bot: its home channel, made on first ask.
+      let h = store.find(s => s.homeOf === id)
+      if (!h) {
+        h = conv({ id: `home-${id}`, kind: 'channel', name: `home-${id}`, homeOf: id, members: [ME, id], unread: 0, msgs: [] })
+        store.push(h)
+        changed()
+      }
+      return [200, listed(h)]
+    }
     if (method === 'POST' && head === 'channels') {
       const cid = String(body.name || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '')
       if (!cid) return [400, { error: { code: 'invalid_request' } }]
@@ -84,7 +117,7 @@ export function botMessagingFixture() {
       const m = msg(ME, Date.now(), body.text)
       c.msgs.push(m)
       const mentioned = [...String(body.text).matchAll(/@([a-z0-9_-]+)/gi)].map(x => x[1].toLowerCase()).filter(n => isBot(n) && c.members.includes(n))
-      const responders = c.kind === 'dm' ? c.members.filter(isBot) : mentioned
+      const responders = c.kind === 'dm' || c.homeOf ? c.members.filter(isBot) : mentioned
       responders.slice(0, 2).forEach((bot, k) => setTimeout(() => {
         c.msgs.push(msg(bot, Date.now(), `On it. (mock reply from ${bot})`))
         c.unread += 1

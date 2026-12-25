@@ -726,6 +726,7 @@ from kiro_crew.subagent_completion_meta import (
     wave_final_meta,
 )
 from kiro_crew.subagent_wait_reasons import (
+    NEVER_STARTED_LANE_SHARE_PREFIX,
     NEVER_STARTED_MEMORY_PREFIX,
     QUEUED_WAIT_EXPIRED_TEXT,
 )
@@ -886,6 +887,8 @@ class GatewayOrchestrator:
     _force_exit_claimed: threading.Event
     # Set only by the first Ctrl-C (exit_path); read with getattr(..., None).
     _ctrl_c_marking: threading.Thread
+    # The shutdown step running now (exit_path), named by its deadline warning.
+    _shutdown_step: str
     _dashboard_runner: web.AppRunner | None
     _handler_tasks: set[asyncio.Task]
     _session_tasks: dict[str, asyncio.Task]

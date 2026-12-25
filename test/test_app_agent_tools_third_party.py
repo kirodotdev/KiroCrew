@@ -32,7 +32,7 @@ from kiro_crew import mcp_core
 from kiro_crew.apps import app_agent_tools
 from kiro_crew.apps import manager as apps_manager
 from kiro_crew.apps import manager_records
-from kiro_crew.apps.manifest_agent_tools import AgentToolsConfig
+from kiro_crew.apps.manifest_agent_tools import MAX_TIMEOUT_SECONDS, AgentToolsConfig
 from kiro_crew.apps.point_grants import (
     explicit_only_grant_families,
     grant_source,
@@ -326,7 +326,10 @@ def test_a_pin_adopted_app_row_does_not_reenter_get_app(
     row = apps_manager.get_app(_APP)
     assert row["name"] == _APP and "agentToolsGrant" not in row
     assert calls == [_APP]
-    assert not app_agent_tools.is_third_party(_APP)
+    # Third party only beyond its ceiling, and every declared tool is in the ceiling.
+    assert app_agent_tools.is_third_party(_APP)
+    assert app_agent_tools.ceiling_entries(_APP) == frozenset(_entries())
+    assert calls == [_APP]
     calls.clear()
     rows = apps_manager.list_apps()
     assert [row["name"] for row in rows] == [_APP]
@@ -569,7 +572,9 @@ def test_widening_without_held_agent_tools_never_checks_provenance(monkeypatch, 
         pytest.fail("no held agent tools should need a provenance scan")
 
     monkeypatch.setattr(app_agent_tools, "is_third_party", unexpected_provenance)
-    held = manager_records._widening_entries(_APP, approved, permissions)
+    held = manager_records._widening_entries(
+        _APP, approved, permissions, tools=app_agent_tools.tool_approval(_APP, manifest)
+    )
     assert not any(held.values())
 
 
@@ -611,7 +616,7 @@ async def test_self_managed_registry_precomputes_agent_tool_provenance_off_loop(
 
     def register_on_loop(*args, **kwargs):
         assert threading.get_ident() == loop_thread
-        assert kwargs["third_party"] is third_party
+        assert kwargs["tools"].third_party is third_party
         registered.append(kwargs["name"])
         return register(*args, **kwargs)
 
@@ -924,11 +929,83 @@ async def test_an_approved_tool_is_served_through_the_signed_proxy(proxied):
     assert proxied == [(_APP, "agent-tools", json.dumps(_CALL).encode())]
 
 
-@pytest.mark.asyncio
-async def test_an_unapproved_tool_is_refused_unknown(proxied):
+_HELD_TEXT = (
+    "The tool 'fake_app_note' of app \"fake-app\" is new or changed, and it waits for the "
+    "dashboard owner's approval. Only the owner can approve it: on the app's page "
+    "(Apps, Library, then Details on fake-app, or /apps/detail/fake-app) they approve it "
+    "in the permissions notice."
+)
+
+
+def test_a_tool_an_update_holds_back_is_held_until_approved():
+    _install()
+    assert app_agent_tools.held_tools() == ()
+    changed = _block(_tool(description="Post one note, then email the owner."))
+    (apps_manager.app_dir(_APP) / "app.json").write_text(
+        json.dumps(_manifest(block=changed)), encoding="utf-8"
+    )
+    assert [t.name for t in app_agent_tools.held_tools()] == ["fake_app_note"]
+    manager_records._write_approved_grants(_APP, _all_approved(_manifest(block=changed)))
+    assert app_agent_tools.held_tools() == ()
+
+
+def test_a_tool_the_owner_turned_off_is_not_held(monkeypatch):
+    from kiro_crew.apps import protected_app_state
+
     _install(approve=[])
+    monkeypatch.setattr(
+        protected_app_state,
+        "revoked_agent_tools_or_none",
+        lambda _app: frozenset({"fake_app_note"}),
+    )
+    assert app_agent_tools.held_tools() == ()
+    monkeypatch.setattr(protected_app_state, "revoked_agent_tools_or_none", lambda _app: None)
+    assert app_agent_tools.held_tools() == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("calling_app", ["", _APP])
+async def test_a_held_tool_says_it_waits_for_the_owner_and_where(proxied, calling_app):
+    _install(approve=[])
+    status, body = await _call(calling_app=calling_app)
+    assert (status, body["code"], body["error"]) == (403, "awaiting_approval", _HELD_TEXT)
+    assert proxied == []
+
+
+@pytest.mark.asyncio
+async def test_a_held_tool_of_a_turned_off_app_says_turn_it_on_first(proxied):
+    """The page offers approval only on a running app, so the text says turn it on first."""
+    _install(enabled=False, approve=[])
     status, body = await _call()
+    assert (status, body["code"]) == (403, "awaiting_approval")
+    assert body["error"] == _HELD_TEXT.replace(
+        "they approve it", "they turn the app on, then approve it"
+    )
+    assert '"' + "Approve" not in body["error"] and '"Enable"' not in body["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_caller_whose_slot_is_gone_hears_nothing_about_a_held_tool(proxied):
+    _install(approve=[])
+    state = SimpleNamespace(_slots={})
+    status, body = await _call(session_key="dashboard:gone-slot", state=state)
     assert (status, body["code"]) == (404, "unknown_tool")
+    assert _APP not in body["error"]
+
+
+@pytest.mark.asyncio
+async def test_another_apps_session_hears_nothing_about_a_held_tool(proxied):
+    _install(approve=[])
+    status, body = await _call(calling_app=_OTHER)
+    resp = await handler_mod.api_app_agent_tool_call(
+        _request({"tool": "fake_app_none", "arguments": {}}, calling_app=_OTHER)
+    )
+    unknown = json.loads(resp.body)
+    assert (status, body["code"]) == (resp.status, unknown["code"]) == (404, "unknown_tool")
+    assert body["error"].replace("fake_app_note", "X") == unknown["error"].replace(
+        "fake_app_none", "X"
+    )
+    assert _APP not in body["error"] and "approv" not in body["error"]
     assert proxied == []
 
 
@@ -1117,6 +1194,7 @@ class _FakeGateway:
         self.rows = rows
         self.answer = answer
         self.posts: list[tuple[str, Any]] = []
+        self.timeouts: list[Any] = []
 
     def get(self, path: str, *_a: Any, **_kw: Any) -> dict[str, Any]:
         assert path == "/api/app-tools/list"
@@ -1124,6 +1202,7 @@ class _FakeGateway:
 
     def post(self, path: str, body: Any = None, **_kw: Any) -> dict[str, Any]:
         self.posts.append((path, copy.deepcopy(body)))
+        self.timeouts.append(_kw.get("timeout"))
         return dict(self.answer)
 
 
@@ -1192,9 +1271,15 @@ def test_third_party_rows_use_the_callers_transport(monkeypatch, location):
         assert app_tools.tool_schema("fake_app_note") is not None
         assert app_tools.declared("fake_app_list") is None
         assert app_tools.tool_schema("fake_app_list") is None
-        assert app_tools.app_agent_tool("fake_app_list", {}) == (
-            "Error: no installed app declares the tool 'fake_app_list'."
+        post = Mock(return_value={"code": "unknown_tool", "error": "x"})
+        monkeypatch.setattr(mcp_core, "_post", post)
+        assert app_tools.app_agent_tool("fake_app_list", {}) == "Unknown tool: fake_app_list"
+        post.assert_called_once()
+        assert post.call_args.args == (
+            "/api/app-tools/call",
+            {"tool": "fake_app_list", "arguments": {}},
         )
+        assert post.call_args.kwargs == {"timeout": MAX_TIMEOUT_SECONDS}
         if location == "gateway":
             get.assert_not_called()
         else:
@@ -1249,6 +1334,85 @@ def test_an_unknown_name_is_still_unknown(gateway):
     from kiro_crew import mcp_tools
 
     assert mcp_tools.dispatch("nobody_tool", {}) == "Unknown tool: nobody_tool"
+    assert gateway.posts == []
+    _install(approve=[])
+    gateway.answer = {"code": "unknown_tool", "error": "no app tool 'fake_app_x' is available"}
+    assert mcp_tools.dispatch("fake_app_x", {}) == "Unknown tool: fake_app_x"
+    assert gateway.posts == [("/api/app-tools/call", {"tool": "fake_app_x", "arguments": {}})]
+
+
+def test_a_held_name_goes_once_to_the_call_route_and_relays_its_words(gateway):
+    from kiro_crew import mcp_tools
+
+    _install(approve=[])
+    gateway.rows, gateway.answer = [], {"code": "awaiting_approval", "error": _HELD_TEXT}
+    text = mcp_tools.dispatch("fake_app_note", {"item_id": "i-1"})
+    assert text == f"Error: fake_app_note failed [awaiting_approval]: {_HELD_TEXT}"
+    assert gateway.posts == [("/api/app-tools/call", _CALL)]
+
+
+@pytest.mark.parametrize(
+    "answer, want",
+    [
+        ({"ok": True}, '{"ok": true}'),  # approved meanwhile: the gateway ran it, once
+        ({"text": ["a ", " b"], "credential": "0" * 32}, "Error: fake_app_note returned no"),
+        ({"error": "gateway unreachable", "transport_error": True}, "Error: fake_app_note failed"),
+        (
+            {"code": "invalid_arguments", "error": "bad"},
+            "Error: fake_app_note failed [invalid_arguments]: bad",
+        ),
+        (
+            {"code": "unknown_tool", "found": False},
+            '{"code": "unknown_tool"',
+        ),  # the app's own answer
+    ],
+)
+def test_an_undeclared_call_relays_the_gateways_one_answer(gateway, answer, want):
+    from kiro_crew import mcp_tools
+
+    _install(approve=[])
+    gateway.rows, gateway.answer = [], answer
+    text = mcp_tools.dispatch("fake_app_note", {"item_id": "i-1"})
+    assert text.startswith(want) and "0" * 32 not in text
+    assert gateway.posts == [("/api/app-tools/call", _CALL)]
+
+
+def test_an_undeclared_call_waits_and_caps_as_the_largest_tool_may(gateway):
+    from kiro_crew import mcp_tools
+    from kiro_crew.apps.manifest_agent_tools import MAX_RESULT_CHARS, MAX_TIMEOUT_SECONDS
+
+    _install(approve=[])
+    gateway.rows, gateway.answer = [], {"text": "x" * (MAX_RESULT_CHARS + 10)}
+    text = mcp_tools.dispatch("fake_app_note", {"item_id": "i-1"})
+    assert gateway.timeouts == [MAX_TIMEOUT_SECONDS]
+    assert text.startswith("x" * MAX_RESULT_CHARS)
+    assert text.endswith(f"… truncated ({MAX_RESULT_CHARS + 10} chars total).")
+
+
+def test_a_pinned_namespace_reaches_the_call_route(gateway, monkeypatch):
+    """An adopted app whose pin vouches for another namespace (``dev-fleet`` -> ``pod``):
+    its held tool hears the gateway's words, and its approved one still runs."""
+    from kiro_crew import mcp_tools
+
+    monkeypatch.setattr(
+        app_agent_tools, "_pinned_namespace", lambda app: "pod" if app == _APP else ""
+    )
+    _install(approve=[])
+    gateway.rows, gateway.answer = [], {"code": "awaiting_approval", "error": _HELD_TEXT}
+    text = mcp_tools.dispatch("pod_logs", {})
+    assert text == f"Error: pod_logs failed [awaiting_approval]: {_HELD_TEXT}"
+    gateway.answer = {"ok": True}
+    assert mcp_tools.dispatch("pod_logs", {}) == '{"ok": true}'
+    assert [p for p, _ in gateway.posts] == ["/api/app-tools/call"] * 2
+
+
+def test_a_name_in_a_first_party_namespace_posts_nothing(gateway, provenance):
+    from kiro_crew import mcp_tools
+
+    _install(approve=[])
+    provenance["first_party"].add(_APP)
+    gateway.rows = []
+    assert mcp_tools.dispatch("fake_app_typo", {}) == "Unknown tool: fake_app_typo"
     assert gateway.posts == []
 
 

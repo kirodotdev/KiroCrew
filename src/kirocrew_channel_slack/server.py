@@ -29,6 +29,8 @@ Environment (all set by the channel host):
   another member's policy, outside an administrator's Slack deny and posture.
 * ``CHANNEL_ACTION_KEYS`` / ``CHANNEL_EVENT_KEYS``: JSON ``{key: bot}``.
 * ``CHANNEL_ALLOW_SENDERS``: JSON ``{bot: [slack user id, ...]}``; deny by default.
+* ``CHANNEL_CONVERSATIONS``: shared servers only, JSON ``{bot: [conversation id, ...]}``;
+  an empty list takes conversations no bot lists. Unset leaves admission sender-only.
 * ``CHANNEL_WORK_DIRS``: JSON ``{bot: absolute dir}``, each bot's session work dir
   under the workspace root. ``download_file`` writes only to its ``received/``, and
   a relative ``upload_file`` path is read from it. A bot not named gets a refusal.
@@ -74,9 +76,8 @@ from slack_sdk.http_retry.builtin_handlers import (
 )
 from slack_sdk.web import WebClient
 
-from kirocrew_channel_slack import files as slack_files
-from kirocrew_channel_slack import markdown as slack_md
-from kirocrew_channel_slack.guard import (
+from kirocrew_channel_kit import files as kit_files
+from kirocrew_channel_kit.guard import (
     AUDIENCE,
     AUDIENCE_HARNESS,
     AUDIENCE_MODEL,
@@ -84,8 +85,10 @@ from kirocrew_channel_slack.guard import (
     Keys,
     Posting,
 )
-from kirocrew_channel_slack.inbox import MAX_TIMEOUT_MS, PAGE, Inbox, _hears
-from kirocrew_channel_slack.posture import PostureGate
+from kirocrew_channel_kit.inbox import MAX_TIMEOUT_MS, PAGE, Inbox, _hears
+from kirocrew_channel_kit.posture import PostureGate
+from kirocrew_channel_slack import files as slack_files
+from kirocrew_channel_slack import markdown as slack_md
 
 REAL_BASE = "https://slack.com/api/"
 #: agents.sessions.setStatus states the built-in Slack sends
@@ -99,7 +102,8 @@ INSTRUCTIONS = (
     "parentheses after the id). Names are for memory and addressing and anyone can change "
     "theirs; the ids decide who someone is and which conversation it is. "
     "Threads exist: reply_in_thread with a top-level message id opens a thread under it. "
-    "Reply in the thread a message came from. A thread is about one topic: post news "
+    "Text you write outside a tool call reaches no one on Slack: answer a message with "
+    "reply_in_thread in its thread (its thread id, else its own message id). A thread is about one topic: post news "
     "about another topic in that topic's own thread or the channel, not where you were asked. "
     "Reactions, edits of your own messages, history and threads exist{search}. "
     "Your messages render standard Markdown: **bold**, headings, lists, [text](url) links, "
@@ -161,7 +165,9 @@ def quiet_sdk_log() -> None:
         sdk.propagate = False
 
 
-def web_client(base: str, token: str, retries: bool = True, rate_limit: bool = True) -> WebClient:
+def web_client(
+    base: str, token: str, retries: bool = True, rate_limit: bool = True, timeout: int = 45
+) -> WebClient:
     """The official client: it waits out an HTTP 429's ``Retry-After`` and retries,
     and retries a dropped connection twice.
 
@@ -176,7 +182,7 @@ def web_client(base: str, token: str, retries: bool = True, rate_limit: bool = T
     if retries and rate_limit:
         handlers.append(RateLimitErrorRetryHandler(max_retry_count=_RATE_RETRIES))
     return WebClient(
-        token=token, base_url=base.rstrip("/") + "/", timeout=45, retry_handlers=handlers
+        token=token, base_url=base.rstrip("/") + "/", timeout=timeout, retry_handlers=handlers
     )
 
 
@@ -384,12 +390,13 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         base = _vet_base(env.get("SLACK_API_BASE", ""), real)
     client = web_client(base, token)
     api = SlackApi(client, web_client(base, token, retries=False))
+    share_client = web_client(base, token, rate_limit=False, timeout=int(slack_files.SHARE_WAIT_S))
     try:
         auth = client.auth_test()
     except SlackApiError as exc:
         raise SystemExit(f"slack auth.test: {exc.response.get('error')}") from None
     posture = (
-        PostureGate(slack_files.file_gate(env.get("CHANNEL_POSTURE_GATE", ""))) if real else None
+        PostureGate(kit_files.file_gate(env.get("CHANNEL_POSTURE_GATE", ""))) if real else None
     )
     if posture is not None and not posture.admit_account(
         {
@@ -426,7 +433,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     state_dir = Path(env["CHANNEL_STATE_DIR"]) if env.get("CHANNEL_STATE_DIR") else None
     if state_dir:
         state_dir.mkdir(parents=True, exist_ok=True)
-    own = frozenset(u for u in (bot_user,) if u)
+    # The app's own posts: under its user id, or under its bot id when Slack names
+    # no user. ``"*"`` hears every other bot, so both are dropped.
+    own = frozenset(u for u in (bot_user, str(auth.get("bot_id") or "")) if u)
     feed: Any = None
     # Reply-only mode (SLACK_REPLY_ONLY=1): the bot sees every message from an
     # allowed person and decides itself whether to speak, but only where a person
@@ -437,9 +446,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     # after a restart the bot cannot edit or react on posts it made before it;
     # persist beside the inbox if that matters.
     grants = ReplyGrants(allow)
-    file_dirs = slack_files.work_dirs(env.get("CHANNEL_WORK_DIRS", ""))
-    file_gate = slack_files.file_gate(env.get("CHANNEL_FILE_GATE", ""))
-    file_max = int(env.get("CHANNEL_FILE_MAX_BYTES") or slack_files.DEFAULT_MAX_BYTES)
+    file_dirs = kit_files.work_dirs(env.get("CHANNEL_WORK_DIRS", ""))
+    file_gate = kit_files.file_gate(env.get("CHANNEL_FILE_GATE", ""))
+    file_max = int(env.get("CHANNEL_FILE_MAX_BYTES") or kit_files.DEFAULT_MAX_BYTES)
     file_hosts = frozenset(
         {slack_files.SLACK_FILE_HOST}
         if real
@@ -482,6 +491,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # Over the relay the queue waits for the gateway's workspace gate: the
         # messages restored just above would otherwise start a turn before it ran.
         held=relay,
+        conversations=(
+            _json_env(env, "CHANNEL_CONVERSATIONS") if "CHANNEL_CONVERSATIONS" in env else None
+        ),
     )
     if relay:
         from kirocrew_channel_slack.relay_feed import RelayFeed
@@ -717,7 +729,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     @mcp.tool(
         description="Upload a file into a Slack conversation, or into a thread when thread_id "
         "is given. path is relative to your work dir, or absolute under the outbox or the "
-        f"workspace. Kiro Crew's file_send check runs first; at most {file_max} bytes."
+        f"workspace. Kiro Crew's file_send check runs first; at most {file_max} bytes. "
+        "message_id is the post's id, for update_message; null means the file was posted but "
+        "Slack did not give the id in time, so do not upload it again."
     )
     async def upload_file(
         ctx: Context,
@@ -754,6 +768,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         except SlackApiError as exc:
             raise ToolError(f"slack files upload: {exc.response.get('error', 'failed')}") from None
         log("file_upload", conversation=conversation, size=r["size"])
+        if r["message_id"] is None and r["file_id"]:
+            r["message_id"] = await slack_files.wait_share_ts(
+                share_client, r["file_id"], conversation, thread_id
+            )
+        if r["message_id"]:
+            grants.own(bot, conversation, r["message_id"])
         return r
 
     @mcp.tool(

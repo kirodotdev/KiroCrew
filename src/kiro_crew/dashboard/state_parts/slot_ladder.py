@@ -10,7 +10,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_compact_command_turn``,
 ``_compaction_continue_retries``,
 ``_compaction_fail_cooldown_until``, ``_compaction_fail_streak``,
-``_compaction_failed_retries``, ``_empty_episode_productive``,
+``_compaction_failed_retries``, ``_empty_episode_productive``, ``_empty_episode_refused``,
 ``_empty_response_retries``, ``_end_wait_by``, ``_end_wait_request``,
 ``_fallback_candidate_idx``, ``_fallback_client_pick_epoch``, ``_fallback_pick_gen``,
 ``_fallback_primary_model``, ``_fallback_slot_model``, ``_fallback_walk_refused``,
@@ -24,7 +24,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_prestream_exhausted_cycles``, ``_prev_turn_ctx_session``, ``_prev_turn_ctx_used``, ``_prev_turn_ended_at``, ``_promise_only_retries``, ``_prompt_busy_retries``,
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
-``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_reports_held``, ``_held_reports``,
+``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_retry_wait_until``, ``_reports_held``, ``_held_reports``,
 ``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
 ``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
 ``_session_not_found_retry_used``, ``_stale_recovery_exhausted_emitted``,
@@ -42,7 +42,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
 ``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
 ``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_row``,
-``_turn_run_from_channel``,
+``_turn_run_from_channel``, ``_turn_steered``,
 ``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_queue_seen``, ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
@@ -50,12 +50,26 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 
 from __future__ import annotations
 
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+
+@contextmanager
+def retry_wait(slot: _ChatSlot, secs: float) -> Iterator[None]:
+    """Mark *slot* as waiting *secs* for a scheduled retry, for the enclosed wait."""
+    slot._retry_wait_until = time.monotonic() + max(0.0, secs)
+    try:
+        yield
+    finally:
+        # A wait cut short (a Stop) ends now, not at its planned time.
+        slot._retry_wait_until = min(slot._retry_wait_until, time.monotonic())
 
 
 def init_ladder_fields(self: _ChatSlot) -> None:
@@ -136,6 +150,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # start of the network-drop recovery window. Re-stamped whenever the
     # ladder starts from zero, so it needs no reset of its own.
     self._transient_ladder_started = 0.0
+    # time.monotonic() when the latest scheduled retry wait ends (``retry_wait``),
+    # read by session health so that a wait is not counted as a stall.
+    self._retry_wait_until = 0.0
     # Re-sends of the current user turn after a pre-output transient error,
     # by mechanism (``throttle`` / ``transient_5xx``). A plain count, not a
     # budget: _transient_5xx_retries is rewound by a fallback swap, this is
@@ -295,6 +312,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     self._empty_response_retries = 0
     # True once any turn of the CURRENT empty-turn episode was productive.
     self._empty_episode_productive = False
+    # True once a turn of that episode had a tool call blocked and was told why.
+    self._empty_episode_refused = False
     # First-token clock of the last top-level turn, reused by its recovery
     # turns until one saves the row (``chat_turn.turn_stats._turn_clock``).
     self._carried_ttft_clock = None
@@ -444,30 +463,45 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the turn, a declined or requeued steer included (narrowing is the direction
     # that cannot be wrong); the turn resets it at its end and at the next start.
     self._turn_channel_narrowed = False
-    # Whether text neither the owner's nor a loop wake's was steered into the turn
-    # this slot runs (`steer_into_running_turn`): its deny-rule refusals then stop
-    # following the chat's mode (`deny_override.turn_follows_chat_mode`). Reset
-    # beside `_turn_channel_narrowed`.
+    # Whether an app's text, or under the Shared Crew preview a teammate's, was
+    # steered into the turn this slot runs (`steer_into_running_turn`): it then stops
+    # following the chat's mode (`deny_override.turn_follows_chat_mode`). So does one
+    # that reads the end of a Kiro Workflows run no mode answers for. Reset beside
+    # `_turn_channel_narrowed`.
     self._turn_foreign_steered = False
-    # Whether the running turn's opener lets its deny-rule refusals follow the
-    # chat's mode (`deny_override.turn_opens_in_chat_mode`); set at the turn's
-    # start, cleared with `_turn_owner_sent` at every exit.
+    # Whether any text at all was steered into it, the owner's included: a card's late
+    # answer then has no one asker (`approval_opener.opener_of`). Reset with it too.
+    self._turn_steered = False
+    # Whether the running turn's opener lets it follow the chat's mode: its own YOLO,
+    # and its deny-rule refusals (`deny_override.turn_opens_in_chat_mode`); set at the
+    # turn's start, cleared with `_turn_owner_sent` at every exit.
     self._turn_mode_opener = False
-    # Whether a turn neither the owner's nor a background one ran here (a teammate's,
-    # a cron's, an app's, a peer chat's), or such text was steered in, since the slot
-    # was made: the chat's background turns then keep today's deny-rule refusal
-    # (`deny_override.note_turn_opener`). In memory only; a restored slot starts True.
+    # Whether a turn that did not follow the chat's mode ran here, or such text was
+    # steered in, since the slot was made. Read only under the Shared Crew preview,
+    # where a teammate may stand behind it (`deny_override.others_may_steer`). In
+    # memory only; a restored slot starts True.
     self._others_wrote = False
-    # The same mark with one exception, read only by a job's wake
-    # (`background_tasks.wake_follows_chat_mode`): a live send or steer from the
-    # chat's verified creator (`background_tasks.creator_vouches`) leaves it clean.
-    # Set wherever `_others_wrote` is set otherwise. In memory only, as that is.
+    # Whether anyone but the owner and the chat's verified creator
+    # (`background_tasks.creator_vouches`) wrote here: read only by a job's wake
+    # under the Shared Crew preview (`background_tasks.wake_withholds_grants`). In
+    # memory only, as `_others_wrote` is.
     self._wake_foreign_wrote = False
     # True only from a restore (`metadata_codec`) until a writer marks the chat
     # (`deny_override.mark_wake_foreign`): the boot restore of a kept Trust may then
     # give back the clean mark its signed kept-grant record holds
     # (`chat_trust_restart`). In memory only.
     self._wake_mark_restored = False
+    # Whether a Dashboard card's or an untrusted channel sender's turn ran here and a job
+    # it may have started is not over: a job's wake then takes no Trust or YOLO
+    # (`background_tasks.wake_withholds_grants`, `end_outside_mark`). In memory only: no
+    # job outlives the engine, so a restored slot has no job such a turn started.
+    self._wake_card_wrote = False
+    # Whether the running turn is one KAS started for a background job (`turn_entry`).
+    self._turn_job_wake = False
+    # How many times a writer marked the chat's job wakes (`deny_override
+    # .mark_wake_foreign`), counted even when already marked: an owner's pick clears
+    # the mark only if none came since the pick began. In memory only.
+    self._wake_foreign_writes = 0
     # The running turn's OPENER provenance: True while a turn a channel message
     # opened (`_run_chat(_directive_channel_origin=True)`) is in flight. Set at
     # the turn's outermost start and cleared at its end, beside
@@ -484,8 +518,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # `grant_answers.grant_answering` and `yolo_would_answer`, and by the YOLO
     # sweep's override check (`slot_approval`), so the turn keeps that grant
     # away as the run's own steps do, and neither YOLO nor the owner's Trust
-    # answers a deny-rules override or a confirm-only ask on it. Both writers
-    # also set `_others_wrote`, so the chat's sub-agents lose their YOLO pass.
+    # answers a deny-rules override or a confirm-only ask on it, nor passes one for a
+    # sub-agent it spawns (`deny_override.spawned_child_follows_chat_mode`).
     # Cleared beside `_turn_channel_narrowed`.
     self._turn_run_from_channel = False
     # Whether the running turn is one the person sent from the dashboard

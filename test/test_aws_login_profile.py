@@ -223,16 +223,22 @@ def test_the_note_tells_an_agent_to_hand_the_sign_in_over_and_ask_for_no_code():
     assert "unless it is the default one" in line
     assert "`--remote` when this host has no browser" in line
     assert "never ask for it in a chat" in line
-    # It follows the hand-out line, and the bound-folder sentence still comes last.
+    # It follows the hand-out line, and the bound-folder sentence still comes last,
+    # in the whole note and in the one a chat with the access tool gets.
     assert note.index(dg.AWS_HANDOUT_LINE) < note.index(line)
-    assert note.rstrip("\n").endswith(line)
-    assert aws_access.note_text(bound_folders=True).startswith(note.rstrip("\n"))
+    for text in (aws_access.note_text, aws_access.chat_note):
+        assert text().rstrip("\n").endswith(line)
+        assert text(bound_folders=True).startswith(text().rstrip("\n"))
 
 
-def test_the_sign_in_line_reaches_only_the_note():
-    """A Bot's own chat hands AWS work to its worker; a refusal is about a file read."""
+def test_the_sign_in_line_reaches_only_the_note_and_the_conductor_line():
+    """A Bot's own chat hands AWS work to its worker; a refusal is about a file read.
+
+    A dispatch-only conductor talks to the owner, so it hands the sign-in over too.
+    """
     line = dg.AWS_PROJECT_LOGIN_LINE
 
+    assert line in aws_access.conductor_note()
     assert line not in aws_access.bot_note()
     assert line not in aws_access.subagent_line()
     assert all(line not in text for text in dg.REMEDIATION.values())

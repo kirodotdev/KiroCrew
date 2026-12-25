@@ -10,12 +10,13 @@
 import type { ChatMessage, ChatSlot } from '../../types'
 import type { ElicitationField, ElicitationMeta } from '../chat/ElicitationCard'
 import { offeredReplyOptions } from '../chat/command-center/model'
+import type { QuestionOptionBrief, QuestionRecommendation } from '../../types/questionBrief'
 
 /** One question of a question card, as `chat.pendingQuestions` stores it. */
-export interface CardQuestion {
+export interface CardQuestion extends QuestionRecommendation {
   question: string
   header?: string
-  options: Array<{ label: string; description?: string }>
+  options: Array<{ label: string; description?: string } & QuestionOptionBrief>
   multiSelect?: boolean
   choicesOnly?: boolean
 }
@@ -32,6 +33,8 @@ export type NeedsMeAsk =
       /** What the agent says the call is for, when it said. */
       purpose: string
       command: string
+      /** What a yes covers for the rest of the session (`sessionAllowLabel`). */
+      sessionAllow?: string
       /** The row was already settled when it was read (another tab, the session). */
       resolved?: string
     }
@@ -108,7 +111,7 @@ export function collectAsks(
       const resolved = str(meta.resolved)
       const key = approvalKey(requestId, requestMid)
       if (resolved && !opts.settled?.has(key)) continue
-      asks.push({ kind: 'approval', requestId, requestMid, tool: approvalTool(meta), purpose: str(meta.tool_purpose), command: approvalCommand(meta), ...(resolved ? { resolved } : {}) })
+      asks.push({ kind: 'approval', requestId, requestMid, tool: approvalTool(meta), purpose: str(meta.tool_purpose), command: approvalCommand(meta), ...(str(meta.session_allow) ? { sessionAllow: str(meta.session_allow) } : {}), ...(resolved ? { resolved } : {}) })
     } else if (m.role === 'elicitation') {
       const em = meta as ElicitationMeta
       if (em.resolved) continue

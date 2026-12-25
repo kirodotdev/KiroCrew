@@ -115,6 +115,11 @@ class _RunClaim:
     #: the job still holds the previous run's ``last_status`` / ``last_error``,
     #: so a run stopped before this point has no outcome of its own.
     outcome_reset: bool = False
+    #: Set by ``_run_job_isolated`` once this run's history row is written. A Crew API
+    #: one-shot's repeated refusal stays quiet only behind a run whose row was. It is
+    #: set after the claim is released, so a run that reads it before the write ends
+    #: writes a row of its own.
+    history_written: bool = False
 
 
 #: The job id and claim of the run whose callback this task is in (``_execute``): a

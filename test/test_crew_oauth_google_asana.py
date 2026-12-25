@@ -228,6 +228,34 @@ async def test_asana_revokes_its_refresh_token_with_the_client(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("slug", "issued_by", "sent"),
+    [
+        # Issued by an app the owner has since replaced: today's secret is not sent.
+        ("asana", "old", None),
+        ("asana", "cid", {"token": "r1", "client_id": "cid", "client_secret": "sec"}),
+        # A token-only revoke names no client, so a replaced one never stops it.
+        ("gmail", "old-1.apps", {"token": "r1"}),
+    ],
+)
+async def test_a_pair_is_revoked_only_as_the_client_that_issued_it(
+    tmp_path, monkeypatch, slug, issued_by, sent
+):
+    seen: list = []
+    server = await _serve(monkeypatch, [slug], seen)
+    monkeypatch.setattr(crew_oauth, "_client", lambda s: _client())
+    store = TokenStore(SecretVault(tmp_path))
+    store.replace(slug, Tokens("a1", "r1", None, "", "acct-1", issued_by))
+    try:
+        result = await crew_oauth.disconnect(slug, store=store)
+    finally:
+        await server.close()
+    assert result == {"removed": True, "revoked": sent is not None}
+    assert seen == ([("revoke", sent)] if sent else [])
+    assert not store.present(slug)
+
+
+@pytest.mark.asyncio
 async def test_a_google_card_revokes_only_when_it_is_the_last_on_its_client(tmp_path, monkeypatch):
     seen: list = []
     server = await _serve(monkeypatch, ["gmail", "google-drive", "google-docs"], seen)

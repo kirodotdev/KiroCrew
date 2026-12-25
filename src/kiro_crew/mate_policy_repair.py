@@ -25,16 +25,19 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_files import is_mate_service_agent
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mate_config import MateConfigError, mate_config_path, write_mate_spec
 from kiro_crew.mate_ledger_lock import ledger_lock
-from kiro_crew.mate_restriction_carry import _hold
-from kiro_crew.mate_spec_policy import SpecPolicyUncarried
+from kiro_crew.mate_restriction_carry import _hold, carried_policy, carried_rows, recorded_names
+from kiro_crew.mate_spec_policy import SpecPolicyUncarried, hook_names
 from kiro_crew.mate_worker import merge_worker_spec, worker_additions
+
+if TYPE_CHECKING:
+    from kiro_crew.hook_event_governance import CarriedIdentity
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +54,8 @@ RESPLIT_KEY = "held_every_call_rechecked"
 #: The ``migrated.json`` key listing every Bot whose every-call hold was read again
 #: for array-form hooks. An earlier release held each ``hooks`` entry written as a
 #: hook document (``[{name, trigger, matcher, action, timeout}]``), so one with a
-#: ``*`` matcher made every call ask. The carry now writes such an entry with no
-#: name of its own in the object form (``mate_spec_policy.object_form_hooks``), so
+#: ``*`` matcher made every call ask. The carry writes such an entry in the object
+#: form (``mate_spec_policy.object_form_hooks``), so
 #: each Bot an earlier release held on every call is checked once more,
 #: ``RESPLIT_KEY`` or not.
 HOOKS_KEY = "held_array_hooks_rechecked"
@@ -176,6 +179,33 @@ def _kept(base: dict[str, Any], old: dict[str, Any], mate_file: dict[str, Any]) 
     return dropped_restrictions(base, old, merged)
 
 
+def _as_named(mate_file: dict[str, Any], listed: frozenset[CarriedIdentity]) -> dict[str, Any]:
+    """*mate_file* with each hook's carried name only where its Bot's ``NAMES_KEY``
+    rows, *listed* (``recorded_names``), list it with that event, command and matcher, as its
+    worker reads the name (``agent_sdk.spec_hooks``): an entry they do not list runs by
+    its number, so it is not the old agent's hook by that name. An event given one
+    entry, not a list, reads as a list of it."""
+    from kiro_crew.hook_event_governance import CARRIED_NAME_KEY, carried_identity
+
+    hooks = mate_file.get("hooks")
+    if not isinstance(hooks, dict):
+        return mate_file
+
+    def own(event: str, entry: Any) -> Any:
+        if not isinstance(entry, dict) or CARRIED_NAME_KEY not in entry:
+            return entry
+        if carried_identity(event, entry) in listed:
+            return entry
+        return {k: v for k, v in entry.items() if k != CARRIED_NAME_KEY}
+
+    return {
+        **mate_file,
+        "hooks": {
+            e: [own(e, x) for x in (v if isinstance(v, list) else [v])] for e, v in hooks.items()
+        },
+    }
+
+
 def mark_checked(name: str) -> None:
     """Record Bot *name*, moved by this release, as needing no repair (``policy_checked``)
     and none of the rechecks, which read again what an earlier release recorded."""
@@ -189,10 +219,17 @@ def mark_checked(name: str) -> None:
 
 
 def _repair_one(
-    cfg: KiroCrewConfig, base: dict[str, Any], name: str, source: str, *, recheck: bool = False
+    cfg: KiroCrewConfig,
+    base: dict[str, Any],
+    name: str,
+    source: str,
+    member_id: str,
+    *,
+    recheck: bool = False,
 ) -> bool | None:
     """Repair Bot *name* from its old agent *source*: whether it changed.
 
+    *member_id* is the one :func:`restore_dropped_policy` verified the Bot by.
     ``None`` when its file or its old agent cannot be read now, or its held limits
     cannot be recorded, so a later start checks it again. The file is read and
     written under the lock an owner's edit of it takes, so neither undoes the other.
@@ -203,7 +240,7 @@ def _repair_one(
 
     try:
         with agents_spec_lock(paths_mod.mate_agents_dir()):
-            done = _rewrite(cfg, base, name, source, recheck=recheck)
+            done = _rewrite(cfg, base, name, source, member_id, recheck=recheck)
     except OSError:
         logger.warning("crewmate policy repair: %s's file was not repaired", name, exc_info=True)
         return None
@@ -227,7 +264,13 @@ def _repair_one(
 
 
 def _rewrite(
-    cfg: KiroCrewConfig, base: dict[str, Any], name: str, source: str, *, recheck: bool = False
+    cfg: KiroCrewConfig,
+    base: dict[str, Any],
+    name: str,
+    source: str,
+    member_id: str,
+    *,
+    recheck: bool = False,
 ) -> tuple[list[str], list[dict[str, str]]] | bool | None:
     """:func:`_repair_one`'s read and write of the file: its missing and held limits."""
     from kiro_crew.mate_config_migration import _read_ledger, carry_restrictions
@@ -242,31 +285,33 @@ def _rewrite(
     old = _old_agent(source)
     if not isinstance(mate_file, dict) or old is None:
         return None
-    missing = _kept(base, old, mate_file)
+    listed = recorded_names(member_id)
+    missing = _kept(base, old, _as_named(mate_file, listed))
     if recheck and not (
         _bundle_beside_rules(old.get("permissions")) or isinstance(old.get("hooks"), list)
     ):
         # The every-call hold is for a limit that really cannot be carried: it stays.
-        return False
+        return _kept_names(name, member_id, base, old, source, mate_file, listed)
     if not missing and not recheck:
-        return False
+        return _kept_names(name, member_id, base, old, source, mate_file, listed)
     # On a recheck the hold is derived again from the old agent, never assumed
     # empty: a limit beside the bundle that cannot be carried is still held.
     # The asks that hold wrote are dropped too, and the carry writes back each one
     # the new hold still needs.
     start = _without_hold_asks(mate_file, old) if recheck else mate_file
-    fixed, held = carry_restrictions(cfg, base, name, old, start)
-    # Keep every recorded hold until the file carries its limits.
+    fixed, held, rows = carry_restrictions(cfg, base, name, old, start, source)
+    # Keep every recorded hold until the file carries its limits. The names the carry
+    # gave its hooks replace the Bot's recorded ones, before the file holds them.
     recorded: list[Any] = []
-    if recheck:
-        with ledger_lock():
+    with ledger_lock():
+        if recheck:
             entries = _read_ledger().get(HELD_KEY) or {}
             recorded = entries.get(name, {}).get("rules") or []
             combined = recorded + [rule for rule in held if rule not in recorded]
-            if combined and not _hold(name, combined):
-                return None
-    elif held and not _hold(name, held):
-        return None
+        else:
+            combined = held
+        if not _hold(name, combined or None, rows, member_id=member_id):
+            return None
     if fixed != mate_file:
         try:
             write_mate_spec(name, fixed)
@@ -274,7 +319,7 @@ def _rewrite(
             logger.warning("crewmate policy repair: %s's file was not written", name)
             return None
     # The file carries each unheld limit, so its hold can be dropped safely.
-    if recheck and not _hold(name, held):
+    if recheck and not _hold(name, held, member_id=member_id):
         return None
     if not missing:
         return False
@@ -283,6 +328,36 @@ def _rewrite(
         # its worker asks as it did, so no limit came back and no notice is owed.
         return False
     return missing, held
+
+
+def _kept_names(
+    name: str,
+    member_id: str,
+    base: dict[str, Any],
+    old: dict[str, Any],
+    source: str,
+    mate_file: dict[str, Any],
+    listed: frozenset[CarriedIdentity],
+) -> bool | None:
+    """:func:`_rewrite` for a file it leaves as it is: of crewmate *name*'s *listed*
+    rows, recorded under *member_id*, only those its old agent *old* still gives for
+    an entry *mate_file* holds are kept, so a row is dropped, never added. ``False``
+    when they are so; ``None`` when they could not be recorded, so a later start
+    tries again."""
+    from operator import itemgetter
+
+    from kiro_crew.hook_event_governance import CARRIED_ROW_FIELDS
+
+    if not listed:
+        return False
+    hooks = carried_policy(base, old).get("hooks")
+    key = itemgetter(*CARRIED_ROW_FIELDS)
+    keep = [
+        r for r in carried_rows(hooks, hook_names(source, hooks), mate_file) if key(r) in listed
+    ]
+    if {key(r) for r in keep} == listed:
+        return False
+    return False if _hold(name, None, keep, member_id=member_id) else None
 
 
 def _same_hold(held: list[dict[str, str]], recorded: list[Any]) -> bool:
@@ -348,7 +423,7 @@ def restore_dropped_policy(cfg: KiroCrewConfig | None = None) -> list[str]:
         if not _already_moved(data, name, member_id):
             continue
         try:
-            outcome = _repair_one(cfg, base, name, source, recheck=name in recheck)
+            outcome = _repair_one(cfg, base, name, source, member_id, recheck=name in recheck)
         except Exception:  # noqa: BLE001 - one Bot's file never stops the others
             logger.warning("crewmate policy repair: %s not checked", name, exc_info=True)
             continue

@@ -26,6 +26,7 @@ from kiro_crew.autonudge import FINISHED_LOOP_REASONS, reason_in
 from kiro_crew.autonudge_authz import normalize_banner
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
+    _SYNTHETIC_RECOVERY_MSGS,
     _append_compaction_notice,
     is_harness_slash_command,
     parse_workflow_command,
@@ -43,6 +44,7 @@ from kiro_crew.dashboard.state import (
     REFUSAL_RECOVERY_PREFIX,
     SUBAGENT_SYNTHESIS_PREFIX,
 )
+from kiro_crew.dashboard.turn_dispatch import release_turn_limit
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
@@ -599,8 +601,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # this stops the second and later members from repeating it; re-armed each
     # time ``slot._batch_rejected`` is set, so a second batch denied later in
     # the same turn gets its own notice.
-    _batch_cascade_steered = False
-    turn._batch_cascade_steered = _batch_cascade_steered
+    turn._batch_cascade_steered = False
     # Track how deep an unbroken hook-continuation run is, so the Stop hook can
     # see it: each consecutive hook continuation is one deeper; any other turn
     # (a real user message, a refusal recovery) breaks the run and resets it.
@@ -608,9 +609,13 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # continuation carries _synthetic_payload, but a user who types the marker
     # verbatim is ordinary speech and must not inflate the depth a gate hook
     # sees (would let a spoofed message drive the hook's self-limit).
+    # The runner's own continuation (no reply, a compaction, a leaked budget line)
+    # is the rest of the turn it continues, not a turn between two others: resetting
+    # either count below, it would let a hook or a refusing handle run past its cap.
+    _continues_a_turn = _synthetic_payload and message in _SYNTHETIC_RECOVERY_MSGS
     if _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX):
         slot._hook_continuation_depth += 1
-    else:
+    elif not _continues_a_turn:
         slot._hook_continuation_depth = 0
     # The same run count for refusal recoveries, on the same provenance gate: it
     # bounds the recoveries owed for the transport's own refusals
@@ -623,7 +628,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # over the slot's whole life.
     if _synthetic_payload and message.startswith(REFUSAL_RECOVERY_PREFIX):
         slot._refusal_recovery_depth += 1
-    elif not (_synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)):
+    elif not _continues_a_turn and not (
+        _synthetic_payload and message.startswith(HOOK_CONTINUATION_RECOVERY_PREFIX)
+    ):
         slot._refusal_recovery_depth = 0
     # Runner-authored continuations are orchestration, not user input, and the
     # post-fan-out synthesis prompt is one too: never mirror either to linked
@@ -766,8 +773,9 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 # fallback is ``user``, so dropping it here would record a person
                 # who never typed anything.
                 # The nested call is a whole turn with its own exit guard, so the
-                # tail is its to run, however it ends.
+                # tail is its to run, however it ends, and so is the turn's time limit.
                 turn_exit.handed_off = True
+                release_turn_limit(turn_exit.runner)
                 # The caller's trace id (tracing/inbound.py) goes to the nested turn,
                 # the one that produces the reply.
                 from kiro_crew.tracing import inbound as trace_inbound
@@ -785,6 +793,14 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _directive_channel_origin=_directive_channel_origin,
                     _directive_source_channels=getattr(turn, "_directive_source_channels", ()),
                     _card_origin=turn._card_origin,
+                    # Whose turn it is, for its cards and their late answers
+                    # (``approval_opener``): the nested turn is the same request.
+                    _directive_owner_origin=turn._directive_owner_origin,
+                    _live_sender_key=turn._vouched_sender,
+                    _outside_text=turn._outside_text,
+                    _turn_provenance_restored=turn._turn_provenance_restored,
+                    _approval_opener=turn._approval_opener,
+                    _mirror_reply_only=turn._mirror_reply_only,
                     _prompt_on_channel=turn._prompt_on_channel,
                     _slack_voice=turn._slack_voice,
                     _turn_actor=_turn_actor,

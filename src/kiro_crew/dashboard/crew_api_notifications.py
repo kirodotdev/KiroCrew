@@ -259,28 +259,40 @@ async def _send(request: web.Request) -> web.StreamResponse:
         fields = _fields(raw)
     except _Invalid as invalid:
         return await _refused(request, 400, "invalid_request", str(invalid), param=invalid.param)
-    if fields["conversation"] is not None:
-        store = request.app.get(CONVERSATIONS_KEY)
-        try:
-            record = (
-                None
-                if store is None
-                else await asyncio.to_thread(store.load, fields["conversation"], Caller(grant_id))
-            )
-        except OSError:
-            return await _refused(
-                request, 503, "instance_unavailable", "the conversations are unavailable"
-            )
-        if record is None:
-            # An unknown conversation and another caller's answer alike.
-            return await _refused(
-                request, 400, "invalid_request", "no such conversation", param="conversation"
-            )
-    # After the checks above, so they answer a retry as they answer any request.
+    # The caller and body checks above answer a retry as they answer any request. The
+    # conversation is loaded inside the work, so a retry of a note already sent replays
+    # its 201 even when the caller has since deleted the conversation.
     return await idempotency.run_once(request, fields, lambda: _sent(request, fields, grant_id))
 
 
+async def _conversation_refusal(
+    request: web.Request, conversation: str, grant_id: str | None
+) -> web.Response | None:
+    """The refusal for a *conversation* the caller cannot attach a note to, or ``None``."""
+    store = request.app.get(CONVERSATIONS_KEY)
+    try:
+        record = (
+            None
+            if store is None
+            else await asyncio.to_thread(store.load, conversation, Caller(grant_id))
+        )
+    except OSError:
+        return await _refused(
+            request, 503, "instance_unavailable", "the conversations are unavailable"
+        )
+    if record is None:
+        # An unknown conversation and another caller's answer alike.
+        return await _refused(
+            request, 400, "invalid_request", "no such conversation", param="conversation"
+        )
+    return None
+
+
 async def _sent(request: web.Request, fields: dict[str, Any], grant_id: str | None) -> web.Response:
+    if fields["conversation"] is not None:
+        refusal = await _conversation_refusal(request, fields["conversation"], grant_id)
+        if refusal is not None:
+            return refusal
     if grant_id is not None:
         counts = limiter(request.app)
         wait = counts.retry_after(grant_id)

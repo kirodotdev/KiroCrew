@@ -316,6 +316,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``capabilities.tailnet_origin`` ceiling at the enforcement call, and
         # never reached from a tool dispatch path.
         "dashboard/tailnet_serve.py::_run",
+        # macOS loopback proxy proof: a fixed argv, ``netstat -anv -p tcp``, with the
+        # binary resolved by ``platform_compat.trusted_system_bin`` from fixed system
+        # directories. Nothing the agent supplies reaches the argv, the cwd or the
+        # environment, and the gateway runs it for its own authentication decision
+        # on a request, never on behalf of an agent tool call.
+        "dashboard/tailnet_proxy_proof_darwin.py::_netstat",
         # PID-reuse guard for app-backend reap and source-stable Browser
         # descendant checks. Only the macOS/other-POSIX arm spawns, and it uses
         # the fixed ``ps -o lstart= -p <pid>`` argv: no shell, the binary comes
@@ -749,6 +755,33 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # Same classification as l0_probe: a CLI entry point driving an
         # in-process aiohttp sweep with asyncio.run.
         "connections/l1_smoke.py::main",
+        # NOT a gateway spawn: `cloud/host_pod_job.py` is never imported here. Its source
+        # is shipped in a Run Command and runs ON a host an app launched (`ctx.hosts.pod`),
+        # as that host's own user, where it spawns fixed argvs only: `git` against its own
+        # clone of the public repository, `systemctl`/`systemd-run --user`, `journalctl`,
+        # `loginctl show-user`, `sudo -n loginctl enable-linger` and the host's
+        # `kirocrew pod` verbs. Every variable part is checked against a fixed pattern by the gateway
+        # (`cloud/host_pod_scripts.py`) and again by the job, and no shell is used.
+        "cloud/host_pod_job.py::run",
+        # The same program starting ITSELF (`sys.executable` and its own file, with a verb
+        # and arguments it checked) as a detached job on a host not booted with systemd.
+        "cloud/host_pod_job.py::launch",
+        # The same program reading one process's start time and state with the host's own
+        # `ps` (a fixed path from `_PS_PATHS`, a pid it parsed as an int, no shell).
+        "cloud/host_pod_job.py::_ps_start",
+        # The same program reading this user's Linger property (fixed argv) once, before
+        # its own env exists, to pick its runner on a host where it runs no sudo.
+        "cloud/host_pod_job_env.py::linger_now",
+        # Its sibling, shipped beside it and imported by it on the host: the user's own
+        # login shell printing its PATH (a fixed argv: `$SHELL -l -c 'printf ...'`, no
+        # terminal, 10 s), and `node --version` (`_version`) for each node found on the two PATHs.
+        "cloud/host_pod_job_env.py::read_login_path",
+        "cloud/host_pod_job_env.py::_version",
+        # The gateway's own counterpart: the owner's login shell printing its PATH (fixed
+        # argv `$SHELL -l -c 'printf ...'`, no terminal, its own session, 10 s, nothing
+        # agent-influenced), read once a process to append its folders to the attach
+        # lane's ssh children only.
+        "cloud/owner_login_path.py::read_login_path",
         "cloud/source.py::_git_tracked_files",
         # `check-attr filter` over the same tracked list: reads attributes, runs
         # no driver, fixed argv, the hardened env. Same classification.
@@ -903,8 +936,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``_update`` above).
         "git_divergence.py::count_divergence",
         "git_divergence.py::count_divergence_sync",
-        # The shared isolated update fetch: a `git fetch <url> <branch>` into a
-        # throwaway bare git dir this function builds and owns, so the checkout's
+        # The shared isolated update fetch: a `git fetch <url> <branch>`, then on a
+        # partial clone the ids of the files its caller names, into a throwaway bare
+        # git dir fetch_and_pin_upstream builds and owns, so the checkout's
         # own config can name no hook that fires on the fetch's ref write. git is
         # the trusted-bin absolute path the caller resolved (threaded as `git=`);
         # the env is `git_command_env()` (trusted PATH, built-in transports only,
@@ -914,13 +948,25 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # or cancellation. Same trust class as git_divergence.py::count_divergence;
         # it replaced the inline fetch spawns in _check_git_checkout and
         # _auto_apply_update.
-        "platform/update_fetch.py::fetch_and_pin_upstream",
+        "platform/update_fetch.py::_run_fetch",
+        # `kirocrew update` on a partial clone: two read-only git calls (literal
+        # argv plus the commit pinned right after the fetch), then a `git fetch` of
+        # the objects they name from the same `origin`, under the env and after the
+        # source-pin and exec-config checks of the fetch in
+        # cli_server_update.py::_update. The ids go in on stdin, each call has a
+        # timeout. Pinned by test_cli_update_partial_clone.py.
+        "platform/update_partial_clone.py::_is_partial_clone",
+        "platform/update_partial_clone.py::_missing_objects",
+        "platform/update_partial_clone.py::_download",
         "instances/ssh_tunnel_manager_child.py::start",
         # The one ssh spawn behind the token mint, the remote run, the two
         # diagnosis probes and the ssh tunnel: an argv built by token_mint's
         # _build_ssh_argv or the tunnel's _build_argv, in a process group of its
         # own so a ProxyCommand it leaves behind can be ended.
         "instances/token_mint.py::spawn_one_shot_ssh",
+        # Its blocking twin for the attach lane's pod transport: the same argv
+        # builders' output, the same env and group leader.
+        "instances/token_mint.py::popen_one_shot_ssh",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` in the
         # desktop tunnel keeper's CLI entry point. The only child it creates is the
         # forward ``_SshTunnel.start`` spawns, listed just above.
@@ -1077,7 +1123,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "platform_compat_ports.py::probe_port_listeners",
         # Read-only kernel socket attribution: trusted absolute lsof binary,
         # fixed flags and a validated numeric port, no shell/user command.
-        "platform_compat_ports.py::_macos_tcp_peer_pid",
+        "platform_compat_ports.py::_macos_tcp_peer_pids",
         "platform_compat_runtime.py::find_python_interpreter",
         # Windows opener child for os.startfile / webbrowser.open. Fixed argv:
         # `sys.executable -I -c` plus a module constant (and an int for `new`); the
@@ -1093,6 +1139,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # here under its own row. It cannot import the sandbox, which imports it.
         "platform_compat_kill.py::run_killing_tree_on_timeout",
         "platform_compat_kill.py::stdlib_run_killing_tree_on_timeout",
+        # The same for a child kept in the caller's process group: argv as handed.
+        "platform_compat_kill.py::run_stopping_own_tree_on_timeout",
         "platform_compat_trust.py::reveal_in_file_manager",
         "platform_compat_identity.py::process_command_line",
         # Same class as process_command_line: a read-only process-attribute query
@@ -1119,7 +1167,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # subprocess, so the AcpClient sandbox chokepoint does not apply and a
         # resource ceiling adds nothing to a fixed caffeinate/systemd-inhibit.
         "power.py::_spawn_posix_inhibitor",
-        "pod/cli.py::_logs",
+        # `pod logs`'s journal read, run by `_logs` under `--expect-checkout`'s lock.
+        "pod/cli.py::_logs_of",
         # `kirocrew pod create/up --env KIROCREW_KAS_ENGINE_DIR=<root>` asks the pod
         # checkout's own venv python (provision.venv_bin_dir, the interpreter
         # provision.py::_run built) to run the literal _ENGINE_PROBE through the
@@ -1186,6 +1235,13 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # verb that already passed require_pod_safe_verb, run from the user's own
         # terminal, not from an agent turn.
         "pod/runtime_boot.py::_run_in_pod_as_child",
+        # The live-target hand-over on Windows. POSIX execve()s into the pinned
+        # checkout's kirocrew; Windows has no exec, so the gateway runs that same
+        # binary as a child with the same argv and env and exits with its status.
+        # The binary is derived from the keystone-fenced live_target.json pointer
+        # that only a human-driven dashboard action writes, and the argv is the
+        # gateway's own command line. Not agent-influenced.
+        "service/live_target.py::maybe_reexec",
         # Task Scheduler twin of launchctl above: the single chokepoint for
         # `schtasks.exe /<verb> /TN KiroCrewPod-<name> ...`. Argv is a fixed verb
         # set plus a task name built from a validate_name-checked pod name and a
@@ -1201,6 +1257,25 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # the first instruction. It IS the product, not an agent subprocess; the
         # agent-facing spawns inside it go through the normal chokepoints.
         "pod/windows.py::supervise_gateway",
+        # The detached backend's twin of `systemctl --user start`: the pod's own
+        # checkout `kirocrew pod _run <name>` (the command the systemd drop-in runs),
+        # in its own session with a login-only environment. Argv is the venv binary of
+        # the checkout the pod CLI pinned plus a validate_name-checked name, run from
+        # the operator's `pod up` or, on a host whose pods are detached, from an app's
+        # `ctx.pods.cli` `up`/`restart` (`apps/pods_cli.py`): the gateway's own pod CLI
+        # child, behind the pods grant's `detachedLifecycle` approval, a fixed grammar,
+        # a checkout pinned under the pod's lock and a venv it never builds. Never from
+        # an agent turn's shell; `pod up` refuses inside the sandbox, which the pod would
+        # otherwise inherit.
+        "pod/detached.py::_spawn",
+        # ctx.pods.cli on a host whose pods are detached processes: the gateway's own
+        # `python -m kiro_crew pod <args>`, never a path an app names, for the fixed
+        # grammar pods_cli.admission admits (no --provision, --seed, --approval or
+        # --crons), behind the permissions.pods grant, with every credential and the
+        # sandbox markers dropped from its environment. It runs outside the sandbox
+        # because a sandboxed CLI can neither start a detached pod outside it nor read
+        # a pod's identity across the sandbox's user namespace.
+        "apps/pods_cli.py::_spawn_cli",
         "sandbox_probe.py::_probe_sandbox_exec",
         "sandbox_argv.py::_ssh_supports_accept_new",
         # The aggregate slice-ceiling apply: `systemctl --user set-property
@@ -1282,7 +1357,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "acp/user_manager_exit.py::manager_state",
         "service/linux_systemctl.py::_sudo_run",
         "service/linux_systemctl.py::_systemctl",
-        "service/linux_install.py::_write_unit_via_sudo",
+        "service/linux_install.py::_sudo_install_stdin",
         "service/macos.py::_launchctl",
         "session_pid.py::kill_orphan_mcps",
         "session_pid_orphan_scan.py::_our_orphan_pids",
@@ -1357,14 +1432,19 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # JSON-Schema ``pattern`` validation for MCP app→gateway tool-call args
         # (validate_mcp_tool_arguments). The spawn's command surface is FULLY
         # fixed and NOT agent-selectable: binary is our own ``sys.executable``,
-        # argv is the constant ``-I -c <_PATTERN_CHILD_SRC>`` (``-I`` = isolated
-        # mode: no env, no user site, no PYTHON* vars), cwd is inherited (never
-        # set from input). The only agent/server-influenced values — the regex
+        # argv is the constant ``-I -S -c <_PATTERN_CHILD_SRC>``, ``env=`` holds
+        # only what an interpreter may need to start (``PATH``, ``SYSTEMROOT``,
+        # the loader paths, the locale names), cwd is inherited (never set from
+        # input). ``-I`` = no PYTHON* vars, no user site, no script directory on
+        # the path. ``-S`` = no ``site`` import, so no ``.pth`` line and no
+        # ``sitecustomize`` in site-packages runs; ``-I`` alone still runs both
+        # and passes the whole environment on. The only agent/server-influenced
+        # values — the regex
         # ``pattern`` (from the server's declared inputSchema) and the ``value``
         # (from the app) — are passed as a JSON **stdin** body, never as argv,
         # and the child does nothing but ``re.search(p, v)`` then exits with a
-        # status code. It cannot exec a shell, import beyond re/json/sys, or run
-        # agent code. The subprocess exists SOLELY so a catastrophic-backtrack
+        # status code. Its source execs no shell and imports only re/json/sys,
+        # from the standard library. The subprocess exists SOLELY so a backtracking
         # (ReDoS) pattern can be hard-KILLED on wall-clock timeout (an in-process
         # thread cannot be stopped — it holds the GIL for the whole match); that
         # ``subprocess.run(timeout=...)`` kill is the DoS bound, plus the pattern
@@ -1372,7 +1452,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # interpreter + stdin-only data + killed on timeout ⇒ benign, not routed.
         "validation_parts/json_schema_args.py::_bounded_pattern_search",
         # The same shape for ``spawn_status``'s grep: our own ``sys.executable``
-        # with the constant argv ``-I -c <_CHILD_SRC>``, cwd inherited. The
+        # with the constant argv ``-I -S -c <_CHILD_SRC>`` (no ``site`` import),
+        # ``env=`` only its ``_CHILD_ENV_KEEP``, cwd inherited. The
         # model-written pattern and the transcript lines travel only as a JSON
         # stdin body; the child compiles the pattern, runs ``search`` per line and
         # writes the matching indexes, nothing else. It exists so a backtracking

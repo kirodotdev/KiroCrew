@@ -37,6 +37,12 @@ const ITEM: KnowledgeItem = {
   item_type: 'document',
   status: 'active',
   tags: '["content_type:markdown"]',
+  summary: 'How a release is cut.',
+  source_locations: [
+    { item_id: ITEM_ID, source_id: 'src-docs', source_name: 'kb-docs', file_path: '/workspace/kb-docs/release.pdf', chunk_range: '1-1' },
+    { item_id: ITEM_ID, source_id: 'src-artifacts', source_name: 'Artifacts', artifact_name: 'Q1/Q2 forecast', section_title: 'Checklist', chunk_range: '4-9' },
+    { item_id: ITEM_ID, source_id: 'src-removed', section_title: 'Overview', chunk_range: '1-3' },
+  ],
   content: [
     '## Release checklist',
     '',

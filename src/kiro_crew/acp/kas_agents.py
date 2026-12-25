@@ -179,6 +179,7 @@ from kiro_crew.acp.kas_prompt import (
     _KAS_FALLBACK_PROMPT_AGENTS,
     _PROMPT_FILE_SCHEME,
     prompt_file_path,
+    prompt_file_spelling,
     spec_prompt,
 )
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path as _is_unsafe_prompt_path
@@ -568,7 +569,7 @@ def resolve_prompt(
     except (OSError, RuntimeError) as exc:  # ``~nosuchuser``, a symlink loop
         bad = f"agent {agent_id!r} prompt path {ref!r} cannot be resolved: {exc}"
         raise KasPromptFileUnreadable(bad, agents_dir / ref) from exc
-    if _is_unsafe_prompt_path(path):
+    if _is_unsafe_prompt_path(path, prompt_file_spelling(ref, agents_dir)):
         raise KasAgentTranslationError(
             f"agent {agent_id!r} prompt path {str(path)!r} is not an allowed location; "
             "refusing to inline it"
@@ -829,17 +830,20 @@ def _audit_permission_decision(refs: str, outcome: str, reason: str, agent_id: s
         logger.debug("SEL audit unavailable for KAS projection decision", exc_info=True)
 
 
-def _audit_skill_scope(rules: tuple[dict[str, Any], ...], agent_id: str) -> None:
+def _audit_skill_scope(
+    rules: tuple[dict[str, Any], ...], agent_id: str, *, replaces: bool = False
+) -> None:
     """Record the skill-scope denies a projection adds in the security event log.
 
     They narrow only, so no ceiling decides them, but they are part of the session's
-    permission policy and the trail must be able to reconstruct it. Never fails the
-    projection on an audit error.
+    permission policy and the trail must be able to reconstruct it. *replaces*
+    says that *rules* took the place of those recorded for this agent before them. Never
+    fails the projection on an audit error.
     """
     try:
         sel().log_api_access(
             caller="system",
-            operation="kas_skill_scope_denied",
+            operation="kas_skill_scope_replaced" if replaces else "kas_skill_scope_denied",
             outcome="ok",
             source="kas_agent_projection",
             resources=f"{_skill_scope_summary(rules)} for agent {agent_id or '?'}",

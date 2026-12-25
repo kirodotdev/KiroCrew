@@ -1543,8 +1543,11 @@ empty value's list reset and the host-scoped keys `credential.https://<host>.hel
 (`_helper_applies`), and speaks the helper protocol itself: a user name one helper
 returns goes to the next, an expired password is dropped, `quit` stops. The secret
 is read from the helper's stdout pipe only; it is in no argv, environment or
-file. Git Credential Manager, which Git for Windows ships beside `git.exe`
-(`mingw64\bin`), is a candidate there under the same protected-install walk. A
+file. Git Credential Manager, which Git for Windows ships in its prefix's `bin`
+(`mingw64\bin`, `ucrt64\bin`), is a candidate there under the same
+protected-install walk: the folder of the trusted git (often the `cmd\git.exe`
+redirector) and the `bin` beside `git --exec-path`'s `libexec\git-core` are
+both searched. A
 lookup that times out or is cancelled kills the CLI's whole process tree (`az` is
 `az.cmd`). The relay token file gets an owner-only, inheritance-protected DACL
 (Owner Rights and the gateway user's SID), read back before the token is
@@ -1661,10 +1664,12 @@ stream; other slash commands keep prior evidence. A `/clear` empties the native
 history while the session id and process stay the same, so without this the
 next warm turn would deduplicate against an acknowledgment the conversation no
 longer holds. The receipt observes events yielded inside a `stream` or
-`stream_command`. If a between-turn notification is yielded only after the next
-prompt is written, an otherwise unchanged warm prompt can omit essentials before
-that event invalidates the receipt. Whether kiro-cli emits such between-turn
-notifications, and whether the queued frame surfaces before or after the next
+`stream_command`, and in a turn no prompt opened: `stream_unsolicited` and
+`stream_observe`, on both ACP providers, hand each event to
+`EssentialDelivery.note_event`. If a between-turn notification is yielded only
+after the next prompt is written, an otherwise unchanged warm prompt can omit
+essentials before that event invalidates the receipt. Whether kiro-cli emits such
+between-turn notifications, and whether the queued frame surfaces before or after the next
 prompt is written, has not been established by a live run (see "Native harness
 notifications relied on" below).
 
@@ -1699,8 +1704,8 @@ its partial answer in place (its pause event read `aborted`, with no tombstone).
 `checkpoint_revert` tombstones in such logs follow `error` turns that never
 answered: Crew rewinds that one prompt before it re-sends
 (`discard_unanswered_prompt`), and everything before it stays. So on a harness
-whose `SessionCapabilities.keeps_history_on_unanswered_failure` is set (KAS and
-kiro-cli), a turn that fails before any model output (no text, no tool call: a
+whose `SessionCapabilities.keeps_history_on_unanswered_failure` is set (KAS,
+kiro-cli and Claude Code), a turn that fails before any model output (no text, no tool call: a
 throttle, a dropped connection, an exception) leaves the earlier acknowledgments
 standing, and its own candidates unacknowledged; a turn that failed after output
 still voids every receipt. Every other harness voids every receipt on any failed
@@ -1717,37 +1722,63 @@ evidence (claude-agent-acp 0.113.0 with Claude Code 2.1.331, and 2.1.323): after
 turn cancelled before the model answered, while it streamed, or while a tool ran,
 the next model request still carried every earlier turn and the cancelled prompt,
 followed by Claude Code's `[Request interrupted by user]` line, or
-`[Request interrupted by user for tool use]` when a tool ran.
+`[Request interrupted by user for tool use]` when a tool ran. A failed request behaves
+the same way: a Bot chat whose credentials expired kept every failed prompt, and
+re-sending the member essentials after each of 115 failures grew its history past
+5 million tokens.
 
 A delivery holds one envelope per slot, each with its own acknowledgment. A turn
 that carries member essentials binds those (`ESSENTIALS_SLOT`, the default). Any
 turn that carries the `[REPLY FORMAT RULES]` block, on a provider that reports its
 compaction (`LLMProvider.reports_compaction`), binds the block in `RULES_SLOT`, so
-the engine is not sent the rules on every message, in a member's chat too. The
-same turn binds its `[RUNTIME]` line in `RUNTIME_SLOT` and its `[PROJECT]` line
-in `PROJECT_SLOT`; a build that does not bind one withdraws its candidate
-(`EssentialDelivery.withdraw`), keeping the acknowledgments. A
-forced bind drops only its own slot's acknowledgment; invalidation and a failed
-attempt drop every slot's. The rules bind is forced only by `needs_reinjection` (see
-[context-management](../../architecture/context-management.md)). It shares the
-limit in the paragraph above.
+the engine is not sent the rules on every message, in a member's chat too. Its
+suggest_followup paragraph, which only a turn a person sent carries, is bound in
+`FOLLOWUP_SLOT`, so an automated turn that leaves it out does not change the
+rules' digest. Every such turn, interactive or not, binds its `[RUNTIME]` line in
+`RUNTIME_SLOT` and its `[PROJECT]` line in `PROJECT_SLOT` when it carries the rules
+or its caller read the re-injection mark (`needs_reinjection` not `None`). Under the
+same condition it binds the standing guidance its request prefix starts with
+(`build_message`'s `once_prefix_context`, a Bot conversation's reply-first
+paragraph) in `PREFIX_GUIDANCE_SLOT`. A turn
+that carries the `[APPROVAL MODE]` note binds all but its first line in
+`APPROVAL_SLOT`, and a turn a person sent without the note forgets that slot. A turn
+in a Slack thread binds the block that only names the thread in `THREAD_SLOT`. These
+seven are `SEND_ONCE_SLOTS`. A start binds its own `[RUNTIME]` header in
+`RUNTIME_SLOT` with `stands_for` set to the follow-up line: the receipt records
+that line's digest, so the first follow-up on the start's surface is not sent it. A
+channel's follow-up line brings the channel's diff rule, so its digest is recorded
+only when the start states that rule too.
+A build that does not bind one withdraws its candidate
+(`EssentialDelivery.withdraw`), keeping the acknowledgments. A forced bind drops
+only its own slot's acknowledgment, and `EssentialDelivery.forget` drops the
+named slots' (here and in `_RETAINED`): a build that reads a set
+`needs_reinjection` forgets every send-once slot it does not bind. Invalidation
+and a failed attempt drop every slot's. A start's or a resume's `[RUNTIME]`
+header bind is always forced, so a start never strips its own header. The
+per-turn send-once binds are forced only by `needs_reinjection` (see
+[context-management](../../architecture/context-management.md)), and they share
+the limit in the paragraph above.
 
 Acknowledgments also outlive their provider, as digests only, keyed by the
 session key and the native session id (`essential_delivery._RETAINED`, at most
 512 conversations, in process memory): `build_message` names the conversation on
 every build (`EssentialDelivery.name_conversation`), a commit keeps the slot's
 digest there, and anything that voids receipts (`invalidate`, a failed attempt, a
-forced bind of that slot) drops them. A slim resume whose restored history holds
+forced bind of that slot, `forget` of that slot) drops them. A slim resume whose restored history holds
 the session start (the re-injection mark read and unset, on a provider that
 reports compaction) adopts them for its own incarnation
 (`EssentialDelivery.adopt_retained`) and binds its essentials unforced, so an
 unchanged snapshot and unchanged send-once lines are not sent again after an idle
-expiry; a changed one still differs in digest and goes out. The `[RUNTIME]`
-line's receipt (`RUNTIME_SLOT`) is the one it does not adopt: a resume builds no
+expiry; a changed one still differs in digest and goes out. It does not adopt two
+receipts. The approval note's (`APPROVAL_SLOT`) is one, so a resumed chat is told in
+full what it may do without asking. The `[RUNTIME]`
+line's (`RUNTIME_SLOT`) is the other: a resume builds no
 `[RUNTIME]` follow-up line, while its session header names the resume's own
 surface, so the earlier provider's digest would take the line out of the next
 turn when that turn is back on the earlier surface (a resume from a linked Slack
-thread, then a dashboard turn). A resume after a compaction, with an unread mark,
+thread, then a dashboard turn). The resume's header is bound for that line
+instead, as a start's is, so only a follow-up on the resume's own surface is not
+sent it. A resume after a compaction, with an unread mark,
 or after a gateway restart (nothing kept) sends in full as before.
 
 `EssentialDelivery.report_next_send(prompt, report)` is how the Context tab's
@@ -1948,9 +1979,12 @@ cannot supply its ownership. The inline prompt is published (as
 relay kiro-cli at or above `KAS_AGENT_PROMPT_MIN_KIRO_CLI`, or Crew's bundled engine
 at or above `KAS_AGENT_PROMPT_MIN_ENGINE`, the engine release that kiro-cli floor
 ships (`acp/kas_engine_prompt.py`; the bundle is the same engine package, so it is
-judged by its own release). An unknown release publishes none. The session-start
+judged by its own release). An unknown release publishes none. The
 `[AGENT SYSTEM PROMPT]` block is left out when it equals that published prompt word
-for word, and a member's essentials keep only the header of a `#prompt` document
+for word, at session start and on the turn after a compaction (the engine's summary
+keeps its first message, seen on the wire with KAS 0.66.179:
+`SessionCapabilities.keeps_agent_prompt_on_compaction`), and
+a member's essentials keep only the header of a `#prompt` document
 whose body equals it. A session's own custom agent whose prompt carries Crew's
 placeholders is sent that prompt as the block renders it, on live readings
 (`acp/kas_prompt.py`), so the two are equal unless a reading moved before the first
@@ -1965,7 +1999,8 @@ that do not change within a session, `[AGENT SYSTEM PROMPT]`, the dashboard
 short gateway note. The engine caches its first message, which holds that prompt, so
 later chats read those bytes from the cache. The runtime records each block
 (`crew-head://agent-prompt`, `crew-head://critical-rules`, `crew-head://tool-names`)
-on `session/new` and `session/load`, and the session-start build leaves a block out
+on `session/new` and `session/load`, and a session start, or the turn after a
+compaction, leaves a block out
 only when its record equals it byte for byte. A resumed chat that started with a head
 (`head_sid` on the session map) and whose resumed session holds none gets
 `[AGENT SYSTEM PROMPT]` back in its resume message, because the engine then rebuilt
@@ -2098,6 +2133,7 @@ harness can get wrong:
 | `context_usage_pct`, `context_usage_unknown`, `context_window_tokens`, `context_used_tokens` | The context meter. `context_usage_unknown` is what distinguishes "0%" from "not measured". |
 | `session_id`, `cleanup_session`, `cwd` | Session identity and cleanup routing; a wrong `cwd` persists the wrong workspace on resume. |
 | `served_model`, `available_models` | The model actually served, which can differ from the id Crew stored. |
+| `reported_effort` | A bounded effort name from the harness effort option's `currentValue`, or `None` when it reports none. Requested levels, model-id suffixes and a reported `default` are not evidence of an applied level. ACP reads the backend-specific option; the base provider returns `None`. |
 | `maybe_refresh_available_models(catalog_ids)` | Revalidate the advertised snapshot before the model picker narrows the catalog with it. The default returns the current snapshot unchanged; ACP kiro sessions re-probe a suspect snapshot that would hide a row and raise `EntitlementRevalidating` on a deadline miss. `AcpProvider` forwards only when it wraps an `LLMProvider` (the shared-runtime path); on the dedicated `AcpClient` transport it re-probes itself through `AcpClient.refresh_available_models` when a catalog row would drop, rate-limited by `_picker_probe_at` and bounded by the read deadline (raising `EntitlementRevalidating` on a miss). See [model-selection](../common/model-selection.md). |
 | `steer` / `supports_steer` / `last_steer_monotonic` | The steer extension. Non-implementers answer `-32601`, so `supports_steer` must be honest. |
 | `supports_refusal_steer` | Whether a deny notice steered mid-turn reaches the refused turn's model; gates deny-notice steers. Narrower than `supports_steer`. Default `False`. |
@@ -2345,6 +2381,12 @@ owner of its responsibility:
 | `turn_stream` | `stream_and_collect` and `stream_and_collect_json` |
 | `background_turns` | `run_bg_oneliner` and `background_turn` |
 
+A turn that ends at `timeout` or `stale_recover` raises in both collectors. One cut at a
+limit (`max_tokens`, `max_turn_requests`) returns its text from `stream_and_collect` and
+`run_bg_oneliner`, and raises the same non-transient `AcpTimeoutError` from
+`stream_and_collect_json` and from `run_bg_oneliner(limits_fail=True)`: a record nested in
+a cut JSON object would otherwise parse as the answer.
+
 While the memory posture is critical, `background_turns` skips helper work:
 `run_bg_oneliner` at `BACKGROUND` start priority and every `background_turn` raise
 before acquiring a session, on the same `resource_status.admission_check` verdict that
@@ -2352,8 +2394,9 @@ defers cron firings and task-runner steps (fail-open, off with
 `agent.admission_gate: false`), and the gate logs one INFO line per skip. The raise
 lands where a failed acquisition already does, so the skipped call sends and bills
 nothing and each caller's own failure path runs (history consolidation backs off and
-retries). A one-liner its caller starts at `FOREGROUND` is never skipped, and neither
-is a call passing `memory_gate=False`: the `nudge.wake` judge, whose refusal would fire the
+retries). The automatic title paths (`chat_title.py`, `messaging/auto_title.py`) log it as
+one WARNING line with the reason and no traceback. A one-liner its caller starts at
+`FOREGROUND` is never skipped, and neither is a call passing `memory_gate=False`: the `nudge.wake` judge, whose refusal would fire the
 full wake turn it exists to suppress, and an explicit retitle (`chat_title_explicit`), which a
 person is waiting on.
 

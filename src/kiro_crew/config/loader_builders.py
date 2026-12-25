@@ -16,7 +16,6 @@ from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES, STORED_BACKEN
 from kiro_crew.agent_spec_pins import coerce_spec_pins
 from kiro_crew.config import sections as _sections
 from kiro_crew.config.loader_document import (
-    _raw_agent_section,
     _raw_stt_provider,
     unsandboxed_exec_platform_default,
 )
@@ -66,6 +65,7 @@ from kiro_crew.config.sections import (
     _archive_retention_days,
     _coerce_gitlab_hosts,
     _coerce_jira_hosts,
+    _compaction_method,
     _normalize_acp_backend,
     _normalize_jail,
     _normalize_yolo_duration,
@@ -101,6 +101,7 @@ _JSON_TYPE_LABELS: dict[str, str] = {
 
 
 _POD_ENV = "KIROCREW_POD"
+_SUPERVISED_ENV = "KIROCREW_SUPERVISED"
 
 
 def resolve_loop_stall_exit_after(
@@ -126,32 +127,40 @@ def resolve_loop_stall_exit_after(
     # authority; systemd metadata is ambiguous because descendants inherit
     # INVOCATION_ID. A pod gateway is booted by its own service manager with no
     # desktop app watching it, so the pod marker its boot sets counts too; that
-    # boot never sets the live marker, which the restart checks also read.
-    managed = source.get(_MANAGED_SERVICE_ENV) == "1" or source.get(_POD_ENV) == "1"
+    # boot never sets the live marker, which the restart checks also read. A
+    # supervisor that is neither (a container entrypoint, runit, a restart loop)
+    # declares the same launch class with the supervised marker, which only this
+    # budget reads.
+    managed = any(
+        source.get(name) == "1" for name in (_MANAGED_SERVICE_ENV, _POD_ENV, _SUPERVISED_ENV)
+    )
     return LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT if managed else LOOP_STALL_EXIT_AFTER_DEFAULT
 
 
 def consume_managed_service_launch_environment(
     environ: MutableMapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Remove and return the one-shot managed-service launch marker.
+    """Remove and return the one-shot launch markers a supervisor set for this gateway.
 
-    The generated service definition sets this marker for the gateway itself.
-    Consuming it before the dashboard starts app backends or child terminals
-    prevents those descendants from being misclassified as managed services.
-    A pod marker is copied into the result but left in place, since every
-    descendant of a pod gateway is still in that pod.
+    The generated service definition sets the managed-service marker, and an
+    external supervisor sets the supervised marker, for the gateway itself.
+    Consuming both before the dashboard starts app backends or child terminals
+    keeps a gateway those descendants start from inheriting either launch
+    class. A pod marker is copied into the result but left in place, since
+    every descendant of a pod gateway is still in that pod.
     """
     source = os.environ if environ is None else environ
     launch = {_POD_ENV: "1"} if source.get(_POD_ENV) == "1" else {}
-    value = source.pop(_MANAGED_SERVICE_ENV, None)
-    if value is None:
-        return launch
-    if environ is None:
-        # Consumed for descendants only: the gateway's own exec successor (an
-        # in-app restart) is the same service launch and gets it back.
-        platform_compat.keep_for_reexec(_MANAGED_SERVICE_ENV, value)
-    return {**launch, _MANAGED_SERVICE_ENV: value}
+    for name in (_SUPERVISED_ENV, _MANAGED_SERVICE_ENV):
+        value = source.pop(name, None)
+        if value is None:
+            continue
+        if environ is None:
+            # Consumed for descendants only: the gateway's own exec successor (an
+            # in-app restart) is the same launch and gets it back.
+            platform_compat.keep_for_reexec(name, value)
+        launch[name] = value
+    return launch
 
 
 def launched_as_managed_service() -> bool:
@@ -541,8 +550,12 @@ def _read_backend_choice(
     read the field default: Crew bots follow the Settings harness through
     :func:`~kiro_crew.agent_sdk.backends.crewmate_inherited_backend` (Kiro CLI
     reads as KAS; a harness Crew bots cannot run on runs them on KAS, logged).
-    So the loaded field is the one answer every reader of the Crew bot backend
-    gets, and a stored value, the legacy setting, still wins over inheritance.
+    Where a policy denies KAS they land where a Bot pin does
+    (:func:`~kiro_crew.crewmate_harness.bot_fallback_backend`): the gate's own
+    fallback when it carries a Bot, else the first selectable harness that does,
+    and the gate's fallback anyway when none here does. So the loaded field is
+    the one answer every reader of the Crew bot backend gets, and a stored value,
+    the legacy setting, still wins over inheritance.
     """
     from kiro_crew.acp_backends import backend_from_stored, selectable_backends
     from kiro_crew.config.validation import MALFORMED_BACKEND_FLOOR
@@ -558,9 +571,14 @@ def _read_backend_choice(
         from kiro_crew.agent_sdk.backends import crewmate_inherited_backend
 
         inherited, fell_back = crewmate_inherited_backend(inherit)
-        if fell_back:
-            _note_member_fallback(inherit, inherited)
-        value = inherited if inherited in selectable_backends() else None
+        landed: str | None = inherited
+        if inherited not in selectable_backends():
+            from kiro_crew.crewmate_harness import bot_fallback_backend
+
+            landed = bot_fallback_backend()
+        if fell_back and landed is not None:
+            _note_member_fallback(inherit, landed)
+        value = landed
     elif value is None:
         default = section.default(key)
         value = default if default in selectable_backends() else None
@@ -599,15 +617,16 @@ def _note_kas_bundle_ignored(stored: object) -> None:
     )
 
 
-#: The inherited harnesses whose Crew bot fallback was logged in this process.
-_member_fallback_logged: set[str] = set()
+#: ``(inherited, used)`` pairs whose Crew bot fallback was logged in this process. A
+#: load before a policy narrows the registry can land elsewhere than a later one.
+_member_fallback_logged: set[tuple[str, str]] = set()
 
 
 def _note_member_fallback(inherited: str, used: str) -> None:
-    """Say once per process per harness that Crew bots cannot follow ``agent.acp_backend``."""
-    if inherited in _member_fallback_logged:
+    """Say once per process per landing that Crew bots cannot follow ``agent.acp_backend``."""
+    if (inherited, used) in _member_fallback_logged:
         return
-    _member_fallback_logged.add(inherited)
+    _member_fallback_logged.add((inherited, used))
     logger.warning(
         "agent.acp_backend is %r, which Crew bots cannot run on (no saved spec, dispatch "
         "tools or worker kit there); Crew bot chats and their workers run on %r instead. "
@@ -646,15 +665,15 @@ def _stored_agent_dict(agent: AgentConfig) -> dict:
     return d
 
 
-def _restore_stored_harness_fields(doc: dict) -> None:
-    """In place: set *doc*'s harness fields to the raw ``config.json`` values.
+def _restore_stored_harness_fields(doc: dict, stored: dict) -> None:
+    """In place: set *doc*'s harness fields to those of *stored*, the raw ``config.json``.
 
     A key the base file does not hold is removed, so a full-document write never
     invents a choice; a key it holds is written back verbatim, so a resolved
-    floor never replaces a stored pick. Read from disk for the same reason as
-    :func:`unsandboxed_exec_declared`.
+    floor never replaces a stored pick.
     """
-    stored_agent = _raw_agent_section(config_path()) or {}
+    stored_agent = stored.get("agent")
+    stored_agent = stored_agent if isinstance(stored_agent, dict) else {}
     agent_section = doc.get("agent")
     if not isinstance(agent_section, dict):
         if not any(key in stored_agent for key in _HARNESS_CHOICE_KEYS):
@@ -1223,6 +1242,7 @@ def _build_session_config(session_data: dict) -> SessionConfig:
         compact_wait_secs=section.read(
             "compact_wait_secs", _clamp_compact_wait_secs, unclamped=_safe_float
         ),
+        compaction_method=_compaction_method(session_data),
         pool_size=_safe_int(
             session_data.get("pool_size", DEFAULT_POOL_SIZE),
             DEFAULT_POOL_SIZE,
@@ -1582,9 +1602,11 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             "recent_tint_count", _safe_int, RECENT_TINT_COUNT_MIN, RECENT_TINT_COUNT_MAX
         ),
         warm_task_brief_away_minutes=_sections.read_warm_task_brief_away_minutes(section),
+        smart_notification=section.read("smart_notification", _safe_bool),
         show_unread_dot=section.read("show_unread_dot", _safe_bool),
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
+        focus_mode_default=section.read("focus_mode_default", _safe_bool),
         channels_enabled=section.read("channels_enabled", _safe_bool),
         schedule_enabled=section.read("schedule_enabled", _safe_bool),
         bots_enabled=section.read("bots_enabled", _safe_bool),

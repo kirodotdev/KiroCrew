@@ -9,8 +9,9 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_active_session_keys``, ``_finished_session_keys``,
-``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``, ``_timeout_alert``.
+Instance fields written: ``_active_session_keys``, ``_changed_script_alert``,
+``_finished_session_keys``, ``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``,
+``_timeout_alert``.
 
 Instance fields read: ``_active_session_lock``, ``_history``, ``_runs``.
 """
@@ -158,6 +159,11 @@ def claimed_run_count(self: CronService) -> int:
     return len(self._claims)
 
 
+def claimed_job_ids(self: CronService) -> frozenset[str]:
+    """The jobs with a claimed run now, from the claim to its end, a jitter wait included."""
+    return frozenset(self._claims)
+
+
 def hold_claims(self: CronService, held: bool) -> None:
     """Hold back, or let through again, every new run claim. Loop-only.
 
@@ -256,6 +262,12 @@ def run_teardown(self: CronService, job_id: str) -> str:
 def set_refresh_callback(self: CronService, cb: Any) -> None:
     """Set the dashboard refresh callback."""
     self._push_refresh = cb
+
+
+def set_changed_script_alert(self: CronService, cb: Any) -> None:
+    """Set the coroutine function ``cb(job, reason)`` that tells the owner a page
+    refresh script changed, for a change found outside a run (``report_changed_script_async``)."""
+    self._changed_script_alert = cb
 
 
 def set_timeout_alert(self: CronService, cb: Any) -> None:

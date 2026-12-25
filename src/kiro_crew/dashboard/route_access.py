@@ -57,8 +57,14 @@ class RouteAccess:
 # as registered, with any regex dropped from a ``{name:regex}`` segment. A HEAD route
 # registered beside a GET route of the same path takes the GET route's entry.
 # Who may call a route is decided by its handler; the comment beside an entry only
-# records it.
+# records it, in two terms:
+# * "Owner dashboard only": the owner gate (``is_owner_dashboard_request``). The
+#   dashboard owner passes, and so does an admitted Shared Crew teammate, except on the
+#   routes ``shared_crew.teammate_access.is_owner_only_for_teammates`` lists.
+# * "Machine owner only": the host owner (``is_host_owner_dashboard_request``). A
+#   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
     # Owner dashboard only (handlers/strands_provider_check.py): one tool-call
     # request to a saved Strands provider entry's base URL, with the owner's key.
     ("POST", "/api/strands-providers/test"): RouteAccess("strands_providers.test", UNSTABLE),
@@ -73,8 +79,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
     # cron job, remove it, or allow it once and run the job now.
     ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
-    # Owner dashboard only (handlers/deny_scope_route.py). The write sets deny
-    # rules' scope stops in the keystone denied_commands.json.
+    # Owner dashboard only (handlers/deny_scope_route.py), so an admitted Shared Crew
+    # teammate passes too. The write sets deny rules' scope stops in the keystone
+    # denied_commands.json.
     ("PATCH", "/api/security/denied-commands/scope"): RouteAccess(
         "security.denied_commands.scope", UNSTABLE
     ),
@@ -92,6 +99,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),
     ("POST", "/api/pods/host-sign-in/refused"): RouteAccess("pods.host_sign_in.refused", PREVIEW),
+    # The machine owner, or an app granted the routes for the mode only
+    # (handlers/pod_sign_in.py). No response carries the key.
+    ("GET", "/api/pods/sign-in"): RouteAccess("pods.sign_in.read", UNSTABLE),
+    ("POST", "/api/pods/sign-in"): RouteAccess("pods.sign_in.save", UNSTABLE),
+    ("POST", "/api/pods/sign-in/remove"): RouteAccess("pods.sign_in.remove", UNSTABLE),
     # Owner dashboard only, refused in the LTS edition
     # (handlers/worker_guidance_chip.py). Read-only.
     ("GET", "/api/crew-board/guidance"): RouteAccess("crew_board.guidance.read", PREVIEW),
@@ -106,6 +118,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/permissions.py). It posts a
     # card and stores nothing; only the owner's press in Slack stores a role or a line.
     ("POST", "/api/slack/permissions"): RouteAccess("slack.permissions.ask", UNSTABLE),
+    # Strict internal paths: the knowledge tools' gateway legs, called with the
+    # internal secret (handlers/knowledge_agent_context.py). ``agent-scope`` names
+    # the calling bot from its attested session; ``agent-remove-source`` removes a
+    # source that is that bot's alone.
+    ("GET", "/api/knowledge/agent-scope"): RouteAccess("knowledge.agent_scope.read", UNSTABLE),
+    ("POST", "/api/knowledge/agent-remove-source"): RouteAccess(
+        "knowledge.agent_source.remove", UNSTABLE
+    ),
     # Strict internal path: the ``propose_hook`` tool's gateway leg, called with the
     # internal secret for an attested session; it raises a card and writes nothing
     # (handlers/request_hook.py).
@@ -124,6 +144,19 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/crew_api_turn_result.py). It
     # keeps a result only for that session's own ``json_schema`` turn.
     ("POST", "/api/crew-api/turn-result"): RouteAccess("crew_api.turn_result.submit", UNSTABLE),
+    # Strict internal paths: the desktop agent's session tools, called with the internal
+    # secret for a desktop agent chat's attested session only
+    # (handlers/desktop_agent_sessions_routes.py). They read the owner's sessions, or
+    # bring the main window up on one; none sends to a session or changes a setting.
+    ("GET", "/api/desktop-agent-sessions/overview"): RouteAccess(
+        "desktop_agent.sessions.overview", UNSTABLE
+    ),
+    ("GET", "/api/desktop-agent-sessions/find"): RouteAccess(
+        "desktop_agent.sessions.find", UNSTABLE
+    ),
+    ("POST", "/api/desktop-agent-sessions/open"): RouteAccess(
+        "desktop_agent.sessions.open", UNSTABLE
+    ),
     # Owner dashboard only (require_owner_dashboard_request in
     # handlers/office_deck.py): a deck's bytes, served after its text is screened.
     ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),
@@ -158,6 +191,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):
     # a Bot's chat app connections, behind the channel_servers preview.
     ("GET", "/api/members/{slug}/channels"): RouteAccess("members.channels.read", UNSTABLE),
+    ("POST", "/api/members/{slug}/channels/restart"): RouteAccess(
+        "members.channels.write", UNSTABLE
+    ),
     ("PUT", "/api/members/{slug}/channels/{kind}"): RouteAccess("members.channels.write", UNSTABLE),
     ("DELETE", "/api/members/{slug}/channels/{kind}"): RouteAccess(
         "members.channels.write", UNSTABLE
@@ -187,10 +223,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/memory/copy-jobs/start"): RouteAccess("memory.copy_jobs.start", UNSTABLE),
     ("POST", "/api/memory/copy-jobs/undo"): RouteAccess("memory.copy_jobs.undo", UNSTABLE),
-    # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     # Owner dashboard only, lane-checked; removes only a failed launch that left
     # nothing behind (dashboard/handlers_cloud_launch_close.py).
     ("DELETE", "/api/cloud/launch/{id}"): RouteAccess("cloud.launch.delete", UNSTABLE),
+    # Owner dashboard only, lane-checked, an app token refused; forgets an app's host
+    # whose removal kept failing once its give-up time has passed
+    # (dashboard/handlers_cloud_launch_close.py).
+    ("POST", "/api/cloud/launch/{id}/forget"): RouteAccess("cloud.launch.forget", UNSTABLE),
+    # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     ("GET", "/api/connections/app-manifests"): RouteAccess(
         "connections.app_manifests.read", UNSTABLE
     ),
@@ -346,6 +386,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/bots/{slug}/avatar"): RouteAccess(
         "crew_api.owner_bots.avatar", PREVIEW
     ),
+    # Owner gate, then the machine owner alone: starts a turn in the Bot's own chat, the body
+    # a ref alone (crew_api_owner_bot_wake). Contract test: test_crew_api_owner_bot_wake.py.
+    ("POST", "/v1/crew/owner/bots/{slug}/wake"): RouteAccess("crew_api.owner_bots.wake", PREVIEW),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
     # Contract test: test_crew_api_owner_goals.py.
@@ -737,7 +780,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # panel as its own, so the takeover check passes it over; settings-window reads System
     # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
     # null unless the keystone is on; addressed asks whether an utterance the voice
-    # session heard was meant for the agent, and stores nothing.
+    # session heard was meant for the agent, and stores nothing; opened carries the
+    # panel's answer to an ``open_in_app`` (handlers/desktop_agent_sessions_routes.py).
     ("GET", "/api/computer-use/desktop-agent"): RouteAccess("desktop_agent.read", UNSTABLE),
     ("POST", "/api/computer-use/desktop-agent/summon"): RouteAccess(
         "desktop_agent.summon", UNSTABLE
@@ -753,6 +797,17 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
         "desktop_agent.addressed", UNSTABLE
+    ),
+    # The duplex voice socket, and the provider the owner picks for it.
+    ("GET", "/api/computer-use/desktop-agent/voice"): RouteAccess("desktop_agent.voice", UNSTABLE),
+    ("GET", "/api/computer-use/desktop-agent/voice-provider"): RouteAccess(
+        "desktop_agent.voice_provider.read", UNSTABLE
+    ),
+    ("PUT", "/api/computer-use/desktop-agent/voice-provider"): RouteAccess(
+        "desktop_agent.voice_provider", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/desktop-agent/opened"): RouteAccess(
+        "desktop_agent.opened", UNSTABLE
     ),
     ("GET", "/api/computer-use/desktop-agent/settings-window"): RouteAccess(
         "desktop_agent.settings_window", UNSTABLE
@@ -778,19 +833,36 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.
     ("GET", "/v1/crew/bots"): RouteAccess("crew_api.bots.list", PREVIEW),
+    # An installed App's credential that holds bots:create and bots.create; the owner's
+    # session is 422 (crew_api_bot_create). Contract test: test_crew_api_bot_create.py.
+    ("POST", "/v1/crew/bots"): RouteAccess("crew_api.bots.create", PREVIEW),
     # The user's dashboard chats as metadata (crew_api_chats): a verified app credential
     # whose grant holds the chat list scope, or the owner gate and then the machine owner
     # alone. Reads only. Contract test: test_crew_api_chats.py.
     ("GET", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.list", PREVIEW),
+    # Creates one through the dashboard's own create (crew_api_chat_create): the owner
+    # gate and then the machine owner alone; no app.
+    # Contract test: test_crew_api_chat_create.py.
+    ("POST", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.create", PREVIEW),
     # One listed chat's finished turns as output items (crew_api_chat_items): the owner
     # gate and then the machine owner alone; no app. Reads only.
     # Contract test: test_crew_api_chat_items.py.
     ("GET", crew_api_chat_names.ITEMS_PATH): RouteAccess("crew_api.chats.items.list", PREVIEW),
+    # One change to one of those chats: its title or its language model
+    # (crew_api_chat_edit), through the dashboard's own path for each: the owner gate
+    # and then the machine owner alone; no app. Contract test: test_crew_api_chat_edit.py.
+    ("PATCH", crew_api_chat_names.CHAT_PATH): RouteAccess("crew_api.chats.update", PREVIEW),
     # The running turn of one of those chats as Responses stream events
     # (crew_api_chat_stream_route): the machine owner only, never an app credential.
     # Reads only. Contract test: test_crew_api_chat_stream.py.
     ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): RouteAccess(
         "crew_api.chats.stream.read", PREVIEW
+    ),
+    # Sends a text message to one of those chats (crew_api_chat_send), through the
+    # dashboard's own send: the machine owner only, never an app credential.
+    # Contract test: test_crew_api_chat_send.py.
+    ("POST", crew_api_chat_names.MESSAGES_PATH): RouteAccess(
+        "crew_api.chats.messages.create", PREVIEW
     ),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
@@ -846,6 +918,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/bot-messaging/status"): RouteAccess(
         "crew_api.bot_messaging.status.read", UNSTABLE
     ),
+    # A Bot's home channel, made on first open: everyone the owner gate admits.
+    ("PUT", "/v1/crew/bot-messaging/bots/{bot}/home"): RouteAccess(
+        "crew_api.bot_messaging.home.open", UNSTABLE
+    ),
     # Owner dashboard only (handlers/project_mcp_approve.py); the mcp.project_server
     # card's Apply. Records the approval and restarts open chats.
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(
@@ -881,6 +957,16 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("DELETE", "/api/gateway/live-target/removal-lease"): RouteAccess(
         "gateway.live_target.removal_lease.release", UNSTABLE
     ),
+    # The machine owner's own session alone (dashboard/handlers_hosts_attach.py): the
+    # shared owner gate with these paths among teammate_access's owner-only routes, then
+    # the host owner; an app token, a teammate and an internal caller are refused. An
+    # app's page reaches them through =/api/hosts/attached, /api/hosts/attached/*/check
+    # and /api/hosts/attached/*/detach. Attach records a machine for an app and runs one
+    # preflight over ssh; detach stops this product's pods there and forgets it.
+    ("POST", "/api/hosts/attached"): RouteAccess("hosts.attached.attach", UNSTABLE),
+    ("GET", "/api/hosts/attached"): RouteAccess("hosts.attached.read", UNSTABLE),
+    ("POST", "/api/hosts/attached/{job_id}/check"): RouteAccess("hosts.attached.check", UNSTABLE),
+    ("POST", "/api/hosts/attached/{job_id}/detach"): RouteAccess("hosts.attached.detach", UNSTABLE),
     # Owner dashboard only, and only for the caller's own live tab; an internal
     # (agent) or app caller is refused (dashboard/handlers/guide_link.py).
     ("POST", "/api/guide/open"): RouteAccess("guide.open", UNSTABLE),
@@ -904,6 +990,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate, never another dashboard session).
     ("GET", "/api/notifications/dnd"): RouteAccess("notifications.dnd.read", UNSTABLE),
     ("PUT", "/api/notifications/dnd"): RouteAccess("notifications.dnd.change", UNSTABLE),
+    # Smart notification's waiting list (handlers/notification_inbox.py): refuses an
+    # app token and any session that is neither the owner nor a collaborator, and
+    # gives each source to the callers its own read gives it. It first marks read the
+    # notes whose wait has ended elsewhere (inbox_settle.settle_ended_waits).
+    ("GET", "/api/notifications/inbox"): RouteAccess("notifications.inbox.refresh", UNSTABLE),
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.
     ("GET", "/api/usage/wrapped"): RouteAccess("usage.wrapped.read", UNSTABLE),

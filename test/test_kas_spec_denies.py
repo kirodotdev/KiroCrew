@@ -32,6 +32,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
+from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
@@ -541,7 +542,7 @@ def test_a_write_a_deny_covers_is_refused(tmp_path: Path) -> None:
 
 def test_a_write_through_a_link_into_a_denied_dir_is_refused(tmp_path: Path) -> None:
     (tmp_path / "autopilot" / "secret").mkdir(parents=True)
-    (tmp_path / "autopilot" / "door").symlink_to(tmp_path / "autopilot" / "secret")
+    make_dir_link(tmp_path / "autopilot" / "door", tmp_path / "autopilot" / "secret")
     out, grant = _project(str(tmp_path), **_write_spec(tmp_path))
     verdict = _judge(_write(tmp_path / "autopilot" / "door" / "key.txt"), out, grant)
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")

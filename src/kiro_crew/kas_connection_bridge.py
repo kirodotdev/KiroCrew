@@ -192,8 +192,16 @@ def build_bridge(doc: dict[str, Any], *, server: str, out: Any, err: Any) -> Con
         opener = _AgentSocketOpener(port)
     else:
         from kiro_crew.config.loader_locations import read_local_secret
+        from kiro_crew.session_token_sig import session_key_from_env_token, session_token_header
 
         headers["X-Internal-Secret"] = read_local_secret(port)
+        # The secret branch names the bridge's session only with this process's
+        # session token beside it, and only when that token resolves to the same
+        # session: the gateway accepts a declared key only behind an attestation.
+        token = session_token_header()
+        if token and doc.get("session") and session_key_from_env_token() == str(doc["session"]):
+            headers.update(token)
+            headers["X-Session-Key"] = str(doc["session"])
         opener = _GatewayOpener(port)
     return ConnectionBridge(
         f"http://127.0.0.1:{port}{PROXY_PATH}",

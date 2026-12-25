@@ -560,8 +560,8 @@ daemon thread makes the budget's exit itself, net of the time it could not run
 - A pause the PSI did not read before it began still ends a gateway on a
   desktop budget on resume.
 - Off for a gateway the desktop app hosts (`KIROCREW_DESKTOP_GATEWAY`): its
-  liveness probe ends a silent gateway about a minute in regardless, so a later
-  alarm there only loses the stack dump.
+  liveness probe waits for about five minutes at most, and for about one where it
+  cannot read the deadline, so a later alarm there can lose the stack dump.
 
 The stall reading is PSI `full avg10` at or over 10, or free memory under the
 notifier's tight line (the guard's posture, tight or critical), so a host that

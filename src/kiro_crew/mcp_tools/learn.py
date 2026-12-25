@@ -437,7 +437,7 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
             "user which ones were dropped. A verbatim re-add is DECLINED while this "
             f"rule is stored, {restore}"
         )
-    lost += _swept_warning(d)
+    lost += _evicted_warning(d) + _swept_warning(d)
     if outcome == "refused":
         if reason == LESSON_REFUSED_AT_CAPACITY:
             return (
@@ -539,16 +539,16 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
                 f"{lost}"
             )
         if reason == "stored_clause_kept":
-            # The user's own lesson with a NOT-clause was kept over a re-add without one.
+            # A stored lesson with a NOT-clause was kept over a re-add without one.
             # No replace path is named: a clause re-add retires every lesson the keyword
             # rule matches, a remove-and-re-add can meet another overlap's decline, and
             # the dashboard Edit of a string-backed lesson replaces its whole value.
             return (
                 f"Lesson was NOT saved{detail}. The text below is what was DROPPED -- it "
                 f"is NOT the stored lesson: {rule}{winner_line}\n"
-                "The user's own stored lesson with a NOT-clause overlaps it and was kept, "
-                "NOT-clause included. Tell the user it was kept. Do not remove or replace "
-                "it on their behalf."
+                "A stored lesson with a NOT-clause overlaps it and was kept, NOT-clause "
+                "included. Tell the user it was kept. Do not remove or replace it on "
+                "their behalf."
                 f"{lost}"
             )
         if winner and selector is not None:
@@ -606,6 +606,26 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
     # and means no future outcome can drop the warning by being added to a branch that
     # forgot it -- which is the mistake that made this field necessary in the first place.
     return f"Saved lesson{scope_note}: {rule}{lost}"
+
+
+def _evicted_warning(d: dict[str, Any]) -> str:
+    """The older lessons the store's row cap dropped to make room, or ``""``.
+
+    Filtered like ``superseded``: this crosses HTTP, and a gateway that predates the
+    field sends none.
+    """
+    raw = d.get("evicted")
+    rows = [s for s in raw if isinstance(s, str) and s.strip()] if isinstance(raw, list) else []
+    if not rows:
+        return ""
+    shown = "".join(f"\n  - {s}" for s in rows)
+    return (
+        f"\n\nWARNING -- the lesson store was at its row cap, so saving this REMOVED "
+        f"{len(rows)} older stored lesson{'s' if len(rows) != 1 else ''} to make room:"
+        f"{shown}\n"
+        "Those are no longer in effect and will not appear in learn_list. Tell the user "
+        "which ones were dropped, so they can re-add any that should stay."
+    )
 
 
 def _swept_warning(d: dict[str, Any]) -> str:
@@ -1098,7 +1118,7 @@ def _remember_lesson_and_pin(sk: str, content: str) -> str:
     saved = mcp_core._post("/api/lessons", lesson, session_key=sk)
     if not isinstance(saved, dict):
         return "Nothing pinned: the gateway did not confirm whether the lesson was saved."
-    lost = _replaced_note(saved) + _swept_warning(saved)
+    lost = _replaced_note(saved) + _evicted_warning(saved) + _swept_warning(saved)
     if saved.get("transport_error"):
         return (
             "Nothing pinned: the lesson may still be saved. Check learn_list before retrying."

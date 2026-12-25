@@ -27,14 +27,16 @@ import pytest
 from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+from kirocrew_channel_bot_messaging.store import Store
 
 pytestmark = pytest.mark.xdist_group("bot_messaging_server")
 
 #: The ``src`` folder holding ``kirocrew_channel_bot_messaging``.
 PKG = Path(__file__).resolve().parents[2] / "src"
 #: ``nova`` is told it may post by no case but the one that checks that gate.
-#: ``quill`` is the Bot the posture gate is asked about.
-BOTS = ("momo", "rusty", "nova", "quill")
+#: ``quill`` is the Bot the posture gate is asked about. ``lyra`` and ``vega``
+#: are each a Bot's own chat with its scoped facade.
+BOTS = ("momo", "rusty", "nova", "quill", "lyra", "vega")
 KEYS = {
     "action": {f"act-{b}": b for b in BOTS},
     "events": {f"ev-{b}": b for b in BOTS},
@@ -309,7 +311,7 @@ def test_two_bots_and_a_person_talk_and_a_removed_bot_cannot_send(
     ui = _channel(url, C)
     momo, rusty = FakeBot(url, "momo"), FakeBot(url, "rusty")
     rows = momo.tools.invoke("list_conversations")["conversations"]
-    assert {"id": C, "title": "Team", "member_count": 3} in rows
+    assert {"id": C, "title": "Team", "member_count": 3, "home_of": ""} in rows
     # Drain the join events.
     momo.poll(0)
     rusty.poll(0)
@@ -628,3 +630,119 @@ def test_a_message_past_the_limit_is_refused_not_cut(server: tuple[str, Path]) -
         )
     history = momo.tools.invoke("read_history", conversation=C)["messages"]
     assert [m["text"] for m in history] == ["short"]
+
+
+def test_a_bots_home_channel_is_opened_once_and_its_bot_hears_it(server: tuple[str, Path]) -> None:
+    url, _ = server
+    ui = Mcp(url, "ui-key")
+    people = [{"member": "zezhen", "name": ""}]
+    opened = ui.invoke("open_home", bot="momo", people=people)
+    assert opened["conversation"] == "home-momo"
+    row = opened["channel"]
+    assert row["home_of"] == "momo"
+    assert {(m["id"], m["kind"]) for m in row["members"]} == {("momo", "bot"), ("zezhen", "person")}
+    # Again, and a teammate the first time they reach it: one channel, one more person.
+    ui.invoke("open_home", bot="momo", people=people)
+    joined = ui.invoke("open_home", bot="momo", people=[{"member": "p-joe", "name": "Joe"}])
+    assert joined["channel"]["names"] == {"p-joe": "Joe"}
+    # A person joins themselves: the join names them, never the UI key's owner label.
+    rows = ui.invoke("list_messages", conversation="home-momo")["messages"]
+    [join] = [r for r in rows if r["system"] and r["member"] == "p-joe"]
+    assert join["user"] == "p-joe"
+    assert len(joined["channel"]["members"]) == 3
+    with pytest.raises(ToolFailed, match="no channel home-rusty"):
+        ui.invoke("open_home", bot="rusty", people=people, create=False)
+    # Its one Bot is its Bot: no member is added the channel way, no listen mode.
+    with pytest.raises(ToolFailed, match="home channel"):
+        ui.invoke("add_member", conversation="home-momo", member="rusty", kind="bot")
+    with pytest.raises(ToolFailed, match="home channel"):
+        ui.invoke("set_listen_mode", conversation="home-momo", bot="momo", mode="mentions")
+    with pytest.raises(ToolFailed, match="cannot start with"):
+        ui.invoke("create_channel", conversation="home-x", title="")
+    # A Bot that left (deleted, then made again under its slug) is put back by an
+    # open, never by a join.
+    ui.invoke("remove_member", conversation="home-momo", member="momo")
+    with pytest.raises(ToolFailed, match="no Bot in home-momo"):
+        ui.invoke("post_as_person", person="zezhen", conversation="home-momo", text="anyone?")
+    ui.invoke("open_home", bot="momo", people=people, create=False)
+    members = ui.invoke("list_channels")["channels"]
+    home = next(c for c in members if c["id"] == "home-momo")
+    assert "momo" not in [m["id"] for m in home["members"]]
+    reopened = ui.invoke("open_home", bot="momo", people=people)["channel"]
+    assert ("momo", "bot") in {(m["id"], m["kind"]) for m in reopened["members"]}
+
+    momo = FakeBot(url, "momo")
+    assert "home-momo" in _ids(momo.tools)
+    momo.poll(0)
+    asked = ui.invoke("post_as_person", person="p-joe", conversation="home-momo", text="hi")
+    [ev] = _named(momo.poll_until(lambda g: _named(g, "message.posted")), "message.posted")
+    assert ev["data"]["home_of"] == "momo" and ev["data"]["user_id"] == "p-joe"
+    # The Bot answers in its home channel.
+    reply = momo.tools.invoke("send_message", conversation="home-momo", text="hello")
+    top = momo.tools.invoke("read_history", conversation="home-momo")["messages"]
+    assert [m["message_id"] for m in top] == [reply["message_id"], asked["message_id"]]
+
+
+def test_a_channel_that_only_carries_the_home_prefix_stays_ordinary(
+    server: tuple[str, Path],
+) -> None:
+    url, state = server
+    # Made before home channels, when any valid id was taken: no stored ``home_of``.
+    legacy = Store(state / "bot_messaging.db")
+    try:
+        legacy.append("home-legacy", "channel.created", "ui", {"title": "", "private": False})
+        legacy.append("home-legacy", "member.added", "ui", {"member": "momo", "kind": "bot"})
+    finally:
+        legacy.close()
+    ui = Mcp(url, "ui-key")
+    assert ui.invoke("set_listen_mode", conversation="home-legacy", bot="momo", mode="mentions")
+    with pytest.raises(ToolFailed, match="home channel"):
+        ui.invoke("open_home", bot="legacy", people=[], create=False)
+
+
+def test_a_bots_own_chat_reaches_its_stored_home_channel_alone(server: tuple[str, Path]) -> None:
+    url, state = server
+    # A channel that only carries the name, the Bot in it: no stored ``home_of``.
+    legacy = Store(state / "bot_messaging.db")
+    try:
+        legacy.append("home-lyra", "channel.created", "ui", {"title": "", "private": False})
+        legacy.append("home-lyra", "member.added", "ui", {"member": "lyra", "kind": "bot"})
+    finally:
+        legacy.close()
+    ui = Mcp(url, "ui-key")
+    ui.invoke("create_channel", conversation="lyra-other", title="")
+    ui.invoke("add_member", conversation="lyra-other", member="lyra", kind="bot")
+    FakeBot(url, "lyra")  # the host lets it post
+    scoped = Mcp(url, "act-lyra")
+    scoped.headers["X-Bot-Messaging-Only"] = "home-lyra"
+    # Not its home by the stored ``home_of``: listed as nothing, used as nothing.
+    assert _ids(scoped) == []
+    with pytest.raises(ToolFailed, match="home channel home-lyra"):
+        scoped.invoke("read_history", conversation="home-lyra")
+
+
+def test_a_scoped_chat_lists_and_uses_its_home_channel_only(server: tuple[str, Path]) -> None:
+    url, _ = server
+    ui = Mcp(url, "ui-key")
+    ui.invoke("open_home", bot="vega", people=[{"member": "zezhen", "name": ""}])
+    ui.invoke("create_channel", conversation="vega-other", title="")
+    ui.invoke("add_member", conversation="vega-other", member="vega", kind="bot")
+    bot = FakeBot(url, "vega")
+    assert set(_ids(bot.tools)) == {"home-vega", "vega-other"}
+    scoped = Mcp(url, "act-vega")
+    scoped.headers["X-Bot-Messaging-Only"] = "home-vega"
+    # A home opened before or after the chat started: the same facade answers it.
+    assert _ids(scoped) == ["home-vega"]
+    scoped.invoke("send_message", conversation="home-vega", text="hi")
+    with pytest.raises(ToolFailed, match="home channel home-vega"):
+        scoped.invoke("read_history", conversation="vega-other")
+
+
+def test_a_bot_with_an_80_character_id_has_a_home_channel(server: tuple[str, Path]) -> None:
+    url, _ = server
+    bot = "b" * 80
+    opened = Mcp(url, "ui-key").invoke(
+        "open_home", bot=bot, people=[{"member": "zezhen", "name": ""}]
+    )
+    assert opened["conversation"] == "home-" + bot
+    assert opened["channel"]["home_of"] == bot

@@ -284,6 +284,9 @@ export interface DiscoveredSkill {
   repo_url?: string
   author?: string
   installed: boolean
+  /** Set when the skill is installed only under the key skills.sh gave it before
+   *  each skill had its own: Reinstall writes a new copy beside that folder. */
+  earlier_key?: string
   tags?: string[]
   /** Install/download count from the provider (0 = unknown). */
   installs?: number
@@ -332,6 +335,8 @@ export interface DiscoverInstallResult {
   provider: string
   kind: 'created' | 'updated'
   file_count: number
+  /** The earlier-key folder an overwrite left in place when it created the skill's own folder. */
+  earlier_key?: string
 }
 
 /** A server result from the multi-provider MCP discover endpoint. */

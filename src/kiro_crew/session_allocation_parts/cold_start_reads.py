@@ -89,6 +89,13 @@ def _session_masks_need_cold_start(key: str) -> bool:
         return True
 
 
+def _is_desktop_chat_key(key: str) -> bool:
+    """A desktop agent chat (``computer_use.desktop_agent.identity``)."""
+    from kiro_crew.computer_use.desktop_agent.identity import is_desktop_chat_key
+
+    return is_desktop_chat_key(key)
+
+
 def _is_crewmate_worker_key(key: str) -> bool:
     """Whether *key* is a crewmate's own worker session (``members.is_crewmate_worker_session``)."""
     from kiro_crew.members import is_crewmate_worker_session

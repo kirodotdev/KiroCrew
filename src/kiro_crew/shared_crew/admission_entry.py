@@ -388,6 +388,12 @@ async def refuse_if_slot_closed(state: Any, slot: Any, admission: _gate.Admissio
 
     if slot_is_live(state, slot):
         return None
+    await cancel_parked(admission)
+    return web.json_response({"error": "session closed", "code": "slot_closed"}, status=409)
+
+
+async def cancel_parked(admission: _gate.Admission) -> None:
+    """Cancel the parked work of a queued send refused after its admission."""
     work = admission.work
     if not admission.passthrough and admission.service is not None and work is not None:
         try:
@@ -395,8 +401,7 @@ async def refuse_if_slot_closed(state: Any, slot: Any, admission: _gate.Admissio
                 work.work_id, expected_revision=work.revision, reason=ReasonCode.CANCELLED_BY_USER
             )
         except Exception:  # noqa: BLE001 -- the refusal stands; restart reconcile settles it
-            logger.debug("shared crew: cancelling %s for a closed slot failed", work.work_id)
-    return web.json_response({"error": "session closed", "code": "slot_closed"}, status=409)
+            logger.debug("shared crew: cancelling %s for a refused send failed", work.work_id)
 
 
 def stamp_queued_work(slot: Any, queue_id: str, admission: _gate.Admission) -> None:

@@ -311,7 +311,7 @@ class ClaudeCodeArm(Arm):
     ) -> list[str]:
         """The next turn of the session the round before ran (``--resume <session_id>``)."""
         session = ""
-        for line in reversed(previous.splitlines()):
+        for line in reversed(previous.split("\n")):
             obj = _json_line(line)
             if obj is not None and isinstance(obj.get("session_id"), str) and obj["session_id"]:
                 session = obj["session_id"]
@@ -324,7 +324,7 @@ class ClaudeCodeArm(Arm):
         events: list[dict[str, Any]] = []
         result: dict[str, Any] | None = None
         models: set[str] = set()
-        for line in stdout.splitlines():
+        for line in stdout.split("\n"):
             obj = _json_line(line)
             if obj is None:
                 continue
@@ -497,7 +497,7 @@ def _json_line(line: str) -> dict[str, Any] | None:
 
 
 def _last_json_object(stdout: str) -> dict[str, Any] | None:
-    for line in reversed(stdout.splitlines()):
+    for line in reversed(stdout.split("\n")):
         obj = _json_line(line)
         if obj is not None:
             return obj

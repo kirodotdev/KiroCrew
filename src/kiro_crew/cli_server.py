@@ -199,11 +199,19 @@ async def _gateway(
 
     install_usage_fake()
 
-    # Ensure Node >= 16 so frontend builds work (avoids legacy fallback).
+    # Ensure Node >= 16 so frontend builds work (avoids legacy fallback). Off the
+    # event loop: a timed-out probe also waits for the tree it started to stop.
+    import threading  # here, not at module level: this facade's runtime imports are frozen
+
     from kiro_crew.cli import _ensure_node, _node_ok  # circular import: cli -> cli_server -> cli
 
-    if not _node_ok():
-        _ensure_node()
+    node_probe_stop = threading.Event()
+    try:
+        if not await asyncio.to_thread(_node_ok, stop=node_probe_stop):
+            await asyncio.to_thread(_ensure_node, stop=node_probe_stop)
+    finally:
+        # A cancelled await (a Ctrl-C) leaves its thread waiting; this ends the probe.
+        node_probe_stop.set()
 
     # Resolve the dashboard's React build. Skipped in slack-only mode since no
     # dashboard will be served. When the prebuilt dist/ is missing the gateway
@@ -232,6 +240,11 @@ async def _gateway(
                 "Could not restore the launchd live-gateway launcher: %s", exc
             )
 
+    # Not deferrable: a save the last run left half done refuses the default save below and
+    # feeds the load its unpublished values. Bound: four small files, whatever the profile.
+    from kiro_crew.config import loosening_provenance
+
+    await asyncio.to_thread(loosening_provenance.adopt_interrupted_save)
     # A link whose target is gone reads as absent, but it is the owner's file: a
     # default saved through it would replace the owner's settings.
     cfg_file = config_path()
@@ -251,8 +264,16 @@ async def _gateway(
         # loop. run_config_write does not fit here — the dashboard's asyncio
         # config lock guards loop-side handler writers, none of which exist
         # before run_gateway starts serving.
-        await asyncio.to_thread(cfg.save)
-        print(f"👻 Created default config: {config_path()}")
+        # Imported here: this module's import list is a frozen facade inventory.
+        from kiro_crew.config.loader import ConfigWriteRefused
+
+        try:
+            await asyncio.to_thread(cfg.save)
+            print(f"👻 Created default config: {config_path()}")
+        except ConfigWriteRefused as exc:
+            # Another process wrote the file after the check above, or a deleted file
+            # still has its endorsed copy. Either way the load below reads the owner's.
+            logging.getLogger(__name__).warning("Default config not created: %s", exc)
 
     cfg = KiroCrewConfig.load()
     # Local recording is on by default; the start says so in one stderr line,
@@ -305,7 +326,14 @@ async def _run_task(args: argparse.Namespace) -> None:
     # CALLER CONTRACT (vector_memory_lifecycle.py): async callers offload init() — it is
     # blocking file IO end to end (sqlite connect, migrations, lockdown pass)
     # and would stall the loop.
-    await asyncio.to_thread(vector_memory.init)
+    try:
+        await asyncio.to_thread(vector_memory.init)
+    except Exception as exc:
+        # A damaged memory.db is one error line and the repair advice, exit 1.
+        from kiro_crew.memory_startup import exit_if_memory_db_damaged
+
+        exit_if_memory_db_damaged(vector_memory._db_path, exc)
+        raise
     # Embeddings are always-on: wire the factory; bind embed_fn when the model
     # is already present, or when an Ollama server makes the vectors (no model
     # file). Deliberately NO download kick here — `kirocrew run` is a one-shot
@@ -480,7 +508,7 @@ sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew import update_next_start  # noqa: F401
+    from kiro_crew import _process_group_supervisor, update_next_start  # noqa: F401
     from kiro_crew._bootstrap import _source_checkout_root  # noqa: F401
     from kiro_crew.cli_server_peer import (  # noqa: F401
         _CLI_LOOPBACK,
@@ -606,10 +634,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _terminal_safe_name,
         _verified_loopback_gateway_pids,
         _wait_for_pids_exit,
+        _wait_for_stopping_gateway,
         desktop_app_supervisor,
     )
     from kiro_crew.cli_server_update import (  # noqa: F401
         _DETACHED_BRANCH_ORDER,
+        _build_and_install,
         _detached_upstream_branch,
         _gateway_holds_update_lock,
         _head_oid,

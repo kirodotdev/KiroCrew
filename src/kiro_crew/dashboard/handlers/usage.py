@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import getpass
 import importlib as _importlib
 import json
@@ -26,6 +27,8 @@ import logging
 import math
 import sys as _sys
 import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +36,7 @@ from aiohttp import web
 
 from kiro_crew import _facade_mirror
 from kiro_crew import platform_compat as _platform_compat
+from kiro_crew import sel as _sel_mod
 from kiro_crew import wrapper_chain as _wrapper_chain
 from kiro_crew.acp.types import TurnUsage
 from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
@@ -277,7 +281,9 @@ def _build_token_record(
 
     ``delivered`` is whether the turn streamed any reply text, so a billed turn
     that ran only tools can be told from one that answered. Only a caller that
-    watched the stream knows it; ``None`` leaves the key off the row.
+    watched the stream knows it; :func:`turn_usage_row` passes ``False`` for a
+    turn that raised and, on a return, whether a non-``bg:`` caller's own caller
+    got reply text. ``None`` leaves the key off the row.
 
     ``transcript`` is the key of the transcript the dashboard tab writes to. A
     tab linked to another session (a task review, a workflow, a cron run)
@@ -701,6 +707,90 @@ async def persist_token_record_async(
         logger.debug("Failed to persist token record for slot %s", slot_key, exc_info=True)
 
 
+@dataclass
+class TurnUsageRead:
+    """The billing :func:`turn_usage_row` read for its turn.
+
+    ``usage`` is set as the block exits on a return or an ``Exception``; a cancel
+    leaves it ``None``. ``delivered`` is whether the caller got reply text (the text
+    the call site returns), set by the caller inside the block; ``None`` leaves it
+    off the row.
+    """
+
+    usage: TurnUsage | None = None
+    delivered: bool | None = None
+
+
+#: Row appends :func:`turn_usage_row` starts and does not await, held until each
+#: finishes: the loop keeps only a weak reference to a task.
+_ROW_APPENDS: set[asyncio.Task[None]] = set()
+
+
+@contextlib.asynccontextmanager
+async def turn_usage_row(
+    session_key: str,
+    provider: object,
+    *,
+    surface: str,
+    trigger: str,
+    agent: str = "",
+    app: str = "",
+) -> AsyncIterator[TurnUsageRead]:
+    """Write the usage row of the ``stream_and_collect`` turn the block runs on *provider*.
+
+    For a turn with no usage writer of its own: ``stream_and_collect`` returns only
+    text, so the turn's billing is read back off *provider* and handed once to
+    :func:`persist_token_record_async` as the block exits, whatever the turn billed:
+    on a return, with the caller's ``delivered``, and on an ``Exception`` (which then
+    propagates unchanged) with ``delivered=False``, as the caller got no reply; never
+    on a cancel. The read is measured against the stats *provider* held as the block
+    began, so a turn that failed before it was billed is not billed the previous
+    turn's spend.
+
+    The writer starts eagerly, so the row is built and the turn's samples emitted
+    before the block exits; its file append is left to a task held in
+    :data:`_ROW_APPENDS`, and the block's exit waits on no file write.
+
+    The read consumes the total ``stream_and_collect`` published, so the block's
+    :class:`TurnUsageRead` holds it for any later reader of the same turn.
+    """
+    # Function-local: llm_helpers imports this module the same way.
+    from kiro_crew.llm_helpers import _billing_stats, _provider_label, provider_last_turn_usage
+
+    stats_before = _billing_stats(provider)
+    t0 = time.monotonic()
+    read = TurnUsageRead()
+
+    def _write(delivered: bool | None) -> None:
+        read.usage = provider_last_turn_usage(provider, since=stats_before)
+        used, window = read_context_tokens(provider)
+        writer = persist_token_record_async(
+            session_key,
+            "",
+            read.usage,
+            _provider_label(provider),
+            surface=surface,
+            agent=read_effective_agent(provider) or agent,
+            context_used=used,
+            context_window=window,
+            elapsed_ms=int((time.monotonic() - t0) * 1000),
+            app=app,
+            model_source=provider,
+            trigger=trigger,
+            delivered=delivered,
+        )
+        task = asyncio.eager_task_factory(asyncio.get_running_loop(), writer)
+        _ROW_APPENDS.add(task)
+        task.add_done_callback(_ROW_APPENDS.discard)
+
+    try:
+        yield read
+    except Exception:
+        _write(delivered=False)
+        raise
+    _write(read.delivered)
+
+
 def _emit_turn_histogram(
     record: dict,
     slot_key: str,
@@ -783,8 +873,32 @@ def get_usage_cache() -> dict:
 
 
 async def api_kiro_usage(request: web.Request) -> web.Response:
-    """GET /api/usage/kiro — local session analytics, cached billing and Codex's windows."""
+    """GET /api/usage/kiro — local session analytics, cached billing and Codex's windows.
+
+    Dashboard-only: the payload is the whole install's billing, plan and spend, so an
+    app token is answered 404 and the refusal is SEL-audited, as ``/api/usage/series``
+    does. An app reads its own rows from ``/api/usage/turns``.
+    """
     global _CACHE, _CACHE_TS
+    request_app = str(request.get("app", "") or "")
+    if request_app:
+
+        def _audit_denied() -> None:
+            # A failed audit (a log whose start keeps failing) must not turn the
+            # refusal into a 500; the app still gets the 404.
+            try:
+                _sel_mod.sel().log_api_access(
+                    caller=request_app,
+                    operation="usage_kiro",
+                    outcome="denied",
+                    source="app_isolation",
+                    error="dashboard-only endpoint",
+                )
+            except Exception:  # audit must never change the outcome
+                logger.debug("SEL audit for app usage refusal failed", exc_info=True)
+
+        await asyncio.to_thread(_audit_denied)
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     now = time.time()
 
     # Fast path — lock-free read is intentional; worst case is one extra

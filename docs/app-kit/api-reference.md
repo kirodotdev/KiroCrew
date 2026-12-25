@@ -258,6 +258,11 @@ async def wake_first_bot(ref: str) -> None:
                 print(r.status, await r.json())  # 202 {"status": "started"} or "queued"
 ```
 
+The gateway's internal secret is not a credential for a backend. A call that carries it
+(`X-Internal-Secret`) and names no session answers `403 app_token_required` on every path
+outside `/api/apps/<name>/`, for a read as for a write. Your own paths need the app token
+too: use the one above for every call.
+
 ### Kiro calls
 
 Level 12. Your app can call Kiro BFF operations as the signed-in person without ever
@@ -367,7 +372,7 @@ scrolled out of view, or in a host tab that is not active) reads nothing.
 | `agent` | `string` | unset (sent as `''`) | Agent name sent with each `POST /api/chat`, and shown in the title strip when set. Ignored by `onSend`. |
 | `placeholder` | `string` | localized "Message..." (`appSdk.chatEmbed.message`) | Composer placeholder while the session is idle. While a turn runs the composer shows its own "agent is working" text instead. |
 | `frameless` | `boolean` | `false` | Drops the outer border, rounding, background and title strip, and makes the input row transparent, so a host card can hold the chat flush. |
-| `startAtBottom` | `boolean` | `false` | Opens scrolled to the newest row and stays pinned there as rows arrive, until the user scrolls up; shows a jump-to-bottom button while unpinned. Without it the embed opens at the top and smooth-scrolls to each new message. |
+| `startAtBottom` | `boolean` | `false` | Opens scrolled to the newest row and stays pinned there as rows arrive, until the user scrolls up; shows a jump-to-bottom button while unpinned. Sending a message pins it again so the reply stays in view (Settings > Chat > "Jump to the bottom when you send" turns that off). Without it the embed opens at the top and smooth-scrolls to each new message. |
 | `onSend` | `(message: string, meta?: ChatEmbedSendMeta) => Promise<unknown> \| void` | none | Replaces `POST /api/chat` as the send path. Use it when the app owns its slots: the generic endpoint creates a missing slot with no app ownership and no project. Every send passes `meta` (`{ sendId?: string; files?: string[]; pastes?: PasteBlock[] }`): `sendId` always, `files` and `pastes` when the send has non-image attachments or a collapsed paste. Forward it as `meta` on your own chat POST (see [Attachments](#attachments) and [Long pastes](#long-pastes)); forwarding `meta.sendId` lets the embed prove a send landed even when `onSend` rejects. While a turn runs, a send through `onSend` is labelled Queue, because the embed cannot know what your endpoint does with it. Without `onSend`, the embed's own send steers or queues as the person's busy-send choice says, so do not set `onSend` only to steer. |
 | `aboveComposer` | `ReactNode` | none | Content placed in normal flow directly above the composer, such as a docked quote bar. |
 | `composerMaxHeight` | `number` (px) | `240` | Cap for the composer's auto-grow (see below). |
@@ -1537,7 +1542,9 @@ You may call it from several components. The page stays while any of them passes
 `useClaimChatLinks(claim)` lets your routed page show a chat itself when the person
 clicks a chat link (`/chat?sid=<key>`) in a hover card, for example in your own
 `ChatEmbed`, instead of the dashboard moving to `/chat`. It needs
-`APP_SDK_LEVEL >= 86` and no `permissions.api` entry of its own.
+`APP_SDK_LEVEL >= 86` and no `permissions.api` entry of its own. From level 108 it
+also gets a chat link clicked in a chat message's text, such as a reply in your
+`ChatPanel`.
 
 ```tsx
 import * as sdk from '@kirocrew/app-sdk'
@@ -1555,10 +1562,12 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
 - It returns whether the claim is registered. It is only on the routed page while it is
   on screen: never on a side-panel tab, a startup module or a desktop window, and not
   while a kept page is hidden (`useKeepAlive`). It ends when the page unmounts.
-- Only a card's links reach it, and only links the dashboard would open in place as a
-  chat. A middle or modified click, which asks for a new tab, skips it. The click checks
-  that guard every card link still run first, so a card cannot call it without the
-  person's own click.
+- Only a card's links and, from level 108, a message's links reach it, and only links
+  the dashboard would open in place as a chat. A middle or modified click, which asks for
+  a new tab, skips it. The click checks that guard every card link still run first, so a
+  card cannot call it without the person's own click. In a message it is asked before
+  the chat's own session switcher, so a link to an open chat reaches it too; a link to a closed chat does not. A link
+  outside chat message text, such as one in a notification, never does.
 - Several components may call it. The newest registration is asked first; the first one
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
@@ -1882,6 +1891,10 @@ a frontend consumer to extract:
 | `[OPTION: a \| b]` | follow-up choices, one only |
 | `[STEERING steer-<id>: …]` | the agent acknowledging a mid-turn steer |
 | `[GRILL: {json}]` | a conductor's proposed worker discussion, drawn by the dashboard as an editable card (one line of its own; invalid JSON, a field over its cap or a second marker leaves the line as prose) |
+
+`|` separates choices. A marker with no `|` splits at its commas only when every part starts
+with a capital letter and has at most 8 words: `[OPTIONS: Merge, Rebase, Hold]` gives three
+choices, and `[OPTIONS: Updated it, check the install]` gives one.
 
 A marker line inside a closed code fence is a sample shown as code: `parseOptions` leaves it in
 `text` and offers no choices from it, as the gateway reads a finished reply. One in an unclosed
@@ -2534,7 +2547,22 @@ ctx.audit.record("publish", "denied", resources=doc_id, error="no edit access")
 ```
 
 `record(operation, outcome, *, resources="", error="")` **never raises** — an audit
-sink that is unwritable must not fail the user's publish.
+sink that is unwritable must not fail the user's publish. A failed write is logged
+at warning level.
+
+In a spawned backend that has a route to the gateway (the gateway is bound to the
+loopback address, and the app is enabled), the row is sent to the gateway, which signs
+it as `app:<your-app>`. The route decides where the row is written. Whether the backend
+can read the signing key is a separate question, which the sandbox mask decides: the
+spawn hides the key from the backend's sandbox, so with a sandbox in force the backend
+cannot read it. With the sandbox off, or on a host with no sandbox backend, the command
+runs unconfined and the key stays readable even though the rows go through the gateway.
+`operation` is normalized on the route path and the row is kept: every
+character outside letters, digits and `_ . -` becomes `_`, the result is clipped to 64
+characters, and an empty one is stored as `unnamed` (`Publish Doc` is stored as
+`Publish_Doc`). A backend with no route (a gateway bound to a specific interface, or an
+app not yet enabled) keeps the key readable and signs its own rows, as before, and logs
+a warning.
 
 `record_or_raise(operation, outcome, *, resources="", error="")` (level 17) is the
 fail-closed form, for an action that must not run unrecorded (an unattended agent
@@ -2583,17 +2611,34 @@ state what it did.
 **From a spawned backend.** A backend process does not run your hooks and never holds
 the log's signing key, so it asks the gateway to write the row:
 `POST /api/apps/<name>/_sel` with your app token (from `POST /api/apps/<name>/token`)
-and a JSON body of exactly `{"method": "log_api_access", "kwargs": {...}}`. `kwargs`
+and a JSON body of `{"method": "log_api_access", "kwargs": {...}}`, with an optional
+`"id"` (a 32-character lowercase hex row id, so a retried row is written once) and an
+optional `"relative": true`. `kwargs`
 takes `operation` and `outcome` (both required strings), and optionally `resources`
 and `error` (strings) and `critical` (a boolean); any other field, including
 `caller`, `source` or `session_key`, is a 400. The gateway writes the row as
-`app:<name>` with source `app`, and prefixes `operation` with `<name>.` when it does
-not already start with it. The route is in your own namespace, so it needs no
+`app:<name>` with source `app`. With `"relative": true` (the shipped Python client always
+sends it) the gateway always prefixes `operation` with `<name>.`, even when it already
+starts with the name: `docs.publish` from app `docs` is stored as `docs.docs.publish`, so
+it stays apart from `publish`. Without it an `operation` that already starts with `<name>.`
+is kept as it is (`docs.publish` is stored as `docs.publish`), and any other is prefixed.
+A longer `operation` than 200
+characters, counted as you send it and before the prefix is added, is refused with a
+`400`; the stored name is normalized (every character outside letters, digits and
+`_ . -` becomes `_`) and clipped to 64 characters before the prefix. The route is in your own namespace, so it needs no
 `permissions.api` entry, and a token for another app gets `403 app_token_required`.
 A success is `204` with no body. A refusal is a fixed `{"error", "code"}` that never
 echoes your body: `sel_invalid_body` (400, a wrong shape or an `operation` over 200
-characters), `sel_body_too_large` (413, over 16 KiB), `sel_rate_limited` (429, past
-50 rows a second with a burst of 200, per app) or `sel_write_failed` (500).
+characters, not counting the prefix), `sel_body_too_large` (413, over 16 KiB), `sel_rate_limited` (429, past
+50 rows a second with a burst of 200, per app), `sel_busy` (503 with `Retry-After: 1`, while 200 writes
+are still running across all apps; the shipped client retries it) or `sel_write_failed` (500).
+
+**While the gateway is starting.** The gateway spawns app backends before it serves HTTP, so a
+backend that audits during its first seconds finds the route not answering yet. The shipped
+client keeps retrying a queued row (once a second) for 60 seconds after it is built, instead
+of dropping it after two retries. A `critical` write is never retried that way: it raises at
+once and the action it guards is refused until the gateway serves. Do not make a critical
+audited call from a startup path that must succeed at boot.
 
 ### Background agents (`ctx.spawn`)
 
@@ -3021,8 +3066,12 @@ app that runs pods for checkouts of its own, so your app never mints a pod crede
 itself.
 Declare [`permissions.pods`](manifest-reference.md) as `true`; the trust prompt and the
 CLI's install summary show it, an update that adds it waits for the owner's approval on
-your app's page, and `ctx.pods` is `None` without it. Every call checks the declaration,
-the owner's approval and the owner's enable again. It is the Gateway's only: your backend
+your app's page, and `ctx.pods` is `None` without it. On a Linux host without systemd the
+same permission also covers `ctx.pods.cli` (level 107): listing pods, reading any pod's
+status and logs, starting a pod for a checkout you name, and restarting and deleting a
+pod pinned to the checkout you name; an approval given before level 107 does not, so those calls refuse with
+`not_approved` until the owner approves it again on your app's page, while the reads go
+on. Every call checks the declaration, the owner's approval and the owner's enable again. It is the Gateway's only: your backend
 SDK has no pod name.
 
 ```python
@@ -3039,8 +3088,8 @@ async def pod_status(ctx, pod, checkout):
 
 | Method | Returns | Description |
 |---|---|---|
-| `await api(name, method, path, body=None, *, expected_checkout)` | `PodApiAnswer(status, body)` | Sends one read to pod *name*'s API and returns its HTTP status and body text, a non-2xx answer included. *method* is exactly `"GET"` or `"HEAD"`; both reach the pod as `GET`, and a `HEAD` answer has an empty body: a write would act as the pod's owner over the whole pod (its config, its files, the MCP servers and hooks it starts), so writes have no seam and no write switch, and the owner keeps `kirocrew pod api --allow-write`. Leave *body* `None`: a read with a body is refused. No header of yours is sent. *path* is rooted under `/api` as `kirocrew pod api` roots it, and a `token` query parameter is refused, as is a route that mints, returns or manages a credential (a sign-in link, an invite, a secret, a terminal, a cron job) and a read whose answer no redaction can bound (a file's content, a channel's stored credential, an MCP server's stored values, the config's env maps). The Gateway mints the pod's credential, spends it on this one request over the pod's private socket and drops it, and the answer never carries it. Like every text the Gateway hands your app, the answer passes its credential redaction first. The whole answer must arrive within 60 seconds, so a route that streams (`/api/stream`, an events or log stream) cannot be read here: it raises `ctx.pods.Failed` |
-| `await mint_token(name, *, expected_checkout, request)` | `PodSignIn(token, base_url)` | For the machine owner alone: a two-hour sign-in token for pod *name* and its URL, to hand back in the one response to *request*, the dashboard request your app's route is answering. The Gateway runs the owner gate on *request* itself; a request with an app's token, a Shared Crew teammate's and a missing one are refused. The pod must answer within 60 seconds, or the call raises `ctx.pods.Failed`. Never store or log the token |
+| `await api(name, method, path, body=None, *, expected_checkout)` | `PodApiAnswer(status, body)` | Sends one request to pod *name*'s API and returns its HTTP status and body text, a non-2xx answer included. *method* is exactly one of `"GET"`, `"HEAD"`, `"POST"`, `"PUT"`, `"PATCH"` or `"DELETE"`. Both reads reach the pod as `GET`, a `HEAD` answer has an empty body, and a read with a *body* is refused. A write is sent as named, with *body* (JSON text, or `None`) as its JSON body, and acts as the pod's owner, only to drive the pod's chats: `POST /api/chat` (`message`, `slot`; sent with `ws=1`, `launch_origin: "software"`, `turn_origin: "agent"` and a fresh `meta.sendId`, so the answer is its receipt and the pod's open tabs show the message; a new `slot` key opens the chat), `PATCH /api/chat/slots/{slot}/title` (`title`) and `POST /api/chat/mode` (`mode`, required, one of `normal`, `trust_reads`, `trust` or `yolo`; `slot`) and `POST /api/chat/yolo-scope` (`scope`, only `gateway`: YOLO for the whole pod, which `/api/chat/mode` refuses with `yolo_off` while YOLO is off in the pod's Settings). The path must be exactly that (no query, no other spelling) and the body a JSON object of strings naming only those fields; any other write or field is refused as `"write_not_allowed"`: a pod runs with its owner's home. A message that opens with `/` (a slash command) or `@` (a saved prompt) is refused too, and so is a message to a pod whose gateway is older than 0.15.0 or does not say its version: such a pod would run it with a person's rights or read a picture it names. Writes need level 106: read `ctx.sdk_level` first, since an older host refuses every write as `"write_not_allowed"`; reads need level 79. Approving `permissions.pods` is the owner's one consent; no click per write follows. No header of yours is sent. *path* is rooted under `/api` as `kirocrew pod api` roots it, and a `token` query parameter is refused, as is a route that mints, returns or manages a credential (a sign-in link, an invite, a secret, a terminal, a cron job) and a read whose answer no redaction can bound (a file's content, a channel's stored credential, an MCP server's stored values, the config's env maps). The Gateway mints the pod's credential, spends it on this one request over the pod's private socket and drops it, and the answer never carries it. Like every text the Gateway hands your app, the answer passes its credential redaction first. The whole answer must arrive within 60 seconds, so a route that streams (`/api/stream`, an events or log stream) cannot be read here: it raises `ctx.pods.Failed` |
+| `await mint_token(name, *, expected_checkout, request)` | `PodSignIn(token, base_url)` | For the machine owner alone: a two-hour sign-in token for pod *name* and its link, `http://kc-pod-<port>.localhost:<port>`, to hand back in the one response to *request*, the dashboard request your app's route is answering. The Gateway runs the owner gate on *request* itself; a request with an app's token, a Shared Crew teammate's and a missing one are refused. The pod must answer within 60 seconds, or the call raises `ctx.pods.Failed`. Never store or log the token |
 
 Both act only on a pod pinned to *expected_checkout*, the absolute real path of the
 checkout your app checked, such as the `checkout` of the handle
@@ -3055,8 +3104,9 @@ never a link to it.
 
 A refused call raises `ctx.pods.Refused` (a `PermissionError`) with nothing sent or
 minted, with `code` `"checkout_mismatch"` (the pod is pinned elsewhere, or its pin is
-absent or unreadable), `"invalid_argument"` (a read with a body among them),
-`"write_not_allowed"` (any method but exactly `"GET"` or `"HEAD"`: no case folding),
+absent or unreadable), `"invalid_argument"` (a read with a body, or a write body that
+is not text, among them), `"write_not_allowed"` (any method but exactly one of the six
+above, no case folding; or a write that does not only drive the pod's chats),
 `"credential_route"` (the route mints, returns or manages a credential, or reads a file,
 a stored credential or the config's env maps, which only the owner reaches, through
 `kirocrew pod api`), `"ownership_unproven"` (the Gateway could not prove which process holds the pod's port),
@@ -3112,6 +3162,126 @@ later) or `"redaction_unavailable"`. What you get back passes the Gateway's cred
 redaction first and is your own copy: changing it changes nothing the dashboard shows.
 Every call writes one Security Event Log row under your app, without the URL. There is
 no MCP tool for it.
+
+### Remote hosts (`ctx.hosts`)
+
+Level 105. Remote hosts your app launches and removes through Kiro Crew's own cloud
+launcher, in the owner's AWS account, so your app's agent tools can add a machine for a
+real-machine check and take it away again. Declare
+[`permissions.hosts`](manifest-reference.md) as `true`; the trust prompt and the CLI's
+install summary show it, an update that adds it waits for the owner's approval on your
+app's page, and `ctx.hosts` is `None` without it. Every call checks the declaration, the
+owner's approval and the owner's enable again. It is the Gateway's only: your backend SDK
+has no host name. Await it on the Gateway's event loop.
+
+The owner's limits hold whatever you pass: at most `app_hosts.max_live_per_app` hosts at
+once (2 by default), each removed by the Gateway once `app_hosts.lifetime_hours` (4 by
+default) has passed, even if your app is disabled by then, and only a size in
+`app_hosts.sizes` (the two cheapest EC2 tiers by default; `limits()` answers one list for
+every lane, so a key another lane does not know is refused when that lane provisions).
+Launches run one at a time
+across the whole Gateway, the owner's own included. You see and remove only hosts your
+app launched; the owner's machines are not listed and cannot be named.
+
+```python
+async def add_host(ctx, profile):
+    hosts = getattr(ctx, "hosts", None)
+    if hosts is None:
+        return None  # an older host, or not declared
+    try:
+        host = await hosts.launch("aws_ec2", profile, size_key="light", label="verify")
+    except hosts.Refused as exc:
+        return {"refused": exc.code}  # e.g. "host_limit_reached"
+    except hosts.Failed as exc:
+        return {"failed": exc.code}
+    return host["job_id"]
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await overview()` | `dict` | `{"providers", "limits", "hosts"}`: the answers of `providers()`, `limits()` and `list()` in one read and one audit row. A view that polls uses this, not the three calls |
+| `await providers()` | `list[dict]` | The lanes your app may launch on, `[{"id", "kind", "label", "short_label", "pods", "carries_pods", "bills", "sizes", "default_size", "attach", "removal", "profile", "api_key_sign_in"}]`. `profile` says what the launch's *profile* is there: `{"kind": "aws_profile"}` (a profile in the owner's registry). The list holds every lane the deployment offers, less one that asks the owner to confirm a credential recipient, one whose crews core does not delete, and on Windows one that needs a POSIX host. From level 111 each row carries `api_key_sign_in`: `true` when `launch(..., sign_in="api_key")` on that lane is not refused `"api_key_sign_in_unsupported"`. From level 109 each row also says enough to draw a launch dialog for a lane your app does not know: `short_label` (a few words, `label` when the lane gives none); `pods`, what the lane's hosts offer the pod calls below (`false`, or `{"send", "open"}`, each true when `up` may send a bundle there and `pod_open` may open a pod there) and `carries_pods`, whether it is not `false`; `bills`, whether a machine of the lane is billed to the owner (`false` when the lane does not say); and `sizes`, the owner's `app_hosts.sizes` in the owner's order, with `default_size`, the first of them (`""` for none). All of it is read from the lane's descriptor; none of it changes what a call does. From level 110 the list also holds the `ssh_attach` lane on every POSIX gateway (a machine the owner already has; no sizes, never billed), and each row carries `attach` (`false`, or `{"notice"}`: the one line to show before the owner attaches, with `{user}` the `remote_user` the attach route answers) and `removal` (`"detach"`: the machine stays, or `"delete"`) |
+| `await limits()` | `dict` | `{"max_live_per_app", "lifetime_hours", "sizes", "live", "has_saved_key", "has_saved_pod_key", "max_attached_per_app", "attached", "max_pods_per_host", "max_bundle_bytes", "max_pod_phase_secs"}`: the owner's limits, how many of your hosts count against them now. From level 111 it also says whether the owner saved a usable Kiro API key on this computer (`has_saved_key`: `true` when `sign_in="api_key"` is not refused `"no_saved_key"`; nothing else about the key), and whether a `sign_in="api_key"` launch also hands the new host the key saved for pods (`has_saved_pod_key`: pods are set to sign in with a key and one is saved), the most machines the owner may attach for your app and how many stand attached now (level 110; an attached host never counts against `max_live_per_app`), and the pod limits (level 109) |
+| `await list()` | `list[dict]` | Your hosts that are not removed, newest first, each as `status` shows it. A launch that failed and left nothing stays here with `status` `"failed"`, `live` false and its one-line `error`, until you remove it or a day after it ended; it counts against no limit. A failed launch that may have left a machine stays `live` and counts until you remove it |
+| `await launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True, sign_in=None)` | `dict` | Starts a host and returns it. *profile* is a profile in the owner's profile registry (`""` is its default) and *region* overrides the profile's region; *size_key* is one of the owner's `app_hosts.sizes`, *label* is one printable line of at most 80 characters, *ttl_hours* is at most `app_hosts.lifetime_hours` (the default). The launch runs in the background: poll `status`. With *skip_signin* `False` the host waits for the owner to sign it in to Kiro on its Remote Crew card; you see `awaiting_signin`, never the code. *sign_in* (level 111), when given, decides instead of *skip_signin*: `"skip"`, `"device_code"` (as `skip_signin=False`) or `"api_key"`, which signs the host in with the Kiro API key the owner saved on this computer, with no person in the loop. You never see the key. When the key does not land, the host still runs, its `signin` step reads `failed` and `error` says why |
+| `await status(job_id)` | `dict` | `{"job_id", "provider_id", "profile", "region", "size_key", "label", "status", "steps", "tag", "instance_id", "signin_skipped", "sign_in", "signed_in", "awaiting_owner_signin", "signin_waiting_since", "pod_key_sent", "created_at", "expires_at", "removed_at", "removing", "removal_requested_at", "removal_failures", "created_nothing", "counts_against_limit", "error_detail", "error_source", "forget_allowed_at", "live", "error", "pods", "pods_offered", "removal", "attach"}`. `profile` is always `""`: the names in the owner's registry are the owner's, even the default a launch with `""` used. `counts_against_limit` is false while the launch is still in preflight (nothing can exist yet) and once nothing is left; a host counts from its provision step on, and `limits()["live"]` counts those. `created_nothing` is true when the launch provably made nothing in the cloud (it failed before its create call, or that call was refused); such a host is not live, counts against nothing and `remove` drops it at once. A host whose launch failed after the cloud accepted it keeps counting until `remove` succeeds or the owner forgets it; `forget_allowed_at` is the time from which the owner may (`0` while not). `status` is `pending`, `running`, `awaiting_signin`, `done`, `failed` or `cancelled`; `steps` is `[{"key", "label", "state"}]`; `live` is false once nothing is left running; `error` is one line and `error_detail` the whole text AWS gave, both redacted, with the account id, who signed in (an assumed role's session name, an IAM user's or a federated user's name) and a secret key's shape masked (`""` when there is none). `error_source` says which failure they carry: `"removal"` while a removal of the host has failed and the host is not yet confirmed gone (the reason to show under a failed removal), else `"launch"` for the launch's own error, or `""`. From level 111 it also carries `sign_in` (`"skip"`, `"device_code"` or `"api_key"`: how the launch signs the host in), `signed_in` (whether the host is signed in to Kiro, whichever way), `awaiting_owner_signin` (the launch waits for the owner to approve a device code) with `signin_waiting_since` (when that code was shown, `0` when none waits), and `pod_key_sent` (the host saved the pods' key that went along with the `api_key` sign-in and set its `pods.sign_in` to `api_key`; it does not say a pod is signed in, since a pod built from older code than the host's can still boot signed out); never a credential. `pods` names your pods there and `pods_offered` is its lane's `pods` (level 109). `removal` is `"detach"` for an attached host and `"delete"` for a launch; `attach` is `false` for a launch, else `{"port", "remote_user", "hostname", "host_key_checked", "via_proxy", "attached_at", "preflight"}` with the preflight's `driver` and `driver_reason` (level 110); an attached host has no `steps` |
+| `await remove(job_id)` | `dict` | Removes one of your hosts: a launch still running is cancelled (its rollback deletes what it made), and a host that runs is deleted. `removed_at` is set only once the lane confirms the host gone; until then `removing` is true, `removal_requested_at` says when it was asked, `live` stays true and the host counts against your limit. The Gateway checks again about 30, 60 and 120 seconds after the request and then every 5 minutes, and `status`, `list` and `overview` run a due check before they answer, so polling one of them shows the host gone soon after the cloud confirms it. If the lane's teardown fails, the call raises `ctx.hosts.Failed`, the host stays live and counts against your limit, `removal_failures` goes up, and the Gateway retries it after a backoff of 5 minutes doubling up to an hour. Removing a removed host answers it again. On an attached host (`removal` `"detach"`) remove detaches it and leaves the machine as it is (level 110); its answer also carries the detach's `left_behind` (one sentence on what stays on the host, such as "Nothing was made on the host: this product never reached it."), `pods_stopped`, `pods_left` (pods it could not stop, which may still run there) and `cleaned` |
+
+A refused call raises `ctx.hosts.Refused` (a `PermissionError`) with nothing started, its
+`code` one of `"not_declared"`, `"not_approved"`, `"not_enabled"`, `"invalid_argument"`,
+`"hosts_unavailable"` (no cloud launcher in this Gateway), `"unknown_provider"`,
+`"unknown_profile"`, `"size_not_allowed"`, `"lifetime_too_long"`, `"host_limit_reached"`,
+`"launch_already_running"` (another launch is running, and one runs at a time across the Gateway: the reason says whose, and what you can do, which is to wait, or `remove` it when it is your own host),
+`"launch_record_unreadable"`, `"limits_unreadable"` (a config layer of the owner's could not be read, so no new host starts until it is fixed; `limits()` answers 0 hosts and no sizes meanwhile; `remove` still works) `"unknown_host"` (no host of yours has that id),
+`"no_saved_key"` (`sign_in="api_key"` and the owner saved no Kiro API key) and
+`"api_key_sign_in_unsupported"` (that lane cannot hand a key to its host); a lane
+that refuses the launch answers its own code (`"unknown_provisioner"`,
+`"invalid_launch_request"`, `"launch_worker_unavailable"` when the Gateway could not start
+the launch: try again). A call that was made but did not complete raises
+`ctx.hosts.Failed` (a `RuntimeError`) with `code` `"host_failed"` and a redacted reason.
+Every call writes one Security Event Log row under your app, naming the host id, lane and
+size, never the profile. There is no MCP tool for it: your app's own agent tools call it.
+
+Only the owner can forget a host whose removal keeps failing, and your page can offer
+the button. Declare `/api/cloud/launch/*/forget` in `permissions.api` (the `*` is one
+host id; the entry admits no other launch route) and call
+`POST /api/cloud/launch/<job_id>/forget` from the page with `useAppApi()`. It passes on
+the owner's own dashboard session; your backend and agent tokens are refused
+`403 cloud_owner_only` whatever you declare. Before `forget_allowed_at` it answers
+`409 launch_job_kept` with that time; after, `{"deleted", "forgotten": true,
+"may_remain"}`, where `may_remain` names what the owner should check in the cloud
+account by hand.
+
+#### Pods on your hosts
+
+Level 109. Run a pod of a commit on a host your app launched, read it, and let the
+person open it. Same grant, same `Refused` and `Failed`.
+
+```python
+async def verify(ctx, job_id: str, checkout: str, commit: str) -> dict:
+    hosts = ctx.hosts
+    if hosts is None or ctx.sdk_level < 109:
+        return {"error": "pods on hosts are not available"}
+    await hosts.pod(job_id, "up", "fix-login", checkout=checkout, commit=commit)
+    # poll until phase is "up" or "failed"
+    seen = await hosts.pod(job_id, "status", "fix-login")
+    if seen["phase"] == "up":
+        return await hosts.pod_api(job_id, "fix-login", "GET", "/api/health")
+    return seen
+```
+
+| Call | Returns | What it does |
+|---|---|---|
+| `await pod(job_id, "up", name, *, checkout, commit, fetch_bases=False)` | `dict` | *checkout* is the absolute path of a git checkout and *commit* its `HEAD`, 40 hex. The host fetches from the checkout's upstream, read from the checkout's own git config (you pass no URL): a remote for the public Kiro Crew repository with a fetched `main` when it has one, else the remote its branch tracks, else `origin`, else another, with its default branch fetched; the URL must be `https://host/path` with no user or token, `ssh://[user@]host/path` or `user@host:path`. The commits that branch lacks (64 MiB at most) go to the host, which fetches the rest from the upstream with its own git config and credentials, checks the commit out and runs `kirocrew pod up`. Uncommitted changes do not travel. Returns `{"job_id", "name", "commit", "mode", "pack", "sent_bytes", "cut_against", "pack_note", "timings", "phase", "upstream", "branch", "outcome"}` (`upstream` is the upstream's host and path only). `outcome` is `already_running` when the pod is already up on that commit (nothing is sent or restarted, and an open `pod_open` link stays open; the answer carries its `status`, `port` and `health`), `rebuilding` with `previous_commit` when it was up on another commit and is now rebuilt, or `starting`: `mode` is `bundle`, `github` (the upstream's default branch has the commit) or `present` (the host holds it from an earlier `up`); a later `up` on the same host sends only the commits since what it already holds (`cut_against`); `pack` is `thin` or `whole`, and `pack_note` says why a bundle went whole (a partial clone that lacks earlier file versions), with its size, how many versions and roughly how many bytes are missing, and one command that fetches them all, whose parts also come as data in `fill` (only when the note carries that command: `{"checkout", "head", "boundary": [...], "remote"}`, each id 40 or 64 lowercase hex and `remote` a plain remote name, all from the gateway's own git reads and not passed through redaction, so a page can rebuild the command when the note's text has ids masked); `fetch_bases=True` (off by default, pass it once the person agrees) has this call fetch them from the upstream first, at most 20,000 objects, about 512 MiB, 180 seconds; `timings` gives the seconds of `build`, `start` and `send`. On an attached host (level 110) it also carries `key_delivered: false`, `sign_in_code: "pod_key_not_carried"` and `sign_in_note`: no Kiro API key is carried to that machine, so the pod starts signed out, and it never uses the machine's own sign-in. Provisioning takes minutes, so poll `status` |
+| `await pod(job_id, "status", name)` | `dict` | `{"job_id", "name", "phase", "commit", "job_running", "error", "log_tail", "phase_since", "updated_at", "status", "port", "health"}`, plus `sign_in`, `sign_in_problem`, `backend`, `not_enforced` and `process` when the host's build reports them. `phase` is `starting`, `receiving`, `fetching`, `provisioning`, `up` or `failed`; a phase whose job on the host has ended, or that ran past its deadline, reads `failed`, with `error` starting `job_gone:` or `phase_timed_out:` and the job's last log lines in `log_tail`. `phase_since` is when the current phase began and `updated_at` when the host last wrote the job's state (epoch seconds, `0.0` when not known). On a `job_gone:` failure `phase_since` is when the job's process exited, when the host can tell, and `updated_at` when the failure was found. A job that has stopped reads `failed` in the first status call after it stops. A pod recorded `up` whose host says it no longer runs reads `failed` too, with `error` starting `host_restarted:` (the host booted again since the `up`, where the host can tell) or `pod_stopped:`. `status` is the pod's `up` or `down` |
+| `await pod(job_id, "restart", name)` | `dict` | Restarts the pod with its home kept and waits for it to answer: `{"job_id", "name", "status", "port", "health"}`; `status` is `"starting"` when it is not yet healthy |
+| `await pod(job_id, "logs", name, *, lines=50)` | `dict` | `{"job_id", "name", "pod_log", "job_log"}`, redacted; *lines* 1 to 500 |
+| `await pod(job_id, "down", name)` | `dict` | Stops the pod, deletes its home and checkout on the host, and frees its slot: `{"job_id", "name", "outcome"}` |
+| `await pod_api(job_id, name, method, path, body=None)` | `dict` | One `"GET"` or `"HEAD"` to the pod's API: `{"status", "body"}`, the body redacted. The pod is asked with `GET` for either, as `ctx.pods.api` asks it; a `HEAD` answer keeps the status and has an empty body. Routes that hand back a credential are refused. The answer must fit in 24,000 characters |
+| `await pod_open(job_id, name, *, request)` | `dict` | For the machine owner's own dashboard *request* only, from a browser on the gateway machine (a loopback request, or one on the dashboard's own unix socket, with no forwarding header; otherwise `"pod_open_not_local"`, before any token exists, since the link leads to the gateway's own loopback): `{"url", "local_port", "expires_at"}`, a `http://kc-pod-<port>-<job_id>.localhost:<port>/?token=…` link for that one response, on the pod's own browser origin and never the dashboard's host, so the browser sends the pod no dashboard cookie, and named for the host, so the same pod name on another host has a cookie jar of its own; *port* is the pod's own, and a port taken on this computer refuses the open. The forward closes after 2 hours |
+| `await pod_close(job_id, name)` | `dict` | Closes that forward: `{"closed": bool}` |
+
+`name` is 1 to 40 of `a-z`, `0-9` and `-`. A `down` the host does not report stopped keeps the pod and its name. At most 3 pods per host and 4 forwards per app,
+including opens in progress. The added refusal codes are `"unknown_verb"`, `"unknown_pod"` (no pod of yours on that host has
+that name), `"host_not_ready"` (the host is not up yet, or is `removing`), `"pods_unsupported"` (the host's lane carries no pods; from
+level 109 any lane whose `providers()` row has `pods` may), `"pod_send_unsupported"` (the
+lane has no forward: it cannot send a bundle, so `up` a commit the host can fetch, whose
+`mode` is `github` or `present`, and it answers no `status`, `logs` or `pod_api`), `"pod_open_unsupported"` (the lane cannot open a pod), `"pod_open_not_local"` (the owner's browser is not on the gateway machine),
+`"host_cannot_run_pods"` (level 110: an attached host whose last preflight did not pass,
+nothing sent; every host view carries `can_run_pods`),
+`"pod_limit_reached"`, `"pod_busy"` (an `up` of that pod still runs), `"pod_not_up"`,
+`"forward_limit_reached"`, `"write_not_allowed"`, `"credential_route"`, `"no_request"`,
+`"app_token"`, `"not_owner"`, and for `up` `"checkout_not_git"`, `"commit_mismatch"`,
+`"no_public_base"` (no upstream remote with a fetched default branch), `"upstream_not_allowed"` (the upstream's URL is off the rules above), `"bundle_too_large"`, `"git_unavailable"` and `"partial_clone_missing"` (a
+partial clone lacks objects its commits need and fetches them from a remote that is not
+its upstream; the detail names the `git fetch` that fills them). A host that cannot fetch
+from the upstream fails `Failed` with `fetch_failed`, its reason led by `cannot reach` or
+`not allowed` when git says which. A host where
+lingering cannot be turned on fails `Failed` with `no_linger`, one without `base64`,
+`gunzip` or `git` with `no_tools`, one without a Python 3.7 or later with `no_python`, and
+a call the host's lane did not answer in time with `transport_timed_out`. `limits()` also returns
+`max_pods_per_host`, `max_bundle_bytes` and `max_pod_phase_secs` (1800: the longest any phase may last before the host fails it), and each host carries `pods`. `remove()` closes the
+host's forwards at once; once the lane confirms the host gone its `pods` list is empty.
 
 ### GitHub CLI (`ctx.github_cli`)
 
@@ -3790,6 +3960,12 @@ inside a link too, replaced by a `[REDACTED: ...]` placeholder, whatever the own
 redaction setting, so an agent that repeats a secret it read hands your app the
 placeholder, never the value. Other text comes back as the model wrote it. A host that
 cannot run its redactor raises instead of returning the reply.
+The error a failed turn raises (`ctx.members.run` too) is a copy of the host's own: the
+same type, so your `except` clauses work, with the same placeholders in its message and
+text attributes; a dict, list, tuple or set is `None`, and another object is `None` as an
+attribute and its masked text in the message. It has no `__cause__` or `__context__`, and
+its traceback ends at the call; the
+gateway log has the full error (a cancelled call's at debug level).
 
 #### A bounded pool of tasks (`ctx.turns.pool`, level 38)
 
@@ -4263,7 +4439,8 @@ route all the same.
     whether or not the restart was automatic, or `null`.
   - `reason`: why a restart is manual, worded for the person; `null` while it is
     automatic.
-  - `manual_restart_command`: `"kirocrew restart"`, the command the person runs instead.
+  - `manual_restart_command`: `"kirocrew restart"`, the command the person runs instead,
+    or `null` when it would restart another Gateway.
 
   The facts come from the Gateway's cached probes (up to 30 seconds old, the start
   identity up to 2), so `?fresh=1` does not refresh them. An older host answers no
@@ -4321,7 +4498,9 @@ with its `X-App-Secret` to `POST /api/apps/<name>/token` for the same token, and
 again before it runs out: there is no refresh token.
 
 The token reaches only what your grant made: its own conversations and responses, and
-the Bots the owner ticks on your App's page, read on every request. A turn it starts takes no automatic
+with `bots:chat` or `bots:read`, the Bots the owner ticks on your App's page and, while it
+also holds `bots:create`, the Bots your App made, read on every request. `bots:create`
+alone makes Bots and reaches none of them. A turn it starts takes no automatic
 approval. `ctx.crew_api_token()` returns `""`, and the exchange answers 403, when the
 owner has not turned your App on, your App has no grant (one enabled before level 91
 gets one when the owner turns it off and on), or the grant is paused. Turning your App
@@ -4949,7 +5128,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `UrlRejectedError` | Level 14. Raised by `vet_public_url`. `.code` is `"invalid_url"` (not an absolute `http(s)` URL, or one carrying credentials) or `"blocked_url"` (a well-formed URL the address, port or host rule refused, or one that did not resolve). |
 | `address_is_not_public(address)` | Level 14. `True` when an address you resolved yourself (a redirect hop, say) must be refused: anything that is not a globally reachable unicast address, an IPv4-mapped or 6to4 spelling included. A value that is not an IP literal also answers `True`. |
 | `serve_mcp_tools(server_name, version, tools, call_tool, *, app_name)` | Level 28. Runs your app's own stdio MCP server, the one your manifest's `mcpServers` entry starts, until the client closes the stream: the Gateway's own loop, with `tools` as the `tools/list` answer and `call_tool(name, arguments)` returning each call's text. `tools` is copied once, and every call is checked against that copy's `inputSchema` before `call_tool` runs: a tool you do not list, an unknown argument (unless the schema allows extra ones), a missing required one or a wrong type is answered `Error: ...` and never reaches your handler, and a tool with no `inputSchema` takes only empty arguments. A string argument a client sent as a number is turned back into its string first. An exception from `call_tool`, or an answer that is not a string, becomes `Error: <tool> failed: ...`. Every call is one row in the Security Event Log under `app:<name>`, with the shape of its arguments and none of their string values; an answer that starts with `Error:` is recorded as failed. `app_name` is required: your app's own name, the one in your manifest, which the rows name; one that is not a valid app name raises `LookupError`. It raises `TypeError` or `ValueError` for a tool list it cannot serve (a tool with no name, a name listed twice, a schema that is not JSON), all before it reads anything. Run it as the process's main loop, and keep stdout for the protocol. |
-| `check_mcp_tool_arguments(arguments, input_schema)` | Level 92. The Gateway's own check of one tool call's arguments against the `inputSchema` your server lists, for a server that runs its own stdio loop: returns `None` when they fit and raises the Gateway's `ValidationError` (an `Exception`; catch `Exception`) when they do not. It is the check `serve_mcp_tools` runs, with the same fail-closed subset: a tool with no `inputSchema` takes only empty arguments, an unknown key is refused unless the schema allows extra ones, and a missing required key, a wrong type, a keyword the subset does not enforce or a value past its bounds is refused. Unlike `serve_mcp_tools`, it repairs nothing first: a number sent for a string argument is refused, and missing `arguments` (`None`) is refused as not an object, so pass `{}` yourself when your protocol allows an absent value. An integral float in an `integer`-only slot is rewritten to `int` in place inside `arguments`. Check the tool name against the tools you list yourself. On a Gateway older than level 92, `getattr(sdk, "check_mcp_tool_arguments", None)` is `None`; refuse the call then. |
+| `check_mcp_tool_arguments(arguments, input_schema)` | Level 92. The Gateway's own check of one tool call's arguments against the `inputSchema` your server lists, for a server that runs its own stdio loop: returns `None` when they fit and raises the Gateway's `ValidationError` (an `Exception`; catch `Exception`) when they do not. It is the check `serve_mcp_tools` runs, with the same fail-closed subset: a tool with no `inputSchema` takes only empty arguments, an unknown key is refused unless the schema allows extra ones, and a missing required key, a wrong type, a keyword the subset does not enforce (`allOf`, `not`, `patternProperties`, …) or a value past its bounds is refused. `$ref` inside the schema (`#/…`), `anyOf` and `oneOf` are enforced and `x-` keys ignored, in a schema with no `$schema` or one of Draft 7, 2019-09 or 2020-12; a Gateway from before that refuses a schema that uses them. Unlike `serve_mcp_tools`, it repairs nothing first: a number sent for a string argument is refused, and missing `arguments` (`None`) is refused as not an object, so pass `{}` yourself when your protocol allows an absent value. An integral float in an `integer`-only slot is rewritten to `int` in place inside `arguments`. Check the tool name against the tools you list yourself. On a Gateway older than level 92, `getattr(sdk, "check_mcp_tool_arguments", None)` is `None`; refuse the call then. |
 | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | Level 14. The raster type a file's leading bytes start with (`"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/bmp"` today), or `None`. It decides from the bytes, never from a filename or a declared type: SVG is never an answer, and a RIFF file that is not WebP (a WAVE, say) is `None`. Pass at least `RASTER_SNIFF_BYTES` leading bytes; a longer buffer answers the same. The answer says what the bytes are, not what to accept: check it against your own allowlist, so a type the Gateway learns to sniff later does not widen what your app takes. On a gateway without it, refuse the file rather than trust its name. |
 
 The sandbox has no option to show a hidden directory or open a sealed one for
@@ -5363,6 +5542,26 @@ it must be an app token or a session the Gateway issued: a sign-in link
 (`kirocrew token`) is refused there until it is traded for a session with one
 `GET /api/status?token=<link>` (redirects off; keep the `mc_token_<port>`
 `Set-Cookie` value).
+
+When the Gateway refuses the app secret exchange with 401, 403 or 429, the client
+waits before it asks again. The wait is the refusal's `Retry-After` in seconds, and at
+least 1 s doubling to 30 s over refusals in a row, never more than 300 s. The client
+reads only a number of seconds, so an HTTP date or another value adds no wait. Any other
+failed answer, a 5xx included, holds nothing. An exchange that the client sends and the
+Gateway refuses raises `AUTH_EXPIRED` for every status, as in earlier versions. Inside
+the wait, `authenticate()` returns
+`False` and a 401 or 403 is raised without a new exchange, so an app whose secret went
+stale stops asking on every request. The wait is per Gateway, app and secret, so a
+corrected secret is tried at once, and a new client in the same process shares it. A
+refusal that arrives after a longer wait was set never shortens it. A grant does not
+change any wait, so a grant that arrives late cannot clear the wait of a later
+refusal. At each exchange and each refusal the client first forgets the waits that ended
+300 s ago or more, so a replaced secret leaves no entry behind for long, also while its
+replacement is refused, and it keeps at most 256 waits. Clients
+on several threads share the waits, and one lock keeps each change whole. The Gateway answers every refusal
+at the secret check with a 403 with `code` `missing_secret` or `invalid_secret`, `Retry-After: 60`, and
+`retryAfter` 60 in the body. The answer is the same for a first refusal and a repeat,
+so it does not show that another caller was refused.
 
 Token authentication uses the Gateway's port-scoped `mc_token_<port>` cookie. If
 `base_url` omits the port, the client uses the scheme default (443 for HTTPS/WSS,

@@ -14,6 +14,7 @@ The store transaction around them -- lock, reload, save -- is the service's.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import time
 import uuid
@@ -46,6 +47,28 @@ from kiro_crew.cron_service.zone_default_migration import release_legacy_zone
 from kiro_crew.validation import CHANNEL_MAX_LEN, MAX_CRON_MESSAGE, MAX_SHORT_STRING
 
 _MIN_INTERVAL_SECS = 60
+#: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
+#: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
+_MAX_INTERVAL_SECS = 86400 * 30
+
+
+def refuse_every_past_ceiling(every_secs: float | None) -> None:
+    """Refuse a new ``every`` interval above :data:`_MAX_INTERVAL_SECS`.
+
+    The doors a person uses call it: ``kirocrew cron add`` and ``cron update``
+    (``--every``), ``POST /api/crons`` and the dashboard's update route. The MCP
+    tools have the same bound in their schemas. The store itself (``add_job``,
+    :func:`apply_job_update`) does not, so an app, the Crew API and an import
+    keep the intervals they were given.
+    """
+    # A value that is not a finite number is left to build_job's own refusal.
+    if (
+        every_secs is not None
+        and _is_representable_number(every_secs)
+        and every_secs > _MAX_INTERVAL_SECS
+    ):
+        raise ValueError(f"every: must be <= {_MAX_INTERVAL_SECS}")
+
 
 _PROJECT_PATH_AGENT_ONLY = (
     "project_path applies only to agent (message) jobs: a --script or "
@@ -60,8 +83,9 @@ def resolve_project_path(raw: str) -> str:
     through the chat folder's own project-directory validator
     (``_validate_project_dir``: absolute or ``~``, ``realpath``, no
     ``canonical_path_refusal``, an existing directory), so the two fences cannot
-    drift. A UNC-shaped path, raw or resolved, is refused before and after it,
-    so a share is never probed. Raises ``ValueError`` naming the rule. Called on
+    drift. A UNC-shaped path is refused after it, and on Windows also before
+    it, so a share is never probed; elsewhere a raw ``//`` names no host.
+    Raises ``ValueError`` naming the rule. Called on
     every write AND at every fire, so a directory that was removed, or that a
     symlink now points somewhere sensitive, fails the run loudly instead of
     running it with no project rules.
@@ -73,7 +97,7 @@ def resolve_project_path(raw: str) -> str:
         return ""
     if not isinstance(raw, str):
         raise ValueError("project_path must be a string")
-    if is_unc_shape(raw):
+    if os.name == "nt" and is_unc_shape(raw):
         raise ValueError("project_path must be a local directory, not a network share")
     resolved, err = _validate_project_dir(raw)
     if err:
@@ -114,24 +138,29 @@ def cron_session_cwd(job: CronJob, resolved_cwd: str | None) -> str | None:
 
 
 # Shown verbatim under the Schedule form's Save button, so it names the rule
-# and the next step rather than only the refusal.
+# and the next step rather than only the refusal. A switch is named by the
+# form's label, with the field the CLI and the tools take in parentheses.
 _CHAT_FOLDER_NEEDS_PERSISTENT = (
-    "Filing runs into a chat folder needs a chat tab to file: a stateless job "
-    "has one only when it starts each run in a new chat. Clear the chat folder, "
-    "keep the session, or turn new_chat_per_run on."
+    "Filing runs into a chat folder needs a chat tab to file: a job on a fresh "
+    "session each run has one only when it starts each run in a new chat. Clear "
+    'the chat folder, turn off "Fresh session each run" (persistent_session true), '
+    'or turn on "Start each run in a new chat" (new_chat_per_run).'
 )
 
 _NEW_CHAT_PER_RUN_NEEDS_STATELESS = (
-    "A new chat per run needs a fresh session per run: set persistent_session "
-    "to false, or turn new_chat_per_run off."
+    '"Start each run in a new chat" (new_chat_per_run) needs a fresh session '
+    'per run: turn on "Fresh session each run" (persistent_session false), or '
+    "turn the new chat per run off."
 )
 
 # Each run keeps a tab, and every tab counts against the dashboard's live-tab
 # ceiling, so the switch is held to jobs that run at most once a day.
 _NEW_CHAT_PER_RUN_TOO_OFTEN = (
-    "A new chat per run is for jobs that run at most once a day: every run "
-    "keeps a chat tab. Use a schedule with at least 24 hours between runs, "
-    "or turn new_chat_per_run off."
+    '"Start each run in a new chat" (new_chat_per_run) is for jobs that run at '
+    "most once a day: every run keeps a chat tab. Use a schedule with at least "
+    "24 hours between runs, or turn it off. For a job that runs more often, "
+    '"Fresh session each run" (persistent_session false) gives each run a '
+    "fresh session without a chat tab."
 )
 
 _NOTIFY_ONLY_MESSAGE_ONLY = (
@@ -1065,11 +1094,13 @@ def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
 
     async def _approve(event: Any) -> bool:
         from kiro_crew.mate_held_rules import current_held
-        from kiro_crew.person_ask import held_past_trust
+        from kiro_crew.person_ask import answered_by_mode, held_past_trust
 
-        # A call under a Bot limit held for a person always goes to the person; a
-        # plan approval held for nothing else is approved as any other call.
+        # A call under a Bot limit held for a person always goes to the person; a plan
+        # approval and a first AWS use, held for nothing else, are approved as any other
+        # call is.
         if still() and not held_past_trust(current_held()):
+            answered_by_mode(event, "trust")
             return True
         return bool(await fallback(event))
 

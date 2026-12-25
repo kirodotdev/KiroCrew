@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import session_compaction as sc
+from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.testing.wait import finished
 
 REPO = Path(__file__).resolve().parents[1]
@@ -60,7 +62,13 @@ class _Owner:
     """A ``_CompactionOwner`` stub that records which arm ran."""
 
     def __init__(self, coordinator_holder: dict) -> None:
-        self._cfg = type("Cfg", (), {"session": type("S", (), {"autocompact_pct": 70.0})()})()
+        # The coordinator reads ``session.compaction_method`` before choosing an arm;
+        # ``native`` is the default, so the stub models today's in-place path.
+        self._cfg = type(
+            "Cfg",
+            (),
+            {"session": type("S", (), {"autocompact_pct": 70.0, "compaction_method": "native"})()},
+        )()
         self._sessions: dict = {}
         self._lock = asyncio.Lock()
         self._recycling: dict = {}
@@ -95,6 +103,9 @@ class _Owner:
         self.calls.append("recycle_unmanaged")
         return "recycled"
 
+    def absorb_orphaned_release(self, key: str) -> bool:
+        return False
+
     def _settle_compact_cooldown(self, key, provider, pct_before):
         return False
 
@@ -104,7 +115,7 @@ class _Owner:
     async def _reset_still_critical(self, key, before, after, *, expect):
         return False
 
-    async def _fire_compact_callback(self, key, pct, *, success):
+    async def _fire_compact_callback(self, key, pct, *, success, outcome=None):
         self.calls.append(f"callback:{success}")
 
     def mark_needs_reinjection(self, key: str) -> None:
@@ -226,6 +237,31 @@ class TestBothAutomaticEntryPointsScore:
         # VALUE comes from a process-wide counter, so it is not a literal here.
         assert scored[0][1] > 0
         assert owner.calls == ["recycle_unmanaged"]
+
+    def test_soft_configured_claude_arm_scores_before_compact(self, scored):
+        compacted: list[str] = []
+
+        async def _go():
+            coordinator, owner = _coordinator()
+            owner._cfg.session.compaction_method = "soft"
+            session = _Session()
+            session.provider.capabilities = capabilities_for(ACP_BACKEND_CLAUDE)
+
+            async def _compact() -> None:
+                compacted.append(datetime.now(timezone.utc).isoformat())
+
+            session.provider.compact = _compact
+            owner._sessions["k"] = session
+            outcome = await coordinator._compact_session("k", 80.0)
+            await asyncio.gather(*owner._background_tasks)
+            return outcome, owner
+
+        outcome, owner = asyncio.run(_go())
+        assert outcome == "ok"
+        assert len(scored) == 1
+        cut = datetime.fromisoformat(scored[0][2])
+        assert compacted and all(datetime.fromisoformat(when) >= cut for when in compacted)
+        assert owner.calls == ["callback:True"]
 
 
 class TestItCannotCostTheCompaction:

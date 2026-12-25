@@ -422,7 +422,11 @@ def test_opus_contract_comes_from_base_ref_prompt_files():
 
 def test_opus_wrapper_prompts_extracted_for_every_stage():
     scalars = local_review.block_scalars(_opus_text())
-    wrappers = [s for s in scalars if s.key == "prompt"]
+    # The discovery resume continues the discovery session, so its wrapper
+    # names neither the prompt file nor the diff path again.
+    resumes = {s.step for s in scalars if s.key == "claude_args" and "--resume " in s.text}
+    assert len(resumes) == 1, resumes
+    wrappers = [s for s in scalars if s.key == "prompt" and s.step not in resumes]
     assert len(wrappers) >= 2, "the Opus lane runs discovery then validation"
     for wrapper in wrappers:
         assert "review-prompts" in wrapper.text
@@ -528,7 +532,7 @@ def test_the_gpt_pin_is_the_reviewers_not_its_adjudicators():
     text = _gpt_text()
     scalars = local_review.block_scalars(text)
     assert "--model us.anthropic.claude-opus-5-5" in text
-    assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.2-sol"
+    assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.2-astra"
 
 
 def test_model_pin_is_read_from_config_not_from_prose():

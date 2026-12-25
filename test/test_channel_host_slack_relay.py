@@ -227,6 +227,8 @@ async def test_the_door_sends_only_a_bot_s_own_channels_on_through_the_relay(
             for bad in ({}, {"Authorization": "Bearer not-a-key"}):
                 status, data, _h = await call("chat.postMessage", {"channel": "C0MOMO"}, bad)
                 assert status == 401 and data["error"] == "invalid_auth"
+            # The raw byte 0xFF as aiohttp delivers it: no key, never a raise.
+            assert relay._server_of("Bearer a\udcffb") is None
             # Another Bot's channel, or one no Bot lists: refused here, never sent.
             for channel in ("C0KIKI", "C0BUILTIN", "D0DM"):
                 _s, data, _h = await call("chat.postMessage", {"channel": channel}, momo)
@@ -580,6 +582,67 @@ async def test_boot_skips_a_relay_entry_that_claims_no_channel(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["relay", "socket"])
+async def test_a_token_less_entry_runs_over_the_relay_and_never_on_socket_mode(
+    transport: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        "kiro_crew.channel_host.bot_messaging_boot.start_bot_messaging", AsyncMock()
+    )
+    monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", _Host)
+    monkeypatch.setattr(_Host, "made", [])
+    from kiro_crew.bot_channels import MANAGED_BY
+
+    # As the Bots page saves one over the relay: no token reference at all.
+    bare = replace(_entry("slack-bare", ["C0BARE"]), env={"CHANNEL_REAL": "1"})
+    # A hand-written entry whose launcher loads its tokens some other way.
+    hand = replace(_entry("slack-hand", ["C0HAND"]), env={"CHANNEL_REAL": "1"})
+    specs = [_entry("slack-momo", ["C0MOMO"]), bare, hand]
+    monkeypatch.setattr("kiro_crew.channel_host.settings.parse_servers", lambda cfg: specs)
+    cfg = KiroCrewConfig()
+    cfg.channel_servers.servers = {
+        "slack-bare": {"managed_by": MANAGED_BY},
+        "slack-hand": {"command": ["/opt/slack-launcher"]},
+    }
+    cfg.dashboard.feature_previews = {"slack_v2": True, "mcp_events": True}
+    orch = SimpleNamespace(
+        _cfg=cfg,
+        _channel_host_task=None,
+        dashboard_state=None,
+        _slack_enabled=True,
+        _slack_transport=transport,
+    )
+    try:
+        await boot.start_channel_host(orch, lambda member: True)
+        [made] = _Host.made
+        names = [s.name for s in made["specs"]]
+        if transport == "relay":
+            assert names == ["slack-momo", "slack-bare", "slack-hand"]
+        else:
+            assert names == ["slack-momo", "slack-hand"]
+            assert "not starting slack-bare: no Slack bot and app token" in caplog.text
+    finally:
+        await boot.stop_channel_host(orch)
+
+
+def test_an_own_app_is_both_tokens_or_an_env_file() -> None:
+    from dataclasses import replace
+
+    from kiro_crew.channel_host.slack_relay import lacks_own_app
+
+    spec = _entry("slack-momo", ["C0MOMO"])
+    assert not lacks_own_app(spec)
+    one = {"CHANNEL_REAL": "1", "SLACK_BOT_TOKEN": "secret://b"}
+    assert lacks_own_app(replace(spec, env=one))
+    assert not lacks_own_app(replace(spec, env={**one, "SLACK_ENV_FILE": "/x"}))
+    # A fake-Slack entry (no CHANNEL_REAL) is not a real one: its own rules apply.
+    assert not lacks_own_app(replace(_entry("slack-fake", [], real=False), env={}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["relay", "socket"])
 async def test_a_bot_with_no_conversations_is_not_run_over_the_relay(
     transport: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -616,8 +679,8 @@ async def test_a_bot_with_no_conversations_is_not_run_over_the_relay(
 
 
 def _relay_server(monkeypatch: pytest.MonkeyPatch, **env: str) -> Any:
+    from kirocrew_channel_kit.posture import PostureGate
     from kirocrew_channel_slack import relay_feed, server, socket_feed
-    from kirocrew_channel_slack.posture import PostureGate
 
     seen: list[str] = []
 
@@ -880,8 +943,8 @@ async def test_a_failed_inbox_save_asks_for_the_page_again_and_keeps_running(
 ) -> None:
     from kiro_crew import atomic_write
     from kiro_crew.testing.wait import async_wait_until
-    from kirocrew_channel_slack import inbox as inbox_module
-    from kirocrew_channel_slack.inbox import Inbox
+    from kirocrew_channel_kit import inbox as inbox_module
+    from kirocrew_channel_kit.inbox import Inbox
 
     row = {
         "update_id": 1,
@@ -928,7 +991,7 @@ def test_the_inbox_state_is_synced_before_the_feed_may_drop_its_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew import atomic_write
-    from kirocrew_channel_slack.inbox import Inbox
+    from kirocrew_channel_kit.inbox import Inbox
 
     seen: list[Any] = []
     write = atomic_write.atomic_write

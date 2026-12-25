@@ -21,9 +21,10 @@ import pytest
 from conftest_opt_in import make_escaping_link
 from slack_sdk.web import WebClient
 
+from kirocrew_channel_kit import files as kit_files
+from kirocrew_channel_kit.guard import AUDIENCE_HARNESS, AUDIENCE_MODEL, Keys
+from kirocrew_channel_kit.inbox import PAGE, Inbox
 from kirocrew_channel_slack import files as slack_files
-from kirocrew_channel_slack.guard import AUDIENCE_HARNESS, AUDIENCE_MODEL, Keys
-from kirocrew_channel_slack.inbox import PAGE, Inbox
 from kirocrew_channel_slack.server import SlackApi, _vet_base, read_env_file
 from kirocrew_channel_slack.socket_feed import SocketFeed, interactive_updates, message_update
 
@@ -74,7 +75,7 @@ def test_a_post_is_sent_with_link_unfurls_off() -> None:
 def test_every_conversation_question_carries_the_admitted_workspace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from kirocrew_channel_slack.posture import PostureGate
+    from kirocrew_channel_kit.posture import PostureGate
 
     asked: list[dict[str, str]] = []
     gate = PostureGate({"argv": ["gate"], "env": {}})
@@ -132,7 +133,7 @@ def test_only_allowed_senders_are_visible(tmp_path: Path) -> None:
     assert last == 2
 
 
-def test_a_bot_author_is_heard_only_when_listed_by_id(tmp_path: Path) -> None:
+def test_a_bot_author_is_heard_through_the_wildcard_or_its_own_id(tmp_path: Path) -> None:
     key, msg = message_update(
         {"type": "message", "channel": "C1", "ts": "1.0", "bot_id": "B9", "text": "hi"}, "UBOT"
     ) or ("", {})
@@ -149,17 +150,46 @@ def test_a_bot_author_is_heard_only_when_listed_by_id(tmp_path: Path) -> None:
     bot_post["message"]["is_bot"] = True
     everyone = _inbox(tmp_path, {"momo": ["*"]})
     everyone.events = [everyone._event(bot_post), everyone._event(_update(2))]
-    assert [e["data"]["user_id"] for e in everyone.visible("momo", 0)[0]] == ["alice"]
+    assert [e["data"]["user_id"] for e in everyone.visible("momo", 0)[0]] == ["B9", "alice"]
     assert everyone.events[0]["data"]["sender_is_bot"] == "true"
     listed = _inbox(tmp_path, {"momo": ["B9"]})
     listed.events = [listed._event(bot_post)]
     assert [e["data"]["user_id"] for e in listed.visible("momo", 0)[0]] == ["B9"]
+    # A bot that lists only a person does not hear the other bot.
+    person_only = _inbox(tmp_path)
+    person_only.events = [person_only._event(bot_post), person_only._event(_update(2))]
+    assert [e["data"]["user_id"] for e in person_only.visible("momo", 0)[0]] == ["alice"]
+
+
+def test_the_wildcard_never_hears_the_bot_s_own_post(tmp_path: Path) -> None:
+    """Under its user id, or under its bot id when Slack names no user."""
+    own_posts = [_update(1, "UBOT"), _update(2, "BSELF"), _update(3, "B9")]
+    for post in own_posts:
+        post["message"]["is_bot"] = True
+    pages = [own_posts]
+
+    async def fetch(offset: int) -> list[dict[str, Any]]:
+        if pages:
+            return pages.pop(0)
+        raise RuntimeError("end of the test feed")
+
+    box = Inbox(
+        "slack",
+        "main",
+        fetch,
+        {"momo": ["*"]},
+        tmp_path / "inbox.json",
+        frozenset({"UBOT", "BSELF"}),
+    )
+    with pytest.raises(RuntimeError, match="end of the test feed"):
+        anyio.run(box.run)
+    assert [e["data"]["user_id"] for e in box.events] == ["B9"]
 
 
 def test_a_flood_from_unheard_senders_does_not_evict_a_held_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kirocrew_channel_slack import inbox as inbox_mod
+    from kirocrew_channel_kit import inbox as inbox_mod
 
     monkeypatch.setattr(inbox_mod, "MAX_PENDING", 2)
     pages = [[_update(1)] + [_update(n, "mallory") for n in range(2, 12)]]
@@ -579,10 +609,10 @@ def test_download_paths_stay_inside_the_bot_work_dir(tmp_path: Path) -> None:
     (outside / "secret.py").write_text("no")
     # A junction on Windows: a file symlink there needs a privilege a developer lacks.
     escape = make_escaping_link(folder, outside)
-    assert slack_files.inside(folder, "ok.txt") == (folder / "ok.txt").resolve()
+    assert kit_files.inside(folder, "ok.txt") == (folder / "ok.txt").resolve()
     for bad in ("../secret", str(tmp_path / "secret"), escape, "/etc/passwd"):
         with pytest.raises(slack_files.FileError):
-            slack_files.inside(folder, bad)
+            kit_files.inside(folder, bad)
     assert slack_files.safe_name("../../.bashrc") == "bashrc"
 
 
@@ -620,7 +650,7 @@ def test_a_torn_journal_tail_is_cut_before_the_next_append(tmp_path: Path) -> No
 
 @pytest.mark.skipif(os.name != "posix", reason="dir_fd is POSIX only")
 def test_downloads_pin_their_folder_on_posix() -> None:
-    assert slack_files._DIR_FD
+    assert kit_files._DIR_FD
 
 
 @pytest.mark.skipif(os.name != "posix", reason="O_NOFOLLOW is POSIX only")
@@ -649,7 +679,7 @@ def test_state_writes_never_follow_a_planted_link(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(os.name != "posix", reason="O_NOFOLLOW is POSIX only")
 def test_a_planted_journal_link_is_never_cut(tmp_path: Path) -> None:
-    from kirocrew_channel_slack import owner
+    from kirocrew_channel_kit import owner
     from kirocrew_channel_slack.socket_feed import _cut_torn_tail
 
     target = tmp_path / "security_policy.json"
@@ -719,7 +749,7 @@ def test_a_backfill_cut_short_takes_nothing_so_no_gap_is_skipped(
 
 
 def test_no_posture_gate_refuses_the_account() -> None:
-    from kirocrew_channel_slack.posture import PostureGate
+    from kirocrew_channel_kit.posture import PostureGate
 
     assert PostureGate(None).permits({"allowed_team_ids": "T1"}) is False
     assert PostureGate(None).conversation("C1") is False
@@ -728,7 +758,7 @@ def test_no_posture_gate_refuses_the_account() -> None:
 def test_a_conversation_the_policy_refuses_is_refused_before_the_tool_runs() -> None:
     from types import SimpleNamespace
 
-    from kirocrew_channel_slack.guard import Guard, Posting
+    from kirocrew_channel_kit.guard import Guard, Posting
 
     async def only_c1(conversation: str) -> bool:
         return conversation == "C1"
@@ -774,7 +804,7 @@ def test_a_backfill_takes_the_oldest_message_first(
 def test_the_server_refuses_a_bot_kiro_crew_has_not_let_post_and_scrubs_its_text() -> None:
     from types import SimpleNamespace
 
-    from kirocrew_channel_slack.guard import Guard, Posting
+    from kirocrew_channel_kit.guard import Guard, Posting
 
     keys = Keys({"act": "momo"}, {"ev": "momo"})
     posting = Posting(lambda text: text.replace("SECRET", "[redacted]"))
@@ -802,7 +832,7 @@ def test_the_server_refuses_a_bot_kiro_crew_has_not_let_post_and_scrubs_its_text
 def test_kiro_crew_s_own_card_tools_also_pass_the_conversation_gate() -> None:
     from types import SimpleNamespace
 
-    from kirocrew_channel_slack.guard import Guard, Posting
+    from kirocrew_channel_kit.guard import Guard, Posting
 
     async def only_c1(conversation: str) -> bool:
         return conversation == "C1"
@@ -845,7 +875,7 @@ def test_a_live_arrival_after_the_hello_does_not_move_the_backfill_mark(tmp_path
 
 
 def test_a_second_server_on_one_state_dir_does_not_start(tmp_path: Path) -> None:
-    from kirocrew_channel_slack.owner import hold_state_dir
+    from kirocrew_channel_kit.owner import hold_state_dir
 
     first = hold_state_dir(tmp_path / "state")
     try:
@@ -1693,6 +1723,48 @@ def test_a_failing_gap_stays_saved_and_only_a_deleted_thread_is_dropped(tmp_path
     assert asked == ["D9", "D1", "C1", "101.0", "100.0"]
 
 
+def test_missing_scope_keeps_gap_starts_except_for_untracked_threads(tmp_path: Path) -> None:
+    from slack_sdk.errors import SlackApiError
+
+    asked: list[tuple[str, str]] = []
+    granted = False
+
+    def read(oldest: str, ts: str = "", **kw: Any) -> dict[str, Any]:
+        asked.append((ts, oldest))
+        if not granted:
+            raise SlackApiError("no", {"error": "missing_scope"})
+        offline = {"type": "message", "ts": "150.0", "text": "<@UBOT> offline"}
+        return {"messages": [] if ts else [offline]}
+
+    logs: list[tuple[str, dict[str, Any]]] = []
+    feed = _feed(tmp_path, log=lambda event, /, **kw: logs.append((event, kw)))
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=read, conversations_replies=read
+    )
+    kept = {("G1", ""): "100.0", ("G1", "100.0"): "110.0"}
+    feed.latest_thread[("G1", "100.0")] = "110.0"
+    for where, start in kept.items():
+        feed._keep_gap(where, start)
+    feed._keep_gap(("G1", "90.0"), "95.0")
+    expected = [("", "100.0"), ("100.0", "110.0")]
+    for extra in ([("90.0", "95.0")], []):
+        asked.clear()
+        assert feed.backfill(pin=False, seed=False)
+        assert sorted(asked) == sorted(expected + extra)
+        assert feed.gaps == kept == _feed(tmp_path).gaps
+        assert [kw for event, kw in logs if event == "backfill_dropped"] == [
+            {"kind": "replies", "conversation": "G1", "error": "missing_scope"}
+        ]
+
+    feed.latest["G1"] = "200.0"
+    granted = True
+    asked.clear()
+    assert feed.backfill(seed=False)
+    assert sorted(asked) == expected
+    assert [row["key"] for row in feed._rows] == ["message:G1:150.0"]
+    assert feed.gaps == {} == _feed(tmp_path).gaps
+
+
 def test_an_error_that_is_not_slack_s_ends_the_pass_and_its_rest_is_read_later(
     tmp_path: Path,
 ) -> None:
@@ -1756,8 +1828,8 @@ def test_reply_grants_open_only_for_the_bot_that_hears_the_sender() -> None:
             "files": "[]",
         }
 
-    grants.note(msg("BCI", "C1", is_bot=True))  # an integration's post opens nothing
-    assert not grants.allows("a", "send", "C1", "")
+    grants.note(msg("BCI", "C1", is_bot=True))  # another bot's post: heard through * only
+    assert grants.allows("a", "send", "C1", "") and not grants.allows("b", "send", "C1", "")
     grants.note(msg("alice", "C2"))
     assert grants.allows("a", "send", "C2", "") and grants.allows("b", "send", "C2", "")
     grants.note(msg("carol", "C3"))  # b does not hear carol
@@ -1899,7 +1971,7 @@ def test_a_thread_backfill_skips_the_parent_its_mark_already_covers(tmp_path: Pa
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows parent watch")
 def test_a_windows_server_whose_parent_is_gone_exits(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kirocrew_channel_slack import owner
+    from kirocrew_channel_kit import owner
 
     exits: list[int] = []
     monkeypatch.setattr(owner.os, "_exit", lambda code: exits.append(code))
@@ -1909,7 +1981,7 @@ def test_a_windows_server_whose_parent_is_gone_exits(monkeypatch: pytest.MonkeyP
 
 @pytest.mark.skipif(os.name != "posix", reason="the parent watch is POSIX only")
 def test_a_server_whose_host_is_already_gone_exits(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kirocrew_channel_slack import owner
+    from kirocrew_channel_kit import owner
 
     exits: list[int] = []
     monkeypatch.setattr(owner.os, "_exit", lambda code: exits.append(code))

@@ -656,7 +656,7 @@ function renderFileSegment(opts: FileSegmentOpts) {
   // inline-widget seam; a folder-referencing prompt with block markdown is
   // the uncommon combination.
   if (!parsedFiles.length && !dirKeys.length) {
-    return <MarkdownRenderer content={content} softBreaks compactImages linkPreviews={linkPreviews} textPreviews onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} />
+    return <MarkdownRenderer content={content} softBreaks compactImages claimChatLinks linkPreviews={linkPreviews} textPreviews onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} />
   }
 
   // Pass the ORIGINAL ordered list (images included) so [attached_file N] token
@@ -724,7 +724,7 @@ function renderFileSegment(opts: FileSegmentOpts) {
   if (!mentionMap.size && !dirKeys.length) {
     const text = (cards ? caption : display).trim()
     const head = cards ? imageBlock : null
-    return <>{head}{cards}{text ? <MarkdownRenderer key={`${keyBase}-cap`} content={text} softBreaks compactImages linkPreviews={linkPreviews} textPreviews onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} /> : null}</>
+    return <>{head}{cards}{text ? <MarkdownRenderer key={`${keyBase}-cap`} content={text} softBreaks compactImages claimChatLinks linkPreviews={linkPreviews} textPreviews onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} /> : null}</>
   }
 
   // Inline-mention path: render the split computed above.

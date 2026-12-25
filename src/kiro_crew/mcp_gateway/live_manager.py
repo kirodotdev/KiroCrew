@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.manager import GatewayManager
@@ -49,6 +49,40 @@ def set_live_manager(manager: Optional["GatewayManager"]) -> None:
 
 def live_manager() -> Optional["GatewayManager"]:
     return _LIVE_MANAGER
+
+
+async def broker_serving(manager: Any) -> bool:
+    """Whether *manager* has a daemon: one it spawned, or an adopted one that answers.
+
+    ``GatewayManager.is_running`` reads the spawned process only, so it is False
+    for an adopted daemon. ``_adopted`` alone does not prove one is up (the
+    watchdog sets it again after a failed respawn), so that daemon is pinged.
+    """
+    if manager is None:
+        return False
+    if manager.is_running:
+        return True
+    return getattr(manager, "_adopted", False) is True and bool(await manager.ping())
+
+
+async def adopted_target_stems(manager: Any) -> Optional[frozenset[str]]:
+    """The target stems an adopted daemon reports it serves; none when it does not say.
+
+    ``None`` when no adopted daemon answers, so one ping settles both whether it is
+    up and what it serves, and a timeout never reads as a missing target. The
+    manager's own spec is what this gateway wanted, not what the daemon routes.
+    """
+    if getattr(manager, "_adopted", False) is not True:
+        return None
+    pong = await manager._ping_payload()
+    if pong is None:
+        return None
+    targets = pong.get("targets")
+    return (
+        frozenset(t for t in targets if isinstance(t, str))
+        if isinstance(targets, list)
+        else frozenset()
+    )
 
 
 def hold_starts_until_boot_apply() -> None:

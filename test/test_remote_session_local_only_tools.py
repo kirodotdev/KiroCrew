@@ -484,7 +484,7 @@ ask_question autonudge_stop chat_rename chat_tag code_channel_publish_plan_canva
 code_channel_read_plan_canvas code_channel_rename code_channel_set_context_bar code_channel_set_status code_channel_set_view
 code_channel_wrap_up delete_message deploy_artifact
 dismiss_notification get_chat_session kiro_cli_logs knowledge_add_document knowledge_dedup
-knowledge_list_sources learn_add learn_list learn_remove learn_update list_sessions
+knowledge_list_sources knowledge_remove_source learn_add learn_list learn_remove learn_update list_sessions
 local_knowledge_search mcp_server_wait memory_rate memory_recall monitor_inspect monitor_start monitor_stop
 monitor_update monitor_watch nothing_to_do ops_mission_control_api permissions pinned_memory pod_ls pod_provision_status pod_status
 read_slack_history read_slack_profile register_hook reset_conversation resource_status
@@ -692,10 +692,18 @@ def test_a_deferred_shell_keeps_its_command():
     assert event.title == "ls -la"
 
 
+def test_a_resource_v2_deferred_call_is_read_by_its_inner_arguments():
+    envelope = _deferred("read_file", server="tool::workspace", path="src/a.py")
+    event = _permission_event("read_file", "other", envelope)
+    assert event.raw_tool_params == {"path": "/workspace/app/src/a.py"}
+    assert not event.mcp_identity_unreadable
+
+
 @pytest.mark.parametrize(
     "envelope",
     [
         _deferred("write_file", path="x"),  # names another workspace tool
+        _deferred("write_file", server="tool::workspace", path="x"),  # the same, resource-v2
         _deferred("read_file", server="other", path="x"),  # names another server
         {**_deferred("read_file", path="x"), "extra": 1},  # carries something else
         {"tool_id": "workspace::read_file", "arguments": "path=x"},  # not an object

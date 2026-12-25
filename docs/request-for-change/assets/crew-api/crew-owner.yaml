@@ -28,6 +28,8 @@ info:
       Four more do the same for one Bot's configuration (proposed amendment, 2026-12-18): GET, PATCH
       and DELETE /v1/crew/owner/bots/{slug} wrap GET /api/members, PUT /api/agents/{name} and DELETE
       /api/agents/{name}, and POST /v1/crew/owner/bots/{slug}/avatar wraps POST /api/agents/{name}/avatar.
+      POST /v1/crew/owner/bots/{slug}/wake (amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713) wakes a Bot in its own chat. It
+      wraps nothing and is not counted in the 11 either.
     - x-crew-reused-routes lists the 96 existing routes the inventory assigns to the Owner tier (98
       registrations, 96 distinct method+path once 2 duplicates are removed), with only path, method,
       summary and source, no full schema; all are x-crew-stability: experimental. They are candidates,
@@ -509,6 +511,133 @@ paths:
         other write with a plain-text 403 before it reads the credential.
         Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is
         stored.'
+  /v1/crew/owner/bots/{slug}/wake:
+    post:
+      operationId: post_v1_crew_owner_bots_slug_wake
+      summary: Wake a Bot in its own chat (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name, the name field of the same row. Needed only when several Bots share the
+          slug (slugs are lossy).
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/BotWakeRequest
+            example:
+              ref: msg_8121
+      responses:
+        '202':
+          description: 'Accepted. status says whether the turn starts now or the ref waits for one. A message
+            someone typed into a wake''s turn, which the Bot had read, goes back in the chat''s queue when that turn
+            fails and its retry is dropped. It runs as its sender''s own turn, so it may be answered twice.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotWake'
+              example:
+                object: bot.wake
+                id: wake_01JC2
+                bot: Lead API
+                slug: lead-api
+                ref: msg_8121
+                status: queued
+                waiting: 2
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundOwnerWake
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictOwnerWake
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '415':
+          $ref: ./components.yaml#/components/responses/UnsupportedMediaTypeNoQuota
+        '422':
+          $ref: ./components.yaml#/components/responses/UnprocessableNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsOwnerWake
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerWakeUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/mate_thread_wakes.py (holds the refs and delivers them as a hidden turn in the Bot's chat)
+      - src/kiro_crew/dashboard/handlers/members_thread.py (opens the Bot's chat)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713. A program of the owner''s on this machine tells a Bot there is work
+        for it, by a ref alone. The Bot reads a fixed text the gateway writes, in its own chat, with its memory, its
+        workers and the approval mode the owner chose. POST /v1/crew/bots/{bot_id}/wake is unchanged: it runs on a
+        session of its own, writes no memory and asks for every tool. A chat that was never opened, or was closed, is
+        opened first; when it cannot be, the 409 carries the code the open gave. A Bot with no approval mode is 409
+        approval_mode_unset, and nothing runs or is saved: set one with approval_mode (normal, trust_reads or trust) on
+        PATCH /v1/crew/owner/bots/{slug}. The built-in default agent has no Bot chat and is 422
+        capability_unavailable. A Bot that is busy, stopped or paused keeps up to 10 refs waiting, and one
+        turn takes them all: after Resume when it is paused, and after the next turn in its chat when a person stopped
+        it. Past 10 the answer is 429 wake_queue_full and the refs already waiting stay. At most 20
+        wakes of one Bot in any 5 minutes, else 429 rate_limited with a Retry-After of 300 seconds. Both numbers are the
+        App SDK''s wake limits, counted apart from every App''s. Each ref ends with one
+        bot.turn.completed on the owner''s instance stream; one whose Bot, approval mode or chat is gone before its turn
+        ends cancelled. A turn''s end is not the end of the work: workers it started may still run. A failed wake is
+        not tried again: send it again with a new Idempotency-Key, and check the state of the work first, because
+        what the turn already did is not undone. A turn the gateway continues, for example after it compacted the
+        context, ends when the continuation has run; one that a pause holds back does not run, and the ref ends
+        incomplete. When a pause stops the wake''s own turn, the ref ends cancelled. A turn that waits for an
+        approval or an answer, or is compacting its context, can go on through a pause, and the ref then ends with that
+        turn''s result. Resume normally continues a stopped turn in the chat, or runs a message queued meanwhile
+        instead, and no second event is sent, so check the state of the work before you send a cancelled ref again. An approval mode cleared while the turn runs does not stop that turn: a Bot
+        without one runs the rest of its tools without asking. Stop in the Bot''s chat ends it. The turn uses the
+        approval mode its chat has now: one set with PATCH /v1/crew/owner/bots/{slug} reaches an open chat at once, one
+        written into config.json by hand does not reach a chat that is already open.
+        A wake has no spend cap. A restart loses the refs that wait and the owner''s stream
+        then answers 410 resync_required; a kept Idempotency-Key still answers its first 202, so a wake sent again
+        needs a new key. Amendment, 2026-12-24, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8047871783: when the gateway stopped after it recorded the key and
+        before it kept the answer, or could not keep the answer and then restarted, a retry with the same key is 404
+        idempotency_result_gone and runs nothing: whether the wake ran is not known. The program checks the state of
+        the work, then sends the ref with a new key. When the gateway stopped before it recorded the key, nothing was
+        queued, and the same key runs.
+        The two limits are proposals with no measured data behind them. The host owner''s credential
+        is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the
+        body is read, and so does the host owner''s own request when a proxy or the relay forwarded it: the program runs
+        on this machine. Four checks in front of this route answer in the gateway''s older shapes, not in the Error
+        schema, and without X-Request-Id or Crew-API-Version: a Host the gateway does not serve, and a cross-site
+        write that does not come over loopback, are 403 in plain text; a Host that is an app''s or a relayed Crew''s web
+        address is 404 in plain text; a compressed body is 415 with error, code unsupported_content_encoding and message
+        at the top level; the relay''s own refusals are 403, or 400 for a bad header, with error and code at the top
+        level. None of them runs or saves anything.'
   /v1/crew/owner/bots/{slug}/goals:
     get:
       operationId: get_v1_crew_owner_bots_slug_goals
@@ -3247,6 +3376,37 @@ components:
       - allowed
       - denied
       - expired
+    OwnerApprovalCrew:
+      type: object
+      description: 'Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on
+        a record from before a gateway restart.'
+      required:
+      - tool_call_id
+      - tool_call_id_truncated
+      - options
+      - options_truncated
+      - chat
+      properties:
+        tool_call_id:
+          type:
+          - string
+          - 'null'
+          description: The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of
+            its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when
+            another call of the turn was already seen whose id redacts to the same text. Null too past the first 512
+            calls of the turn, and for an id over 1,024 bytes.
+        tool_call_id_truncated:
+          $ref: ./components.yaml#/components/schemas/ApprovalCallTruncated
+        options:
+          $ref: ./components.yaml#/components/schemas/ApprovalOptions
+        options_truncated:
+          $ref: ./components.yaml#/components/schemas/ApprovalOptionsTruncated
+        chat:
+          type:
+          - string
+          - 'null'
+          description: The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it,
+            and when the list leaves the chat out or the chat was cleared or closed since.
     OwnerApproval:
       type: object
       required:
@@ -3345,6 +3505,8 @@ components:
             via:
               type: string
               description: api. Open set.
+        crew:
+          $ref: '#/components/schemas/OwnerApprovalCrew'
         background_request:
           type:
           - object
@@ -3385,6 +3547,11 @@ components:
             soft_confirm_why:
               type: string
               description: That row's reason.
+            session_allow:
+              type: string
+              description: Set when an allow covers this kind of call for the rest of the chat's session. Names each
+                scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when
+                none is a cloud service.
             deny_override_rule:
               type: string
               description: Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
@@ -3400,6 +3567,16 @@ components:
             deny_override_command:
               type: string
               description: The refused command, redacted.
+            deny_override_irreversible:
+              type: string
+              description: Set when the refused command cannot be undone. The high-risk row's reason.
+            deny_override_session_only:
+              type: string
+              description: Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the
+                rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
+            deny_override_once_only:
+              type: string
+              description: Set when an allow covers this one call only.
             run_task_id:
               type: string
               description: The task run a task gate belongs to.
@@ -3891,6 +4068,37 @@ components:
           type: boolean
         token:
           type: string
+    OwnerBotWake:
+      type: object
+      required:
+      - object
+      - id
+      - bot
+      - slug
+      - ref
+      - status
+      - waiting
+      properties:
+        object:
+          const: bot.wake
+        id:
+          type: string
+        bot:
+          type: string
+          description: The Bot's name, as bot in bot.turn.completed.
+        slug:
+          type: string
+        ref:
+          type: string
+        status:
+          enum:
+          - started
+          - queued
+          description: started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot
+            is busy, stopped or paused.
+        waiting:
+          type: integer
+          description: How many refs wait for this Bot, this one included; 0 when status is started.
     OwnerBotGoals:
       type: object
       required:
@@ -4208,6 +4416,12 @@ components:
             type: string
           description: With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the
             other modes, the Bots currently in the range (read only).
+        app_created_ids:
+          type: array
+          items:
+            type: string
+          description: With mode selected, the Bots this app created that it may use as well, none of them ticked
+            by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
     WakeLimits:
       type: object
       description: Limits for bots:wake. The defaults are proposals.

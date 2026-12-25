@@ -3,7 +3,9 @@
 The grant answers the chat's tool approvals, but nothing told the model, so its
 own ask rules made it ask "should I delete X?" anyway. The note rides a turn a
 person sent while the chat's own grant answers its tool approvals, and no other
-turn. These tests read it through the builder and through a REAL dashboard turn.
+turn. The engine is sent the whole note once per conversation and its first line,
+which carries the instruction, on every such turn. These tests read it through the
+builder, at the wire of a real provider and through a REAL dashboard turn.
 """
 
 from __future__ import annotations
@@ -13,7 +15,25 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state, drain_background_tasks
+from test_reply_format_once import (
+    PROVIDERS,
+    _agent_change,
+    _agent_started,
+    _carries_rules,
+    _Chat,
+    _clear_command,
+    _compact_command,
+    _fresh_conversation,
+    _native_clear,
+    _seen_compaction,
+    _Wire,
+)
 
+from kiro_crew.acp.types import EVENT_COMPLETE as WIRE_COMPLETE
+from kiro_crew.acp.types import (
+    STOP_REASON_CANCELLED,
+    AcpEvent,
+)
 from kiro_crew.context import ContextBuilder
 from kiro_crew.context_blocks import split_blocks
 from kiro_crew.dashboard import chat_runner
@@ -25,10 +45,20 @@ from kiro_crew.testing.wait import finished
 
 _HEADER = "[CURRENT USER REQUEST -- respond to this]"
 _OPENER = "[APPROVAL MODE]"
-#: The words the note carries; spelled here so a reworded note is a deliberate edit.
+#: The words each such turn carries; spelled here so a reworded note is a deliberate edit.
 _SAYS = (
-    "Do not ask them in prose to confirm or approve a step, including deletes, "
-    "sends, pushes and other hard-to-reverse steps. Do it, then report what you did."
+    "Do not ask in prose to confirm or approve a step, including deletes, sends and "
+    "pushes. Do it, then report what you did. Ask first only where the person told you to."
+)
+#: What only the whole note says.
+_ONCE = (
+    "This chat is in YOLO or Trust all tools mode",
+    "hard-to-reverse steps included",
+    "outranks the ask cases (a)-(e) and any other guidance to ask before acting, "
+    "except the person's own in this chat",
+    "only the person holds (a sign-in, a credential or a permission) is reported as blocked",
+    "Tool refusals and approval cards still apply",
+    "a turn without it follows the normal ask rules",
 )
 
 
@@ -71,9 +101,8 @@ class TestTheBuiltMessage:
         message = _message(tmp_path, auto_approves=True, directive_user_origin=True)
 
         assert _notes(message) == 1
-        assert _SAYS in message
-        assert "outranks the ask cases (a)-(e)" in message
-        assert "reported as blocked" in message
+        assert f"{_OPENER} {_SAYS}" in message
+        assert [words for words in _ONCE if words not in message] == []
         # Before the request, so the request stays at the recency edge.
         assert message.index(_OPENER) < message.index(_HEADER)
         assert message.endswith("delete scratch.txt")
@@ -142,6 +171,135 @@ def test_the_part_is_empty_unless_every_condition_holds() -> None:
         ("session_key", "subagent:run-1"),
     ):
         assert approval_mode_part(**{**told, name: value}) == "", name
+
+
+def _wired(tmp_path, backend: str = "kas", kind: str = "shared") -> _Chat:
+    """A dashboard chat whose real provider writes to a recorded wire."""
+    wire = _Wire(backend, work_dir=tmp_path)
+    return _Chat(_builder(tmp_path), wire, PROVIDERS[kind](wire))
+
+
+async def _wire_turn(chat: _Chat, *, person: bool = True, mode: bool = True, **kw: Any) -> str:
+    """One turn as the dashboard builds it; the prompt the engine was handed."""
+    if person and mode:
+        kw["auto_approves"] = True
+    return await chat.send(chat.build(directive_user_origin=person, **kw))
+
+
+def _whole(prompt: str) -> bool:
+    """Whether *prompt* carries the whole note. It never carries a part of the rest."""
+    carried = [words in prompt for words in _ONCE]
+    assert len(set(carried)) == 1
+    return carried[0]
+
+
+async def _failed_turn(chat: _Chat) -> None:
+    good, chat.wire.events = chat.wire.events, [
+        AcpEvent(kind=WIRE_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
+    ]
+    await _wire_turn(chat)
+    chat.wire.events = good
+
+
+async def _mode_off_for_one_turn(chat: _Chat) -> None:
+    assert _OPENER not in await _wire_turn(chat, mode=False)
+
+
+async def _marked_compaction(chat: _Chat) -> None:
+    """A cron turn in the chat that reads the session's re-injection mark."""
+    prompt = await _wire_turn(chat, person=False, interactive=False, needs_reinjection=True)
+    assert _OPENER not in prompt
+
+
+#: What the whole note goes out again after, and how it happens to a kiro chat.
+_AGAIN_AFTER = {
+    "a compaction seen on the stream": _seen_compaction,
+    "a compaction in a turn the agent started": _agent_started,
+    "a compaction another turn's build was told of": _marked_compaction,
+    "/compact": _compact_command,
+    "a native clear": _native_clear,
+    "/clear": _clear_command,
+    "an agent switch": _agent_change,
+    "a failed turn": _failed_turn,
+    "a new conversation": _fresh_conversation,
+    "a turn with the mode off": _mode_off_for_one_turn,
+}
+
+
+@pytest.mark.usefixtures("ample_host_resources")
+class TestOnTheWire:
+    @pytest.mark.parametrize("kind", sorted(PROVIDERS))
+    @pytest.mark.asyncio
+    async def test_the_whole_note_goes_out_once_and_its_line_on_every_turn(
+        self, tmp_path, kind: str
+    ) -> None:
+        chat = _wired(tmp_path, kind=kind)
+        assert _whole(await _wire_turn(chat, is_new_session=True))
+
+        for _ in range(3):
+            prompt = await _wire_turn(chat, text="delete scratch.txt")
+            assert not _whole(prompt)
+            assert f"{_OPENER} {_SAYS}\n\n{_HEADER}\n" in prompt
+            assert prompt.endswith("delete scratch.txt")
+
+    @pytest.mark.asyncio
+    async def test_a_mode_turned_on_in_a_running_chat_sends_the_whole_note(self, tmp_path) -> None:
+        chat = _wired(tmp_path)
+        for _ in range(2):
+            assert _OPENER not in await _wire_turn(chat, mode=False)
+
+        assert _whole(await _wire_turn(chat))
+        assert not _whole(await _wire_turn(chat))
+
+    @pytest.mark.asyncio
+    async def test_an_automated_turn_between_two_of_a_persons_turns_changes_nothing(
+        self, tmp_path
+    ) -> None:
+        chat = _wired(tmp_path)
+        await _wire_turn(chat, is_new_session=True)
+
+        assert _OPENER not in await _wire_turn(chat, person=False)
+
+        prompt = await _wire_turn(chat)
+        assert _SAYS in prompt and not _whole(prompt)
+
+    @pytest.mark.parametrize("event", sorted(_AGAIN_AFTER))
+    @pytest.mark.asyncio
+    async def test_the_whole_note_goes_out_again_once(self, tmp_path, event: str) -> None:
+        chat = _wired(tmp_path, backend="", kind="direct")
+        await _wire_turn(chat, is_new_session=True)
+        assert not _whole(await _wire_turn(chat))
+
+        await _AGAIN_AFTER[event](chat)
+
+        assert _whole(await _wire_turn(chat))
+        assert not _whole(await _wire_turn(chat))
+
+    @pytest.mark.asyncio
+    async def test_a_resume_that_keeps_the_other_receipts_sends_the_whole_note(
+        self, tmp_path
+    ) -> None:
+        chat = _wired(tmp_path)
+        await _wire_turn(chat, is_new_session=True)
+        assert not _whole(await _wire_turn(chat))
+
+        chat.wire = _Wire("kas", session_id=chat.wire.session_id, work_dir=tmp_path)
+        chat.target = PROVIDERS["shared"](chat.wire)
+        resume = await _wire_turn(chat, is_new_session=True, resumed=True, needs_reinjection=False)
+
+        assert "[SESSION RESUMED" in resume and not _carries_rules(resume)
+        assert _whole(resume)
+        assert not _whole(await _wire_turn(chat))
+
+    @pytest.mark.parametrize("backend", ["goose", "opencode"])
+    @pytest.mark.asyncio
+    async def test_a_harness_that_does_not_report_compaction_is_sent_the_whole_note_each_turn(
+        self, tmp_path, backend: str
+    ) -> None:
+        chat = _wired(tmp_path, backend=backend)
+        assert chat.target.reports_compaction is False
+
+        assert all([_whole(await _wire_turn(chat)) for _ in range(3)])
 
 
 def _turn_state(tmp_path, monkeypatch):
