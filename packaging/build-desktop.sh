@@ -502,15 +502,18 @@ stage_dashboard_dist() {
   rm -rf "$dest"
   mkdir -p "$(dirname "$dest")"
   cp -R "$ROOT/website/dist" "$dest"
-  [ -f "$dest/index.html" ] || {
-    echo "ERROR: dashboard dist not staged" >&2; exit 1
-  }
-  drop_precompressed_dist "$dest"
+  # Before anything is deleted: a linked copy would point the deletion below
+  # into the source bundle. find does not follow links, so a linked $dest is
+  # itself reported.
   linked="$(find "$dest" \( -type l -o \( -type f -links +1 \) \) -print -quit)"
   if [ -n "$linked" ]; then
     echo "ERROR: the staged dashboard dist holds a link the signing service refuses: $linked" >&2
     exit 1
   fi
+  [ -f "$dest/index.html" ] || {
+    echo "ERROR: dashboard dist not staged" >&2; exit 1
+  }
+  drop_precompressed_dist "$dest"
 }
 
 # Build ONE self-contained backend tree.

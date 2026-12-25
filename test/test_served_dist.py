@@ -118,3 +118,17 @@ def test_staging_copies_plain_files_and_refuses_a_link(tmp_path: Path) -> None:
     refused = _stage(tmp_path, dest)
     assert refused.returncode != 0
     assert "link the signing service refuses" in refused.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="stage_dashboard_dist is a POSIX bash helper")
+def test_a_linked_source_bundle_is_refused_before_anything_is_deleted(tmp_path: Path) -> None:
+    built = tmp_path / "built"
+    (built / "assets").mkdir(parents=True)
+    (built / "index.html").write_text("<html></html>", encoding="utf-8")
+    (built / "assets" / "a.js.gz").write_bytes(b"gz")
+    (tmp_path / "website").mkdir()
+    (tmp_path / "website" / "dist").symlink_to(built)
+    refused = _stage(tmp_path, tmp_path / "backend-dist" / "dashboard-dist")
+    assert refused.returncode != 0
+    assert "link the signing service refuses" in refused.stderr
+    assert (built / "assets" / "a.js.gz").is_file()
