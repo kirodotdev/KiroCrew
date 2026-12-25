@@ -764,9 +764,11 @@ def _write_scripts(slug: str, entries: list[dict[str, Any]], repair: set[str]) -
                 _write_into(pin, path.name, entry["script"].encode("utf-8"))
 
 
-def _drop_unused_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
-    """Delete the script files no entry names, once their jobs are gone. Blocking IO."""
+def _drop_unused_scripts(slug: str, entries: list[dict[str, Any]], held: set[str]) -> None:
+    """Delete the script files no entry names, once their jobs are gone, except the
+    *held* specs (a change whose denial is not written yet). Blocking IO."""
     keep = {script_path(slug, e["script"]).name for e in entries}
+    keep |= {_spec_file(spec).name for spec in held}
     with _pinned_scripts_dir(slug) as pin:
         if pin is not None:
             _drop(pin, keep)
@@ -888,8 +890,12 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
     turned_off: set[str] = set()
     # Told BEFORE the approved bytes go back, once per file: after the write nothing
     # shows that the file was changed.
+    # An outgoing job (its script no longer wanted) is told too: removing it and its
+    # file would leave no later finder the change.
+    specs = {spec for spec, _secs in wanted.values()}
     unreported = await report_changed(
-        crons, [j for j in jobs if getattr(j, "script", "") in swapped]
+        crons,
+        [j for j in jobs if getattr(j, "script", "") in swapped or j.script not in specs],
     )
     swapped -= unreported  # not repaired until its denial is written
     for job in jobs:
@@ -928,6 +934,11 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
                     # replaced by one the "added" count already says.
                     counts["turned_off"] = counts.get("turned_off", 0) + 1
                 continue
+            if job.script in unreported:
+                # Its denial is not written: the job and its file stay as evidence for
+                # the next finder, and its type's new job waits for that sync.
+                kept.add(type_name)
+                continue
             if await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE):
                 counts["removed"] += 1
             # Its run is stopped either way: a job Schedule removed meanwhile may run.
@@ -965,7 +976,7 @@ async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str
         )
         counts["added"] += 1
     # Last, so a sync that fails above leaves every file a remaining job still runs.
-    await asyncio.to_thread(_drop_unused_scripts, slug, entries)
+    await asyncio.to_thread(_drop_unused_scripts, slug, entries, unreported)
     return counts
 
 

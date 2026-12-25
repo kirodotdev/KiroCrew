@@ -836,15 +836,17 @@ def _deny_changed_script_locked(
     with self._file_lock():
         self._sync_for_write()
         hit = [j for j in self._jobs if j.id in job_ids and j.enabled]
-        before = [(j.last_status, j.last_error, j.fire_time_denied) for j in hit]
+        before = [(j.last_status, j.last_error, j.fire_time_denied, j.last_result) for j in hit]
         for job in hit:
+            # Result-less, as the fire-time denial: no earlier output beside it.
+            job.clear_carried_result()
             job.last_status, job.last_error, job.fire_time_denied = "error", reason, True
         if hit:
             try:
                 self._save()
             except BaseException:
                 for job, old in zip(hit, before):
-                    job.last_status, job.last_error, job.fire_time_denied = old
+                    job.last_status, job.last_error, job.fire_time_denied, job.last_result = old
                 raise
         return copy.copy(hit[0]) if hit else None
 

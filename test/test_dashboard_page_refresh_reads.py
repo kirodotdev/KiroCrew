@@ -114,3 +114,52 @@ def test_a_kept_hash_whose_save_fails_is_not_kept_in_memory(monkeypatch, tmp_pat
     asyncio.run(report())
     (live,) = svc._jobs
     assert live.last_error == "Error: changed" and live.last_failure_hash != "h"
+
+
+_NEW = "def refresh(ctx):\n    ctx.crew_log_append('ci', {'ok': False})\n"
+
+
+@pytest.mark.parametrize("new_type", ["ci", "tickets"], ids=["new-script", "other-type"])
+def test_a_page_that_drops_a_changed_script_tells_it_before_removing_it(
+    monkeypatch, tmp_path, new_type
+) -> None:
+    import test_dashboard_page_refresh as base
+
+    store, job = base._approved_then_changed(monkeypatch, tmp_path)
+    old = page_refresh._spec_file(job.script)
+    base._applied(monkeypatch, tmp_path, 4, [{"type": new_type, "every_min": 10, "script": _NEW}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert store.alerts == [job.id]
+    assert job.id not in [j.id for j in store.jobs] and not old.exists()
+
+
+def test_a_dropped_change_whose_denial_fails_keeps_its_job_and_file(monkeypatch, tmp_path) -> None:
+    import test_dashboard_page_refresh as base
+
+    store, job = base._approved_then_changed(monkeypatch, tmp_path)
+    old = page_refresh._spec_file(job.script)
+
+    async def busy(_ids: list[str], _reason: str) -> None:
+        raise OSError("store busy")
+
+    monkeypatch.setattr(store, "report_changed_script_async", busy)
+    base._applied(monkeypatch, tmp_path, 4, [{"type": "ci", "every_min": 10, "script": _NEW}])
+    asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert [j.id for j in store.jobs] == [job.id] and old.exists()  # the next sync tells it
+
+
+def test_a_denial_found_outside_a_run_shows_no_earlier_output(tmp_path) -> None:
+    from kiro_crew.cron import CronService
+
+    svc = CronService(base_dir=tmp_path)
+    svc._load()
+    job = svc.add_job(name="a", message="m", every_secs=600)
+    with svc._file_lock():
+        svc._sync_for_write()
+        svc._jobs[0].last_result = "an earlier run's output"
+        svc._save()
+    asyncio.run(svc.report_changed_script_async([job.id], "Error: changed"))
+    fresh = CronService(base_dir=tmp_path)
+    fresh._load()
+    assert fresh.get_job(job.id).last_error == "Error: changed"
+    assert fresh.get_job(job.id).last_result == ""
