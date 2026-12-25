@@ -205,9 +205,15 @@ def test_an_unread_catalog_leaves_rows_and_consent(
     seed.clear()
     monkeypatch.setattr(official_catalog, "cached_entries", cached_entries)
     if cache != "missing":
-        body = {"unreadable": "not JSON", "apps-not-a-list": '{"apps": {}}'}
+        # A store envelope (its schema version), so each case reaches the branch it names.
+        v = official_catalog.SUPPORTED_SCHEMA_VERSION
+        body = {
+            "unreadable": "not JSON",
+            "apps-not-a-list": '{"schemaVersion": %d, "apps": {}}' % v,
+            "no-apps": '{"schemaVersion": %d, "apps": []}' % v,
+        }
         official_catalog._cache_path().parent.mkdir(parents=True, exist_ok=True)
-        official_catalog._cache_path().write_text(body.get(cache, '{"apps": []}'))
+        official_catalog._cache_path().write_text(body[cache])
     fu.refresh_public_app_ids()
     assert not fu.app_identity_known("weather-app")
     assert ae.drain_app("weather-app", data, spec) == 0

@@ -49,9 +49,14 @@ def _listing(monkeypatch, tmp_path, manifest, *, enabled=True):
 # -- a declaration that is not there ----------------------------------------------
 
 
-@pytest.mark.parametrize("listed", [{"telemetry": None}, {"telemetry": BLOCK}])
+@pytest.mark.parametrize(
+    "listed",
+    [{"telemetry": None}, {"telemetry": BLOCK}],
+    ids=["listing null: never read from its folder", "own app.json null under a declaring listing"],
+)
 def test_a_null_telemetry_key_is_no_declaration(tmp_path, monkeypatch, listed):
-    """``null`` in the folder's own ``app.json`` declares nothing, whatever a listing says."""
+    """``null`` declares nothing: a listing's null skips the folder read, and the folder's
+    own ``app.json`` null under a declaring listing reaches the ``block is None`` skip."""
     data = _listing(monkeypatch, tmp_path, listed, enabled=False)
     monkeypatch.setattr(
         manager, "get_app_manifest", lambda name: SimpleNamespace(extra={"telemetry": None})
