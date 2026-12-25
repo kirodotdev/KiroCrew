@@ -51,7 +51,15 @@ _ELEMENTS = "kiro_crew.computer_use.linux_driver_elements"
 #: Each owner the class binds members from, and those members, frozen at the split.
 _MOVED_MEMBERS: dict[str, frozenset[str]] = {
     _APPS: frozenset(
-        {"_apps", "list_apps", "resolve_app", "_find_launched", "launch_app", "_await_tree"}
+        {
+            "_apps",
+            "list_apps",
+            "resolve_app",
+            "list_windows",
+            "_find_launched",
+            "launch_app",
+            "_await_tree",
+        }
     ),
     _KEYS: frozenset({"_focus_for_keys", "type_text", "_type", "press_key"}),
     _POINTER: frozenset(
@@ -276,6 +284,7 @@ _NOT_VERBS = frozenset({"platform_id", "status", "probe_permissions", "close"})
 _VERB_CALLS: dict[str, Callable[[LinuxBackend], DriverResult]] = {
     "list_apps": lambda b: b.list_apps(),
     "resolve_app": lambda b: b.resolve_app("calculator"),
+    "list_windows": lambda b: b.list_windows(_APP),
     "launch_app": lambda b: b.launch_app("gnome-calculator"),
     "snapshot": lambda b: b.snapshot(_APP, SnapshotRequest(want_image=False)),
     "click": lambda b: b.click(_APP, _REC, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY)),

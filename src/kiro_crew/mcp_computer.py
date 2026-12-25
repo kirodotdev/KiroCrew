@@ -86,7 +86,7 @@ import urllib.request
 from typing import Any
 
 from kiro_crew.computer_use import enable_state
-from kiro_crew.computer_use.backend import platform_id_for_current_os
+from kiro_crew.computer_use.backend import driver_lists_windows, platform_id_for_current_os
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -124,6 +124,7 @@ from kiro_crew.computer_use.types import (
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     TOOL_PERFORM_ACTION,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
@@ -273,6 +274,10 @@ def _list_tools() -> list[dict[str, Any]]:
 
     Fail-CLOSED (hidden) on any error reading the keystone: an unreadable primary
     enable means "not proven on".
+
+    For the same reason ``computer_list_windows`` is listed only where the driver
+    lists windows (``backend.driver_lists_windows``); the dispatcher still refuses a
+    call that reaches a driver without it.
     """
     try:
         if not enable_state.is_enabled():
@@ -280,7 +285,10 @@ def _list_tools() -> list[dict[str, Any]]:
     except Exception:
         logger.debug("computer-use enable-state probe failed; hiding tools", exc_info=True)
         return []
-    return _tool_definitions()
+    tools = _tool_definitions()
+    if driver_lists_windows():
+        return tools
+    return [tool for tool in tools if tool["name"] != TOOL_LIST_WINDOWS]
 
 
 def _coord_prop(description: str) -> dict[str, Any]:
@@ -299,7 +307,7 @@ def _coord_prop(description: str) -> dict[str, Any]:
 
 
 def _tool_definitions() -> list[dict[str, Any]]:
-    """The eleven tool definitions.
+    """The twelve tool definitions.
 
     Bounds mirror ``validation.MCP_COMPUTER_SCHEMAS`` (which is the enforcement
     point — this is advertisement, so a mismatch would only produce a confusing
@@ -346,6 +354,25 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "you do not already know how the user names the app."
             ),
             "inputSchema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": TOOL_LIST_WINDOWS,
+            "description": (
+                "List one application's on-screen windows, with each window's "
+                "window_id, title and screen rect. The list runs front to back on "
+                "macOS, on Windows and on an X11 desktop; on a Wayland desktop its "
+                "order is not the stacking order and no rect is given. Windows the "
+                "target policy blocks are left out. Use it when the "
+                f"window {TOOL_GET_STATE} walked is not the one you want, to see "
+                "what else the app has open and where. The window_id only "
+                "identifies a window in this listing: no tool accepts it as an "
+                "argument."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {"app": app_prop},
+                "required": ["app"],
+            },
         },
         {
             "name": TOOL_LAUNCH_APP,

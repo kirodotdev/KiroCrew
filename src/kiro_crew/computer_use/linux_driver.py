@@ -650,6 +650,7 @@ class LinuxBackend(ComputerUseBackend):
     _apps = _ld_apps._apps
     list_apps = _ld_apps.list_apps
     resolve_app = _ld_apps.resolve_app
+    list_windows = _ld_apps.list_windows
     _find_launched = _ld_apps._find_launched
     launch_app = _ld_apps.launch_app
     _await_tree = _ld_apps._await_tree
