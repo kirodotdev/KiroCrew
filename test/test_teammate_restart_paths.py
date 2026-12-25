@@ -490,7 +490,7 @@ def test_a_member_queued_in_this_process_rests_on_what_its_spawn_named(teammate)
         _wrote(chat, TEAMMATE)
     state = _state(chat)
     with deny_override.spawn_mode(None, False, ()):
-        admission_surface.keep_queued_senders(state.subagents, "q1")
+        admission_surface.keep_queued_senders(state.subagents, "q1")  # type: ignore[arg-type]
     take = admission_surface._take_spawn_senders
     assert take(state.subagents, "q1", True, "", KEY) == ()
     left = take(state.subagents, "q2", True, "", KEY)

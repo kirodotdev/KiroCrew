@@ -958,6 +958,7 @@ class SubagentManager:
     carry_spawn_attempt = _admission_surface.carry_spawn_attempt
     _take_spawn_attempt = _admission_surface._take_spawn_attempt
     carry_spawn_follows = _admission_surface.carry_spawn_follows
+    keep_queued_senders = _admission_surface.keep_queued_senders
     _take_spawn_follows = _admission_surface._take_spawn_follows
     _take_spawn_senders = _admission_surface._take_spawn_senders
     _drain_queue = _admission_surface._drain_queue

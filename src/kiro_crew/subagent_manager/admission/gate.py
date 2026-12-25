@@ -866,9 +866,7 @@ class _GateMixin(ManagerComponent):
             "_preassigned_id": agent_id,
         }
         if not _from_queue:  # who it rests on, so a restart's leftover is told apart
-            from kiro_crew.subagent_parts.admission_surface import keep_queued_senders
-
-            keep_queued_senders(self._manager, agent_id)
+            self._manager.keep_queued_senders(agent_id)
         if _recovering_row:
             # The window's ``recovering`` mark (``WINDOW_ENTRY_RECOVERING``)
             # rides the round-trip like the id: a drained restart survivor

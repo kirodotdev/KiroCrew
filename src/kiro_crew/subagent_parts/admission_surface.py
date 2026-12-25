@@ -984,14 +984,14 @@ def carry_spawn_follows(
             del carried[next(iter(carried))]
 
 
-def keep_queued_senders(manager: Any, agent_id: str) -> None:
+def keep_queued_senders(self: SubagentManager, agent_id: str) -> None:
     """Keep who the spawn the gate is admitting now rests on
     (``deny_override.SPAWN_SENDERS``), none included, unless something is kept for it
     already: a member nothing is kept for at its drain is one a restart left
     (:func:`_take_spawn_senders`)."""
     from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
 
-    carried = manager.__dict__.setdefault("_queued_spawn_senders", {})
+    carried = self.__dict__.setdefault("_queued_spawn_senders", {})
     carried.setdefault(agent_id, SPAWN_SENDERS.get())
     while len(carried) > _QUEUED_SPAWN_ATTEMPT_LIMIT:
         del carried[next(iter(carried))]
