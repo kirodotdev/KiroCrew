@@ -52,6 +52,8 @@ from kiro_crew.sandbox_leaves import (
 #:      as NOT CONSENTED, which is what an absent keystone means;
 #:    * ``memory_provider_consent.json`` — ``memory_provider.consent.read_grants``
 #:      reads ``{}`` as no grant, so every remote provider still asks for consent;
+#:    * ``duplex_voice_choice.json`` — ``voice_choice.read`` reads ``{}`` as no
+#:      provider picked, so nobody else hears the microphone;
 #:    * ``memory_provider_migrations`` — an empty directory holds no move job, so
 #:      there is nothing to resume or roll back;
 #:    * ``memory_provider_bench`` — an empty directory holds no run or eval set, so
@@ -488,6 +490,8 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # chosen, and while absent a sandbox could create it holding a grant. Its writer
     # rewrites in place, so a sandboxed reader sees the owner's record under the seal.
     "memory_provider_consent.json",
+    # The duplex voice provider the owner picked, absent until the first pick.
+    "duplex_voice_choice.json",
     # The update armed for the next start: ``update_next_start.read`` answers an
     # absent, empty and unreadable record alike as nothing armed, so a pre-created
     # ``{}`` means what an absent file means (criterion 1); the writer publishes

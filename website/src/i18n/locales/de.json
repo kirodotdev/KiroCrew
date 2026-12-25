@@ -23660,6 +23660,8 @@
       "answer_not_sent": "Deine Antwort kam nicht an. Antworte noch einmal.",
       "stop_listening": "Zuhören beenden",
       "stop_voice": "Vorlesen stoppen",
+      "live_voice_failed": "Live-Gespräch fehlgeschlagen. Starte das Zuhören neu, um die Spracherkennung aus Einstellungen → Sprache zu nutzen.",
+      "live_voice_stopped": "Live-Gespräch beendet. Starte das Zuhören neu, um die Spracherkennung aus Einstellungen → Sprache zu nutzen.",
       "listening_ended": "Zuhören beendet",
       "status_speaking": "Wird vorgelesen",
       "voice_failed": "Spracheingabe fehlgeschlagen"
@@ -23699,6 +23701,16 @@
       "screenshots_tip": "Ist das aus, sendet „{{productName}} fragen“ keine Screenshots, auch wenn „Screenshots anhängen“ an ist",
       "speak_replies": "Antworten vorlesen",
       "save_failed": "Speichern fehlgeschlagen. Versuche es erneut.",
+      "live_voice": "Live-Gespräch",
+      "live_voice_hears": "Hört dich ab dem Moment, in dem du ein Sprachgespräch mit „{{productName}} fragen“ beginnst, bis du auf „{{stop}}“ drückst. Das schließt andere Personen in der Nähe des Mikrofons ein. Ist „{{speak}}“ an, spricht es auch die Antworten.",
+      "live_voice_learn_more": "Mehr über {{provider}} erfahren",
+      "live_voice_missing": "Nicht verfügbar",
+      "live_voice_on": "{{provider}} ist an",
+      "live_voice_returns": "Geht wieder an, wenn {{provider}} zurückkommt.",
+      "live_voice_tip": "Ist ein Dienst an, spricht er die Antworten anstelle der Stimme aus deinen Spracheinstellungen. Ist „{{speak}}“ aus, hört er nur zu, und du liest die Antworten.",
+      "live_voice_turn_off": "{{provider}} ausschalten",
+      "live_voice_unread": "Live-Gespräch konnte nicht geladen werden",
+      "live_voice_use": "{{provider}} verwenden",
       "state_failed": "Die Schalter unten konnten nicht geladen werden"
     },
     "permissions": {

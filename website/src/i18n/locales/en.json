@@ -10539,6 +10539,8 @@
       "answer_not_sent": "Your answer did not go through. Answer again.",
       "stop_listening": "Stop listening",
       "stop_voice": "Stop reading",
+      "live_voice_failed": "Live conversation failed. Start listening again to use the speech-to-text in Settings → Voice.",
+      "live_voice_stopped": "Live conversation stopped. Start listening again to use the speech-to-text in Settings → Voice.",
       "listening_ended": "Listening stopped",
       "status_speaking": "Reading aloud",
       "voice_failed": "Voice failed"
@@ -10578,6 +10580,16 @@
       "screenshots_tip": "Ask {{productName}} sends no screenshots while this is off, even with Attach screenshots on",
       "speak_replies": "Speak replies",
       "save_failed": "Could not save. Try again.",
+      "live_voice": "Live conversation",
+      "live_voice_hears": "Hears you from the moment you start a voice conversation with Ask {{productName}} until you press “{{stop}}”. That includes other people near the microphone. With “{{speak}}” on, it also speaks the replies.",
+      "live_voice_learn_more": "Learn more about {{provider}}",
+      "live_voice_missing": "Not available",
+      "live_voice_on": "{{provider}} is on",
+      "live_voice_returns": "Turns back on if {{provider}} returns.",
+      "live_voice_tip": "When a service is on, it speaks the replies in place of the voice in your voice settings. With “{{speak}}” off, it only listens, and you read the replies.",
+      "live_voice_turn_off": "Turn off {{provider}}",
+      "live_voice_unread": "Could not load Live conversation",
+      "live_voice_use": "Use {{provider}}",
       "state_failed": "Could not load the switches below"
     },
     "permissions": {

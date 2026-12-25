@@ -615,6 +615,7 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     transcribe_language_options,
     transcribe_vocabulary_name,
     valid_stt_providers,
+    voice_input_on,
     warn_deferred_stt_providers,
 )
 from kiro_crew.config.sections_tailnet import (  # noqa: F401

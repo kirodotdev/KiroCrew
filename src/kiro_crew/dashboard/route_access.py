@@ -798,6 +798,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
         "desktop_agent.addressed", UNSTABLE
     ),
+    # The duplex voice socket, and the provider the owner picks for it.
+    ("GET", "/api/computer-use/desktop-agent/voice"): RouteAccess("desktop_agent.voice", UNSTABLE),
+    ("GET", "/api/computer-use/desktop-agent/voice-provider"): RouteAccess(
+        "desktop_agent.voice_provider.read", UNSTABLE
+    ),
+    ("PUT", "/api/computer-use/desktop-agent/voice-provider"): RouteAccess(
+        "desktop_agent.voice_provider", UNSTABLE
+    ),
     ("POST", "/api/computer-use/desktop-agent/opened"): RouteAccess(
         "desktop_agent.opened", UNSTABLE
     ),

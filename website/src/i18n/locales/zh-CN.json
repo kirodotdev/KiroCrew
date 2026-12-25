@@ -23123,6 +23123,8 @@
       "answer_not_sent": "你的回答没有送达。请重新回答。",
       "stop_listening": "停止聆听",
       "stop_voice": "停止朗读",
+      "live_voice_failed": "实时对话出错。重新开始聆听，即可使用“设置 → 语音”中的语音转文字。",
+      "live_voice_stopped": "实时对话已停止。重新开始聆听，即可使用“设置 → 语音”中的语音转文字。",
       "listening_ended": "聆听已停止",
       "status_speaking": "正在朗读",
       "voice_failed": "语音输入失败"
@@ -23162,6 +23164,16 @@
       "screenshots_tip": "关闭时，即使开启了“附带截图”，“问问 {{productName}}”也不会发送截图",
       "speak_replies": "朗读回复",
       "save_failed": "无法保存，请重试。",
+      "live_voice": "实时对话",
+      "live_voice_hears": "从你开始与“问问 {{productName}}”语音对话起，到你按下“{{stop}}”为止，它会听到你的声音，也会听到麦克风附近其他人说话。开启“{{speak}}”时，它还会朗读回复。",
+      "live_voice_learn_more": "了解更多：{{provider}}",
+      "live_voice_missing": "不可用",
+      "live_voice_on": "{{provider}} 已开启",
+      "live_voice_returns": "{{provider}} 恢复可用后会重新开启。",
+      "live_voice_tip": "服务开启时，由它代替语音设置中的声音来朗读回复。关闭“{{speak}}”时，它只聆听，回复以文字显示。",
+      "live_voice_turn_off": "关闭 {{provider}}",
+      "live_voice_unread": "无法加载实时对话",
+      "live_voice_use": "使用 {{provider}}",
       "state_failed": "无法加载下方的开关"
     },
     "permissions": {
