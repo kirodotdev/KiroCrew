@@ -12,7 +12,7 @@
 #   curl -fsSL https://download.crew.kiro.dev/cli.sh | sh
 #
 # Run from inside a cloned repo:
-#   git clone https://github.com/kirodotdev/KiroCrew.git
+#   git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 #   cd KiroCrew  # brand-ok: the directory git clone creates
 #   bash minimal_install.sh
 #
