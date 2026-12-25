@@ -8120,6 +8120,9 @@
       "copy_request_id_failed": "Impossibile copiare. Seleziona l’ID della richiesta e copialo tu: {{id}}",
       "keep_title": "Accedi a Kiro per continuare a chattare",
       "sign_in": "Accedi",
+      "use_kiro_cli": "Usa il mio accesso a Kiro CLI",
+      "use_kiro_cli_failed": "Impossibile usare l’accesso a Kiro CLI. Usa invece Accedi.",
+      "use_kiro_cli_hint": "Copia l’accesso che Kiro CLI conserva su questo computer. Poi Kiro CLI potrebbe chiederti di accedere di nuovo.",
       "title_engine": "Accedi una volta a {{productName}}"
     },
     "concurrencyCutChip": {

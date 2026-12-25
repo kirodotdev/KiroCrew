@@ -7820,6 +7820,9 @@
       "copy_request_id_failed": "无法复制。请选中请求 ID 自行复制：{{id}}",
       "keep_title": "登录 Kiro 以继续聊天",
       "sign_in": "登录",
+      "use_kiro_cli": "使用我的 Kiro CLI 登录",
+      "use_kiro_cli_failed": "无法使用 Kiro CLI 登录。请改用“登录”。",
+      "use_kiro_cli_hint": "复制 Kiro CLI 在这台电脑上保存的登录。之后 Kiro CLI 可能会要求你重新登录。",
       "title_engine": "登录 {{productName}} 一次"
     },
     "concurrencyCutChip": {

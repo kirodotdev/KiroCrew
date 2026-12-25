@@ -8120,6 +8120,9 @@
       "copy_request_id_failed": "Não foi possível copiar. Selecione o ID da solicitação e copie você mesmo: {{id}}",
       "keep_title": "Entre no Kiro para continuar conversando",
       "sign_in": "Entrar",
+      "use_kiro_cli": "Usar meu login do Kiro CLI",
+      "use_kiro_cli_failed": "Não foi possível usar o login do Kiro CLI. Use Entrar.",
+      "use_kiro_cli_hint": "Copia o login que o Kiro CLI guarda neste computador. Depois, o Kiro CLI pode pedir que você entre de novo.",
       "title_engine": "Entre no {{productName}} uma vez"
     },
     "concurrencyCutChip": {

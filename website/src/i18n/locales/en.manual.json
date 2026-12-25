@@ -4653,6 +4653,9 @@
       "copy_request_id_failed": "Couldn’t copy. Select the request ID and copy it yourself: {{id}}",
       "keep_title": "Sign in to Kiro to keep chatting",
       "sign_in": "Sign in",
+      "use_kiro_cli": "Use my Kiro CLI sign-in",
+      "use_kiro_cli_failed": "Couldn’t use the Kiro CLI sign-in. Use Sign in instead.",
+      "use_kiro_cli_hint": "Copies the sign-in Kiro CLI keeps on this computer. Kiro CLI may then ask you to sign in again.",
       "title_engine": "Sign in to {{productName}} once"
     },
     "crew": {

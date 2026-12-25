@@ -8270,6 +8270,9 @@
       "copy_request_id_failed": "Не удалось скопировать. Выдели ID запроса и скопируй его сам: {{id}}",
       "keep_title": "Войди в Kiro, чтобы продолжить чат",
       "sign_in": "Войти",
+      "use_kiro_cli": "Использовать мой вход в Kiro CLI",
+      "use_kiro_cli_failed": "Не удалось использовать вход в Kiro CLI. Нажми «Войти».",
+      "use_kiro_cli_hint": "Копирует вход, который Kiro CLI хранит на этом компьютере. Потом Kiro CLI может попросить войти снова.",
       "title_engine": "Войди в {{productName}} один раз"
     },
     "concurrencyCutChip": {

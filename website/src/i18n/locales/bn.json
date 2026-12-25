@@ -7970,6 +7970,9 @@
       "copy_request_id_failed": "কপি করা যায়নি। অনুরোধ আইডিটি নির্বাচন করে নিজে কপি করো: {{id}}",
       "keep_title": "চ্যাট চালিয়ে যেতে Kiro-তে সাইন ইন করো",
       "sign_in": "সাইন ইন করো",
+      "use_kiro_cli": "আমার Kiro CLI সাইন-ইন ব্যবহার করো",
+      "use_kiro_cli_failed": "Kiro CLI সাইন-ইন ব্যবহার করা যায়নি। এর বদলে সাইন ইন করো চাপো।",
+      "use_kiro_cli_hint": "এই কম্পিউটারে Kiro CLI যে সাইন-ইন রাখে, সেটি কপি করে। এরপর Kiro CLI আবার সাইন ইন করতে বলতে পারে।",
       "title_engine": "{{productName}}-এ একবার সাইন ইন করো"
     },
     "concurrencyCutChip": {

@@ -1565,6 +1565,26 @@ started in a new process, runs on whatever account the vault holds then.
   (`ApiKeyIgnoredText` in `pages/developer/KiroSignInSources.tsx`): set
   `agent.kas_api_key_sign_in` to true and restart, since the dialog has no way to
   enter a key (Settings > Kiro account has the form).
+  When the same reply says `kiro_cli_sign_in_offered`, the strip also offers
+  **Use my Kiro CLI sign-in** (`components/UseKiroCliSignIn.tsx`): one press sends
+  `POST /api/kas-login/kiro-cli`, which copies the AWS sign-in kiro-cli keeps on
+  this computer into the vault, with no browser (#59304;
+  `docs/request-for-change/rfc-use-the-kiro-cli-sign-in-once.md`). The flag is
+  read only while `chat_needs_sign_in` is true and only for the machine owner
+  (`is_host_owner_dashboard_request`), so a signed-in Crew's poll never opens
+  kiro-cli's store for it. `auth/kiro_cli_adopt.py` offers and copies only an
+  SSO-OIDC sign-in (`<prefix>:odic:token` with `:device-registration`, prefix
+  `kirocli` or `codewhisperer`) that can renew: a refresh token, a client
+  registration of the token's own OAuth flow whose secret is in date, and for a
+  company sign-in the `api.codewhisperer.profile` ARN. It never offers or writes
+  while the vault holds any entry, a lapsed one included, and never in an LTS
+  build, in KAS machine mode, on a workload identity or in a pod that borrows its
+  host's sign-in. The emptiness check and the save run under the vault's
+  sign-out lock and bump the sign-in generation, as every sign-in does. kiro-cli's
+  store is opened read-only, each read is audited as
+  `kiro_cli_adopt.kiro_cli_store`, and no value is logged or answered: the route
+  answers `{status: "authorized"}` or a code (`not_offered`, `already_signed_in`,
+  `token_store_failed`). Machine owner only (`_require_machine_owner`).
   It leaves as soon as the shared status reads authenticated.
 - **First run offers the full-screen sign-in, with a Skip.** On a page load whose
   first resolved `GET /api/kiro-prerequisite` (one the LTS paths do not answer with

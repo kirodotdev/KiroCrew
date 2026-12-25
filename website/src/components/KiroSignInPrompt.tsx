@@ -6,6 +6,7 @@ import { useKasLoginStatus } from '../hooks/useKasLogin'
 import { i18nT } from '../i18n/t'
 import { ApiKeyIgnoredText } from '../pages/developer/KiroSignInSources'
 import { KiroSignInStrip } from './KiroSignInDialog'
+import UseKiroCliSignIn from './UseKiroCliSignIn'
 
 /**
  * The Kiro sign-in, offered above the chat composer BEFORE a message fails.
@@ -50,6 +51,10 @@ export default function KiroSignInPrompt() {
       <ApiKeyIgnoredText signedIn={false} />
     </p>
   ) : undefined
+  // Machine owner only, and only while kiro-cli keeps a sign-in the gateway can
+  // copy: the way in from a phone whose browser cannot open the sign-in page.
+  const kiroCli = bundleQuery.data?.kiro_cli_sign_in_offered === true ? <UseKiroCliSignIn /> : undefined
+  const action = keyIgnored || kiroCli ? <>{keyIgnored}{kiroCli}</> : undefined
   return (
     // Its own layer, the same as the status stack's bars beside it
     // (ChatPage.statusStackLayering.test.tsx pins this wrapper's shape).
@@ -58,7 +63,7 @@ export default function KiroSignInPrompt() {
         <KiroSignInStrip
           title={i18nT('components.kiroSignInPrompt.title_engine')}
           teammateTitle={i18nT('components.kasLogin.crew_signed_out')}
-          action={keyIgnored}
+          action={action}
         />
       </div>
     </div>

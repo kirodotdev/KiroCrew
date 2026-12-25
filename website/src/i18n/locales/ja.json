@@ -7820,6 +7820,9 @@
       "copy_request_id_failed": "コピーできませんでした。リクエスト ID を選択して自分でコピーしてください: {{id}}",
       "keep_title": "チャットを続けるには Kiro にサインインしてください",
       "sign_in": "サインイン",
+      "use_kiro_cli": "Kiro CLI のサインインを使う",
+      "use_kiro_cli_failed": "Kiro CLI のサインインを使えませんでした。代わりに「サインイン」を使ってください。",
+      "use_kiro_cli_hint": "このコンピューターで Kiro CLI が保持しているサインインをコピーします。その後、Kiro CLI で再度サインインを求められることがあります。",
       "title_engine": "{{productName}} に一度サインインしてください"
     },
     "concurrencyCutChip": {

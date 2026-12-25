@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '../test/helpers'
 import KiroSignInPrompt from './KiroSignInPrompt'
 import { api } from '../api/client'
+import { ApiError } from '../api/apiError'
 
 vi.mock('../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../api/client')>()
@@ -13,6 +14,7 @@ vi.mock('../api/client', async importOriginal => {
       kirocrewConfig: vi.fn(),
       kasBundleStatus: vi.fn(),
       kasLoginStatus: vi.fn(),
+      kasLoginKiroCli: vi.fn(),
     },
   }
 })
@@ -20,6 +22,7 @@ vi.mock('../api/client', async importOriginal => {
 const kirocrewConfig = vi.mocked(api.kirocrewConfig)
 const kasBundleStatus = vi.mocked(api.kasBundleStatus)
 const kasLoginStatus = vi.mocked(api.kasLoginStatus)
+const kasLoginKiroCli = vi.mocked(api.kasLoginKiroCli)
 
 /**
  * Ceiling for a wait behind the prompt's chained reads: config, then (enabled
@@ -31,10 +34,15 @@ const CHAIN_TIMEOUT_MS = 5_000
 
 const SIGNED_OUT = { authenticated: false, provider: null, identity: null, transport: 'device' }
 
-function setup({ backend = 'kas', needs = true, moves = false, signedIn = false, keyIgnored = false } = {}) {
+function setup({ backend = 'kas', needs = true, moves = false, signedIn = false, keyIgnored = false, kiroCli = false } = {}) {
   kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
   kasBundleStatus.mockResolvedValue(
-    { chat_needs_sign_in: needs, sign_in_moves_to_engine: moves, api_key_ignored: keyIgnored } as never,
+    {
+      chat_needs_sign_in: needs,
+      sign_in_moves_to_engine: moves,
+      api_key_ignored: keyIgnored,
+      kiro_cli_sign_in_offered: kiroCli,
+    } as never,
   )
   kasLoginStatus.mockResolvedValue(
     (signedIn ? { ...SIGNED_OUT, authenticated: true, provider: 'Google', identity: 'social' } : SIGNED_OUT) as never,
@@ -52,6 +60,55 @@ describe('KiroSignInPrompt', () => {
     kirocrewConfig.mockReset()
     kasBundleStatus.mockReset()
     kasLoginStatus.mockReset()
+    kasLoginKiroCli.mockReset()
+  })
+
+  it('kiro-cli keeps a sign-in it can copy: offers Use my Kiro CLI sign-in beside Sign in', async () => {
+    // #59304: a phone whose browser cannot open the sign-in page still signs the
+    // Crew in, with one press and no browser.
+    setup({ kiroCli: true })
+    kasLoginKiroCli.mockResolvedValue({ status: 'authorized' })
+    renderWithProviders(<KiroSignInPrompt />)
+    const use = await screen.findByTestId('kiro-cli-sign-in-use', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(use).toHaveTextContent('Use my Kiro CLI sign-in')
+    expect(screen.getByTestId('kiro-cli-sign-in')).toHaveTextContent(
+      'Copies the sign-in Kiro CLI keeps on this computer. Kiro CLI may then ask you to sign in again.',
+    )
+    expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
+    fireEvent.click(use)
+    await waitFor(() => expect(kasLoginKiroCli).toHaveBeenCalledTimes(1), { timeout: CHAIN_TIMEOUT_MS })
+  })
+
+  it('a refused copy says to use Sign in instead', async () => {
+    setup({ kiroCli: true })
+    kasLoginKiroCli.mockRejectedValue(
+      new ApiError(409, 'not offered', JSON.stringify({ error: 'not offered', code: 'not_offered' })),
+    )
+    renderWithProviders(<KiroSignInPrompt />)
+    fireEvent.click(await screen.findByTestId('kiro-cli-sign-in-use', {}, { timeout: CHAIN_TIMEOUT_MS }))
+    expect(await screen.findByTestId('kiro-cli-sign-in-failed', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent(
+      'Couldn’t use the Kiro CLI sign-in. Use Sign in instead.',
+    )
+  })
+
+  it('another sign-in landed first: no failure line, the sign-in status is read again', async () => {
+    setup({ kiroCli: true })
+    kasLoginKiroCli.mockRejectedValue(
+      new ApiError(409, 'signed in', JSON.stringify({ error: 'signed in', code: 'already_signed_in' })),
+    )
+    renderWithProviders(<KiroSignInPrompt />)
+    const reads = kasLoginStatus.mock.calls.length
+    fireEvent.click(await screen.findByTestId('kiro-cli-sign-in-use', {}, { timeout: CHAIN_TIMEOUT_MS }))
+    await waitFor(() => expect(kasLoginKiroCli).toHaveBeenCalledTimes(1), { timeout: CHAIN_TIMEOUT_MS })
+    await waitFor(() => expect(kasLoginStatus.mock.calls.length).toBeGreaterThan(reads), { timeout: CHAIN_TIMEOUT_MS })
+    expect(screen.queryByTestId('kiro-cli-sign-in-failed')).toBeNull()
+  })
+
+  it('nothing to copy: no Kiro CLI button', async () => {
+    setup()
+    renderWithProviders(<KiroSignInPrompt />)
+    expect(await screen.findByTestId('kiro-sign-in-prompt', {}, { timeout: CHAIN_TIMEOUT_MS })).toBeInTheDocument()
+    expect(screen.queryByTestId('kiro-cli-sign-in')).toBeNull()
   })
 
   it('still needed: offers one Sign in button that opens the sign-in dialog', async () => {

@@ -89,6 +89,7 @@ async def test_status_reports_the_pin_and_nothing_installed(cfg, monkeypatch):
         "api_key_first": False,
         "api_key_can_take_priority": False,
         "chat_needs_sign_in": False,
+        "kiro_cli_sign_in_offered": False,
         "engine_choice": "engine",
         "choice_saved": True,
         "engine_only": True,

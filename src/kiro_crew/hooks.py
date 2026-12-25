@@ -1217,6 +1217,13 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # lock and for the oss KAS spawn owner. Read-only, never logged; a token is
     # handed back only once its ``success`` audit is recorded.
     "lts_sign_in.kiro_cli_store": ".local/share/kiro-cli/data.sqlite3",
+    # Same store, read by ``kiro_crew.auth.kiro_cli_adopt`` only for the machine
+    # owner's dashboard: whether to offer, and on the owner's press to copy, the
+    # AWS sign-in kiro-cli keeps (the ``<prefix>:odic:token`` and
+    # ``:device-registration`` rows and the profile row) into Kiro Crew's empty
+    # vault. Read-only, never logged; a sign-in is used only once its ``success``
+    # audit is recorded.
+    "kiro_cli_adopt.kiro_cli_store": ".local/share/{kiro-cli,amazon-q}/data.sqlite3",
     # Same store, read by ``kiro_crew.kiro_prerequisite.identity_fingerprint`` to
     # answer one question on the turn path: does the account signed in NOW differ
     # from the one the running kiro-cli children loaded? Only stable account

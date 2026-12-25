@@ -8120,6 +8120,9 @@
       "copy_request_id_failed": "No se pudo copiar. Selecciona el ID de la solicitud y cópialo tú: {{id}}",
       "keep_title": "Inicia sesión en Kiro para seguir chateando",
       "sign_in": "Iniciar sesión",
+      "use_kiro_cli": "Usar mi inicio de sesión de Kiro CLI",
+      "use_kiro_cli_failed": "No se pudo usar el inicio de sesión de Kiro CLI. Usa Iniciar sesión.",
+      "use_kiro_cli_hint": "Copia el inicio de sesión que Kiro CLI guarda en este equipo. Después, Kiro CLI puede pedirte que inicies sesión otra vez.",
       "title_engine": "Inicia sesión en {{productName}} una vez"
     },
     "concurrencyCutChip": {

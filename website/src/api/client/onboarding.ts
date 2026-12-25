@@ -297,6 +297,8 @@ export interface KasBundleStatus {
    * and from an older gateway that sends no such key.
    */
   chat_needs_sign_in?: boolean
+  /** Beside `chat_needs_sign_in`, machine owner only: kiro-cli keeps an AWS sign-in on this computer that `kasLoginKiroCli` can copy. */
+  kiro_cli_sign_in_offered?: boolean
   /**
    * A deployment policy denies every agent harness here, so no chat can start;
    * `policy_refusal` is the spawn's own sentence, shown verbatim.
@@ -643,6 +645,11 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     // afterwards, which is the single authority on state.
     kasLoginLogout: (identity: string) =>
       post('/api/kas-login/logout', { identity }).then(j) as Promise<{ ok: boolean }>,
+    // Copies the AWS sign-in kiro-cli keeps on this computer into Kiro Crew's empty
+    // sign-in, once (machine owner only). Answers `{status: 'authorized'}`, or
+    // throws with the refusal's code (`not_offered`, `already_signed_in`, ...).
+    kasLoginKiroCli: () =>
+      post('/api/kas-login/kiro-cli', {}).then(j) as Promise<{ status: 'authorized' }>,
     // Kiro Crew's own KAS engine. The switch is the ordinary config PATCH of
     // `agent.kas_bundle`; these two only read and install the pinned engine. The
     // install answers 202 with the same status shape and runs in the background.

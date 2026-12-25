@@ -5504,6 +5504,9 @@
       "copy_request_id_failed": "Kopyalanamadı. İstek kimliğini seçip kendiniz kopyalayın: {{id}}",
       "keep_title": "Sohbete devam etmek için Kiro'da oturum açın",
       "sign_in": "Oturum aç",
+      "use_kiro_cli": "Kiro CLI oturumumu kullan",
+      "use_kiro_cli_failed": "Kiro CLI oturumu kullanılamadı. Bunun yerine Oturum aç'ı kullanın.",
+      "use_kiro_cli_hint": "Kiro CLI'nin bu bilgisayarda tuttuğu oturumu kopyalar. Sonra Kiro CLI yeniden oturum açmanızı isteyebilir.",
       "title_engine": "{{productName}} için bir kez oturum açın",
       "use_crew_sign_in": "{{productName}} oturumunu kullan"
     },

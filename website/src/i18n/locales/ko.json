@@ -7820,6 +7820,9 @@
       "copy_request_id_failed": "복사하지 못했습니다. 요청 ID를 선택해 직접 복사하세요: {{id}}",
       "keep_title": "채팅을 계속하려면 Kiro에 로그인하세요",
       "sign_in": "로그인",
+      "use_kiro_cli": "내 Kiro CLI 로그인 사용",
+      "use_kiro_cli_failed": "Kiro CLI 로그인을 사용하지 못했습니다. 대신 로그인을 사용하세요.",
+      "use_kiro_cli_hint": "이 컴퓨터에 Kiro CLI가 저장한 로그인을 복사합니다. 이후 Kiro CLI에서 다시 로그인하라고 할 수 있습니다.",
       "title_engine": "{{productName}}에 한 번 로그인하세요"
     },
     "concurrencyCutChip": {
