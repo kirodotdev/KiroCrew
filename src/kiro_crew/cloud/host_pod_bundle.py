@@ -510,8 +510,12 @@ def missing_bases(checkout: str, boundary: list, commit: str, deadline: float) -
                 seen.setdefault(parts[2], (path, parts[3]))
     if not seen:
         return []
-    probe = list(seen) + [new for _path, new in seen.values() if set(new) != {"0"}]
-    code, out, _err = _git(
+    # A git too old to read GIT_NO_LAZY_FETCH (before 2.45, such as the one macOS ships) tries
+    # to fetch the first absent version, is refused any transport, and exits with no line for
+    # it or anything after. So an earlier version with no size is absent, whatever git printed,
+    # and the current versions go first, so their sizes are read before such a stop.
+    probe = [new for _path, new in seen.values() if set(new) != {"0"}] + list(seen)
+    _code, out, _err = _git(
         checkout,
         "cat-file",
         "--batch-check=%(objectname) %(objectsize)",
@@ -520,17 +524,14 @@ def missing_bases(checkout: str, boundary: list, commit: str, deadline: float) -
         deadline=deadline,
     )
     sizes: dict[str, int] = {}
-    absent: set[str] = set()
     for line in out.decode("ascii", "replace").splitlines():
         oid, _, rest = line.partition(" ")
-        if rest == "missing":
-            absent.add(oid)
-        elif rest.isdigit():
+        if rest.isdigit():
             sizes[oid] = int(rest)
     return [
         MissingBase(oid, path, sizes.get(new, 0))
         for oid, (path, new) in seen.items()
-        if oid in absent
+        if oid not in sizes
     ]
 
 
