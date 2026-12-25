@@ -211,6 +211,10 @@ class Features(BaseModel):
     Whether POST /v1/files can be used (phase 2).
     """
     fork: bool | None = None
+    inbound_webhooks: bool | None = None
+    """
+    Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them.
+    """
     instance_events: bool | None = None
     mcp_tools: bool | None = None
     mid_turn_question: bool | None = None
@@ -412,6 +416,33 @@ class CreateFileRequest(BaseModel):
     One file, at most 20 MB.
     """
     purpose: Literal["user_data"]
+
+
+class Target(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str | None = None
+    """
+    chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists; left out, the default agent. An agent that is a Bot is refused: use bot.
+    """
+    kind: Literal["chat", "bot", "new"]
+
+
+class CreateInboundWebhookRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    instruction: Annotated[str | None, Field(max_length=2000)] = None
+    """
+    What the agent is told about these messages, before each one.
+    """
+    label: Annotated[str, Field(max_length=64, min_length=1)]
+    require_signature: bool | None = False
+    """
+    Whether a message must also be signed. The answer then holds a signing secret.
+    """
+    target: Target
 
 
 class CreateNotificationRequest(BaseModel):
@@ -655,6 +686,25 @@ class Bots(BaseModel):
     mode: str | None = None
     """
     Known values: selected, app_created, all. Open set: a later server may send others.
+    """
+
+
+class InboundWebhookTarget(BaseModel):
+    """
+    The one place an inbound webhook sends to.
+    """
+
+    id: str | None
+    """
+    chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more, so a message is refused until it is back, and for a new chat that uses the default agent.
+    """
+    kind: str
+    """
+    chat: one dashboard chat. bot: the Bot's own chat. new: a new chat for each message. Known values: chat, bot, new. Open set: a later server may send others.
+    """
+    label: str | None
+    """
+    The name of the chat, Bot or agent, redacted as the chat list redacts a title.
     """
 
 
@@ -1486,6 +1536,16 @@ class IncompleteDetails(BaseModel):
     """
 
 
+class RotateInboundWebhookRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    overlap_seconds: Annotated[int | None, Field(ge=0, le=3600)] = 0
+    """
+    How long the previous token also works.
+    """
+
+
 class ScheduleRun(BaseModel):
     response: Annotated[str, Field(pattern="^resp_")]
     schedule: str
@@ -1875,7 +1935,7 @@ class ChatSummary(BaseModel):
     crew: ChatSummaryCrew | None = None
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it.
     """
     instance: str
     """
@@ -2295,6 +2355,81 @@ class Pause1(BaseModel):
     Known values: monitor, user, reconsent, entitlement, app_off. Open set: a later server may send others.
     """
     reason: str | None = None
+
+
+class InboundWebhook(BaseModel):
+    """
+    A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed).
+    """
+
+    created_at: int
+    """
+    Unix seconds.
+    """
+    created_by: str
+    """
+    owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits for the owner, whatever the chat's Trust or YOLO says. Known values: owner, chat, app. Open set: a later server may send others.
+    """
+    enabled: bool
+    """
+    False while the owner has it off; a message is then refused.
+    """
+    expires_at: int | None
+    """
+    When the token stops working. Null when it does not expire.
+    """
+    id: Annotated[str, Field(pattern="^wht_")]
+    instruction: str
+    """
+    What the agent is told about these messages, before each one. Empty when there is none.
+    """
+    label: str
+    """
+    The name the owner gave it. A message in the chat shows it.
+    """
+    last_used_at: int | None
+    """
+    When the token was last accepted.
+    """
+    object: Literal["inbound_webhook"]
+    previous_token_expires_at: int | None
+    """
+    Until when the token before the last rotate also works.
+    """
+    require_signature: bool
+    """
+    Whether a message must also be signed with the signing secret.
+    """
+    rotated_at: int | None
+    target: InboundWebhookTarget
+    url: str
+    """
+    Where a program sends to, at the address this request reached Kiro Crew at.
+    """
+
+
+class InboundWebhookList(BaseModel):
+    data: list[InboundWebhook]
+    first_id: str | None
+    has_more: Literal[False]
+    last_id: str | None
+    object: Literal["list"]
+
+
+class InboundWebhookSecrets(BaseModel):
+    """
+    The answer of a create and of a rotate. Nothing returns the two secrets again.
+    """
+
+    signing_secret: str | None
+    """
+    Null unless require_signature is true.
+    """
+    token: str
+    """
+    Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept.
+    """
+    webhook: InboundWebhook
 
 
 class HistoryItem(BaseModel):

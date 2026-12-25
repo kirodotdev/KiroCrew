@@ -563,6 +563,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Hosts:     launches remote machines in your AWS account with a profile you")
         lines.append("             registered, and removes the ones it launched, within your")
         lines.append("             app_hosts limits; never your own machines")
+    if perms.webhookConnections:
+        lines.append("  Webhook connections: makes webhook tokens for its own Bots and chats;")
+        lines.append("             a program with one sends messages there, and a message can")
+        lines.append("             start work; never to another chat")
     host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
     if host_data:
         lines.append("  Your data: the gateway, for it:")

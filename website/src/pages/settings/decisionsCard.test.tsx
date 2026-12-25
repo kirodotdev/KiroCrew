@@ -1791,7 +1791,7 @@ describe('Decisions preview card', () => {
       stubGateway({ enabled: true }, { decisions: { bucket: 100 } }, {})
       renderSection()
       await waitFor(() => {
-        expect(screen.getByRole('switch', { name: /Webhooks/i })).toBeInTheDocument()
+        expect(screen.getByRole('switch', { name: /Artifact Deploy/i })).toBeInTheDocument()
       })
       expect(screen.queryByRole('switch', { name: 'Decisions' })).toBeNull()
     })
@@ -1823,7 +1823,7 @@ describe('Decisions preview card', () => {
       vi.spyOn(api, 'dashboardConfig').mockReturnValue(new Promise(() => {}) as never)
       renderSection()
       await waitFor(() => {
-        expect(screen.getByRole('switch', { name: /Webhooks/i })).toBeInTheDocument()
+        expect(screen.getByRole('switch', { name: /Artifact Deploy/i })).toBeInTheDocument()
       })
       expect(screen.queryByRole('switch', { name: 'Decisions' })).toBeNull()
       expect(screen.queryByText(/could not read the settings/i)).toBeNull()

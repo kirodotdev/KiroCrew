@@ -25,6 +25,7 @@ from kiro_crew.dashboard.handlers import automations as automations_handlers
 from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
 from kiro_crew.dashboard.handlers import redaction as redaction_handlers
 from kiro_crew.dashboard.handlers import restart_gate as restart_gate_handlers
+from kiro_crew.dashboard.handlers import webhook_connections
 from kiro_crew.dashboard.handlers.deny_scope_route import api_denied_commands_scope
 from kiro_crew.dashboard.handlers.remote_control import (
     api_remote_control_get,
@@ -38,7 +39,7 @@ from kiro_crew.dashboard.handlers.soft_confirm_rows import (
     api_soft_confirm_toggle,
 )
 from kiro_crew.dashboard.handlers.tunnel import api_tunnel_status
-from kiro_crew.dashboard.token_auth_paths import AGENT_HOOK_STATUS_PATH
+from kiro_crew.dashboard.token_auth_paths import AGENT_HOOK_STATUS_PATH, SEND_HOOK_PATH
 from kiro_crew.edition_locks import local_enable_locked
 
 _log = logging.getLogger(__name__)
@@ -427,6 +428,7 @@ def register(app: web.Application) -> None:
     # Webhook hooks (external triggers)
     app.router.add_post("/api/hooks/agent", handlers.api_hooks_agent)
     app.router.add_get(AGENT_HOOK_STATUS_PATH, handlers.api_hooks_agent_status)
+    app.router.add_post(SEND_HOOK_PATH, webhook_connections.api_hooks_send)
 
     # App Platform
     register_app_routes(app)

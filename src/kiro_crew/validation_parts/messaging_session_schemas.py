@@ -1,7 +1,7 @@
 """Tool schemas for messaging, crews, knowledge, chat history and session control.
 
 ``send_message`` and its routing rules, notifications, Slack profile and reaction
-fields, ``wait``, ``register_hook``, crew routing and selection, the knowledge and
+fields, ``wait``, ``register_hook``, ``webhook_connection``, crew routing and selection, the knowledge and
 chat-history tools, and the ``session_*`` control tools the dashboard server serves.
 
 Callers import these names from :mod:`kiro_crew.validation`, which serves them; this
@@ -272,6 +272,26 @@ REGISTER_HOOK_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("hook_id", str, required=True, max_len=MAX_SHORT_STRING),
         FieldSpec("context_summary", str, required=True, max_len=MAX_MEDIUM_STRING),
+    ],
+)
+
+# The bounds are ``kiro_crew.webhook_connections``'s and ``kiro_crew.webhooks``'s, which
+# import the validation facade, so they are spelled here and pinned equal by
+# ``test_mcp_webhook_connection_tool.py``.
+WEBHOOK_CONNECTION_SCHEMA = ToolSchema(
+    tool_name="webhook_connection",
+    fields=[
+        FieldSpec(
+            "action",
+            str,
+            required=True,
+            allowed=frozenset({"create", "list", "rotate", "remove"}),
+        ),
+        FieldSpec("label", str, max_len=64),
+        FieldSpec("instruction", str, max_len=2000),
+        FieldSpec("expires_in_hours", int, min_val=1, max_val=720),
+        FieldSpec("id", str, max_len=MAX_SHORT_STRING),
+        FieldSpec("overlap_seconds", int, min_val=0, max_val=3600),
     ],
 )
 

@@ -578,6 +578,14 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call(1).body).toEqual({ agent: '', label: 'legacy', require_signature: false })
   })
 
+  it('createWebhookConnection sends the place and instruction, and a rotation its overlap', async () => {
+    await api.createWebhookConnection({ label: 'ci', target: { kind: 'chat', id: 'chat-1' }, instruction: 'Summarise it' })
+    expect(call().body).toEqual({ label: 'ci', target: { kind: 'chat', id: 'chat-1' }, instruction: 'Summarise it' })
+    await api.rotateWebhookToken('wht/1', 3600)
+    expect(call(1).url).toContain('wht%2F1/rotate')
+    expect(call(1).body).toEqual({ overlap_seconds: 3600 })
+  })
+
   it('addUserDeniedCommand defaults the operator note to empty', async () => {
     await api.addUserDeniedCommand('rm -rf /')
     expect(call().body).toEqual({ pattern: 'rm -rf /', note: '' })

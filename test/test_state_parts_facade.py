@@ -763,6 +763,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_session_approvals": ("value", "set()"),
     "_turn_admission_reserved": ("value", "False"),
     "_turn_channel_narrowed": ("value", "False"),
+    "_turn_out_of_memory": ("value", "False"),
     "_turn_foreign_steered": ("value", "False"),
     "_turn_steered": ("value", "False"),
     "_turn_mode_opener": ("value", "False"),

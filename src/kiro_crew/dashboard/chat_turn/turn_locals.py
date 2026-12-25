@@ -196,6 +196,8 @@ class _ChatTurn:
     _call_yeses: "dict[str, list[tuple[str, LateAnswer]]]"
     #: Set as the turn ends: a card it left open tells no later turn by a steer.
     _over: bool
+    #: Nothing of the turn is saved to memory (``external_turns.turn_saves_nothing``).
+    _saves_nothing: bool
     _builtin_identity_trusted: "bool"
     _child_lf_warning: "str"
     _compact_after_turn_noticed: "bool"
@@ -675,6 +677,7 @@ class _ChatTurn:
         self._card_waited = None
         self._call_yeses = {}
         self._over = False
+        self._saves_nothing = False
 
     @property
     def assistant_text(self) -> str:

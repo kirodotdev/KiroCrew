@@ -4276,6 +4276,73 @@ app named like a core source (`agent`) is always refused. The seam grants nothin
 the route, its gateway-token authentication, your signature check and your audit rows
 stay yours. The owner sees the declaration, with the source id, at the trust prompt.
 
+### Webhook connections (`ctx.webhook_connections`)
+
+Level 112. A webhook connection is one token bound to one place: a program that holds it
+sends plain text to `POST /api/hooks/send`, and the text arrives there as a message. Your
+app can make one for a chat slot of its own ([`ctx.chat_slots`](#chat-slots-ctxchat_slots))
+or a Bot of its own (`ctx.members`), so a script, a build job or a browser user script on
+the same computer can reach it. This is not
+[`ctx.webhook_source`](#webhook-source-ctxwebhook_source), which is for a route your app
+serves itself.
+
+Declare [`permissions.webhookConnections`](manifest-reference.md) as `true`; the trust
+prompt and the CLI's install summary show it, an update that adds it waits for the owner's
+approval on your app's page, and `ctx.webhook_connections` is `None` without it. A Bot
+also needs `permissions.members`. Every call checks the declaration, the owner's approval
+and the owner's enable again. It is the Gateway's only: your backend SDK has no such name.
+Await it on the Gateway's event loop.
+
+```python
+async def connect_build_job(ctx, bot_id):
+    connections = getattr(ctx, "webhook_connections", None)
+    if connections is None:
+        return None  # an older host, or not declared
+    try:
+        made = await connections.create(
+            "Nightly build", bot=bot_id, instruction="Find out why the build failed."
+        )
+    except connections.Refused as exc:
+        return {"refused": exc.code}  # e.g. "limit_reached"
+    # Show both to the person once: the token is never readable again.
+    return {"url": made["url"], "token": made["token"]}
+```
+
+The program then sends a message:
+
+```bash
+curl -X POST "$URL" -H "Authorization: Bearer $TOKEN" -d "The nightly build failed."
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await create(label, *, chat=None, bot=None, instruction="", expires_in_hours=None, require_signature=False)` | `dict` | A new connection: `{"url", "token", "connection"}`, and `"signing_secret"` when *require_signature* is true. Name exactly one of *chat* (a slot key of yours) and *bot* (the `member_id` of a Bot of yours). *instruction* is sent with every message, at most 2,000 characters. *expires_in_hours* is 1 to 720; with `None` the connection lasts until you or the owner removes it. `url` is `""` when the Gateway listens on one specific network interface only |
+| `await list()` | `list[dict]` | The connections your app made: `{"id", "label", "target", "instruction", "enabled", "require_signature", "created_at", "expires_at", "last_used_at", "rotated_at", "previous_until"}`, where `target` is `{"kind": "chat" or "bot", "id", "label"}`. Never a token |
+| `await rotate(connection_id, *, overlap_seconds=0)` | `dict` | A new token in `create`'s shape. The old one stops at once, or keeps working for *overlap_seconds*, at most 3600 |
+| `await remove(connection_id)` | `None` | Ends the connection. Its token stops at once |
+
+A refused call raises `ctx.webhook_connections.Refused` (a `PermissionError`) with nothing
+changed, its `code` one of `"not_declared"`, `"not_approved"`, `"not_enabled"`,
+`"invalid_argument"` (the message says which), `"not_owned"` (not a chat or Bot of yours,
+or no such one), `"target_unavailable"` (your chat is closed), `"unknown_connection"` (no
+connection of yours has that id), `"expired"` (on `rotate`: its end has passed, so remove it
+and create another), `"limit_reached"` (your app holds 5, or the Gateway is
+full), `"locked_by_policy"` (the security policy turned webhooks off) or `"unavailable"`
+(the store or the Bot list cannot be read, or the Gateway has no dashboard).
+
+The owner sees your connections in Settings > Webhooks and can pause, rotate or remove
+them there. Uninstalling your app removes them all. While your app is off or its
+permission is not approved, the tokens stay and every message is refused with
+`403 app_not_allowed`. Messages that still wait in a chat are dropped when their connection is
+removed, paused or expired, or when your app loses the permission.
+
+A message runs a turn in that chat that does not take the chat's Trust or YOLO: your app chose
+to send there, not the owner, so a tool that needs approval waits for the owner's click, as in a
+turn your app starts itself. The agent is told that your app wrote the *instruction*. Nothing of
+the turn is saved to memory. Every call
+writes one Security Event Log row under your app, naming the connection and never its
+token. There is no MCP tool for it.
+
 ### Browser (`ctx.browser`)
 
 The browser tabs of your app's own chat slots

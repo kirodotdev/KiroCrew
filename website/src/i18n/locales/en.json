@@ -5907,9 +5907,6 @@
         "read_failed": "Could not read your DeepSeek Harness settings. Reload the page to try again."
       },
       "featurePreviewsTab": {
-        "inbound_webhook_tokens_registered_contexts_and_r": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
-        "open_webhooks": "Open Webhooks",
-        "webhooks": "Webhooks",
         "artifact_deploy": "Artifact Deploy",
         "artifact_deploy_desc": "Publish an artifact to a public HTTPS URL in your own AWS account. Off by default: every deploy spends money in your account and serves the content on the open internet.",
         "artifact_deploy_desc_summary": "Each deploy costs money in your AWS account and is public.",
@@ -9565,11 +9562,6 @@
       },
       "webhooksPanel": {
         "inbound_webhooks": "Inbound webhooks",
-        "endpoint_status": "Endpoint",
-        "lets_an_outside_system_start_one_agent_turn": "Lets an outside system, such as a CI job or deploy script, start an agent turn by POSTing a message with a token.",
-        "manage_webhooks": "Manage webhooks",
-        "tokens_count_one": "{{count}} access token",
-        "tokens_count_other": "{{count}} access tokens",
         "could_not_read_webhook_status": "Could not read webhook status — check that the gateway is running"
       }
     },
@@ -9970,7 +9962,6 @@
       "turn_on": "Turn on",
       "unauthorized": "401 unauthorized",
       "unauthorized_blurb": "The call did not authenticate: either the bearer token matched no active token, or its signature was missing, outside the timestamp window, replayed, or wrong. No turn was started and the caller is unknown.",
-      "unknown_caller": "unknown caller",
       "unknown_the_call_never_authenticated": "unknown — the call never authenticated",
       "webhook_settings_are_unavailable": "Webhook settings are unavailable",
       "webhooks": "Webhooks",

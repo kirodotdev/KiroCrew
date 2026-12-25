@@ -522,6 +522,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SESSIONS_FIND_SCHEMA,
         SESSIONS_OVERVIEW_SCHEMA,
         WAIT_SCHEMA,
+        WEBHOOK_CONNECTION_SCHEMA,
         WORK_DISPATCH_SCHEMA,
         WORKER_CAPABILITIES_SCHEMA,
         _validate_channel_routing,

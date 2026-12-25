@@ -29,6 +29,8 @@ import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, DESK
  * another one. `settingHighlightAliases.test.ts` pins it over every key.
  */
 const LEGACY_ID_EXACT: Record<string, string> = {
+  // The preview switch became the one switch for every webhook on Settings > Webhooks.
+  'developer.webhooks': 'webhooks.accept-webhooks',
   'voice.aws-profile': 'voice.aws-profile-transcribe',
   'voice.aws-region': 'voice.aws-region-transcribe',
   'voice.aws-profile-2': 'voice.aws-profile-amazon-polly',
