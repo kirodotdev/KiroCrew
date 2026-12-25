@@ -960,6 +960,23 @@ def _prune(drained: set[str], listed: set[str]) -> None:
         del _SHAPES[key]
 
 
+def _refused(data: Path) -> bool:
+    """Whether a link, a junction or a file sits at the *data* or telemetry folder's name,
+    which :func:`_opened` refuses (and the drain never reads through). False when that
+    cannot be told, so a folder :func:`_opened` could not open for another reason (a
+    transient error) is not taken for one it refuses."""
+    from kiro_crew.platform_compat import is_link_or_junction
+
+    for path in (data, data / TELEMETRY_DIR):
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            return False
+        if is_link_or_junction(path) or not stat.S_ISDIR(mode):
+            return True
+    return False
+
+
 def _holds_rows(root: Path) -> bool:
     """Whether the app folder *root*'s inbox may still hold a published file. It is listed
     through the held folders (:func:`_opened`), at most :data:`MAX_NAMES_SCANNED` names:
@@ -971,8 +988,10 @@ def _holds_rows(root: Path) -> bool:
         return False
     try:
         with _opened(data, root, create=False) as folders:
-            if folders is None or folders[1] is None:
-                return False  # a link or a file at a folder's name: never read through
+            if folders is None:
+                return not _refused(data)  # refused: never read through; else cannot tell
+            if folders[1] is None:
+                return False  # a link or a file at the inbox's name: never read through
             listing = folders[1].iter_names()
             try:
                 names = [name for name, _ in itertools.islice(listing, MAX_NAMES_SCANNED + 1)]
@@ -1003,8 +1022,9 @@ def _forgettable(root: Path) -> bool:
         with _opened(data, root, create=False) as folders:
             if folders is None:
                 # A link or a file at a folder's name: the drain never reads or tells
-                # through it, so no line behind it can count. It is left as it is.
-                return True
+                # through it, so no line behind it can count; it is left as it is. A folder
+                # that did not open for another reason keeps the name: the next pass retries.
+                return _refused(data)
             if os.path.lexists(root / APP_MANIFEST_FILENAME):
                 return False  # installed again meanwhile: it is told its own token
             _write_consent(folders[0], None)

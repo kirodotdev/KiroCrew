@@ -224,6 +224,22 @@ def test_a_link_at_a_kept_inbox_is_not_followed(tmp_path):
     assert (elsewhere / "1-ab12.jsonl").exists()
 
 
+def test_a_kept_folder_that_does_not_open_keeps_the_name(tmp_path, monkeypatch):
+    """A folder that fails to open for another reason (a transient error) is not taken for
+    a refused link: whether rows are there cannot be told, so the name stays a pass."""
+    from kiro_crew import platform_compat
+
+    tdir = tmp_path / "app" / "data" / ae.TELEMETRY_DIR
+    (tdir / ae.INBOX).mkdir(parents=True)
+
+    def busy(path):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(platform_compat, "pin_directory", busy)
+    assert ae._holds_rows(tmp_path / "app")
+    assert not ae._forgettable(tmp_path / "app")
+
+
 def test_a_link_at_a_kept_telemetry_folder_is_not_followed(tmp_path):
     """The same one folder up: nothing is read or written through the link, and the name
     can go, since the drain never counts a row behind it."""
