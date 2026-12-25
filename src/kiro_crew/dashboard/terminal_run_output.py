@@ -559,6 +559,7 @@ async def collect(
     done = interrupted = closed = maybe_over = False
     status: int | None = None
     end: int | None = None
+    kept = b""
     poll = _POLL_SECONDS
     to_end = still_running is not None
     told, extended, exited = -1, False, 0.0
@@ -593,9 +594,9 @@ async def collect(
            output it reads it after. Also when the marks stop, as a lost hook leaves it.
            *child*: whether a child was seen before, None where the look is not live.
         """
-        nonlocal end, status, interrupted
+        nonlocal end, status, kept, interrupted
         if run_marked_end(sess, quiet=quiet):
-            end, status = sess.run_end
+            end, status, kept = sess.run_end
             interrupted = sess.run_output_next is not None and sess.run_output_next < end
             return True
         if shown is None:
@@ -699,6 +700,8 @@ async def collect(
             wait += WATCH_SECONDS
             poll = _SLOW_POLL_SECONDS
         await asyncio.sleep(poll)
+    # The run is read: its kept output goes, and no later mark keeps more.
+    sess.run_end, sess.run_lines = None, 0
     return _read(
         sess,
         start,
@@ -711,6 +714,7 @@ async def collect(
         seen_child=seen_child,
         status=status if done else None,
         end=end,
+        kept=kept,
     )
 
 
@@ -727,15 +731,17 @@ def _read(
     seen_child: bool = False,
     status: int | None = None,
     end: int | None = None,
+    kept: bytes = b"",
 ) -> RunOutput:
     """What the run that began at offset *start* has printed, up to the first key
-    typed after its command, or to *end*, where its shell marked its end."""
+    typed after its command, or to *end*, where its shell marked its end and *kept* the
+    output before it."""
     marked_end = end is not None
     typed = sess.run_output_next
     raw = _taken(sess, start) if typed is None else sess.run_output_typed_at
     upto = sess.output_bytes if typed is None else typed
     if end is not None and end < upto:
-        raw, upto = raw[: max(len(raw) - (upto - end), 0)], end
+        raw, upto = kept[-(end - start) :] if end > start else b"", end
     wrapped = upto - start > len(raw)
     # The scrollback may have let go of the mark that says the command was taken
     # (a long first line of a block): what is held is then all after it.

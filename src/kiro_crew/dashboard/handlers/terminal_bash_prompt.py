@@ -210,8 +210,10 @@ _STOPPED = {
 }
 
 
-def _note_end_mark(sess: _TerminalSession, at: int, status: int | None) -> None:
-    """Keep the end mark at output offset *at* for the tab's run.
+def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, said: bytes) -> None:
+    """Keep the end mark at output offset *at* for the tab's run, with the output held by
+    then: the scrollback, and *said*, which is not in it yet. A prompt hook that prints a
+    lot could push that out before it is read.
 
     Bash writes one mark for each complete command, a blank or comment line included,
     so a run of N lines never writes more than N; a later one is another command's.
@@ -231,7 +233,7 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None) -> None:
         sess.run_end, sess.run_lines = None, -1
         return
     sess.run_marks += 1
-    sess.run_end = (at, status)
+    sess.run_end = (at, status, bytes(sess.scrollback + said))
 
 
 #: What may leave something running or printing after the command: a lone ``&``, or a

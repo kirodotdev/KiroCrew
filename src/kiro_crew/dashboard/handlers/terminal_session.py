@@ -182,8 +182,10 @@ class _TerminalSession:
     #: or a stop has ended the count), and how many end marks came for them.
     run_lines: int = 0
     run_marks: int = 0
-    #: The last of those: the output offset it came at and the exit status, if known.
-    run_end: tuple[int, int | None] | None = None
+    #: The last of those: the output offset it came at, the exit status, if known, and the
+    #: output held up to it (a scrollback's worth and one read). None again once the run
+    #: is read.
+    run_end: tuple[int, int | None, bytes] | None = None
     #: Whether the line editor has taken a line since the last end mark, and how many
     #: since the command was sent (a program's own paste marks, vim's, count too).
     run_took_line: bool = False

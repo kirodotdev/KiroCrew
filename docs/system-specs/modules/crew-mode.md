@@ -6973,7 +6973,9 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   shell's editor reads, or a line sent under a run of several lines, and no later mark
   completes it, since that may be a later command's. An answer typed into a running
   command of one line changes nothing: the next mark is its own. The output ends at the mark, so no
-  prompt is looked for. "Paste marks" below are the line
+  prompt is looked for. What the tab holds then is kept with the mark (one copy a tab, at
+  most the scrollback and one read) until the run is read, so a prompt hook that prints more
+  than the scrollback does not push it out. "Paste marks" below are the line
   editor's: Bash 5.1+ writes them unless the user turned them off.
 
   | Command | Our mark came | Paste marks | Ended | Exit code |

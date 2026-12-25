@@ -518,7 +518,7 @@ async def _record_and_forward_terminal_output(
             at = 0
             for upto, status in marks:
                 _note_line_editor(sess, data[at:upto])
-                _note_end_mark(sess, sess.output_bytes + upto, status)
+                _note_end_mark(sess, sess.output_bytes + upto, status, data[:upto])
                 at = upto
             _note_line_editor(sess, data[at:])
         sess.scrollback.extend(data)

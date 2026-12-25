@@ -228,7 +228,7 @@ async def test_a_mark_split_over_two_reads_is_still_taken_out(cut):
     whole = b"a" + _mark(7) + b"b"
     await terminal._record_and_forward_terminal_output(sess, whole[: 1 + cut])
     await terminal._record_and_forward_terminal_output(sess, whole[1 + cut :])
-    assert sess.scrollback.endswith(b"$ ab") and sess.run_end == (sess.output_bytes - 1, 7)
+    assert sess.scrollback.endswith(b"$ ab") and sess.run_end[:2] == (sess.output_bytes - 1, 7)
 
 
 @pytest.mark.asyncio
@@ -331,6 +331,26 @@ async def test_ctrl_z_ends_nothing_whatever_the_status(instant, monkeypatch, sta
     # A later command's mark is not the suspended one's end either.
     await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{0}" + P))
     assert (await _run(sess, "vi $(x)", monkeypatch)).done is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before", ["", "x" * 60_000 + "\n"], ids=["short", "long"])
+async def test_a_prompt_hook_that_floods_the_tab_costs_no_output(instant, monkeypatch, before):
+    """The scrollback lets go of the result before it is read. What was kept of it is
+    bounded, and let go once the run is read."""
+    limit = terminal._SCROLLBACK_MAX
+    sess = await _tab("ls\n")
+    await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{off}" + before))
+    flood = "y" * (limit + 1)
+    await terminal._record_and_forward_terminal_output(sess, _shown("RESULT\n{3}" + flood))
+    await terminal._record_and_forward_terminal_output(sess, _shown("{on}" + P))
+    assert b"RESULT" not in sess.scrollback and len(sess.run_end[2]) <= limit + 4096
+    out = await _run(sess, "ls", monkeypatch)
+    assert (out.done, out.exit_code, out.text.splitlines()[-1]) == (True, 3, "RESULT")
+    assert "y" not in out.text and sess.run_end is None
+    # Nor is one kept for a later line, which nobody reads.
+    await terminal._record_and_forward_terminal_output(sess, _shown("{0}"))
+    assert sess.run_end is None
 
 
 @pytest.mark.asyncio
