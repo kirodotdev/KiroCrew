@@ -121,6 +121,20 @@ def test_a_private_app_still_installed_does_not_make_each_pass_scan(tmp_path, mo
     assert scans == [] and app_consent.name_moves("app-a") == 1
 
 
+def test_a_removed_app_whose_identity_is_unknown_does_not_make_each_pass_scan(
+    tmp_path, monkeypatch
+):
+    _scan(monkeypatch, {"app-a": "1.0.0"})
+    _scan(monkeypatch, {})  # removed: no folder here
+    monkeypatch.setattr(fu, "_unread_app_ids", frozenset({"app-a"}))
+    scans = []
+    monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: scans.append(1))
+    monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **kw: [])
+    monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda app: tmp_path / app)
+    ae.drain_once()
+    assert scans == [] and "app-a" in app_consent._named
+
+
 def test_an_installed_or_named_app_keeps_its_name(tmp_path, monkeypatch):
     _live_epoch()
     _scan(monkeypatch, {"app-a": "1.0.0", "app-b": "1.0.0"})

@@ -1018,7 +1018,8 @@ def _maybe_removed(named: Iterable[str], app_root: Callable[[str], Path]) -> boo
     from kiro_crew.apps.manager_records import APP_MANIFEST_FILENAME
 
     for app in named:
-        if _label(app) is not None:
+        # The same test the forget applies first: a name whose identity is unknown stays.
+        if _label(app) is not None or not feature_usage.app_identity_known(app):
             continue
         try:
             root = app_root(app)
