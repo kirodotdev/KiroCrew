@@ -1426,7 +1426,13 @@ def _scoped_entries(
     if only == []:
         return []
     if only is None:
-        return [sk._ScopedSkillEntry(*entry) for entry in loader._iter_visible(project_dir)]
+        # A session that maps nothing does not take another agent's own skills.
+        owned = loader._agent_owned_keys(project_dir)
+        return [
+            sk._ScopedSkillEntry(*entry)
+            for entry in loader._iter_visible(project_dir)
+            if entry[0] not in owned
+        ]
     # Mappings select among every copy of a key, then the first selected copy
     # per key is served: a mapping names the file it wants even where another
     # root's copy wins the unscoped catalog.
