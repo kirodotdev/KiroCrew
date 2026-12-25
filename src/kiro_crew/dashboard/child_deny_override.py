@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.agent_sdk.tool_input import stated_reason
 from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_KEY_SHOWN_AS,
@@ -372,7 +373,7 @@ async def _ask_owner(
                 "subagent",
                 getattr(ask.event, "title", "") or "",
                 tool_input=getattr(ask.event, "tool_input", "") or "",
-                tool_purpose=getattr(ask.event, "tool_purpose", "") or "",
+                tool_purpose=stated_reason(ask.event),
                 slot=slot.key,
                 # Told an expiry's cause; a stop's cancellation reaches the run.
                 on_host_decision=expired.append,

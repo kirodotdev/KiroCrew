@@ -279,6 +279,7 @@ async def _on_permission_prompt(
     # Holds a value once the owner's yes on another card answered this one.
     _by_session: list[bool] = []
     # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.agent_sdk.tool_input import stated_reason
     from kiro_crew.dashboard import chat_tool_data, crew_tool_data
 
     _shown_ask = await chat_tool_data.ask(turn, event)
@@ -289,8 +290,8 @@ async def _on_permission_prompt(
     if _defer_key:
         # A client keeps the card up past this turn's end and the next message.
         perm_meta["outlives_turn"] = "1"
-    if event.tool_purpose:
-        perm_meta["tool_purpose"] = _redact_tool_field(event.tool_purpose, limit=_MAX_TOOL_PURPOSE)
+    if _reason := stated_reason(event):
+        perm_meta["tool_purpose"] = _redact_tool_field(_reason, limit=_MAX_TOOL_PURPOSE)
     if event.tool_input:
         # Security: scan for exfiltration URLs and credentials
         sanitized, _ = redact_exfiltration_urls(event.tool_input)
