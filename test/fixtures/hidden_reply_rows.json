@@ -334,6 +334,42 @@
         false,
         false,
         false,
+        true
+      ]
+    },
+    {
+      "name": "note-only reply after a block when a steer {} marked taken back ends the walk",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "user",
+          "content": "",
+          "meta": {
+            "steer": {},
+            "steerState": "retracted"
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]"
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false,
+        false,
         false
       ]
     },
@@ -909,6 +945,54 @@
         null,
         null,
         null,
+        4
+      ]
+    },
+    {
+      "name": "turn stats: the walk steps past a taken-back steer",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "user",
+          "content": "",
+          "meta": {
+            "steer": true,
+            "steerState": "retracted"
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false,
+        false,
+        true
+      ],
+      "stats": [
+        null,
+        4,
+        4,
+        4,
         4
       ]
     },

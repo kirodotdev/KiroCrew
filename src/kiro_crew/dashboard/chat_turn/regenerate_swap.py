@@ -43,10 +43,7 @@ if TYPE_CHECKING:
         save_slot_off_loop,
         variant_from_row,
     )
-    from kiro_crew.dashboard.chat_turn.segment_flush import (
-        _adopt_pending_variants,
-        _pending_variants_with,
-    )
+    from kiro_crew.dashboard.chat_turn.segment_flush import _adopt_pending_variants
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot, row_mid
 
 
@@ -61,8 +58,7 @@ class RegenerateTarget:
     ``reply_mids`` holds the ids of the reply rows this turn appends: model
     segments and partial replies (``_note_reply_row``) and command replies
     (``_append_command_reply``). Settle uses at most one: the last one the page
-    draws once the swap has run, or the last one when only its copy carrying
-    the versions is drawn (``_versions_row``). So the list is bounded at
+    draws once the swap has run (``_versions_row``). So the list is bounded at
     ``_MAX_SLOT_MESSAGES`` like ``_turn_reply_mids``, dropping its oldest id
     first.
 
@@ -230,42 +226,22 @@ def regenerate_replaced_rows(slot: "_ChatSlot") -> list[dict[str, Any]]:
     return list(target.rows) if target is not None else []
 
 
-def _with_versions(row: dict[str, Any], variants: Any) -> dict[str, Any]:
-    """A copy of *row* showing the newest of *variants*, as the swap writes it."""
-    swapped = dict(row)
-    if isinstance(variants, list):
-        swapped["variants"] = variants
-        swapped["variant_idx"] = len(variants) - 1
-    return swapped
-
-
-def _versions_row(
-    slot: "_ChatSlot", target: RegenerateTarget
-) -> tuple[dict[str, Any] | None, bool]:
-    """The reply row that takes the previous reply's versions, and whether to swap.
+def _versions_row(slot: "_ChatSlot", target: RegenerateTarget) -> dict[str, Any] | None:
+    """The reply row that takes the previous reply's versions, or ``None`` to keep it.
 
     A turn that called a tool between two texts leaves one row per text, and a
     re-run blocked again leaves a ``[STEERING …]`` note the page draws as
     nothing (``hidden_reply.is_hidden_reply_at``). The versions must go on a row
-    the page draws: that row carries the pager, Regenerate and the footer.
-    The turn's reply rows are judged on ``post``, the window once the swap has
-    removed the target's rows, and on ``full``, the window as it stands:
+    the page draws: that row carries the pager, Regenerate and the footer. So it
+    is the turn's last reply row the page draws once the swap has removed the
+    target's rows. With none, the previous reply stays, and with it the newest
+    drawn reply of the window.
 
-    1. ``post`` draws one -> the last such row, swap.
-    2. Else ``full`` draws none -> ``(None, False)``: the previous reply stays,
-       and with it the newest drawn reply of the window.
-    3. Else (only ``full`` draws one: a steer taken back in the old turn stops
-       a new note's policy walk) -> judge the turn's last reply row carrying the
-       list the swap would write, in its place in ``post``. Drawn -> that row,
-       swap: the previous reply is one click away. Hidden -> ``(None, False)``:
-       every version is a note the page hides, so a swap would leave the turn
-       nothing drawn.
-    4. No reply row -> ``(None, False)``.
-
-    The target's rows are still in the window here and the swap removes them,
-    so ``full`` alone misjudges both ways: an old tool-blocked inject hides a
-    new note ``post`` draws, and an old taken-back steer draws one ``post``
-    hides. Nothing is changed: step 3 builds its list without emptying the stash.
+    The rows are judged on that window, not on the window as it stands: an old
+    tool-blocked inject there would hide a new note the page will draw. The other
+    way round cannot happen. The press stops at every ``user`` row but a steer
+    taken back before the turn read it, so the old rows hold no other, and the
+    walks step past those. A row hidden once the swap has run is hidden now too.
     """
     from kiro_crew.dashboard.hidden_reply import is_hidden_reply_at
     from kiro_crew.dashboard.wire_rows import WireRows
@@ -274,31 +250,10 @@ def _versions_row(
     old = {id(r) for r in target.rows}
     post = [r for r in slot.messages if id(r) not in old]
     post_wire = WireRows(post)
-    last = -1
     for i in range(len(post) - 1, -1, -1):
-        if row_mid(post[i]) not in mids:
-            continue
-        if last < 0:
-            last = i
-        if not is_hidden_reply_at(post_wire, i):
-            return post[i], True
-    if last < 0:
-        return None, False
-    full = slot.messages
-    full_wire = WireRows(full)
-    if all(
-        row_mid(full[i]) not in mids or is_hidden_reply_at(full_wire, i) for i in range(len(full))
-    ):
-        return None, False
-    row = post[last]
-    variants = row.get("variants")
-    if slot._pending_variants:
-        variants = _pending_variants_with(slot, variant_from_row(row))
-    trial = list(post)
-    trial[last] = _with_versions(row, variants)
-    if is_hidden_reply_at(WireRows(trial), last):
-        return None, False
-    return row, True
+        if row_mid(post[i]) in mids and not is_hidden_reply_at(post_wire, i):
+            return post[i]
+    return None
 
 
 async def settle_regenerate(state: "DashboardState", slot: "_ChatSlot") -> None:
@@ -313,8 +268,8 @@ async def settle_regenerate(state: "DashboardState", slot: "_ChatSlot") -> None:
     if target is None:
         return
     slot._regenerate_target = None
-    reply, swap = _versions_row(slot, target)
-    if reply is None or not swap:
+    reply = _versions_row(slot, target)
+    if reply is None:
         if target.recovery_qid and _queued(slot, target.recovery_qid):
             # The turn queued a replay of its own message: that replay is this
             # Regenerate's second attempt and settles it. Keep the target, and
@@ -346,7 +301,10 @@ async def settle_regenerate(state: "DashboardState", slot: "_ChatSlot") -> None:
         # The segment flush leaves them stashed during a Regenerate turn, so
         # they reach the reply only in the swapped row the pinned write commits.
         variants = _adopt_pending_variants(slot, variant_from_row(reply))
-    swapped = _with_versions(reply, variants)
+    swapped = dict(reply)
+    if isinstance(variants, list):
+        swapped["variants"] = variants
+        swapped["variant_idx"] = len(variants) - 1
     # No front trim from here until memory shows the swap: a trim would credit a
     # retired row to the frozen prefix after the write removed it from disk.
     slot._swap_in_flight = True

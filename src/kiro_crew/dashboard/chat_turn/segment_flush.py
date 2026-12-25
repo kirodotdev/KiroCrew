@@ -991,18 +991,6 @@ def _adopt_pending_variants(slot: _ChatSlot, newest: dict) -> list[dict]:
     (``regenerate_swap.settle_regenerate``), which adopts them for a reply that
     no flush wrote (a partial reply, a local command's answer).
     """
-    pending_list = _pending_variants_with(slot, newest)
-    slot._pending_variants = []
-    return pending_list
-
-
-def _pending_variants_with(slot: _ChatSlot, newest: dict) -> list[dict]:
-    """The list :func:`_adopt_pending_variants` adopts, built without emptying the stash.
-
-    The Regenerate settle step (``regenerate_swap._versions_row``) asks whether a
-    row carrying this list would be drawn before it decides to swap, so the list it
-    judges is the one the swap writes.
-    """
     pending_list = []
     for v in slot._pending_variants:
         if not isinstance(v, dict):
@@ -1018,6 +1006,7 @@ def _pending_variants_with(slot: _ChatSlot, newest: dict) -> list[dict]:
         entry = with_bounded_redaction_records({**v, "content": v_text})
         pending_list.append(entry)
     pending_list.append(newest)
+    slot._pending_variants = []
     return pending_list
 
 

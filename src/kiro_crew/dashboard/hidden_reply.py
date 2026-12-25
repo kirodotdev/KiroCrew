@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 
+from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.preview_text import hidden_invisible_assistant_row
 
 
@@ -43,9 +44,11 @@ def turn_had_policy_block(messages: Sequence[Mapping[str, object]], index: int) 
     approval decline's cause, sits between row *index* (itself included) and the
     nearest ``user`` row, and that row is not a steer.
 
-    The walk ends only at a ``user`` row, so it passes turn-opening inject rows,
-    and a taken-back steer still counts as a steer (it keeps ``meta.steer``).
-    Both quirks are the twin's, kept on purpose.
+    The walk steps past a steer the person took back before the turn read it
+    (:func:`~kiro_crew.history_schema.is_retracted_steer_row`): the turn never read
+    it, so there is no steer of theirs to acknowledge. Any other ``user`` row ends
+    the walk, a steer the model read included. The walk ends only at a ``user``
+    row, so it passes turn-opening inject rows, a quirk of the twin kept on purpose.
     """
     from kiro_crew.dashboard.chat_utils import HOST_DECLINE_CAUSE_META_KEY
     from kiro_crew.dashboard.state import REFUSAL_INBAND_RECOVERY_PREFIX
@@ -53,7 +56,7 @@ def turn_had_policy_block(messages: Sequence[Mapping[str, object]], index: int) 
     blocked = False
     for i in range(min(index, len(messages) - 1), -1, -1):
         row = messages[i]
-        if not isinstance(row, Mapping):
+        if not isinstance(row, Mapping) or is_retracted_steer_row(row):
             continue
         role = row.get("role")
         if role == "user":
@@ -121,8 +124,10 @@ def turn_stats_row(messages: Sequence[Mapping[str, object]], index: int) -> int 
     hidden right after it in the same turn: the runner stamps a turn's last reply, and
     when that row draws nothing its stats show under the reply above it. An
     invisible-only row keeps its stats to itself. ``None`` when neither holds. The
-    walk stops at a ``user`` row (a steer too), a row that opens a turn, or a reply the
-    dashboard draws; it passes system notices and every other row.
+    walk steps past a steer taken back before the turn read it, as the policy walk
+    does, and stops at any other ``user`` row (a steer the model read too), a row that
+    opens a turn, or a reply the dashboard draws; it passes system notices and every
+    other row.
     """
     from kiro_crew.dashboard.system_notices import is_system_notice
 
@@ -133,6 +138,8 @@ def turn_stats_row(messages: Sequence[Mapping[str, object]], index: int) -> int 
         return index
     for j in range(index + 1, len(messages)):
         later = messages[j]
+        if is_retracted_steer_row(later):
+            continue
         role = later.get("role")
         if role == "user" or _opens_turn(later):
             return None

@@ -2501,17 +2501,15 @@ no longer destroy older turns.
   Regenerate and the turn's footer, and a turn that called a tool between two
   texts leaves one row per text. `_versions_row` judges the turn's reply rows
   (`hidden_reply.is_hidden_reply_at` on `WireRows`) on the window as the swap
-  leaves it, because the previous reply's rows are still in the window and
-  change how a new row is judged: an old tool-blocked inject hides a new
-  `[STEERING …]` note the page will draw, and an old taken-back steer draws one
-  the page will hide. The last reply row drawn there takes the versions. When
-  none is drawn there and none is drawn on the window as it stands, the
-  previous reply stays, as for an empty turn: a re-run blocked again that wrote
-  only its note. When only the window as it stands draws one (a steer taken
-  back in the old turn), the turn's last reply row is judged again carrying
-  the list the swap would write (`segment_flush._pending_variants_with`, which
-  empties nothing): drawn, it takes the versions; hidden, every version is a
-  note the page hides, and the previous reply stays. A re-run blocked again
+  leaves it, because the previous reply's rows are still in the window and an
+  old tool-blocked inject there hides a new `[STEERING …]` note the page will
+  draw. The last reply row drawn there takes the versions. When none is drawn
+  there, the previous reply stays, as for an empty turn: a re-run blocked again
+  that wrote only its note. The other way round cannot happen: the press stops
+  at every user row but a steer taken back before the turn read it, so the old
+  rows hold no other, and every walk steps past those, so a row hidden once the
+  swap has run is hidden on the window as it stands too
+  (`test_regenerate_shapes.py` counts that over every small shape). A re-run blocked again
   stamps its hidden note, not the drawn reply, so that reply's version has no
   stats and the page lifts the note's under it; the next Regenerate gives the
   newest version that note's stats, and its sub-agent record with them, when
@@ -2568,7 +2566,9 @@ no longer destroy older turns.
   `isHiddenReplyAt`): an invisible-only reply, or a `[STEERING …]` note-only
   reply when a tool-blocked inject, or a row carrying a host decline's cause,
   sits between it and the nearest user row (which may be several turn-opening
-  injects back) and that user row is not a steer. It judges the rows as
+  injects back) and that user row is not a steer. The walk steps past a steer
+  the person took back before the turn read it (`is_retracted_steer_row`): the
+  turn never read it, so it acknowledges nothing. It judges the rows as
   `_prepare_messages` sends them (`wire_rows.WireRows`). The text rules are the
   shared ones the dashboard's gateway-text helpers mirror
   (`preview_text.hidden_invisible_assistant_row`, `messaging/steer_ack`); only
@@ -2576,7 +2576,8 @@ no longer destroy older turns.
   `test/fixtures/hidden_reply_rows.json` holds both twins to one verdict per
   row. So Regenerate re-runs the reply the button sits on and keeps it as a
   version. That version carries the turn stats the page drew under it: its own,
-  or those of a steering-note-only row hidden after it in the same turn, where
+  or those of a steering-note-only row hidden after it in the same turn, past a
+  taken-back steer too, where
   the runner stamped them (`hidden_reply.reply_turn_stats`, the twin of
   `replyTurnStats`, passed to `variant_from_row` as `shown_turn_stats`); the
   same fixture pins that twin. A stored alternation placeholder keeps its own rule, checked first:

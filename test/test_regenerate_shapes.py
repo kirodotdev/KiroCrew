@@ -9,13 +9,21 @@ a blank reply is never drawn. This test builds every old turn of one or two rows
 kinds and two more for the new turn (a reply of only U+200B, and a host approval
 decline), presses Regenerate,
 runs the real ``settle_regenerate`` with the transcript write stubbed, and checks
-what the page would draw afterwards.
+what the page would draw afterwards. Then it presses again, the re-run answers with
+an ordinary reply, and the reply pressed first must still be drawn or be a version
+of a drawn row.
 
 The press is a copy of the handler's scan (``chat_regenerate``) for the row kinds
 built here: it steps past a taken-back steer, stops at any other ``user`` row and
 skips a reply the page draws as nothing. The stash is built as the handler builds
-it for a row with no versions. The tests in ``test_regenerate_hidden_reply.py``
-drive the real handler over the named shapes.
+it: the row's versions, then the row itself unless a version already holds its
+text. The tests in ``test_regenerate_hidden_reply.py`` drive the real handler over
+the named shapes.
+
+Every settle is also asked whether the re-run's replies are hidden on the window
+the swap leaves but one is drawn on the window as it stands. The old rows hold no
+user row but taken-back steers, which every walk steps past, so that never holds,
+and the count must stay zero.
 """
 
 from __future__ import annotations
@@ -120,6 +128,53 @@ def _drawn(rows: list[dict]) -> list[dict]:
     ]
 
 
+def _reachable(rows: list[dict], text: str) -> bool:
+    """A reply with *text* is drawn, or is a version of a drawn row."""
+    return any(
+        r.get("content") == text or any(v.get("content") == text for v in r.get("variants") or [])
+        for r in _drawn(rows)
+    )
+
+
+def _stash(row: dict) -> list[dict]:
+    """The handler's stash for *row*: its versions, then the row unless one holds its text."""
+    held = row.get("variants")
+    variants = list(held) if isinstance(held, list) else []
+    current = variant_from_row(row)
+    if not any(v.get("content") == current["content"] for v in variants):
+        variants.append(current)
+    return variants
+
+
+def _arm(slot, name: str, request_idx: int, row: dict) -> RegenerateTarget:
+    slot._pending_variants = _stash(row)
+    target = RegenerateTarget(
+        generation=slot._turn_generation,
+        rows=list(slot.messages[request_idx + 1 :]),
+        history_key=chat_runner.slot_history_key(slot),
+        slot_name=name,
+    )
+    slot._regenerate_target = target
+    return target
+
+
+def _drawn_only_on_the_kept_window(slot, target: RegenerateTarget) -> bool:
+    """The re-run has replies, all hidden once the swap removes the old rows, and
+    one of them is drawn on the window as it stands."""
+    mids = set(target.reply_mids)
+    retired = {id(r) for r in target.rows}
+    post = [r for r in slot.messages if id(r) not in retired]
+    post_wire = WireRows(post)
+    new = [i for i, r in enumerate(post) if chat_runner.row_mid(r) in mids]
+    if not new or any(not is_hidden_reply_at(post_wire, i) for i in new):
+        return False
+    full_wire = WireRows(slot.messages)
+    return any(
+        chat_runner.row_mid(r) in mids and not is_hidden_reply_at(full_wire, i)
+        for i, r in enumerate(slot.messages)
+    )
+
+
 def _shapes(max_old: int):
     for old_len in range(1, max_old + 1):
         for old in itertools.product(_OLD_KINDS, repeat=old_len):
@@ -144,14 +199,7 @@ async def _check(state, name: str, old: tuple, new: tuple) -> str | None:
     target_idx, request_idx = press
     pressed = slot.messages[target_idx]
     pressed_text = pressed["content"]
-    slot._pending_variants = [variant_from_row(pressed)]
-    target = RegenerateTarget(
-        generation=slot._turn_generation,
-        rows=list(slot.messages[request_idx + 1 :]),
-        history_key=chat_runner.slot_history_key(slot),
-        slot_name=name,
-    )
-    slot._regenerate_target = target
+    target = _arm(slot, name, request_idx, pressed)
     for n, kind in enumerate(new, start=len(old)):
         _append(slot, kind, n, new=True)
     retired = {id(r) for r in target.rows}
@@ -188,21 +236,49 @@ async def _check(state, name: str, old: tuple, new: tuple) -> str | None:
         again = _press(rows)
         if not read_steer_after and (again is None or again[0] != index):
             return "the next press does not land on the row with the versions"
+
+    # The second press: a refused one leaves the rows as they are.
+    again = _press(slot.messages)
+    if again is not None:
+        target_idx, request_idx = again
+        _arm(slot, name, request_idx, slot.messages[target_idx])
+        _append(slot, "text", len(old) + len(new), new=True)
+        await chat_runner.settle_regenerate(state, slot)
+    if not _reachable(slot.messages, pressed_text):
+        return "the reply pressed first is lost at the second press"
     return None
 
 
 @pytest.mark.asyncio
 async def test_every_small_shape_keeps_the_pressed_reply_reachable(state) -> None:
     failures: list[str] = []
+    shapes: dict[str, str] = {}
+    kept_window_only: list[str] = []
     pressed = 0
-    with patch.object(chat_runner, "save_slot_off_loop", new=AsyncMock(return_value=True)):
+    versions_row = chat_runner._versions_row
+
+    def _judged(slot, target):
+        if _drawn_only_on_the_kept_window(slot, target):
+            kept_window_only.append(shapes.get(slot.key, slot.key))
+        return versions_row(slot, target)
+
+    with (
+        patch.object(chat_runner, "save_slot_off_loop", new=AsyncMock(return_value=True)),
+        patch.object(chat_runner, "_versions_row", new=_judged),
+    ):
         for n, (old, new) in enumerate(_shapes(2)):
-            broken = await _check(state, f"shape-{n}", old, new)
+            name = f"shape-{n}"
+            shapes[name] = f"old={list(old)} new={list(new)}"
+            broken = await _check(state, name, old, new)
             if broken == _NO_PRESS:
                 continue
             pressed += 1
             if broken is not None:
-                failures.append(f"old={list(old)} new={list(new)}: {broken}")
+                failures.append(f"{shapes[name]}: {broken}")
     # 17 old turns of one or two rows offer a press, each against 56 new turns.
     assert pressed == 17 * 56
-    assert not failures, f"{len(failures)} shapes broke, first ones:\n" + "\n".join(failures[:20])
+    kept_only = [f"{s}: drawn only on the kept window" for s in kept_window_only]
+    assert not failures and not kept_only, (
+        f"{len(failures)} shapes broke, {len(kept_only)} settles found a reply drawn "
+        "only on the window as it stands. First ones:\n" + "\n".join(failures[:20] + kept_only[:20])
+    )

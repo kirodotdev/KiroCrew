@@ -626,12 +626,13 @@ async def test_a_taken_back_steer_in_the_old_turn_does_not_draw_the_new_note(sta
 
     stash = await _press_and_rerun(state, slot, _blocked_again)
 
-    # The taken-back steer stops N1's policy walk, so the page draws N1 and the
-    # press targets it.
-    assert [v["content"] for v in stash] == [_NOTE]
+    # N1's policy walk steps past the taken-back steer, which the turn never
+    # read, so the page hides N1 and the press targets V, with N1's stats.
+    assert [v["content"] for v in stash] == [_REPLY]
+    assert stash[0]["turn_stats"] == _NOTE_STATS
     assert [m["content"] for m in slot.messages] == [_PROMPT, _NEW, _BLOCK, _NOTE2]
     r2, n2 = slot.messages[1], slot.messages[3]
-    assert [v["content"] for v in r2["variants"]] == [_NOTE, _NEW]
+    assert [v["content"] for v in r2["variants"]] == [_REPLY, _NEW]
     assert "variants" not in n2 and _hidden(slot, n2)
 
 
@@ -653,35 +654,37 @@ async def test_a_rerun_with_no_drawn_reply_keeps_the_previous_reply(state):
 
 
 @pytest.mark.asyncio
-async def test_a_rerun_drawn_only_on_the_kept_window_keeps_a_note_only_turn(state):
-    # Old turn [P, V, inject, S, N1]: S stops N1's walk, so the press targets N1.
-    # The re-run's N2 is drawn only while S is in the window; carrying [N1, N2],
-    # both notes, it is hidden after the swap, so nothing is swapped.
+async def test_a_rerun_blocked_again_after_a_taken_back_steer_keeps_the_previous_reply(state):
+    # Old turn [P, V, inject, S, N1]: N1's walk steps past S, so the page hides
+    # N1 and the press targets V. The re-run's N2 is hidden on both windows, so
+    # nothing is swapped and V stays.
     slot = state.get_or_create_slot("s1")
     slot.append("user", _PROMPT)
     shown = slot.append("assistant", _REPLY)
     slot.append("inject", _BLOCK, "msg msg-inject")
     _taken_back_steer(state, slot)
-    slot.append("assistant", _NOTE, meta={"turn_stats": dict(_NOTE_STATS)})
+    note = slot.append("assistant", _NOTE, meta={"turn_stats": dict(_NOTE_STATS)})
     slot.drain()
 
     stash = await _press_and_rerun(state, slot, _note_only)
 
-    assert [v["content"] for v in stash] == [_NOTE]
+    assert [v["content"] for v in stash] == [_REPLY]
     kept = [_PROMPT, _REPLY, _BLOCK, "", _NOTE, _BLOCK, _NOTE2]
     assert [m["content"] for m in slot.messages] == kept
     assert _disk_contents(state, slot) == kept
     assert not any(m.get("variants") for m in slot.messages)
     assert not _hidden(slot, shown)
+    assert _hidden(slot, note) and _hidden(slot, slot.messages[-1])
 
 
 @pytest.mark.asyncio
-async def test_a_rerun_drawn_only_on_the_kept_window_swaps_when_the_list_is_drawn(state):
-    # Old turn [P, V, inject, N1, S]: the press targets V. N2 carrying [V, N2] is
-    # drawn after the swap, so the versions go on it and V is one click away.
+async def test_a_taken_back_steer_after_the_note_keeps_the_previous_reply(state):
+    # Old turn [P, V, inject, N1, S]: the press targets V. N2's walk steps past S
+    # to the old turn's inject, so N2 is hidden on both windows: nothing is
+    # swapped and V stays, as in the same turn without S.
     slot = state.get_or_create_slot("s1")
     slot.append("user", _PROMPT)
-    slot.append("assistant", _REPLY)
+    shown = slot.append("assistant", _REPLY)
     slot.append("inject", _BLOCK, "msg msg-inject")
     slot.append("assistant", _NOTE, meta={"turn_stats": dict(_NOTE_STATS)})
     _taken_back_steer(state, slot)
@@ -690,11 +693,62 @@ async def test_a_rerun_drawn_only_on_the_kept_window_swaps_when_the_list_is_draw
     stash = await _press_and_rerun(state, slot, _note_only)
 
     assert [v["content"] for v in stash] == [_REPLY]
-    assert _transcript(slot) == [("user", _PROMPT), ("inject", _BLOCK), ("assistant", _NOTE2)]
-    n2 = slot.messages[-1]
-    assert [v["content"] for v in n2["variants"]] == [_REPLY, _NOTE2]
-    assert n2["variants"][0]["turn_stats"] == _NOTE_STATS
-    assert not _hidden(slot, n2)
+    assert stash[0]["turn_stats"] == _NOTE_STATS
+    kept = [_PROMPT, _REPLY, _BLOCK, _NOTE, "", _BLOCK, _NOTE2]
+    assert [m["content"] for m in slot.messages] == kept
+    assert _disk_contents(state, slot) == kept
+    assert not any(m.get("variants") for m in slot.messages)
+    assert not _hidden(slot, shown)
+    assert _hidden(slot, slot.messages[-1])
+
+
+def _reply_then_note_after_a_taken_back_steer(state, slot) -> None:
+    slot.append("assistant", _REPLY)
+    slot.append("inject", _BLOCK, "msg msg-inject")
+    _taken_back_steer(state, slot)
+    slot.append("assistant", _NOTE, meta={"turn_stats": dict(_NOTE_STATS)})
+
+
+def _note_after_a_taken_back_steer(state, slot) -> None:
+    _taken_back_steer(state, slot)
+    slot.append("assistant", _NOTE, meta={"turn_stats": dict(_NOTE_STATS)})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "old_turn",
+    [_reply_then_note_after_a_taken_back_steer, _note_after_a_taken_back_steer],
+    ids=["reply-then-note", "note-only"],
+)
+async def test_a_second_regenerate_keeps_the_reply_pressed_first(state, old_turn):
+    # The first re-run is blocked again and writes only a block and a note, so
+    # the previous reply stays. The second re-run answers. The reply the first
+    # press kept must still be on screen, or a version of a reply on screen.
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    old_turn(state, slot)
+    slot.drain()
+
+    first = await _press_and_rerun(state, slot, _note_only)
+    pressed_first = first[-1]["content"]
+
+    def _answer(slot) -> None:
+        _rerun_reply(slot, _NEW, {"turn_stats": dict(_OWN_STATS)})
+
+    await _press_and_rerun(state, slot, _answer)
+
+    wire = WireRows(slot.messages)
+    drawn = [
+        m
+        for i, m in enumerate(slot.messages)
+        if m.get("role") == "assistant" and not is_hidden_reply_at(wire, i)
+    ]
+    kept = [m["content"] for m in drawn] + [
+        v.get("content") for m in drawn for v in (m.get("variants") or [])
+    ]
+    assert pressed_first in kept, f"{pressed_first!r} is lost; on screen: {kept}"
+    assert _transcript(slot) == [("user", _PROMPT), ("assistant", _NEW)]
+    assert [v["content"] for v in slot.messages[-1]["variants"]] == [pressed_first, _NEW]
 
 
 @pytest.mark.asyncio
