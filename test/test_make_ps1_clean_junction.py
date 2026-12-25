@@ -45,6 +45,23 @@ def test_remove_path_force_calls_no_dotnet_method() -> None:
     )
 
 
+def test_a_non_link_reparse_folder_with_entries_is_emptied_then_removed() -> None:
+    code = _remove_path_force_code()
+    steps = [
+        "& cmd.exe @rmdirArgs 2>$null",
+        "$unlinkExit = $LASTEXITCODE",
+        "if ($unlinkExit -eq 0) { return }",
+        'if ($unlinkExit -ne 145) { throw "unlinking $path failed',
+        "Remove-PathForce $child.FullName",
+        "$env:KIROCREW_MAKE_UNLINK = $path",
+        'Invoke-Step "cmd.exe" $rmdirArgs',
+    ]
+    found = []
+    for step in steps:
+        found.append(code.find(step, found[-1] + 1 if found else 0))
+    assert -1 not in found, f"Remove-PathForce is missing a step: {dict(zip(steps, found))}"
+
+
 def _shells() -> list[str]:
     found = []
     for name in ("powershell", "pwsh"):

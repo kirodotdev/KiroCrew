@@ -472,7 +472,7 @@ function Remove-PathForce($path) {
     $item = Get-Item -LiteralPath $path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         if ($item.PSIsContainer) {
-            # rmdir without /s removes the reparse point itself and never its
+            # rmdir without /s removes a link or junction itself and never its
             # target. Not $item.Delete(): ConstrainedLanguage mode (a WDAC or
             # AppLocker script policy) refuses methods on non-core types, and
             # Remove-Item on a junction fails under Windows PowerShell 5.1.
@@ -482,9 +482,25 @@ function Remove-PathForce($path) {
             # Legacy passing hands the quotes to cmd as written; PowerShell 7's
             # Standard mode would escape them as \" (5.1 ignores the variable).
             $PSNativeCommandArgumentPassing = 'Legacy'
+            $rmdirArgs = @("/d", "/v:off", "/c", "rmdir", '"%KIROCREW_MAKE_UNLINK%"')
+            $env:KIROCREW_MAKE_UNLINK = $path
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                & cmd.exe @rmdirArgs 2>$null
+                $unlinkExit = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prev
+                Remove-Item Env:KIROCREW_MAKE_UNLINK -ErrorAction SilentlyContinue
+            }
+            if ($unlinkExit -eq 0) { return }
+            if ($unlinkExit -ne 145) { throw "unlinking $path failed (exit $unlinkExit)" }
+            foreach ($child in @(Get-ChildItem -LiteralPath $path -Force)) {
+                Remove-PathForce $child.FullName
+            }
             $env:KIROCREW_MAKE_UNLINK = $path
             try {
-                Invoke-Step "cmd.exe" @("/d", "/v:off", "/c", "rmdir", '"%KIROCREW_MAKE_UNLINK%"') "unlinking $path"
+                Invoke-Step "cmd.exe" $rmdirArgs "removing $path"
             } finally {
                 Remove-Item Env:KIROCREW_MAKE_UNLINK -ErrorAction SilentlyContinue
             }
