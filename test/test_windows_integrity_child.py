@@ -66,9 +66,49 @@ SYSTEM_CALLER = pytest.mark.skipif(
 )
 
 
+APP_CONTAINER_OPT_IN = "KIROCREW_APPCONTAINER_TESTS"
+
+
+def _app_container_cases_opted_in():
+    return os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get(APP_CONTAINER_OPT_IN) == "1"
+
+
 def _skip_a_blocked_app_container(kind):
-    if kind == "appcontainer" and (blocked := wic.appcontainer_blocked()):
+    if kind != "appcontainer":
+        return
+    if not _app_container_cases_opted_in():
+        pytest.skip(
+            f"creates an AppContainer profile in the caller's account; set {APP_CONTAINER_OPT_IN}=1"
+        )
+    if blocked := wic.appcontainer_blocked():
         pytest.skip(blocked)
+
+
+@pytest.mark.parametrize(
+    ("github_actions", "opt_in", "checked"),
+    [(None, None, False), ("false", "0", False), ("true", None, True), (None, "1", True)],
+)
+def test_an_app_container_case_checks_its_host_only_when_opted_in(
+    monkeypatch, github_actions, opt_in, checked
+):
+    for name, value in (("GITHUB_ACTIONS", github_actions), (APP_CONTAINER_OPT_IN, opt_in)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    calls = []
+    monkeypatch.setattr(wic, "appcontainer_blocked", lambda: calls.append(1) or "blocked here")
+
+    with pytest.raises(
+        pytest.skip.Exception, match="blocked here" if checked else APP_CONTAINER_OPT_IN
+    ):
+        _skip_a_blocked_app_container("appcontainer")
+    try:
+        _skip_a_blocked_app_container("low")
+    except pytest.skip.Exception as skipped:
+        pytest.fail(f"a low case skipped: {skipped}")
+
+    assert calls == ([1] if checked else [])
 
 
 @pytest.mark.parametrize(
