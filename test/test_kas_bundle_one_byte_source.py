@@ -170,25 +170,25 @@ def test_the_pins_are_the_checked_pairs():
 #: Engine release -> sha256 of an ``acp-server.js`` it ships with no character above
 #: U+00FF, so the escape is a no-op and no pair exists. 0.66.191 and 0.66.194: every
 #: tarball of both pins ships one such file; a scan found 0 such characters (each
-#: already holds 118,072 ``\uXXXX`` escapes).
+#: already holds 118,072 ``\uXXXX`` escapes). The installer needs no entry for
+#: such a file: ``_store_source_one_byte`` leaves any digest not in
+#: ``_ONE_BYTE_SOURCES`` as shipped, so this map is the only record.
 _SHIPPED_ONE_BYTE_RELEASES = {
     "0.66.191": "29d0d93162c1ba00f3ceea8e82418f36c611ecb69c0902387190495c18c403cc",
     "0.66.194": "1507fd180740e29d790d4ea27692d1cbedd99ac37d134035a820d2ae081225e5",
 }
 
 
-def test_the_shipped_one_byte_sources_are_the_checked_ones():
-    assert kas_bundle._SHIPPED_ONE_BYTE == set(_SHIPPED_ONE_BYTE_RELEASES.values())
+def test_a_shipped_one_byte_release_has_no_pair():
     # A file is either rewritten or already one-byte, never both.
-    assert not kas_bundle._SHIPPED_ONE_BYTE & set(kas_bundle._ONE_BYTE_SOURCES)
+    assert not set(_SHIPPED_ONE_BYTE_RELEASES.values()) & set(kas_bundle._ONE_BYTE_SOURCES)
     assert not set(_SHIPPED_ONE_BYTE_RELEASES) & set(_CHECKED_PAIRS)
 
 
-def test_a_shipped_one_byte_source_is_left_as_shipped(tmp_path, monkeypatch):
+def test_a_one_byte_source_is_left_as_shipped(tmp_path):
     text = _engine_like().encode("ascii", "backslashreplace").decode("ascii")
     assert not kas_bundle._WIDE_CHAR_RE.search(text)
     assert _escaped(text) == text.encode("utf-8")  # the escape is a no-op
-    monkeypatch.setattr(kas_bundle, "_SHIPPED_ONE_BYTE", frozenset({_sha(text.encode("utf-8"))}))
     path = _source(tmp_path, text)
     before = path.stat()
     assert kas_bundle._store_source_one_byte(path, tmp_path / "no-node") is False

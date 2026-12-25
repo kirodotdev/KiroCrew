@@ -725,19 +725,6 @@ _ONE_BYTE_SOURCES: dict[str, str] = {
     ),
 }
 
-#: sha256 of a shipped ``acp-server.js`` that already has no character above U+00FF,
-#: so V8 holds it one byte per character as shipped and the escape would change
-#: nothing. Such a file has no pair and is left as shipped, like any unknown file;
-#: the set records that a pinned release was checked and needs no rewrite.
-_SHIPPED_ONE_BYTE: frozenset[str] = frozenset(
-    {
-        # KAS 0.66.191: 0 characters above U+00FF (the engine escapes them itself).
-        "29d0d93162c1ba00f3ceea8e82418f36c611ecb69c0902387190495c18c403cc",
-        # KAS 0.66.194: 0 characters above U+00FF.
-        "1507fd180740e29d790d4ea27692d1cbedd99ac37d134035a820d2ae081225e5",
-    }
-)
-
 #: ``node --check`` of the 18 M-character 0.66.157 source takes about 1 s.
 _NODE_CHECK_TIMEOUT_SECS = 120
 
