@@ -119,6 +119,17 @@ class TestEntryGrammar:
     def test_anything_that_could_leave_the_data_dir_is_refused(self, entry):
         assert credential_masks.entry_error(entry) is not None
 
+    @pytest.mark.parametrize("entry", ["nul", "con.json", "aux .json", "tokens/COM1.txt", "lpt9/"])
+    def test_windows_refuses_a_device_name_without_dropping_its_mask(self, monkeypatch, entry):
+        monkeypatch.setattr(credential_masks.platform_compat, "IS_WINDOWS", False)
+        assert credential_masks.device_name_errors([entry]) == []
+        monkeypatch.setattr(credential_masks.platform_compat, "IS_WINDOWS", True)
+        assert credential_masks.device_name_errors([entry]) == [
+            "credentialMasks[0] must not use a Windows device name"
+        ]
+        assert credential_masks.declaration_errors([entry]) == []
+        assert credential_masks.valid_entries([entry]) == (entry,)
+
     def test_a_declaration_must_be_a_bounded_list(self):
         assert credential_masks.declaration_errors(None) == []
         assert credential_masks.declaration_errors("secrets.json")
@@ -152,6 +163,16 @@ class TestManifest:
         assert manifest.validate() == []
         assert manifest.to_dict()["credentialMasks"] == ["secrets.json"]
         assert "credentialMasks" not in manifest.extra
+
+    def test_windows_refuses_a_device_name_in_either_declaration(self, monkeypatch):
+        monkeypatch.setattr(credential_masks.platform_compat, "IS_WINDOWS", True)
+        manifest = self._manifest(credentialMasks=["nul"], agentReadOnlyDirs=["con"])
+        errors = manifest.validate()
+        assert "credentialMasks[0] must not use a Windows device name" in errors
+        assert "agentReadOnlyDirs[0] must not use a Windows device name" in errors
+        assert manifest.credentialMasks == ["nul"]
+        assert credential_masks.declaration_errors(["nul."])
+        assert credential_masks.device_name_errors(["nul."]) == []
 
     def test_an_escaping_entry_refuses_the_manifest(self):
         manifest = self._manifest(credentialMasks=["../other/data/secrets.json"])

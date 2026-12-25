@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import os
 import re
+import stat
 import threading
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import pinned_fs
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 from kiro_crew.dashboard.handlers.prompts_caller_gates import (
     _deny_non_owner_prompt_write,
@@ -325,7 +327,7 @@ async def api_prompts_create(request: web.Request) -> web.Response:
             {"error": "content exceeds size limit", "code": "content_too_large"}, status=413
         )
     safe_name = re.sub(r"[^a-z0-9\-]", "-", raw_name.lower()).strip("-")
-    if not safe_name:
+    if not safe_name or (_IS_WINDOWS and safe_name in WINDOWS_DEVICE_STEMS):
         _refuse(op, "bad_request", "invalid_name", name=raw_name)
         return web.json_response(
             {"error": "invalid prompt name", "code": "invalid_name"}, status=400
@@ -368,6 +370,8 @@ async def api_prompts_create(request: web.Request) -> web.Response:
                     # re-resolves the name, and only this pair proves the entry
                     # still is the file this call created.
                     st = os.fstat(f.fileno())
+                    if not stat.S_ISREG(st.st_mode):
+                        return "invalid_name"
                     created_ident = (st.st_dev, st.st_ino)
                     f.write(content)
             except FileExistsError:
@@ -604,6 +608,11 @@ async def api_prompts_create(request: web.Request) -> web.Response:
         _refuse(op, "blocked", "linked_prompt_root", scope=scope)
         return web.json_response(
             {"error": "prompt directory is a link", "code": "linked_prompt_root"}, status=403
+        )
+    if err == "invalid_name":
+        _refuse(op, "bad_request", "invalid_name", name=safe_name, scope=scope)
+        return web.json_response(
+            {"error": "invalid prompt name", "code": "invalid_name"}, status=400
         )
     if err == "path_too_long":
         # A request-shape refusal, answered and audited like the name bound's.

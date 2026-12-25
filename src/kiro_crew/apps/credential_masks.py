@@ -113,8 +113,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -266,6 +268,22 @@ def _overlap_error(entries: list[str]) -> str | None:
             if path == directory or path.startswith(directory + ENTRY_SEPARATOR):
                 return f"{entry!r} is at or beneath the directory entry {directory + '/'!r}"
     return None
+
+
+def device_name_errors(value: object, *, kind: DeclarationKind = CREDENTIAL_MASKS) -> list[str]:
+    """On Windows, an error for each *kind* entry with a segment naming a device."""
+    if not platform_compat.IS_WINDOWS or not isinstance(value, list):
+        return []
+    return [
+        f"{kind.key}[{index}] must not use a Windows device name"
+        for index, entry in enumerate(value)
+        if isinstance(entry, str)
+        and entry_error(entry, kind=kind) is None
+        and any(
+            segment.split(".", 1)[0].rstrip(" ").casefold() in WINDOWS_DEVICE_STEMS
+            for segment in entry.split(ENTRY_SEPARATOR)
+        )
+    ]
 
 
 def declaration_errors(value: object, *, kind: DeclarationKind = CREDENTIAL_MASKS) -> list[str]:
