@@ -2585,6 +2585,7 @@
         "browser_preview_off": "이 게이트웨이에서 앱 브라우저 접근이 꺼져 있어 아직 아무 효과가 없습니다. 설정 > 개발자 > 기능 미리 보기에서 켤 수 있습니다.",
         "host_api_heading": "이 앱은 앱 밖의 {{productName}} 기능도 사용할 수 있습니다",
         "host_api_chat": "에이전트와 자체 채팅을 시작하고 그 채팅에 메시지를 보낼 수 있습니다.",
+        "host_api_hosts_attach": "이미 가지고 있는 머신을 SSH로 연결하도록 요청하고, 그 머신의 사용자로 그곳에서 포드를 실행할 수 있습니다.",
         "host_api_paths": "호출하는 경로",
         "host_api_one_segment": "경로 중간의 * 는 그중 아무 한 부분(예: 작업 하나의 ID)을 뜻합니다.",
         "webhook_source_heading": "이 앱은 외부 서비스의 요청도 받습니다",

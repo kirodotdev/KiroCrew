@@ -34,7 +34,17 @@ FAKE_POD_TOKEN = "fake-lane-token-0123456789abcdef"
 #: The stub ``kirocrew``: the ``pod`` verbs the host job runs, on one HTTP server per pod.
 _STUB = r'''
 import json, os, signal, subprocess, sys, time, urllib.request
-STATE = os.path.join(os.path.expanduser("~"), ".stub-pods")
+HOME = os.path.expanduser("~")
+# Where the real tools write, each from its own variable or else under HOME.
+STATE = os.environ.get("KIROCREW_POD_ROOT") or os.path.join(HOME, ".kirocrew-pods")
+WRITES = (
+    os.environ.get("npm_config_cache") or os.path.join(HOME, ".npm"),
+    os.environ.get("PIP_CACHE_DIR")
+    or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache"), "pip"),
+    os.path.join(os.environ.get("KIROCREW_HOME") or os.path.join(HOME, ".kiro", "crew"), "pods"),
+    os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "kiro-desktop"),
+    os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "kiro"),
+)
 SERVER = """
 import http.server, json, sys
 class H(http.server.BaseHTTPRequestHandler):
@@ -64,8 +74,15 @@ def health(port):
 def out(value):
     print(json.dumps(value))
 args = sys.argv[1:]
+if args == ["--version"]:
+    print("kirocrew 0.0.0-stub")
+    sys.exit(0)
 if args[:1] != ["pod"]:
     sys.exit(2)
+if "--help" in args:
+    print("usage: kirocrew pod up NAME --checkout DIR --provision --json --no-token --sign-in MODE")
+    print("verbs: up status url api token down logs restart --expect-checkout")
+    sys.exit(0)
 verb, name = args[1], (args[2] if len(args) > 2 else "")
 os.makedirs(STATE, exist_ok=True)
 if name == "--help":
@@ -83,6 +100,18 @@ if "--expect-checkout" in args:
         sys.exit(1)
 if verb == "up":
     import socket
+    for folder in WRITES:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, name + ".written"), "w") as fh:
+            fh.write("x")
+    with open(os.path.join(HOME, ".kirocrew-last-pod"), "w") as fh:
+        fh.write(name)
+    sign_in = "key" if os.environ.get("KIRO_API_KEY") else "none"
+    # ``--sign-in none`` is the pod CLI's signed-out mode: no key reaches the pod.
+    if "--sign-in" in args and args[args.index("--sign-in") + 1] == "none":
+        sign_in = "none"
+    with open(os.path.join(STATE, name + ".sign-in"), "w") as fh:
+        fh.write(sign_in)
     probe = socket.socket(); probe.bind(("127.0.0.1", 0)); port = probe.getsockname()[1]; probe.close()
     proc = subprocess.Popen([sys.executable, "-c", SERVER, str(port), name],
                             start_new_session=True, stdin=subprocess.DEVNULL,
@@ -135,10 +164,20 @@ class FakeHost:
     def __init__(self, root: Path, public_bare: Path, *urls: str) -> None:
         self.root = root
         self.home = root / "home"
+        #: More of the host user's own environment (a sign-in the machine itself has).
+        self.extra_env: dict[str, str] = {}
         bin_dir = self.home / ".local" / "bin"
         bin_dir.mkdir(parents=True)
         stub = bin_dir / "kirocrew"
         stub.write_text(f"#!{sys.executable}\n{_STUB}", encoding="utf-8")
+        # What the capability probe looks for in the stub's interpreter: the pod runners.
+        site = root / "stub-site" / "kiro_crew" / "pod"
+        site.mkdir(parents=True)
+        for init in (site.parent / "__init__.py", site / "__init__.py"):
+            init.write_text("", encoding="utf-8")
+        for runner in ("unit", "launchd", "detached"):
+            (site / f"{runner}.py").write_text("", encoding="utf-8")
+        self.site = root / "stub-site"
         stub.chmod(0o755)
         # The preflight needs a Node.js at the dashboard's floor whatever the test computer
         # has on its fixed PATH: one that says it is, and passes anything else on.
@@ -161,14 +200,18 @@ class FakeHost:
     def env(self) -> dict[str, str]:
         return {
             "HOME": str(self.home),
+            "KCHP_LOGIN_PATH": "",
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "KIROCREW_POD_BACKEND": "detached",
             "LANG": "C.UTF-8",
+            "PYTHONPATH": str(self.site),
+            **self.extra_env,
         }
 
     def stop_all(self) -> None:
         """End every process the host started (the pods' servers, a job left running)."""
-        for state in (self.home / ".stub-pods").glob("*.json"):
+        pod_roots = (self.home / ".kirocrew-pods", self.home / "kirocrew-host-pods" / "pod-homes")
+        for state in (s for root in pod_roots for s in root.glob("*.json")):
             _kill_group(state)
         for proc_file in (self.home / "kirocrew-host-pods" / "pods").glob("*/*.proc.json"):
             _kill_group(proc_file)
@@ -251,9 +294,11 @@ def _pipe(src: socket.socket, dst: socket.socket) -> None:
 class FakeLaneTransport:
     """``PodTransport`` to a :class:`FakeHost`; *forwards* ``False`` makes it run-only."""
 
-    def __init__(self, host: FakeHost, *, forwards: bool = True) -> None:
+    def __init__(self, host: FakeHost, *, forwards: bool = True, prefix: str = "") -> None:
         self.host = host
         self.forwards = forwards
+        #: Prepended to every script, as a lane's own prefix is (the attach lane's).
+        self.prefix = prefix
         self.scripts: list[str] = []
         self.relays: list[_Relay] = []
 
@@ -261,7 +306,7 @@ class FakeLaneTransport:
         self.scripts.append(script)
         try:
             done = subprocess.run(
-                ["sh", "-c", script],
+                ["sh", "-c", self.prefix + script],
                 env=self.host.env(),
                 cwd=str(self.host.home),
                 stdin=subprocess.DEVNULL,

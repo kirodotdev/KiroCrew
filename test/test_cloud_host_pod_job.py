@@ -60,7 +60,9 @@ class _Commands:
         handler = answer if callable(answer) else (lambda _argv, a=answer: a)
         self.rules.insert(0, (prefix, handler))
 
-    def __call__(self, argv: list, *, timeout: float = 600, cwd: str = "") -> Any:
+    def __call__(
+        self, argv: list, *, timeout: float = 600, cwd: str = "", pod: bool = False
+    ) -> Any:
         argv = [str(a) for a in argv]
         self.calls.append(argv)
         for prefix, handler in self.rules:
@@ -152,6 +154,21 @@ def test_start_never_starts_the_unit_without_lingering(host) -> None:
     with pytest.raises(job_mod.JobError):
         job_mod.start([POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
     assert not host.ran("systemd-run")
+
+
+def test_a_unit_on_an_attached_host_carries_the_attach_controls(host, monkeypatch) -> None:
+    """The user manager's environment has no ``KCHP_CONFINE``: the unit gets it by name."""
+    from kiro_crew.cloud import host_pod_job_env as job_env
+
+    monkeypatch.setenv(job_env.CONFINE_ENV, "1")
+    monkeypatch.setenv(job_env.SUDO_ENV, "no")
+    monkeypatch.setenv("KIRO_API_KEY", "not-for-the-unit")
+    job_mod.systemd_run("kchp-" + POD, 60, ["run", POD])
+    argv = next(c for c in host.calls if c[0] == "systemd-run")
+    assert "--setenv=%s=1" % job_env.CONFINE_ENV in argv
+    assert "--setenv=%s=no" % job_env.SUDO_ENV in argv
+    assert any(a.startswith("--setenv=%s=" % job_env.LOGIN_PATH_ENV) for a in argv)
+    assert not any("KIRO_API_KEY" in a for a in argv)
 
 
 def _unit(
@@ -1202,7 +1219,7 @@ def _record_job(monkeypatch, order: list) -> None:
     monkeypatch.setattr(job_mod, "receive", lambda *_a: "")
     monkeypatch.setattr(job_mod, "fetch", lambda *_a: order.append("fetch") or "repo")
     monkeypatch.setattr(job_mod, "checkout", lambda *_a: order.append("checkout") or "tree")
-    monkeypatch.setattr(job_mod, "must", lambda *_a, **_k: order.append("up") or "{}")
+    monkeypatch.setattr(job_mod, "up_pod", lambda *_a: order.append("up") or "{}")
 
 
 def test_a_first_up_stops_no_pod_of_that_name(host, monkeypatch) -> None:
@@ -1478,6 +1495,8 @@ def test_a_status_read_never_stops_the_job_of_a_pod_named_like_its_answer(
 ) -> None:
     """``demo-answer-48123`` is a pod name; its ``up`` runs as ``kchp-demo-answer-48123``.
     A status read of ``demo`` that draws port 48123 starts its own job beside it."""
+    # Its units are systemd units (`systemctl show` above): pin the backend it reads.
+    monkeypatch.setattr(job_mod, "backend", lambda: "systemd")
     host.on(("loginctl", "show-user"), (0, "Linger=yes\n", ""))
     host.on(("systemctl", "--user", "show", "kchp-demo-answer-48123"), _show(True))
     host.on(("systemctl", "--user", "show", "kchp-demo.answer-48123"), _show(False))
@@ -1581,89 +1600,21 @@ def test_a_checkout_that_switches_branch_during_the_build_still_ships_its_commit
     assert (tree / "g.txt").read_text(encoding="utf-8") == "new file\n"
 
 
-# ── an up that retries, a stop that fails, a host's kirocrew ──
-
-
-def _serving_pod(host: _Commands, monkeypatch: pytest.MonkeyPatch, head: str) -> list:
-    """This job's worktree on *head*, its pod up and pinned to it; returns the launches."""
-    tree = Path(job_mod.ROOT) / "wt" / POD
-    tree.mkdir(parents=True)
-    git = shutil.which("git") or "git"
-    host.on((git, "-C", str(tree), "rev-parse"), (0, head + "\n", ""))
-    pod = {"status": "up", "port": 6123, "health": 200, "pin": "pinned", "checkout": str(tree)}
-    host.on((job_mod.kirocrew(), "pod", "status"), (0, json.dumps(pod), ""))
-    launched: list = []
-    monkeypatch.setattr(job_mod, "launch", lambda *a: launched.append(a))
-    monkeypatch.setattr(job_mod, "kept", lambda _c: [])
-    return launched
-
-
-def test_a_retry_of_the_serving_commit_after_a_failed_up_leaves_its_pod(host, monkeypatch) -> None:
-    """A failed up of B leaves its phase while A still serves: an up of A leaves A running."""
-    monkeypatch.setattr(job_mod, "prepare", lambda: None)
-    serving = "a" * 40
-    launched = _serving_pod(host, monkeypatch, serving)
-    job_mod.write_state(POD, phase="failed", commit="b" * 40, error="no_bundle: x")
-    answer = job_mod.start([POD, serving, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
-    assert answer["outcome"] == "already_running" and launched == []
-    assert not host.ran(job_mod.kirocrew(), "pod", "down")
-    state = job_mod.read_state(POD)
-    assert (state["phase"], state["commit"], state["error"]) == ("up", serving, "")
-
-
-def test_an_unreadable_pod_status_refuses_the_start(host, monkeypatch) -> None:
-    monkeypatch.setattr(job_mod, "prepare", lambda: None)
-    serving = "a" * 40
-    launched = _serving_pod(host, monkeypatch, serving)
-    host.on((job_mod.kirocrew(), "pod", "status"), (1, "", "pod status: timed out"))
-    job_mod.write_state(POD, phase="up", commit=serving)
-    with pytest.raises(job_mod.JobError) as caught:
-        job_mod.start([POD, serving, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
-    assert caught.value.code == "status_failed" and launched == []
-
-
-def test_a_worktree_on_another_commit_is_not_already_running(host, monkeypatch) -> None:
-    monkeypatch.setattr(job_mod, "prepare", lambda: None)
-    launched = _serving_pod(host, monkeypatch, "a" * 40)
-    job_mod.write_state(POD, phase="up", commit="a" * 40)
-    answer = job_mod.start([POD, "c" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
-    assert answer["outcome"] == "rebuilding" and len(launched) == 1
-
-
-def test_a_rebuilds_stop_runs_inside_the_fetching_phase(host, monkeypatch) -> None:
-    """A status poll during the old pod's stop judges it by the fetching budget."""
+def test_a_rebuild_stops_its_pod_with_the_driver_its_up_chose(host, monkeypatch, tmp_path) -> None:
+    """A pod a bootstrapped driver started is stopped by that driver, not the installed one."""
     (Path(job_mod.ROOT) / "wt" / POD).mkdir(parents=True)
-    job_mod.write_state(POD, phase="starting", commit="a" * 40)
-    _record_job(monkeypatch, [])
-    seen: list = []
-    monkeypatch.setattr(
-        job_mod, "stop_own", lambda *_a, **_k: seen.append(job_mod.read_state(POD)["phase"])
-    )
-    job_mod.run_job([POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
-    assert seen == ["fetching"]
-
-
-def test_claimed_bases_are_checked_once_each(monkeypatch) -> None:
-    calls: list = []
-    monkeypatch.setattr(job_mod, "mode_present", lambda _g, _r, c: calls.append(c) or True)
-    commits = [f"{i:040x}" for i in range(1, 9)]
-    assert job_mod.claimed_missing(",".join(commits)) == ([], [])
-    assert sorted(calls) == commits
-
-
-def test_kirocrew_is_found_where_the_remote_mint_looks(tmp_path, monkeypatch) -> None:
-    from kiro_crew.instances.token_mint import REMOTE_BIN_CANDIDATES
-
-    assert [p.replace("~/", "$HOME/", 1) for p in job_mod.KIROCREW_CANDIDATES] == list(
-        REMOTE_BIN_CANDIDATES
-    )
-    launcher = tmp_path / ".kirocrew-app" / ".venv" / "bin" / "kirocrew"
-    launcher.parent.mkdir(parents=True)
-    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
-    launcher.chmod(0o755)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    assert job_mod.kirocrew() == str(launcher)
+    chosen = tmp_path / "venv" / "bin" / "kirocrew"
+    chosen.parent.mkdir(parents=True)
+    chosen.write_text("#!/bin/sh\n", encoding="utf-8")
+    chosen.chmod(0o755)
+    job_mod.write_state(POD, driver_bin=str(chosen))
+    order: list = []
+    _record_job(monkeypatch, order)
+    host.on((str(chosen), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
+    job_mod.run_job(_job_args())
+    assert host.ran(str(chosen), "pod", "down")
+    assert not host.ran(job_mod.kirocrew(), "pod", "down")
+    assert order == ["lock", "fetch", "checkout", "unlock", "up"]
 
 
 def test_without_proc_the_start_comes_from_ps(tmp_path, monkeypatch) -> None:

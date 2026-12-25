@@ -188,6 +188,7 @@ GET /api/guide/agent/actions
 GET /api/guide/agent/language
 GET /api/guide/agent/status
 GET /api/hooks/agent/status
+GET /api/hosts/attached
 GET /api/knowledge/agent-scope
 GET /api/knowledge/embedding/status
 GET /api/knowledge/entities
@@ -494,6 +495,9 @@ POST /api/guide/agent/cancel
 POST /api/guide/agent/observe
 POST /api/guide/agent/start
 POST /api/hooks/agent
+POST /api/hosts/attached
+POST /api/hosts/attached/{job_id}/check
+POST /api/hosts/attached/{job_id}/detach
 POST /api/instances/{id}/crew-turn
 POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document

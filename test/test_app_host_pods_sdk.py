@@ -488,11 +488,15 @@ def test_the_script_runs_the_fixed_job_with_quoted_arguments() -> None:
     last = text.strip().splitlines()[-1]
     assert shlex.split(last)[3:] == ["api", POD, "GET", "/api/sessions?limit=5&x=1"]
     assert "'/api/sessions?limit=5&x=1'" in last
-    packed = re.search(r"echo (\S+) \| base64 -d \| gunzip", text)
-    assert packed is not None
-    source = gzip.decompress(base64.b64decode(packed.group(1)))
-    assert source == Path(job_mod.__file__).read_bytes()
-    assert "import kiro_crew" not in source.decode() and "from kiro_crew" not in source.decode()
+    packed = dict(
+        (name, data)
+        for data, name in re.findall(r'echo (\S+) \| \$B64D \| gunzip > "\$T/([a-z_]+\.py)"', text)
+    )
+    assert sorted(packed) == sorted(hps.JOB_FILES)
+    for name, data in packed.items():
+        source = gzip.decompress(base64.b64decode(data))
+        assert source == Path(job_mod.__file__).with_name(name).read_bytes()
+        assert "import kiro_crew" not in source.decode() and "from kiro_crew" not in source.decode()
 
 
 # ── up: the bundle, and no secret in a parameter ──
@@ -1049,7 +1053,8 @@ def test_the_host_view_and_limits_name_the_pods(granted, rows, host, state) -> N
     assert _run(_sdk(state).status(job.id))["pods"] == [POD]
     assert hosts.host_view(job)["pods"] == [POD]
     assert hosts.host_view(job)["pods_offered"] == {"send": True, "open": True}
-    (lane,) = _run(_sdk(state).providers())
+    lane, attach = _run(_sdk(state).providers())
+    assert attach["id"] == "ssh_attach" and attach["bills"] is False
     sizes = _run(_sdk(state).limits())["sizes"]
     assert lane == {
         "id": "aws_ec2",
@@ -1061,8 +1066,12 @@ def test_the_host_view_and_limits_name_the_pods(granted, rows, host, state) -> N
         "bills": True,
         "sizes": sizes,
         "default_size": sizes[0],
+        "attach": False,
+        "removal": "delete",
         "profile": {"kind": "aws_profile"},
+        "api_key_sign_in": True,
     }
+    assert attach["attach"] and attach["removal"] == "detach" and attach["sizes"] == []
     job.provider_id = "aws_fargate"
     assert hosts.host_view(job)["pods_offered"] is False
 
@@ -1505,7 +1514,7 @@ def test_both_paths_send_the_pod_a_get_for_either_read(
         return subprocess.CompletedProcess(argv, 0, json.dumps({"status": 200, "body": "{}"}), "")
 
     monkeypatch.setattr(job_mod, "run", _run_pod)
-    monkeypatch.setattr(job_mod, "kirocrew", lambda: "/opt/kirocrew")
+    monkeypatch.setattr(job_mod, "pod_bin", lambda _name: "/opt/kirocrew")
     assert job_mod.api(POD, method, "/api/health")["status"] == 200
     tree = os.path.join(job_mod.ROOT, "wt", POD)
     assert pod_argv == [

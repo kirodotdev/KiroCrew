@@ -51,7 +51,6 @@ _MANAGED_MACHINE_PATHS = (
 _LISTED_RAW_VALUES = {
     ("apps/builtins/auto_improvement/backend/deps.py", "binary"): "gh or glab",
     ("browser_harness/helper_worker.py", "_FOLDER_INPUT_FLAG"): "a JavaScript property name",
-    ("cloud/host_pod_scripts.py", "host_python.NO_PYTHON_EXIT"): "an exit status number",
     ("cloud/login.py", "_LOGIN_PID_PATH"): "a $KC_LOGIN_DIR path, always inside double quotes",
     ("cloud/login.py", "_login_dir_guard()"): "a shell snippet, not a path",
     ("dashboard/chat_turn/slash_commands.py", "shown or workflow_ref"): "a /workflow argument",

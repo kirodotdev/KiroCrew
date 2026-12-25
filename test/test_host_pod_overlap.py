@@ -243,6 +243,13 @@ def test_a_kept_commit_the_gateway_asked_about_is_named_back(world, monkeypatch)
 # ── 3. an up of the commit a pod already runs ──
 
 
+def _pinned_here(name: str) -> dict:
+    """The pin fields ``pod status --json`` prints for the job's own pod *name*."""
+    tree = os.path.join(job_mod.ROOT, "wt", name)
+    os.makedirs(tree, exist_ok=True)
+    return {"pin": "pinned", "checkout": tree}
+
+
 def _pod_up(
     monkeypatch: pytest.MonkeyPatch, world: dict[str, Any], key: str, status: str = "up"
 ) -> None:
@@ -327,3 +334,57 @@ def test_a_taken_receiver_port_is_refused_port_busy_before_a_job_starts(
             job_mod.start(args)
     assert caught.value.code == "port_busy"
     assert not (tmp_path / "kirocrew-host-pods" / "pods" / "pod-a" / "state.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("then", "now", "code"),
+    [("boot-1", "boot-2", "host_restarted"), ("boot-1", "boot-1", "pod_stopped")],
+)
+def test_a_pod_down_since_up_reads_failed_and_says_whether_the_host_restarted(
+    tmp_path, monkeypatch, then, now, code
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
+    monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "kirocrew-host-pods"))
+    monkeypatch.setattr(job_mod, "pod_bin", lambda _name: "/bin/true")
+    ours = _pinned_here("pod-a")
+    monkeypatch.setattr(
+        job_mod, "pod_json", lambda *a, **k: {"status": "down", "port": 0, "health": 0, **ours}
+    )
+    monkeypatch.setattr(job_mod, "boot_id", lambda: now)
+    job_mod.write_state("pod-a", phase="up", commit="a" * 40, boot_id=then)
+    seen = job_mod.status("pod-a")
+    assert seen["phase"] == "failed" and seen["error"].startswith(code + ":")
+    assert seen["pod"]["status"] == "down"
+    assert job_mod.status("pod-a")["phase"] == "failed"
+
+
+def test_a_pod_down_for_a_moment_reads_up_again_once_healthy(tmp_path, monkeypatch) -> None:
+    """``pod status`` reads ``down`` during a unit's restart backoff or a ``restart``."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
+    monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "kirocrew-host-pods"))
+    monkeypatch.setattr(job_mod, "pod_bin", lambda _name: "/bin/true")
+    ours = _pinned_here("pod-a")
+    seen = {"status": "down", "port": 0, "health": 0, **ours}
+    monkeypatch.setattr(job_mod, "pod_json", lambda *a, **k: dict(seen))
+    monkeypatch.setattr(job_mod, "boot_id", lambda: "boot-1")
+    job_mod.write_state("pod-a", phase="up", commit="a" * 40, boot_id="boot-1")
+    assert job_mod.status("pod-a")["phase"] == "failed"
+    seen.update(status="up", health=200)
+    assert job_mod.status("pod-a")["phase"] == "up"
+    assert job_mod.read_state("pod-a")["phase"] == "up"
+
+
+def test_a_running_pod_still_reads_up(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
+    monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "kirocrew-host-pods"))
+    monkeypatch.setattr(job_mod, "pod_bin", lambda _name: "/bin/true")
+    ours = _pinned_here("pod-a")
+    monkeypatch.setattr(
+        job_mod, "pod_json", lambda *a, **k: {"status": "up", "health": 200, **ours}
+    )
+    job_mod.write_state("pod-a", phase="up", commit="a" * 40, boot_id="b")
+    assert job_mod.status("pod-a")["phase"] == "up"
+    assert job_mod.boot_id() == "" or len(job_mod.boot_id()) >= 8

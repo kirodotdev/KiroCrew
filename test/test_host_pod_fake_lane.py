@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -71,7 +73,10 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     seed.mkdir()
     _git(seed, "init", "-q", "-b", "main")
     (seed / "README.md").write_text("public\n", encoding="utf-8")
-    _git(seed, "add", "README.md")
+    # The module whose boot applies ``--sign-in``, which an attached host requires.
+    (seed / "src" / "kiro_crew" / "pod").mkdir(parents=True)
+    (seed / "src" / "kiro_crew" / "pod" / "sign_in.py").write_text("", encoding="utf-8")
+    _git(seed, "add", "README.md", "src")
     _git(seed, "commit", "-q", "-m", "public")
     public = tmp_path / "public.git"
     _git(tmp_path, "clone", "-q", "--bare", str(seed), str(public))
@@ -198,7 +203,11 @@ def test_providers_and_the_host_say_what_each_lane_offers(world, tmp_path) -> No
     state = _state(tmp_path, FakeLaneEngine(FakeLaneTransport(world.host)))
     sdk = hosts.AppHostsSDK(APP, http_app={"state": state})
     rows = {r["id"]: r["pods"] for r in _run(sdk.providers())}
-    assert rows == {"aws_ec2": {"send": True, "open": True}, LANE: {"send": True, "open": True}}
+    assert rows == {
+        "aws_ec2": {"send": True, "open": True},
+        LANE: {"send": True, "open": True},
+        "ssh_attach": {"send": True, "open": True},
+    }
     assert _run(sdk.status(state.job_id))["pods_offered"] == {"send": True, "open": True}
     world.lanes["parts"] = ("run",)
     assert {r["id"]: r["pods"] for r in _run(sdk.providers())}[LANE] == {
@@ -318,3 +327,183 @@ def test_an_up_of_the_running_commit_leaves_the_pod_running(world, tmp_path) -> 
     after = _run(sdk.pod(jid, "status", POD))
     assert after["phase"] == "up" and after["port"] == before["port"] and after["health"] == 200
     assert _run(sdk.pod(jid, "down", POD))["outcome"] == "reclaimed"
+
+
+def _outside(home: Path) -> dict[str, bytes]:
+    """Every file and folder under *home* outside the host pods folder, with its bytes."""
+    seen: dict[str, bytes] = {}
+    for path in sorted(home.rglob("*")):
+        rel = path.relative_to(home).as_posix()
+        if rel == "kirocrew-host-pods" or rel.startswith("kirocrew-host-pods/"):
+            continue
+        seen[rel] = path.read_bytes() if path.is_file() and not path.is_symlink() else b"<dir>"
+    return seen
+
+
+def test_an_attached_host_keeps_everything_in_the_folder_and_clean_leaves_it_as_it_was(
+    world, tmp_path
+) -> None:
+    """A pod's home, caches, XDG folders and pods folder all go under the host pods folder,
+    so after an up, a down and the cleaning detach's script the home is byte-equal."""
+    from kiro_crew.cloud import host_pod_scripts as hps
+    from kiro_crew.cloud.ssh_pod_transport import SshPodTransport
+
+    home = world.host.home
+    before = _outside(home)
+    transport = FakeLaneTransport(world.host, prefix=SshPodTransport.SCRIPT_PREFIX)
+    state = _state(tmp_path, FakeLaneEngine(transport))
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": state})
+    jid = state.job_id
+    _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
+    wait_until(lambda: _phase(sdk, jid) in ("up", "failed"), timeout=default_timeout())
+    assert _phase(sdk, jid) == "up"
+    folder = home / "kirocrew-host-pods"
+    assert (folder / "cache" / "npm" / f"{POD}.written").is_file()
+    assert (folder / "cache" / "pip" / f"{POD}.written").is_file()
+    assert (folder / "home" / ".kirocrew-last-pod").is_file()
+    assert _outside(home) == before
+    assert _run(sdk.pod(jid, "down", POD))["outcome"] == "reclaimed"
+    cleaned = transport.run(hps.CLEAN_SCRIPT, timeout_secs=default_timeout())
+    assert '"ok": true' in cleaned.stdout
+    assert not folder.exists() and _outside(home) == before
+
+
+def test_a_launched_host_is_not_confined(world, tmp_path) -> None:
+    """The control for the test above: without the attach lane's prefix the same stub writes
+    into the home, so the test above sees the confinement, not a stub that writes nothing."""
+    transport = FakeLaneTransport(world.host)
+    state = _state(tmp_path, FakeLaneEngine(transport))
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": state})
+    jid = state.job_id
+    _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
+    wait_until(lambda: _phase(sdk, jid) in ("up", "failed"), timeout=default_timeout())
+    assert (world.host.home / ".npm" / f"{POD}.written").is_file()
+    assert _run(sdk.pod(jid, "down", POD))["outcome"] == "reclaimed"
+
+
+def test_the_clean_script_removes_the_pod_units_and_nothing_else(tmp_path) -> None:
+    from kiro_crew.cloud import host_pod_scripts as hps
+
+    home = tmp_path / "home"
+    units = home / ".config" / "systemd" / "user"
+    (units / "kchp-pod@fix.service.d").mkdir(parents=True)
+    (units / "kchp-pod@fix.service.d" / "50-kirocrew-pod.conf").write_text("x", encoding="utf-8")
+    (units / "kchp-pod@.service").write_text("x", encoding="utf-8")
+    (units / "kirocrew-pod@.service").write_text("the owner's own", encoding="utf-8")
+    (home / "kirocrew-host-pods").mkdir()
+    done = subprocess.run(
+        ["sh", "-c", hps.CLEAN_SCRIPT],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert '"ok": true' in done.stdout
+    assert sorted(p.name for p in units.iterdir()) == ["kirocrew-pod@.service"]
+
+
+def test_the_clean_keeps_the_owners_own_override_beside_the_pods_drop_in(tmp_path) -> None:
+    from kiro_crew.cloud import host_pod_scripts as hps
+
+    home = tmp_path / "home"
+    dropins = home / ".config" / "systemd" / "user" / "kchp-pod@fix.service.d"
+    dropins.mkdir(parents=True)
+    (dropins / "50-kirocrew-pod.conf").write_text("x", encoding="utf-8")
+    (dropins / "override.conf").write_text("the owner's own", encoding="utf-8")
+    done = subprocess.run(
+        ["sh", "-c", hps.CLEAN_SCRIPT],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert '"ok": true' in done.stdout
+    assert sorted(p.name for p in dropins.iterdir()) == ["override.conf"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root removes files from a read-only folder")
+def test_a_unit_file_the_clean_cannot_remove_fails_it_and_keeps_the_folder(tmp_path) -> None:
+    from kiro_crew.cloud import host_pod_scripts as hps
+
+    home = tmp_path / "home"
+    units = home / ".config" / "systemd" / "user"
+    units.mkdir(parents=True)
+    (units / "kchp-pod@.service").write_text("x", encoding="utf-8")
+    (home / "kirocrew-host-pods").mkdir()
+    units.chmod(0o555)
+    try:
+        done = subprocess.run(
+            ["sh", "-c", hps.CLEAN_SCRIPT],
+            env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    finally:
+        units.chmod(0o755)
+    assert '"code": "clean_failed"' in done.stdout and '"ok": true' not in done.stdout
+    assert (units / "kchp-pod@.service").exists() and (home / "kirocrew-host-pods").is_dir()
+
+
+def test_an_attached_hosts_pod_never_takes_the_machines_own_sign_in(
+    world, tmp_path, monkeypatch
+) -> None:
+    """The machine's user has a Kiro API key of its own in the environment the job sees. The
+    pod on an attached host starts signed out instead, and the up answer says no key was
+    carried, so the app never reads a sign-in that fell back to the machine's own."""
+    from kiro_crew.apps import host_pods_sdk as hps_sdk
+    from kiro_crew.cloud import attach_engine as ae
+    from kiro_crew.cloud.ssh_pod_transport import SshPodTransport
+    from kiro_crew.testing.synthetic_credentials import synth
+
+    world.host.extra_env["KIRO_API_KEY"] = "ksk_" + synth(40, seed=13)
+    transport = FakeLaneTransport(world.host, prefix=SshPodTransport.SCRIPT_PREFIX)
+    engine = FakeLaneEngine(transport)
+    monkeypatch.setattr(ae, "engine_for_job", lambda _job: engine)
+    state = _state(tmp_path, engine)
+    job = state.cloud_launch_store.get(state.job_id)
+    job.provider_id, job.instance_id = ae.ATTACH_PROVISIONER_ID, ""
+    job.profile = "box.example.test"
+    # The host's pods folder and the id this attachment claimed for it: a down names it.
+    folder = world.host.home / "kirocrew-host-pods"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "folder-id").write_text("f0" * 16, encoding="ascii")
+    job.attach = {
+        "preflight": {"ok": True, "driver": "installed", "missing": [], "folder_id": "f0" * 16},
+        "folder_claimed": "f0" * 16,
+        "user": "u",
+        "hostname": "box.example.test",
+        "resolved_port": 22,
+    }
+    state.cloud_launch_store.save(job)
+    # The owner's ssh configuration still names the attached account.
+    seen = SimpleNamespace(user="u", hostname="box.example.test", port=22)
+    monkeypatch.setattr("kiro_crew.cloud.ssh_pod_transport.read_config", lambda *_a: seen)
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": state})
+    jid = state.job_id
+
+    view = _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
+    assert view["key_delivered"] is False and view["sign_in_code"] == hps_sdk.KEY_NOT_CARRIED
+    assert "never uses this machine's own" in view["sign_in_note"]
+    wait_until(lambda: _phase(sdk, jid) in ("up", "failed"), timeout=default_timeout())
+    assert _phase(sdk, jid) == "up"
+    pod_root = world.host.home / "kirocrew-host-pods" / "pod-homes"
+    assert (pod_root / f"{POD}.sign-in").read_text(encoding="utf-8") == "none"
+    # An up that finds the pod running leaves it and its sign-in: no sign-out is claimed.
+    again = _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
+    assert again["outcome"] == "already_running" and again["key_delivered"] is False
+    assert again["sign_in_note"] == hps_sdk.KEY_NOT_CARRIED_RUNNING_NOTE
+    assert _run(sdk.pod(jid, "down", POD))["outcome"] == "reclaimed"
+
+    # The control: the same host reached as a launched host's lane passes the key on.
+    launched = FakeLaneTransport(world.host)
+    state2 = _state(tmp_path / "second", FakeLaneEngine(launched))
+    sdk2 = hosts.AppHostsSDK(APP, http_app={"state": state2})
+    view2 = _run(sdk2.pod(state2.job_id, "up", POD, checkout=str(world.work), commit=world.head))
+    assert "key_delivered" not in view2
+    wait_until(lambda: _phase(sdk2, state2.job_id) in ("up", "failed"), timeout=default_timeout())
+    assert (world.host.home / ".kirocrew-pods" / f"{POD}.sign-in").read_text() == "key"
+    assert _run(sdk2.pod(state2.job_id, "down", POD))["outcome"] == "reclaimed"

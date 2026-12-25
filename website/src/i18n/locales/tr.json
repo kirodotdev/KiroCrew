@@ -2392,6 +2392,7 @@
         "hidden_sessions_desc": "Kendi özel sohbetleri olarak oluşturduğu sohbetler kenar çubuğunuzda veya Eski oturumlar bölümünde görünmez; bunları uygulamanın sayfasından açın. Diğer sohbetleri uygulamanın altında listelenmeye devam eder. Gizli sohbetlerden gelen onaylar ve sorular size yine ulaşır.",
         "hidden_sessions_heading": "Sohbetleri oturum listenizde yer almaz",
         "host_api_chat": "Ajanla kendi sohbetlerini başlatabilir ve bu sohbetlerde mesaj gönderebilir.",
+        "host_api_hosts_attach": "Zaten sahip olduğunuz bir makineyi SSH ile bağlamanızı isteyebilir ve orada podları o makinenin kullanıcısı olarak çalıştırabilir.",
         "host_api_heading": "Uygulamanın dışında kalan {{productName}} bölümlerini de kullanabilir",
         "host_api_one_segment": "Bir yolun ortasındaki *, yolun herhangi bir tek parçasını (örneğin bir işin kimliğini) temsil eder.",
         "host_api_paths": "Çağırdığı yollar",

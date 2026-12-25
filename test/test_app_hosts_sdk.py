@@ -371,6 +371,11 @@ def test_a_launch_runs_the_owners_launch_stamped_with_the_app_and_an_expiry(
         "tag",
         "instance_id",
         "signin_skipped",
+        "sign_in",
+        "signed_in",
+        "awaiting_owner_signin",
+        "signin_waiting_since",
+        "pod_key_sent",
         "created_at",
         "expires_at",
         "removed_at",
@@ -386,10 +391,14 @@ def test_a_launch_runs_the_owners_launch_stamped_with_the_app_and_an_expiry(
         "error",
         "pods",
         "pods_offered",
+        "can_run_pods",
+        "removal",
+        "attach",
     }
+    assert host["removal"] == "delete" and host["attach"] is False
     [row] = rows
     assert row["operation"] == "hosts.launch" and row["outcome"] == "allowed"
-    assert row["resources"] == f"job={job.id} provider=aws_ec2 size=light"
+    assert row["resources"] == f"job={job.id} provider=aws_ec2 size=light sign_in=skip"
     assert PROFILE not in json.dumps(row)
 
 
@@ -405,7 +414,7 @@ def test_the_providers_leave_out_a_lane_that_asks_for_a_confirmation(
     monkeypatch.setattr(
         "kiro_crew.platform.provisioner_listing.offered_provisioners", lambda: lanes
     )
-    assert [p["id"] for p in _run(_sdk(state).providers())] == ["aws_ec2"]
+    assert [p["id"] for p in _run(_sdk(state).providers())] == ["aws_ec2", "ssh_attach"]
     assert _refused(_launch(state, provider_id="aws_fargate")) == hosts.UNKNOWN_PROVIDER
     assert _refused(_launch(state, provider_id="kiro_managed_env")) == hosts.UNKNOWN_PROVIDER
     monkeypatch.setattr(hc.sys, "platform", "win32")
@@ -469,6 +478,10 @@ def test_the_limits_come_from_the_owners_config(granted, rows, state, tmp_path) 
         "lifetime_hours": 2,
         "sizes": ["light", "light-x86"],
         "live": 0,
+        "has_saved_key": False,
+        "has_saved_pod_key": False,
+        "max_attached_per_app": 3,
+        "attached": 0,
         "max_pods_per_host": 3,
         "max_bundle_bytes": 64 * 1024 * 1024,
         "max_pod_phase_secs": 1800,
@@ -936,12 +949,25 @@ def test_providers_say_profile_is_an_aws_profile_on_every_lane(
     )
     aws_profile = {"kind": "aws_profile"}
     answer = _run(_sdk(state).providers())
-    # The lane rows also carry the lane row keys (``hosts_sdk.lane_row``); this test is
-    # about ``profile``.
-    picked = ("id", "kind", "label", "profile")
-    assert [{k: row[k] for k in picked} for row in answer] == [
-        {"id": "aws_ec2", "kind": "aws_ec2", "label": "EC2", "profile": aws_profile},
-        {"id": "other", "kind": "other", "label": "other", "profile": aws_profile},
+    # The lane rows also carry the lane row keys (``hosts_sdk.lane_row``) and core's own
+    # attach lane comes last; this test is about ``profile`` and ``api_key_sign_in``.
+    assert answer[-1]["id"] == "ssh_attach"
+    picked = ("id", "kind", "label", "profile", "api_key_sign_in")
+    assert [{k: row[k] for k in picked} for row in answer[:-1]] == [
+        {
+            "id": "aws_ec2",
+            "kind": "aws_ec2",
+            "label": "EC2",
+            "profile": aws_profile,
+            "api_key_sign_in": False,
+        },
+        {
+            "id": "other",
+            "kind": "other",
+            "label": "other",
+            "profile": aws_profile,
+            "api_key_sign_in": False,
+        },
     ]
 
 
@@ -950,7 +976,8 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
     rows.clear()
     answer = _run(_sdk(state).overview())
     assert set(answer) == {"providers", "limits", "hosts"}
-    # The merged shapes: the lane row with its profile, and the pod limits.
+    # The merged shapes: the lane row with its profile and key flag, the pod limits and
+    # the saved-key flags.
     assert set(answer["providers"][0]) == {
         "id",
         "kind",
@@ -961,16 +988,23 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
         "bills",
         "sizes",
         "default_size",
+        "attach",
+        "removal",
         "profile",
+        "api_key_sign_in",
     }
     assert set(answer["limits"]) == {
         "max_live_per_app",
         "lifetime_hours",
         "sizes",
         "live",
+        "max_attached_per_app",
+        "attached",
         "max_pods_per_host",
         "max_bundle_bytes",
         "max_pod_phase_secs",
+        "has_saved_key",
+        "has_saved_pod_key",
     }
     assert answer["providers"] == _run(_sdk(state).providers())
     assert answer["limits"] == _run(_sdk(state).limits())
@@ -978,7 +1012,9 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
     assert [h["job_id"] for h in answer["hosts"]] == [host["job_id"]]
     first = rows[0]
     assert (first["operation"], first["outcome"]) == ("hosts.overview", "allowed")
-    assert first["resources"] == "providers=1 hosts=1"
+    assert (
+        first["resources"] == "providers=2 hosts=1"
+    )  # the built-in lane and core's own attach lane
     assert [r["operation"] for r in rows] == [
         "hosts.overview",
         "hosts.providers",
@@ -1612,6 +1648,15 @@ def test_a_malformed_section_keeps_a_key_it_does_not_define() -> None:
     fail_closed_app_hosts(data)
     assert data["app_hosts"]["max_live_per_ap"] == 0
     assert data["app_hosts"]["lifetime_hours"] == 1
+
+
+@pytest.mark.parametrize("section", [{"max_attached_per_app": "zero"}, "x"])
+def test_a_malformed_attach_limit_reads_as_no_attachments(section) -> None:
+    from kiro_crew.config.sections_app_hosts import fail_closed_app_hosts
+
+    data = {"app_hosts": section}
+    fail_closed_app_hosts(data)
+    assert data["app_hosts"]["max_attached_per_app"] == 0
 
 
 def test_one_record_that_cannot_be_retired_does_not_stop_the_sweep(

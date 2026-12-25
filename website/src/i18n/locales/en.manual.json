@@ -1340,6 +1340,7 @@
         "browser_preview_off": "App browser access is off on this gateway, so these do nothing yet. Turn it on in Settings > Developer > Feature previews.",
         "host_api_heading": "It can also use parts of {{productName}} outside the app",
         "host_api_chat": "It can start its own chats with the agent and send messages in them.",
+        "host_api_hosts_attach": "It can ask you to attach a machine you already have over SSH, and run pods there as that machine's user.",
         "host_api_paths": "Paths it calls",
         "host_api_one_segment": "A * in the middle of a path stands for any one part of it, such as one job's ID.",
         "webhook_source_heading": "This app also accepts requests from outside services",
