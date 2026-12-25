@@ -54,10 +54,12 @@ def _emulate_ntfs_case_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
         if Path(old_path).name.casefold() != Path(new_path).name.casefold():
             return False
         try:
-            new_st = os.lstat(new_path)
+            os.lstat(new_path)
         except OSError:
             return False
-        return not git_coord._is_link(new_st)
+        # On NTFS both spellings resolve to the same entry, link or not: a
+        # case-only rename of a tracked symlink pairs the same way.
+        return True
 
     monkeypatch.setattr(git_coord, "_same_disk_entry", same_disk_entry)
 
@@ -570,11 +572,120 @@ class TestGitCoordNtfsNames:
         await git_coord.finalize(run)
 
     @pytest.mark.asyncio
+    async def test_case_only_rename_in_a_sha256_repository_stages_both_writes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A SHA-256 repository spells object IDs with 64 hex digits, so the
+        # zero object ID of the removal record must be 64 wide too: a
+        # 40-digit ID is a fatal index error that aborts the whole step commit.
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        await _git(repo, "init", "-q", "-b", "main", "--object-format=sha256")
+        await _git(repo, "config", "user.email", "t@example.invalid")
+        await _git(repo, "config", "user.name", "t")
+        await _git(repo, "config", "core.ignorecase", "true")
+        (repo / "README.md").write_text("x", encoding="utf-8")
+        await _git(repo, "add", "-A")
+        await _git(repo, "commit", "-q", "-m", "base")
+        head = (await _git(repo, "rev-parse", "HEAD")).strip()
+        assert len(head) == 64
+        run = Project(spec_path="", spec_content="", task_id="sha256_rename", work_dir=str(repo))
+        await git_coord.init_workspace(run)
+        worktree = Path(run.work_dir)
+        (worktree / "README.md").rename(worktree / "readme.md")
+        _emulate_ntfs_case_lookup(monkeypatch)
+        real_git = git_coord._git
+        calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
+
+        async def recording_git(work_dir: str, *args: str, **kwargs: object) -> str:
+            calls.append((args, kwargs))
+            return await real_git(work_dir, *args, **kwargs)
+
+        monkeypatch.setattr(git_coord, "_git", recording_git)
+        sha = await git_coord.commit_step(run, Task(index=1, title="rename readme", description=""))
+
+        assert sha
+        update_calls = [(args, kw) for args, kw in calls if "update-index" in args]
+        assert [args for args, _kw in update_calls] == [
+            ("--literal-pathspecs", "update-index", "-z", "--index-info")
+        ]
+        payload = update_calls[0][1]["stdin_data"]
+        assert isinstance(payload, bytes)
+        zero_id = b"0" * 64
+        assert payload.startswith(b"0 " + zero_id + b"\tREADME.md\0")
+        assert b"\x00100644 " in payload
+        assert b"0 " + zero_id in payload
+        names = (
+            await _git(Path(run.repo_root), "ls-tree", "-r", "--name-only", run.branch_name)
+        ).splitlines()
+        assert names == ["readme.md"]
+        assert await _git(Path(run.repo_root), "show", f"{run.branch_name}:readme.md") in (
+            "x",
+            "x\n",
+        )
+        await git_coord.finalize(run)
+
+    @pytest.mark.asyncio
+    async def test_case_only_rename_of_a_tracked_symlink_moves_the_link_entry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Renaming a tracked symlink by case must move its index entry too,
+        # keeping mode 120000 and the target blob: a rejected leaf would leave
+        # the old spelling staged and finalize would drop the worktree.
+        run = await _repo(tmp_path, "symlink_case_rename", ignore_case=True)
+        worktree = Path(run.work_dir)
+        target = worktree / "data.txt"
+        target.write_bytes(b"target\n")
+        link = worktree / "Latest"
+        try:
+            link.symlink_to(target)
+        except OSError:
+            pytest.skip("symlinks unavailable on this platform")
+        await _git(worktree, "add", "-A")
+        await _git(worktree, "commit", "-q", "-m", "track symlink")
+        staged = (await _git(worktree, "ls-files", "-s", "--", "Latest")).split()
+        assert staged[0] == "120000"
+        old_blob = staged[1]
+        link.rename(worktree / "latest")
+        _emulate_ntfs_case_lookup(monkeypatch)
+
+        sha = await git_coord.commit_step(run, Task(index=1, title="rename latest", description=""))
+
+        assert sha
+        names = (
+            await _git(Path(run.repo_root), "ls-tree", "-r", "--name-only", run.branch_name)
+        ).splitlines()
+        assert "latest" in names
+        assert "Latest" not in names
+        entries = [
+            line
+            for line in (
+                await _git(Path(run.repo_root), "ls-tree", "-r", run.branch_name)
+            ).splitlines()
+            if line.endswith("latest")
+        ]
+        assert len(entries) == 1
+        mode, _type, blob = entries[0].split("\t", 1)[0].rsplit(" ", 2)
+        assert mode == "120000"
+        assert blob == old_blob
+        target_blob = await _git(Path(run.repo_root), "show", f"{run.branch_name}:data.txt")
+        assert target_blob == "target\n"
+        await git_coord.finalize(run)
+
+    @pytest.mark.asyncio
     async def test_deleted_tracked_path_is_not_paired_with_a_case_variant(
         self, tmp_path: Path
     ) -> None:
-        if os.name == "nt":
-            pytest.skip("NTFS resolves both spellings to the same on-disk entry")
+        # Probe the filesystem instead of guessing from the OS: on a
+        # case-insensitive volume (NTFS, default APFS) both spellings resolve
+        # to the same entry, so the deleted path pairs with the variant.
+        probe = tmp_path / "CaseProbe.txt"
+        probe.write_bytes(b"probe\n")
+        try:
+            if (tmp_path / "caseprobe.txt").exists():
+                pytest.skip("case-insensitive filesystem resolves both spellings")
+        finally:
+            probe.unlink(missing_ok=True)
         run = await _repo(tmp_path, "deleted_not_renamed", ignore_case=True)
         worktree = Path(run.work_dir)
         (worktree / "Config.json").write_bytes(b"tracked\n")
@@ -608,3 +719,24 @@ class TestGitCoordNtfsNames:
         except OSError:
             pytest.skip("hard links unavailable on this platform")
         assert git_coord._same_disk_entry(str(target), str(alias))
+
+    def test_same_disk_entry_accepts_a_case_only_symlink_rename(self, tmp_path: Path) -> None:
+        # Both spellings of one link resolve to the same no-follow stat
+        # identity, so a case-only rename of a tracked symlink pairs.
+        target = tmp_path / "target.txt"
+        target.write_bytes(b"x")
+        link = tmp_path / "Latest"
+        try:
+            link.symlink_to(target)
+        except OSError:
+            pytest.skip("symlinks unavailable on this platform")
+        assert git_coord._same_disk_entry(str(link), str(link))
+        # A second, distinct link is a different entry, not a case variant.
+        other = tmp_path / "latest"
+        try:
+            other.symlink_to(target)
+        except OSError:
+            pytest.skip("symlinks unavailable on this platform")
+        assert not git_coord._same_disk_entry(str(link), str(other))
+        # A regular file and a link are never the same entry.
+        assert not git_coord._same_disk_entry(str(target), str(link))

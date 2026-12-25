@@ -356,13 +356,23 @@ def _same_disk_entry(old_path: str, new_path: str) -> bool:
     On a case-insensitive filesystem the old spelling resolves to the same entry
     as the new one. On a case-sensitive filesystem the old spelling is gone (or
     is a different file), so a deleted tracked path must not be paired with an
-    unrelated case variant on disk. Neither leaf may be a symlink/reparse point.
+    unrelated case variant on disk. A tracked symlink leaf is accepted when
+    both spellings are the same link itself (no-follow stat identity), so a
+    case-only rename of a tracked symlink is not silently dropped. Directory
+    components are never followed through a symlink or reparse point.
     """
     try:
         old_st = os.lstat(old_path)
         new_st = os.lstat(new_path)
     except OSError:
         return False
+    if _is_link(old_st) and _is_link(new_st):
+        # Both spellings name the same link itself: the rename is a case-only
+        # change of the link's own name, not a descent through it. Compare the
+        # no-follow stat identities so a case-insensitive filesystem's two
+        # spellings of one link match, while two distinct links (different
+        # targets) do not.
+        return os.path.samestat(old_st, new_st)
     if _is_link(old_st) or _is_link(new_st):
         return False
     try:
@@ -523,12 +533,15 @@ async def _replace_case_only_renames(run: Project) -> None:
     renames = await asyncio.to_thread(_disk_case_only_renames, run.work_dir, tracked)
     stage0 = await _stage0_entries(run.work_dir, [old for old, _new in renames])
     payload = bytearray()
-    zero_sha = "0" * 40
     for old, new in renames:
         mode_sha = stage0.get(old)
         if mode_sha is None:
             continue
         mode, sha = mode_sha
+        # A SHA-256 repository spells object IDs with 64 hex digits; git's index
+        # format is object-format-agnostic, so the zero ID here must match the
+        # width of the entry's own blob SHA or the whole transaction is refused.
+        zero_sha = "0" * len(sha)
         payload += f"0 {zero_sha}\t".encode("ascii")
         payload += old.encode("utf-8", "surrogateescape") + b"\0"
         payload += f"{mode} {sha}\t".encode("ascii")
