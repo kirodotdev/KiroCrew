@@ -54,6 +54,7 @@ import hmac
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
@@ -92,6 +93,8 @@ OFFER_CHANGED = "offer_changed"
 
 #: Keys :func:`offer_key` in this process only, so a key names nothing outside it.
 _OFFER_KEY_SECRET = os.urandom(32)
+#: The shape of an :func:`offer_key`; anything else is no offer.
+_OFFER_KEY_RE = re.compile(r"[0-9a-f]{32}")
 
 
 class Offer(NamedTuple):
@@ -347,7 +350,9 @@ def adopt(store: TokenStore, offered: Optional[str]) -> str:
     token = read_kiro_cli_sign_in()
     if token is None:
         return NOT_OFFERED
-    if offered is None or not hmac.compare_digest(offer_key(token), offered):
+    if offered is None or not _OFFER_KEY_RE.fullmatch(offered):
+        return OFFER_CHANGED
+    if not hmac.compare_digest(offer_key(token), offered):
         return OFFER_CHANGED
     try:
         if _api_key_signs_in():

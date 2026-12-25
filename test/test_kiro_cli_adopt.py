@@ -470,3 +470,22 @@ def test_an_api_key_sign_in_is_never_displaced(vault, kiro_cli, monkeypatch) -> 
     assert adopt.offer(vault) is None
     assert adopt.adopt(vault, offered) == adopt.ALREADY_SIGNED_IN
     assert vault.holds_no_identity()
+
+
+@pytest.mark.parametrize("offered", ["é" * 32, "\ud800", "A" * 32, "0" * 33])
+def test_an_offer_of_another_shape_is_refused_not_raised(vault, kiro_cli, offered) -> None:
+    kiro_cli()
+
+    assert adopt.adopt(vault, offered) == adopt.OFFER_CHANGED
+    assert vault.holds_no_identity()
+
+
+@pytest.mark.asyncio
+async def test_a_non_ascii_offer_is_a_coded_refusal(route, vault, kiro_cli) -> None:
+    module, rows = route
+    kiro_cli()
+
+    resp = await module.api_kas_login_kiro_cli(_Request("local-app", body={"offer": "é" * 32}))
+
+    assert resp.status == 409 and json.loads(resp.text)["code"] == "offer_changed"
+    assert [(r["outcome"], r["error"]) for r in rows] == [("failed", "offer_changed")]
