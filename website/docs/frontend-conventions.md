@@ -549,7 +549,7 @@ component moved whole, so each one registers its hooks in its BASE order.
 | `SecurityPanelLayers.tsx` | the defense-in-depth layer registry (`FEATURES` and its catalog keys) and its section |
 | `SecurityPanelGovernance.tsx` | the governance-policy viewer, its scope labels and planes, the central-distribution block |
 | `RemoteCrewPanel.tsx` | the panel component: both tabs, every query and mutation, the launch form |
-| `remoteCrewPanelModel.ts` | launch-job predicates, the remembered launch-form keys, the size tiers, the sign-in failure sentences |
+| `remoteCrewPanelModel.ts` | launch-job predicates, the remembered launch-form keys, the size tiers (re-exported from `utils/crewSizeTiers.ts`), the sign-in failure sentences |
 | `RemoteCrewPanelLaunch.tsx` | the setup tab's size, provisioner and prerequisite cards, the launch progress card, the sign-in block |
 | `RemoteCrewPanelCrewRow.tsx` | one crew row (badges, lifecycle actions, inline edit) and the fargate turn-API URL field |
 | `RemoteCrewPanelRestartBanner.tsx` | the "on, but not active yet" banner and its gateway restart button |
@@ -564,7 +564,7 @@ owners keep their own Settings* primitives and settings-search anchors: each `.t
 owner is mapped to its facade's tab in `PANEL_TAB_MAP`
 (`website/scripts/settingsExtract.ts`), so the extractor and the manual-anchor check
 read them where they are. The size tiers `test/test_cloud_sizes_ui_parity.py` pins
-live in `remoteCrewPanelModel.ts`.
+live in `website/src/utils/crewSizeTiers.ts`.
 
 ## Accessibility
 

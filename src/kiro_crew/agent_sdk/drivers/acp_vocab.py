@@ -2,7 +2,8 @@
 
 Stop classes and the stop-reason classifier, the text, reasoning, tool-call,
 tool-call-update, tool-result and turn-complete event kinds, the stop reasons of a turn the backend did not finish, the
-structured-status frame and its wait reasons, the terminal tool-call statuses, the session-start and prompt timeouts, the
+structured-status frame and its wait reasons, the terminal tool-call statuses, what one frame says of a
+tool call and the statuses it can name, the session-start and prompt timeouts, the
 runtime error family a refused session start raises, the
 reasons the handle auto-rejected a sub-agent's permission request, the
 native-child marker and the statuses its card stays open on, the notice a harness reports for the person, the mark a dashboard
@@ -53,11 +54,18 @@ from kiro_crew.acp.raw_sdk_tasks import (
     END_STOPPED,
     NOTICE_KIND_API_RETRY,
     NOTICE_KIND_TASK_ENDED,
+)
+from kiro_crew.acp.raw_sdk_tasks import end_running_agents as end_running_background_agents
+from kiro_crew.acp.raw_sdk_tasks import (
     expect_dashboard_turn,
 )
 from kiro_crew.acp.raw_sdk_tasks import live_card_ids as live_background_card_ids
+from kiro_crew.acp.raw_sdk_tasks import on_agent_end as on_background_agent_end
 from kiro_crew.acp.raw_sdk_tasks import on_cards_lost as on_background_cards_lost
-from kiro_crew.acp.raw_sdk_workflow_cards import BackgroundCardRow
+from kiro_crew.acp.raw_sdk_tasks import (
+    running_agent_ids,
+)
+from kiro_crew.acp.raw_sdk_workflow_cards import AgentCardRow, BackgroundCardRow
 from kiro_crew.acp.session_handle_native_children import (
     AUTO_REJECT_MISSING_SECURITY_CONTEXT,
     AUTO_REJECT_STRANDED_BETWEEN_TURNS,
@@ -71,6 +79,7 @@ from kiro_crew.acp.session_handle_runtime_contract import (
     AcpScopeAdmissionTimeout,
 )
 from kiro_crew.acp.timed_out_continuation import continue_timed_out_calls, timed_out_continuation
+from kiro_crew.acp.tool_call_facts import ACP_TOOL_STATUSES, ToolCallFacts
 from kiro_crew.acp.transport_errors import (
     AcpError,
     AcpProcessDied,
@@ -84,6 +93,7 @@ from kiro_crew.acp.types import (
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_SUBAGENT_LIST,
     LIMIT_STOP_REASONS,
+    PROMPT_ANSWER_EVENTS,
     PROVIDER_LABEL_DEFAULT,
     PROVIDER_LABEL_KAS,
     STATUS_EXTENSION_VERSION,
@@ -108,32 +118,41 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
+    EVENT_ELICITATION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
+    EVENT_TODO_UPDATE,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_FACTS,
     EVENT_TOOL_CALL_UPDATE,
     EVENT_TOOL_RESULT,
 )
 
 __all__ = [
+    "ACP_TOOL_STATUSES",
+    "ToolCallFacts",
     "is_runtime_death",
     "is_sandbox_init_failure",
     "is_user_worded_failure",
     "AUTO_REJECT_MISSING_SECURITY_CONTEXT",
     "AUTO_REJECT_STRANDED_BETWEEN_TURNS",
     "EVENT_COMPLETE",
+    "EVENT_ELICITATION_REQUEST",
     "EVENT_MODEL_FALLBACK",
     "EVENT_STRUCTURED_STATUS",
     "EVENT_SUBAGENT_ACTIVITY",
     "EVENT_SUBAGENT_LIST",
     "EVENT_TEXT_CHUNK",
     "EVENT_THINKING_CHUNK",
+    "EVENT_TODO_UPDATE",
     "EVENT_TOOL_CALL",
+    "EVENT_TOOL_CALL_FACTS",
     "EVENT_TOOL_CALL_UPDATE",
     "EVENT_TOOL_RESULT",
     "LIMIT_STOP_REASONS",
     "NATIVE_CHILD_NOT_RESUMABLE",
     "NATIVE_CHILD_RUNNING_STATUSES",
+    "PROMPT_ANSWER_EVENTS",
     "PROVIDER_LABEL_DEFAULT",
     "PROVIDER_LABEL_KAS",
     "STATUS_EXTENSION_VERSION",
@@ -191,18 +210,25 @@ __all__ = [
     "SEVERITY_WARNING",
     "title_ends_sentence",
     # Claude Code's background work (``acp/raw_sdk_tasks.py``): the kinds of the two
-    # notices it makes, how a task ended, the row type of a Workflow agent's card, the
+    # notices it makes, how a task ended, the row types of an Agent's card (which also says
+    # whether it works now) and of a Workflow agent's, the
     # mark that has a dashboard turn's stream draw them, the cards the harness still
-    # runs, and the watch that says when the client lost them.
+    # runs (a Workflow agent's, a background Agent's), and the watches that say when the
+    # client lost them and when such an Agent ended between turns, and the mark that a
+    # lost session took its Agents with it.
+    "AgentCardRow",
     "BackgroundCardRow",
     "END_COMPLETED",
     "END_FAILED",
     "END_STOPPED",
     "NOTICE_KIND_API_RETRY",
     "NOTICE_KIND_TASK_ENDED",
+    "end_running_background_agents",
     "expect_dashboard_turn",
     "live_background_card_ids",
+    "on_background_agent_end",
     "on_background_cards_lost",
+    "running_agent_ids",
     # A call whose own silence timer ended the turn, handed back to the model on
     # the same session (``acp/timed_out_continuation.py``) by a surface with no
     # tool-stall recovery queue of its own.

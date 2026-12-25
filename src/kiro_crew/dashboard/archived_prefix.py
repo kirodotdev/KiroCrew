@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kiro_crew.dashboard import prompt_above
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
@@ -62,6 +62,239 @@ def count(conv_log: ConversationLog | None, key: str) -> int | None:
     return None if any(later != 0 for later in counts) else first
 
 
+def is_opener_row(row: dict[str, Any]) -> bool:
+    """Whether *row* is a prompt that opened a turn: not a steer, which joined a running one."""
+    if row.get("role") != "user" or not prompt_above.is_prompt_row(row):
+        return False
+    meta = row.get("meta")
+    return not (isinstance(meta, dict) and meta.get("steer"))
+
+
+class RequestMarks(NamedTuple):
+    """What a run of rows, read newest first, says of the request a Continue goes on with.
+
+    Read down to the prompt that opened the turn, or through all of them without one.
+    """
+
+    #: A prompt or a steer in them is a Dashboard card's.
+    card: bool = False
+    #: Whether the turn took no chat mode: the newest row that says so answers, else that
+    #: prompt's author. ``None`` when nothing in them says.
+    outside: bool | None = None
+    #: The answer of the newest row of the crew's own (a loop's, a cron delivery's) that
+    #: has one.
+    crew: bool | None = None
+    #: The prompt that opened the turn is among them.
+    opened: bool = False
+    #: That prompt was not found and may lie further up than was read.
+    unknown: bool = False
+    #: A prompt or a steer in them is an app's that may not run again on this session.
+    app: bool = False
+
+    def above(self, older: RequestMarks) -> RequestMarks:
+        """These, completed from the marks of the rows before them."""
+        if self.opened:
+            return self
+        return RequestMarks(
+            self.card or older.card,
+            older.outside if self.outside is None else self.outside,
+            older.crew if self.crew is None else self.crew,
+            older.opened,
+            older.unknown,
+            self.app or older.app,
+        )
+
+    def is_card(self) -> bool:
+        """Whether the request takes a card's limits: also when it cannot be found, unless
+        the crew's own row opened the turn and says that it took the chat's mode."""
+        return self.card or (self.unknown and self.crew is not False)
+
+    def is_outside(self) -> bool:
+        """Whether the request takes an outside one's limits: also when nothing says."""
+        return self.unknown if self.outside is None else self.outside
+
+
+def request_marks(rows: Iterable[dict[str, Any]], owner_id: str, slot: Any) -> RequestMarks:
+    """:class:`RequestMarks` of *rows* of *slot*, newest first. Reads no further than it needs."""
+    from kiro_crew.dashboard import outside_text
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refused
+
+    card = app = False
+    outside: bool | None = None
+    crew: bool | None = None
+    for row in rows:
+        user = row.get("role") == "user"
+        if outside is None or (crew is None and not user):
+            said = outside_text._said(row)
+            outside = said if outside is None else outside
+            crew = said if crew is None and not user else crew
+        if not user:
+            continue
+        meta = row.get("meta")
+        card = card or (isinstance(meta, dict) and meta.get(CARD_ORIGIN_META_KEY) is True)
+        app = app or app_row_replay_refused(slot, row)
+        if is_opener_row(row):
+            if outside is None:
+                outside = outside_text._another_persons_row(row, owner_id)
+            return RequestMarks(card, outside, crew, opened=True, app=app)
+    return RequestMarks(card, outside, crew, app=app)
+
+
+async def continued_request_marks(
+    conv_log: ConversationLog | None, slot: Any, owner_id: str
+) -> tuple[RequestMarks, bool]:
+    """The marks of the request a Continue of *slot* goes on with, and whether its older rows
+    could not be read. The window answers alone when it holds the prompt that opened the turn."""
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.restored_rows import chained_older
+
+    marks = request_marks(reversed(slot.messages), owner_id, slot)
+    # Not only with a count: an archive that could not be read on load counts no row.
+    if marks.opened:
+        return marks, False
+    if conv_log is None:
+        unread = bool(slot._disk_older_count or slot._disk_older_durable_count)
+        return marks._replace(unknown=unread), unread
+    try:
+        older = await asyncio.to_thread(
+            older_request_marks,
+            conv_log,
+            slot_history_key(slot),
+            chained_older(slot),
+            owner_id,
+            slot,
+            dict(slot._disk_tab_files),
+        )
+    except Exception:
+        logger.warning("continue: older rows of %s unread", slot.key, exc_info=True)
+        return marks._replace(unknown=True), True
+    return marks.above(older), False
+
+
+def older_request_marks(
+    conv_log: ConversationLog,
+    key: str,
+    before: int,
+    owner_id: str,
+    slot: Any,
+    files: Mapping[tuple[str, str], bool],
+) -> RequestMarks:
+    """The marks of the rows before a Continue's window, down to the prompt that opened its turn.
+
+    The window starts at *key*'s chained live row *before* and holds no such prompt. A tab
+    with no archive is read from its live rows, as far as ``PROMPT_ABOVE_SCAN_ROWS``; any
+    other by :func:`_marks_before`. BLOCKING. Raises when the rows cannot be read as far
+    as the answer, or when one of the tab's noted *files* is gone
+    (``restored_rows.note_files``): a prompt found may then not be the one asked for. The
+    caller takes every limit.
+    """
+    from kiro_crew.dashboard import restored_rows
+    from kiro_crew.history_archive_tail import live_or_archived, lost_archive
+
+    def live() -> RequestMarks:
+        marks = _live_marks_before(conv_log, key, before, owner_id, slot)
+        if lost_archive(conv_log, key, chained=True):
+            return archived()  # none is left on disk, and the live rows are not the whole chat
+        return marks
+
+    def archived() -> RequestMarks:
+        return _marks_before(conv_log, key, before, owner_id, slot)
+
+    marks = live_or_archived(conv_log, key, live, archived, chained=True)
+    # Asked last, for a file that goes meanwhile.
+    if restored_rows.file_gone(conv_log, key, files):
+        raise OSError(f"a file of the tab of {key} is gone")
+    return marks
+
+
+class _KeptPages:
+    """The pages *conv_log* reads for a prompt scan, their rows kept newest first."""
+
+    def __init__(self, conv_log: ConversationLog) -> None:
+        self._conv_log = conv_log
+        self.rows: list[dict[str, Any]] = []
+
+    def read_messages_chained_page(self, key: str, **page_args: Any) -> TranscriptPage:
+        page = self._conv_log.read_messages_chained_page(key, **page_args)
+        self.rows.extend(reversed(page.messages))
+        return page
+
+
+def _live_marks_before(
+    conv_log: ConversationLog, key: str, before: int, owner_id: str, slot: Any
+) -> RequestMarks:
+    """:func:`older_request_marks` for a tab with no archive.
+
+    The rows between the window and the prompt count too: the crew's own row that woke
+    the chat, and a steer, which only joined the turn. BLOCKING.
+    """
+    from kiro_crew.dashboard import card_send
+
+    # One read serves both: the card lookup's own pages hold the rows down to the prompt.
+    pages = _KeptPages(conv_log)
+    card = card_send.older_request_is_card(cast("ConversationLog", pages), key, before)
+    marks = request_marks(pages.rows, owner_id, slot)
+    end = before - len(pages.rows)
+    stop = max(0, before - prompt_above.PROMPT_ABOVE_SCAN_ROWS)
+    while not marks.opened and end > stop:
+        pages = _KeptPages(conv_log)
+        found = prompt_above.newest_durable_prompt_before(
+            cast("ConversationLog", pages), key, end, budget=end - stop
+        )
+        rows = pages.rows or ([found[1]] if found else [])
+        if not rows:
+            break
+        marks = marks.above(request_marks(rows, owner_id, slot))
+        end -= len(rows)
+    return marks._replace(card=marks.card or card is True, unknown=not marks.opened and stop > 0)
+
+
+def _marks_before(
+    conv_log: ConversationLog, key: str, before: int, owner_id: str, slot: Any
+) -> RequestMarks:
+    """:func:`older_request_marks` for a tab with an archive.
+
+    One walk in transcript order: each file's live rows, then its archive, then the
+    file before it, and never past a gap. An archived prompt between the window's own
+    rows counts too. BLOCKING. Raises ``OSError`` when the archive breaks before the
+    prompt that opened the turn is found, or when the files keep changing under the read.
+    """
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+    from kiro_crew.history_archive_tail import newest_first, other_role
+    from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY
+
+    user = frozenset({"user"})
+    says = tuple(f'"{name}"'.encode() for name in (OUTSIDE_TEXT_META_KEY, CHANNEL_ORIGIN_META_KEY))
+
+    def silent(raw: bytes) -> bool:
+        return other_role(raw, user) and not any(name in raw for name in says)
+
+    def state() -> list[Any]:
+        keys = conv_log.chained_keys(key) or [key]
+        return [(k, conv_log._read_projection._file_stamp(conv_log._path(k))) for k in keys]
+
+    for _attempt in range(3):
+        # *before* and the total it is taken from hold for one state of the files.
+        at = state()
+        total = conv_log.read_messages_chained_page(key, limit=0).total
+        marks, whole = newest_first(
+            conv_log,
+            key,
+            lambda rows: request_marks(rows, owner_id, slot),
+            chained=True,
+            skip=silent,
+            pass_live=total - before,
+            all_recorded=True,
+        )
+        if state() != at:
+            continue
+        if not (marks.opened or whole):
+            raise OSError(f"archived rows of {key} could not be read")
+        return marks._replace(unknown=not marks.opened)
+    raise OSError(f"the transcript of {key} kept changing")
+
+
 async def live_offset(
     conv_log: ConversationLog | None,
     slot: Any,
@@ -70,6 +303,7 @@ async def live_offset(
     page: list[dict],
     *,
     window_may_predate_rotation: bool,
+    generation: int | None = None,
 ) -> int:
     """How far a resume page's cursor, counted in *slot*'s live rows, sits short of the corpus.
 
@@ -80,22 +314,48 @@ async def live_offset(
     live positions (``_disk_older_count`` plus the window), and *page* the rows
     it returns.
 
-    :func:`count` answers it while its record vouches and the window was loaded
-    after the newest rotation. A window that may predate one
-    (*window_may_predate_rotation*: an open slot keeps the ``_disk_older_count``
-    it loaded with) or a count the record does not vouch for is placed in the
-    corpus slot detail's full reader serves. 0 for a chat that never rotated,
-    for a chain whose later member rotated (:func:`_corpus_offset`), and when
-    the archive cannot be read: a resume does not fail for a derived count.
+    :func:`count` answers it while its record vouches and the window's count was taken
+    on the file's current rotation generation (*generation*, read with the
+    ``_disk_older_count`` the caller built *live_total* from): a rotation since then,
+    one that lands while a resume loads included, counted rows that *live_total*
+    counts too. Any other window, or a count the record does not vouch for, is placed
+    in the corpus slot detail's full reader serves. An open slot
+    (*window_may_predate_rotation*) of several files is always placed there, since
+    another file of its tab may have rotated since it loaded. 0 for a chat that never
+    rotated, and when the archive cannot be read: a resume does not fail for a
+    derived count.
     """
     try:
         archived = await asyncio.to_thread(count, conv_log, key)
-        if archived == 0 or (archived is not None and not window_may_predate_rotation):
+        if archived == 0:
+            return archived
+        # The window is current when the count the caller read was re-based on the
+        # file's own rotation generation (a save re-bases it after every rotation
+        # it sees). The slot's own fields are not read here: a save may re-base
+        # them after the caller built its cursor from the older count.
+        if archived is not None and await asyncio.to_thread(
+            _window_current, conv_log, key, generation, window_may_predate_rotation
+        ):
             return archived
         return await _corpus_offset(conv_log, slot, key, live_total, page)
     except Exception:
         logger.warning("rotated-archive count failed for %s", key, exc_info=True)
         return 0
+
+
+def _window_current(
+    conv_log: ConversationLog | None, key: str, generation: int | None, opened_before: bool
+) -> bool:
+    """Whether a count taken on rotation *generation* is current for *key*'s file.
+
+    A slot *opened_before* must be a chat of one file: :func:`count` reads the first
+    chain member's archive, which another member's generation does not cover.
+    """
+    if conv_log is None or generation is None:
+        return False
+    if opened_before and len(conv_log.chained_keys(key) or [key]) != 1:
+        return False
+    return conv_log.rotation_generation(key) == generation
 
 
 async def _corpus_offset(
@@ -110,11 +370,11 @@ async def _corpus_offset(
     window but not in that corpus, so a page row of that kind moves the page's
     first row one place older than its live position says.
     """
-    # shortcut: a chain member after the first that rotated puts its archive
-    # between live rows, so the window's live rows are not one block of the
-    # corpus and no flat offset places them; that chain keeps the live-row
-    # cursor. Upgrade by building such a resume page from the corpus itself.
-    if conv_log is None or await asyncio.to_thread(conv_log.chain_mid_rotation, key):
+    # A tab of several files holds to this too, whichever of them rotated: a window
+    # loaded since starts after the last archived row (``restored_rows.window_start``),
+    # and a rotation under an open window moves its rows into the corpus's archived
+    # part in place.
+    if conv_log is None:
         return 0
     from kiro_crew.dashboard.chat_handlers import (
         _UNOWED_WINDOW_ROLES,
@@ -179,7 +439,12 @@ def window_starts_on_disk(
 
 
 async def settle(
-    conv_log: ConversationLog, key: str, page: Page, archived: int | None
+    conv_log: ConversationLog,
+    key: str,
+    page: Page,
+    archived: int | None,
+    *,
+    total_only: bool = False,
 ) -> Page | None:
     """*page*, read from the live chain, at its place after *archived* rows; or ``None``.
 
@@ -190,7 +455,9 @@ async def settle(
     The page's prompt scan is finished here, in live-chain positions. ``None``
     as well when the page starts at the first live row (it may be short of rows
     the archive holds) or the scan ran out of live rows with budget left (the
-    full reader's goes on into the archive).
+    full reader's goes on into the archive). With *total_only* the caller serves
+    none of the page's rows, so a page at the first live row stands too: one row
+    larger than the rotation budget can be the whole live file.
     """
     if await asyncio.to_thread(count, conv_log, key) != archived:
         return None
@@ -204,12 +471,72 @@ async def settle(
             if prompt_above.needs_disk(plan)
             else plan[0]
         )
-    if start == 0 or (
+    if (start == 0 and not total_only) or (
         plan is not None and found is None and start < prompt_above.PROMPT_ABOVE_SCAN_ROWS
     ):
         return None
     placed = found and (found[0] + archived, found[1])
     return rows, total + archived, True, start + archived, plan and (placed, 0, 0)
+
+
+#: Rows :func:`archive_page` reads at a time while it looks for the prompt above a page.
+_PROMPT_CHUNK_ROWS = 200
+
+
+def in_archive(archived: int | None, before: int | None) -> bool:
+    """Whether a page ending at *before* holds only archived rows, so :func:`archive_page` serves it."""
+    return bool(archived) and before is not None and 0 < before <= (archived or 0)
+
+
+async def archive_page(
+    conv_log: ConversationLog,
+    key: str,
+    newest: Page,
+    archived: int | None,
+    *,
+    before: int,
+    limit: int,
+    with_prompt: bool,
+) -> Page | None:
+    """The page of *limit* rows ending at *before*, read from the archive itself; or ``None``.
+
+    *newest* is the chat's newest page as :func:`settle` placed it, read only for
+    the corpus total, which counts the live rows and the unsaved tail the archive
+    does not hold. Only the page's rows (and, *with_prompt*, the rows the prompt
+    scan reads above it) are read, so a page deep in a long chat costs what a
+    page of the live file costs. ``None`` sends the caller to the full reader:
+    the record does not vouch for the archive, or a rotation landed under the read.
+    """
+    from kiro_crew.history_archive_rows import read_rotated_range
+
+    start = max(0, before - limit)
+    scan = with_prompt and start > 0
+
+    def _read() -> tuple[list[dict], prompt_above.Found | None] | None:
+        # The archived rows are the first chain member's (``count`` vouches for that).
+        live = conv_log._path((conv_log.chained_keys(key) or [key])[0])
+        rows = read_rotated_range(conv_log._dir, live, start, before)
+        if rows is None:
+            return None
+        # Newest first, a chunk at a time, as the full reader's scan reads them:
+        # a prompt is usually a few rows up, and a chunk costs what a page does.
+        found: prompt_above.Found | None = None
+        end = start if scan else 0
+        stop = max(0, start - prompt_above.PROMPT_ABOVE_SCAN_ROWS)
+        while found is None and end > stop:
+            first = max(stop, end - _PROMPT_CHUNK_ROWS)
+            above = read_rotated_range(conv_log._dir, live, first, end)
+            if above is None:
+                return None
+            found = prompt_above.newest_prompt_in(above, first, budget=len(above))
+            end = first
+        return rows, found
+
+    got = await asyncio.to_thread(_read)
+    if got is None or await asyncio.to_thread(count, conv_log, key) != archived:
+        return None
+    rows, found = got
+    return rows, newest[1], start > 0, start, (found, 0, 0) if scan else None
 
 
 def page_reader(conv_log: ConversationLog | None) -> CorpusPages | None:

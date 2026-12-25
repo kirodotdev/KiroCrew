@@ -10,7 +10,7 @@ When an app's executable surfaces are **admitted** and enabled, its in-process b
 
 - Arbitrary `import`, filesystem, and network access
 - Access to anything in the gateway process's memory (including resolved credentials)
-- Manifest `setup` lifecycle scripts run via `/bin/bash -c` (OS-sandbox-wrapped, but
+- Manifest `setup` lifecycle scripts run via the system `bash -c` (OS-sandbox-wrapped, but
   the script body comes from the app's `app.json`)
 
 The `AppContext` capability permissions (`permissions.cron`,

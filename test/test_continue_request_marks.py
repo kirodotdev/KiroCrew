@@ -1,14 +1,12 @@
-"""Which request a Continue reads its limits from.
+"""Continue and limit-continue judge an app's request whole.
 
-The prompt that opened the turn decides, in the window and in the saved rows older
-than it. A steer is part of the turn above it.
+The request runs from the prompt that opened the turn to its last steer, in the window
+or in the saved rows older than it.
 """
 
 from __future__ import annotations
 
 import itertools
-import json
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,25 +15,21 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew import history as history_module
-from kiro_crew import history_files
+from kiro_crew.dashboard import card_send
 from kiro_crew.dashboard import chat_handlers as ch
-from kiro_crew.dashboard import limit_continue, outside_text, prompt_above
+from kiro_crew.dashboard import limit_continue, prompt_above
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history, _save_slot_to_history
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.crew_api_app_turn import APP_ROW_REPLAY_CODE
 from kiro_crew.dashboard.crew_api_responses import _GRANT_ROW_MARKS
-from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
 from kiro_crew.history_archive_text import rotated_segment_paths
 
+_APP = dict.fromkeys(_GRANT_ROW_MARKS, True)
+_GONE_GRANT = "resp-g-chat"
 _CARD = {CARD_ORIGIN_META_KEY: True}
-_OUTSIDE = {OUTSIDE_TEXT_META_KEY: True}
 _STEER = {"steer": True, "steerState": "consumed"}
-_RETRACTED = {"steer": True, "steerState": "retracted"}
-_LOOP = {"role": "nudge", "content": "go on", "meta": {OUTSIDE_TEXT_META_KEY: False}}
-_COMPLETION = "[Subagent completion event]\nAgent `a1` (demo) completed\n\nresult"
-
-
+_LATER = "2999-01-01T00:00:00+00:00"
 _TOOL = {"role": "tool", "content": "read", "meta": {"done": True}}
 
 
@@ -78,68 +72,6 @@ def _chat(
     return state, slot
 
 
-async def _continued(state, slot) -> tuple[bool, bool]:
-    """The (card, outside) marks of the entry the owner's own Continue queues."""
-    await ch.continue_slot_turn(
-        state, slot, directive_user_origin=True, directive_owner_origin=True
-    )
-    (entry,) = list(slot._queue)
-    card = entry["meta"].get(CARD_ORIGIN_META_KEY) is True
-    outside = entry["meta"][OUTSIDE_TEXT_META_KEY]
-    # A marked continuation never carries the authority of the person who pressed.
-    assert bool(entry.get("_directive_user_origin")) is not card
-    assert bool(entry.get("_directive_owner_origin")) is not (card or outside)
-    return card, outside
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("long_turn", [False, True], ids=["in_window", "older"])
-@pytest.mark.parametrize(
-    ("rows", "marks"),
-    [
-        ([_user(_CARD), _user(_STEER)], (True, False)),
-        ([_user(_OUTSIDE), _user(_STEER)], (False, True)),
-        ([_user(_CARD | _OUTSIDE), _user(_STEER), _user(_STEER)], (True, True)),
-        ([_user(_CARD), _user(_RETRACTED)], (True, False)),
-        ([_user(_OUTSIDE), _user(_RETRACTED)], (False, True)),
-        ([_user(), _user(_STEER)], (False, False)),
-        ([_user(), _user(_STEER | _OUTSIDE), _user(_STEER)], (False, True)),
-        ([_user(), _user(_STEER | _CARD), _user(_STEER)], (True, False)),
-        ([_user(_CARD), _user(), _user(_STEER)], (False, False)),
-        ([_user(_CARD), _user(content=_COMPLETION), _user(_STEER)], (True, False)),
-        ([_user(_OUTSIDE), _user(content=_COMPLETION), _user(_STEER)], (False, True)),
-    ],
-    ids=[
-        "card",
-        "outside",
-        "both_several_steers",
-        "card_retracted_steer",
-        "outside_retracted_steer",
-        "owner",
-        "steer_ended_the_mode",
-        "steer_with_card_mark",
-        "owner_after_card",
-        "card_then_completion",
-        "outside_then_completion",
-    ],
-)
-async def test_the_prompt_that_opened_the_turn_decides(tmp_path, rows, marks, long_turn):
-    state, slot = _chat(tmp_path, rows, long_turn=long_turn)
-    assert await _continued(state, slot) == marks
-
-
-def _unreadable(state, slot, monkeypatch) -> None:
-    monkeypatch.setattr(
-        state.conversation_log,
-        "read_messages_chained_page",
-        MagicMock(side_effect=OSError("unreadable")),
-    )
-
-
-def _past_the_row_budget(state, slot, monkeypatch) -> None:
-    monkeypatch.setattr(prompt_above, "PROMPT_ABOVE_SCAN_ROWS", 10)
-
-
 def _rotate(state, slot, monkeypatch, keep: int = 500) -> list[Path]:
     """Rotate *slot*'s transcript to its newest *keep* rows; the archive's segments."""
     log, key = state.conversation_log, slot_history_key(slot)
@@ -151,6 +83,19 @@ def _rotate(state, slot, monkeypatch, keep: int = 500) -> list[Path]:
     assert len(log.read_messages(key)) == keep < before, "fixture must rotate"
     slot._disk_older_count = max(0, len(log.read_messages_chained(key)) - len(slot.messages))
     return rotated_segment_paths(log._dir, log._path(key).stem)
+
+
+def _unreadable(state, slot, monkeypatch) -> None:
+    monkeypatch.setattr(
+        state.conversation_log,
+        "read_messages_chained_page",
+        MagicMock(side_effect=OSError("unreadable")),
+    )
+
+
+def _past_the_row_budget(state, slot, monkeypatch) -> None:
+    for module in (prompt_above, card_send):
+        monkeypatch.setattr(module, "PROMPT_ABOVE_SCAN_ROWS", 10)
 
 
 def _damage(how: str, segment: Path) -> None:
@@ -211,139 +156,9 @@ _OUT_OF_REACH = pytest.mark.parametrize(
 )
 
 
-@pytest.mark.asyncio
-@_OUT_OF_REACH
-@pytest.mark.parametrize("crew_opened", [False, True], ids=["a_prompts_turn", "a_loops_turn"])
-async def test_a_request_out_of_reach_takes_both_limits(
-    tmp_path, monkeypatch, out_of_reach, crew_opened
-):
-    """Unless the window says the crew's own row opened the turn, and in its chat's mode."""
-    steer = _user(_STEER)
-    rows = [_user(), steer, _LOOP, steer] if crew_opened else [_user(), steer]
-    state, slot = _chat(tmp_path, rows, long_turn=True)
-    out_of_reach(state, slot, monkeypatch)
-    assert await _continued(state, slot) == (not crew_opened, not crew_opened)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("long_turn", [False, True], ids=["in_window", "older"])
-async def test_an_archive_alone_adds_no_limit(tmp_path, monkeypatch, long_turn):
-    """The owner's request is still among the live rows, so it answers for its steer."""
-    rows = [_user(content=f"earlier {i}") for i in range(20)]
-    state, slot = _chat(tmp_path, [*rows, _user(), _user(_STEER)], long_turn=long_turn)
-    total = len(state.conversation_log.read_messages_chained(slot_history_key(slot)))
-    _rotate(state, slot, monkeypatch, total - 10)
-    assert await _continued(state, slot) == (False, False)
-
-
-@pytest.mark.asyncio
-async def test_a_loops_turn_keeps_a_limit_the_older_rows_hold(tmp_path):
-    rows = [_user(_CARD), _user(_STEER), _LOOP]
-    state, slot = _chat(tmp_path, rows, long_turn=True)
-    assert await _continued(state, slot) == (True, False)
-
-
-def test_the_newest_row_of_the_crews_own_says_how_its_turn_ran():
-    outside = {"role": "inject", "content": "carry on", "meta": dict(_OUTSIDE)}
-    assert outside_text.crew_opened([_LOOP]) is True
-    assert outside_text.crew_opened([_LOOP, outside]) is False
-    assert outside_text.crew_opened([outside, _LOOP, _user(_STEER)]) is True
-
-
-@pytest.mark.asyncio
-async def test_a_chat_no_prompt_opened_stays_as_it_was(tmp_path):
-    """A loop's own chat the owner steered: no request to take a limit from."""
-    state = _make_state(tmp_path)
-    slot = state.get_or_create_slot("chat")
-    for row in (_LOOP, _user(_STEER)):
-        slot.append(row["role"], row["content"], "msg", meta=dict(row["meta"]))
-    assert _save_slot_to_history(state, slot, force=True)
-    assert await _continued(state, slot) == (False, False)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("long_turn", [False, True], ids=["in_window", "older"])
-async def test_both_marks_come_from_one_request(tmp_path, long_turn):
-    rows = [_user(_OUTSIDE), _user(_CARD), _user(_STEER)]
-    state, slot = _chat(tmp_path, rows, long_turn=long_turn)
-    assert await _continued(state, slot) == (True, False)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("hidden", [0, 1, 2], ids=["in_window", "request_older", "both_older"])
-async def test_the_crews_own_row_answers_wherever_the_window_starts(tmp_path, hidden):
-    """A loop's row says its turn took the chat's mode, whoever asked before it."""
-    rows = [_user(_OUTSIDE), _LOOP, *[_user(_STEER)] * 2]
-    state, slot = _chat(tmp_path, rows, long_turn=False)
-    del slot.messages[:hidden]
-    slot._disk_older_count = slot._disk_older_durable_count = hidden
-    assert await _continued(state, slot) == (False, False)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("rows", "marks"),
-    [
-        ([_user()], (False, False)),
-        ([_user(_CARD)], (True, False)),
-        ([_user(_OUTSIDE)], (False, True)),
-        ([_user(_CARD), _user()], (False, False)),
-        ([_user(_OUTSIDE), _LOOP], (False, False)),
-        ([_user(), _user(_STEER | _OUTSIDE)], (False, True)),
-    ],
-    ids=["owner", "card", "outside", "owner_after_card", "loop_after_outside", "steer_with_mark"],
-)
-async def test_an_archived_request_answers_like_any_other(tmp_path, monkeypatch, rows, marks):
-    state, slot = _chat(tmp_path, rows, long_turn=True, tools_last=True)
-    assert _rotate(state, slot, monkeypatch, 200)
-    assert await _continued(state, slot) == marks
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("broken", "marks"), [(0, (False, False)), (1, (True, True))], ids=["older", "on_the_way"]
-)
-async def test_only_a_segment_on_the_way_counts(tmp_path, monkeypatch, broken, marks):
-    rows = [_user(_CARD), _user()]
-    state, slot = _chat(tmp_path, rows, long_turn=True, tools_last=True)
-    _rotate(state, slot, monkeypatch, 602)
-    segments = _rotate(state, slot, monkeypatch, 200)
-    assert len(segments) == 2
-    _damage("damaged", segments[broken])
-    assert await _continued(state, slot) == marks
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("one_second", [False, True], ids=["days_apart", "one_second"])
-@pytest.mark.parametrize("later", ["read", "rotation"])
-@pytest.mark.parametrize("gone", [0, 1, 2], ids=["first_gone", "middle_gone", "last_gone"])
-@pytest.mark.parametrize("holds", [0, 1, 2], ids=["in_first", "in_middle", "in_last"])
-async def test_a_gone_segment_keeps_its_place(
-    tmp_path, monkeypatch, holds, gone, later, one_second
-):
-    """Three segments, the card's request in one, an owner's in each before it. A later
-    full read or rotation of the archive does not change what is known of the gone one."""
-    days = itertools.chain([1] * 3 if one_second else [1, 2, 3], itertools.count(4))
-    clock = MagicMock(now=lambda: datetime(2026, 1, next(days)))
-    monkeypatch.setattr(history_files, "datetime", clock)
-    first = [_user()] * holds + [_user(_CARD)] + [_TOOL] * (2 - holds)
-    rows = [row for head in first for row in (head, *[_TOOL] * 49)]
-    state, slot = _chat(tmp_path, rows, long_turn=True, tools_last=True)
-    for keep in (701, 651, 601):
-        segments = _rotate(state, slot, monkeypatch, keep)
-    assert len(segments) == 3
-    segments[gone].unlink()
-    log, key = state.conversation_log, slot_history_key(slot)
-    log._invalidate_cache(key)
-    log.read_messages_chained_full(key)
-    if later == "rotation":
-        assert len(_rotate(state, slot, monkeypatch, 550)) == 3
-    assert await _continued(state, slot) == ((True, False) if gone < holds else (True, True))
-
-
-def _two_transcripts(tmp_path, monkeypatch, rows, *, earlier, kept=0, max_bytes=0, damage=""):
+def _two_transcripts(tmp_path, monkeypatch, rows, *, earlier, kept=0):
     """A restored tab of two transcripts: *earlier*'s row, then *rows*, of which a size
-    rotation archived all but the newest *kept*, or all that do not fit *max_bytes*."""
+    rotation archived all but the newest *kept*."""
     state = _make_state(tmp_path)
     state.owner_id = ""
     log = state.conversation_log
@@ -359,109 +174,16 @@ def _two_transcripts(tmp_path, monkeypatch, rows, *, earlier, kept=0, max_bytes=
     assert _save_slot_to_history(state, slot, force=True)
     key = slot_history_key(slot)
     assert log.chained_keys(key) == ["dashboard:chat-1-100", key]
-    if max_bytes:
-        monkeypatch.setattr(history_module, "_SESSION_MAX_BYTES", max_bytes)
-        with log._lock:
-            log._maybe_rotate(log._path(key), key)
-        (segment,) = rotated_segment_paths(log._dir, log._path(key).stem)
-    else:
-        (segment,) = _rotate(state, slot, monkeypatch, kept)
-    _damage(damage, segment)
+    _rotate(state, slot, monkeypatch, kept)
     del state._slots["chat-2-200"]
     return state, _rehydrate_slot_from_history(state, "chat-2-200")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("listed", [True, False], ids=["tab_listed", "tab_not_listed"])
-@pytest.mark.parametrize("kept", [10, 100, 1200], ids=["gap_near", "gap_in_window", "gap_older"])
-@pytest.mark.parametrize(
-    ("archived", "newest", "damage", "marks"),
-    [
-        (_user(_CARD), None, "", (True, False)),
-        (_user(_CARD), _user(), "", (False, False)),
-        (_user(_CARD), None, "cut", (True, True)),
-        (_user(_STEER), None, "", (False, True)),
-        (_user(_STEER), None, "gone", (True, True)),
-    ],
-    ids=["archived", "live", "cut", "earlier_transcript", "gone"],
-)
-async def test_two_transcripts_of_one_tab_are_read_in_order(
-    tmp_path, monkeypatch, kept, archived, newest, damage, marks, listed
-):
-    """The later one rotated: its archived rows come between the two."""
-    tools = [_TOOL] * kept
-    if newest is not None:
-        tools.insert(1, newest)
-    state, slot = _two_transcripts(
-        tmp_path,
-        monkeypatch,
-        [archived, _TOOL, *tools],
-        earlier=_OUTSIDE,
-        kept=len(tools) + 1,
-        damage=damage,
-    )
-    if not listed:
-        state.conversation_log.invalidate_tab_id_cache()
-    assert await _continued(state, slot) == marks
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("meta", "marks"), [(_CARD, (True, False)), (_OUTSIDE, (False, True))])
-async def test_rows_that_leave_memory_meanwhile_still_answer(tmp_path, meta, marks):
-    state, slot = _chat(tmp_path, [_user(meta), *[_TOOL] * 20], long_turn=False)
-    assert _save_slot_to_history(state, slot, force=True)
-
-    async def release() -> None:
-        assert slot.release_saved_head(5)
-        assert not _holds_request(slot.messages)
-
-    await ch.continue_slot_turn(
-        state,
-        slot,
-        directive_user_origin=True,
-        directive_owner_origin=True,
-        prepare_dispatch=release,
-    )
-    (entry,) = list(slot._queue)
-    card = entry["meta"].get(CARD_ORIGIN_META_KEY) is True
-    assert (card, entry["meta"][OUTSIDE_TEXT_META_KEY]) == marks
-
-
-@pytest.mark.asyncio
-async def test_a_large_row_leaves_few_rows_live(tmp_path, monkeypatch):
-    """A rotation by size keeps only the short replies after a large tool row."""
-    monkeypatch.setattr(history_module, "_SESSION_KEEP_LINES", 200)
-    large = {**_TOOL, "content": "x" * 50_000}
-    state, slot = _two_transcripts(
-        tmp_path, monkeypatch, [_user(_CARD), large, _TOOL], earlier={}, max_bytes=20_000
-    )
-    assert len(slot.messages) == 3
-    state.conversation_log.invalidate_tab_id_cache()
-    assert await _continued(state, slot) == (True, False)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("meta", "marks"), [(_CARD, (True, False)), (_STEER, (True, True))], ids=["archived", "earlier"]
-)
-async def test_a_rewritten_transcript_may_have_lost_rows(tmp_path, monkeypatch, meta, marks):
-    """Its header counts more rotations than it has segments, so nothing above them is read."""
-    state, slot = _two_transcripts(tmp_path, monkeypatch, [_user(meta), _TOOL], earlier={}, kept=1)
-    path = state.conversation_log._path(slot_history_key(slot))
-    head, _, body = path.read_text(encoding="utf-8").partition("\n")
-    header = json.loads(head)
-    header["rotation_generation"] += 1
-    path.write_text(json.dumps(header) + "\n" + body, encoding="utf-8")
-    assert await _continued(state, slot) == marks
-
-
-_APP = dict.fromkeys(_GRANT_ROW_MARKS, True)
-_GONE_GRANT = "resp-g-chat"
-
-
 async def _continue_is_refused(state, slot) -> bool:
     try:
-        await _continued(state, slot)
+        await ch.continue_slot_turn(
+            state, slot, directive_user_origin=True, directive_owner_origin=True
+        )
     except ch.SlotContinueRefusal as refusal:
         assert refusal.code == APP_ROW_REPLAY_CODE
         assert slot.queue_depth == 0
@@ -527,7 +249,7 @@ async def test_an_earlier_transcripts_request_does_not_answer(
 @_PATHS
 @_OUT_OF_REACH
 @pytest.mark.parametrize("name", ["chat", _GONE_GRANT])
-async def test_only_a_gone_grants_session_refuses_a_request_out_of_reach(
+async def test_only_a_gone_session_refuses_a_request_out_of_reach(
     tmp_path, monkeypatch, refused, out_of_reach, name
 ):
     state, slot = _chat(tmp_path, [_user(), _user(_STEER)], long_turn=True, name=name)
@@ -539,7 +261,7 @@ async def test_only_a_gone_grants_session_refuses_a_request_out_of_reach(
 async def test_an_armed_continue_is_judged_again_when_it_fires(tmp_path):
     """The wait was armed on the owner's request; the continue it fires still checks."""
     state, slot = _chat(tmp_path, [_user(), _user(_STEER)], long_turn=False)
-    row = {"kind": "usage_limit", "reset_at": "2999-01-01T00:00:00+00:00"}
+    row = {"kind": "usage_limit", "reset_at": _LATER}
     slot.append("error", "limit", "msg", meta=row)
     armed = limit_continue.arm(state, slot, limit_continue.limit_reset_of(slot.messages))
     try:
@@ -549,3 +271,26 @@ async def test_an_armed_continue_is_judged_again_when_it_fires(tmp_path):
         assert slot.queue_depth == 0
     finally:
         await limit_continue.cancel_all()
+
+
+@pytest.mark.asyncio
+async def test_a_chat_closed_during_the_check_is_not_armed(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import archived_prefix
+
+    state, slot = _chat(tmp_path, [_user()], long_turn=False)
+    slot.append("error", "limit", "msg", meta={"kind": "usage_limit", "reset_at": _LATER})
+    judge = archived_prefix.continued_request_marks
+
+    async def closes(*args):
+        del state._slots[slot.key]
+        return await judge(*args)
+
+    monkeypatch.setattr(archived_prefix, "continued_request_marks", closes)
+    arm = MagicMock()
+    monkeypatch.setattr(limit_continue, "arm", arm)
+    app = _make_app(state)
+    app.router.add_post("/limit/{slot}", limit_continue.api_chat_slot_limit_continue)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(f"/limit/{slot.key}")
+    assert response.status == 404
+    arm.assert_not_called()

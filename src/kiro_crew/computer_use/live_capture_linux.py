@@ -16,14 +16,15 @@ private desktop's Xvfb, which is one. Each tick:
    its server after the one tick that found it on that display. That display is asked
    again :data:`LIVE_REFUSED_DISPLAY_SECS` later, so an X11 session that later opens on
    the same ``DISPLAY`` streams with no restart;
-2. asks whether the screen is locked (:func:`linux_screen_lock.screen_locked`, on the
-   session bus, bounded by :data:`linux_screen_lock.LIVE_LOCK_PROBE_SECS` inside the
+2. asks whether the screen is locked (:func:`linux_screen_lock.screen_locked`: the
+   screen savers on every session bus, xscreensaver's property on the display and the
+   login manager, bounded by :data:`linux_screen_lock.LIVE_LOCK_PROBE_SECS` inside the
    tick's deadline) and refuses with ``screen_locked`` before any read of the window.
-   It fails closed: a bus that does not connect, a screen saver that errs or does not
-   answer in time, and one that answers anything but ``false`` all read as locked;
-   only a bus where no screen saver has an owner, such as the private desktop's, reads
-   as unlocked. On the private desktop only its own bus is asked, never the real
-   desktop's per-user bus. One answer serves one tick at the highest rate
+   It fails closed: any one of them that says locked is enough, and no session bus, one
+   that errs or does not answer in time, and an answer of another shape read as locked
+   too. A desktop with no screen saver to ask, such as the private desktop, reads as
+   unlocked. On the private desktop only its own bus is asked, never the real desktop's
+   per-user bus nor the login manager. One answer serves one tick at the highest rate
    (:class:`linux_screen_lock.LiveLockReads`), so the bus is asked at most once a tick;
 3. walks the window with AT-SPI at the session's own budget, through the one walk the
    model's snapshot also takes (``LinuxBackend._walk_window``), so the floor below
@@ -153,7 +154,7 @@ def live_frame(
         if sess.route != linux_session.ROUTE_X:
             backend._live_refused_display = (sess.display, backend._clock())
             return DriverResult(ok=False, app=app, text=REASON_UNSUPPORTED)
-        if locks.locked(lambda: _screen_locked(backend, env, deadline)):
+        if locks.locked(lambda: _screen_locked(backend, sess, env, deadline)):
             return DriverResult(ok=False, app=app, text=REASON_SCREEN_LOCKED)
         snap = floors.capture_between_walks(
             app,
@@ -165,8 +166,10 @@ def live_frame(
     return DriverResult(ok=True, app=app, snapshot=snap)
 
 
-def _screen_locked(backend: LinuxBackend, env: Mapping[str, str], deadline: float) -> bool:
-    """One probe of the screen lock, on the session bus of the desktop *env* names."""
+def _screen_locked(
+    backend: LinuxBackend, sess: X11Session, env: Mapping[str, str], deadline: float
+) -> bool:
+    """One probe of the screen lock of the desktop *env* names, which *sess* shows."""
     return linux_screen_lock.screen_locked(
         env,
         uid=platform_compat.effective_uid(),
@@ -174,6 +177,7 @@ def _screen_locked(backend: LinuxBackend, env: Mapping[str, str], deadline: floa
         clock=backend._clock,
         connect=backend._open_session_bus or dbus_client.connect,
         own_bus_only=_private_desktop_env(env),
+        display=sess.conn,
     )
 
 

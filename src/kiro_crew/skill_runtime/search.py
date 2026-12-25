@@ -196,6 +196,10 @@ def _exact_read_while_building(
         # Only the first root's copy is served here, because the body below is
         # read by key and a key read returns that copy. A mapping that names a
         # lower root's copy is refused until the walk can serve it by path.
+        if only is None and loader._agent_owned_path(candidate):
+            # A session that maps nothing does not take another agent's own skills;
+            # a copy elsewhere is served once the walk can tell (``_agent_owned_keys``).
+            return None
         if only is not None:
             globs = _catalog._with_canonical_globs(only, project_dir)
             if not (

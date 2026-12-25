@@ -304,12 +304,16 @@ def _startup_index(skills_loader: Any) -> dict[str, Any]:
     admission arithmetic that builds the block rather than a second estimate.
     Computed for the DEFAULT agent at session start with no project open and the
     configured ``skills.lazy_load`` mode; a mapped agent or a trusted project sees
-    its own index, and the screen says so. Both counts are ``None`` when the render
-    itself fails (an ``always: true`` body over the pinned capacity fails every
-    session the same way, which the log already names).
+    its own index, and the screen says so. The render applies the listing gates
+    that session start applies, each skill's own and those of the contract's
+    off-blocks (``inclusion.default_session_unlisted``), so a gated skill counts in
+    ``index_total`` and not in ``index_listed``. Both counts are ``None`` when the
+    render itself fails (an ``always: true`` body over the pinned capacity fails
+    every session the same way, which the log already names).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports handlers
     from kiro_crew.config.loader import resolve_effective_model
+    from kiro_crew.context_assembly import inclusion
     from kiro_crew.context_assembly.budget import resolve_model_window, skill_allowances
     from kiro_crew.skills import SkillContextCapacityError
 
@@ -347,6 +351,7 @@ def _startup_index(skills_loader: Any) -> dict[str, Any]:
             discovery_only=not bool(getattr(cfg.skills, "lazy_load", False)),
             required_parts_out=[],
             index_counts_out=counts,
+            unlisted=inclusion.default_session_unlisted(),
         )
     except SkillContextCapacityError:
         logger.warning("skill-budget: startup index render failed", exc_info=True)

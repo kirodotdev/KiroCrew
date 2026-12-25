@@ -22,6 +22,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_CLASS_RECOVERING,
     STOP_CLASS_STALLED,
     STOP_RECOVERY_MAX_RETRIES,
+    AcpTimeoutError,
     RefusalHopText,
     classify_stop_reason,
     continue_timed_out_calls,
@@ -46,6 +47,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly import inclusion
 from kiro_crew.context_assembly.budget import window_for_provider_client
+from kiro_crew.credential_cut import cut_tail
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.hooks import (
     fire_tool_hooks,
@@ -69,7 +71,7 @@ from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.parent_turns import note_turn_landed
-from kiro_crew.platform import redact_log_via_context
+from kiro_crew.platform import redact_log_via_context, redact_via_context
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -1688,10 +1690,10 @@ async def self_review(
 ) -> bool:
     """Review task using a separate session that reads the actual git diff.
 
-    Fails closed: a review error, or a git run whose step has no diff to show,
-    returns False with ``task.error`` starting ``_REVIEW_UNVERIFIED``. A step
-    whose commit failed (non-fatal by design) has no diff for that reason, so it
-    keeps the generic review instead.
+    Fails closed: a review error, a verdict whose ``ok`` cannot be read, or a git
+    run whose step has no diff to show, returns False with ``task.error`` starting
+    ``_REVIEW_UNVERIFIED``. A step whose commit failed (non-fatal by design) has no
+    diff for that reason, so it keeps the generic review instead.
     """
     review_key = f"{SESSION_PREFIX}:{run.task_id}:review"
     from kiro_crew.context import inherit_session_memory
@@ -1749,13 +1751,20 @@ async def self_review(
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
         # The agent spec's own PreToolUse hooks first, as on the step's own turn.
-        result = await stream_and_collect_json(
-            client,
-            prompt,
-            on_event=person_only_directive_refuser(review_key, []),
-            spec_hooks=SessionSpecGate(client, review_key),
-            parse=read_review_verdict,
-        )
+        result: dict | None = None
+        unfinished: AcpTimeoutError | None = None
+        try:
+            result = await stream_and_collect_json(
+                client,
+                prompt,
+                on_event=person_only_directive_refuser(review_key, []),
+                spec_hooks=SessionSpecGate(client, review_key),
+                parse=read_review_verdict,
+            )
+        except AcpTimeoutError as exc:
+            # A review cut before it finished gives no verdict, but it was billed:
+            # raised once its usage row is written.
+            unfinished = exc
 
         # ── Per-turn usage row: self-review is a separate model turn. ──
         try:
@@ -1788,8 +1797,22 @@ async def self_review(
         except Exception:
             logger.debug("usage row (self_review) persist failed", exc_info=True)
 
-        if result and not result.get("ok", True):
-            issue = result.get("issue", "Review found issues")
+        if unfinished is not None:
+            raise unfinished
+        verdict = result or {}
+        ok = verdict.get("ok", True)
+        # The reviewer can quote a secret from the diff, and task.error is shown and saved.
+        issue = redact_via_context(str(verdict.get("issue", "Review found issues")))
+        if ok and ok is not True:
+            # Neither a pass nor a rejection: only a real rejection reverts and
+            # re-runs the step, so this fails it as a review that did not judge it.
+            reason = "the review's ok is neither true nor false"
+            if verdict.get("issue"):
+                reason = f"{reason}: {issue}"
+            task.error = f"{_REVIEW_UNVERIFIED}: {reason}"
+            logger.warning("Self-review verdict unreadable for task %d", task.index)
+            return False
+        if not ok:
             task.error = f"Self-review: {issue}"
             logger.info("Self-review failed for task %d: %s", task.index, issue)
             run.memory.blockers.append(f"Task {task.index} review: {issue}")
@@ -1910,7 +1933,11 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
         else:
             logger.warning("TaskRunner: tests failed (rc=%d)", proc.returncode)
             if len(output) > 2000:
-                output = "...\n" + output[-2000:]
+                # The kept end holds no part of a credential, so the step's error is
+                # redacted whole when it is read.
+                # shortcut: cut_tail reads the whole output (about 2 s for 10 MB), off the
+                # loop and only on a failed run; a bounded read can follow.
+                output = "...\n" + await asyncio.to_thread(cut_tail, output, 2000)
         return success, output
     except asyncio.TimeoutError:
         logger.warning("TaskRunner: tests timed out after %ds", TEST_TIMEOUT)

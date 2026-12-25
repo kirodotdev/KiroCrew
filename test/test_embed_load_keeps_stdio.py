@@ -372,6 +372,11 @@ _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
     "desktop_stdio.py": (1, "first call of an entry point, when the desktop shell names a log"),
     "embeddings_child.py": (4, "first statements of a child's entry point"),
     "pod/cli.py": (1, "`pod prune --json`, a one-shot command; the lines are re-printed"),
+    "pod/detached.py": (
+        2,
+        "the detached pod boot's last step before it execs the gateway: fds 1 and 2 go"
+        " to the pod's own gateway.log, which that gateway rotates; never in the host gateway",
+    ),
     "recall_pool.py": (4, "first statements of a child's entry point"),
     "sandbox_pin_scan_child.py": (2, "first statements of a child's entry point"),
 }

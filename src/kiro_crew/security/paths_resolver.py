@@ -919,15 +919,23 @@ def gate_expands_spelling(path_str: str) -> bool:
 #: drive for a member of the local Administrators group. A share on any other host stays
 #: lexical and is never probed.
 #: shortcut: a hosts-file alias or another DNS name of this machine, an address it gains
-#: after the set is read (gateway boot or the first check), and ``ADMIN$`` are not folded,
-#: nor the spellings Windows does not open as this machine (``127.1``, ``0x7f000001``,
+#: after the set is read (gateway boot or the first check), are not folded, nor the
+#: spellings Windows does not open as this machine (``127.1``, ``0x7f000001``,
 #: ``::ffff:127.0.0.1``, ``::1%1``, a padded own address, another provider's name).
-_ADMIN_SHARE_RE = re.compile(
+_SHARE_PREFIX = (
     r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
     r"(?:;LanmanRedirector[\\/](?:;[^\\/]*[\\/])?)?"
-    r"([^\\/]+)[\\/]([A-Za-z])\$(?=[\\/]|$)",
-    re.ASCII | re.IGNORECASE,
 )
+_ADMIN_SHARE_RE = re.compile(
+    _SHARE_PREFIX + r"([^\\/]+)[\\/]([A-Za-z])\$(?=[\\/]|$)", re.ASCII | re.IGNORECASE
+)
+#: The ``ADMIN$`` share, which opens ``%SystemRoot%`` (group 2 is ``ADMIN``), with the
+#: same prefixes and server as a drive's share.
+_SYSTEM_ROOT_SHARE_RE = re.compile(
+    _SHARE_PREFIX + r"([^\\/]+)[\\/](ADMIN)\$(?=[\\/]|$)", re.ASCII | re.IGNORECASE
+)
+#: A ``%SystemRoot%`` this fold reads ``ADMIN$`` as: a drive and at least one name.
+_SYSTEM_ROOT_RE = re.compile(r"[A-Za-z]:\\(?:[^\\/]+\\)*[^\\/]+\\?", re.ASCII)
 #: The loopback IPv4 spellings this fold has always matched as text, zero-padded ones
 #: (``127.000.000.001``) too.
 _LOOPBACK_V4_TEXT_RE = re.compile(r"127(?:\.\d{1,3}){3}", re.ASCII)
@@ -985,10 +993,28 @@ def _own_share_hosts() -> frozenset[str]:
     return frozenset(host for host in hosts if host)
 
 
+def _system_root() -> str:
+    """The folder ``ADMIN$`` serves, or ``""`` off Windows and when it cannot be read.
+
+    The one reader of it, ``launch_windows._system_windows_folder``
+    (``GetSystemWindowsDirectoryW``), so a ``SystemRoot`` variable this process inherited
+    cannot move it.
+    """
+    if not _ON_WINDOWS:
+        return ""
+    from kiro_crew.computer_use.launch_windows import _system_windows_folder
+
+    return _system_windows_folder()
+
+
 def _local_admin_share(path: str) -> re.Match[str] | None:
-    """The admin-share prefix of *path* when its host is this machine, else ``None``."""
-    m = _ADMIN_SHARE_RE.match(path)
-    if m is None:
+    """The admin-share prefix of *path* when its host is this machine, else ``None``.
+
+    ``ADMIN$`` counts only while the folder it serves (:func:`_system_root`) reads as a folder
+    on a drive.
+    """
+    m = _ADMIN_SHARE_RE.match(path) or _SYSTEM_ROOT_SHARE_RE.match(path)
+    if m is None or (len(m[2]) > 1 and not _SYSTEM_ROOT_RE.fullmatch(_system_root())):
         return None
     host: str | ipaddress.IPv4Address | ipaddress.IPv6Address | None = _share_host_key(m[1])
     if isinstance(host, ipaddress.IPv6Address) and host.scope_id and not host.is_link_local:
@@ -1058,6 +1084,17 @@ def _fold_loopback_admin_share(path: str, *, apply_dots: bool = True) -> str:
             elif name not in ("", "."):
                 kept.append(name)
         rest = "\\" + "\\".join(kept)
+    if len(m[2]) > 1:
+        # Win32 stops a ``..`` at the share root, and ``%SystemRoot%`` is that root here:
+        # apply each one now, so a later ``normpath`` cannot climb above it.
+        under: list[str] = []
+        for name in re.split(r"[\\/]", rest):
+            if name == "..":
+                del under[-1:]
+            elif name not in ("", "."):
+                under.append(name)
+        tail = "".join("\\" + name for name in under)
+        return _system_root().rstrip("\\") + (tail or "\\" * bool(rest))
     return m[2].upper() + ":" + (rest or "\\")
 
 
@@ -1125,7 +1162,12 @@ def _spelling_joins(raw: str, base_dir: str | None) -> tuple[str, str]:
     as root-relative."""
     folded, unfolded = _fold_windows_alias(raw), _fold_windows_namespace(raw)
     if base_dir and not os.path.isabs(folded):
-        folded = os.path.join(os.path.abspath(_fold_windows_alias(base_dir)), folded)
+        joined = os.path.join(base_dir, folded)
+        if _SYSTEM_ROOT_SHARE_RE.match(base_dir) and _fold_windows_alias(joined) != joined:
+            # Joined first: the fold stops a ``..`` at the ``ADMIN$`` root, as Win32 does.
+            folded = os.path.abspath(_fold_windows_alias(joined))
+        else:
+            folded = os.path.join(os.path.abspath(_fold_windows_alias(base_dir)), folded)
     if base_dir and not os.path.isabs(unfolded):
         unfolded = os.path.join(os.path.abspath(base_dir), unfolded)
     return folded, unfolded
@@ -1144,6 +1186,51 @@ def _is_unc_path(expanded: str) -> bool:
     takes for a foreign drive letter.
     """
     return bool(_UNC_PREFIX_RE.match(expanded))
+
+
+def _on_drive_of(path: str, *homes: str) -> bool:
+    r"""Whether *path* is on the drive or share of one of *homes* (spellings of one home).
+
+    ``\\?\C:\x`` reads as ``C:\x`` and a share's namespace spellings (``\\?\UNC\host\share``,
+    ``\\.\UNC\host\share``) as ``\\host\share`` (:func:`_fold_unc_namespace`); a ``..`` that
+    climbs past the drive (``\\.\C:\..\GLOBALROOT``) leaves it. Lexical: it never touches a
+    volume.
+    """
+
+    def drive(spelling: str) -> str:
+        folded = spelling if _climbs_past_drive(spelling) else _fold_windows_namespace(spelling)
+        return os.path.normcase(os.path.splitdrive(_fold_unc_namespace(folded))[0])
+
+    return any(drive(path) == drive(home) for home in homes)
+
+
+def _fold_unc_namespace(path: str) -> str:
+    r"""A share named through a namespace prefix in its plain spelling (``\\?\UNC\h\s\x`` and
+    ``\\.\UNC\h\s\x`` -> ``\\h\s\x``), else *path* as written; identity off Windows.
+
+    A verbatim prefix (exactly ``\\?\`` or ``\??\``) gets none of its ``..`` applied by Win32:
+    one inside the share is applied here, and one that would remove the share, or a ``/``,
+    leaves *path* as written. Below a device prefix (``\\.\``, ``//?/``) Win32 normalizes, so
+    a ``..`` there can move the path to another share. Lexical: it never asks a share anything,
+    and another name for the same host (another DNS name, an address) stays a different spelling.
+    """
+    if not _ON_WINDOWS or path[4:7].upper() != "UNC" or path[7:8] not in ("\\", "/"):
+        return path
+    verbatim = path[:4] in ("\\\\?\\", "\\??\\")
+    if verbatim and "/" in path:
+        return path
+    if not verbatim and path[:4].replace("/", "\\") not in ("\\\\?\\", "\\\\.\\"):
+        return path
+    names: list[str] = []
+    for name in (path[8:] if verbatim else path[8:].replace("/", "\\")).split("\\"):
+        if name == "..":
+            if len(names) <= (2 if verbatim else 0):
+                return path
+            names.pop()
+        elif name not in ("", "."):
+            trailing_dot = not verbatim and name[-1:] == "." and name[-2:] != ".."
+            names.append(name[:-1] if trailing_dot else name)
+    return "\\\\" + "\\".join(names) if len(names) >= 2 else path
 
 
 _ResolvedT = TypeVar("_ResolvedT")
@@ -1507,6 +1594,24 @@ def _expanded_env_root(name: str) -> str | None:
     if not raw:
         return None
     return os.path.expanduser(raw)
+
+
+def _qualified_env_root(name: str) -> str | None:
+    """A store row's root as staging reads it (``identity_stores.configured_store_root``: no ``~``
+    or variable expanded), fully qualified (``provider_check_settings.qualify_path``: a relative,
+    drive-relative or drive-less value names the folder this process opens), then normalized as
+    :func:`_lexical_root` does. Lexical: it asks no volume anything."""
+    from kiro_crew.identity_stores import configured_store_root  # kept off the floor's imports
+    from kiro_crew.provider_check_settings import qualify_path
+
+    value = configured_store_root(name, os.environ)
+    return None if value is None else os.path.normpath(qualify_path(value))
+
+
+def _held_off_drive(root: str | None, logical_home: str) -> bool:
+    """Whether *root*, a qualified root only profile-folder rows name, is off *logical_home*'s
+    drive: it is never probed, so those rows are held in that spelling alone. Lexical."""
+    return root is not None and not _on_drive_of(root, logical_home)
 
 
 def _lexical_root(expanded: str) -> str:

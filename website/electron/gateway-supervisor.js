@@ -39,6 +39,7 @@ const {
   postShutdown,
   probePortBinding,
 } = require("./gateway-stop");
+const { gatewayFetch } = require("./gateway-socket");
 const {
   windowsGatewayExecutablePaths,
   windowsProcessCommand,
@@ -490,7 +491,7 @@ function createGatewaySupervisor({
     waitForPortFree,
     waitForIncumbentExit,
   });
-  const { fetchRemoteToken, mintLocalToken, ownsLocalListener } = createTokenSources({
+  const { fetchRemoteToken, mintLocalToken, ownsLocalListener, loopbackNameUncovered } = createTokenSources({
     store,
     port: PORT,
     backendUrl: BACKEND_URL,
@@ -625,7 +626,11 @@ function createGatewaySupervisor({
     isInstallingUpdate: () => installingUpdate,
     getGatewayProcess: () => gatewayProcess,
     getSecret: () => readInternalSecret(BACKEND_URL),
-    fetchFn, log: glog,
+    // Over TCP a Linux gateway can fail to identify this app and refuse all three asks.
+    fetchFn: (url, init) => gatewayFetch(url, init, {
+      home: KIROCREW_HOME, fetchFn, httpMod: http, fsMod: fs, pathMod: path, platform: processObj.platform,
+    }),
+    log: glog,
   });
 
   function sendStatus(message) {
@@ -699,8 +704,13 @@ function createGatewaySupervisor({
   // Host-capability IPC may verify only this launch's primary gateway. Keep the
   // port out of the public call shape so an untrusted renderer cannot turn the
   // supervisor's process inspection into an arbitrary-port probe.
-  function probePrimaryPortOwner() {
-    return probeGatewayPortOwner(PORT);
+  // A gateway that reports its other loopback family held elsewhere shares
+  // `localhost` with that holder, so the port is not ours whatever the pids say.
+  async function probePrimaryPortOwner() {
+    if (loopbackNameUncovered(BACKEND_URL)) return "foreign";
+    const verdict = await probeGatewayPortOwner(PORT);
+    // Asked again: a listener can be lost while the pid probe runs.
+    return loopbackNameUncovered(BACKEND_URL) ? "foreign" : verdict;
   }
 
   // The LISTEN socket, not an HTTP answer, is the mutex. A wedged process or
@@ -1544,7 +1554,7 @@ function createGatewaySupervisor({
     start: startGateway,
     connect: showLoadingThenConnect,
     mintLocalToken,
-    ownsLocalListener, getGatewayOwnership,
+    ownsLocalListener, getGatewayOwnership, loopbackNameUncovered,
     fetchRemoteToken,
     entryUrl: dashboardEntryUrl,
     probePrimaryPortOwner,

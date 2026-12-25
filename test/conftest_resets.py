@@ -1121,14 +1121,6 @@ def _isolate_member_identity_cache(_floor_monkeypatch):
 
 
 @per_test_guard
-def _isolate_member_records_seal(_floor_monkeypatch):
-    member_records = sys.modules.get("kiro_crew.member_records")
-    if member_records is None:
-        return
-    _floor_monkeypatch.setattr(member_records, "_sealed_homes", set(), raising=False)
-
-
-@per_test_guard
 def _isolate_builtin_manifest_listing(_floor_monkeypatch):
     credential_masks = sys.modules.get("kiro_crew.apps.credential_masks")
     if credential_masks is None:

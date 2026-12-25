@@ -51,6 +51,7 @@ const STATE = {
   reason: '',
   screenshots: true,
   speak_replies: false,
+  preview: true,
   slot: 'desktop-1',
   session_key: 'session-1',
   run: { state: 'paused', reason: 'takeover', target_app: 'Notes' },

@@ -12,6 +12,7 @@ const STATE = {
   reason: '',
   screenshots: false,
   speak_replies: true,
+  preview: true,
   slot: 'desktop-1',
   session_key: 'session-1',
   run: { state: 'running', reason: '', target_app: 'Calculator' },
@@ -31,9 +32,10 @@ describe('readDesktopAgentState', () => {
   })
 
   it('counts only a literal true for the switches and blanks an unknown reason', () => {
-    const read = readDesktopAgentState({ ...STATE, screenshots: 'true', speak_replies: 1, run: { state: 'stopped', reason: 'mystery' } })
+    const read = readDesktopAgentState({ ...STATE, screenshots: 'true', speak_replies: 1, preview: 'true', run: { state: 'stopped', reason: 'mystery' } })
     expect(read?.screenshots).toBe(false)
     expect(read?.speak_replies).toBe(false)
+    expect(read?.preview).toBe(false)
     expect(read?.run).toEqual({ state: 'stopped', reason: '', target_app: '' })
   })
 })

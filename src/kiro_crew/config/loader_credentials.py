@@ -254,18 +254,25 @@ def enforce_env_permissions(ep: Path) -> None:
     -- the setup wizard and the dashboard credential writers -- not on a read
     path, because a reader has no business rewriting a descriptor it did not
     create. A failure to chmod warns rather than raising, so a credential read
-    on a file the process cannot re-mode still proceeds.
+    on a file the process cannot re-mode still proceeds. The mode is read back
+    after the chmod and a group or other bit that survived gets the same warning:
+    a filesystem that takes its modes from its mount options (FAT, exFAT) accepts
+    the chmod and keeps the mode it had.
     """
     try:
-        if platform_compat.IS_POSIX and ep.stat().st_mode & 0o077:
-            ep.chmod(0o600)
+        if not (platform_compat.IS_POSIX and ep.stat().st_mode & 0o077):
+            return
+        ep.chmod(0o600)
+        if not ep.stat().st_mode & 0o077:
+            return
     except FileNotFoundError:
         # No file, nothing to enforce. The watcher's reader calls this on every
         # forced cycle, so a home with no ``.env`` must not log a misleading
         # "cannot enforce permissions" warning for a file that does not exist.
-        pass
+        return
     except OSError:
-        logger.warning("SECURITY: cannot enforce owner-only permissions on %s", ep)
+        pass
+    logger.warning("SECURITY: cannot enforce owner-only permissions on %s", ep)
 
 
 def parse_env_lines(text: str) -> dict[str, str]:

@@ -36,9 +36,7 @@ import BotSessionListSwitches from './BotSessionListSwitches'
 import { memberCapabilitiesLink, type CapabilityFix } from '../chat/ErrorCard'
 import { isDashboardPreview, withoutDashboardPreview } from './dashboardPreview'
 import { claimDashboardOnLoad } from './dashboardOnLoad'
-import { appendPaneDraftReply, suggestPaneDraft } from '../../utils/chatPaneDrafts'
 import { sendCardReply } from './sendCardReply'
-import { revealComposer } from '../chat/composerFocus'
 import { sessionTitleRoster } from '../../utils/sessionRoster'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -74,6 +72,7 @@ import { lookupClosedSession, noLaterPick, openClosedSession } from '../../lib/o
 import type { ClosedSessionActions } from '../../components/markdown/contexts'
 import { hearConfirms } from '../../components/ConfirmDialog'
 import { useAppDispatch, type RootState } from '../../store'
+import { stageDashboardDraft } from './crewDashboardStage'
 
 /** The chat side panel's right-dock mount preset — module-pure, so one
  *  constant serves every render. */
@@ -782,9 +781,11 @@ export function MembersPageSidePanel({
           // box; the person sends it. The composer is revealed (focused on
           // desktop) so the result of the click is where the reader looks. A
           // suggested prompt replaces the one before it while untouched...
-          onAct={activeSlot ? (text: string) => { suggestPaneDraft(activeSlot, text); revealComposer() } : undefined}
+          // With the Bot's home channel on its page, the click shows the Bot's
+          // own chat, where the draft is (stageDashboardDraft).
+          onAct={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, activeSlug, text, false) : undefined}
           // ...while a page's reply is added after the others, so several cards are answered in one message.
-          onActKeep={activeSlot ? (text: string) => { appendPaneDraftReply(activeSlot, text); revealComposer() } : undefined}
+          onActKeep={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, activeSlug, text, true) : undefined}
           // One click sends it into THIS crewmate's thread, only when the person turned
           // "Send replies in one click" on for it (off, the default: no send is offered,
           // so a page's `send` fills the composer exactly as `act` does and nothing

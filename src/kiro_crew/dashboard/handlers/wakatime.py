@@ -344,10 +344,19 @@ async def api_wakatime_oauth_callback(request: web.Request) -> web.Response:
     # enough: a page on another port of the same host can plant one. Constant-
     # time compare on the cookie: the state is a CSRF token, so a timing side
     # channel on the check is the kind of leak this parameter exists to prevent.
+    # Compared as bytes: ``compare_digest`` raises on a non-ASCII str, and a bad
+    # cookie byte arrives as a lone surrogate, so both map through surrogatepass.
     issued = bool(state) and _consume_oauth_state(state)
     # _oauth_redirect_uri loads config from disk; keep it off the event loop.
     redirect_uri = await asyncio.to_thread(_oauth_redirect_uri, request)
-    if not code or not issued or not expected or not secrets.compare_digest(state, expected):
+    if (
+        not code
+        or not issued
+        or not expected
+        or not secrets.compare_digest(
+            state.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass")
+        )
+    ):
         raise _oauth_redirect_back(redirect_uri, ok=False, code="state_mismatch")
 
     # Hold the token-mutation lock across exchange+store so a refresh running

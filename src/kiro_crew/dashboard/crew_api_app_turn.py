@@ -29,8 +29,6 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard.prompt_above import is_opener_row
-
 #: What an app credential's request carries as ``request["app"]``, followed by the
 #: grant id. The ``:`` keeps it from being an installed app's name, which holds none.
 LOCAL_GRANT_APP_PREFIX: Final = "local-grant:"
@@ -63,23 +61,14 @@ def app_row_replay_refused(slot: Any, row: Any) -> bool:
     )
 
 
-def app_request_replay_refused(slot: Any, rows: list[Any]) -> bool:
-    """:func:`app_row_replay_refused` for a Continue, which runs the newest request in
-    *rows* again: any user row of that request, up to the prompt that opened its turn,
-    refuses it.
+def app_request_replay_refused(slot: Any, marks: Any) -> bool:
+    """:func:`app_row_replay_refused` for a Continue, which runs a whole request again: the
+    prompt that opened its turn and every steer that joined it (``RequestMarks``).
 
-    *rows* is all that could be read (``prompt_above.request_rows``). When it does not
-    reach that prompt, a session whose key is a grant's that is gone
-    refuses; any other session does not.
+    When that prompt was not found, a session whose key is a grant's that is gone refuses;
+    any other session does not.
     """
-    for row in reversed(rows):
-        if row is None:
-            break
-        if row.get("role") == "user" and app_row_replay_refused(slot, row):
-            return True
-        if is_opener_row(row):
-            return False
-    return bool(rows and not grant_of(slot) and gone_grant_claim(slot.key))
+    return marks.app or bool(not marks.opened and not grant_of(slot) and gone_grant_claim(slot.key))
 
 
 def app_row_replay_refusal(slot: Any, row: Any) -> web.Response | None:

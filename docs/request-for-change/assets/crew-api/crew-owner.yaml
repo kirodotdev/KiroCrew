@@ -3247,6 +3247,37 @@ components:
       - allowed
       - denied
       - expired
+    OwnerApprovalCrew:
+      type: object
+      description: 'Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on
+        a record from before a gateway restart.'
+      required:
+      - tool_call_id
+      - tool_call_id_truncated
+      - options
+      - options_truncated
+      - chat
+      properties:
+        tool_call_id:
+          type:
+          - string
+          - 'null'
+          description: The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of
+            its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when
+            another call of the turn was already seen whose id redacts to the same text. Null too past the first 512
+            calls of the turn, and for an id over 1,024 bytes.
+        tool_call_id_truncated:
+          $ref: ./components.yaml#/components/schemas/ApprovalCallTruncated
+        options:
+          $ref: ./components.yaml#/components/schemas/ApprovalOptions
+        options_truncated:
+          $ref: ./components.yaml#/components/schemas/ApprovalOptionsTruncated
+        chat:
+          type:
+          - string
+          - 'null'
+          description: The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it,
+            and when the list leaves the chat out or the chat was cleared or closed since.
     OwnerApproval:
       type: object
       required:
@@ -3345,6 +3376,8 @@ components:
             via:
               type: string
               description: api. Open set.
+        crew:
+          $ref: '#/components/schemas/OwnerApprovalCrew'
         background_request:
           type:
           - object

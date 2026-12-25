@@ -1,6 +1,6 @@
 {
   "name": "@aws/kiro-crew",
-  "version": "1.0.0-preview.1",
+  "version": "1.0.0-preview.2",
   "description": "TypeScript client for the Crew API of a Kiro Crew (preview)",
   "license": "Apache-2.0",
   "repository": {

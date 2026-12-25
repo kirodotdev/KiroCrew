@@ -5,7 +5,8 @@ chat's Trust or YOLO. Two things make another turn of the same text later, and e
 the same answer:
 
 * A Continue or a Regenerate runs a saved request again. The run writes its answer on the
-  request's row (:func:`note_row`), and the second run reads it (:func:`request_is_outside`).
+  request's row (:func:`note_row`), and the second run reads it: a Continue by
+  ``archived_prefix.request_marks``, a Regenerate by :func:`row_is_outside`.
 * An agent sends text to another session (``session_send``, a broadcast, a create's first
   message, a sandboxed agent's own send). The text is no more the crew's than the turn that
   sends it (:func:`sender_is_outside`).
@@ -16,7 +17,6 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, opener_is_outside
-from kiro_crew.dashboard.prompt_above import is_opener_row
 from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY
 
 
@@ -67,37 +67,6 @@ def _another_persons_row(row: Any, owner_id: str) -> bool:
 
     author = message_author(row.get("meta"))
     return is_person(author) and author.id not in owner_principal_ids(owner_id)
-
-
-def request_is_outside(rows: list[Any], owner_id: str = "") -> bool:
-    """Whether a Continue of the chat whose window is *rows* continues a turn that took no
-    chat mode.
-
-    The newest row that says so answers, else the author of the prompt that opened the
-    turn. A steer is part of the turn above it, so it answers only when it ended that
-    turn's mode. *rows* may be ``request_rows``' answer: its None, a request that cannot
-    be found, took none.
-    """
-    for row in reversed(rows):
-        if row is None:
-            return True
-        said = _said(row)
-        if said is not None:
-            return said
-        if is_opener_row(row):
-            return _another_persons_row(row, owner_id)
-    return False
-
-
-def crew_opened(rows: list[Any]) -> bool:
-    """Whether the newest turn in *rows* is one the crew's own row opened (a loop's, a cron
-    delivery's) and that row says the turn took the chat's mode (:func:`note_row`)."""
-    for row in reversed(rows):
-        if row is None or is_opener_row(row):
-            return False
-        if row.get("role") != "user" and (said := _said(row)) is not None:
-            return not said
-    return False
 
 
 def asked_by_owner(request: Any) -> bool | None:
@@ -212,7 +181,6 @@ __all__ = [
     "note_queue_edit",
     "note_queued",
     "note_row",
-    "request_is_outside",
     "row_is_outside",
     "sender_is_outside",
 ]

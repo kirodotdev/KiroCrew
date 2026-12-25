@@ -945,7 +945,13 @@ def desktop_launcher_available() -> bool:
         return os.path.isfile(r"C:\Windows\explorer.exe") and (
             windows_desktop.refusal_reason(windows_desktop.session_id()) is None
         )
-    if not os.path.isfile("/usr/bin/xdg-open"):
+    # NixOS keeps only `env` in /usr/bin and installs xdg-open in its root-owned
+    # system profile, which _TRUSTED_SYSTEM_BIN_DIRS already lists after /usr/bin.
+    # Both are fixed literals, so no PATH entry can supply the launcher, and the
+    # spawns below pick between the same two in the same order.
+    if not os.path.isfile("/usr/bin/xdg-open") and not os.path.isfile(
+        "/run/current-system/sw/bin/xdg-open"
+    ):
         return False
     # The display servers a launcher reaches a desktop session through, X11 and
     # Wayland; an empty value names neither.
@@ -1287,7 +1293,11 @@ def reveal_in_file_manager(target: str) -> bool:
             # reads as "no file manager here" rather than spawning something else.
             subprocess.Popen([r"C:\Windows\explorer.exe", folder], env=env)
             return True
-        subprocess.Popen(["/usr/bin/xdg-open", folder], env=env)
+        # The launcher check above found one of the two; see that function.
+        if os.path.isfile("/usr/bin/xdg-open"):
+            subprocess.Popen(["/usr/bin/xdg-open", folder], env=env)
+        else:
+            subprocess.Popen(["/run/current-system/sw/bin/xdg-open", folder], env=env)
         return True
     except OSError:
         logger.warning(
@@ -1324,8 +1334,10 @@ def open_with_default_app(target: str, *, wait_for_exit: float | None = None) ->
     try:
         if sys.platform == "darwin":
             proc = subprocess.Popen(["/usr/bin/open", target], env=env)
-        else:
+        elif os.path.isfile("/usr/bin/xdg-open"):
             proc = subprocess.Popen(["/usr/bin/xdg-open", target], env=env)
+        else:
+            proc = subprocess.Popen(["/run/current-system/sw/bin/xdg-open", target], env=env)
     except OSError:
         logger.warning(
             "default application did not start for %s; caller should degrade", target, exc_info=True

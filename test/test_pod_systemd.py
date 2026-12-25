@@ -74,16 +74,19 @@ class TestTheUnitFileNeverOutlivesAFailedLoad:
         assert rt.unit_mod.unit_is_current(cfg) is True
         assert "installed pod template unit" in msg
 
-    @pytest.mark.parametrize("directive", ["RestartPreventExitStatus=", "LimitCORE="])
+    @pytest.mark.parametrize(
+        "directive", ["RestartPreventExitStatus=", "LimitCORE=", "SyslogLevelPrefix="]
+    )
     def test_a_unit_missing_a_required_directive_is_stale(
         self, cfg: PodConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directive: str
     ) -> None:
         """The upgrade path for a directive that was ADDED rather than removed.
 
         `RestartPreventExitStatus` makes a boot refusal terminal instead of a 5s loop,
-        `LimitCORE` keeps a crashed pod from waiting on its core, and an installed unit
-        lacking either must be refreshed: systemd runs the installed unit, not the
-        template."""
+        `LimitCORE` keeps a crashed pod from waiting on its core, `SyslogLevelPrefix`
+        stops a logged line that starts with `<N>` from setting its own journal
+        priority, and an installed unit lacking any of them must be refreshed: systemd
+        runs the installed unit, not the template."""
         unit_file = self._plane(tmp_path, monkeypatch)
         monkeypatch.setattr(rt, "systemctl", lambda *a, **k: _cp())
         rt.install_backend(cfg)
@@ -106,6 +109,39 @@ class TestTheUnitFileNeverOutlivesAFailedLoad:
         rendered = unit_mod.render_unit(cfg).splitlines()
         for required in unit_mod._REQUIRED_DIRECTIVES:
             assert any(line.startswith(required) for line in rendered), required
+
+    def test_the_rendered_template_turns_the_journal_level_prefix_off(self, cfg: PodConfig) -> None:
+        """With the prefix on, a logged line that starts with ``<N>`` sets its own
+        journal priority. A pod never writes that prefix itself."""
+        rendered = unit_mod.render_unit(cfg)
+        service_block = rendered.split("\n[Service]\n", 1)[1].split("\n[Install]\n", 1)[0]
+        assert "SyslogLevelPrefix=no" in service_block.splitlines()
+        # An installed unit without it is stale, so the next start re-renders it.
+        assert "SyslogLevelPrefix=" in unit_mod._REQUIRED_DIRECTIVES
+
+    def test_the_pods_drop_in_carries_the_cli_data_home_only_when_overridden(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The boot writes its own audit rows to its data home, so a CLI run with
+        ``KIROCREW_HOME`` set must hand that home to the pod, or they land in the
+        default home instead. It goes in the drop-in ``pod up`` rewrites on every
+        start, never in the shared template, which is written once and would keep
+        the first CLI's home for every later pod. With no override, no line."""
+        home = tmp_path / "cli-home"
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        line = f"Environment={systemd_quote(f'KIROCREW_HOME={home}')}"
+        assert line in unit_mod.render_dropin(tmp_path / "wt").splitlines()
+        assert "KIROCREW_HOME=" not in unit_mod.render_unit(PodConfig.load())
+
+        monkeypatch.delenv("KIROCREW_HOME")
+        assert "KIROCREW_HOME=" not in unit_mod.render_dropin(tmp_path / "wt")
+
+        # An explicit default home is no override, even when HOME is a link.
+        (tmp_path / "real-home").mkdir()
+        (tmp_path / "home-link").symlink_to(tmp_path / "real-home")
+        monkeypatch.setenv("HOME", str(tmp_path / "home-link"))
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home-link" / ".kiro" / "crew"))
+        assert "KIROCREW_HOME=" not in unit_mod.render_dropin(tmp_path / "wt")
 
 
 class TestHostStateIsFenced:

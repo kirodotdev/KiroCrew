@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from kiro_crew._facade_bindings import own_methods
@@ -45,6 +46,7 @@ from kiro_crew.acp.liveness import (
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.prompt_blocks import SentImageLedger
 from kiro_crew.acp.raw_sdk_tasks import RawSdkState
+from kiro_crew.acp.session_frame_queue import SessionFrameQueue
 from kiro_crew.acp.session_handle_lifecycle import _CANCEL_GRACE_SECS
 from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeProtocol
 from kiro_crew.acp.session_handle_watchdog import (
@@ -428,6 +430,10 @@ class AcpSessionHandle:
         # only when the session actually holds the tools that block teaches.
         self.member_dispatch_mounted: bool = False
         self._queue = queue
+        if isinstance(queue, SessionFrameQueue):
+            queue.on_queued = partial(_sh_agent_turns.note_engine_turn, self)
+        elif isinstance(queue, _sh_agent_turns.AgentTurnQueue):
+            _sh_agent_turns.number_agent_turns(self, queue)
         self._runtime = runtime
         # Set by the provider that serves this handle on a SHARED chat runtime
         # (``AcpSessionProvider``); gates the ownerless agent-switch drop in the
@@ -882,7 +888,9 @@ class AcpSessionHandle:
         # Where each waiting server's re-attempt stands since it last connected:
         # ``"connecting"`` (the host's own connect listed), ``"sent"`` (sent after a
         # ``failed`` entry), ``"acting"`` (its connect listed) or ``"failed"`` (that
-        # connect timed out). Only names in ``_mcp_reattempt_waiting``.
+        # connect timed out). ``"saved"`` and ``"saved-acting"`` are the same for the
+        # one try of a sign-in saved elsewhere (``_try_saved_sign_in``). Only names
+        # in ``_mcp_reattempt_waiting``.
         self._mcp_reattempt_phase: dict[str, str] = {}
         # Failed servers whose error is the SSE fallback's non-200 answer or a start
         # timeout, each probed once for whether it wants a sign-in
@@ -893,9 +901,10 @@ class AcpSessionHandle:
         self._mcp_sign_in_probes: dict[str, asyncio.Task[bool]] = {}
         self._mcp_sign_in_probed: set[str] = set()
         self._mcp_sign_in_spent: set[str] = set()
-        # Probed servers ``_take_asked_sign_ins`` took since they last connected or
-        # were disabled: their sign-in keeps the saved one apart from the vault,
-        # until it completes or its attempt ends (``_run_mcp_sign_in``).
+        # Probed servers ``_take_asked_sign_ins`` took, or with a saved sign-in this
+        # engine had not read, since they last connected or were disabled: their
+        # sign-in keeps the saved one apart from the vault, until it completes or
+        # its attempt ends (``_run_mcp_sign_in``).
         self._mcp_sign_in_kept_apart: set[str] = set()
         # What THIS session's MCP servers reported — parity with
         # AcpClient._mcp_report. The runtime creates it together with this
@@ -1005,6 +1014,9 @@ class AcpSessionHandle:
         # part of their env or headers, by key name only
         # (``kas_agents.withheld_credentials_notice``); "" otherwise.
         self.kas_withheld_credentials_notice: str = ""
+        # Whether a line of it says a tool or a tool server's setting was refused or
+        # withheld (``SessionExtras.notice_names_refusal``).
+        self.kas_notice_names_refusal: bool = False
         # The part of it saying the agent's own file refuses every shell command, for
         # a sub-agent's new session (``SessionExtras.shell_refused_notice``).
         self.shell_refused_notice: str = ""
@@ -1057,6 +1069,9 @@ class AcpSessionHandle:
         # the session stays on the backend default without raising, so this is
         # the only trace of it.
         self.model_pin_refused: str = ""
+        # The pin a sub-agent's start on a shared runtime scoped out as another
+        # harness's model and did not send, or ``""`` (``acp_model_selection``).
+        self.model_pin_scoped_out: str = ""
         # The bare model a pair pin landed as when its effort was refused
         # (mirrors AcpClient.model_pin_partial).
         self.model_pin_partial: str = ""
@@ -1266,6 +1281,9 @@ class AcpSessionHandle:
     # frame sets once it has put the frame back. Class defaults, so a host whose
     # queue is plain never sets them and every read finds the default.
     _agent_turn_start: JsonRpcMessage | None = None
+    # Numbers the turns the agent starts, for the Computer Use live view; None on a host
+    # that starts none, or that sends a start frame of its own (KAS). A ``WireTurns``.
+    _live_wire: Any = None
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None

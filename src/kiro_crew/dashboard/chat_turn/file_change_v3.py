@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import re
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
 if TYPE_CHECKING:
@@ -46,7 +46,12 @@ def _content_block_path(diff_path: str) -> str:
     parsed = urlparse(diff_path)
     if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
         return ""
-    return url2pathname(_ENCODED_DRIVE.sub(r"/\1:", parsed.path))
+    encoded = _ENCODED_DRIVE.sub(r"/\1:", parsed.path)
+    if os.name == "posix" and encoded.startswith("//"):
+        # Python 3.12's POSIX ``url2pathname`` only unquotes. From 3.14 it refuses
+        # ``//<host>/...``, or drops the host when it is this machine's own name.
+        return unquote(encoded)
+    return url2pathname(encoded)
 
 
 def _same_spelling(path: str) -> str:

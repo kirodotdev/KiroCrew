@@ -69,6 +69,11 @@ _SPAWN_TOOLS = frozenset({("kirocrew-core", "spawn_sub_agents"), ("kirocrew-core
 #: it. Only this sentence changes; a prompt that does not hold it (a person's own
 #: ``prompt.md``) is left as it is.
 SPAWN_SUB_AGENTS_SENTENCE = (
+    "`spawn_sub_agents` blocks for inline results and takes no model or backend; use only "
+    "when the user asks you to wait for them or you cannot end the turn without them."
+)
+#: An older release's wording of it, which a ``prompt.md`` copied from that release holds.
+_OLDER_SUB_AGENTS_SENTENCE = (
     "`spawn_sub_agents` blocks for inline results; use only if you cannot end the "
     "turn without them."
 )
@@ -97,6 +102,21 @@ ENGINE_STEPS = (
 SPAWN_RUN_LEAD = (
     "`spawn_run`: background subagents, `tasks` array for parallel work; follow the "
     "lifecycle below. "
+)
+#: What the bullet says of an agent the person names. Claude Code's own agent tool lists
+#: only its own types, so without it a session there said the agent does not exist. A
+#: mounted chat loses it: there the engine's tool does run the person's agents.
+NAMED_AGENT_SENTENCE = (
+    " When the user names an agent, it is a Kiro Crew agent: start it with `spawn_run` and "
+    "its `agent` field, never with the harness's own agent tool, which does not know it. "
+    "`spawn_list` shows the installed ones."
+)
+#: How the delegation rule says to start the helper a person asks for, and what it says
+#: in a mounted chat.
+SPAWN_RUN_ORDER = "start one with `spawn_run`, however small the task."
+ENGINE_ORDER = (
+    f"start one with `{KAS_SUBAGENT_TOOL}` (with `spawn_run` when that is not in your tool "
+    "list), however small the task."
 )
 #: The bullet that replaces that lead and sentence in a mounted chat. It names its
 #: condition, so a chat whose mount was refused (a remote workspace, a helper name
@@ -303,16 +323,25 @@ def _with_engine_steps(prompt: str) -> str:
     return prompt
 
 
+def sub_agents_sentence(prompt: str) -> str:
+    """The shipped ``spawn_sub_agents`` sentence *prompt* holds, in either wording, else ``""``."""
+    shipped = (SPAWN_SUB_AGENTS_SENTENCE, _OLDER_SUB_AGENTS_SENTENCE)
+    return next((sentence for sentence in shipped if sentence in prompt), "")
+
+
 def with_engine_sentence(prompt: str) -> str:
     """*prompt* with its one ``spawn_sub_agents`` sentence naming the engine's tool first.
 
-    The shipped three ``spawn_run`` steps become :data:`ENGINE_STEPS` too.
+    The shipped three ``spawn_run`` steps become :data:`ENGINE_STEPS` too, and the
+    delegation rule's order becomes :data:`ENGINE_ORDER`.
     """
-    prompt = _with_engine_steps(prompt)
-    lead = SPAWN_RUN_LEAD + SPAWN_SUB_AGENTS_SENTENCE
-    if lead in prompt:
-        return prompt.replace(lead, ENGINE_ONLY_SUB_AGENT_SENTENCE, 1)
-    return prompt.replace(SPAWN_SUB_AGENTS_SENTENCE, ENGINE_ONLY_SUB_AGENT_SENTENCE, 1)
+    prompt = _with_engine_steps(prompt).replace(NAMED_AGENT_SENTENCE, "", 1)
+    prompt = prompt.replace(SPAWN_RUN_ORDER, ENGINE_ORDER, 1)
+    sentence = sub_agents_sentence(prompt)
+    if not sentence:
+        return prompt
+    lead = SPAWN_RUN_LEAD + sentence
+    return prompt.replace(lead if lead in prompt else sentence, ENGINE_ONLY_SUB_AGENT_SENTENCE, 1)
 
 
 def _helper_file_exists(work_dir: str | Path | None) -> bool:
@@ -812,6 +841,7 @@ def with_engine_subagents(
 __all__ = [
     "DEFAULT_MEMBER",
     "ENGINE_ONLY_SUB_AGENT_SENTENCE",
+    "NAMED_AGENT_SENTENCE",
     "ENGINE_STEPS",
     "SPAWN_RUN_LEAD",
     "SPAWN_SUB_AGENTS_SENTENCE",
@@ -824,6 +854,7 @@ __all__ = [
     "kas_subagents_preview_on",
     "parent_refuses_helper",
     "unmirrored_restriction",
+    "sub_agents_sentence",
     "with_engine_sentence",
     "with_engine_subagents",
 ]

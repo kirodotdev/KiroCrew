@@ -286,8 +286,6 @@ async def continue_slot_turn(
             raise SlotContinueRefusal("slot is running", "slot_running")
         if slot._stopping or slot._stop_state != "idle":
             raise SlotContinueRefusal("a stop is in progress", "slot_stopping")
-        # Imported here: this module's functions run on chat_handlers' globals.
-        from kiro_crew.dashboard import prompt_above
         from kiro_crew.dashboard.crew_api_app_turn import (
             APP_ROW_REPLAY_CODE,
             APP_ROW_REPLAY_MESSAGE,
@@ -338,17 +336,20 @@ async def continue_slot_turn(
         # A long turn can push the request it continues out of the window. The guard
         # below counts its tool rows over the older saved rows, as the slot row's
         # has_conversation does, and the older rows are read here only for that
-        # request's marks: a card's, an outside person's, an app's. Read before the
-        # probes, so prepare_dispatch stays the last await.
+        # request's marks. Read before the probes, so prepare_dispatch stays the last await.
         _owner_id = str(getattr(state, "owner_id", "") or "")
         counts = (slot._disk_older_count, slot._disk_older_durable_count)
-        window = list(slot.messages)
-        above = await prompt_above.rows_above_window(
-            getattr(state, "conversation_log", None), slot, window
+        # Imported here: this module's functions run on chat_handlers' globals.
+        from kiro_crew.dashboard import archived_prefix
+
+        # Asked again at the insert, for a newer row. Not only there: an idle chat's window
+        # may let go of its first rows during the awaits below, and this request with them.
+        marks, older_unread = await archived_prefix.continued_request_marks(
+            getattr(state, "conversation_log", None), slot, _owner_id
         )
         if replaced is not None and replaced():
             raise SlotContinueRefusal("not found", "slot_not_found", status=404)
-        if app_request_replay_refused(slot, prompt_above.request_rows(window, above)):
+        if app_request_replay_refused(slot, marks):
             raise SlotContinueRefusal(APP_ROW_REPLAY_MESSAGE, APP_ROW_REPLAY_CODE)
         # Background sub-agents are still running (or waiting to start) for this
         # slot. `slot.running` is False here — the parent turn ENDS while its
@@ -391,11 +392,16 @@ async def continue_slot_turn(
             if replaced is not None and replaced():
                 raise SlotContinueRefusal("not found", "slot_not_found", status=404)
         # A failed read or a moved count leaves the window to decide whether there is
-        # something to continue.
-        window_decides = above.unread or (
+        # something to continue. The marks a read found stand. A request that could not be
+        # found takes every limit the marks leave open (``RequestMarks``). A chat with no
+        # request at all, which only the older rows make continuable, is taken as a
+        # card's: its limits, never a person's authority.
+        window_decides = older_unread or (
             (slot._disk_older_count, slot._disk_older_durable_count) != counts
         )
         floor = holds_conversation(slot.messages, older_rows=False)
+        if not older_unread and not marks.opened and not floor:
+            marks = marks._replace(card=True)
         if not (floor if window_decides else _has_conversation(slot)):
             raise SlotContinueRefusal("nothing to continue", "slot_empty")
         # The same session start has already failed twice in a row with nothing
@@ -458,7 +464,7 @@ async def continue_slot_turn(
                 # still changes nothing.
                 before_dispatch()
             # circular import: session_control imports this package's modules at module level.
-            from kiro_crew.dashboard import card_send, outside_text
+            from kiro_crew.dashboard import card_send
             from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
             from kiro_crew.dashboard.session_control import containment_meta
 
@@ -469,18 +475,11 @@ async def continue_slot_turn(
             # authenticated-human flag that gates session-mutating effects.
             # The request being continued is a Dashboard card's: so is the continuation, with
             # the same limits (the drain reads the mark off the entry).
-            # A request that cannot be found takes both limits, unless the crew's own row
-            # opened this turn. A chat with no request at all, which only the older rows
-            # make continuable, is a card's too: never a person's authority.
-            _request = prompt_above.request_rows(window, above)
-            _is_card = card_send.latest_user_row_is_card(
-                _request,
-                unknown=above is not prompt_above.IN_WINDOW
-                and not outside_text.crew_opened(_request),
-            ) or not (floor or any(r is None or prompt_above.is_opener_row(r) for r in _request))
+            _now = archived_prefix.request_marks(reversed(slot.messages), _owner_id, slot)
+            _is_card = _now.card or marks.is_card()
             _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
-            _outside = directive_owner_origin is False or outside_text.request_is_outside(
-                _request, _owner_id
+            _outside = directive_owner_origin is False or (
+                marks.is_outside() if _now.outside is None else _now.outside
             )
             _resume_meta = {
                 **containment_meta(state, slot),

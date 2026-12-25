@@ -179,6 +179,8 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
   // Auto-collapse when transitioning to done (not on mount)
   const wasDone = useRef(isDone)
   useEffect(() => {
+    // Its agent works again: a running card shows its output and has no control to unfold it.
+    if (!isDone && wasDone.current) { wasDone.current = false; setCollapsed(false) }
     if (isDone && !wasDone.current) { const t = setTimeout(() => setCollapsed(true), 2000); wasDone.current = true; return () => clearTimeout(t) }
   }, [isDone])
   const isRunning = a.status === 'running' || a.status === 'tool'

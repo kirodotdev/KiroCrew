@@ -500,13 +500,22 @@ def _is_loadable_record(j: dict[str, Any]) -> bool:
     Asks :func:`_job_from_record` itself; ``isinstance(j, dict)`` is too weak
     (``{}`` is a dict the loader rejects).
     """
+    return record_load_error(j) is None
+
+
+def record_load_error(j: dict[str, Any]) -> Exception | None:
+    """Why the scheduler could not build a job from *j*, or None when it can. NEVER raises.
+
+    :func:`_is_loadable_record` with the reason kept, so a snapshot restore can name
+    the entry it leaves out and say what is wrong with it.
+    """
     try:
         # No WARNING: this probe runs on every status push and never precedes
         # a rewrite, so the coercion warning belongs to _load alone.
         _job_from_record(j, warn_on_coercion=False)
-    except Exception:
-        return False
-    return True
+    except Exception as exc:
+        return exc
+    return None
 
 
 def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:

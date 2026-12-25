@@ -21,7 +21,7 @@ import time
 from collections.abc import AsyncIterator, Callable, MutableMapping, Set
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from kiro_crew.agent_discovery import warm_agent_specs
 from kiro_crew.agent_scratch import SharedScratchJoinError
@@ -143,6 +143,8 @@ class _BackgroundOwner(Protocol):
     #: freshly-started background providers/runtimes are shielded here while
     #: the spawn-identity stamp read suspends before registration.
     _starting_pids: set[int]
+    #: The manager's own tasks; its shutdown cancels and awaits each one.
+    _background_tasks: set[asyncio.Task[Any]]
 
     async def _ensure_background(
         self, *, start_priority: StartPriority = StartPriority.BACKGROUND
@@ -203,6 +205,9 @@ class BackgroundRuntimeState:
     ensure_foreground_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     ensure_background_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     draining: list[_BackgroundRuntime] = field(default_factory=list)
+    #: The latest start of a new ``_bg`` conversation: one runs at a time, so turns
+    #: that end together share it.
+    new_conversation: asyncio.Task[None] | None = None
     #: The ``$KIROCREW_SCRATCH`` tree the sessions on the ``_bg`` runtime use,
     #: recorded from every runtime observed in the slot and handed to each
     #: replacement. State, not a call-local: a stale runtime is detached and
@@ -236,6 +241,7 @@ class BackgroundRuntimeDeps:
     acp_backend_kiro: str
     bg_recycle_pct: float
     bg_blind_recycle_prompts: int
+    bg_new_conversation_prompts: int
     #: ``session.watchdog_rss_max_mb`` read live, off the same state the cleanup
     #: sweep's RSS check reads, so a config change applies on the next
     #: background turn. ``0`` means ``BACKGROUND_RSS_FALLBACK_MB`` here.
@@ -661,7 +667,7 @@ class BackgroundSessionRuntime:
         running on that runtime and log how many sessions it had. A failed kill stays parked so the
         process is retried rather than orphaned. ``kill()`` is called even on an
         already-dead runtime so it can release PID bookkeeping. A runtime the
-        spawn-identity gate or an ``agent.env`` change parked additionally keeps
+        spawn-identity gate or a changed spawn setting parked additionally keeps
         a kill grace on top of the busy probe (see
         ``identity_park_grace_remaining``); backend-switch parks carry no mark
         and keep their original timing.
@@ -890,14 +896,17 @@ class BackgroundSessionRuntime:
             )
             return True
 
-    async def retire_for_agent_env_change(self) -> bool:
-        """Free the shared runtime's slot after an ``agent.env`` change.
+    async def retire_for_spawn_change(self, cause: str, *, backend: str | None = None) -> bool:
+        """Free the shared runtime's slot after a setting it was spawned with changed.
+
+        *cause* names the change in the log. *backend* limits it to a runtime of
+        that backend; ``None`` takes any.
 
         The runtime is one long-lived process that every background and cron
         session demuxes onto, and it carries the environment it was spawned with.
-        Left in its slot it would serve the old ``agent.env`` until it went
+        Left in its slot it would serve the old value until it went
         stale (up to the 6 h age ceiling). Freeing the slot makes the next
-        ``get_bg_session`` spawn a replacement that reads the new map.
+        ``get_bg_session`` spawn a replacement that reads the new one.
 
         The runtime is PARKED, busy or idle, never killed here: its in-flight
         sessions finish on it, and the drain reap kills it once they have. It
@@ -913,10 +922,10 @@ class BackgroundSessionRuntime:
                 return False
             await self._owner._reap_drained_bg_runtimes_locked()
             runtime = self._bg_runtime
-            if runtime is None:
+            if runtime is None or (backend is not None and runtime.acp_backend != backend):
                 return False
             mark_identity_parked(runtime, time.monotonic())
-            await self._detach_bg_runtime_locked(runtime, "agent.env changed", park_only=True)
+            await self._detach_bg_runtime_locked(runtime, cause, park_only=True)
             return True
 
     async def _provider_backed_bg_session(
@@ -1330,6 +1339,29 @@ class BackgroundSessionRuntime:
             return None
         return f"tree rss={rss}MB exceeds {ceiling}MB"
 
+    async def _start_new_conversation(self, key: str, session: _BackgroundSessionEntry) -> None:
+        """Start an empty conversation on *key*'s live process, where its backend can.
+
+        The turns on one session share its conversation, so each sends the earlier ones
+        again. The turn permit is held for the start: a turn that arrives meanwhile waits
+        and runs on the new conversation. A backend without this reset raises and keeps
+        its conversation. A failed start leaves a client whose next prompt starts its
+        process again, so no turn is lost either way.
+        """
+        try:
+            if not await self._owner._reacquire_and_validate(key, session):
+                return
+            try:
+                await cast(Any, session.provider).new_conversation()
+            finally:
+                if not self._owner.absorb_orphaned_release(key):
+                    session.semaphore.release()
+                session.turn_owner = None
+        except Exception:
+            self._deps.logger.debug(
+                "No new conversation on the live background process", exc_info=True
+            )
+
     async def recycle_background(
         self,
         session_key: str | None = None,
@@ -1338,6 +1370,9 @@ class BackgroundSessionRuntime:
         context_overflowed: bool = False,
     ) -> None:
         """Recycle the persistent background provider when context is full.
+
+        A provider it keeps starts a new conversation after every few ``_bg`` turns
+        (:meth:`_start_new_conversation`).
 
         ``context_overflowed`` says the turn just taken was refused as too long
         for the model's window (the caller saw it); a turn driven through
@@ -1399,6 +1434,21 @@ class BackgroundSessionRuntime:
                 # criteria above fires, which is the whole gap this closes.
                 reason = rss_reason
             else:
+                pending = self.state.new_conversation
+                if (
+                    background_key == self._deps.background_key
+                    and session.prompt_count % self._deps.bg_new_conversation_prompts == 0
+                    and (pending is None or pending.done())
+                ):
+                    # In its own task: the caller holds its answer until this method
+                    # returns, and a cancelled caller would cut the start, which ends
+                    # the process.
+                    task = asyncio.create_task(
+                        self._start_new_conversation(background_key, session)
+                    )
+                    self.state.new_conversation = task
+                    self._owner._background_tasks.add(task)
+                    task.add_done_callback(self._owner._background_tasks.discard)
                 return
             logger.info("Recycling background session — %s", reason)
 

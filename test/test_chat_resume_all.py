@@ -249,11 +249,8 @@ def test_a_turn_that_hands_over_to_its_own_retry_keeps_its_place(
         if successor_is_own_retry:
             BACKGROUND_START_TASKS.add(first.task)
         turns["s0"].set_result(None)
-        if successor_is_own_retry:
-            for _ in range(20):
-                await asyncio.sleep(0)
-        else:  # the next candidate's Continue reads the saved chat in a thread first
-            await async_wait_until(lambda: len(order) > bound, describe=lambda: f"{order}")
+        for _ in range(20):
+            await asyncio.sleep(0)
         held = len(order) == bound
         successor.set_result(None)
         for fut in list(turns.values()):
@@ -410,12 +407,12 @@ def test_a_long_turn_with_no_request_on_disk_continues_with_a_cards_limits(tmp_p
 def test_a_long_turn_whose_request_cannot_be_read_keeps_the_window_answer(
     tmp_path, dispatched, monkeypatch
 ):
-    from kiro_crew.dashboard import prompt_above
+    from kiro_crew.dashboard import card_send
 
     def unreadable(*_args):
         raise OSError("transcript unreadable")
 
-    monkeypatch.setattr(prompt_above, "_request_rows_before", unreadable)
+    monkeypatch.setattr(card_send, "older_request_is_card", unreadable)
     state = _make_state(tmp_path)
     slot = _cut_long_turn(state)
 
@@ -429,16 +426,16 @@ def test_a_long_turn_whose_request_cannot_be_read_keeps_the_window_answer(
 def test_a_long_turn_whose_older_rows_moved_meanwhile_keeps_the_window_answer(
     tmp_path, dispatched, monkeypatch
 ):
-    from kiro_crew.dashboard import prompt_above
+    from kiro_crew.dashboard import card_send
 
     state = _make_state(tmp_path)
     slot = _cut_long_turn(state)
 
     def moved(*_args):
         slot._disk_older_count += 1
-        return [{"role": "user", "content": "do it"}]
+        return False
 
-    monkeypatch.setattr(prompt_above, "_request_rows_before", moved)
+    monkeypatch.setattr(card_send, "older_request_is_card", moved)
 
     out = _run(state)
 

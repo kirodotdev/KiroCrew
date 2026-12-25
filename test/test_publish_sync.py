@@ -1341,7 +1341,7 @@ async def test_publishing_an_image_artifact_is_refused_not_published_empty(store
     publish as a success and handed back a link. A refusal is the honest outcome; an
     empty object reporting success is indistinguishable downstream from a real publish.
     """
-    store.create(name="Shot", content="", kind="image", slug="img1")
+    store.create_image(name="Shot", image_bytes=b"png", mime="image/png", slug="img1")
     with pytest.raises(publish_sync.ArtifactValidationError) as exc:
         await publish_sync.publish("img1")
     assert "empty file" in str(exc.value)

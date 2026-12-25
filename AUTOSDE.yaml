@@ -642,6 +642,16 @@ custom-rules:
           seven PRs). Build the path under `tmp_path` and point the module
           constants the check reads at `tmp_path` too (testing-conventions §
           A faked host condition changes with the check that reads it).
+      25. A stand-in process (a `-c` script, a helper child) that sends itself a
+          fatal signal with `os.kill(os.getpid(), SIG...)` and then reaches an
+          exit on the next lines (`os._exit(1)`, `sys.exit`, the end of the
+          script), while the test asserts the signal's return code (`-9`).
+          `kill()` can return before the kill lands: macOS may hand the signal
+          to another thread, so the exit races it and the process ends with 1
+          on macOS alone (#57704's `[sigkill]` case, `(1, '') == (-9, '')`,
+          run 51430066434, four PRs). Block after the self-signal (`while
+          True: time.sleep(1)`) or use `signal.raise_signal`
+          (testing-conventions § Rules, a stand-in that signals itself).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -1299,12 +1309,18 @@ custom-rules:
         docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md,
         the written id counts whoever posts under it, another Bot or an
         app's post included, and a "*" in that list is every person in a
-        conversation the Bot's `allow_conversations` lists. Still findings
+        conversation the Bot's `allow_conversations` lists. By
+        docs/decisions/2026-12-23-star-in-a-slack-bots-sender-list-includes-other-bots-and-a-thread-takes-a-bounded-run-of-their-posts.md,
+        that "*" is every other bot or app's post there too, and a thread
+        takes at most `slack.trusted_bot_turn_limit` posts in a row from
+        bots heard only through "*" until a person writes there. Still findings
         there: a deny-rule override card, a
         confirm-only MCP ask or Approve-for-me answered on such a turn; a new
         "Always allow" saved by anything but the owner's own click in the
-        dashboard; a grant through "*" for a bot or an app's post, in a
+        dashboard; a grant through "*" in a
         one-to-one direct message or on a Bot that lists no conversation;
+        a Bot that hears its own post, or a run of posts from bots heard
+        only through "*" that nothing bounds;
         a grant for a message not proven live or an MCP event wake; the
         owner label on a post that is not a person's own; and any Slack
         turn that is trusted while the YOLO grant armed by the gateway's

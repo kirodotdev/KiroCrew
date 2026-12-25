@@ -33,10 +33,11 @@ from __future__ import annotations
 
 import re
 from contextlib import aclosing
-from typing import AsyncGenerator
+from typing import TYPE_CHECKING, AsyncGenerator
 
+from kiro_crew.acp import workflow_steer
 from kiro_crew.acp._dispatch import parse_claude_compaction_notice, redact_text
-from kiro_crew.acp.steering_wire import ClaudeSteerRuns
+from kiro_crew.acp.steering_wire import claude_steer_runs
 from kiro_crew.acp.structured_error_data import CREDENTIALS_REFUSED_TEXT
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import (
@@ -45,8 +46,13 @@ from kiro_crew.acp.types import (
     EVENT_SUBAGENT_LIST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL_FACTS,
     AcpEvent,
 )
+
+if TYPE_CHECKING:
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.acp.session_handle import AcpSessionHandle
 
 #: Claude Code's sign-in prompt; claude-agent-acp's ``isLoginRequiredText`` reads the same.
 _LOGIN_PROMPT = re.compile(r"\brun /login\b", re.IGNORECASE)
@@ -82,15 +88,28 @@ def carry_failure_text(exc: AcpError, text: str) -> None:
 async def hold_failure_text(
     events: AsyncGenerator[AcpEvent, None],
 ) -> AsyncGenerator[AcpEvent, None]:
-    """*events*, with a credential failure's text moved off the reply onto its error."""
+    """*events*, with a credential failure's text moved off the reply onto its error.
+
+    A receipt that comes a second time (:func:`hold_read_receipts`) only releases the held
+    chunk: its steer's prompt was answered, so that chunk was a reply. It is always the
+    last receipt sent, because no later steer is reported before that answer.
+    """
     held: AcpEvent | None = None
+    last_receipt: AcpEvent | None = None
     last_id = ""
     async with aclosing(events) as inner:
         try:
             async for event in inner:
+                if event.kind == EVENT_TOOL_CALL_FACTS:
+                    yield event
+                    continue
                 if held is not None:
                     released, held = held, None
                     yield released
+                if event.kind == EVENT_STEER_CONSUMED:
+                    if event is last_receipt:
+                        continue
+                    last_receipt = event
                 if _opens_message(event, last_id):
                     last_id = event.message_id
                     held = event
@@ -109,13 +128,14 @@ async def hold_failure_text(
 
 
 def _says_nothing_of_the_reply(event: AcpEvent) -> bool:
-    """Whether *event* is another session's, a child's or a notice, which can come
+    """Whether *event* is another session's, a child's, a notice or a tool call's own
+    fields, which can come
     between a failed request's text and its error."""
     return (
         event.runtime_global
         or bool(event.sub_session_id)
         or event.harness_notice is not None
-        or event.kind == EVENT_SUBAGENT_LIST
+        or event.kind in (EVENT_SUBAGENT_LIST, EVENT_TOOL_CALL_FACTS)
     )
 
 
@@ -135,9 +155,10 @@ def _is_claudes_own(event: AcpEvent) -> bool:
 
 
 async def hold_read_receipts(
-    events: AsyncGenerator[AcpEvent, None], runs: ClaudeSteerRuns
+    events: AsyncGenerator[AcpEvent, None], reader: AcpClient | AcpSessionHandle
 ) -> AsyncGenerator[AcpEvent, None]:
-    """*events*, with no steer reported read on the text of a failed model request.
+    """*events* of *reader*'s turn, with no steer reported read on the text of a failed
+    model request.
 
     A read receipt whose proof is a text chunk carries that chunk's ``message_id``
     (``ClaudeSteerRuns.proof_text_id``). It is held with the chunk until Claude's next
@@ -146,9 +167,20 @@ async def hold_read_receipts(
     text, or nothing shows it was not: the receipt is dropped, so the caller queues the
     steer, and the chunk goes on without it.
 
-    Claude's output is an event :func:`_is_claudes_own` names, or a tool call *runs* counts as
-    Claude's own. Any other event lets the text out and leaves the receipt held.
+    A steer sent as a prompt of its own has an answer of its own, which can come before the
+    turn's end: a receipt ``ClaudeSteerRuns.judge`` judged goes out or is dropped by that
+    answer. When the turn goes on, the receipt comes again at that answer, which releases
+    what is held here. One that was read is passed on that second time too, for
+    :func:`hold_failure_text` to do the same.
+
+    A dropped receipt's steer counts as a waiting message (``workflow_steer.note_unrun``),
+    and so does one still held when the reader is cancelled or closed.
+
+    Claude's output is an event :func:`_is_claudes_own` names, or a tool call
+    ``ClaudeSteerRuns`` counts as Claude's own. Any other event lets the text out and
+    leaves the receipt held.
     """
+    runs = claude_steer_runs(reader)
     held: list[AcpEvent] = []
     text_out = False
     seen = 0
@@ -156,6 +188,18 @@ async def hold_read_receipts(
         try:
             async for event in inner:
                 receipt = event.kind == EVENT_STEER_CONSUMED and bool(event.message_id)
+                read = runs.verdict(event) if receipt else None
+                if read is not None:
+                    while held:
+                        earlier = held.pop(0)
+                        if runs.verdict(earlier) is False:
+                            workflow_steer.note_unrun(reader)
+                        else:
+                            yield earlier
+                    text_out = False
+                    if read:
+                        yield event
+                    continue
                 if held and _says_nothing_of_the_reply(event):
                     yield event
                     continue
@@ -176,18 +220,26 @@ async def hold_read_receipts(
                 ):
                     held.append(event)
                     continue
-                released, held, text_out = held, [], False
-                for earlier in released:
-                    yield earlier
+                while held:
+                    yield held.pop(0)
+                text_out = False
                 if receipt:
                     held.append(event)
                     seen = runs.own_output
                     continue
                 yield event
         except Exception:
-            for earlier in held:
-                if earlier.kind != EVENT_STEER_CONSUMED:
+            while held:
+                earlier = held.pop(0)
+                if earlier.kind != EVENT_STEER_CONSUMED or runs.verdict(earlier):
                     yield earlier
+                else:
+                    workflow_steer.note_unrun(reader)
             raise
-    for earlier in held:
-        yield earlier
+        else:
+            while held:
+                yield held.pop(0)
+        finally:
+            # Left only when the reader was cancelled or closed: the caller queues the steer.
+            if any(earlier.kind == EVENT_STEER_CONSUMED for earlier in held):
+                workflow_steer.note_unrun(reader)

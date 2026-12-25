@@ -365,6 +365,23 @@ export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
 export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
 
 /**
+ * First-run cards: a new chat's start screen shows three cards and a "Show more
+ * ideas" button in place of the grid of four to six (`WelcomeView`). With no
+ * suggestions from Crew the three are the first-run cards. Dashboard-only.
+ * Default OFF, and OFF is the start screen as it is on `main`.
+ */
+export const PREVIEW_FIRST_RUN_CARDS = `${PREVIEW_FLAG_PREFIX}first-run-cards`
+
+/**
+ * Ask Kiro Crew, the desktop agent on macOS: its panel, shortcut, menu bar item
+ * and setup. Has SERVER behavior: off, the gateway refuses a new ask
+ * (`dashboard/handlers/computer_use_desktop_agent.py`), and the desktop app, which
+ * reads the switch from the gateway, offers none of it. The page's one reader is
+ * `useDesktopAgentOffered`. Default OFF, and OFF keeps what the person stored.
+ */
+export const PREVIEW_ASK_KIRO_CREW = `${PREVIEW_FLAG_PREFIX}ask-kiro-crew`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -399,6 +416,8 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CREW_API_DATA,
   PREVIEW_BACKGROUND_COMPACTION,
   PREVIEW_AUTOMATIONS,
+  PREVIEW_FIRST_RUN_CARDS,
+  PREVIEW_ASK_KIRO_CREW,
 ]
 
 /**

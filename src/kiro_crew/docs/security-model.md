@@ -503,6 +503,36 @@ that should drive the host-versus-container decision at the end.
   default-on network boundary: a network namespace or host firewall allowlist
   would close it.
 
+- **On Windows, a share path built from a variable, or a read given only a
+  server name, raises no card.** Opening a network share (`\\server\share`)
+  makes Windows sign in to the machine that serves it. Where someone can answer
+  the card, a read that writes the share path out asks first in Normal and Reads
+  mode, outside the places the
+  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#per-feature-status-on-windows)
+  lists. A turn with nobody to answer a card, such as a channel turn with no
+  approval buttons, runs the read with no card. Two kinds of read raise no card
+  even where someone can answer: a command that builds the share path from a
+  variable (such as `%NAME%`, `$env:NAME` or `$name`), and a read given only a
+  server name (`\\server`). Windows may then send your sign-in to that
+  machine. An approved card still opens the share. Windows settings outside
+  Kiro Crew narrow this. As an administrator, you can do one or both of these:
+  - Restrict outgoing NTLM. This limits which servers Windows sends your NTLM
+    sign-in to; it does not stop a share from opening. In Local Security
+    Policy (`secpol.msc`, on Windows Pro, Enterprise and Education), open
+    **Local Policies** → **Security Options**, set *Network security:
+    Restrict NTLM: Outgoing NTLM traffic to remote servers* to **Deny all**, and
+    list the servers you trust in *Network security: Restrict NTLM: Add remote
+    server exceptions for NTLM authentication*. On a managed machine, your
+    administrator sets this through Group Policy.
+  - Block SMB over TCP and WebDAV. In an administrator PowerShell, block
+    outbound TCP ports 445 and 139 and stop the WebClient service, which opens
+    a share over WebDAV:
+    `New-NetFirewallRule -DisplayName "Block outbound SMB" -Direction Outbound -Protocol TCP -RemotePort 445,139 -Action Block`,
+    then `Stop-Service WebClient` and `Set-Service WebClient -StartupType Disabled`.
+    This does not cover SMB over QUIC (UDP 443). It also blocks the shares you
+    reach over those ports, a home folder or Group Policy kept on a server
+    included, so use it only if you do not need them.
+
 - **The agent shares the host.** The OS sandbox hides specific directories and
   scrubs specific environment variables; it is not a container or a virtual
   machine. The agent subprocess runs under your user account and shares the
@@ -604,9 +634,10 @@ that should drive the host-versus-container decision at the end.
   readable, because Codex needs it, and every command Codex runs inherits that
   access. So a command you approve, or one Trust mode approves for you, can
   read every file Codex reads, including that file. Avoid Trust mode in Codex
-  chats. `agent.codex_external_sandbox` stays off by default because turning it
-  on lets commands Codex counts as safe, such as plain reads, run without
-  reaching Kiro Crew's gate at all.
+  chats. While `agent.codex_external_sandbox` is on, on macOS and Linux with
+  codex-acp 2.17.0 or later, an approved command runs in Kiro Crew's sandbox
+  alone, with network access. Codex adds no sandbox of its own there, because it
+  cannot start inside Kiro Crew's.
 
 - **On Windows, Codex, OpenCode, Copilot CLI and Strands run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential
@@ -680,11 +711,21 @@ Putting the layers and their limits together:
   `KIROCREW_NO_BROWSER=1` for `kirocrew cloud launch` and
   `kirocrew cloud connect` (which also takes `--no-browser`), and sign in with
   the link `kirocrew token` prints; or ask your administrator to mount `/proc`
-  with `hidepid=2`. A gateway that `kirocrew service install` set up already
-  starts with `--no-open`. The desktop app's sign-in screen still opens the
+  with `hidepid=2` (see the note below). A gateway that `kirocrew service install`
+  set up already starts with `--no-open`. The desktop app's sign-in screen still opens the
   browser when the app window cannot sign in by itself.
   On a managed host, the governance ceiling is what makes these
   non-optional for the agent — see your administrator.
+  With `hidepid`, Kiro Crew can answer a command you run with 403
+  `session_required` while an app's backend is running: it cannot tell your
+  command from the app's. This happens when the login that started your terminal
+  is itself hidden, as the user service manager is on systemd 254 and later. Ask
+  your administrator to add `gid=` to the mount options
+  (`hidepid=2,gid=<group id>`), with a group that only your account is in:
+  members of that group see every process again. After you join the group, sign
+  out and in again and restart the gateway: a running program keeps its old
+  groups. If your user services keep running while you are signed out, restart
+  the computer instead.
 
 - **Either way, the agent is not sandboxed from the whole machine.** If a task
   genuinely must not be able to touch the host, run Kiro Crew in a container or a

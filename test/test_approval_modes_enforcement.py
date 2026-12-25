@@ -10,6 +10,8 @@ grant -- refuses:
 * ``safety_override`` arming -- session-wide and scoped.
 * ``is_active`` / ``is_scope_active`` / ``renew_scoped`` -- the consult points that
   honour a LIVE grant.
+* ``renew`` -- the one path that can arm a grant that already LAPSED
+  (``test_approval_modes_renew.py``).
 
 It also pins WHEN the verdict is computed, which is the design property the rest of
 the module rests on: ``approval_mode_permitted("yolo")`` is resolved ONCE per ceiling,

@@ -626,6 +626,7 @@ async def test_the_agents_own_outline_tells_long_links_apart(monkeypatch) -> Non
         monkeypatch.setattr(frame, name, ready)
     monkeypatch.setattr(frame, "where", lambda _f: _done(("s", None)))
     monkeypatch.setattr(frame, "slot_frames", lambda _n: _done(["F"]))
+    monkeypatch.setattr(frame, "held", lambda _f: _done(False))
     monkeypatch.setattr(ops, "_frame_url_allowed", lambda *_a: _done(True))
     own = await ops._snapshot(_page_ctx(page, frames=lambda: frame), {})
     links = [line for line in own["snapshot"].splitlines() if "link" in line]
