@@ -514,6 +514,7 @@ from kiro_crew.skills import (  # noqa: F401
     set_pending_consumed_hook,
     set_pending_staged_hook,
 )
+from kiro_crew.skills_drafting import set_skill_drafting_hook  # noqa: F401
 from kiro_crew.stall_attribution import attribute_dump, describe  # noqa: F401
 from kiro_crew.tunnel.setup import setup_tunnel  # noqa: F401
 from kiro_crew.update_boot_apply import hosted_by_desktop  # noqa: F401

@@ -377,6 +377,12 @@ export function useWebSocket() {
             queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
             break
           }
+          case 'skills.drafting_changed':
+            // The pending read carries `drafting` (components/SkillDraftingStatus.tsx). Cancel first:
+            // an invalidate joins a first read still in flight, whose answer may predate this frame.
+            void queryClient.cancelQueries({ queryKey: ['skills-pending'] })
+            queryClient.invalidateQueries({ queryKey: ['skills-pending'] })
+            break
           case 'guide_update': {
             // Owner-only frame; folded into the pending-guides cache, which
             // is also re-read on reconnect (frames are one-shot).

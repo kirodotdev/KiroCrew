@@ -7387,6 +7387,7 @@
         "size_no_deliveries": "{{size}} · not delivered in the last 30 days",
         "skill_md": "SKILL.md",
         "skills": "Skills",
+        "drafting_status": "Checking recent sessions for skills to draft…",
         "auto_create_hint": "{{productName}} can also draft skills from completed sessions automatically — off by default, controlled by <settingRef/>.",
         "approval_required_hint": "Candidates wait here for your approval. New prose-only skills can go live automatically when <settingRef/> is off — skills that bundle scripts, and any update to an existing skill, always require review, unless skills.auto_refine_on_deviation is on."
       },

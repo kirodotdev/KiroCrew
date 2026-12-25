@@ -14994,6 +14994,7 @@
         "ask_agent_about_findings": "向智能体询问这些检测结果",
         "ask_agent_about_refusal": "向智能体询问此次拒绝",
         "auto": "自动",
+        "drafting_status": "正在从最近的会话中查找可起草的技能…",
         "auto_create_hint": "{{productName}} 还可以从已完成的会话中自动起草技能 — 默认关闭，由 <settingRef/> 控制。",
         "auto_generated_skill_candidates_awaiting_your_ap": "自动生成的技能候选，等待你批准。点击“审查”可在批准前检查 SKILL.md 和随附脚本。批准会让技能生效（并将脚本标记为可执行）；忽略则将其丢弃。",
         "budget_back": "技能",

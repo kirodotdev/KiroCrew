@@ -15776,6 +15776,7 @@
         "ask_agent_about_findings": "Demander à l’agent à propos de ces constats",
         "ask_agent_about_refusal": "Demander à l’agent à propos de ce refus",
         "auto": "auto",
+        "drafting_status": "Recherche de compétences à ébaucher dans les sessions récentes…",
         "auto_create_hint": "{{productName}} peut également ébaucher des compétences à partir de sessions terminées automatiquement — désactivé par défaut, contrôlé par <settingRef/>.",
         "auto_generated_skill_candidates_awaiting_your_ap": "Candidats de compétence générés automatiquement, en attente de ton approbation. Clique sur Examiner pour inspecter le SKILL.md et tout script fourni avant d’approuver. Approuver met la compétence en service (et rend les scripts exécutables) ; Ignorer la rejette.",
         "budget_back": "Skills",

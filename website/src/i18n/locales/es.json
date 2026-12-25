@@ -15776,6 +15776,7 @@
         "ask_agent_about_findings": "Preguntar al agente sobre estos hallazgos",
         "ask_agent_about_refusal": "Preguntar al agente sobre este rechazo",
         "auto": "auto",
+        "drafting_status": "Buscando posibles borradores de habilidades en las sesiones recientes…",
         "auto_create_hint": "{{productName}} también puede crear borradores de habilidades a partir de sesiones completadas automáticamente — desactivado por defecto, controlado por <settingRef/>.",
         "auto_generated_skill_candidates_awaiting_your_ap": "Candidatos de habilidades generados automáticamente que esperan tu aprobación. Haz clic en Revisar para inspeccionar el SKILL.md y cualquier script incluido antes de aprobarlo. Aprobar pone la habilidad en marcha (y marca los scripts como ejecutables); descartar la desecha.",
         "budget_back": "Skills",
