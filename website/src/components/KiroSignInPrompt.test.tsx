@@ -78,6 +78,8 @@ describe('KiroSignInPrompt', () => {
     expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
     fireEvent.click(use)
     await waitFor(() => expect(kasLoginKiroCli).toHaveBeenCalledTimes(1), { timeout: CHAIN_TIMEOUT_MS })
+    // The press names the sign-in the strip showed, so no other one is copied.
+    expect(kasLoginKiroCli).toHaveBeenCalledWith('company.awsapps.com')
   })
 
   it('an AWS Builder ID sign-in is named as one', async () => {
@@ -95,6 +97,21 @@ describe('KiroSignInPrompt', () => {
     renderWithProviders(<KiroSignInPrompt />)
     fireEvent.click(await screen.findByTestId('kiro-cli-sign-in-use', {}, { timeout: CHAIN_TIMEOUT_MS }))
     expect(await screen.findByTestId('kiro-cli-sign-in-failed', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent(
+      'Couldn’t use the Kiro CLI sign-in. Use Sign in instead.',
+    )
+  })
+
+  it('a refused copy keeps its line when the offer goes away', async () => {
+    setup({ kiroCli: true })
+    kasLoginKiroCli.mockImplementation(async () => {
+      // kiro-cli signed out since the offer: the re-read answers no offer.
+      setup({ kiroCli: false })
+      throw new ApiError(409, 'not offered', JSON.stringify({ error: 'not offered', code: 'not_offered' }))
+    })
+    renderWithProviders(<KiroSignInPrompt />)
+    fireEvent.click(await screen.findByTestId('kiro-cli-sign-in-use', {}, { timeout: CHAIN_TIMEOUT_MS }))
+    await waitFor(() => expect(screen.queryByTestId('kiro-cli-sign-in')).toBeNull(), { timeout: CHAIN_TIMEOUT_MS })
+    expect(screen.getByTestId('kiro-cli-sign-in-failed')).toHaveTextContent(
       'Couldn’t use the Kiro CLI sign-in. Use Sign in instead.',
     )
   })

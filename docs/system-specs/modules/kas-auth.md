@@ -1589,7 +1589,10 @@ started in a new process, runs on whatever account the vault holds then.
   store is opened read-only, each read is audited as
   `kiro_cli_adopt.kiro_cli_store`, and no value is logged or answered: the route
   answers `{status: "authorized"}` or a code (`not_offered`, `already_signed_in`,
-  `signed_out`, `token_store_failed`). Machine owner only (`_require_machine_owner`);
+  `signed_out`, `offer_changed`, `token_store_failed`). The press sends the
+  offer the strip showed (`{company}`), and the copy refuses with
+  `offer_changed` when kiro-cli now keeps another sign-in. The refusal line lives
+  in the strip, so it stays when a re-read withdraws the offer. Machine owner only (`_require_machine_owner`);
   a relayed pane is refused, and the relay classes the route `DENY_CREDENTIAL`.
   It leaves as soon as the shared status reads authenticated.
 - **First run offers the full-screen sign-in, with a Skip.** On a page load whose

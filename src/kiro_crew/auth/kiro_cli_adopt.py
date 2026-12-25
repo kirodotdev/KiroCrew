@@ -77,6 +77,7 @@ STORE_FAILED = "token_store_failed"
 #: The longest company sign-in host the strip names (a DNS name's limit).
 MAX_HOST_CHARS = 253
 SIGNED_OUT = "signed_out"
+OFFER_CHANGED = "offer_changed"
 
 
 def _flow(value: object) -> str:
@@ -260,21 +261,26 @@ def offer(store: TokenStore) -> Optional[str]:
     except Exception:  # noqa: BLE001 - unknown answers no offer
         return None
     token = read_kiro_cli_sign_in()
-    if token is None:
-        return None
+    return None if token is None else _label(token)
+
+
+def _label(token: KasToken) -> str:
+    """What the strip names for *token*: a company sign-in's host, ``""`` for a Builder ID."""
     if token.identity == "builder_id":
         return ""
     start_url = str(token.extra.get(START_URL_EXTRA_KEY) or "")
     return (urlsplit(start_url).hostname or start_url)[:MAX_HOST_CHARS]
 
 
-def adopt(store: TokenStore) -> str:
+def adopt(store: TokenStore, offered: Optional[str]) -> str:
     """Copy kiro-cli's sign-in into the empty vault. Blocking; never raises.
 
     Answers :data:`ADOPTED`, :data:`NOT_OFFERED` (nothing to copy, or a host whose
     engine does not take the vault), :data:`ALREADY_SIGNED_IN` (the vault holds a
     sign-in, lapsed or not, or one landed while this ran), :data:`SIGNED_OUT` (a
-    sign-out landed while this ran) or :data:`STORE_FAILED`.
+    sign-out landed while this ran), :data:`OFFER_CHANGED` (kiro-cli now keeps
+    another sign-in than *offered*, the :func:`offer` the strip showed) or
+    :data:`STORE_FAILED`.
     The emptiness check and the save run under the vault's sign-out lock, the lock
     every sign-in save and sign-out holds, so a sign-in that lands at the same time
     is never overwritten.
@@ -293,6 +299,8 @@ def adopt(store: TokenStore) -> str:
     token = read_kiro_cli_sign_in()
     if token is None:
         return NOT_OFFERED
+    if offered is None or _label(token) != offered:
+        return OFFER_CHANGED
     answer = [ADOPTED]
 
     def _save_if_empty() -> None:

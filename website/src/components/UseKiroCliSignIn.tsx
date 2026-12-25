@@ -4,7 +4,6 @@ import { apiErrorCode } from '../api/apiError'
 import { api } from '../api/client'
 import { KAS_LOGIN_STATUS_KEY, useSignInCacheReset } from '../hooks/useKasLogin'
 import { i18nT } from '../i18n/t'
-import ErrorNotice from './ErrorNotice'
 import { Btn } from './ui'
 
 /**
@@ -19,27 +18,36 @@ import { Btn } from './ui'
  * (`kiro_cli_sign_in_company`), or an AWS Builder ID when that is empty.
  * The strip goes away once the sign-in status reads authenticated.
  */
-export default function UseKiroCliSignIn({ company }: { company: string }) {
+export default function UseKiroCliSignIn({
+  company,
+  onFailed,
+}: {
+  company: string
+  /** The strip keeps the refusal line, so it stays when the offer it came from goes. */
+  onFailed: (failed: boolean) => void
+}) {
   const queryClient = useQueryClient()
   const resetSignInCache = useSignInCacheReset()
   const adopt = useMutation({
-    mutationFn: () => api.kasLoginKiroCli(),
+    mutationFn: () => api.kasLoginKiroCli(company),
+    onMutate: () => onFailed(false),
     onSuccess: () => {
       resetSignInCache()
       void queryClient.invalidateQueries({ queryKey: KAS_LOGIN_STATUS_KEY })
       void queryClient.invalidateQueries({ queryKey: ['kas-bundle'] })
     },
     // A refusal can mean another sign-in landed first: read the state again.
+    // Another sign-in landed first: the strip leaves with it, so no failure is shown.
     onError: (err) => {
       if (apiErrorCode(err) === 'already_signed_in') {
         resetSignInCache()
         void queryClient.invalidateQueries({ queryKey: KAS_LOGIN_STATUS_KEY })
+      } else {
+        onFailed(true)
       }
       void queryClient.invalidateQueries({ queryKey: ['kas-bundle'] })
     },
   })
-  // Another sign-in landed first: the strip leaves with it, so no failure is shown.
-  const failed = adopt.isError && apiErrorCode(adopt.error) !== 'already_signed_in'
   return (
     <div className="flex w-full flex-col gap-1.5" data-testid="kiro-cli-sign-in">
       <div className="flex flex-wrap items-center gap-2">
@@ -57,15 +65,6 @@ export default function UseKiroCliSignIn({ company }: { company: string }) {
           ? i18nT('components.kiroSignInPrompt.use_kiro_cli_hint_company', { host: company })
           : i18nT('components.kiroSignInPrompt.use_kiro_cli_hint_builder_id')}
       </p>
-      {failed ? (
-        <ErrorNotice
-          variant="inline"
-          message={i18nT('components.kiroSignInPrompt.use_kiro_cli_failed')}
-          onDismiss={() => adopt.reset()}
-          noHandoffReason="the chat this would hand off to cannot start until the Crew is signed in"
-          testId="kiro-cli-sign-in-failed"
-        />
-      ) : null}
     </div>
   )
 }

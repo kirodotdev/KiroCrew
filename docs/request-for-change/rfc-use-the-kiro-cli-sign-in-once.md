@@ -146,11 +146,14 @@ store only while the first two hold, so a signed-in Crew's poll never reads it.
 `POST /api/kas-login/kiro-cli` (machine owner only, SEL-audited) runs
 `auth/kiro_cli_adopt.adopt`:
 
-1. Read the three rows again. Each read is an audit-only SEL read event
-   (`kiro_cli_adopt.kiro_cli_store`); a read whose `success` event cannot be
-   recorded is dropped.
+1. Read the three rows again, in one read transaction. Each read is an
+   audit-only SEL read event (`kiro_cli_adopt.kiro_cli_store`); a read whose
+   `success` event cannot be recorded is dropped. The press sends the sign-in the
+   strip named (`{company}`); if kiro-cli now keeps another one, answer
+   `offer_changed` and copy nothing.
 2. Under the vault's sign-out lock, the lock every sign-in save and sign-out
-   holds: if the vault is still empty, bump the sign-in generation and save the
+   holds: if a sign-out landed since step 1, answer `signed_out`. If the vault is
+   still empty, bump the sign-in generation and save the
    token in the `identity_center` (or `builder_id`) slot, with the client
    registration, region, profile ARN and start URL. Otherwise answer
    `already_signed_in`.

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { api, type KasBundleStatus } from '../api/client'
@@ -6,6 +7,7 @@ import { useKasLoginStatus } from '../hooks/useKasLogin'
 import { i18nT } from '../i18n/t'
 import { ApiKeyIgnoredText } from '../pages/developer/KiroSignInSources'
 import { KiroSignInStrip } from './KiroSignInDialog'
+import ErrorNotice from './ErrorNotice'
 import UseKiroCliSignIn from './UseKiroCliSignIn'
 
 /**
@@ -45,6 +47,9 @@ export default function KiroSignInPrompt() {
   // A sign-in that lands in the dialog re-reads this entry; a terminal one is
   // seen within a minute.
   const status = useKasLoginStatus({ enabled: needed, poll: 60_000 })
+  // Held here, not in the button: a refused copy re-reads the offer, and the line
+  // stays when the offer it came from goes away.
+  const [kiroCliFailed, setKiroCliFailed] = useState(false)
   if (!needed || status.data?.authenticated === true) return null
   const keyIgnored = bundleQuery.data?.api_key_ignored === true ? (
     <p className="m-0 text-[13px] leading-relaxed text-muted" data-testid="kiro-sign-in-prompt-api-key-ignored">
@@ -54,9 +59,18 @@ export default function KiroSignInPrompt() {
   // Machine owner only, and only while kiro-cli keeps a sign-in the gateway can
   // copy: the way in from a phone whose browser cannot open the sign-in page.
   const kiroCli = bundleQuery.data?.kiro_cli_sign_in_offered === true
-    ? <UseKiroCliSignIn company={bundleQuery.data.kiro_cli_sign_in_company ?? ''} />
+    ? <UseKiroCliSignIn company={bundleQuery.data.kiro_cli_sign_in_company ?? ''} onFailed={setKiroCliFailed} />
     : undefined
-  const action = keyIgnored || kiroCli ? <>{keyIgnored}{kiroCli}</> : undefined
+  const kiroCliRefused = kiroCliFailed ? (
+    <ErrorNotice
+      variant="inline"
+      message={i18nT('components.kiroSignInPrompt.use_kiro_cli_failed')}
+      onDismiss={() => setKiroCliFailed(false)}
+      noHandoffReason="the chat this would hand off to cannot start until the Crew is signed in"
+      testId="kiro-cli-sign-in-failed"
+    />
+  ) : undefined
+  const action = keyIgnored || kiroCli || kiroCliRefused ? <>{keyIgnored}{kiroCli}{kiroCliRefused}</> : undefined
   return (
     // Its own layer, the same as the status stack's bars beside it
     // (ChatPage.statusStackLayering.test.tsx pins this wrapper's shape).

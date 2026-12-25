@@ -28,6 +28,10 @@ _REFUSALS = {
     "already_signed_in": (409, "Kiro Crew already has a sign-in."),
     "token_store_failed": (500, "Could not save the sign-in."),
     "signed_out": (409, "Kiro Crew was signed out while copying. Press the button again."),
+    "offer_changed": (
+        409,
+        "Kiro CLI now keeps another sign-in. Check it and press the button again.",
+    ),
 }
 
 
@@ -52,12 +56,21 @@ async def api_kas_login_kiro_cli(request: web.Request) -> web.Response:
         return denied
     from kiro_crew.auth import kiro_cli_adopt
 
+    # The sign-in the strip named (``kiro_cli_sign_in_company``); a body without
+    # one copies nothing.
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - no readable body names no offer
+        body = None
+    offered = body.get("company") if isinstance(body, dict) else None
+    if not isinstance(offered, str):
+        offered = None
     try:
         store = await asyncio.to_thread(_store)
     except Exception:  # noqa: BLE001 - a vault that cannot open is the store failure
         code = kiro_cli_adopt.STORE_FAILED
     else:
-        code = await asyncio.to_thread(kiro_cli_adopt.adopt, store)
+        code = await asyncio.to_thread(kiro_cli_adopt.adopt, store, offered)
     if code != kiro_cli_adopt.ADOPTED:
         await _audit(request, _OPERATION, "failed", error=code)
         status, message = _REFUSALS.get(code, _REFUSALS["token_store_failed"])

@@ -650,8 +650,10 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     // Copies the AWS sign-in kiro-cli keeps on this computer into Kiro Crew's empty
     // sign-in, once (machine owner only). Answers `{status: 'authorized'}`, or
     // throws with the refusal's code (`not_offered`, `already_signed_in`, ...).
-    kasLoginKiroCli: () =>
-      post('/api/kas-login/kiro-cli', {}).then(j) as Promise<{ status: 'authorized' }>,
+    // `company` is the offer the strip showed (`kiro_cli_sign_in_company`): the
+    // gateway copies only that sign-in, never one kiro-cli switched to since.
+    kasLoginKiroCli: (company: string) =>
+      post('/api/kas-login/kiro-cli', { company }).then(j) as Promise<{ status: 'authorized' }>,
     // Kiro Crew's own KAS engine. The switch is the ordinary config PATCH of
     // `agent.kas_bundle`; these two only read and install the pinned engine. The
     // install answers 202 with the same status shape and runs in the background.
