@@ -102,7 +102,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from kiro_crew.apps.telemetry_block import UNITS
 from kiro_crew.metrics import feature_usage
@@ -1000,6 +1000,23 @@ def _forgettable(root: Path) -> bool:
     return True
 
 
+def _maybe_removed(named: Iterable[str], app_root: Callable[[str], Path]) -> bool:
+    """Whether one of *named* has no public name now and no install in its folder (one stat
+    each): only then can a scan let a kept name go. A private app still installed is not."""
+    from kiro_crew.apps.manager_records import APP_MANIFEST_FILENAME
+
+    for app in named:
+        if _label(app) is not None:
+            continue
+        try:
+            root = app_root(app)
+        except ValueError:
+            return True
+        if not os.path.lexists(root / APP_MANIFEST_FILENAME):
+            return True
+    return False
+
+
 def _forget_removed(app_root: Callable[[str], Path]) -> None:
     """Let the consent epoch forget the kept name and move count of each app with no public
     name now whose folder (*app_root* of the app) holds no install and nothing its old token
@@ -1076,10 +1093,10 @@ def drain_once() -> int:
     try:
         # Only a pass whose scan read the install records forgets: before one, a shipped
         # built-in has no name yet. A pass with no app declaring telemetry scans only while
-        # the epoch keeps a name with no public id now, a removed app's or a private one's.
+        # the epoch keeps a name with no public id now whose folder holds no install.
         from kiro_crew.metrics import app_consent
 
-        if not scanned and any(_label(app) is None for app in app_consent.named_apps()):
+        if not scanned and _maybe_removed(app_consent.named_apps(), app_dir):
             scanned = feature_usage.refresh_public_app_ids() is not None
         if scanned:
             _forget_removed(app_dir)

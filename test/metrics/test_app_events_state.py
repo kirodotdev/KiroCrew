@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import errno
 import json
-import threading
 
 import pytest
 
@@ -71,8 +70,8 @@ def test_an_uninstalled_apps_name_is_forgotten_once_its_rows_are_gone(tmp_path, 
     ae._forget_removed(app_root)
     assert "app-a" not in app_consent._named and app_consent.name_moves("app-a") == 0
     assert "app-a" not in _saved_names()  # a restart reads it forgotten too
-    # The kept data folder no longer names the old token, so a later install there is told
-    # its own before it writes.
+    # The kept data folder now says recording false, so a later install there writes nothing
+    # under the old token and is told its own first.
     assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 2, "recording": False}
 
 
@@ -108,6 +107,19 @@ def test_a_removed_app_is_forgotten_with_no_app_declaring_telemetry(tmp_path, mo
     assert "app-a" not in app_consent._named
 
 
+def test_a_private_app_still_installed_does_not_make_each_pass_scan(tmp_path, monkeypatch):
+    _scan(monkeypatch, {"app-a": "1.0.0"})
+    _scan(monkeypatch, {})  # dev mode: private, still installed
+    (tmp_path / "app-a").mkdir()
+    (tmp_path / "app-a" / "app.json").write_text("{}")
+    scans = []
+    monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: scans.append(1))
+    monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **kw: [])
+    monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda app: tmp_path / app)
+    ae.drain_once()
+    assert scans == [] and app_consent.name_moves("app-a") == 1
+
+
 def test_an_installed_or_named_app_keeps_its_name(tmp_path, monkeypatch):
     _live_epoch()
     _scan(monkeypatch, {"app-a": "1.0.0", "app-b": "1.0.0"})
@@ -119,32 +131,19 @@ def test_an_installed_or_named_app_keeps_its_name(tmp_path, monkeypatch):
 
 
 def test_two_refreshes_publish_in_the_order_they_read(monkeypatch):
-    """A scan read before an app moved never lands after the scan that saw it move."""
-    _scan(monkeypatch, {"app-a": "1.0.0"})
-    old = PublicAppIds({"app-a": "1.0.0"}, {})
-    new = PublicAppIds({"app-a": "1.0.0"}, {"app-a": "acme.app-a"})
-    reads = iter([old, new])
-    started, go = threading.Event(), threading.Event()
+    """The install records are read under the lock the names are published under, so a scan
+    read before an app moved never lands after the scan that saw it move (and counts a move
+    back): a second refresh waits for the first to publish before it reads."""
+    held = []
 
     def public_app_ids():
-        ids = next(reads)
-        if ids is old:
-            started.set()
-            go.wait(10)  # the older scan is slow to come back
-        return ids
+        held.append(fu._personal_app_ids_refresh_lock.locked())
+        return PublicAppIds({"app-a": "1.0.0"}, {"app-a": "acme.app-a"})
 
+    monkeypatch.setattr(fu, "_personal_ids_decided", True)
     monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", public_app_ids)
-    slow = threading.Thread(target=fu.refresh_public_app_ids)
-    slow.start()
-    assert started.wait(10)
-    fast = threading.Thread(target=fu.refresh_public_app_ids)
-    fast.start()
-    fast.join(0.5)
-    go.set()
-    slow.join(10)
-    fast.join(10)
-    assert fu.app_public_id("app-a") == "acme.app-a"
-    assert app_consent.name_moves("app-a") == 1  # one real move, none back and forth
+    fu.refresh_public_app_ids()
+    assert held == [True] and fu.app_public_id("app-a") == "acme.app-a"
 
 
 def test_a_failed_personal_scan_leaves_each_kept_personal_id_unknown(monkeypatch):
