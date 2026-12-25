@@ -82,8 +82,7 @@ def _oversized_retained_field(execution: ExecutionContext) -> str | None:
     here is, and one constant for the population is what keeps two stores from
     bounding the same ids differently.
     """
-    names = ("member_id", "template_id", "app", "selection_name", "selection_revision")
-    for name in (*names, "mcp_granted_for"):
+    for name in ("member_id", "template_id", "app", "selection_name", "selection_revision"):
         value = getattr(execution, name)
         if isinstance(value, str) and len(value) > MAX_SHORT_STRING:
             return name

@@ -51,13 +51,14 @@ _MAX_LOST_LOGGED = 4096
 
 
 def oversized_servers(key: tuple[str, str], execution: ExecutionContext) -> bool:
-    """Whether a retained server tuple is over its bound; if so the execution is not
+    """Whether a retained MCP field is over its bound; if so the execution is not
     vouched, and any entry an earlier admission left under *key* is withdrawn."""
     from kiro_crew import execution_context as ec
 
     limit = ec.MAX_RETAINED_SERVERS
-    for name in ("mcp_selection", "mcp_granted"):
-        names = getattr(execution, name) or ()
+    for name in ("mcp_selection", "mcp_granted", "mcp_granted_for"):
+        held = getattr(execution, name) or ()
+        names = (held,) if isinstance(held, str) else held
         if len(names) > limit:
             reason = f"{name} holds more than {limit} entries"
         elif any(len(n) > MAX_SHORT_STRING for n in names):

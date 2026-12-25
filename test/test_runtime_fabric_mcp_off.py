@@ -1240,7 +1240,6 @@ def test_no_off_branch_in_src_assigns_drops_or_replaces_the_fields() -> None:
             "call",
         ): "an item with no grant, which no writer stores",
         ("execution_context_fabric.py", "oversized_servers", "names"): "a size check, on only",
-        ("execution_context.py", "_oversized_retained_field", "names"): "a size check",
         ("execution_context.py", "execution_from_record", "keyword"): "decodes as stored",
         ("execution_context.py", "to_record", "subscript"): "omits only an empty field",
         ("execution_context.py", "derive_execution", "keyword"): "copies the parent as found",

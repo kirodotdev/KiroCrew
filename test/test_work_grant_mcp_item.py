@@ -25,9 +25,9 @@ _SPEC = {"name": "w", "tools": [f"@{n}" for n in _SERVERS], "mcpServers": _SERVE
 
 
 @pytest.fixture(autouse=True)
-def _worker(tmp_path, monkeypatch):
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+def _worker(tmp_path, _floor_monkeypatch):
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
     record = ExecutionContext(None, MemoryStoreRef("default"), "template", "w", mcp_selection=())
     execution_context.bind_session_execution(KEY, record)
@@ -115,3 +115,17 @@ def test_a_record_without_the_item_stands_while_an_item_is_open(monkeypatch):
     assert _servers() == ("puppeteer", "slack")
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
     assert _servers() == ()
+
+
+def test_an_oversized_item_reference_is_not_vouched():
+    from kiro_crew.execution_context_fabric import oversized_servers
+
+    held = ExecutionContext(
+        None,
+        MemoryStoreRef("default"),
+        "template",
+        "w",
+        mcp_granted=("slack",),
+        mcp_granted_for="c/" + "i" * 100_000,
+    )
+    assert oversized_servers((KEY, ""), held) is True
