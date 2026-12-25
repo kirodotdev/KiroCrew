@@ -17,6 +17,10 @@ import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 
 /** How often the bar re-reads when each source last landed, so its ages move. */
 const POLL_MS = 60_000
+/** How often it re-reads while the gateway has not built the page's records yet (no
+ *  age known): the page's own first read builds them, often within seconds, and a
+ *  read of records not yet built costs nothing. */
+const UNBUILT_POLL_MS = 5_000
 
 /** Whether a press's 503 says its scripts started (`started` in the body), so the press
  *  was spent; a store that could not be read starts none and spends nothing. */
@@ -81,6 +85,9 @@ function sourceLine(source: DashboardRefreshSource, owner: boolean, t: (key: str
     if (Number.isFinite(at)) return t(owner ? 'pages.membersPage.dashboardRefresh.off_updated' : 'pages.membersPage.dashboardRefresh.off_teammate_updated', { source: name, ago: timeAgo(at / 1000) })
     return t(owner ? 'pages.membersPage.dashboardRefresh.off' : 'pages.membersPage.dashboardRefresh.off_teammate', { source: name })
   }
+  // The records are not built yet (the page's own read builds them): no age is known,
+  // so the row names the source alone, never "no data yet".
+  if (source.aged === false) return name
   if (!Number.isFinite(at)) return t('pages.membersPage.dashboardRefresh.never', { source: name })
   return t('pages.membersPage.dashboardRefresh.updated', { source: name, ago: timeAgo(at / 1000) })
 }
@@ -123,7 +130,11 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
     queryKey: key,
     queryFn: () => api.memberDashboardRefreshState(slug, member),
     // An older gateway has no refresh route (`null`): no bar, and no more reads.
-    refetchInterval: (query) => (query.state.data === null ? false : POLL_MS),
+    refetchInterval: (query) => {
+      const data = query.state.data
+      if (data === null) return false
+      return data?.sources.some((source) => source.aged === false) ? UNBUILT_POLL_MS : POLL_MS
+    },
     // Read again on return and remount (a job turned on in Schedule meanwhile), but
     // never again from a gateway with no refresh route.
     staleTime: (query) => (query.state.data === null ? Infinity : 0),

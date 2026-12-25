@@ -483,6 +483,9 @@ export interface DashboardRefreshSource {
    *  applied again. */
   missing?: boolean
   every_min: number
+  /** False while the gateway has not built the page's records yet: no age is known,
+   *  so none is shown (and never "no data yet"). Absent from an older gateway. */
+  aged?: boolean
   /** When its data last landed (ISO), or null when it never has. */
   at: string | null
   stale_after: string | null

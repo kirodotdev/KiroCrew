@@ -502,6 +502,35 @@ describe('DashboardRefreshBar', () => {
     }
   })
 
+  it('records the gateway has not built yet show each source with no age and the button', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci', { aged: false }), source('alarms', { aged: false, off: true })], wait_s: 0,
+    })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-source').map((l) => l.textContent)).toEqual([
+      'ci',
+      'alarms refresh is off',
+    ]))
+    expect(screen.queryByText(/no data yet/)).toBeNull()
+    expect(screen.getByTestId('dashboard-refresh-button')).not.toBeDisabled()
+    expect(screen.queryByTestId('dashboard-refresh-read-failed')).toBeNull()
+  })
+
+  it('shows the ages within seconds once the page has built its records', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const read = vi.spyOn(api, 'memberDashboardRefreshState')
+      .mockResolvedValueOnce({ sources: [source('ci', { aged: false })], wait_s: 0 })
+      .mockResolvedValue({ sources: [source('ci', { at: '2026-01-01T00:00:00Z' })], wait_s: 0 })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(screen.getByTestId('dashboard-refresh-source')).toHaveTextContent(/^ci$/)
+    // Well before the minute's poll: the page's own read built the records meanwhile.
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000) })
+    expect(read.mock.calls.length).toBeGreaterThan(1)
+    expect(screen.getByTestId('dashboard-refresh-source')).toHaveTextContent(/^ci · updated /)
+  })
+
   it('a failed read is an error notice, not an empty bar', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(new ApiError(500, 'boom', '{}'))
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)

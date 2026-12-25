@@ -85,10 +85,11 @@ def _sources(
 ) -> list[dict[str, Any]]:
     """Each refresh entry of the page in force, with its latest record's times.
 
-    Records still being folded after a gateway start are waited for, up to
-    :data:`_PRIME_WAIT_S`; past that the
-    read fails (:class:`RefreshStateUnreadable`), never "no data yet", and the bar's
-    next poll reads again.
+    Only records already folded are read (``cold=False``): the bar never builds or
+    waits for the ``custom`` fold, which the page's own read builds. While it is not
+    built (after a gateway start, or too large to keep), each source has no age
+    (``aged`` false), never "no data yet", and keeps its on/off state; the bar reads
+    again when the page's data moves.
 
     The records are read from the slot the page itself reads (``_dashboard_slot``), so
     the bar and the page agree on what landed.
@@ -100,6 +101,7 @@ def _sources(
     page in force when the caller read it already, so the jobs it matched and the
     sources come from one read.
     """
+    from kiro_crew.crew_log import projection
     from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
 
     if package is None:
@@ -110,14 +112,16 @@ def _sources(
     labels = page_refresh.source_labels(package)
     latest: dict[str, Any] = {}
     failures: list[Any] = []
+    aged = False
     slot = _dashboard_slot(member, slug)
     if slot:
         try:
-            value = _read_custom(slot)
+            value = projection.read_slot_projection(slot, "custom", cold=False).value
             latest = dict((value or {}).get("latest") or {})
             failures = list((value or {}).get("failures") or [])
+            aged = True
         except SlotFoldNotReady:
-            raise RefreshStateUnreadable("the records are still being read") from None
+            pass  # not built: no age, and no "no data yet"
         except Exception as exc:
             logger.warning(
                 "dashboard refresh: %r's custom fold is not readable", slug, exc_info=True
@@ -172,6 +176,8 @@ def _sources(
                 # The label is the Bot's own text: scrubbed like any value it wrote.
                 "label": _scrub(labels.get(entry["type"]) or entry["type"]),
                 "every_min": entry["every_min"],
+                # False while the records are not built: the bar shows no age.
+                "aged": aged,
                 "at": row.get("at") or None,
                 "stale_after": row.get("stale_after") or None,
                 "failed_at": row.get("failed_at") or None,
@@ -179,45 +185,6 @@ def _sources(
             }
         )
     return out
-
-
-#: How long a state read waits for a cold ``custom`` fold to be primed: as long as the
-#: page's own one-shot read waits (``dashboard_feed.PRIME_WAIT_SECONDS``), so a fold the
-#: page can show in time is one the bar can show too.
-_PRIME_WAIT_S: Final[float] = 30.0
-
-
-def _read_custom(slot: str) -> Any:
-    """The ``custom`` fold of *slot*, primed in the background and waited for when it is
-    cold, never folded on this thread. Raises ``SlotFoldNotReady`` past the wait.
-
-    A one-shot reader (``slot_prime.wait``): it subscribes BEFORE asking the prime and
-    takes the value the prime publishes, because a fold too big for the cache is
-    published and not kept, so a second cache read would find it cold again."""
-    from kiro_crew.crew_log import bus, projection, slot_prime
-    from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
-
-    try:
-        return projection.read_slot_projection(slot, "custom", cold=False).value
-    except SlotFoldNotReady:
-        pass
-    published: list[Any] = []
-    dispose = bus.subscribe(
-        bus.FOLD_ADVANCED,
-        lambda event: published.append(event.value) if event.value is not None else None,
-        scope=bus.SCOPE_SLOT,
-        key=slot,
-        fold="custom",
-    )
-    try:
-        slot_prime.schedule(slot, "custom", for_reader=True)
-        slot_prime.wait(slot, "custom", _PRIME_WAIT_S)
-    finally:
-        dispose()
-    if published:
-        return published[-1]
-    # Nothing published inside the wait: warm now, or still cold (raises).
-    return projection.read_slot_projection(slot, "custom", cold=False).value
 
 
 def _package(slug: str) -> dict[str, Any] | None:

@@ -470,36 +470,34 @@ def test_a_source_whose_job_was_deleted_in_schedule_says_so(monkeypatch) -> None
     assert row["missing"] is False
 
 
-@pytest.mark.parametrize("settles", [True, False])
-def test_a_cold_read_waits_for_the_records_and_then_fails_never_reads_empty(
-    monkeypatch, settles: bool
+def test_a_cold_fold_is_never_built_or_waited_for_the_sources_show_without_an_age(
+    monkeypatch,
 ) -> None:
-    """After a gateway start the fold is primed and waited for; a prime that does not
-    settle is a failed read (the bar's read-failed notice), never "no data yet"."""
+    """The bar reads only what is built: a cold or uncacheable ``custom`` fold is no
+    error and starts no build (the page's own read builds it). Each source keeps its
+    on/off state and the button, with no age and no "no data yet"."""
     from kiro_crew.crew_log import projection, slot_prime
     from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
 
     package = {"model": {"types": {}}, "refresh": [{"type": "ci", "every_min": 10}]}
     monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
     monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "s1")
-    warm = {"latest": {"ci": {"at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}}}
-    primed: list[str] = []
+    reads: list[bool] = []
 
-    def read(*_a: Any, **_k: Any) -> Any:
-        if not primed or not settles:
-            raise SlotFoldNotReady("s1")
-        return SimpleNamespace(value=warm)
+    def cold(_slot: str, _name: str, *, cold: bool = True, **_k: Any) -> Any:
+        reads.append(cold)
+        raise SlotFoldNotReady("s1")
 
-    monkeypatch.setattr(projection, "read_slot_projection", read)
-    monkeypatch.setattr(slot_prime, "schedule", lambda _s, name, **_k: primed.append(name) or True)
-    monkeypatch.setattr(slot_prime, "wait", lambda *_a: settles)
-    if settles:
-        (row,) = route._sources("ada-bot", "ada", {"j1": "ci"})
-        assert row["at"] == "2026-12-17T18:00:00+00:00"
-    else:
-        with pytest.raises(route.RefreshStateUnreadable):
-            route._sources("ada-bot", "ada", {"j1": "ci"})
-    assert primed == ["custom"]
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the bar asked for the fold to be built")
+
+    monkeypatch.setattr(projection, "read_slot_projection", cold)
+    monkeypatch.setattr(slot_prime, "schedule", never)
+    monkeypatch.setattr(slot_prime, "wait", never)
+    (row,) = route._sources("ada-bot", "ada", {"j1": "ci", "off:ci": "ci"})
+    assert reads == [False]
+    assert (row["off"], row["at"], row["aged"]) == (True, None, False)
+    assert row["failed_at"] is None
 
 
 @pytest.mark.parametrize("declares", [False, True])
@@ -831,38 +829,6 @@ def test_a_press_on_a_paused_bot_says_so_never_off_or_running(monkeypatch) -> No
     store = _JobsStore([_refresh_job("j-ci", "ci")])
     _status, body = _press({"state": SimpleNamespace(crons=store)})
     assert body["code"] == "refresh_bot_paused"
-
-
-def test_a_fold_too_big_to_keep_is_read_from_what_the_prime_published(monkeypatch) -> None:
-    """The cache will not keep it, so a second cache read is cold again: the value the
-    prime published to a subscriber registered first is the one read."""
-    from kiro_crew.crew_log import bus, projection, slot_prime
-    from kiro_crew.crew_log.projection_slot_memo import SlotFoldNotReady
-
-    def cold(*_a: Any, **_k: Any) -> Any:
-        raise SlotFoldNotReady("over the cache ceiling")
-
-    value = {"latest": {"ci": {"at": "2026-12-25T10:00:00Z"}}, "failures": []}
-
-    def prime(slot: str, fold: str, **_k: Any) -> bool:
-        bus.publish(
-            bus.FOLD_ADVANCED,
-            bus.FoldAdvanced(bus.SCOPE_SLOT, slot, fold, 1, value, 1),
-        )
-        return True
-
-    monkeypatch.setattr(projection, "read_slot_projection", cold)
-    monkeypatch.setattr(slot_prime, "schedule", prime)
-    monkeypatch.setattr(slot_prime, "wait", lambda *_a: True)
-    assert route._read_custom("member-ada") == value
-    assert bus.subscriber_count(bus.FOLD_ADVANCED) == 0  # the one-shot subscription went
-
-
-def test_the_bar_waits_for_a_cold_fold_as_long_as_the_page_does() -> None:
-    """A fold the page's own one-shot read can show in time is one the bar shows too."""
-    from kiro_crew import dashboard_feed
-
-    assert route._PRIME_WAIT_S == dashboard_feed.PRIME_WAIT_SECONDS
 
 
 def test_a_source_is_labelled_only_by_a_field_bound_to_its_whole_record() -> None:
