@@ -1152,21 +1152,28 @@ def note_refused() -> Any:
     )
 
 
-async def note_asking(state: Any, request: Any, run_id: str, *also: str) -> bool:
+async def note_asking(
+    state: Any, request: Any, run_id: str, *also: str, arrived: Any = None
+) -> bool:
     """Note the teammates behind *request* in each chat whose work run *run_id* (and the
     sessions *also*) is, before their words reach it with no row of theirs in that chat:
     the request's own teammate (``turn_sender.note_teammate``), and everyone the asking
-    turn's chat holds (``turn_sender.note_people_of``). A restart reads those lists
-    (:func:`continuation_senders_known`). False when a list could not be saved; the
-    caller then delivers nothing. Nothing to note for the owner."""
+    turn's chat holds (``turn_sender.note_people_of``) when the senders the handler read
+    on arrival (*arrived*, else read now) name anyone else. A restart reads those lists
+    (:func:`continuation_senders_known`). False when a list could not be saved, or the
+    chat is closed so its saved list cannot be reached; the caller then delivers nothing.
+    Nothing to note for the owner."""
     import asyncio
 
     from kiro_crew.shared_crew import turn_sender
 
     if _crew_is_owners_alone():
         return True
-    own = bool(turn_sender.sender_of(request))
-    theirs = bool(asking_turn_senders(request, state))
+    mine = turn_sender.sender_of(request)
+    own = bool(mine)
+    if arrived is None:
+        arrived = asking_turn_senders(request, state)
+    theirs = bool(set(arrived) - set(mine))
     if not own and not theirs:
         return True
     keys = await asyncio.to_thread(chats_of_run, state, run_id) if run_id else set()
@@ -1176,7 +1183,16 @@ async def note_asking(state: Any, request: Any, run_id: str, *also: str) -> bool
         source = chat_slot_of(
             state, _live_chat_session(state, request.headers.get("X-Session-Key", ""))
         )
-    slots = {id(s): s for s in (chat_slot_of(state, k) for k in sorted(keys)) if s is not None}
+    from kiro_crew.messaging.link import is_channel_session_key
+
+    found = {k: chat_slot_of(state, k) for k in sorted(keys)}
+    if any(
+        s is None and (k.startswith("dashboard:") or is_channel_session_key(k))
+        for k, s in found.items()
+    ):
+        # A closed chat keeps its saved list, which a reopen reads back without them.
+        return False
+    slots = {id(s): s for s in found.values() if s is not None}
     if not slots:
         return True  # no chat: what comes through a restart asks
     from kiro_crew.dashboard.chat_persistence_parts.save_transaction import save_slot_off_loop

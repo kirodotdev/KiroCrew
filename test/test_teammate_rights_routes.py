@@ -60,6 +60,8 @@ async def world(tmp_path, monkeypatch):
     state = _make_state(tmp_path)
     state.subagents = mgr
     state.sessions = mgr._sessions
+    # The chat whose turn asks is open, as it is while its turn runs.
+    state.get_or_create_slot(KEY.partition(":")[2])
     # A chat with no saved execution record hands its child the default template.
     monkeypatch.setattr(mgr._sessions, "get_agent_selection", lambda *_a, **_k: ("template", ""))
     try:

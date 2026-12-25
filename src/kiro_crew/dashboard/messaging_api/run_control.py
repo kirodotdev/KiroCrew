@@ -466,7 +466,7 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
                 headers={"Retry-After": "5"},
             )
         owner_grants.withhold_run(run)
-    if not await deny_override.note_asking(state, request, agent_id):
+    if not await deny_override.note_asking(state, request, agent_id, arrived=asking):
         # Noted before the text may reach the run: what comes through a restart from that
         # chat then asks (``deny_override.continuation_senders_known``).
         return deny_override.note_refused()
@@ -941,7 +941,7 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
         from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
         retry_senders = merge_senders(getattr(old, "_spawn_senders", ()), retry_asking)
-        if not await deny_override.note_asking(state, request, agent_id):
+        if not await deny_override.note_asking(state, request, agent_id, arrived=retry_asking):
             return deny_override.note_refused()
         with deny_override.spawn_mode(state, follows, retry_senders):
             return await _retry_failed_run(state, agent_id, old, admission=child_admission)

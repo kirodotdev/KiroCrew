@@ -958,7 +958,8 @@ teammate. Every path that brings a teammate's words to a run with no row of thei
 chat adds them to that list, and saves it, before delivery (`deny_override.note_asking`:
 a run's steer, follow-up, retry and continuation, a spawn by API, a workflow's launch,
 each Kiro Workflows route that sends a run a teammate's words or orders;
-a refusal to save delivers nothing, `teammate_note_unsaved`); a workflow run's end that
+a refusal to save, or a run whose chat is closed so its saved list cannot be reached,
+delivers nothing, `teammate_note_unsaved`); a workflow run's end that
 reaches a chat counts them unnamed (`turn_sender.note_unnamed`). Limits: a teammate who
 wrote or steered in the chat, a refused steer included, makes its continuations ask after
 a restart; a workflow run's end is saved at the chat's next flush, not before the text;

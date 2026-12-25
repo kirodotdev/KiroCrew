@@ -583,3 +583,36 @@ async def test_a_hidden_jobs_continuation_asks_and_ends_with_nobody_there(
     assert not settled.approved
     assert len(run.cards) == 1, "it asked once"
     assert run.state._pending_approvals == {}, "and the card is gone"
+
+
+async def _saved(*_a: Any, **_k: Any) -> bool:
+    return True
+
+
+@pytest.mark.asyncio
+async def test_the_senders_read_on_arrival_decide_what_is_noted(monkeypatch) -> None:
+    """The asking turn may end while the handler awaits its body: what it read on arrival
+    is noted, not the turn running now."""
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_persistence_parts.save_transaction.save_slot_off_loop", _saved
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
+    monkeypatch.setattr(deny_override, "asking_turn_senders", lambda _r, _s: ())
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    state = _state(chat)
+    req = _Req(state)
+    req["internal_auth"] = True
+    req.headers["X-Session-Key"] = "subagent:gone"
+    assert await deny_override.note_asking(state, req, "", KEY, arrived=("ssm:x",))
+    assert deny_override.teammate_wrote_in_slot(state, chat) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", [KEY, "slack:1700000000.000100"], ids=["dashboard", "channel"])
+async def test_a_teammates_words_to_a_run_of_a_closed_chat_are_not_sent(key) -> None:
+    """A closed chat's saved list is read back on reopen without them, so nothing goes."""
+    state = _state()
+    req = _Req(state)
+    publish_teammate(req)
+    assert await deny_override.note_asking(state, req, "", key) is False

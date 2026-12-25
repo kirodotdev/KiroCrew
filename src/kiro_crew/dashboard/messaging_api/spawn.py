@@ -978,7 +978,9 @@ async def api_spawn(request: web.Request) -> web.Response:
     # counts the submission, so the refusal carries no ``counted``.
     from kiro_crew.shared_crew.admission_entry import admit_subagent
 
-    if not await deny_override.note_asking(state, request, "", parent_session):
+    if not await deny_override.note_asking(
+        state, request, "", parent_session, arrived=arrived_senders
+    ):
         return deny_override.note_refused()
     child_admission = await admit_subagent(request, state, parent_session)
     if child_admission.rejected:
@@ -1380,7 +1382,9 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     # After a restart the conversation is known by its first run's record alone.
     senders_known = await deny_override.continuation_senders_known(state, conv_id)
     # Noted in the conversation's chats and the asking one before the task reaches it.
-    if not await deny_override.note_asking(state, request, conv_id, parent_session):
+    if not await deny_override.note_asking(
+        state, request, conv_id, parent_session, arrived=arrived_senders
+    ):
         return deny_override.note_refused()
     from kiro_crew.shared_crew.admission_entry import admit_subagent
 
