@@ -19514,6 +19514,7 @@
       },
       "sttSettings": {
         "language_auto": "भाषा अपने आप पहचानें",
+        "language_auto_provider": "स्वतः",
         "allow_microphone_access_to_show_device_names": "डिवाइस के नाम दिखाने के लिए माइक्रोफ़ोन एक्सेस की अनुमति दें",
         "aws_credentials_profile_for_transcribe_blank_def": "Transcribe के लिए AWS क्रेडेंशियल प्रोफ़ाइल (खाली = डिफ़ॉल्ट चेन)",
         "aws_profile_transcribe": "AWS प्रोफ़ाइल (Transcribe)",

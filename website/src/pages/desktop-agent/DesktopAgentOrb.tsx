@@ -395,7 +395,7 @@ export function Mark({ panel, view, slot, status, step, stopping, still, press, 
       {ending && alert && (
         <div className="flex flex-col items-start gap-1.5 pr-3 pb-2 pl-18">
           <ErrorNotice variant="inline" message={alert} messageClassName="line-clamp-3" messageTooltip={alert} testId="desktop-agent-ending-error" />
-          {panel.voiceModelMissing && alert === panel.voiceError && <VoiceWayOut panel={panel} />}
+          {panel.voiceNeedsSettings && alert === panel.voiceError && <VoiceWayOut panel={panel} />}
         </div>
       )}
       {kept && <KeptRow panel={panel} />}

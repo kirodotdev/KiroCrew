@@ -920,6 +920,45 @@ describe('desktop agent panel: the shortcut', () => {
     expect(bridge.claimMic).not.toHaveBeenCalled()
   })
 
+  it('a provider already known to have no sign-in: says so, and what to sign in to, on the way to its setup', async () => {
+    fx.sttReady = false
+    fx.sttReason = 'unavailable'
+    fx.sttNotice = { reason: 'Not signed in to Acme.', error: false, action: { kind: 'login', label: 'Acme account' } }
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    const why = await screen.findByTestId('desktop-agent-voice-refused')
+    expect(why).toHaveAttribute('role', 'status')
+    // An account's name can be one long word.
+    expect(why).toHaveClass('[overflow-wrap:anywhere]')
+    expect(why.textContent).toBe('Not signed in to Acme. Sign in with your Acme account to use it.')
+    // The button is named by what it does alone.
+    expect(screen.getByTestId('desktop-agent-voice-settings')).toHaveAccessibleName('Open settings')
+  })
+
+  it('a provider whose check failed: the panel\'s own words, as an error, and none of the check\'s', async () => {
+    fx.sttReady = false
+    fx.sttReason = 'unavailable'
+    fx.sttNotice = { reason: 'the provider did not answer in time', error: true, action: null }
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    const why = await screen.findByTestId('desktop-agent-voice-refused')
+    expect(why).toHaveAttribute('role', 'alert')
+    expect(why).toHaveTextContent('This provider can\'t run right now.')
+    expect(document.body).not.toHaveTextContent('did not answer in time')
+    expect(screen.getByTestId('desktop-agent-voice-settings')).toHaveAccessibleName('Open settings')
+  })
+
+  it('voice input turned off names no account, whatever its provider would ask for', async () => {
+    fx.sttReady = false
+    fx.sttNotice = { reason: 'Not signed in to Acme.', error: false, action: { kind: 'login', label: 'Acme account' } }
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    expect((await screen.findByTestId('desktop-agent-voice-settings')).textContent).toBe('Set up voice input in Settings')
+  })
+
   it('shows the dictation engine\'s error', async () => {
     fx.voiceError = 'Microphone not found'
     mount(state('idle'))

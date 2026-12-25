@@ -340,6 +340,22 @@ describe('desktop agent panel: the hands-free session', () => {
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
   })
 
+  it('the voice failed because its provider has no sign-in: the provider\'s words are the line, and Open settings stands in Retry\'s place', async () => {
+    await openSession()
+    const reason = 'Not signed in to Acme. Sign in with your Acme account to use it.'
+    act(() => {
+      fx.voiceError = reason
+      fx.voiceErrorCode = 'stt_provider_unavailable'
+      fx.setRecording?.(false)
+    })
+    const face = await screen.findByTestId('desktop-agent-voice-failed')
+    expect(within(face).getAllByRole('button').map(b => b.textContent)).toEqual([i18nT('components.voiceDisabledModal.open_settings'), i18nT('components.chatInput.type_label')])
+    expect(screen.getByTestId('desktop-agent-voice-error')).toHaveTextContent(reason)
+    fireEvent.click(within(face).getByTestId('desktop-agent-voice-download'))
+    expect(fx.forwardToMain).toHaveBeenCalledExactlyOnceWith({ path: expect.stringContaining('voice') })
+    expect(fx.startVoice).toHaveBeenCalledTimes(1)
+  })
+
   it('the voice failed: Retry listens again the way the shortcut does, and the listening face takes the face\'s place', async () => {
     await openSession()
     act(() => {
