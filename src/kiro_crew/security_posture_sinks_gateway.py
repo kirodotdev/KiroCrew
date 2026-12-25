@@ -1396,4 +1396,12 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "exfiltration-URL redactors (`search_shown_text.installed_text`) "
         "before it is put on one line, and again before it is cut.",
     ),
+    (
+        "Chat context in the notification inbox",
+        "dashboard/inbox_context.py",
+        "The newest request and reply of the chat a Smart notification inbox item "
+        "belongs to, on their way to the browser through `GET /api/notifications/inbox`. "
+        "Each text passes the chat display redactors (`_redact_for_display`) before "
+        "it is cut to its cap.",
+    ),
 )

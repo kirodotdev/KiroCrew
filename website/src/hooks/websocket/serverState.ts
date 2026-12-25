@@ -410,6 +410,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // Invalidate every slot's summary (the key is per-slot and we cannot
   // know which ones moved); react-query only refetches the observed ones.
   queryClient.invalidateQueries({ queryKey: ['session-summary'] })
+  // The bell's inbox briefs carry the summary's intent.
+  queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
   // Same for a `pins_changed` frame: every slot's pins, on every client.
   invalidateChatPins(queryClient)
   // A missed removal may have reused a slot key. Discard cached content

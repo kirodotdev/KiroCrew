@@ -61,7 +61,7 @@ import logging
 import os
 import stat
 import threading
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -521,6 +521,34 @@ def read_launch_copy(name: str, agents_dir: Path | None = None) -> dict[str, Any
     return data
 
 
+def is_app_agent_launch_copy(path: Path, *, prefix: str, kept: Collection[str]) -> bool:
+    """Whether *path* is this app's removable launch copy under *prefix*."""
+    if path.suffix != ".json" or path.name in kept or not path.name.startswith(prefix):
+        return False
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
+        from kiro_crew.agent_discovery import _read_agent_spec
+
+        data = _read_agent_spec(path, operation="app_agent_launch", source="unknown")
+        return is_owned_launch_spec(data)
+    except OSError:
+        return False
+
+
+def app_agent_launch_copy_predicate(
+    app_name: str, *, keep_agents: Collection[str] = ()
+) -> Callable[[Path], bool]:
+    """Build the launch-copy ownership check for one app removal sweep."""
+    prefix = _app_prefix(app_name)
+    kept = {
+        f"{app_agent_launch_name(app_name, agent, unattended=unattended)}.json"
+        for agent in keep_agents
+        for unattended in (False, True)
+    }
+    return lambda path: is_app_agent_launch_copy(path, prefix=prefix, kept=kept)
+
+
 def remove_app_agent_launches(app_name: str, *, keep_agents: Collection[str] = ()) -> int:
     """Remove the launch copies *app_name*'s agents left in the agents directory.
 
@@ -528,30 +556,19 @@ def remove_app_agent_launches(app_name: str, *, keep_agents: Collection[str] = (
     carrying :data:`OWNER_MARKER` are removed. Best-effort: an unreadable
     directory or file is skipped.
     """
-    from kiro_crew.agent_discovery import _read_agent_spec
     from kiro_crew.apps import bridges
 
     agents_dir = bridges._kiro_agents_dir()
-    prefix = _app_prefix(app_name)
-    kept = {
-        f"{app_agent_launch_name(app_name, agent, unattended=unattended)}.json"
-        for agent in keep_agents
-        for unattended in (False, True)
-    }
+    is_launch_copy = app_agent_launch_copy_predicate(app_name, keep_agents=keep_agents)
     removed = 0
     with _LAUNCH_FILE_LOCK:
         try:
-            entries = [p for p in agents_dir.iterdir() if p.name.startswith(prefix)]
+            entries = list(agents_dir.iterdir())
         except OSError:
             return 0
         for path in entries:
-            if path.suffix != ".json" or path.name in kept:
-                continue
             try:
-                if not stat.S_ISREG(os.lstat(path).st_mode):
-                    continue
-                data = _read_agent_spec(path, operation="app_agent_launch", source="unknown")
-                if not is_owned_launch_spec(data):
+                if not is_launch_copy(path):
                     continue
                 path.unlink()
                 removed += 1

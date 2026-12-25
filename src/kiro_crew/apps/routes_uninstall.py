@@ -41,6 +41,7 @@ from kiro_crew.apps.routes_lifecycle import (
     _deregister_app_off_loop,
     _get_app_or_refuse,
     _record_damaged_refusal,
+    _redact_warning,
     _refuse_while_startup_hook_runs,
     _stop_backend_and_observe,
     _unregister_notification_channels,
@@ -663,6 +664,11 @@ async def _run_uninstall(
             deregistered = await _deregister_app_off_loop(name)
             if retired_builtin:
                 backend_warnings.extend(deregistered.errors)
+            else:
+                for error in deregistered.errors:
+                    warning = _redact_warning(error)
+                    backend_warnings.append(warning)
+                    uninstall_log.append(warning)
 
         # Step 4: Clean dependencies (atomic classify + ledger update)
         cleaned_deps: list[str] = []

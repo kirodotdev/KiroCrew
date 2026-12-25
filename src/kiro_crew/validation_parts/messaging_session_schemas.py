@@ -154,6 +154,9 @@ SEND_MESSAGE_SCHEMA = ToolSchema(
         # advertises but the schema does not declare; the gateway builds the URL
         # server-side, so nothing but this flag crosses the wire.
         FieldSpec("include_session_link", bool),
+        # The dashboard note waits on the person (``notifications.inbox``). Advertised only
+        # while Smart notification is on (``mcp_tools.catalog.messaging``), accepted either way.
+        FieldSpec("waits_on_person", bool, advertised=False),
         # Must accept every value ``mcp_tools.messaging._SESSION_TARGETS``
         # advertises: this pattern runs BEFORE the handler, so a value missing
         # here is rejected as malformed even though the tool's own enum offers

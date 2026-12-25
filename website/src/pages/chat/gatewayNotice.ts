@@ -13,7 +13,8 @@ import type { NoticeTone } from './NoticeCard'
  * cancelled recovery replay, the end-of-turn checks, the queue and agent-switch
  * notices, a Bot chat that keeps its agent after the Bot was set to another, the
  * permission mode a harness's session moved to, a harness's background task that
- * ended, and Claude Code retrying a failed request).
+ * ended, Claude Code retrying a failed request, and where a harness can write on
+ * Windows).
  *
  * Each such row carries a structured wire token in `meta.notice`
  * (`TRANSIENT_NOTICE_*` in `src/kiro_crew/dashboard/chat_utils.py` and
@@ -124,6 +125,7 @@ const NOTICE_FAMILIES = {
   harness_task_failed: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_task_stopped: { role: 'notice', card: 'notice', tone: 'info' },
   harness_api_retry: { role: 'notice', card: 'notice', tone: 'warn' },
+  harness_write_limit: { role: 'notice', card: 'notice', tone: 'warn' },
   first_event_wait: { role: 'notice', card: 'notice', tone: 'info' },
   workflow_no_reply: { role: 'notice', card: 'notice', tone: 'info' },
   crew_name_undispatchable: { role: 'error', card: 'error' },
@@ -158,6 +160,7 @@ const NOTICE_FAMILIES = {
   terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
+  program_wake_failed: { role: 'error', card: 'error' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -244,6 +247,7 @@ const COPY_KEY = {
   harness_task_failed: 'pages.chat.gatewayNotice.harness_task_failed',
   harness_task_stopped: 'pages.chat.gatewayNotice.harness_task_stopped',
   harness_api_retry: 'pages.chat.gatewayNotice.harness_api_retry',
+  harness_write_limit: 'pages.chat.gatewayNotice.harness_write_limit',
   first_event_wait: 'pages.chat.gatewayNotice.first_event_wait',
   workflow_no_reply: 'pages.chat.gatewayNotice.workflow_no_reply',
   crew_name_undispatchable: 'pages.chat.gatewayNotice.crew_name_undispatchable',
@@ -278,6 +282,7 @@ const COPY_KEY = {
   terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
   terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
   terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
+  program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -715,6 +720,10 @@ const LEGACY: readonly Legacy[] = [
     re: /^The agent gets this command's output with your next message\.$/u,
     token: 'terminal_output_waiting',
   },
+  {
+    re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,
+    token: 'program_wake_failed',
+  },
 ]
 
 /**
@@ -979,6 +988,11 @@ export function isPendingTransientNotice(m: ChatMessage): boolean {
   if (m.role !== 'error') return false
   const shape = shapeOf(m)
   return shape !== null && NOTICE_FAMILIES[shape.token].card === 'pending'
+}
+
+/** True for the row that says an owner's program wake failed and is not run again. */
+export function isProgramWakeFailed(m: ChatMessage): boolean {
+  return m.role === 'error' && shapeOf(m)?.token === 'program_wake_failed'
 }
 
 export type GatewayNotice =

@@ -76,6 +76,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # host.
         "pinned_memory.py",
         "chat_names.py",  # judges the name of a new chat; it emits nothing
+        # The cron MCP-check note reads a text as the bell will store it, to choose
+        # which jobs to name; it keeps and emits none of it.
+        "notifications/cron_mcp_check_note.py",
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # The SEL's memo of short strings its full pass left unchanged: it calls the
@@ -920,6 +923,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # agent-switch name, the /compact summary and failure reason, the partial reply and stream
         # flushes, spec-hook notices, the stats footer). Their output reaches the runner's surfaces.
         "dashboard/chat_turn/acp_recovery.py",
+        # A deferred approval: the call's title in its tool row, its SEL row and the prompt
+        # about its answer, as permission_prompt.py redacts it.
+        "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/builtin_tools_notice.py",
         "dashboard/chat_turn/deny_chokepoints.py",
         "dashboard/chat_turn/eager_spawn.py",
@@ -1095,6 +1101,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Roster last-message previews, and the drawer's reads of one crewmate: same
         # preview + redaction chain as handlers/sessions_parts/history_reads.py,
         # feeding the same dashboard HTTP surface the registered sink already covers.
+        # A refresh type the redactor would rewrite is refused at save: the redactor is
+        # the test, and the refusal names the type by its redacted spelling only.
+        "artifact_store/dashboard_refresh.py",
         "dashboard/handlers/members_roster.py",
         "dashboard/handlers/members_drawer.py",
         "dashboard/handlers/artifacts_parts/artifact_comments.py",

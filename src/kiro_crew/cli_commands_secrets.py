@@ -8,7 +8,9 @@ re-signs the authorizations map with a key derived from the dashboard token-sign
 secret, and publishes the policy atomically inside that same hidden directory.
 An agent shell cannot reproduce this -- the token-signing secret is unreadable inside
 the sandbox -- which is what lets the host loader tell an owner-authored policy from an
-agent-planted one.
+agent-planted one. On Windows, unless the agent runs under a harness with the Windows
+credential mask (Low integrity), its account can read the secret; ``authorize`` prints
+that limit there after each authorization.
 
 An owner of the mirror facade ``kiro_crew.cli_commands``: callers and tests reach every
 name here as ``kiro_crew.cli_commands.<name>``, and a patch through the facade reaches
@@ -426,3 +428,11 @@ def _authorize_txn(args: "argparse.Namespace", path) -> None:
         print(f"Removed mediated-request authorization for {name!r}.")
     else:
         print(f"Authorized {name!r} for {authorizations[name]['origin']} (policy signed).")
+        if platform_compat.IS_WINDOWS:
+            # Only a harness with the Windows credential mask hides the key there.
+            print(
+                "Note: on Windows, unless the agent runs under a harness with the Windows "
+                "credential mask (Low integrity), its account can read token_signing.key "
+                "and the secret-request-policy folder. There mediation keeps the secret's "
+                "value from the model, not from an agent steered to sign its own policy."
+            )

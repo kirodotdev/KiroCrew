@@ -899,6 +899,7 @@ async def background_turn(
     (:func:`_refuse_while_memory_critical`).
     """
     from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY  # circular import
+    from kiro_crew.session_background import leave_unanswered_prompt
 
     # Function-local: a module-level name here would join the facade's served surface.
     from kiro_crew.tracing.turn_anomalies import nobody_waits
@@ -1063,6 +1064,8 @@ async def background_turn(
     # saw fail, or one a cancel or timeout cut, reports no interaction event.
     block_completed = False
     try:
+        if key == BACKGROUND_KEY:
+            await leave_unanswered_prompt(client)
         # The caller collects this turn's reply for its own work (a memory pass, its
         # judges, a channel chat's title), so no person waits on what the turn shows.
         with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND), nobody_waits():

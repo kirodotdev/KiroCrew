@@ -822,6 +822,36 @@ class McpToolingProvider(Protocol):
         """
         ...
 
+    def mcp_call_meta(
+        self, server: str, session_key: str, command_args_hash: str, env_hash: str
+    ) -> Dict[str, Optional[str]]:
+        """``params._meta`` keys the gateway sets on a ``tools/call`` to *server* for *session_key*.
+
+        *command_args_hash* and *env_hash* are the receiving backend's launch
+        identity: ``hashing.hash_command`` of the command and args its spawn ran
+        (``Backend.launch_hash``) and ``launch_approval.env_fingerprint`` of the
+        declared env that spawn applied (``Backend.launch_env_hash``). Two
+        declarations may share a server name with a different command or env, so
+        an edition that binds a value to its own server compares these with its own
+        launch's.
+
+        WIRED: ``mcp_gateway.backend_stubs.forward_from_stub`` calls it for every
+        ``tools/call``, synchronously on gatewayd's loop, in the same step as the
+        caller block, right after the caller-identity strip
+        (``backend_wire._apply_edition_call_meta``); gatewayd composes the provider
+        once at start. Each key returned here belongs to the gateway alone: it is
+        first removed from what the stub sent, then set when its value is a
+        non-empty string, so a stub can never name its own value. Every key must
+        have the form ``prefix/name``; an answer with any other key is malformed
+        and, like a hook that raises, makes the gateway drop every ``prefix/name``
+        key the stub sent and set none (fail closed). Return the key with ``None``
+        to only remove it (for example while the caller's chat has no value yet).
+        *session_key* is the caller's session, ``""`` when the gateway cannot name
+        it. It runs on the loop: keep it cheap (no network, no subprocess) and never
+        raise. The public Default returns ``{}``.
+        """
+        ...
+
     def launch_token_normalizer(self, token: str) -> str:
         """*token* (one argument of an MCP launch) with a known version folder folded.
 

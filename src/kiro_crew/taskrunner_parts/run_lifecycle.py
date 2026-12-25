@@ -12,7 +12,7 @@ Instance fields written: ``_last_id_suffix``, ``_run_session_keys``, ``_runs``,
 ``_shutdown_started``, ``_stall_cancelled_ids``, ``_start_ids_in_flight``, ``_stop_frozen``,
 ``_stop_settles``, ``_tasks``.
 
-Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_sessions``,
+Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_on_run_dropped``, ``_sessions``,
 ``_start_lock``, ``_task_admission``, ``_work_dir``, ``_workspace_dir``.
 """
 
@@ -596,6 +596,8 @@ async def delete_run(self: TaskRunner, task_id: str) -> bool:
         )
     except Exception:
         logger.debug("SEL audit failed for delete_run %s", task_id)
+    if self._on_run_dropped is not None:
+        self._on_run_dropped(task_id)
     return True
 
 
@@ -682,6 +684,8 @@ async def cancel_paused(self: TaskRunner, task_id: str) -> bool:
                 for step, status in steps:
                     step.status = status
                 raise
+            if self._on_run_dropped is not None:
+                self._on_run_dropped(task_id)
             # A cancelled plan never runs, so the runtime its decomposition started is
             # freed here; a paused run's driver already freed its own.
             await release_unexecuted_run_runtime(self._sessions, task_id)

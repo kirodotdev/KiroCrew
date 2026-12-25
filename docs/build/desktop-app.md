@@ -68,6 +68,19 @@ The electron-builder configuration lives in
   derives the `.desktop` file's name and `StartupWMClass` from the same value,
   so the three agree by construction instead of by coincidence. Overriding
   `StartupWMClass` by hand breaks that agreement.
+- The AppImage writes its own user launcher at startup
+  (`website/electron/linux-desktop-integration.js`). A desktop entry has no
+  environment key, so when the app runs with `FUSERMOUNT_PROG` set, the
+  launcher's `Exec` line starts with `/usr/bin/env "FUSERMOUNT_PROG=<path>"`; a host
+  whose `fusermount3` is not on the `PATH` needs it to mount the AppImage. The
+  value is carried only when it is the absolute path of a regular file the user
+  can execute and has no control characters. The private manifest remembers the
+  last usable value, so a later start without a usable one keeps it while that
+  file stays executable.
+  An AppImage whose own path contains `=` is started through `/usr/bin/sh -c`,
+  because `env` would read that path as an assignment. The full paths of `env`
+  and `sh` come from the fixed system folders, never from the `PATH`; when one
+  that the line needs is not there, the launcher is written without the variable.
 - `deb.depends` declares alternatives (`libgtk-3-0 | libgtk-3-0t64`) because
   Ubuntu 24.04's 64-bit `time_t` transition renamed several libraries.
   ALSA lists the t64 package first, `libasound2t64 | libasound2 (>= 1.0.17)`:
@@ -390,13 +403,27 @@ KiroCrew.app/Contents/
 ├── MacOS/ + Frameworks/…                 ← fat binaries (arm64 + x86_64)
 └── Resources/backend-dist/
     ├── kirocrew-backend-arm64/           ← full PBS bundle, arm64
-    └── kirocrew-backend-x64/             ← full PBS bundle, x86_64
+    ├── kirocrew-backend-x64/             ← full PBS bundle, x86_64
+    └── dashboard-dist/                   ← the dashboard bundle, once for both
 ```
 
 The build runs the normal backend steps twice: natively for
 `kirocrew-backend-arm64/`, then again with an x86_64 PBS interpreter
 (`uv python install cpython-3.12-macos-x86_64-none`, executed under Rosetta)
-for `kirocrew-backend-x64/`. The frontend is built once (arch-independent).
+for `kirocrew-backend-x64/`. The frontend is built once (arch-independent) and
+staged once: `stage_dashboard_dist` copies `website/dist` to
+`backend-dist/dashboard-dist/` as plain files (a symlink or hardlink fails the
+build, because the signing service refuses one, #21842/#22016), and neither
+backend carries its own `kiro_crew/static/dist`. A second copy cost about
+42 MB of the update zip. A package inside `kirocrew-backend-arm64/` or
+`kirocrew-backend-x64/` serves `backend-dist/dashboard-dist/`
+(`kiro_crew.served_dist`). The choice is made from the path alone, with no disk
+read on the gateway's import path, so a start from the desktop shell and one from
+a terminal agree. Each universal backend also drops the `static/dist` that pip may
+install from a checkout that ran `make build`. The sandbox seals the shared copy
+read-only with the package directory (`sandbox_tiers.install_root_targets_for`).
+Single-arch macOS (`kirocrew-backend/`), Linux and Windows builds keep the
+bundle inside their one backend.
 Each backend passes the same self-containment gate as a per-arch build — the
 x64 gate doubles as proof the bundle runs under Rosetta. In
 `website/electron/package.json`, `build.mac.x64ArchFiles` lists the Mach-O
@@ -2113,16 +2140,36 @@ stay out of them:
   root and every deeper position is walked unchanged, so a project inside
   iCloud Drive or a cloud drive is opened by naming its root.
 
-Two consequences worth knowing:
+Three things worth knowing:
 
 - **Explicit access is unaffected.** If you point Kiro Crew at a project inside
   `~/Documents` or browse to `~/Downloads` directly, that root is walked in full.
   macOS still shows its own one-time prompt for that deliberate access — that is
   the expected OS contract, and granting it once is enough.
-- **Pre-declaring usage strings would not have fixed this.** Adding
-  `NSDocumentsFolderUsageDescription` and friends to `Info.plist` only changes
-  the *wording* of each prompt; it does not reduce the count. Not reading the
-  folders is what removes the prompts.
+- **Usage strings explain a prompt; they do not remove it.** Not reading the
+  folders is what removes the prompts. A string in `Info.plist` changes only
+  the *wording* of each prompt, never the count. Kiro Crew still declares one
+  for each of these folders: `NSDesktopFolderUsageDescription`,
+  `NSDocumentsFolderUsageDescription`, `NSDownloadsFolderUsageDescription`,
+  `NSAppleMusicUsageDescription` (the Apple Music and media library prompt that
+  `~/Music` raises) and `NSFileProviderDomainUsageDescription` (iCloud Drive and
+  other cloud drives). Without a string the prompt gives no reason. With one, it
+  names what can ask: opening, browsing or searching files there (the
+  `@`-mention picker searches a project before anything is sent), or a command
+  an agent runs, which can read or write there. The Downloads prompt also names
+  saving a download or export: `download-handler.js` saves a dashboard download
+  straight into Downloads with no dialog. No prompt claims which of these
+  asked. Each also says that after **Don't Allow** the app keeps running but
+  cannot read or save files in the folder, and the Downloads one says that
+  downloads and exports from Kiro Crew fail too, until you allow it in System
+  Settings. The strings live in
+  `website/electron/package.json`'s `build.mac.extendInfo`, and
+  `website/electron/test/privacy-usage-strings.test.js` checks their copy.
+- **The agent sandbox does not hide these folders by default.** The prune
+  above covers Kiro Crew's own walks, and the agent prompt tells agents to keep
+  file searches out of `$HOME`. A command an agent runs that walks `$HOME`
+  anyway (`find ~`, `grep -r ~`) can still reach these folders, and macOS then
+  prompts once for each folder it reaches.
 
 A signed, stable bundle identity matters here too: TCC keys consent off the
 app's code-signing identity, so an ad-hoc/unsigned local build can be treated as

@@ -278,14 +278,6 @@ GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 # this reason). See ``enable_state`` for the full rationale.
 STATE_FILE_NAME = "computer_use.json"
 STATE_KEY_ENABLED = "enabled"
-#: Which desktop driver runs: ``auto`` (the per-platform default), ``native``
-#: (Kiro Crew's own macOS/Windows driver) or ``upstream`` (the pinned open-source
-#: driver). Owner-only, like the enable.
-STATE_KEY_DRIVER = "driver"
-DRIVER_AUTO = "auto"
-DRIVER_NATIVE = "native"
-DRIVER_UPSTREAM = "upstream"
-DRIVER_CHOICES: tuple[str, ...] = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
 STATE_KEY_ALLOWED_APPS = "allowed_apps"
 STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 #: Keep the screen awake while Computer Use acts. Owner-only and default off,
@@ -604,8 +596,7 @@ REFUSAL_DISABLED = (
 REFUSAL_DENIED_APP = "'{app}' is a blocked target for computer use ({reason})."
 
 # ── App identity anchors: the two kinds this module builds; the rest are in ``app_identity`` ──
-#: The platform did not anchor this ref: macOS and Linux refs, and refs a downloaded
-#: driver builds from its own name fields.
+#: The platform did not anchor this ref: macOS and Linux refs.
 ANCHOR_UNSET = ""
 #: A launch target before its process exists, named by the catalog.
 ANCHOR_LAUNCH_TARGET = "launch_target"

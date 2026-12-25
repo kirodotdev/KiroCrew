@@ -188,6 +188,13 @@ _LOG_COMMIT_GRACE_SECS = 0.10
 #: a provider message, which is unbounded and can quote the request back.
 ERROR_TIMEOUT = "timeout"
 ERROR_PROVIDER = "provider"
+#: What starts the ``error`` of a call that failed in a way the System One client
+#: names (``impl_systemone.error_word``): ``provider:busy``, ``provider:http-4xx``,
+#: ``provider:http-5xx``, ``provider:unreachable`` or ``provider:protocol``. The
+#: SageMaker oracle reads answers with the same client code, so a malformed
+#: SageMaker answer is ``provider:protocol`` too. Every other failure stays
+#: :data:`ERROR_PROVIDER`; ``metrics`` counts all of them as one.
+ERROR_PROVIDER_PREFIX = "provider:"
 #: What starts the ``error`` of a decision an edition entry's provider refused
 #: (``DecisionRefused``): ``refused:<reason word>``. Nothing was sent. Apart from
 #: :data:`ERROR_PROVIDER`, so a refusal and a real failure can be counted apart.
@@ -843,6 +850,20 @@ def _takes_call(lane: str, provider: Any) -> bool:
         return False
 
 
+def _provider_error(exc: BaseException) -> str:
+    """``provider:<word>`` for a failure the System One client names, else ``provider``.
+
+    Never raises: it runs in ``decide``'s error branch.
+    """
+    try:
+        from kiro_crew.decisions import impl_systemone
+
+        word = impl_systemone.error_word(exc)
+    except Exception:
+        word = None
+    return ERROR_PROVIDER if word is None else f"{ERROR_PROVIDER_PREFIX}{word}"
+
+
 #: A refusal's reason word: a lowercase slug, so it is one countable token on the
 #: row and can carry no decision text.
 _REFUSAL_REASON_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -1085,6 +1106,15 @@ def _readable(
     except Exception:
         logger.warning("decisions: the state could not be read; refusing it")
         return state, questions, unclipped, ERROR_SCRUBBED_SCAN_FAILED
+
+
+def _scrubbed(
+    state: dict | str, questions: list[Question], unclipped: str, model: str
+) -> tuple[dict | str, list[Question], str | None]:
+    """:func:`_readable`, then :func:`scrub_reason`: the request to send and its refusal."""
+    state, questions, unclipped, refusal = _readable(state, questions, unclipped)
+    refusal = refusal or scrub_reason(state, questions, model=model, unclipped=unclipped)
+    return state, questions, refusal
 
 
 def _text_scrub_reason(text: str) -> str | None:
@@ -1520,8 +1550,16 @@ async def decide(
     state, questions = _encodable(state, questions)
     # The scrub runs first: the list check below writes the model id to the SEL,
     # so an id the scrub refuses (a pasted credential) never reaches that row.
-    state, questions, unclipped, refusal = _readable(state, questions, unclipped)
-    refusal = refusal or scrub_reason(state, questions, model=model, unclipped=unclipped)
+    # On a worker thread: the scan's cost grows with the text, and the loop answers
+    # nothing else while it runs. The default executor, not the decisions pool, whose
+    # few workers serve short calls (the log append) a long scan would hold up.
+    try:
+        state, questions, refusal = await asyncio.to_thread(
+            _scrubbed, state, questions, unclipped, model
+        )
+    except Exception:
+        logger.warning("decisions: the state could not be read; refusing it")
+        refusal = ERROR_SCRUBBED_SCAN_FAILED
     if refusal is not None:
         await _write(latency_ms=0, answers=None, error=refusal)
         return None
@@ -1618,7 +1656,9 @@ async def decide(
         refused = _refusal_error(exc)
         what = "refused the decision" if refused else "call failed"
         logger.log(level, "decisions: %s provider %s (%s)", cause[0], what, cause[1])
-        await _write(latency_ms=_elapsed_ms(started), answers=None, error=refused or ERROR_PROVIDER)
+        await _write(
+            latency_ms=_elapsed_ms(started), answers=None, error=refused or _provider_error(exc)
+        )
         return None
 
     latency_ms = _elapsed_ms(started)

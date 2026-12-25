@@ -1264,6 +1264,25 @@ class OwnerBotRemoved(BaseModel):
     ok: bool
 
 
+class OwnerBotWake(BaseModel):
+    bot: str
+    """
+    The Bot's name, as bot in bot.turn.completed.
+    """
+    id: str
+    object: Literal["bot.wake"]
+    ref: str
+    slug: str
+    status: str
+    """
+    started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot is busy, stopped or paused. Known values: started, queued. Open set: a later server may send others.
+    """
+    waiting: int
+    """
+    How many refs wait for this Bot, this one included; 0 when status is started.
+    """
+
+
 class Plan(BaseModel):
     apply: list[dict[str, Any]]
     undo: list[dict[str, Any]] | None = None
@@ -2028,7 +2047,7 @@ class Error1(BaseModel):
     """
     limit: str | None = None
     """
-    Only on concurrency_limit and on a wake's rate_limited: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes. Open set: a later server may send others.
+    Only on concurrency_limit and on a wake's rate_limited or wake_queue_full: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. On the owner's own wake (createOwnerBotWake, amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713): bot_wakes is the wakes of this Bot in the last 5 minutes, and waiting_wakes is the wakes that already wait for this Bot. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes, waiting_wakes. Open set: a later server may send others.
     """
     message: str
     oldest_seq: int | None = None

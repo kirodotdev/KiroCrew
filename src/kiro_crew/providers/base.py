@@ -939,6 +939,12 @@ class LLMProvider(ABC):
         return False
 
     @property
+    def prompt_unanswered(self) -> bool:
+        """True when the last prompt of this conversation was sent and has no answer.
+        Default False."""
+        return False
+
+    @property
     def kas_auto_approved_capabilities(self) -> frozenset[str] | None:
         """The capabilities this session's registered agent batch auto-approves.
 

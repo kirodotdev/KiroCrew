@@ -158,13 +158,17 @@ def _keep_conversation(provider, new_conversation=None):
     async def stream(message, *, allow_image=True):
         talk.resent.append(len(talk.prompts))
         talk.prompts.append(message)
+        provider.prompt_unanswered = True
         yield _event(EVENT_TEXT_CHUNK, "ok")
+        provider.prompt_unanswered = False
         yield _event(EVENT_COMPLETE)
 
+    def reset():
+        talk.prompts.clear()
+        provider.prompt_unanswered = False
+
     provider.stream = stream
-    provider.new_conversation = AsyncMock(
-        side_effect=new_conversation or (lambda: talk.prompts.clear())
-    )
+    provider.new_conversation = AsyncMock(side_effect=new_conversation or reset)
     return talk
 
 
@@ -244,6 +248,22 @@ class TestOneLinersLeaveTheEarlierOnesBehind:
 
         assert session.prompt_count == 2 * _BG_NEW_CONVERSATION_PROMPTS
         session.provider.new_conversation.assert_awaited_once()
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_a_cut_one_liner_that_the_count_leaves_behind_is_left_once(self):
+        mgr = await _manager("claude")
+        provider = mgr._sessions[BACKGROUND_KEY].provider
+        talk = _keep_conversation(provider)
+        for _ in range(_BG_NEW_CONVERSATION_PROMPTS - 1):
+            await run_bg_oneliner(mgr, "title this")
+        with pytest.raises(ValueError, match="output budget"):
+            await run_bg_oneliner(mgr, "title this", max_output_bytes=1)
+        await _new_conversation_started(mgr)
+
+        assert await run_bg_oneliner(mgr, "title this") == "ok"
+        assert talk.resent[-1] == 0
+        provider.new_conversation.assert_awaited_once()
         await mgr.close_all()
 
     @pytest.mark.asyncio

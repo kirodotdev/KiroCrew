@@ -17,8 +17,9 @@ import logging
 import os
 import re
 import stat
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Container, Mapping
+from typing import Any, Callable, Container, Iterator, Mapping
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.apps.agent_mcp_policy_entry import (
@@ -1418,6 +1419,29 @@ def _register_agents(
         return registered
 
 
+@contextmanager
+def _owned_agents_dir(agents_dir: Path, has_candidates: Callable[[], bool]) -> Iterator[bool]:
+    """Yield ``False`` without a lock when a removal sweep has no candidates.
+
+    A sweep with candidates repeats the check under the agent-spec lock, so its
+    ownership answer and every unlink share one critical section. A lock that
+    cannot be opened or acquired then raises ``OSError`` so callers report the
+    failure and retry.
+    """
+    from kiro_crew import agent as _agent
+    from kiro_crew.agent_files import AGENT_FILENAME
+
+    if not has_candidates():
+        yield False
+        return
+
+    with _agent.agents_spec_lock(agents_dir):
+        if not has_candidates():
+            yield False
+            return
+        yield not _agent._declined_foreign_spec_removal(agents_dir / AGENT_FILENAME)
+
+
 def _deregister_agents(app_name: str) -> int:
     """Remove all agent symlinks for an app from ~/.kiro/agents/."""
     prefix = _safe_link_name(app_name + "/")
@@ -1425,24 +1449,42 @@ def _deregister_agents(app_name: str) -> int:
     agents_dir = _kiro_agents_dir()
     if not agents_dir.is_dir():
         return 0
-    for entry in agents_dir.iterdir():
-        if entry.name.startswith(prefix) and entry.name.endswith(".json"):
-            try:
-                entry.unlink()
-                removed += 1
-            except OSError:
-                pass
-        elif entry.name.startswith(prefix) and entry.name.endswith(_TEMPLATE_RECORD_SUFFIX):
-            # The template record goes with its spec (_template_record).
-            try:
-                entry.unlink()
-            except OSError:
-                pass
     # The launch copies the app's palette sessions ran under (apps.agent_launch)
-    # describe the specs just removed, so they go with them.
-    from kiro_crew.apps.agent_launch import remove_app_agent_launches
+    # describe the specs removed here, so they go with them.
+    from kiro_crew.apps.agent_launch import (
+        app_agent_launch_copy_predicate,
+        remove_app_agent_launches,
+    )
 
-    removed += remove_app_agent_launches(app_name)
+    is_launch_copy = app_agent_launch_copy_predicate(app_name)
+
+    def has_candidates() -> bool:
+        return any(
+            (
+                entry.name.startswith(prefix)
+                and (entry.name.endswith(".json") or entry.name.endswith(_TEMPLATE_RECORD_SUFFIX))
+            )
+            or is_launch_copy(entry)
+            for entry in agents_dir.iterdir()
+        )
+
+    with _owned_agents_dir(agents_dir, has_candidates) as owned:
+        if not owned:
+            return 0
+        for entry in agents_dir.iterdir():
+            if entry.name.startswith(prefix) and entry.name.endswith(".json"):
+                try:
+                    entry.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+            elif entry.name.startswith(prefix) and entry.name.endswith(_TEMPLATE_RECORD_SUFFIX):
+                # The template record goes with its spec (_template_record).
+                try:
+                    entry.unlink()
+                except OSError:
+                    pass
+        removed += remove_app_agent_launches(app_name)
     if removed:
         logger.info("Deregistered %d agent(s) for app %s", removed, app_name)
         # Drop the removed names from the resolver's snapshot. Without this a

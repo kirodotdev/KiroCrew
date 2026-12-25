@@ -10,12 +10,13 @@ import asyncio
 import gc
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
 from slack_sdk.errors import SlackApiError
 
+from kiro_crew.slack import scope_probe
 from kiro_crew.slack.client import RealSlackClient, SlackClientOps
 from kiro_crew.slack.scope_probe import (
     UNREADABLE_ERRORS,
@@ -97,6 +98,16 @@ class TestWarnUnreadableTrackedChannels:
             assert "If the bot should read the whole private channel" in text
             assert "groups:history" in text and "message.groups" in text and "reinstall" in text
         assert kwargs["meta"] == {"channels": ["C_PRIV"]}
+        assert kwargs["waits_on_person"] is True
+
+    @pytest.mark.parametrize(
+        "error, waits",
+        [("missing_scope", True), ("not_allowed_token_type", True), ("feature_disabled", False)],
+    )
+    def test_a_capability_note_waits_only_for_what_the_person_can_give(self, error, waits):
+        notify = MagicMock()
+        scope_probe.capability_notifier(notify)("code_channels", error)
+        assert notify.call_args.kwargs["waits_on_person"] is waits
 
     @pytest.mark.asyncio
     async def test_channel_not_found_warns(self, caplog):

@@ -1387,6 +1387,8 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
       })
       // Settings → Security → Redaction caches this list; mark it stale (#34384).
       void queryClient.invalidateQueries({ queryKey: ['redaction-allowed-hosts'] })
+      // The bell's briefs carry the links the gateway blocked, so they are read again.
+      void queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
       window.dispatchEvent(new CustomEvent('mc:redaction-hosts-changed', { detail: { slot: slotKey, messageTs } }))
     } catch {
       setError(i18nT('components.redaction.link_allow_failed'))
@@ -1403,6 +1405,7 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
         if (hold) setHold(record.domain, { ...hold, outcome: 'undone' })
       })
       void queryClient.invalidateQueries({ queryKey: ['redaction-allowed-hosts'] })
+      void queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
       if (slotKey) window.dispatchEvent(new CustomEvent('mc:redaction-hosts-changed', { detail: { slot: slotKey, messageTs } }))
       // Clears "Undone" only: a re-Allow meanwhile keeps its "Allowed · Undo".
       setTimeout(() => setFeedback(f => (f?.kind === 'undone' ? null : f)), 1600)

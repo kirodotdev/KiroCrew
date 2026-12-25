@@ -316,6 +316,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``capabilities.tailnet_origin`` ceiling at the enforcement call, and
         # never reached from a tool dispatch path.
         "dashboard/tailnet_serve.py::_run",
+        # macOS loopback proxy proof: a fixed argv, ``netstat -anv -p tcp``, with the
+        # binary resolved by ``platform_compat.trusted_system_bin`` from fixed system
+        # directories. Nothing the agent supplies reaches the argv, the cwd or the
+        # environment, and the gateway runs it for its own authentication decision
+        # on a request, never on behalf of an agent tool call.
+        "dashboard/tailnet_proxy_proof_darwin.py::_netstat",
         # PID-reuse guard for app-backend reap and source-stable Browser
         # descendant checks. Only the macOS/other-POSIX arm spawns, and it uses
         # the fixed ``ps -o lstart= -p <pid>`` argv: no shell, the binary comes
@@ -1198,6 +1204,13 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # verb that already passed require_pod_safe_verb, run from the user's own
         # terminal, not from an agent turn.
         "pod/runtime_boot.py::_run_in_pod_as_child",
+        # The live-target hand-over on Windows. POSIX execve()s into the pinned
+        # checkout's kirocrew; Windows has no exec, so the gateway runs that same
+        # binary as a child with the same argv and env and exits with its status.
+        # The binary is derived from the keystone-fenced live_target.json pointer
+        # that only a human-driven dashboard action writes, and the argv is the
+        # gateway's own command line. Not agent-influenced.
+        "service/live_target.py::maybe_reexec",
         # Task Scheduler twin of launchctl above: the single chokepoint for
         # `schtasks.exe /<verb> /TN KiroCrewPod-<name> ...`. Argv is a fixed verb
         # set plus a task name built from a validate_name-checked pod name and a

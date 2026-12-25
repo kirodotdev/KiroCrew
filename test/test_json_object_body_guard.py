@@ -577,6 +577,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     ),
     # one text of a chat message
     "crew_api_chat_send.py::_send": ("BODY_MAX", _BOUNDED_EXPLICIT),
+    # one ``ref``, a string of at most 64 characters
+    "crew_api_owner_bot_wake.py::_wake": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an action, a person, a role or one line of at most 200 characters, line numbers
     "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # empty or an empty object: every field is refused

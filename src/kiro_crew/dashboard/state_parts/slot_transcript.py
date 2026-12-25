@@ -336,6 +336,37 @@ def note_disk_tail(self: _ChatSlot, *candidates: str | None) -> None:
     self._disk_tail_ts = latest_transcript_ts(self._disk_tail_ts, *candidates)
 
 
+def _is_option_note(role: str, content: str, cls: str, meta: dict | None) -> bool:
+    """Whether the row being appended is a note a follow-up note chip wrote."""
+    from kiro_crew.dashboard.slot_row_memo import is_option_note_row
+
+    return is_option_note_row({"role": role, "content": content, "cls": cls, "meta": meta})
+
+
+def live_choice(self: _ChatSlot) -> str:
+    """The ``options_ts`` of the reply the slot list offers choices from now, else ``""``.
+
+    The slot list's own scan (``summarize_rows``) with its own predicates, so settling
+    and listing name one reply: a system notice after the reply, an echo row or inline
+    thinking reads as the list reads it.
+    """
+    from kiro_crew.dashboard.chat_utils_injected_rows import TRANSIENT_RETRY_KIND
+    from kiro_crew.dashboard.slot_projection import summary_rows
+    from kiro_crew.dashboard.slot_row_memo import summarize_rows
+
+    summary = summarize_rows(
+        summary_rows(self),
+        transient_roles=_TRANSIENT_ROLES,
+        redact=_redact,
+        parse_options=_parse_options,
+        strip_options=_strip_options,
+        is_system_notice=is_system_notice,
+        last_message_preview=lambda text: "",
+        retry_kind=TRANSIENT_RETRY_KIND,
+    )
+    return summary.options_ts if summary.has_options else ""
+
+
 def append(
     self: _ChatSlot,
     role: str,
@@ -410,6 +441,19 @@ def append(
             except Exception:
                 # A failing listener must not stop the append.
                 pass
+    # A live user row, or a follow-up note chip's note, answers the chat's live
+    # [OPTIONS:] reply, whichever path sent it: the stored notes that mirror that
+    # reply are read here, once (``inbox_settle``). The reply is the one the slot list
+    # offers, read by the same scan before this row lands (:func:`live_choice`). A copy an
+    # edit writes to before it is saved is not the chat: a refused edit answers nothing.
+    if broadcast and (
+        role in _QUESTION_RETIRING_ROLES or _is_option_note(role, content, cls, meta)
+    ):
+        owner = getattr(self._on_message, "__self__", None)
+        if owner is not None and getattr(owner, "_slots", {}).get(self.key) is self:
+            from kiro_crew.dashboard.inbox_settle import settle_answered
+
+            settle_answered(owner, self.key, lambda: live_choice(self))
     msg: dict[str, Any] = {
         "role": role,
         "content": content,
@@ -569,6 +613,12 @@ def append(
 
 def _fold_head(self: _ChatSlot, excess: int) -> None:
     """Drop the oldest *excess* window rows, crediting the saved ones to the frozen prefix."""
+    from kiro_crew.dashboard import deferred_approvals  # circular: reads through state
+
+    if deferred_approvals.first_open_row(self, excess) < excess:
+        # What the card asks and which mode may answer it are read off its row, so the card
+        # goes with the row.
+        deferred_approvals.retire_cards_outside(self, self.messages[excess:])
     # A trimmed leading window message may only join the frozen prefix
     # once it is actually on disk. Credit _disk_older_count only
     # for the persisted portion; the unpersisted overflow (should not
@@ -614,7 +664,8 @@ def release_saved_head(self: _ChatSlot, keep: int) -> int:
     """Fold every saved row older than the newest *keep* into the frozen prefix.
 
     The slot then holds the window a restart would load for it, and its older
-    rows are read from disk like any restored slot's. Nothing is written: the
+    rows are read from disk like any restored slot's. An open approval card's row stays,
+    and so do the rows after it. Nothing is written: the
     file already holds those rows, only the window boundary moves. Runs only
     when the whole window is on disk, alone in its region of the file (the last
     save's append basis matches it), and nothing is rewriting it (a dirty or
@@ -641,6 +692,11 @@ def release_saved_head(self: _ChatSlot, keep: int) -> int:
     # wrote a different window or prefix leaves a basis that does not match.
     basis = self._append_basis
     if basis is None or basis[2] != self._disk_older_count or len(basis[4]) != len(self._messages):
+        return 0
+    from kiro_crew.dashboard import deferred_approvals  # circular: reads through state
+
+    excess = deferred_approvals.first_open_row(self, excess)
+    if not excess:
         return 0
     _fold_head(self, excess)
     # The window now holds what a restore loads, so the title refresh mark is

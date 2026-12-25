@@ -37,6 +37,7 @@ from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
+from kiro_crew.messaging.dispatch import guest_allocation_kwargs, is_guest_session_key
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
@@ -1006,6 +1007,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # An app-owned kiro-cli turn asks kiro-cli for the app's launch copy;
         # the session keeps the agent's own name as its identity.
         _allocation_kwargs["app_launch_agent"] = _app_launch_agent
+    _guest_kwargs = await guest_allocation_kwargs(session_key, _allocation_kwargs["agent"])
+    _allocation_kwargs.update(_guest_kwargs)
+    turn._guest_session = is_guest_session_key(session_key)
     turn._allocation_kwargs = _allocation_kwargs
 
     # The switch lock is held for the COLD START only: the window it
@@ -1167,8 +1171,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # pick made while this reply runs applies from the next turn), so the
     # rest of the turn reads this snapshot, not the live field: the prompt
     # context, the activity record and the crew log must describe the same
-    # directory kiro-cli is running in.
-    _turn_project = selected_binding[1] or ""
+    # directory kiro-cli is running in. A guest's own session runs in none.
+    _turn_project = "" if _guest_kwargs else selected_binding[1] or ""
     turn._turn_project = _turn_project
     # Published for the summary, so a reload mid-reply names this directory
     # rather than the chip's live pick.

@@ -1679,6 +1679,18 @@ The POST /api/agents fields a register may set. The path names the Bot, a new Bo
 |---|---|---|---|
 | `ok` | boolean | yes |  |
 
+## OwnerBotWake
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `bot.wake` | yes |  |
+| `id` | string | yes |  |
+| `bot` | string | yes | The Bot's name, as bot in bot.turn.completed. |
+| `slug` | string | yes |  |
+| `ref` | string | yes |  |
+| `status` | `started`, `queued` | yes | started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot is busy, stopped or paused. |
+| `waiting` | integer | yes | How many refs wait for this Bot, this one included; 0 when status is started. |
+
 ## OwnerCard
 
 One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required.

@@ -22,10 +22,10 @@ export default function McpLastFailure({ row }: { row: McpServer }) {
   // shown above whole and the saved copy is its start.
   const shownAbove = row.status === 'error' && !!row.error?.startsWith(row.lastError)
   return (
-    <div className="mt-0.5 text-[12px] text-muted break-words" data-testid="mcp-last-failure">
+    <div className="text-[12px] text-muted break-words" data-testid="mcp-last-failure">
       <div>{i18nT('pages.overview.mcpTab.last_failed', { when: timeAgo(row.lastFailedAt ?? 0) })}</div>
       {shownAbove ? null : (
-        <ErrorNotice variant="inline" message={row.lastError} askAgent messageClassName="break-words" testId="mcp-last-failure-error" />
+        <ErrorNotice variant="inline" actionPlacement="below-on-phone" message={row.lastError} askAgent testId="mcp-last-failure-error" />
       )}
       {row.lastErrorHint ? (
         <div className="text-warn" data-testid="mcp-last-failure-hint">

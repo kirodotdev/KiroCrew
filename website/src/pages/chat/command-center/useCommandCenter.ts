@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../../api/client'
 import { CREW_BOARD_POLL_MS } from '../../../api/crewBoard'
-import { crewModeView } from '../../../lib/crewMode'
 import { useCrewMode } from '../../../hooks/usePreviewFlag'
 import { fmtList } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
@@ -12,7 +11,7 @@ import { answersAsText, questionName, type DraftAnswers } from '../../../utils/q
 import { restoreToComposer } from '../../../utils/composerRestore'
 import { viewSubagentSlots } from '../../../lib/subagentReplayScope'
 import {
-  buildCommandCenter, COMMAND_CENTER_AGENT_FIELDS, crewWaitingApprovals, effectiveApprovalMode, mateWaitingThreads, scopedSlots, slotKey,
+  buildCommandCenter, COMMAND_CENTER_AGENT_FIELDS, effectiveApprovalMode, fleetSources, scopedSlots, slotKey,
   type CommandCenterAgent, type PendingQuestion, type WorkItem,
 } from './model'
 
@@ -55,6 +54,7 @@ export function missingSourcesNotice(missing: readonly (keyof typeof MISSING_SOU
   return i18nT('commandCenter.partial_sources', { sources: fmtList(missing.map(name => i18nT(MISSING_SOURCE_KEYS[name]))) })
 }
 const EMPTY_AGENTS: Record<string, CommandCenterAgent> = {}
+const EMPTY_AGENTS_BY_SLOT: Record<string, Record<string, CommandCenterAgent>> = {}
 /** Every field of a live workflow run the model below reads. */
 const RUN_FIELDS = ['run_id', 'name', 'status', 'sessionKey', 'error'] as const
 type LiveRun = Pick<WorkflowRunProgress, typeof RUN_FIELDS[number]>
@@ -79,16 +79,42 @@ const sameRun = sameOn<LiveRun>(RUN_FIELDS)
 const sameRuns = (a: Record<string, LiveRun> | undefined, b: Record<string, LiveRun> | undefined) => sameMaps(a, b, sameRun)
 /** One identity per card: a blocking ask by its ask_id, a stateless card by slot and
  * card_id, a session's trailing `[OPTIONS:]` ask by its slot alone. */
-const questionId = (q: PendingQuestion) => q.ask_id ? JSON.stringify(['ask', q.ask_id])
+const cardId = (q: PendingQuestion) => q.ask_id ? JSON.stringify(['ask', q.ask_id])
   : JSON.stringify([slotKey(q.slot), q.card_id || (q.followUp ? 'follow-up' : '')])
+/** The bell's identity: a trailing `[OPTIONS:]` ask is also its reply and its choices,
+ * so a later choice in the same chat never takes an unsent pick made for an earlier one. */
+const bellCardId = (q: PendingQuestion) => q.followUp && !q.ask_id
+  ? JSON.stringify([slotKey(q.slot), 'follow-up', q.reply_ts ?? '', (q.questions[0]?.options ?? []).map(o => o.label)])
+  : cardId(q)
+
+export interface DraftState {
+  scope: string
+  /** `send`: this answer is on its way (`sending`), or its send did not land (`failed`). */
+  cards: Record<string, { question: PendingQuestion; answers: DraftAnswers; send?: 'sending' | 'failed' }>
+  notices: Record<string, { slot: string; question: string }>
+}
+const draftScopeOf = (root: string | null, scope: 'task' | 'fleet') => JSON.stringify([scope, root])
+/** No unsent answer yet, for one root and scope. */
+export const noDrafts = (root: string | null, scope: 'task' | 'fleet'): DraftState => ({ scope: draftScopeOf(root, scope), cards: {}, notices: {} })
+/** The unsent answers of one scope: `useCommandCenter`'s own, or a host's that outlives it (`drafts`). */
+export type CommandCenterDrafts = readonly [DraftState, (change: DraftState | ((previous: DraftState) => DraftState)) => void]
 
 /** Shared query keys let the panel and the fleet page observe one read, not one per
  * worker. The decision sources do not poll: `approval*`, `question_card*` and the
  * workflow events each refresh the source they announce, and a reconnect refreshes
  * all of them. The WORK BOARD is the exception and pulls on a clock as well as
  * taking its `slot_projection` frames (see WORK_BOARD_PULL_MS), so it catches up
- * whether or not a push lands. */
-export function useCommandCenter(root: string | null, enabled = true, scope: 'task' | 'fleet' = 'task') {
+ * whether or not a push lands.
+ *
+ * `attentionOnly` is for a host that draws the attention list and nothing else
+ * (the bell's inbox, mounted for as long as the top bar is): it reads no
+ * workflow runs, asks the gateway for no sub-agent replay and subscribes to no
+ * sub-agent or workflow state, so the run nodes it returns are bare sessions.
+ * `botSessions` (fleet scope) lists a Bot's sessions as sessions of their own
+ * rather than rolling their waits up onto the Bot's thread (`fleetSources`).
+ * `drafts` keeps the unsent answers at a host that outlives this hook. */
+export function useCommandCenter(root: string | null, enabled = true, scope: 'task' | 'fleet' = 'task', { attentionOnly = false, botSessions = false, drafts: hostDrafts }: { attentionOnly?: boolean; botSessions?: boolean; drafts?: CommandCenterDrafts } = {}) {
+  const questionId = attentionOnly ? bellCardId : cardId
   const dispatch = useAppDispatch()
   const slots = useAppSelector(s => s.dashboard.slots)
   const approvalMode = useAppSelector(s => s.dashboard.approvalMode)
@@ -96,30 +122,31 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   // Typed as the fields the model reads and kept while none of them move, so a
   // sub-agent's streamed text, a background tool row (`selectSubagentsBySlot`
   // leaves those out) or a workflow log line neither rebuilds nor re-renders.
-  const liveAgents = useAppSelector((s): Record<string, CommandCenterAgent> => s.chat.subagents, sameAgents)
-  const background = useAppSelector((s): Record<string, Record<string, CommandCenterAgent>> => selectSubagentsBySlot(s), sameAgentsBySlot)
-  const liveWorkflows = useAppSelector((s): Record<string, LiveRun> | undefined => s.chat.workflowRuns, sameRuns)
+  const liveAgents = useAppSelector((s): Record<string, CommandCenterAgent> => attentionOnly ? EMPTY_AGENTS : s.chat.subagents, sameAgents)
+  const background = useAppSelector((s): Record<string, Record<string, CommandCenterAgent>> => attentionOnly ? EMPTY_AGENTS_BY_SLOT : selectSubagentsBySlot(s), sameAgentsBySlot)
+  const liveWorkflows = useAppSelector((s): Record<string, LiveRun> | undefined => attentionOnly ? undefined : s.chat.workflowRuns, sameRuns)
   const connected = useAppSelector(s => s.dashboard.connected)
   const fleet = scope === 'fleet'
   // The fleet page lists the person's sessions: a Crew Mode worker is its
   // conductor's, and its approval is decided on that conductor's card, so it gets
   // no session card and no attention card here (edge review R2 F4).
   const crewMode = useCrewMode()
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the read crewModeView makes
-  const scoped = useMemo(() => fleet ? crewModeView(slots) : root ? scopedSlots(slots, root) : [], [slots, root, fleet, crewMode])
   // Read over the full slot set, before the workers are left out: the conductor
-  // of a worker waiting on approval reads as needing a tool decision (R3 Z2).
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the conductor mode read crewWaitingApprovals makes
-  const crewWaiting = useMemo(() => fleet ? crewWaitingApprovals(slots) : undefined, [slots, fleet, crewMode])
-  // A Bot's session the page leaves out still waits on the person: the Bot's row carries it.
-  const mateWaiting = useMemo(() => fleet ? mateWaitingThreads(slots) : undefined, [slots, fleet])
+  // of a worker waiting on approval reads as needing a tool decision (R3 Z2), and
+  // a Bot's session the page leaves out still waits on the person: the Bot's row
+  // carries it, unless `botSessions` lists that session itself.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the reads crewModeView and crewWaitingApprovals make
+  const fleetView = useMemo(() => fleet ? fleetSources(slots, botSessions) : null, [slots, fleet, botSessions, crewMode])
+  const scoped = useMemo(() => fleetView ? fleetView.slots : root ? scopedSlots(slots, root) : [], [fleetView, slots, root])
+  const crewWaiting = fleetView?.crewWaiting
+  const mateWaiting = fleetView?.mateWaiting
   // These slots' subagent runs are drawn here, finished ones included, so the
   // gateway's durable replay is asked for them (it covers only named slots).
   const scopedKeys = useMemo(() => scoped.map(s => s.key).join('\n'), [scoped])
   useEffect(() => {
-    if (!enabled || !scopedKeys) return
+    if (!enabled || attentionOnly || !scopedKeys) return
     return viewSubagentSlots(scopedKeys.split('\n'))
-  }, [enabled, scopedKeys])
+  }, [enabled, attentionOnly, scopedKeys])
   const canRead = enabled && (fleet || !!root && scoped.length > 0)
   // The app-wide policy is never-stale; a finite staleTime here made every
   // window focus re-read all of these. Frames and reconnect own freshness; a
@@ -130,12 +157,9 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   }
   const questions = useQuery({ queryKey: ['command-center', 'questions'], queryFn: api.pendingQuestions, ...sourceOptions })
   // Stateless cards stay visible while blocking drafts restore when authority retires.
-  const draftScope = JSON.stringify([scope, root])
-  const [drafts, setDrafts] = useState<{
-    scope: string
-    cards: Record<string, { question: PendingQuestion; answers: DraftAnswers }>
-    notices: Record<string, { slot: string; question: string }>
-  }>({ scope: draftScope, cards: {}, notices: {} })
+  const draftScope = draftScopeOf(root, scope)
+  const ownDrafts = useState(() => noDrafts(root, scope))
+  const [drafts, setDrafts] = hostDrafts ?? ownDrafts
   if (drafts.scope !== draftScope) setDrafts({ scope: draftScope, cards: {}, notices: {} })
   const onQuestionDraftChange = (question: PendingQuestion, answers: DraftAnswers) => {
     // A trailing `[OPTIONS:]` ask (`followUp`) has neither id, but a pick in it
@@ -145,13 +169,21 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
     setDrafts(previous => {
       if (previous.scope !== draftScope) return previous
       if (Object.keys(answers).length) {
-        return { ...previous, cards: { ...previous.cards, [id]: { question, answers } } }
+        // A card opened again while its answer is being sent gives its draft again: it is
+        // still that send's, not new unsent text.
+        const sending = previous.cards[id]?.send === 'sending' ? { send: 'sending' as const } : {}
+        return { ...previous, cards: { ...previous.cards, [id]: { question, answers, ...sending } } }
       }
       if (!previous.cards[id]) return previous
       const cards = { ...previous.cards }
       delete cards[id]
       return { ...previous, cards }
     })
+  }
+  const onQuestionSend = (question: PendingQuestion, send: 'sending' | 'failed') => {
+    const id = questionId(question)
+    setDrafts(previous => previous.scope === draftScope && previous.cards[id]
+      ? { ...previous, cards: { ...previous.cards, [id]: { ...previous.cards[id], send } } } : previous)
   }
   const questionRequestsInFlight = useAppSelector(s => s.chat.questionRequestsInFlight)
   const questionsSettled = useAppSelector(s => s.chat.questionsSettled)
@@ -168,10 +200,10 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
       .map(draft => draft.question)
       // A trailing `[OPTIONS:]` ask is the slot's own, never retained past it.
       .filter(question => !question.followUp && !ids.has(questionId(question))
-        && (!question.ask_id || (!questionsSettled?.[question.ask_id]
-          && questionRequestsInFlight?.[question.ask_id])))
+        && (question.ask_id ? !questionsSettled?.[question.ask_id]
+          && questionRequestsInFlight?.[question.ask_id] : !attentionOnly))
     return [...live, ...retained]
-  }, [questions.data, drafts, draftScope, questionRequestsInFlight, questionsSettled])
+  }, [questions.data, drafts, draftScope, questionRequestsInFlight, questionsSettled, questionId, attentionOnly])
   useEffect(() => {
     if (!questions.data || drafts.scope !== draftScope) return
     const liveIds = new Set(questions.data.map(questionId))
@@ -212,10 +244,10 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
       }
       return { ...previous, cards, notices }
     })
-  }, [questions.data, drafts, draftScope, questionRequestsInFlight, questionsSettled, dispatch])
+  }, [questions.data, drafts, draftScope, questionRequestsInFlight, questionsSettled, questionId, dispatch, setDrafts])
   // The same inventory the app shell already keeps: one cache, one request per frame.
   const approvals = useQuery({ queryKey: ['global-approvals'], queryFn: () => api.approvals(), ...sourceOptions })
-  const workflows = useQuery({ queryKey: ['command-center', 'workflows'], queryFn: api.workflowRuns, ...sourceOptions })
+  const workflows = useQuery({ queryKey: ['command-center', 'workflows'], queryFn: api.workflowRuns, ...sourceOptions, enabled: canRead && !attentionOnly })
   const work = useQuery({
     queryKey: ['command-center', root, 'work'],
     // THE NEWEST READ WINS, with no condition on it. The response is the value,
@@ -262,18 +294,30 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   useEffect(() => {
     if (drafts.scope !== draftScope) return
     const gone = Object.entries(drafts.cards)
-      .filter(([, draft]) => draft.question.followUp
-        && !model.attention.some(a => a.question?.followUp && slotKey(a.slot) === slotKey(draft.question.slot)))
+      .filter(([id, { question, send }]) => send !== 'sending' && (question.followUp
+        ? !model.attention.some(a => a.question?.followUp && questionId(a.question) === id)
+        : attentionOnly && !question.ask_id && questions.data && !questions.data.some(q => questionId(q) === id)))
       .map(([id]) => id)
     if (!gone.length) return
+    // The bell lists only what waits now, so it keeps no card past its wait: the words
+    // typed there, and an answer whose send did not land, go back to the chat's composer.
+    const back = attentionOnly ? gone.flatMap(id => {
+      const { question, answers, send } = drafts.cards[id]
+      const kept = send ? answers : Object.fromEntries(Object.entries(answers).filter(([, answer]) => typeof answer === 'string'))
+      const text = answersAsText(kept).trim()
+      return text ? [{ id, text, slot: slotKey(question.slot), question: questionName(question.questions) }] : []
+    }) : []
+    for (const { slot, text } of back) restoreToComposer(slot, text)
     setDrafts(previous => {
       if (previous.scope !== draftScope) return previous
       const cards = { ...previous.cards }
       for (const id of gone) delete cards[id]
-      return { ...previous, cards }
+      const notices = back.length ? { ...previous.notices } : previous.notices
+      for (const { id, slot, question } of back) notices[id] = { slot, question }
+      return { ...previous, cards, notices }
     })
-  }, [model.attention, drafts, draftScope])
-  const sources = [questions, approvals, workflows, ...(work.isEnabled ? [work] : [])]
+  }, [model.attention, questions.data, drafts, draftScope, questionId, setDrafts, attentionOnly])
+  const sources = [questions, approvals, ...(workflows.isEnabled ? [workflows] : []), ...(work.isEnabled ? [work] : [])]
   // Questions and approvals are what a person must act on; the rest decorate.
   // An optional source failing (workflows answer 503 while their service starts)
   // must not hide fresh decisions behind a stale notice.
@@ -297,8 +341,15 @@ export function useCommandCenter(root: string | null, enabled = true, scope: 'ta
   })
   // Whether any card on this scope holds a half-entered answer, blocking ask included, so a HOST keeps its panel mounted while text is unsent.
   const hasQuestionDraft = drafts.scope === draftScope && Object.keys(drafts.cards).length > 0
+  // The unsent answers held for *question*, so a card that remounts (the bell's
+  // sheet closed and opened again) resumes them.
+  const questionDraft = (question: PendingQuestion): DraftAnswers | undefined =>
+    drafts.scope === draftScope ? drafts.cards[questionId(question)]?.answers : undefined
+  // Whether its answer is on its way: a card opened again meanwhile takes no second one.
+  const questionSending = (question: PendingQuestion): boolean =>
+    drafts.scope === draftScope && drafts.cards[questionId(question)]?.send === 'sending'
   return {
-    ...model, connected, onQuestionDraftChange, hasQuestionDraft,
+    ...model, connected, onQuestionDraftChange, onQuestionSend, hasQuestionDraft, questionDraft, questionSending,
     restoredQuestionNotices, dismissRestoredQuestionNotice,
     approvalMode: effectiveApprovalMode(approvalMode, slots.find(s => s.key === root)),
     loading, stale, missing,

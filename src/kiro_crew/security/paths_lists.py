@@ -447,10 +447,10 @@ _CREW_SECRET_LEAVES: list[str] = [
     "browser-harness",
     # The optional channel SDKs the gateway imports (``sdk_extras``). Same fences.
     "extras",
-    # ``computer_use.driver_runtime.install.RUNTIME_LEAF``: the pinned driver the gateway EXECUTES,
-    # its install record and private home, setup progress and the desktop check record
-    # (``computer_use.check_record``). As ``browser-harness``: READONLY in-sandbox and fenced from
-    # file tools, so nothing sandboxed can swap the driver or a record, or record a check as passed.
+    # ``computer_use.check_record.LEAF``: the desktop check record a native driver's check
+    # writes, and the files an older release's downloaded driver left there until the gateway
+    # removes them (``computer_use.driver_removal_migration``). As ``browser-harness``: READONLY
+    # in-sandbox and fenced from file tools, so nothing sandboxed can record a check as passed.
     "computer-use",
     # The private desktop's cookie copy, bus sockets and app home; sandbox-masked too.
     "computer-use-desktop",
@@ -1249,6 +1249,7 @@ _WRITE_PROTECTED_HOME_PATHS += [
     #   memory_provider_migrations / memory_provider_bench: ledgers that drive
     #     rollback deletes and bench store resets.
     #   channel-host: channel state.
+    #   deployed-hosts: the CloudFront hosts a webapp card may frame.
     f"{prefix}/{leaf}"
     for prefix in _CREW_HOME_PREFIXES
     for leaf in (
@@ -1257,6 +1258,7 @@ _WRITE_PROTECTED_HOME_PATHS += [
         "memory_provider_migrations",
         "memory_provider_bench",
         "channel-host",
+        "deployed-hosts",
     )
 ]
 

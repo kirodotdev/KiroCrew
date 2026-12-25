@@ -598,6 +598,8 @@ class _SendMessageOutcome:
     # 429; nothing was posted), or "unconfirmed" (an unknown outcome: the message
     # may be in the conversation).
     slack_failure: str = ""
+    # Smart notification stored the dashboard note and shows it nowhere.
+    held: bool = False
     sent_channel: bool = False
     channel_code: str = ""
     channel_detail: str = ""
@@ -1047,6 +1049,7 @@ async def _deliver_send_message_fallback(
     # Function-local like ``redact`` below: the facade rebinds this function
     # onto ``handlers.messaging``'s globals, where a module-level import here
     # would not exist.
+    from kiro_crew.notifications import inbox
     from kiro_crew.security import redact
     from kiro_crew.slack.mrkdwn_markdown import mrkdwn_to_markdown
 
@@ -1102,7 +1105,7 @@ async def _deliver_send_message_fallback(
         # copy is re-scanned in its own settled form before it is stored.
         # The legs below still send the already-scanned original bytes.
         bell_text, _ = redact_for_display(bell_text, _redact_all)
-    state.notify(
+    note = state.notify(
         "agent",
         title,
         bell_text,
@@ -1110,7 +1113,9 @@ async def _deliver_send_message_fallback(
         member=member,
         publisher_session=publisher,
         dnd_exempt=bool(options),
+        waits_on_person=body.get("waits_on_person") is True,
     )
+    outcome.held = inbox.is_held(note)
     # Many sessions and crons share one owner DM, so a proactive message there
     # says who sent it. The own-conversation leg below labels only a cron: a
     # chat sending into its own conversation is that conversation talking.
@@ -1624,4 +1629,6 @@ def _send_message_response(
         resp_body["ts"] = outcome.slack_ts
     if outcome.steered:
         resp_body["steered"] = True
+    if outcome.held:
+        resp_body["held"] = True
     return web.json_response(resp_body)

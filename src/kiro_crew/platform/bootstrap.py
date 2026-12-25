@@ -76,7 +76,11 @@ from kiro_crew.platform.security_authority import PolicyAuthority, assert_securi
 
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.platform.interfaces import TelemetryProvider, TunnelProvider
+    from kiro_crew.platform.interfaces import (
+        McpToolingProvider,
+        TelemetryProvider,
+        TunnelProvider,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -358,6 +362,24 @@ def compose_policy_context_unbooted() -> Optional[PlatformContext]:
 
         cfg = KiroCrewConfig.load()
         return _policy_only(_composed_and_checked(cfg), cfg)
+
+
+def compose_mcp_tooling_provider(cfg: "KiroCrewConfig") -> "McpToolingProvider":
+    """Compose ONLY the edition's MCP tooling provider, installing no context.
+
+    For the MCP gateway daemon, which boots no platform but forwards each
+    ``tools/call`` through the edition's ``mcp_call_meta``
+    (``mcp_gateway.backend_wire``). The same admission, contract and security floor
+    checks as :func:`compose_telemetry_provider`; raises ``PlatformCompositionError``
+    the same way boot does. Blocking: call it off the event loop.
+    """
+    eps = plugin_entry_points()
+    profile = resolve_profile(cfg, entry_points=eps)
+    if profile == PROFILE_STANDALONE or _lts_on_core_defaults(eps):
+        return DefaultMcpToolingProvider()
+    companion = _checked_companion(profile, cfg, eps)
+    assert_security_floor(companion.security)
+    return cast("McpToolingProvider", companion.mcp_tooling)
 
 
 def compose_telemetry_provider(cfg: "KiroCrewConfig") -> "TelemetryProvider":

@@ -73,6 +73,7 @@ const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
 const { initGpuCrashFallback } = require("./gpu-crash-fallback");
 const { isRelaunching, watchRelaunch } = require("./relaunch-intent");
+const { createQuitHold } = require("./quit-hold");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
 const { exitImmersiveModes } = require("./blocking-prompt");
 const { createMetricsRecorder } = require("./perf-metrics");
@@ -1369,7 +1370,27 @@ app.whenReady().then(async () => {
   }
 });
 
+// The teardown runs once, on the first quit; `quitStop` is the gateway stop it
+// started, which the hold registered below waits for.
+let quitTeardownStarted = false;
+let quitStop;
 app.on("before-quit", () => {
+  if (quitTeardownStarted) {
+    // A restart asked for while the quit is held: keep the windows still open for
+    // the next launch, and tell the stop already running that the app comes back.
+    if (isRelaunching()) {
+      try {
+        windows.connectionWindows.rememberOnQuit(true);
+      } catch {
+        // Best effort during quit.
+      }
+      if (sessionEndStop.claimQuitStop()) {
+        void gateway.stopOnQuit({ restart: true });
+      }
+    }
+    return;
+  }
+  quitTeardownStarted = true;
   isQuitting = true;
   shellBundleWatch.stop();
   // Flush the final metrics window before gateway teardown begins.
@@ -1406,12 +1427,16 @@ app.on("before-quit", () => {
   // next start even when the app comes back on the same build. A Windows session
   // end that already stopped the gateway owns that stop: no second one here.
   if (sessionEndStop.claimQuitStop()) {
-    gateway.stopOnQuit({
+    quitStop = gateway.stopOnQuit({
       userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
       restart: isRelaunching(),
     });
   }
 });
+// The quit waits for the gateway's graceful stop, or on Windows the app's exit
+// kills the gateway mid-shutdown and orphans its children (quit-hold.js). The OS
+// ending the session is not held: on macOS a prevented quit cancels the shutdown.
+app.on("before-quit", createQuitHold({ app, log: glog, isUnheldQuit: () => quittingForUpdate || osSessionEnding, teardown: () => quitStop }));
 
 // Release only the shell's own accelerators: the summon hotkey and the desktop
 // agent's. Mochi owns and removes its own shortcuts on the before-quit path above.
