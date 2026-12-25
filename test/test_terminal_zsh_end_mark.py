@@ -304,6 +304,22 @@ def test_apples_own_zsh_gets_the_start_file(monkeypatch):
     assert terminal._knows_system_start("/bin/zsh")
 
 
+@pytest.fixture
+def program(monkeypatch, tmp_path):
+    """A zsh whose system start file is *tmp_path*'s ``zshenv``, under a POSIX name."""
+    exists, read = os.path.lexists, Path.read_bytes
+
+    def at(path):
+        name = Path(path).as_posix()
+        return tmp_path / Path(path).name if name.startswith("/fixture/") else Path(path)
+
+    monkeypatch.setattr(os.path, "lexists", lambda path: exists(at(path)))
+    monkeypatch.setattr(Path, "read_bytes", lambda self: read(at(self)))
+    built = tmp_path / "program"
+    built.write_bytes(b"\x7fELF\0.zshenv\0/fixture/zshenv\0")
+    return built
+
+
 #: Debian's own ``/etc/zsh/zshenv``, whole.
 DEBIAN = b"""\
 # /etc/zsh/zshenv: system-wide .zshenv file for zsh(1).
@@ -327,7 +343,6 @@ fi
 """
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the program holds a POSIX path")
 @pytest.mark.parametrize(
     "text,known",
     [
@@ -342,11 +357,9 @@ fi
         (b"\0", False),
     ],
 )
-def test_only_known_system_start_files_are_trusted(tmp_path, text, known):
-    program, system = tmp_path / "program", tmp_path / "zshenv"
-    program.write_bytes(b"\x7fELF\0.zshenv\0" + os.fsencode(system) + b"\0")
+def test_only_known_system_start_files_are_trusted(program, tmp_path, text, known):
     if text is not None:
-        system.write_bytes(text)
+        (tmp_path / "zshenv").write_bytes(text)
     assert terminal._knows_system_start(str(program)) is known
     assert bool(terminal._zsh_start_env(str(program), "t0k", {})) is known
     (tmp_path / "zshenv.zwc").write_bytes(b"")
@@ -354,15 +367,16 @@ def test_only_known_system_start_files_are_trusted(tmp_path, text, known):
 
 
 @pytest.mark.parametrize("what", ["no program", "a script", "names none", "a folder"])
-def test_a_system_start_file_that_cannot_be_told_or_read_is_not_trusted(tmp_path, what):
-    program = tmp_path / "program"
-    if what == "a script":
+def test_a_system_start_file_that_cannot_be_told_or_read_is_not_trusted(program, tmp_path, what):
+    assert terminal._knows_system_start(str(program))
+    if what == "no program":
+        program.unlink()
+    elif what == "a script":
         program.write_bytes(b"#!/bin/sh\nexec /opt/zsh\n")
     elif what == "names none":
         program.write_bytes(b"\x7fELF\0.zshenv\0")
     elif what == "a folder":
         (tmp_path / "zshenv").mkdir()
-        program.write_bytes(b"\0" + os.fsencode(tmp_path / "zshenv") + b"\0")
     assert not terminal._knows_system_start(str(program))
 
 
