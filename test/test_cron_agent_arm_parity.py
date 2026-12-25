@@ -607,11 +607,41 @@ _SCENARIOS: dict[str, tuple[_Scenario, _Outcome]] = {
 }
 
 
+def _drop_scenario_frames() -> None:
+    """Drop the traceback each error in ``_SCENARIOS`` keeps from the test that raised it.
+
+    The table's errors are built once, at import, and a raise keeps every frame of that
+    test's two runs (gateways, schedulers, mocks) on the error until it is raised again.
+    """
+    for scenario, _expected in _SCENARIOS.values():
+        values = [
+            *scenario.claims,
+            scenario.last_reply,
+            *(scenario.replies or ()),
+            scenario.folder_error,
+            scenario.delivery_error,
+            scenario.reset_error,
+        ]
+        for value in values:
+            if isinstance(value, _DiesBeforeItsPrompt):
+                value = value.error
+            seen: set[int] = set()
+            while isinstance(value, BaseException) and id(value) not in seen:
+                seen.add(id(value))
+                value.__traceback__ = None
+                value = value.__cause__ or value.__context__
+
+
 @pytest.fixture(autouse=True)
 def _no_runtime_deaths() -> Iterator[None]:
-    """The table of runtime deaths is process-global, so each test leaves it empty."""
+    """The table of runtime deaths is process-global, so each test leaves it empty.
+
+    It also drops the scenario errors' tracebacks, so a worker does not keep a run's
+    frames until it leaves this module.
+    """
     yield
     runtime_death._reset_for_tests()
+    _drop_scenario_frames()
 
 
 def _run(tmp_path: Path, agents: list[str], scenario: _Scenario) -> tuple[_Outcome, _Arm]:

@@ -33,11 +33,6 @@ from kiro_crew.history import ConversationLog
 from kiro_crew.history_index import SessionSearchIndex
 from kiro_crew.history_search import SearchNeedle, needles_match_text, parse_search_query
 
-# On one worker: this module grows a worker by about 40 MiB (the rjieba dictionary),
-# which the worker keeps for the rest of the run (testing-conventions.md,
-# "Writing a test that is cheap on memory", rule 6).
-pytestmark = pytest.mark.xdist_group(name="memory_once_test_history_cjk_words")
-
 
 class _Dictionary:
     """A fixed segmenter that records every batch it is asked to split."""
