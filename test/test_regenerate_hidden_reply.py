@@ -23,7 +23,9 @@ from chat_test_helpers import _make_app, _make_state
 from kiro_crew.dashboard.chat_turn.agent_started import AGENT_ORIGIN_META_KEY, AGENT_STARTED_ACTOR
 from kiro_crew.dashboard.chat_utils import variant_from_row
 from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
+from kiro_crew.dashboard.hidden_reply import is_hidden_reply_at, reply_turn_stats
 from kiro_crew.dashboard.state_parts.injected_turns import REFUSAL_INBAND_RECOVERY_PREFIX
+from kiro_crew.dashboard.wire_rows import WireRows
 
 _PROMPT = "draft the rollout plan"
 _REPLY = "Stage one ships to beta on Monday."
@@ -453,3 +455,336 @@ async def test_switching_back_shows_the_kept_replys_stats(state):
             assert resp.status == 200, await resp.text()
             assert slot.messages[-1]["content"] == new
             assert slot.messages[-1]["meta"]["turn_stats"] == new_stats
+
+
+# A re-run that is blocked again writes a reply R2, a tool-blocked inject and a
+# steering note N2, which the runner stamps. The versions must go on a row the
+# page draws (``regenerate_swap._versions_row``), judged on the window the swap
+# leaves.
+
+_NEW = "Stage one ships to beta on Tuesday."
+_NOTE2 = "[STEERING steer-4e5f6a7b: Stopped retrying the blocked command again.]"
+_S2 = {"elapsed_ms": 2100, "ttft_ms": 700}
+_RECORD2 = {"runs": [{"id": "sub-2"}]}
+
+
+def _rerun_reply(slot, text: str, meta: dict | None = None) -> dict:
+    """A reply row of the re-run, recorded the way a model segment records it."""
+    from kiro_crew.dashboard import chat_runner
+
+    row = slot.append("assistant", text, "msg msg-a", meta=meta)
+    chat_runner._note_reply_row(slot, row)
+    return row
+
+
+def _blocked_again(slot) -> None:
+    _rerun_reply(slot, _NEW)
+    slot.append("inject", _BLOCK, "msg msg-inject")
+    _rerun_reply(slot, _NOTE2, {"turn_stats": dict(_S2), RECORD_META_KEY: dict(_RECORD2)})
+
+
+def _note_only(slot) -> None:
+    slot.append("inject", _BLOCK, "msg msg-inject")
+    _rerun_reply(slot, _NOTE2, {"turn_stats": dict(_S2)})
+
+
+def _taken_back_steer(state, slot) -> dict:
+    """A steer sent into the turn, then taken back (``steer_retract._mark_retracted``)."""
+    from kiro_crew.dashboard import steer_retract
+    from kiro_crew.dashboard.chat_delivery import STEER_RETRACTABLE_META, STEER_STATE_WRITTEN
+
+    text = "only cover the EU stage"
+    row = slot.append(
+        "user",
+        text,
+        "msg msg-u",
+        meta={"steer": True, "steerState": STEER_STATE_WRITTEN, STEER_RETRACTABLE_META: True},
+    )
+    steer_retract._mark_retracted(
+        state,
+        slot,
+        steer_retract.SteerRetract(
+            message=text, mid=row["meta"]["mid"], action=steer_retract.RETRACT_UNSEND
+        ),
+    )
+    assert row["content"] == ""
+    return row
+
+
+async def _press_and_rerun(state, slot, rerun, then=None) -> list[dict]:
+    """Press Regenerate; the turn writes *rerun*'s rows, saves and settles.
+
+    Returns the variants stashed at the press. *then* runs with the client once
+    the turn has ended.
+    """
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat import _save_slot_to_history
+
+    _save_slot_to_history(state, slot)
+    stash: list[dict] = []
+
+    async def _turn(*_a, **_kw):
+        stash.extend(dict(v) for v in slot._pending_variants)
+        rerun(slot)
+        _save_slot_to_history(state, slot)
+        await chat_runner.settle_regenerate(state, slot)
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=_turn):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(f"/api/chat/slots/{slot.key}/regenerate")
+            assert resp.status == 200, await resp.text()
+            await slot.task
+            if then is not None:
+                await then(client)
+    return stash
+
+
+async def _switch(client, slot, index: int) -> None:
+    resp = await client.post(f"/api/chat/slots/{slot.key}/switch-variant", json={"index": index})
+    assert resp.status == 200, await resp.text()
+
+
+def _hidden(slot, row: dict) -> bool:
+    index = next(i for i, m in enumerate(slot.messages) if m is row)
+    return is_hidden_reply_at(WireRows(slot.messages), index)
+
+
+def _newest_drawn(slot) -> dict | None:
+    wire = WireRows(slot.messages)
+    for i in range(len(slot.messages) - 1, -1, -1):
+        if slot.messages[i].get("role") == "assistant" and not is_hidden_reply_at(wire, i):
+            return slot.messages[i]
+    return None
+
+
+def _disk_contents(state, slot) -> list:
+    from kiro_crew.dashboard.chat import _history_key_for
+
+    return [
+        m.get("content") for m in state.conversation_log.read_messages(_history_key_for(slot.key))
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_blocked_again_keeps_its_versions_on_the_drawn_reply(state):
+    slot = state.get_or_create_slot("s1")
+    _s1_stamped(slot)
+    slot.drain()
+
+    async def _check_then_switch(client):
+        assert _transcript(slot) == [
+            ("user", _PROMPT),
+            ("assistant", _NEW),
+            ("inject", _BLOCK),
+            ("assistant", _NOTE2),
+        ]
+        r2, n2 = slot.messages[1], slot.messages[3]
+        assert [v["content"] for v in r2["variants"]] == [_REPLY, _NEW]
+        assert r2["variants"][0]["turn_stats"] == _NOTE_STATS
+        assert "turn_stats" not in r2["variants"][1]
+        assert "variants" not in n2 and _hidden(slot, n2)
+        assert _newest_drawn(slot) is r2
+        assert reply_turn_stats(WireRows(slot.messages), 1) == _S2
+        # Neither switch stamps R2: the turn keeps one stamp, on N2.
+        for index in (0, 1):
+            await _switch(client, slot, index)
+            assert "turn_stats" not in (r2.get("meta") or {})
+            assert n2["meta"]["turn_stats"] == _S2
+
+    await _press_and_rerun(state, slot, _blocked_again, then=_check_then_switch)
+
+
+@pytest.mark.asyncio
+async def test_a_new_note_drawn_after_the_swap_takes_the_versions(state):
+    # No block and no steer in the new turn, so the page draws N2 once the old
+    # turn's tool-blocked inject is gone; on the window as it stands that inject
+    # still hides it.
+    slot = state.get_or_create_slot("s1")
+    _s1(slot)
+    slot.drain()
+
+    def _rerun(slot) -> None:
+        _rerun_reply(slot, _NEW)
+        _rerun_reply(slot, _NOTE2, {"turn_stats": dict(_S2)})
+
+    await _press_and_rerun(state, slot, _rerun)
+
+    assert _transcript(slot) == [("user", _PROMPT), ("assistant", _NEW), ("assistant", _NOTE2)]
+    assert [v["content"] for v in slot.messages[2]["variants"]] == [_REPLY, _NOTE2]
+    assert "variants" not in slot.messages[1]
+
+
+@pytest.mark.asyncio
+async def test_a_taken_back_steer_in_the_old_turn_does_not_draw_the_new_note(state):
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    slot.append("assistant", _REPLY)
+    slot.append("inject", _BLOCK, "msg msg-inject")
+    _taken_back_steer(state, slot)
+    slot.append("assistant", _NOTE, meta={"turn_stats": dict(_NOTE_STATS)})
+    slot.drain()
+
+    stash = await _press_and_rerun(state, slot, _blocked_again)
+
+    # The taken-back steer stops N1's policy walk, so the page draws N1 and the
+    # press targets it.
+    assert [v["content"] for v in stash] == [_NOTE]
+    assert [m["content"] for m in slot.messages] == [_PROMPT, _NEW, _BLOCK, _NOTE2]
+    r2, n2 = slot.messages[1], slot.messages[3]
+    assert [v["content"] for v in r2["variants"]] == [_NOTE, _NEW]
+    assert "variants" not in n2 and _hidden(slot, n2)
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_with_no_drawn_reply_keeps_the_previous_reply(state):
+    slot = state.get_or_create_slot("s1")
+    shown = _s1_stamped(slot)
+    slot.drain()
+
+    await _press_and_rerun(state, slot, _note_only)
+
+    kept = [_PROMPT, _REPLY, _BLOCK, _NOTE, _BLOCK, _NOTE2]
+    assert [m["content"] for m in slot.messages] == kept
+    assert _disk_contents(state, slot) == kept
+    assert not any(m.get("variants") for m in slot.messages)
+    assert slot._pending_variants == []
+    assert _newest_drawn(slot) is shown
+    assert reply_turn_stats(WireRows(slot.messages), 1) == _NOTE_STATS
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_drawn_only_on_the_kept_window_keeps_a_note_only_turn(state):
+    # Old turn [P, V, inject, S, N1]: S stops N1's walk, so the press targets N1.
+    # The re-run's N2 is drawn only while S is in the window; carrying [N1, N2],
+    # both notes, it is hidden after the swap, so nothing is swapped.
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    shown = slot.append("assistant", _REPLY)
+    slot.append("inject", _BLOCK, "msg msg-inject")
+    _taken_back_steer(state, slot)
+    slot.append("assistant", _NOTE, meta={"turn_stats": dict(_NOTE_STATS)})
+    slot.drain()
+
+    stash = await _press_and_rerun(state, slot, _note_only)
+
+    assert [v["content"] for v in stash] == [_NOTE]
+    kept = [_PROMPT, _REPLY, _BLOCK, "", _NOTE, _BLOCK, _NOTE2]
+    assert [m["content"] for m in slot.messages] == kept
+    assert _disk_contents(state, slot) == kept
+    assert not any(m.get("variants") for m in slot.messages)
+    assert not _hidden(slot, shown)
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_drawn_only_on_the_kept_window_swaps_when_the_list_is_drawn(state):
+    # Old turn [P, V, inject, N1, S]: the press targets V. N2 carrying [V, N2] is
+    # drawn after the swap, so the versions go on it and V is one click away.
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    slot.append("assistant", _REPLY)
+    slot.append("inject", _BLOCK, "msg msg-inject")
+    slot.append("assistant", _NOTE, meta={"turn_stats": dict(_NOTE_STATS)})
+    _taken_back_steer(state, slot)
+    slot.drain()
+
+    stash = await _press_and_rerun(state, slot, _note_only)
+
+    assert [v["content"] for v in stash] == [_REPLY]
+    assert _transcript(slot) == [("user", _PROMPT), ("inject", _BLOCK), ("assistant", _NOTE2)]
+    n2 = slot.messages[-1]
+    assert [v["content"] for v in n2["variants"]] == [_REPLY, _NOTE2]
+    assert n2["variants"][0]["turn_stats"] == _NOTE_STATS
+    assert not _hidden(slot, n2)
+
+
+@pytest.mark.asyncio
+async def test_the_next_regenerate_fills_the_newest_version(state):
+    slot = state.get_or_create_slot("s1")
+    _s1_stamped(slot)
+    slot.drain()
+    await _press_and_rerun(state, slot, _blocked_again)
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert [v["content"] for v in variants] == [_REPLY, _NEW]
+    assert variants[0]["turn_stats"] == _NOTE_STATS
+    assert variants[1]["turn_stats"] == _S2
+    assert variants[1][RECORD_META_KEY] == _RECORD2
+
+
+@pytest.mark.asyncio
+async def test_a_press_on_an_older_version_fills_only_the_newest(state):
+    # V has no stats of its own here. Shown at the press, it gets none: the stats
+    # the page lifts from N2 are the newest run's.
+    slot = state.get_or_create_slot("s1")
+    _s1(slot)
+    slot.drain()
+
+    async def _show_v(client):
+        await _switch(client, slot, 0)
+        assert slot.messages[1]["content"] == _REPLY
+
+    await _press_and_rerun(state, slot, _blocked_again, then=_show_v)
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert [v["content"] for v in variants] == [_REPLY, _NEW]
+    assert "turn_stats" not in variants[0] and RECORD_META_KEY not in variants[0]
+    assert variants[1]["turn_stats"] == _S2
+    assert variants[1][RECORD_META_KEY] == _RECORD2
+
+
+@pytest.mark.asyncio
+async def test_a_reply_with_its_own_stats_fills_no_version(state):
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    row = slot.append("assistant", "B", meta={"turn_stats": dict(_OWN_STATS)})
+    row["variants"] = [{"content": "A", "ts": ""}, {"content": "B", "ts": ""}]
+    row["variant_idx"] = 1
+    slot.drain()
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert [v["content"] for v in variants] == ["A", "B"]
+    assert not any("turn_stats" in v for v in variants)
+
+
+@pytest.mark.asyncio
+async def test_a_version_with_stats_keeps_its_own(state):
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    r2 = slot.append("assistant", _NEW)
+    r2["variants"] = [
+        {"content": _REPLY, "ts": "", "turn_stats": dict(_NOTE_STATS)},
+        {"content": _NEW, "ts": "", "turn_stats": dict(_OWN_STATS)},
+    ]
+    r2["variant_idx"] = 1
+    slot.append("inject", _BLOCK, "msg msg-inject")
+    slot.append("assistant", _NOTE2, meta={"turn_stats": dict(_S2)})
+    slot.drain()
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert [v.get("turn_stats") for v in variants] == [_NOTE_STATS, _OWN_STATS]
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_rerun_builds_the_same_version_as_before(state):
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    slot.append("assistant", _REPLY)
+    slot.drain()
+    expected: dict = {}
+
+    def _rerun(slot) -> None:
+        expected.update(variant_from_row(_rerun_reply(slot, _NEW, {"turn_stats": dict(_S2)})))
+
+    await _press_and_rerun(state, slot, _rerun)
+
+    assert _transcript(slot) == [("user", _PROMPT), ("assistant", _NEW)]
+    assert [v["content"] for v in slot.messages[-1]["variants"]] == [_REPLY, _NEW]
+    assert slot.messages[-1]["variants"][-1] == expected

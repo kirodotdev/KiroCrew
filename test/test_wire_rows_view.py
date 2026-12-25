@@ -122,3 +122,60 @@ def test_the_walk_projects_no_row_whose_text_it_does_not_need() -> None:
     # The tripwire is live: projecting that row's text does fail.
     with pytest.raises(AssertionError, match="projected"):
         WireRows(rows)[2]["content"]
+
+
+def test_an_inject_rows_stored_meta_reaches_the_view_as_it_reaches_the_wire() -> None:
+    # A cron row's JSON cls holds only its label; its kind and a host decline's
+    # cause are in the stored meta, which the wire merges over the cls meta.
+    from kiro_crew.dashboard.chat_utils import HOST_DECLINE_CAUSE_META_KEY
+
+    row = {
+        "role": "inject",
+        "content": "cron ran",
+        "cls": json.dumps({"label": "x"}),
+        "meta": {"injectKind": "cron", HOST_DECLINE_CAUSE_META_KEY: "approval_undeliverable"},
+    }
+    view = WireRows([row])[0]["meta"]
+    wire = _shown(row)["meta"]
+    assert isinstance(view, dict)
+    for key in ("label", "injectKind", HOST_DECLINE_CAUSE_META_KEY):
+        assert view[key] == wire[key]
+
+
+def test_a_row_with_no_role_projects_its_json_meta() -> None:
+    row = {"content": "x", "cls": json.dumps({"label": "x"}), "meta": {"k": 1}}
+    assert WireRows([row])[0]["meta"] == {"label": "x"}
+
+
+class _TextTripwire(dict):
+    """A stored row whose text fails the test if anything reads it."""
+
+    def _trip(self, key: object) -> None:
+        if key in ("content", "variants"):
+            raise AssertionError(f"the check projected the row's {key}")
+
+    def get(self, key, default=None):  # type: ignore[no-untyped-def]
+        self._trip(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key):  # type: ignore[no-untyped-def]
+        self._trip(key)
+        return super().__getitem__(key)
+
+    def __contains__(self, key: object) -> bool:
+        self._trip(key)
+        return super().__contains__(key)
+
+
+def test_file_changes_decide_without_projecting_the_text() -> None:
+    row = _TextTripwire(
+        role="assistant",
+        content="\u200b",
+        cls="msg msg-a",
+        meta={"file_changes": [{"path": "a.md"}]},
+        variants=[{"content": "\u200b"}],
+    )
+    assert is_hidden_reply_at(WireRows([row]), 0) is False
+    # The tripwire is live: projecting that row's text does fail.
+    with pytest.raises(AssertionError, match="projected"):
+        WireRows([row])[0]["content"]

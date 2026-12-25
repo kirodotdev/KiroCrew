@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Callable
+from collections.abc import Mapping
+from typing import Any, Callable
 
 from kiro_crew.constants import OPTIONS_RE_LINE, md_link_destination, strip_control_comments
 from kiro_crew.messaging.steer_ack import strip_steering_acks
@@ -182,7 +183,7 @@ def drop_format_chars(text: str) -> str:
     return text.translate(drop) if drop else text
 
 
-def hidden_invisible_assistant_row(row: dict, *, steer_chip: bool = True) -> bool:
+def hidden_invisible_assistant_row(row: Mapping[str, Any], *, steer_chip: bool = True) -> bool:
     """Mirrors ``isHiddenInvisibleAssistantRow`` in ``website/src/utils/invisibleText.ts``.
 
     An assistant row with no file changes whose content and every variant are only

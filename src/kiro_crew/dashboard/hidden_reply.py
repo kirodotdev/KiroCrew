@@ -79,7 +79,7 @@ def is_hidden_reply_at(messages: Sequence[Mapping[str, object]], index: int) -> 
     :func:`hidden_invisible_assistant_row` answers both text forms, with
     ``steer_chip=False`` for a surface that drops the chip.
     """
-    row = dict(messages[index])
+    row = messages[index]
     if not hidden_invisible_assistant_row(row, steer_chip=False):
         return False
     return hidden_invisible_assistant_row(row, steer_chip=True) or turn_had_policy_block(
@@ -141,7 +141,7 @@ def turn_stats_row(messages: Sequence[Mapping[str, object]], index: int) -> int 
             continue
         if role == "assistant" and is_hidden_reply_at(messages, j):
             stats = later_meta.get("turn_stats") if isinstance(later_meta, Mapping) else None
-            if _js_truthy(stats) and not hidden_invisible_assistant_row(dict(later)):
+            if _js_truthy(stats) and not hidden_invisible_assistant_row(later):
                 return j
             continue
         if role in ("assistant", "streaming"):

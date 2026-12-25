@@ -409,6 +409,22 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             v.get("content") == current_entry["content"] for v in variants
         ):
             variants.append(current_entry)
+        # Stats the page drew from a later row (the hidden note a re-run blocked
+        # again stamps) belong to the newest run, and the swap retires that row.
+        # So the newest version takes them, with that row's sub-agent record,
+        # for each it lacks, whichever version is shown. A copy: the stored row
+        # is untouched until the pinned rewrite.
+        if variants and stats_idx is not None and stats_idx != ai_idx:
+            newest = variants[-1]
+            if isinstance(newest, dict):
+                filled = dict(newest)
+                stats = current_entry.get("turn_stats")
+                if not isinstance(newest.get("turn_stats"), dict) and isinstance(stats, dict):
+                    filled["turn_stats"] = stats
+                record = shown_meta.get(RECORD_META_KEY) if isinstance(shown_meta, dict) else None
+                if not isinstance(newest.get(RECORD_META_KEY), dict) and isinstance(record, dict):
+                    filled[RECORD_META_KEY] = record
+                variants[-1] = filled
         if len(variants) > _MAX_VARIANTS:
             variants = _cap_keeping_shown(
                 variants, current_entry["content"], ai_msg.get("variant_idx")
@@ -416,7 +432,8 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
 
         # Nothing is deleted or written here. The previous reply stays in the
         # window and on disk while the new turn runs; the turn's end replaces it
-        # only if the turn produced a reply (``regenerate_swap.settle_regenerate``).
+        # only if the turn produced a reply the page draws
+        # (``regenerate_swap.settle_regenerate``).
         # A turn that ends empty -- refused, cancelled before output, failed --
         # leaves it where it is.
         slot._pending_variants = variants

@@ -2493,13 +2493,29 @@ no longer destroy older turns.
   archive-safe rewrite by the next flush (never silently overwritten).
   A Regenerate truncates nothing up front: the previous reply stays until the
   turn ends, and `chat_turn/regenerate_swap.settle_regenerate` replaces it only
-  when the turn produced a reply, through one rewrite pinned to the transcript
-  and slot the Regenerate was authorized against that names the rows it removes
-  (`retired_rows`). The variants stashed at the press keep the endpoint's
-  existing cap (`_MAX_VARIANTS`, the newest kept). They go on the turn's last
-  reply row (a turn that called a tool between two texts leaves one row per
-  text): the next Regenerate stashes them from that row, the version switch
-  finds it and the turn's footer sits on it. Each keeps the `mid` of the
+  when the turn produced a reply the page draws, through one rewrite pinned to
+  the transcript and slot the Regenerate was authorized against that names the
+  rows it removes (`retired_rows`). The variants stashed at the press keep the
+  endpoint's existing cap (`_MAX_VARIANTS`, the newest kept). They must go on a
+  reply row the page draws, since that row carries the pager, the next
+  Regenerate and the turn's footer, and a turn that called a tool between two
+  texts leaves one row per text. `_versions_row` judges the turn's reply rows
+  (`hidden_reply.is_hidden_reply_at` on `WireRows`) on the window as the swap
+  leaves it, because the previous reply's rows are still in the window and
+  change how a new row is judged: an old tool-blocked inject hides a new
+  `[STEERING …]` note the page will draw, and an old taken-back steer draws one
+  the page will hide. The last reply row drawn there takes the versions. When
+  none is drawn there and none is drawn on the window as it stands, the
+  previous reply stays, as for an empty turn: a re-run blocked again that wrote
+  only its note. When only the window as it stands draws one (a steer taken
+  back in the old turn), the turn's last reply row is judged again carrying
+  the list the swap would write (`segment_flush._pending_variants_with`, which
+  empties nothing): drawn, it takes the versions; hidden, every version is a
+  note the page hides, and the previous reply stays. A re-run blocked again
+  stamps its hidden note, not the drawn reply, so that reply's version has no
+  stats and the page lifts the note's under it; the next Regenerate fills the
+  newest version's stats and sub-agent record from that note when it lacks
+  them (`chat_regenerate`). Each keeps the `mid` of the
   row it was written as (`variant_from_row`), so that id names the same version
   after the swap moves it into the new reply's list; the discussion card keys
   its sends on it (`grillKey`). A stash of a row that already has versions

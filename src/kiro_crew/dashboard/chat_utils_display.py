@@ -1389,9 +1389,16 @@ def display_meta(m: dict) -> object:
     whenever it is a dict (an empty one included), else the stored ``meta``. The
     branch condition of :func:`_prepare_messages_scoped`; the redaction it then
     applies rewrites string values only, so a key's presence and a list's
-    emptiness read the same before and after it."""
+    emptiness read the same before and after it. An ``inject`` row's stored dict
+    ``meta`` is merged over the cls meta, as that function does: a cron row's
+    JSON cls holds only its label, and its ``injectKind`` is in the stored meta."""
     parsed = parse_cls_meta(m.get("cls", ""))
-    return parsed if parsed is not None else m.get("meta")
+    if parsed is None:
+        return m.get("meta")
+    stored = m.get("meta")
+    if m.get("role") == "inject" and isinstance(stored, dict):
+        return {**parsed, **stored}
+    return parsed
 
 
 def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child: str) -> list[dict]:
