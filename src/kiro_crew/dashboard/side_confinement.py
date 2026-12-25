@@ -46,8 +46,22 @@ _OPENCODE_SIDE_REFUSAL = (
 )
 
 
+#: Substrings of an opencode shadow issue that name an exhausted ancestor walk, not a
+#: config file whose contents could not be read.
+_OPENCODE_SCAN_EXHAUSTED_MARKERS = (
+    "unverified incomplete project config scan",
+    "unverified incomplete project code-dir scan",
+)
+
+
 def _opencode_refusal_message(issue: str) -> str:
     if "cannot verify its configuration" in issue:
+        if any(marker in issue for marker in _OPENCODE_SCAN_EXHAUSTED_MARKERS):
+            return (
+                "OpenCode Side Chat or thread reply can't start because the project sits "
+                "too deep below its worktree root for the configuration scan to finish "
+                f"({issue}). Open a folder closer to the worktree root, then retry."
+            )
         return (
             "OpenCode Side Chat or thread reply can't start because an OpenCode config "
             f"file could not be safely verified ({issue}). Fix or move that config file, "
