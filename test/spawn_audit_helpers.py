@@ -903,8 +903,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``_update`` above).
         "git_divergence.py::count_divergence",
         "git_divergence.py::count_divergence_sync",
-        # The shared isolated update fetch: a `git fetch <url> <branch>` into a
-        # throwaway bare git dir this function builds and owns, so the checkout's
+        # The shared isolated update fetch: a `git fetch <url> <branch>`, then on a
+        # partial clone the ids of the files its caller names, into a throwaway bare
+        # git dir fetch_and_pin_upstream builds and owns, so the checkout's
         # own config can name no hook that fires on the fetch's ref write. git is
         # the trusted-bin absolute path the caller resolved (threaded as `git=`);
         # the env is `git_command_env()` (trusted PATH, built-in transports only,
@@ -914,7 +915,16 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # or cancellation. Same trust class as git_divergence.py::count_divergence;
         # it replaced the inline fetch spawns in _check_git_checkout and
         # _auto_apply_update.
-        "platform/update_fetch.py::fetch_and_pin_upstream",
+        "platform/update_fetch.py::_run_fetch",
+        # `kirocrew update` on a partial clone: two read-only git calls (literal
+        # argv plus the commit pinned right after the fetch), then a `git fetch` of
+        # the objects they name from the same `origin`, under the env and after the
+        # source-pin and exec-config checks of the fetch in
+        # cli_server_update.py::_update. The ids go in on stdin, each call has a
+        # timeout. Pinned by test_cli_update_partial_clone.py.
+        "platform/update_partial_clone.py::_is_partial_clone",
+        "platform/update_partial_clone.py::_missing_objects",
+        "platform/update_partial_clone.py::_download",
         "instances/ssh_tunnel_manager_child.py::start",
         # The one ssh spawn behind the token mint, the remote run, the two
         # diagnosis probes and the ssh tunnel: an argv built by token_mint's

@@ -22,7 +22,11 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.segment_flush import _accumulate_segment_raw, _redact_delta
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
-    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _cut_segment, _settle_held
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _cut_segment,
+        _notice_segment_cut,
+        _settle_held,
+    )
 
 
 async def _on_text_chunk(
@@ -135,6 +139,19 @@ async def _on_text_chunk(
             # May answer a pending steer: _release_held_text streams it.
             turn._held_after_terminal.append(event)
         return None
+    _live = not (released or echo_checked or event.control_notice)
+    if _live and turn._steer_break_owed is not None:
+        # The first text after the turn took a steer in: what the segment holds
+        # answers the message before the steer, so it becomes a row of its own.
+        # Held text goes out first (its own part of the answer makes the cut),
+        # unless this text continues the placeholder: then the cut stays owed.
+        _joined = "".join(e.text or "" for e, _ in turn._echo_held) + (event.text or "")
+        if not turn._echo_held or not (could_be_echo(_joined) or echo_prefix_len(_joined)):
+            await _settle_echo_hold(turn)
+            _old = turn.assistant_text if turn._steer_break_owed is not None else ""
+            turn._steer_break_owed = None
+            if _old.strip() and not open_construct_at_end(_old):
+                _notice_segment_cut(turn)
     if not echo_checked and not event.control_notice and not turn.has_assistant_text:
         # A segment that opens like the backend's alternation placeholder
         # (``alternation_echo``) is held off the wire and the window until it
@@ -309,8 +326,11 @@ async def _settle_echo_hold(turn: _ChatTurn) -> None:
     if is_echo("".join(e.text or "" for e, _ in _echo_replay)):
         await _drop_echo(turn)
         return None
-    for _echo_ev, _echo_rel in _echo_replay:
-        await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
+    # Text from after a steer is new text: it goes through the cut still owed.
+    _owed = turn._steer_break_owed
+    for _i, (_echo_ev, _echo_rel) in enumerate(_echo_replay):
+        _is_old = _owed is None or _i < _owed
+        await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=_is_old)
     return None
 
 

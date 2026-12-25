@@ -127,6 +127,7 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_SKY_CLICK,
     DEFAULT_TEXT_LIMIT,
     DRAG_SHAPE_NOTE,
+    ERR_LAUNCH_RUNNING_PARKED,
     ERR_POINT_REQUIRED,
     ERR_UNKNOWN_CLICK_METHOD,
     MAX_TREE_DEPTH_LIMIT,
@@ -138,6 +139,7 @@ from kiro_crew.computer_use.types import (
     PLATFORM_WINDOWS,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
     REFUSAL_UNSUPPORTED,
+    TOOL_LIST_APPS,
     WINDOWS_ACTION_COLLAPSE,
     WINDOWS_ACTION_EXPAND,
     WINDOWS_ACTION_PRESS,
@@ -621,7 +623,16 @@ class WindowsBackend(ComputerUseBackend):
         is handed: :mod:`launch_windows` resolves the catalog and verifies the target
         (see that module for the measurements), and ``find_window_for`` answers from the
         same on-screen window list every other verb resolves through.
+
+        That list leaves out a minimized window and one on another virtual desktop, so
+        ``running_unread`` asks :func:`apps_windows.find_parked_window_for` about those
+        before the spawn: the app is running, and a launch would start a second copy.
         """
+
+        def running_parked(who: LaunchIdentity) -> "str | None":
+            if apps_windows.find_parked_window_for(who.display) is None:
+                return None
+            return ERR_LAUNCH_RUNNING_PARKED.format(app=who.display, tool=TOOL_LIST_APPS)
 
         def run() -> DriverResult:
             return run_launch(
@@ -632,6 +643,7 @@ class WindowsBackend(ComputerUseBackend):
                 permit=permit,
                 identity=launch_windows.target_identity,
                 refuse_launched=refuse_launched,
+                running_unread=running_parked,
             )
 
         return _guarded("launch_app", run)

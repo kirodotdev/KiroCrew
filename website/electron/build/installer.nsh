@@ -43,6 +43,8 @@
 !define KIRO_AW_BLEND 0x00080000
 !define KIRO_FADE_IN_MS 180
 !define KIRO_FADE_OUT_MS 120
+; RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+!define KIRO_RDW_REPAINT 0x185
 ; The longest path the previous version's uninstaller can move a file to (MAX_PATH
 ; less its terminating NUL), and the longest directory it can create there
 ; (CreateDirectoryW also reserves 12 characters for an 8.3 file name). Without the
@@ -179,6 +181,9 @@ Function KiroFadeInPage
   ${If} $0 == 0
     ShowWindow $HWNDPARENT ${KIRO_SW_SHOW}
   ${EndIf}
+  ; The blend shows a WM_PRINT capture, which draws MUI's divider line through
+  ; the version text; end on the window's own paint so the text sits above it.
+  System::Call "user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i ${KIRO_RDW_REPAINT})"
   StrCpy $KiroWindowVisible 1
   Pop $0
 FunctionEnd

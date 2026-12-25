@@ -407,3 +407,100 @@ def copy_json_document(value: Any) -> Any:
                 else:
                     dst.append(item)
     return root
+
+
+#: The longest text the repeat scan parses, in characters or bytes. Its slowest shape
+#: at this size, nothing but small arrays, took about 0.1 s where it was measured.
+REPEAT_SCAN_MAX = 256 * 1024
+#: How many repeated names one warning lists, and how much of each; the scan stops at one more.
+_REPEATS_NAMED = 10
+_REPEAT_NAME_CHARS = 80
+
+
+def repeated_keys(text: str | bytes) -> tuple[str, ...] | None:
+    """The dotted names of the object members *text* gives more than once, in file order.
+
+    A JSON object that names a member twice still parses: ``json.loads`` keeps the
+    last copy and says nothing, so a section pasted twice into ``config.json`` loads
+    as its second copy alone. This names each such member (``hooks``,
+    ``agent.approval_mode``, ``agents.a.tags[0].id``) and never a value. A repeat
+    inside a copy that itself lost to a later copy is not named: the member that
+    holds it is.
+
+    Reads *text* only and parses it a second time, so the document the loader
+    builds is never the one inspected here. The cost is one more parse of at most
+    :data:`REPEAT_SCAN_MAX` characters, and one walk of its objects when one of
+    them repeats a name, which stops at eleven names. A longer text, one that does
+    not parse and one nested too deep are not scanned and give ``None``.
+    """
+    if len(text) > REPEAT_SCAN_MAX:
+        return None
+    # Each object that repeats a name, kept alive so its ``id`` stays its own.
+    found: list[tuple[dict, list[str]]] = []
+
+    def _collect(pairs: list[tuple[str, object]]) -> dict:
+        members = dict(pairs)
+        if len(members) != len(pairs):
+            seen: set[str] = set()
+            names: dict[str, None] = {}
+            for name, _value in pairs:
+                if name in seen:
+                    names[name] = None
+                seen.add(name)
+            found.append((members, list(names)))
+        return members
+
+    try:
+        root = json.loads(text, object_pairs_hook=_collect)
+    except (ValueError, RecursionError):
+        return None
+    if not found or not isinstance(root, (dict, list)):
+        return ()
+    repeats = {id(members): names for members, names in found}
+    dotted: list[str] = []
+    # An explicit stack, since a walk by recursion could fail on nesting the parser
+    # took. Only objects and arrays with members are walked, and each entry links to
+    # its parent's, so a path is built only for an object that repeats a name.
+    stack: list[tuple[dict | list, tuple | None]] = [(root, None)]
+    while stack and len(dotted) <= _REPEATS_NAMED:
+        node, link = stack.pop()
+        if id(node) in repeats:
+            parts = []
+            at = link
+            while at is not None:
+                at, part = at
+                parts.append(f"[{part}]" if isinstance(part, int) else f".{part}")
+            prefix = "".join(reversed(parts))
+            names = repeats[id(node)][: _REPEATS_NAMED + 1 - len(dotted)]
+            dotted.extend(f"{prefix}.{name}".removeprefix(".") for name in names)
+        members = node.items() if isinstance(node, dict) else enumerate(node)
+        inner = [(value, (link, at)) for at, value in members if type(value) in (dict, list)]
+        stack.extend(reversed([entry for entry in inner if entry[0]]))
+    return tuple(dotted)
+
+
+def log_repeated_keys(log: logging.Logger, file_name: str, text: str | bytes) -> None:
+    """Warn once on *log* that *file_name* repeats the members :func:`repeated_keys` finds.
+
+    Only names are logged, as ``repr`` and cut to their last characters, so a name
+    that holds a line break cannot start a log line of its own. A text that was not
+    scanned is said so at INFO; nothing is logged for a text with no repeat. Never
+    raises: the scan only reports, so a failure in it reads as not scanned and the
+    load that called it goes on.
+    """
+    try:
+        names = repeated_keys(text)
+    except Exception:  # noqa: BLE001 - reporting must not fail the load
+        names = None
+    if names is None:
+        log.info("Config: %s was not checked for repeated keys.", file_name)
+    elif names:
+        shown = ", ".join(repr(name[-_REPEAT_NAME_CHARS:]) for name in names[:_REPEATS_NAMED])
+        log.warning(
+            "Config: %s names these keys more than once: %s%s. Only the last copy of each "
+            "in this file is read; the earlier copies are ignored. Remove the copies you "
+            "do not want.",
+            file_name,
+            shown,
+            " and more" if len(names) > _REPEATS_NAMED else "",
+        )

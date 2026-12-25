@@ -300,9 +300,18 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         # Both spawn ``cwd`` descriptions end with the roots the admission gate hands
         # ``validate_cwd``, so the model sees the rule before a refusal teaches it. An
         # unreadable config names the setting and no roots: the gate then refuses
-        # every cwd too.
+        # every cwd too. A config that did not parse reads as no roots, the gate's
+        # rule (``subagent_backend_guards.allowed_cwd_roots``), spelled here so a tool
+        # server does not load that module for one line.
         try:
-            _roots = list(KiroCrewConfig.load().agent.subagent_cwd_allowed_roots)
+            from kiro_crew.config.unparsed import read_as_defaults
+
+            _loaded = KiroCrewConfig.load()
+            _roots = (
+                []
+                if read_as_defaults(_loaded)
+                else list(_loaded.agent.subagent_cwd_allowed_roots or [])
+            )
         except Exception:
             _cwd_hint = " Must be under an agent.subagent_cwd_allowed_roots entry."
         else:

@@ -128,7 +128,9 @@ def build_tool_gate(
     evaluation that raises refuses the call instead of allowing it.
 
     ``served_agent`` is the gate's keyword of that name: a surface that passes the
-    agent serving the session has a bound grant's launch checked.
+    agent serving the session has a bound grant's launch checked. The gate
+    carries it as its ``served_agent`` attribute, which the ``TurnDriver`` moves
+    to the agent a switch of the session's own names.
     """
 
     def _tool_gate(event: Any) -> str:
@@ -137,7 +139,7 @@ def build_tool_gate(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=agent,
-                served_agent=served_agent,
+                served_agent=_tool_gate.served_agent,  # type: ignore[attr-defined]
                 **hook_gate_kwargs(event),
             )
         denied = result.action == TOOL_DENY
@@ -153,6 +155,7 @@ def build_tool_gate(
 
     _tool_gate.last_deny_reason = ""  # type: ignore[attr-defined]
     _tool_gate.last_deny_rule = ""  # type: ignore[attr-defined]
+    _tool_gate.served_agent = served_agent  # type: ignore[attr-defined]
     return _tool_gate
 
 
@@ -431,15 +434,20 @@ def _without_deny_reason(gate: Callable[[Any], str]) -> Callable[[Any], str]:
     """*gate* as a plain callable, so the driver finds no ``last_deny_reason`` on it.
 
     It keeps *gate*'s ``last_deny_rule``: the rule name goes only to the driver's
-    refusal row, never to the model.
+    refusal row, never to the model. It also carries *gate*'s ``served_agent``,
+    passing a switch the driver records on to *gate*.
     """
 
     def _plain_gate(event: Any) -> str:
+        if hasattr(_plain_gate, "served_agent"):
+            gate.served_agent = _plain_gate.served_agent  # type: ignore[attr-defined]
         verdict = gate(event)
         rule = getattr(gate, "last_deny_rule", "")
         _plain_gate.last_deny_rule = rule  # type: ignore[attr-defined]
         return verdict
 
+    if hasattr(gate, "served_agent"):
+        _plain_gate.served_agent = gate.served_agent  # type: ignore[attr-defined]
     return _plain_gate
 
 

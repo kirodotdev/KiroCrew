@@ -1065,6 +1065,39 @@ def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
     return block
 
 
+def operating_mode_part(
+    cfg: Any,
+    *,
+    mode: str,
+    session_key: str | None,
+    dispatch_mounted: bool | None,
+    agent_label: str,
+) -> str:
+    """:func:`operating_mode_block` for a turn that carries it, or ``""``.
+
+    One gate for both turns that do: the session start, and the first turn after a
+    compaction, which drops the block with the rest of the session start. A member's
+    pinned DM slot gets it while its session holds the dispatch tools
+    (``member_gates._member_dispatch_held``).
+
+    A crewmate's chat runs on the shared conductor template, so *agent_label* names
+    that template. The block must name the crewmate, by the same name its
+    ``[MEMBER IDENTITY]`` block uses: the config key, not the slug-like ``member_id``.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.crewmate_harness import crewmate_for_session
+    from kiro_crew.member_mate_tools import binding_has_ledger_tools
+    from kiro_crew.members import DM_SLOT_MODE
+
+    if mode != DM_SLOT_MODE:
+        return ""
+    crewmate = crewmate_for_session(cfg, session_key)
+    if not ctx._member_dispatch_held(dispatch_mounted, cfg, crewmate):
+        return ""
+    ledger = binding_has_ledger_tools(cfg.agents.get(crewmate))
+    return operating_mode_block(crewmate or agent_label, ledger=ledger)
+
+
 def ledger_rules_block(key: str) -> str:
     """Crewmate piece *key* with each placeholder filled by the ledger-conductor rule
     of that name (``agent_parts/spec_prompts.py`` ``_LEDGER_CONDUCTOR_RULES``).

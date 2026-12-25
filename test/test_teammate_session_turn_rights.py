@@ -940,6 +940,7 @@ def test_a_continue_after_the_owners_regenerate_keeps_a_teammates_request_in_mod
     from teammate_caller import TEAMMATE_ALIAS, TEAMMATE_INVITE
 
     from kiro_crew.dashboard import outside_text
+    from kiro_crew.dashboard.archived_prefix import request_marks
     from kiro_crew.shared_crew.attribution import author_stamp
     from kiro_crew.shared_crew.identity import ssm_principal
 
@@ -947,7 +948,10 @@ def test_a_continue_after_the_owners_regenerate_keeps_a_teammates_request_in_mod
     slot = state.get_or_create_slot("s1")
     author = author_stamp(ssm_principal(TEAMMATE_INVITE, TEAMMATE_ALIAS))
     row = {"role": "user", "content": "do it", "meta": {"author": author}}
-    assert outside_text.request_is_outside([row]) is True, "an unmarked row reads its author"
+    def outside(rows) -> bool:
+        return request_marks(reversed(rows), "").is_outside()
+
+    assert outside([row]) is True, "an unmarked row reads its author"
 
     def turn(*, teammate: bool, owner: bool, outside: bool = False):
         slot._turn_teammate_sent = teammate
@@ -964,9 +968,9 @@ def test_a_continue_after_the_owners_regenerate_keeps_a_teammates_request_in_mod
     outside_text.note_row(turn(teammate=True, owner=False), row)  # the teammate's prompt
     outside_text.note_row(turn(teammate=False, owner=True), row)  # the owner's Regenerate
     # Stop changes no row; the Continue reads the request it continues.
-    assert outside_text.request_is_outside([row]) is False
+    assert outside([row]) is False
     outside_text.note_row(turn(teammate=False, owner=False, outside=True), row)
-    assert outside_text.request_is_outside([row]) is True, "an outside replay still says so"
+    assert outside([row]) is True, "an outside replay still says so"
 
 
 @pytest.mark.parametrize("teammate", [False, True])
