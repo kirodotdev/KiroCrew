@@ -17053,6 +17053,8 @@
         "pinned_memory": "Sabitlenmiş bellek",
         "pinned_memory_help": "Bir sohbette ajandan bir bellek kaydını sabitlemesini isteyin. Ajan o bellek kaydını sohbet boyunca görür.",
         "pinned_memory_preview": "Önizleme",
+        "lesson_sweep_notice_label": "Kaldırılan ders bildirimini sohbette göster",
+        "lesson_sweep_notice_hint": "Ajanınız yine de her kaldırmadan haberdar olur.",
         "preference": "tercih",
         "preferences": "Tercihler",
         "projects": "Projeler",

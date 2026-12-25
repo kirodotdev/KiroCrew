@@ -14857,6 +14857,8 @@
         "pinned_memory": "固定记忆",
         "pinned_memory_help": "在对话中让代理固定一条记忆。之后代理在整个对话中都会看到这条记忆。",
         "pinned_memory_preview": "预览",
+        "lesson_sweep_notice_label": "在对话中显示经验移除提示",
+        "lesson_sweep_notice_hint": "代理仍会得知每次移除。",
         "lessons": "经验",
         "lessons_empty_subtitle": "当你教导代理时，纠正和偏好会保存在这里。",
         "lessons_refresh_failed": "课程已删除，但无法刷新列表",

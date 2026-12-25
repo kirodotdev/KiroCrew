@@ -15238,6 +15238,8 @@
         "pinned_memory": "Angeheftetes Gedächtnis",
         "pinned_memory_help": "Bitte den Agent in einem Chat, eine Erinnerung anzuheften. Der Agent sieht diese Erinnerung dann im ganzen Chat.",
         "pinned_memory_preview": "Vorschau",
+        "lesson_sweep_notice_label": "Hinweis auf entfernte Lektion im Chat zeigen",
+        "lesson_sweep_notice_hint": "Dein Agent erfährt trotzdem von jeder Entfernung.",
         "lessons": "Lektionen",
         "lessons_empty_subtitle": "Korrekturen und Einstellungen werden hier gespeichert, wenn du den Agenten unterrichtest.",
         "lessons_refresh_failed": "Lektion gelöscht, aber die Liste konnte nicht aktualisiert werden",

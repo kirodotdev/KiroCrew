@@ -15619,6 +15619,8 @@
         "pinned_memory": "Memória fixada",
         "pinned_memory_help": "Peça ao agente em um chat para fixar uma memória. O agente então vê essa memória durante todo o chat.",
         "pinned_memory_preview": "Prévia",
+        "lesson_sweep_notice_label": "Mostrar no chat o aviso de lição removida",
+        "lesson_sweep_notice_hint": "Seu agente continua sabendo de cada remoção.",
         "lessons": "Lições",
         "lessons_empty_subtitle": "Correções e preferências são salvas aqui quando você ensina o agente.",
         "lessons_refresh_failed": "Lição excluída, mas não foi possível atualizar a lista",
