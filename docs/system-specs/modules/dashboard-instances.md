@@ -135,8 +135,9 @@ body the job runs (`script_refusal`: one read, the digest, then policy on that s
 the save's own check); every turn-on refuses the same, decided under the cron store's
 lock on the record it reloaded (`CronService._enable_job_locked` raises
 `CronTurnOnRefused` from `page_refresh.turn_on_refusal`: the Schedule page answers 409
-`refresh_script_refused`, and `kirocrew cron resume`, MCP `cron_resume`, the Slack
-command and the schedule API refuse with the same reason); and the launcher applies
+`refresh_script_refused`, and `kirocrew cron resume`, MCP `cron_resume` and the Slack
+command refuse with the same reason; the schedule API answers 404 `not_found`, as for
+any job its caller does not own, and the job stays off); and the launcher applies
 the same policy to the verified bytes it sends to the child (`policy_refused`,
 uncounted, no changed-script alert). So a body stored under an older policy and
 brought back by a rollback, Keep, a start-up sync or a file written back never runs
