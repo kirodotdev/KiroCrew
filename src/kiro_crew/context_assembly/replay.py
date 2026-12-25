@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from collections.abc import Set as AbstractSet
 
 from kiro_crew.context_assembly import budget as _budgets
@@ -538,6 +538,44 @@ def _quota_tail(
         inject_max=inject_max,
         skip_rotation_notices=skip_rotation_notices,
     )
+
+
+#: What a replay still reads once its conversation quota is full: notes, and the
+#: person's rows, one of which may be the ``/clear`` it ends at.
+_NOTE_ROLES = frozenset({"inject", "user"})
+
+
+class _ReplayRoles:
+    """The roles a quota read can still use, as it walks a chat newest first.
+
+    :meth:`skip` lets the archive reader pass over the other lines unparsed, so a
+    quota a chat never fills does not cost a parse of its whole archive.
+    """
+
+    def __init__(self, conv_max: int) -> None:
+        # Imported here: that module imports this one.
+        from kiro_crew.history_archive_tail import other_role
+
+        self._other_role = other_role
+        self._conv_max = conv_max
+        self._wanted: AbstractSet[str] = frozenset()
+
+    def over(self, rows: Iterator[dict]) -> Iterator[dict]:
+        self._wanted = frozenset()  # a reader may start over
+        roles = REPLAY_ROLES
+        left = self._conv_max
+        for row in rows:
+            # The role is tested here first: most rows are tool steps.
+            if row.get("role") in roles and is_conversation_row(row):
+                left -= 1
+            self._wanted = roles if left > 0 else _NOTE_ROLES
+            yield row
+            if left <= 0:
+                break
+        yield from rows  # the quota is full: nothing is left to count
+
+    def skip(self, raw: bytes) -> bool:
+        return bool(self._wanted) and self._other_role(raw, self._wanted)
 
 
 def _quota_tail_newest_first(

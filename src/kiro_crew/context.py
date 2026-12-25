@@ -1302,40 +1302,6 @@ def _without_warm_task_brief_messages(messages: list[dict]) -> list[dict]:
     return [row for row in messages if not is_warm_task_brief_message(row)]
 
 
-#: What a replay still reads once its conversation quota is full: notes, and the
-#: person's rows, one of which may be the ``/clear`` it ends at.
-_NOTE_ROLES = frozenset({"inject", "user"})
-
-
-class _ReplayRoles:
-    """The roles a quota read can still use, as it walks a chat newest first.
-
-    :meth:`skip` lets the archive reader pass over the other lines unparsed, so a
-    quota a chat never fills does not cost a parse of its whole archive.
-    """
-
-    def __init__(self, conv_max: int) -> None:
-        self._conv_max = conv_max
-        self._wanted: AbstractSet[str] = frozenset()
-
-    def over(self, rows: Iterator[dict]) -> Iterator[dict]:
-        self._wanted = frozenset()  # a reader may start over
-        roles = _replay.REPLAY_ROLES
-        left = self._conv_max
-        for row in rows:
-            # The role is tested here first: most rows are tool steps.
-            if row.get("role") in roles and _replay.is_conversation_row(row):
-                left -= 1
-            self._wanted = roles if left > 0 else _NOTE_ROLES
-            yield row
-            if left <= 0:
-                break
-        yield from rows  # the quota is full: nothing is left to count
-
-    def skip(self, raw: bytes) -> bool:
-        return bool(self._wanted) and history_archive_tail.other_role(raw, self._wanted)
-
-
 def _rows_since_clear(rows: Iterator[dict]) -> Iterator[dict]:
     """*rows* (newest first) a replay may carry, up to the newest ``/clear`` row."""
     for row in rows:
@@ -1374,7 +1340,7 @@ def _replay_rows(
 
         # Only the newest rows survive the quotas, so a long transcript is read
         # from its end rather than parsed whole.
-        roles = _ReplayRoles(_REPLAY_CONVERSATION_MAX_ROWS)
+        roles = _replay._ReplayRoles(_REPLAY_CONVERSATION_MAX_ROWS)
 
         def _newest(rows: Iterator[dict]) -> list[dict]:
             rows = itertools.islice(rows, max(0, exclude_last_n), None)
@@ -1463,7 +1429,7 @@ def _recall_rows(
     thread-history fallback in ``build_session_context``.
     """
 
-    roles = _ReplayRoles(conv_max)
+    roles = _replay._ReplayRoles(conv_max)
 
     def _newest(rows: Iterator[dict]) -> list[dict]:
         rows = itertools.islice(rows, max(0, exclude_last_n), None)
