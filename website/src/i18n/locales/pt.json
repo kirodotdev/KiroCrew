@@ -11214,6 +11214,7 @@
         "harness_api_retry_server_error": "erro do servidor",
         "harness_api_retry_cloud_credential_error": "erro de credenciais da nuvem",
         "harness_api_retry_status": "HTTP {{status}}",
+        "harness_write_limit": "No Windows, {{harness}} está configurado para gravar na pasta do projeto deste chat. Mesmo que você aprove, não é possível gravar em uma pasta protegida, como a sua pasta de usuário. Para colocar um arquivo em outro lugar, mova-o você mesmo ou escolha outra pasta do projeto.",
         "first_event_wait": "O modelo não devolveu nada por {{seconds}} s depois que a mensagem foi enviada.",
         "crew_name_undispatchable": "Não é possível usar o nome da crew deste tópico. Renomeie ou recrie o Bot.",
         "code_channel_worktree_not_ready": "O worktree deste canal de código ainda não está pronto. Envie a mensagem de novo em instantes.",
