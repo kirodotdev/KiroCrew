@@ -1607,7 +1607,8 @@ reap.
 
 The kernel side of the unowned direction is Linux-only. It reads
 `session_scope_reap.instance_slice_pids`, which enumerates `cgroup.procs` of this
-install's per-instance child slice and each transient scope beneath it; an
+install's per-instance child slice and each transient scope beneath it, those in a
+Shared Crew per-principal slice included (`session_scope_reap.agent_scope_dirs`); an
 unresolvable slice returns the EMPTY set and the pass then has nothing to compare.
 Scoping to the per-instance child slice, not the shared parent, is what stops a
 co-resident gateway's process reading here as one of ours with no record.

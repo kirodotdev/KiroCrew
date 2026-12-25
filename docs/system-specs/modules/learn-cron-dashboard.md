@@ -1789,6 +1789,14 @@ run writes the hash with no post time, below). That split is the contract:
   reminder to send. The post time is cleared, so a job that stops being silent
   posts a repeat of its last unposted result as the 24h reminder, never holds it
   back as already seen.
+- **A Bot's worker report is a confirmed delivery.** When `note_cron_result`
+  records a run in the Bot's thread, the hash advances when the job has no pinned
+  destination, and the scheduling conversation's channel leg and the owner-DM
+  fallback stand down: the Bot reads the report and decides what to tell its owner.
+  The 24h reminder reports to the thread the same way. A pinned `channel`, or
+  `channel_type` with `target_id`, still gets its post and advances the hash only
+  after that post succeeds. A Bot job whose report finds no thread keeps the owner
+  DM, so the run is never delivered nowhere.
 - **The hash is taken over the delivered text, except an empty reply's count.**
   `_result_hash` strips ISO timestamps, UUIDs and near-now epochs and nothing
   else -- small integers in model prose are the result, so "3 failures" and

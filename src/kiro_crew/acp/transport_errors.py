@@ -898,9 +898,12 @@ _RE_STREAM_ENVELOPE = re.compile(
 )
 # Trailing "(request_id: ...)" is stripped from the detail because every branch
 # re-appends it via req_id_suffix; leaving it would print the id twice. It takes
-# every spelling the suffix reader takes ("(Request ID: ...)" included).
+# every spelling the suffix reader takes ("(Request ID: ...)" included). The
+# pattern starts at the "(": with a leading `\s*` each character of a whitespace
+# run was a start that rescanned the rest of the run. `_provider_detail` strips
+# the whitespace left in front of the suffix.
 _RE_TRAILING_REQ_ID = re.compile(
-    r"\s*\(request(?:_|\s+)id\s*[:=]\s*[0-9a-fA-F-]+\)\s*$", re.IGNORECASE
+    r"\(request(?:_|\s+)id\s*[:=]\s*[0-9a-fA-F-]+\)\s*$", re.IGNORECASE
 )
 
 

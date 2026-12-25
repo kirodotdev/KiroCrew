@@ -766,6 +766,20 @@ class McpToolingProvider(Protocol):
         """
         ...
 
+    def agent_owned_skill_roots(self) -> List[Path]:
+        """The ``extra_skills()`` roots whose skills came with an installed agent.
+
+        WIRED: a session that maps no skills (the whole catalog) leaves out the
+        skills under these roots, in its skill directory, ``skill_search``,
+        ``$skill`` reads, triggered and always-loaded skills
+        (``skills_discovery._agent_owned_keys``). The agent that maps them by ``skill://``
+        still gets them, and the Skills page still lists them. Return only roots
+        that hold an agent's own skills, never a skill install the person made for
+        every agent. A root not among the ``extra_skills()`` answer is ignored.
+        The public Default returns ``[]``.
+        """
+        ...
+
     def extra_mcp_scopes(self) -> List["McpScope"]:
         """Provider-specific global MCP config scopes the edition manages.
 

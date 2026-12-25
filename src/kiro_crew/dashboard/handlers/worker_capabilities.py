@@ -211,8 +211,11 @@ def _worker_skill_keys(skills: Any, worker: _Worker) -> tuple[set[str], set[str]
             worker.agent, member_id, project_dir=worker.project, provider_type=label, skills=skills
         )
         catalog = rows(None)
-        installed = {row["key"] for row in catalog}
-        reached = set(installed) if globs is None else {row["key"] for row in rows(globs)}
+        whole = {row["key"] for row in catalog}
+        # The whole-catalog view leaves out skills another installed agent owns;
+        # they are still installed here, so a worker that lacks one is told who can add it.
+        installed = whole | skills._agent_owned_keys(worker.project)
+        reached = set(whole) if globs is None else {row["key"] for row in rows(globs)}
         if skills.catalog_status(worker.project) == "building":
             return None
         own = self_loaded_skill_names(
