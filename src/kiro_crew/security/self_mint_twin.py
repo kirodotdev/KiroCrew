@@ -978,10 +978,7 @@ def _extra_shell_frames(
             return
         seen.add(body)
         names = set(inherited)
-        names.update(
-            match.group(1) or match.group(2)
-            for match in _VARIABLE_USE_RE.finditer(body)
-        )
+        names.update(match.group(1) or match.group(2) for match in _VARIABLE_USE_RE.finditer(body))
         bindings = _bindings_before(source, position, names, inherited, source_commands)
         extra.append(body)
         extra_bound.append(_bind_frame_source(body, bindings))
@@ -1017,12 +1014,9 @@ def _extra_shell_frames(
                 # A sourced file's stdin is data unless the file itself is
                 # stdin (``source /dev/stdin``), where the redirect supplies
                 # the script.
-                targets = [
-                    word for word in words[program_index + 1 :] if not word.startswith("-")
-                ]
+                targets = [word for word in words[program_index + 1 :] if not word.startswith("-")]
                 if any(
-                    target in {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
-                    for target in targets
+                    target in {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"} for target in targets
                 ):
                     for doc in command.heredocs:  # type: ignore[attr-defined]
                         add(doc.body, source, position, source_commands, inherited, True)
@@ -1246,7 +1240,9 @@ def _mint_frame_view_uncached(text_lower: str) -> _MintFrameView:
     commands: "dict[str, list[object]]" = {
         source: list(read_commands(source, heredocs=True)) for source in base_sources
     }
-    extra, extra_bound, extra_shell, source_runs, shell_fed = _extra_shell_frames(base_sources, commands)
+    extra, extra_bound, extra_shell, source_runs, shell_fed = _extra_shell_frames(
+        base_sources, commands
+    )
     sources = [*base_sources, *[source for source in extra if source not in seen]]
     for source in sources:
         if source not in commands:
@@ -1329,11 +1325,15 @@ def _mint_frame_view_uncached(text_lower: str) -> _MintFrameView:
     frames = tuple(
         _MintFrame(
             source,
-            source
-            if index == 0
-            else extra_bound[index - len(base_sources)]
-            if index >= len(base_sources)
-            else _bind_frame_source(source, bindings),
+            (
+                source
+                if index == 0
+                else (
+                    extra_bound[index - len(base_sources)]
+                    if index >= len(base_sources)
+                    else _bind_frame_source(source, bindings)
+                )
+            ),
             True if index == 0 else extra_shell[index - len(base_sources)],
         )
         for index, source in enumerate(sources)
@@ -1636,7 +1636,13 @@ def twinned(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
                 out.append((raw_twin.lower(), raw_twin))
         return out
 
-    def judged(text_lower: str, *args: object, raw_text: "str | None" = None, _skip_argument_carve: bool = False, **kw: object) -> bool:
+    def judged(
+        text_lower: str,
+        *args: object,
+        raw_text: "str | None" = None,
+        _skip_argument_carve: bool = False,
+        **kw: object,
+    ) -> bool:
         names: "frozenset[str] | None" = None
 
         def argument_names() -> "frozenset[str]":
