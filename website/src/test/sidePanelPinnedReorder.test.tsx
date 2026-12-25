@@ -353,4 +353,27 @@ describe('checks that assumed Changes leads the block', () => {
     act(() => offerPanelView(slot, 'pins'))
     expect(hook.result.current.activeId).toBe('pins')
   })
+
+  it('reads a written Files focus as one nobody picked after Reset tab order moves Changes first', () => {
+    const slot = 'reset'
+    const hook = renderHook(() => usePanelTabs(slot, []))
+    act(() => hook.result.current.syncPinned(['files', 'changes', 'artifacts']))
+    expect(hook.result.current.activeId).toBe('files')
+    // Reset tab order, here or in another browser tab; the stored focus stays on Files.
+    act(() => hook.result.current.syncPinned([...PINNED_VIEWS]))
+    expect(hook.result.current.tabs.map(t => t.id)).toEqual([...PINNED_VIEWS])
+    expect(hook.result.current.activeId).toBe('files')
+    act(() => offerPanelView(slot, 'workers'))
+    expect(hook.result.current.activeId).toBe('workers')
+  })
+
+  it('keeps a pinned view the person picked after the written focus', () => {
+    const slot = 'picked'
+    const hook = renderHook(() => usePanelTabs(slot, []))
+    act(() => hook.result.current.syncPinned(['files', 'changes', 'artifacts']))
+    act(() => hook.result.current.setActive('artifacts'))
+    act(() => hook.result.current.syncPinned([...PINNED_VIEWS]))
+    act(() => offerPanelView(slot, 'workers'))
+    expect(hook.result.current.activeId).toBe('artifacts')
+  })
 })

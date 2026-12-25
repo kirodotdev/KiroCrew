@@ -734,19 +734,18 @@ function upsertInBucket(b: Bucket, tab: PanelTab, replaceId?: string): Bucket {
  *  fresh browser, a reload or a reopened tab.
  *
  *  "Nobody has picked one" is read from the stored strip, not a new store: no
- *  focus at all, or focus still on the first pinned view, which `syncPinned`
- *  writes on its own (Changes, or the view the person dragged first; a strip
- *  written before the drag keeps Changes), with the focus history never having left it
+ *  focus at all, or focus still on a pinned view, which `syncPinned` writes on
+ *  its own (the view that led the block then; a drag or Reset tab order can
+ *  move it since), with the focus history never having left it
  *  and no tab asked for in this page session (`tabChoices`: a PR chip opening
  *  Changes is such an ask). Any other stored focus is kept. */
 export function offerPanelView(slotKey: string | null, kind: ViewKind): void {
   const key = bucketKey(slotKey)
   mutateSlot(key, b => {
     const has = b.tabs.some(t => t.id === kind)
-    // Either first view can be the written focus: the block's first now, or
-    // Changes in a strip whose focus was written before the person reordered.
-    const firstPinned = b.tabs.find(t => (PINNED_VIEWS as string[]).includes(t.id))?.id
-    const writtenFocus = b.activeId === PINNED_VIEWS[0] || b.activeId === firstPinned
+    // Any pinned view can be the written focus: the order can change after
+    // `syncPinned` wrote it, here or in another browser tab.
+    const writtenFocus = b.activeId !== null && (PINNED_VIEWS as readonly string[]).includes(b.activeId)
     const unpicked = b.activeId === null
       || (writtenFocus && !tabChoices.get(key)
         && (b.recent ?? []).every(id => id === b.activeId))
