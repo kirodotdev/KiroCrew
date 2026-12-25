@@ -111,24 +111,32 @@ async def _receive(
     own_text: str | None = None,
     signed: bool = False,
     crew: bool = False,
+    tab: str = "",
 ) -> NotNow | None:
     """Start a turn with *message* in *session_key*, or say why it must wait.
 
     *audited* keeps this inbox's last audited policy answer between messages. *own_text*
     is the line of a wake; with *signed* the chat set it itself, so no outside server's
     policy is asked.
-    *crew* starts its turn as the chat's own background turn, else it is untrusted.
+    *crew* starts its turn as the chat's own background turn, else it is untrusted. *tab*
+    is the one tab of the session that may take it: two can run on one session, each
+    with a mode of its own.
     """
     from kiro_crew import crew_pause
     from kiro_crew.channel_host.auto_boot import _slot_binding, _slot_bound_as, mcp_server_permitted
-    from kiro_crew.channel_host.deliver import _resolve_slot, deliver_to_session
+    from kiro_crew.channel_host.deliver import _resolve_slot, _resolve_tab, deliver_to_session
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     text = own_text if own_text is not None else _message_text(name, message)
     try:
         state = orch.dashboard_state
-        slot = await _resolve_slot(state, session_key) if state is not None else None
+        slot = None
+        if state is not None:
+            slot = await (_resolve_tab(state, tab) if tab else _resolve_slot(state, session_key))
         if slot is None or slot.is_closing:
             return NotNow(NOT_OPEN)
+        if tab and effective_session_key(slot) != session_key:
+            return NotNow(NOT_OPEN)  # The name belongs to another chat now.
         # The chat's agent and app as they are now: a key can be used again by a chat
         # with another agent. *admit* asks the slot that takes the text, with no wait
         # before the turn starts, whether it still is what the ceiling judged.
@@ -158,6 +166,7 @@ async def _receive(
             delivery_id=message.delivery_id,
             trusted=crew,
             crew=crew,
+            tab=tab,
         ):
             return None
     except (OSError, sqlite3.Error) as exc:

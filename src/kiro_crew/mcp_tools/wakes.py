@@ -29,6 +29,9 @@ def wake_me(name: str, args: dict[str, Any]) -> str:
     d = mcp_core._post("/api/wakes", body, session_key=sk, timeout=_TIMEOUT_S)
     if isinstance(d, dict) and isinstance(d.get("text"), str):
         return d["text"]
+    if isinstance(d, dict) and (d.get("code") or d.get("refused")) and not d.get("transport_error"):
+        # Refused before the store was asked, and the text is redacted already.
+        return f"Not done: {d.get('error') or 'the gateway refused it'}"
     return "The gateway did not answer. List the wakes before you set this one again."
 
 

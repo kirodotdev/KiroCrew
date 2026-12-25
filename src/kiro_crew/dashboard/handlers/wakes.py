@@ -80,7 +80,7 @@ def _line(wake: dict[str, Any]) -> str:
 
 
 async def _answer(
-    wakes: Wakes, chat: str, follows: bool, history: str, body: dict[str, Any]
+    wakes: Wakes, chat: str, follows: bool, history: str, tab: str, body: dict[str, Any]
 ) -> str:
     from kiro_crew.channel_host.wakes import TEXT_MAX, _utc
 
@@ -94,7 +94,7 @@ async def _answer(
         due = _when(body, time.time())
         if isinstance(due, str):
             return due
-        wake = await wakes.set(chat, text, due, follows=follows, history=history)
+        wake = await wakes.set(chat, text, due, follows=follows, history=history, tab=tab)
         return f"Set. This chat wakes at {_utc(due)}. wake_id: {wake['wake_id']}"
     if action == "list":
         waiting = await wakes.list(chat)
@@ -183,6 +183,7 @@ async def api_wakes(request: web.Request) -> web.Response:
                 session_key,
                 follows and wake_rights.setter_follows(slot),
                 history,
+                slot.key,
                 body or {},
             )
         except (Fault, OSError, sqlite3.Error) as exc:

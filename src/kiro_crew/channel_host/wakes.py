@@ -178,6 +178,8 @@ class Wakes:
         state = self._orch.dashboard_state
         signed = await asyncio.to_thread(wake_rights.wake_follows, chat, message.event, message.due)
         crew = signed is True
+        data = message.event["data"] if signed is not None else {}
+        tab = data.get("tab", "")
         if signed is not None:
             # What the signature covers names the turn. A store that hands the same wake
             # over under another delivery id starts no second one.
@@ -192,10 +194,11 @@ class Wakes:
             own_text=line,
             signed=signed is not None,
             crew=crew,
+            tab=tab,
         )
         if left is None or left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
-        history = message.event["data"]["history"] if signed is not None else ""
+        history = data.get("history", "")
         late = time.time() - (message.due or time.time())
         if late >= _GONE_SECS and await asyncio.to_thread(_was_deleted, state, history):
             logger.info(
@@ -208,26 +211,33 @@ class Wakes:
                 "agent",
                 "A wake waits for a closed chat",
                 f"It was due {_utc(message.due or time.time())}. It comes when you open the chat.",
-                meta={"slot": _slot_key(chat)},
+                meta={"slot": tab or _slot_key(chat)},
             )
         return left
 
     async def set(
-        self, chat: str, text: str, at: float, *, follows: bool, history: str = ""
+        self,
+        chat: str,
+        text: str,
+        at: float,
+        *,
+        follows: bool,
+        history: str = "",
+        tab: str = "",
     ) -> dict[str, Any]:
         """Store a wake for *chat*: ``{wake_id, due}``. *follows* is ``wake_rights.setter_follows``
-        of the turn that asks, read before anything was awaited, and *history* names the
-        transcript of its chat."""
+        of the turn that asks, read before anything was awaited, *history* names the
+        transcript of its chat, and *tab* the tab it runs in."""
         # A task of its own: when the call is cut off, what it stored still gets a reader.
         work = asyncio.create_task(
-            self._set(chat, text, at, follows, history), name=f"wakes-set-{chat}"
+            self._set(chat, text, at, follows, history, tab), name=f"wakes-set-{chat}"
         )
         self._sets.add(work)
         work.add_done_callback(self._sets.discard)
         return await asyncio.shield(work)
 
     async def _set(
-        self, chat: str, text: str, at: float, follows: bool, history: str
+        self, chat: str, text: str, at: float, follows: bool, history: str, tab: str
     ) -> dict[str, Any]:
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -241,7 +251,9 @@ class Wakes:
             safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
             log = self._orch.dashboard_state.conversation_log
             saved = history if history and log is not None and log.has_log(history) else ""
-            event = wake_rights.wake_event(chat, event_id, at, safe, follows=follows, history=saved)
+            event = wake_rights.wake_event(
+                chat, event_id, at, safe, follows=follows, history=saved, tab=tab
+            )
             try:
                 sent = port.send(address=address, event=event, at=at)
             except Fault as exc:

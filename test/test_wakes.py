@@ -40,13 +40,16 @@ class Night(Crew):
 
     def __init__(self, root: Path, patch: pytest.MonkeyPatch) -> None:
         self.opened: list[dict[str, Any]] = []
+        #: The tab each turn ran in, and whether that tab has Trust on.
+        self.ran_in: list[tuple[str, bool]] = []
         self.notes: list[str] = []
         self.wakes: Any = None
         super().__init__(root, patch)
         self.store = SqliteStore(root / "wakes.db", clock=lambda: self.now)
 
-        async def turn(_state: Any, _slot: Any, prompt: str, **kwargs: Any) -> None:
+        async def turn(_state: Any, slot: Any, prompt: str, **kwargs: Any) -> None:
             self.turns.append(prompt)
+            self.ran_in.append((slot.key, slot._trust))
             self.opened.append(kwargs)
 
         patch.setattr(chat_runner, "_run_chat", turn)
@@ -392,6 +395,88 @@ async def test_a_store_whose_clock_is_behind_is_asked_less_and_less_often(night:
     assert slept[0] < 1 and slept == sorted(slept) and slept[-1] == wakes._LOOK_SECS
 
 
+def _second_tab(night: Night, *, trust: bool) -> Any:
+    """A workflow's result tab beside the chat it came from: one session, two tabs."""
+    tab = night.state.get_or_create_slot("workflow-run")
+    tab.agent, tab.linked_session_key, tab._trust = "momo", KEY, trust
+    return tab
+
+
+@pytest.mark.parametrize("trust", [True, False])
+@pytest.mark.parametrize("setter", ["case", "workflow-run"])
+@pytest.mark.asyncio
+async def test_a_wake_comes_in_the_tab_that_set_it_with_that_tabs_mode(
+    night: Night, setter: str, trust: bool
+) -> None:
+    first = night.open()
+    first._trust = trust
+    second = _second_tab(night, trust=not trust)
+    mine = {"case": first, "workflow-run": second}[setter]
+    await night.wakes.set(KEY, "go on", night.now + 10, follows=True, tab=setter)
+    night.later(10)
+    await night.came(1)
+    assert night.ran_in == [(setter, mine._trust)] and night.opened == [DELIVERED[True]]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_of_a_closed_tab_waits_though_its_session_has_another(night: Night) -> None:
+    night.open()._trust = True
+    event = wake_rights.wake_event(KEY, "e1", night.now, "go on", follows=True, tab="workflow-run")
+    message = Message("d1", "crew", event, night.now)
+
+    async def closed() -> bool:
+        left = await night.wakes._receive(KEY, message, audited={})
+        return left is not None and left.reason == inbox_worker.NOT_OPEN
+
+    assert await closed() and night.notes == ["A wake waits for a closed chat"]
+    # Another chat has the tab's name now.
+    tab = _second_tab(night, trust=True)
+    tab.linked_session_key = ""
+    assert await closed() and night.turns == []
+    tab.linked_session_key = KEY
+    assert await night.wakes._receive(KEY, message, audited={}) is None
+    assert night.ran_in == [("workflow-run", True)]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_with_no_tab_or_another_one_asks(night: Night) -> None:
+    """One that was stored before a wake named its tab, and one whose tab was changed."""
+    night.open()
+    old = wake_rights.wake_event(KEY, "e1", night.now, "go on", follows=True, tab="case")
+    del old["data"]["tab"]
+    moved = wake_rights.wake_event(KEY, "e2", night.now, "go on", follows=True, tab="case")
+    moved["data"]["tab"] = "workflow-run"
+    for number, event in enumerate((old, moved), 1):
+        port = night.store.for_account("crew")
+        address = port.ensure(key=wakes._KEY_PREFIX + KEY)["address"]
+        port.send(address=address, event=event, at=night.now)
+        night.wakes._watch(KEY, address)
+        await night.came(number)
+    assert night.opened == [DELIVERED[False]] * 2
+
+
+@pytest.mark.parametrize(
+    "answer,said",
+    [
+        ({"text": "Set."}, "Set."),
+        ({"error": "caller session is not attested", "code": "session_unattested"}, "Not done: "),
+        ({"error": "no gateway", "refused": True}, "Not done: no gateway"),
+        ({"error": "timed out", "transport_error": True}, "The gateway did not answer."),
+        ({"error": "HTTP Error 500", "server_fault": True}, "The gateway did not answer."),
+        ({}, "The gateway did not answer."),
+    ],
+    ids=["set", "refused", "not reached", "cut off", "failed", "nothing"],
+)
+def test_the_tool_tells_a_clear_refusal_from_an_unknown_end(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any], said: str
+) -> None:
+    from kiro_crew.mcp_tools import wakes as tool
+
+    monkeypatch.setattr(tool.mcp_core, "require_strict_session_key", lambda _name: (KEY, None))
+    monkeypatch.setattr(tool.mcp_core, "_post", lambda *_a, **_k: answer)
+    assert tool.wake_me("wake_me", {"action": "list"}).startswith(said)
+
+
 @pytest.mark.asyncio
 async def test_a_wake_of_a_deleted_chat_is_dropped(night: Night) -> None:
     async def gone(*args: Any) -> None:
@@ -724,9 +809,9 @@ class Kept:
         self.set_with: list[tuple[str, str, bool]] = []
 
     async def set(
-        self, chat: str, text: str, at: float, *, follows: bool, history: str
+        self, chat: str, text: str, at: float, *, follows: bool, history: str, tab: str
     ) -> dict[str, Any]:
-        assert history == chat
+        assert history == chat and chat == f"dashboard:{tab}"
         self.set_with.append((chat, text, follows))
         return {"wake_id": "w1", "due": at}
 

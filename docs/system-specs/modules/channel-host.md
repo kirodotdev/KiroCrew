@@ -1321,14 +1321,17 @@ plain reminder and for work that needs no chat.
   chats can have a waiting wake at the same time.
 - **Come.** As an inbox message does (above): once, by the signed id of the wake, after the running
   turn, never steered. The line says when it was due and how late it is. A closed chat
-  keeps its wake until it opens, with one bell note. The wake names the transcript its chat
+  keeps its wake until it opens, with one bell note. Two tabs can run on one session, each with
+  a mode of its own (a workflow's result tab beside its chat): the wake comes only in the tab
+  that set it, and one whose tab is closed waits like that of a closed chat.
+  The wake names the transcript its chat
   had when it was set. When that is gone a day after the wake was due, the chat was deleted
   and the wake is dropped. Any doubt keeps the wake: no transcript named, no signature, a
   folder with no other transcript or one that cannot be read. The store's clock counts, so a
   remote one that is ahead brings a wake early by that much.
 
 **Rights.** What comes out of the store proves nothing by itself. When a turn sets a wake,
-the gateway signs the chat, the id, the time, the text and one answer: whether that turn
+the gateway signs the chat, its tab, the id, the time, the text and one answer: whether that turn
 itself followed the chat's mode (`setter_follows` in `channel_host/wake_rights.py`). It is
 read from the turn, however the tool call was approved. The call names its session and not
 its turn, so the answer is yes only while the running turn itself has a `wake_me` call with
