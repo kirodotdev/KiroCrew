@@ -175,10 +175,9 @@ _BASH_MARK = re.compile(rb"\x1b\]133;D;(\d{0,3});aid=([0-9a-f]{32})\x07")
 
 def _take_end_marks(
     sess: _TerminalSession, data: bytes
-) -> tuple[bytes, list[tuple[int, int | None, int, int | None]]]:
+) -> tuple[bytes, list[tuple[int, int | None, bool]]]:
     """*data* without this tab's marks, and each one's (offset in it, exit status if known,
-    lines it ends, length of zsh's end-of-line mark). A start mark, which only zsh writes,
-    ends none.
+    whether it is an end mark). Only zsh writes the other kind, a start mark.
 
     The shell says its id once, just before it is ready (zsh: before anything else), and
     that is taken out too. What is
@@ -210,9 +209,8 @@ def _take_end_marks(
         out += data[at : mark.start()]
         at = mark.end()
         if mark[2].decode("ascii") == sess.end_mark_id:
-            lines = int(mark[3] or 0) if zsh else 1
-            eol = int(mark[4]) if zsh and mark[4] else None
-            marks.append((len(out), int(mark[1]) if mark[1] else None, lines, eol))
+            is_end = mark[0].startswith(b"\x1b]133;D;")
+            marks.append((len(out), int(mark[1]) if mark[1] else None, is_end))
     heads = (b"\x1b]133;D;", said_head) + ((b"\x1b]133;C;",) if zsh else ())
     return bytes(out + _hold_back(sess, data[at:], *heads)), marks
 
@@ -243,23 +241,13 @@ _STOPPED = {
 }
 
 
-def _note_end_mark(
-    sess: _TerminalSession,
-    at: int,
-    status: int | None,
-    said: bytes,
-    lines: int = 1,
-    eol: int | None = None,
-) -> None:
+def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, said: bytes) -> None:
     """Keep the end mark at output offset *at* for the tab's run, with the output held by
     then: the scrollback, and *said*, which is not in it yet. A prompt hook that prints a
     lot could push that out before it is read.
 
-    Bash writes one mark for each complete command, a blank or comment line included,
-    so a run of N lines never writes more than N; a later one is another command's. zsh
-    writes one for a command of several *lines*, too. `!!` can bring back more lines than
-    were typed, so no more are counted than its editor has taken. When the editor does not
-    say so (no paste marks), each mark counts as one line, as in Bash.
+    The shell writes one mark for each complete command, a blank or comment line included,
+    so a run of N lines never writes more than N; a later one is another command's.
     """
     sess.run_took_line = False
     if status in _STOPPED and (sess.run_end is None or sess.run_marks < sess.run_lines):
@@ -274,12 +262,11 @@ def _note_end_mark(
         # (`x; echo` goes on to the echo), and no later mark is surely its own.
         sess.run_end, sess.run_lines = None, 0
         return
-    zsh = is_zsh(sess.shell)
-    if zsh and sess.run_output_accepted:
-        sess.run_marks = min(sess.run_marks + lines, sess.run_lines_taken)
-    else:
-        sess.run_marks += 1
-    kept = _zsh_output(sess, at, said, eol) if zsh else bytes(sess.scrollback + said)
+    kept = _zsh_output(sess, at, said) if is_zsh(sess.shell) else bytes(sess.scrollback + said)
+    if kept is None:
+        sess.run_end, sess.run_lines = None, 0
+        return
+    sess.run_marks += 1
     sess.run_end = (at, status, kept)
 
 

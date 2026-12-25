@@ -65,13 +65,6 @@ async def test_the_end_is_marked_with_its_status_and_output(real_tab, command, c
         assert tab.sess.end_mark_id.encode() not in tab.seen
 
 
-@pytest.mark.parametrize("mark", ["", "\u21b5", "%F{red}<%f%%", "%B%S%#%s%b"])
-async def test_the_end_of_line_mark_is_no_output(real_tab, mark):
-    async with real_tab(f"PROMPT_EOL_MARK='{mark}'") as tab:
-        out = await tab.run("echo a\nprintf b\necho c")
-        assert (out.done, out.text) == (True, "a\nb\nc")
-
-
 async def test_read_ends_once_it_is_answered(real_tab):
     async with real_tab() as tab:
         out = await tab.run("read -r x; echo got", then="yes\n")
@@ -97,7 +90,6 @@ async def test_a_hidden_answer_stays_hidden(real_tab):
         "alias -g local=nope s=nope; alias printf=nope builtin=nope return=nope",
         "sleep 30 &!",
         "job() { sleep 0.1 & }; precmd_functions+=(job); setopt no_monitor",
-        "unset zle_bracketed_paste; unsetopt prompt_sp prompt_cr",
     ],
 )
 async def test_the_users_setup_keeps_working_and_so_do_the_marks(real_tab, rc):
@@ -118,12 +110,20 @@ async def test_the_users_setup_keeps_working_and_so_do_the_marks(real_tab, rc):
         assert "_kirocrew_" not in out.text
 
 
-@pytest.mark.parametrize("paste", ["", "unset zle_bracketed_paste"], ids=["on", "off"])
-async def test_what_the_users_hooks_print_is_no_output(real_tab, paste):
+async def test_an_output_sent_to_two_places_ends_at_no_mark(real_tab):
+    """zsh's own copying helper writes the last of it after the prompt."""
+    async with real_tab() as tab:
+        await _ready(tab)
+        await tab.ws.send_bytes(b"seq 30000 >/dev/null >/dev/tty\n")
+        await async_wait_until(lambda: b"30000\r\n" in tab.seen)
+        assert (tab.sess.run_marks, tab.sess.run_end) == (0, None)
+
+
+async def test_what_the_users_hooks_print_is_no_output(real_tab):
     rc = (
         "a() { echo HOOK }; precmd() { a }; preexec() { a }; precmd_functions=(a $precmd_functions)"
     )
-    async with real_tab(f"{paste}\n{rc}; preexec_functions+=(a)") as tab:
+    async with real_tab(f"{rc}; preexec_functions+=(a)") as tab:
         out = await tab.run("echo one\nfor i in 2; do echo $i; done; (exit 3)")
         assert (out.done, out.exit_code, out.text) == (True, 3, "one\n2")
 
@@ -144,10 +144,23 @@ async def test_a_compiled_zshenv_alone_is_read(real_tab, tmp_path):
         "preexec_functions=()",
         "[[ -n $AGAIN ]] || { export AGAIN=1; exec zsh -l }",
         "disable printf",
+        "a() { b() { : }; preexec_functions+=(b) }; precmd_functions+=(a)",
+        "PROMPT_EOL_MARK=",
+        "PROMPT_EOL_MARK='\u21b5 '",
+        "unsetopt prompt_sp",
     ],
-    ids=["precmd replaced", "preexec replaced", "exec zsh", "printf off"],
+    ids=[
+        "precmd replaced",
+        "preexec replaced",
+        "exec zsh",
+        "printf off",
+        "a hook behind ours",
+        "no end-of-line mark",
+        "own end-of-line mark",
+        "no fill",
+    ],
 )
-async def test_a_lost_hook_falls_back_to_the_prompt(real_tab, rc):
+async def test_without_our_marks_the_prompt_decides(real_tab, rc):
     async with real_tab(rc) as tab:
         await _ready(tab)
         out = await tab.run("echo hi")
@@ -193,20 +206,20 @@ async def test_no_end_mark_once_work_may_be_left_behind(real_tab, monkeypatch, r
 
 
 async def test_the_commands_text_never_goes_into_a_mark(real_tab, monkeypatch):
-    """The hook that starts a command gets its text. Only the count of its lines goes out."""
+    """The hook that starts a command gets its text."""
     raw = bytearray()
     _watch_marks(monkeypatch, lambda _sess, data, _marks: raw.extend(data or b""))
     async with real_tab() as tab:
         await _ready(tab)
         out = await tab.run(": s3cr3t\n: s3cr3t \\\n more")
-        assert (out.done, tab.sess.run_marks) == (True, 3)
+        assert (out.done, tab.sess.run_marks) == (True, 2)
         ours = [m.split(b"\x07")[0] for m in raw.split(b"\x1b]")[1:]]
         ours = [m for m in ours if m.startswith((b"133", b"697"))]
         id_ = tab.sess.end_mark_id.encode()
         start = b"133;C;aid=" + id_
-        ends = [b"133;D;0;aid=" + id_ + b";n=%d;e=22" % n for n in (1, 2)]
+        end = b"133;D;0;aid=" + id_
         said = b"697;KiroCrewEnd;" + tab.sess.end_mark_token.encode() + b";" + id_
-        assert ours == [said, start, ends[0], start, ends[1]]
+        assert ours == [said, start, end, start, end]
 
 
 async def test_a_function_that_runs_the_hooks_ends_nothing(real_tab):

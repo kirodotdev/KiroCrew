@@ -744,7 +744,7 @@ def _read(
     typed = sess.run_output_next
     raw = _taken(sess, start) if typed is None else sess.run_output_typed_at
     upto = sess.output_bytes if typed is None else typed
-    exact = exact and end is not None and end <= upto and sess.run_exact
+    exact = exact and end is not None and end <= upto
     if end is not None and end < upto:
         raw, upto = kept[-(end - start) :] if end > start else b"", end
     wrapped = upto - start > len(raw)
