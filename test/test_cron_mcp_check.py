@@ -1593,6 +1593,25 @@ class TestTheNote:
         assert [note_mod._as_stored(text) for text in texts] == _redact_note_value(texts)
         assert _redact_note_value(texts) != texts
 
+    @pytest.mark.parametrize(
+        "name", ["digest", "key " + github_fine_grained(), "nightly [docs] <x>"]
+    )
+    async def test_no_redacted_text_reaches_the_body(self, monkeypatch, name: str) -> None:
+        # The note reads redacted text only to compare it. With redactors that
+        # return a marker, the marker is in nothing the note builds.
+        marker = "REDACTOR-OUTPUT-MARKER"
+        for redactor in ("redact_credentials", "redact_exfiltration_urls"):
+            monkeypatch.setattr(f"kiro_crew.security.{redactor}", lambda text, **_: (marker, []))
+        found: note_mod.Found = {
+            "a": (name, [MissingServer(name, NOT_SET_UP)]),
+            "b": ("watch", [MissingServer("jira", SWITCHED_OFF)]),
+        }
+
+        payload = note_mod._payload(found)
+
+        assert note_mod._as_stored(name) == marker
+        assert marker not in json.dumps(dataclasses.asdict(payload))
+
 
 @pytest.mark.asyncio
 class TestTheCheckAtStart:
