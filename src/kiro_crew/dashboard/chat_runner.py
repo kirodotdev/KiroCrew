@@ -1123,6 +1123,9 @@ async def _run_chat(
     # the same way; adopted into `_turn_teammate_sent` and `_turn_teammate_who` only
     # for a turn the person sent in a session, never in a Bot's chat.
     _directive_teammate_origin: tuple[str, ...] = (),
+    # Teammates whose words the turn runs again though no turn rights come with them (a
+    # rerun a caller without rights pressed): kept as the turn's contributors only.
+    _directive_rests_on: tuple[str, ...] = (),
     # The message is turn CONTENT and its first word is never read as a dashboard
     # command: set by the drain for an entry the channel hand-off stamped
     # (``COMMANDS_OFF_META_KEY``). A channel's own queue already replays every
@@ -1233,6 +1236,7 @@ async def _run_chat(
         _directive_source_channels=_directive_source_channels,
         _directive_owner_origin=_directive_owner_origin and not _app_wrote,
         _directive_teammate_origin=() if _app_wrote else _directive_teammate_origin,
+        _directive_rests_on=_directive_rests_on,
         # Nor is its first word a dashboard command, nor do its mentions name the
         # owner's prompts or skills.
         _commands_off=_commands_off or _app_wrote,

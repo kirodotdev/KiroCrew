@@ -990,3 +990,44 @@ async def test_the_owners_regenerate_of_a_row_a_teammates_words_reached(
     assert kwargs["_directive_owner_origin"] is remembered
     assert kwargs["_directive_teammate_origin"] == (who if remembered else turn_sender.UNNAMED)
     assert kwargs.get("_outside_text", False) is (not remembered)
+
+
+@pytest.mark.asyncio
+async def test_a_regenerate_by_a_caller_with_no_turn_rights_lends_no_teammate_rights(
+    tmp_path, monkeypatch
+) -> None:
+    """A caller with no turn rights (an agent's internal caller) presses
+    Regenerate on a row a teammate's turn ran: the rerun takes no teammate's rights, and
+    still rests on the teammate (``_directive_rests_on``), as ``continue_turn`` does."""
+    from kiro_crew.shared_crew import turn_sender
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    seen: list[dict] = []
+
+    async def fake_run_chat(_st, sl, _msg, **_kwargs):
+        seen.append(_kwargs)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat)
+    state = _make_state(tmp_path)
+    slot = _conversation(state)
+    who = ("ssm:a11ce0000001",)
+    turn_sender.note_row(slot, slot.messages[0], who)
+
+    @web.middleware
+    async def _internal(request: web.Request, handler):
+        # An agent's own internal caller: neither the owner nor a teammate.
+        request["internal_auth"] = True
+        request.pop("app", None)
+        request["user"] = "internal"
+        return await handler(request)
+
+    app = _make_app(state)
+    app.middlewares.append(_internal)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/api/chat/slots/s1/regenerate")
+        assert resp.status == 200, await resp.text()
+        for _ in range(3):
+            await asyncio.sleep(0)
+    (kwargs,) = seen
+    assert kwargs["_directive_teammate_origin"] == ()
+    assert kwargs.get("_directive_rests_on") == who

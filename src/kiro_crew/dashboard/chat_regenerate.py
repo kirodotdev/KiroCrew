@@ -514,10 +514,20 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 # request's flattened prompt), so it never starts an MCP sign-in.
                 _message_is_typed=False,
                 _directive_owner_origin=_owner_sent,
+                # Their rights only with the presser's: a caller with no turn rights
+                # reruns the row's words as senders the turn rests on, as a Continue
+                # does (``continue_turn``).
                 _directive_teammate_origin=(
-                    turn_sender.UNNAMED
-                    if _reached is None
-                    else turn_sender.merge(sender_of(request), _reached)
+                    (
+                        turn_sender.UNNAMED
+                        if _reached is None
+                        else turn_sender.merge(sender_of(request), _reached)
+                    )
+                    if _rights_sent
+                    else ()
+                ),
+                _directive_rests_on=(
+                    () if _rights_sent else turn_sender.UNNAMED if _reached is None else _reached
                 ),
                 # See ``api_chat``: an observed app must be NAMED, because the
                 # actor resolver's fallback is ``user``. ``""`` is the parameter's

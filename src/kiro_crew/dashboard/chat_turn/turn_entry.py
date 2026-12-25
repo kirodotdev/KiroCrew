@@ -422,7 +422,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         turn_sender.start_turn(
             slot,
             turn_sender.merge(
-                turn._directive_teammate_origin, turn_sender.UNNAMED if _unnamed else ()
+                turn._directive_teammate_origin,
+                turn._directive_rests_on,
+                turn_sender.UNNAMED if _unnamed else (),
             ),
             turn._queued_entries,
         )
