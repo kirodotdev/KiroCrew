@@ -710,7 +710,16 @@ so its `args`, `env`, `autoApprove`, `disabled` or `disabledTools` would change 
 `portability_vetting._disable_imported_mcp_servers`, which parses the bytes the way
 `user_json.read_user_json_object` does (comments and trailing commas allowed) and keeps
 every other entry and key, refusing a rewrite that would discard comments or trailing
-commas; the server is named when the file is installed (a replace, or a merge
+commas. An entry that this install has under the same name with equal settings
+(`portability_vetting._same_mcp_settings`) takes this install's on or off state instead, off
+when any spelling of its name is muted here (`mcp_server_alias`). Both the restore and
+the dashboard import hold the MCP writers' lock from that comparison until the swap is done. The
+restore may still replace a file that such a server runs, so each one that is on is named as
+still on, with that risk (`mcp_servers_left_on` in the dashboard import). An entry that is
+off in a commented archive and on here stays off and is named, because switching it on would
+need a rewrite. The record of the servers "All on" may
+switch on (`x-kirocrew-switched-off`) stays this install's, except in a commented archive that
+brings its own. The server is named when the file is installed (a replace, or a merge
 into a home with none), and the dashboard import, where only a replace installs it, lists
 the names in `disabled_mcp_servers`. The restore prints the paused,
 disabled and dropped names, and where to switch each back on (Schedules, Hooks, MCP
@@ -741,8 +750,8 @@ written: `session_key`, `member_id`, `memory_store` and `execution_context` name
 install's own sessions, Bots and memory stores, and `channel` and `thread_ts` name a Slack
 channel, where the bot posts only if it is already a member.
 `mcp.json`, the MCP Servers page's store in the `config` component,
-is restored as it is, like the other settings documents: its servers start
-with the next agent session, as they did on the machine that made the bundle. The
+is restored like the other settings documents, with the servers that are new here or differ
+from this install's switched off, as above. The
 launch approvals that let a stubbed server run outside the session sandbox
 (`mcp-launch-approvals/`) ride in no component, so such a server runs inside the
 sandbox until it is approved again in MCP Servers.

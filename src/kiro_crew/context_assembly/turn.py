@@ -197,12 +197,13 @@ def post_compaction_parts(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
+    from kiro_crew.agent_files import TOOL_LESS_AGENT_NAMES
     from kiro_crew.agent_sdk.capabilities import capabilities_for
     from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
 
     # The blocks session start counts against the model-safe ceiling are added as
     # protected, so :func:`store_admission.refit_lessons` holds them to it the same way.
-    blocks = _budgets.ContextParts()
+    blocks = _budgets.ContextParts(recalls=agent not in TOOL_LESS_AGENT_NAMES)
     parts = blocks.parts
     _essentials = essentials
     if session_key:
@@ -306,7 +307,7 @@ def post_compaction_parts(
     ):
         memory = builder.get_memory_for(workspace, memory_store)
         blocks.append_required(ctx._neutralize_structural_markers(memory.activity_index()))
-        blocks.append_required(
+        blocks.append_memory_tools(
             "[Memory tools] Call memory_recall with specific keywords for prior facts and tasks.\n"
         )
     _inject, _globs = ctx._skills_injection_plan(

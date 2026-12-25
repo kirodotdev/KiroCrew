@@ -291,7 +291,8 @@ def session_memory_parts(
     they are not prepared. Every other session reads its workspace's V1 store:
     complete preferences (cut only at the model-safe ceiling, with an in-prompt
     notice naming the file), the protected activity index, the optional
-    ``[Memory activity]`` background block and the ``[Memory tools]`` pointer.
+    ``[Memory activity]`` background block and the ``[Memory tools]`` pointer, which an
+    agent without those tools does not get.
     Returns ``(memory, member_vectors, activity_ranked)`` for the lessons block
     that follows; ``activity_ranked`` says whether the activity block ranked
     against the first message, so the lessons block can reuse its vector.
@@ -329,7 +330,7 @@ def session_memory_parts(
         effective_groups, _inclusion.CONTEXT_GROUP_MEMORY
     ):
         if private:
-            append_required(
+            blocks.append_memory_tools(
                 "[Memory tools]\n"
                 "Your long-term memory is scoped to this member. "
                 "Facts and past experiences are not searched automatically. When a task "
@@ -391,7 +392,7 @@ def session_memory_parts(
                 if inject_activity
                 else "Daily history and old-task facts are not loaded automatically."
             )
-            append_required(
+            blocks.append_memory_tools(
                 "[Memory tools]\n"
                 "For earlier facts, decisions or experiences, call memory_recall with a "
                 "specific question. Only this session's bound store is available. "

@@ -1249,6 +1249,7 @@ _WRITE_PROTECTED_HOME_PATHS += [
     #   memory_provider_migrations / memory_provider_bench: ledgers that drive
     #     rollback deletes and bench store resets.
     #   channel-host: channel state.
+    #   deployed-hosts: the CloudFront hosts a webapp card may frame.
     f"{prefix}/{leaf}"
     for prefix in _CREW_HOME_PREFIXES
     for leaf in (
@@ -1257,6 +1258,7 @@ _WRITE_PROTECTED_HOME_PATHS += [
         "memory_provider_migrations",
         "memory_provider_bench",
         "channel-host",
+        "deployed-hosts",
     )
 ]
 
