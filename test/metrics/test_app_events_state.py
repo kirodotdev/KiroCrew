@@ -520,3 +520,64 @@ def test_the_per_test_reset_forgets_the_recorded_series():
     next(guard)
     assert ae._SHAPES == {}
     next(guard, None)
+
+
+def test_a_build_that_resolved_no_destinations_keeps_the_epoch():
+    """The SDK did not load, so where export goes was never read: unknown, not "nowhere".
+    Nothing counts meanwhile, and the next good build to the same place keeps the epoch."""
+    from kiro_crew.metrics import provider
+
+    with provider._lock:
+        app_consent.note_built(True, True, False, exports="abc")
+    app_consent.refresh()
+    epoch = app_consent.current()[0]
+    with provider._lock:
+        app_consent.note_built(True, None, False, exports=None)
+    app_consent.refresh()
+    assert app_consent.current() is None and app_consent.may_count(epoch)
+    with provider._lock:
+        app_consent.note_built(True, True, False, exports="abc")
+    app_consent.refresh()
+    assert app_consent.current()[0] == epoch
+
+
+def test_a_rebuild_after_a_detach_with_the_same_endpoints_keeps_the_epoch(monkeypatch):
+    """A config write that moves only retention detaches the recorder; the consent worker
+    that rebuilds it must not read the cleared endpoint key as an endpoint move."""
+    from kiro_crew.metrics import provider
+    from kiro_crew.metrics.provider import MetricsRecorder
+    from kiro_crew.metrics.recorder_build import _Build
+
+    for name in (
+        "_recorder",
+        "_provider",
+        "_initialized",
+        "_built_consent",
+        "_built_outbound",
+        "_built_agent_key",
+        "_built_endpoints_key",
+        "_consent_checked_at",
+        "_check_in_flight",
+        "_build_generation",
+    ):
+        monkeypatch.setattr(provider, name, getattr(provider, name))
+    with provider._lock:
+        app_consent.note_built(True, True, False, exports="abc")
+    app_consent.refresh()
+    epoch = app_consent.current()[0]
+    # What a detach leaves: the built keys cleared, then a no-op recorder served.
+    monkeypatch.setattr(provider, "_built_consent", None)
+    monkeypatch.setattr(provider, "_built_outbound", None)
+    monkeypatch.setattr(provider, "_built_endpoints_key", None)
+    cfg = SimpleNamespace(telemetry=SimpleNamespace())
+    monkeypatch.setattr(provider, "KiroCrewConfig", SimpleNamespace(load=lambda: cfg))
+    monkeypatch.setattr(provider, "_held_consent", lambda full, consent: True)
+    monkeypatch.setattr(provider, "_consent_enabled", lambda tel: True)
+    monkeypatch.setattr(provider, "_agent_key", lambda cfg: None)
+    monkeypatch.setattr(provider, "_endpoints_key", lambda tel: ("same",))
+    built = _Build(MetricsRecorder(None), None, True, None, ("same",), True, False, "abc")
+    monkeypatch.setattr(provider, "_build_recorder", lambda: built)
+    monkeypatch.setattr(app_consent, "persist", lambda **_: None)
+    provider._consent_worker(provider._build_generation)
+    app_consent.refresh()
+    assert app_consent.current()[0] == epoch

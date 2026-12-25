@@ -32,8 +32,9 @@ class _Build(NamedTuple):
     outbound: Optional[bool] = None
     # Whether personal apps are labelled ``personal.<id>`` (``feature_usage``).
     personal_ids: bool = False
-    # The destinations that receive the points, the built-in one included (``export_key``).
-    exports: str = ""
+    # The destinations that receive the points, the built-in one included (``export_key``);
+    # ``None`` for a build that returned before reading them (no SDK): unknown, not none.
+    exports: Optional[str] = None
 
 
 def _agent_key(cfg: object) -> object:

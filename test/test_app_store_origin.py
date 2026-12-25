@@ -817,12 +817,13 @@ def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
         def counter(self, name, value=1, **kwargs) -> None:
             self.counted.append(kwargs.get("attrs") or {})
 
-    spec, errors = telemetry_block.parse({"events": {"el.run_started": {}}})
+    block = {"events": {"el.run_started": {}}}
+    spec, errors = telemetry_block.parse(block)
     assert errors == [] and spec is not None
     monkeypatch.setattr(fu, "_personal_ids_decided", True)
     monkeypatch.setattr(fu, "_personal_ids_wanted", personal)
     _edition([_row()])
-    _install(tmp_path, "weather-app", registry_id="acme-index")
+    _install(tmp_path, "weather-app", registry_id="acme-index", telemetry=block)
     meta = manager._read_installed("weather-app", check_consent=False)
     meta.enabled = True
     manager._write_installed("weather-app", meta)

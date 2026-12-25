@@ -111,12 +111,14 @@ def note_built(
     personal: object = _UNSET,
     *,
     export_moved: bool = False,
-    exports: str = "",
+    exports: Optional[str] = "",
 ) -> None:
     """A recorder was installed with *consent*, *outbound* (``outbound_consented``, ``None``
     with no destination), *personal* (``personal_ids``) and *exports* (a fingerprint of the
     destinations that receive its points, the built-in one included; ``""`` for none, see
-    ``recorder_build.export_key``). Called under the provider's lock.
+    ``recorder_build.export_key``; ``None`` when the build never read them, as one without
+    the metrics SDK: unknown, so nothing counts and the epoch is kept). Called under the
+    provider's lock.
     With *outbound* unset it is the consent worker's placeholder before a rebuild: an off
     recorder for a withdrawal, nothing live yet otherwise. That makes the epoch stale when
     recording or where export goes moved against the last recorder installed (a rebuild
@@ -131,9 +133,10 @@ def note_built(
             if consent is False:
                 _last = _live
             return
-        if consent is None:
-            _live = None  # consent unknown (config unreadable): nothing counts, nothing goes
+        if consent is None or (consent is True and exports is None):
+            _live = None  # consent or export unknown: nothing counts, nothing goes or moves
             return
+        exports = exports or ""
         level = EXPORT_OPTED_IN if outbound is True else EXPORT_BUILTIN if exports else EXPORT_NONE
         _live = _last = (consent is True, f"{level}:{exports if level else ''}", personal is True)
         if _snapshot is not None and _live != _snapshot:

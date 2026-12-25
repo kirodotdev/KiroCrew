@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from app_store_origin_helpers import TELEMETRY_BLOCK as BLOCK
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import MetricExportResult, PeriodicExportingMetricReader
 
@@ -34,15 +35,6 @@ from kiro_crew.metrics.product_metrics import PRODUCT_METRICS
 from kiro_crew.metrics.temporality import delta_preference
 from kiro_crew.platform.interfaces import OtlpDestination
 from kiro_crew.testing.links import make_dir_link
-
-BLOCK = {
-    "lists": {"size": ["0", "1", "2_10", "gt10"]},
-    "events": {
-        "el.run_started": {"attributes": {"kind": ["search", "simulated"], "agents": "size"}},
-        "el.run_ended": {"attributes": {"status": ["finished", "failed"], "ok": "bool"}},
-        "el.run_credits": {"unit": "credit", "attributes": {"kind": ["search", "simulated"]}},
-    },
-}
 
 #: Free text an app must never be able to export: a prompt, a path, an email, an
 #: exception message, a long id.
@@ -1760,7 +1752,9 @@ def test_the_provider_marks_each_install_and_detach_for_the_epoch(monkeypatch):
         monkeypatch.setattr(provider, name, getattr(provider, name))
     monkeypatch.setattr(fu, "set_personal_ids_wanted", lambda wanted: None)
     with provider._lock:
-        provider._install_locked(_Build(MetricsRecorder(None), None, True, None, None, True, False))
+        provider._install_locked(
+            _Build(MetricsRecorder(None), None, True, None, None, True, False, exports="")
+        )
     assert app_consent._live == (True, f"{app_consent.EXPORT_OPTED_IN}:", False)
     with provider._lock:  # the built-in destination alone, with no explicit opt-in
         provider._install_locked(

@@ -199,9 +199,7 @@ def _spec_of(block: Any) -> Any:
     return _SPECS[key]
 
 
-def _app_epoch(
-    epoch: str, label: str, moves: int, install: tuple[str, str, str, str], spec: Any
-) -> str:
+def _app_epoch(epoch: str, label: str, moves: int, install: _Install, spec: Any) -> str:
     """The epoch an app is told and its lines must carry: the consent epoch bound to the
     name its points go out under, to how often that name moved (``app_consent``), to the
     install that is told it (*install*, :func:`_install_of`) and to the declaration its rows
@@ -209,7 +207,7 @@ def _app_epoch(
     new personal id), an update, a reinstall or a changed ``telemetry`` block (a same-version
     update, an edit of ``app.json``) changes this app's token alone, so only its queued
     lines stop counting (``old_epoch``) and every other app's still do."""
-    exported, version, installed_at, own = install
+    exported, version, installed_at, own, _declared = install  # *spec* is the declaration
     text = f"{epoch}\0{label}\0{moves}\0{exported}\0{version}\0{installed_at}\0{own}"
     return hashlib.sha256(f"{text}\0{_spec_key(spec)}".encode()).hexdigest()[:16]
 
@@ -231,15 +229,20 @@ def _spec_key(spec: Any) -> str:
 #: What :func:`_install_of` returns for an app updated on disk whose new version no scan has
 #: published yet (compared by identity): it is told ``recording: false`` meanwhile, so the
 #: new install queues nothing under a token the next scan voids.
-_UPDATING: tuple[str, str, str, str] = ("", "", "", "")
+#: :func:`_install_of`: exported version, recorded version, ``installedAt``, a self-managed
+#: app's own version, and its ``app.json`` declaration (``_spec_key``; ``""`` when unread).
+_Install = tuple[str, str, str, str, str]
+_UPDATING: _Install = ("", "", "", "", "")
 
 
-def _install_of(app: str) -> tuple[str, str, str, str] | None:
+def _install_of(app: str) -> _Install | None:
     """Which install a token is told to: *app*'s exported version (the label its rows are
     counted under), its installed version as recorded (a personal or pre-release app's
     update moves it too), its ``installedAt`` and, for a self-managed app, the version its
     own ``app.json`` says (it bumps that with no new record, as ``list_apps`` shows). Reads
-    the record from disk, without the consent check. ``None`` while a record is there and
+    the record from disk, without the consent check, and the declaration its own ``app.json``
+    holds now (``""`` when that does not read: :func:`_drain_file` tells unknown from moved).
+    ``None`` while a record is there and
     does not read, is disabled, or a self-managed app's manifest does not: which install it is cannot be
     told, so the caller leaves the files and the last token alone. With no record at all
     the recorded parts are empty."""
@@ -265,12 +268,14 @@ def _install_of(app: str) -> tuple[str, str, str, str] | None:
             # would be told a token its rows count under the old label. It waits a scan.
             return _UPDATING
         own = ""
+        manifest = get_app_manifest(app)
         if getattr(meta, "lifecycle", None) == "app":
-            manifest = get_app_manifest(app)
             if manifest is None:
                 return None
             own = manifest.version if isinstance(manifest.version, str) else ""
-        return (exported, version, installed_at if isinstance(installed_at, str) else "", own)
+        declared = "" if manifest is None else _spec_key(_spec_of(manifest.extra.get("telemetry")))
+        at = installed_at if isinstance(installed_at, str) else ""
+        return (exported, version, at, own, declared)
     except Exception:
         logger.debug("app telemetry: install of %s not read", app, exc_info=True)
         return None
@@ -768,7 +773,7 @@ def _drain_file(
     run: _Pass,
     state: tuple[bool, str, int, Any],
     named: tuple[str, int],
-    install: tuple[str, str, str, str],
+    install: _Install,
     token: str,
 ) -> int:
     """Count the rows of one published file under *state*'s epoch, *app*'s name and move
@@ -815,7 +820,8 @@ def _drain_file(
     # update or reinstall since the token was told voids the rows (old_epoch); a record that
     # does not read now, or an owner's disable, puts the file back and ends the pass (it waits).
     install_now = _install_of(app)
-    unknown = install_now is None
+    # A declaration that read at the pass's start and does not now is unknown, not moved.
+    unknown = install_now is None or bool(install[4] and not install_now[4])
     same_install = install_now == install
     recorded = done = 0
     while done < len(rows):
@@ -1092,9 +1098,10 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         _write_consent_quietly(telemetry, None)
         _published(inbox, run)
         return 0
-    if install is None:
-        # Its install record is there and did not read: which install it is cannot be told,
-        # so its files and the last token it was told wait for a read that succeeds.
+    if install is None or (install[4] and install[4] != _spec_key(spec)):
+        # Its install record is there and did not read, or its ``app.json`` changed since
+        # this pass read *spec*: which install it is cannot be told, so its files and the
+        # last token it was told wait for a pass that reads them alike.
         logger.debug("app telemetry: %s waits, its install is not known this pass", app)
         _published(inbox, run)
         return 0
@@ -1396,11 +1403,9 @@ def drain_once() -> int:
             logger.debug("app telemetry: %s skipped, its record did not read", name, exc_info=True)
             continue
         if manifest is None:
-            # Its own manifest did not read: a listing's copy may be older, and admission
-            # needs the read the declaration comes from, so the files wait, capped.
-            listed.add(inbox_key(root / "data"))
-            drained.add(inbox_key(root / "data"))
-            _hold(root / "data", root)
+            # Its own manifest did not read: whether it declared the inbox at all is unknown
+            # (a listing's copy may be older), so nothing in its folder is counted or touched.
+            logger.debug("app telemetry: %s skipped, its app.json did not read", name)
             continue
         block = manifest.extra.get("telemetry")
         if block is None:

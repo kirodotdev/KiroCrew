@@ -278,7 +278,7 @@ class _World:
     def build(self) -> _Build:
         rec = _Rec(self, self.recording, self.export and self.recording)
         personal = self.personal and self.recording
-        return _Build(rec, None, self.recording, None, None, self.export, personal)
+        return _Build(rec, None, self.recording, None, None, self.export, personal, exports="")
 
     def rebuild(self) -> None:
         self.lazy = False

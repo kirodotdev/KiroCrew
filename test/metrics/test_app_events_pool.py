@@ -14,6 +14,7 @@ from kiro_crew.apps import manager
 from kiro_crew.metrics import app_consent
 from kiro_crew.metrics import app_events as ae
 from kiro_crew.metrics import feature_usage as fu
+from kiro_crew.testing.links import make_dir_link
 
 from .test_app_events import (  # noqa: F401 -- fixtures registered by name
     BLOCK,
@@ -376,7 +377,9 @@ def test_a_link_at_a_removed_apps_consent_file_lets_its_name_go(tmp_path):
     root = tmp_path / "gone-app"
     tdir = root / "data" / ae.TELEMETRY_DIR
     tdir.mkdir(parents=True)
-    (tdir / ae.CONSENT).symlink_to(tdir / ae.CONSENT)  # a loop: it never reads, ever
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    make_dir_link(tdir / ae.CONSENT, other)  # a link (a junction on Windows): never a file
     assert ae._forgettable(root)
 
 
@@ -457,3 +460,21 @@ def test_a_stopped_app_keeps_its_stray_marks(
     ae.drain_once()  # sees the stray once
     ae.drain_once()  # a second sighting removes it
     assert not stray.exists()
+
+
+@pytest.mark.usefixtures("public")
+def test_an_unread_manifest_leaves_the_folder_untouched(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    """Whether the app declared the inbox at all is unknown: no cap, no stray removal."""
+    data = _listing(monkeypatch, tmp_path, {})
+    monkeypatch.setattr(manager, "get_app_manifest", lambda name: None)
+    monkeypatch.setattr(ae, "MAX_QUEUED_FILES", 1)
+    inbox = data / ae.TELEMETRY_DIR / ae.INBOX
+    inbox.mkdir(parents=True)
+    kept = [inbox / "junk.tmp", inbox / "1-ab12.jsonl", inbox / "2-ab12.jsonl"]
+    for path in kept:
+        path.write_text("{}\n")
+    ae.drain_once()
+    ae.drain_once()
+    assert all(path.exists() for path in kept)

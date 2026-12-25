@@ -1612,8 +1612,7 @@ def _consent_worker(generation: int) -> None:
             consent: Optional[bool] = _held_consent(full_cfg, _consent_enabled(full_cfg.telemetry))
             agent_key = _agent_key(full_cfg)
             endpoints_key = _endpoints_key(full_cfg.telemetry)
-            # Re-ask about export only when the live build had a destination to
-            # gate; a local-only host reads nothing extra here.
+            # Re-ask about export only when the live build had a destination to gate.
             if consent and _built_outbound is not None:
                 outbound = outbound_consented(full_cfg)
         except Exception as exc:
@@ -1640,8 +1639,9 @@ def _consent_worker(generation: int) -> None:
             # The harness only labels a live recorder; a disabled one has no
             # resource to relabel.
             harness_moved = bool(consent) and agent_key != _built_agent_key
-            # Same for the endpoint settings: a disabled one has no reader.
-            endpoints_moved = bool(consent) and endpoints_key != _built_endpoints_key
+            # Same for the endpoint settings: a disabled one has no reader, and a detach's
+            # cleared key is no move (the rebuild's own export key says where points go).
+            endpoints_moved = bool(consent) and _built_endpoints_key not in (None, endpoints_key)
             # Export permission moves on its own (see ``_built_outbound``).
             outbound_moved = (
                 outbound is not None and _built_outbound is not None and outbound != _built_outbound

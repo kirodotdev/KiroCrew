@@ -19768,10 +19768,14 @@ with its rows and consent untouched. The scan carries these results in memory
 private or unknown respectively. Other app metrics keep their install-record ids.
 `drain_once` skips duplicate listing names and any row whose own directory's record
 cannot be read or names something else: no drain, stop, consent write or listed inbox
-key. The install record is read again once each file is taken: an owner's disable or a
-record that does not read puts that file back uncounted with its last token kept (the next
-disabled listing runs `stop_app`); an update or a reinstall drops its rows not yet counted
-as `old_epoch`. A name that turns unknown between two holds of
+key. The install record and the app's `app.json` declaration are read again once each file
+is taken (`_install_of`): an owner's disable, a record or a manifest that does not read puts
+that file back uncounted with its last token kept (the next disabled listing runs
+`stop_app`); an update, a reinstall or a changed declaration (one version included) drops
+its rows not yet counted as `old_epoch`. A declaration that moved between the pass's
+manifest read and its install read tells and counts nothing that pass. An app whose
+`app.json` does not read is skipped whole: no hold, cap or delete in a folder whose
+declaration is unknown. A name that turns unknown between two holds of
 one file (a record or the catalog that did not read) stops counting, and the rows not
 counted go back: unknown is not a move. A recorder that cannot record while consent is on
 (rebuilding, no SDK, a failed start) is not a withdrawal: nothing is told or deleted.
@@ -19831,7 +19835,9 @@ applies that can move the snapshot (`note_config_write`, before it detaches; a w
 only where and how often metrics are kept, or the harness, cannot), a withdrawal or opt-in the consent worker
 applies (moved endpoints included), and an install whose snapshot differs (`note_built`)
 make it stale; a build that failed carries the snapshot a good one would, so a recovery
-keeps the epoch; the next pass
+keeps the epoch, and one that returned before reading its destinations (no metrics SDK)
+is unknown: nothing counts and the epoch is kept. A detach's cleared endpoint key is no
+endpoint move; the rebuild's own export key says where points go. The next pass
 issues a new epoch for the live recorder's snapshot (`refresh`) and deletes lines of any other
 epoch unread. So an off, an export opt-in or personal ids turned on, however briefly and
 however many changes came between two passes, starts a new epoch once the watcher or the
