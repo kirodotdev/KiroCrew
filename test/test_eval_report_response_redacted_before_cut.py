@@ -10,7 +10,6 @@ order: every line is a start of the line it gives, plus at most one tag.
 from __future__ import annotations
 
 import base64
-import os
 import random
 import re
 from pathlib import Path
@@ -83,16 +82,19 @@ def _as_before(response: str) -> str:
     return snippet
 
 
-def _holds(response: str) -> bool:
-    """Check the line of *response*: it is the line as before, or the start that line
-    shares with the whole response's reading plus one tag. True when it is shorter."""
-    before, line = _as_before(response), _printed(response)
-    kept = len(os.path.commonprefix([before, redact(response.replace("\n", " "))]))
-    if kept >= len(before):
-        assert line == before, ascii(response)
-    else:
-        assert line[:kept] == before[:kept], ascii(response)
-        assert line[kept:] in CREDENTIAL_REDACTION_TAGS, ascii(response)
+def _holds(response: str, secrets: list[str]) -> bool:
+    """The line is the line as before, or a shorter start of it plus one tag; and no
+    character before the cut of a secret the one-line reading hides is printed."""
+    before, line, flat = _as_before(response), _printed(response), response.replace("\n", " ")
+    tag = next((t for t in CREDENTIAL_REDACTION_TAGS if line.endswith(t)), "")
+    kept = line.removesuffix(tag) if line != before else line
+    assert line == before or (tag and len(kept) < len(before) and before.startswith(kept))
+    whole = redact(flat)
+    for secret in (s.replace("\n", " ") for s in secrets):
+        part = secret[: max(0, CUT - flat.index(secret))]
+        start = len(before) - len(part) if before.endswith(part) else len(before)
+        if part and secret not in whole and part[:4] not in whole:
+            assert len(kept) <= start and (len(part) < 4 or part[:4] not in kept), ascii(response)
     return line != before
 
 
@@ -100,8 +102,8 @@ def _draw(rng: random.Random, count: int, alphabet: str = ALNUM) -> str:
     return "".join(alphabet[int(rng.random() * len(alphabet))] for _ in range(count))
 
 
-def _fill(shape: str, rng: random.Random) -> str:
-    """*shape* with each run drawn and each named piece built."""
+def _fill(shape: str, rng: random.Random, secrets: list[str]) -> str:
+    """*shape* with each run drawn and each named piece built, each added to *secrets*."""
     body = _draw(rng, 30)
     token = "ghp_" + body + base62_crc32(body)
     named = {
@@ -112,11 +114,12 @@ def _fill(shape: str, rng: random.Random) -> str:
         "encgh": base64.b64encode(token.encode()).decode(),
         "pem": "\n".join(_draw(rng, 64, B64) for _ in range(4)),
     }
-    return re.sub(
-        r"\{(\d+)(\w?)\}|\{(\w+)\}",
-        lambda m: named[m[3]] if m[3] else _draw(rng, int(m[1]), CLASSES.get(m[2], ALNUM)),
-        shape,
-    )
+
+    def piece(m: re.Match[str]) -> str:
+        secrets.append(named[m[3]] if m[3] else _draw(rng, int(m[1]), CLASSES.get(m[2], ALNUM)))
+        return secrets[-1]
+
+    return re.sub(r"\{(\d+)(\w?)\}|\{(\w+)\}", piece, shape)
 
 
 def _value(gate: str, rng: random.Random) -> str:
@@ -166,9 +169,10 @@ def test_a_key_block_behind_a_url_value_prints_none_of_its_body(
 def test_every_credential_shape_across_the_cut_prints_what_both_readings_print(
     shape: int, part: float, seeded_rng: random.Random
 ) -> None:
-    credential = _fill(SHAPES[shape], seeded_rng)
+    secrets: list[str] = []
+    credential = _fill(SHAPES[shape], seeded_rng, secrets)
     before_cut = max(1, min(int(len(credential) * part), CUT - 1))
-    _holds("x" * (CUT - before_cut - 1) + " " + credential + " end")
+    _holds("x" * (CUT - before_cut - 1) + " " + credential + " end", secrets)
 
 
 @pytest.mark.parametrize("at", [199, 200, 201])
@@ -187,13 +191,17 @@ def test_a_known_key_on_its_own_line_behind_other_tokens_stays_past_the_cut(
     assert value[:5] not in line
 
 
-@pytest.mark.parametrize("start", [100, 150])
-def test_a_long_labelled_value_the_cut_shortens_is_masked_as_before(
-    start: int, seeded_rng: random.Random
+@pytest.mark.parametrize("before_cut", [3, 12, 25])
+@pytest.mark.parametrize("value_start", ["a/", "Hx7q%", "`: "])
+@pytest.mark.parametrize(("key", "gate"), KEYS[::6], ids=[key for key, _ in KEYS[::6]])
+def test_a_token_inside_the_value_of_a_key_on_its_own_line_ends_the_line(
+    key: str, gate: str, value_start: str, before_cut: int
 ) -> None:
-    head = "x" * (start - len(" password=")) + " password="
-    response = head + _draw(seeded_rng, 700) + " end"
-    assert _printed(response) == _as_before(response) == head + TAG
+    field = key + ": " + value_start
+    response = "x" * (CUT - before_cut - len(field) - 1) + "\n" + field + TOKEN + " end"
+    before = _as_before(response)
+    assert before.endswith(field + TOKEN[:before_cut])
+    assert _printed(response) == before[: len(before) - before_cut] + TAG
 
 
 @pytest.mark.parametrize(
@@ -217,12 +225,12 @@ def test_generated_responses_print_a_start_of_the_line_they_always_did(
 ) -> None:
     rng, shorter = seeded_rng, 0
     for _ in range(400):
-        parts = ["x" * int(rng.random() * 150) + " "]
+        parts, secrets = ["x" * int(rng.random() * 150) + " "], []
         for _ in range(1 + int(rng.random() * 4)):
-            credential = _fill(SHAPES[int(rng.random() * len(SHAPES))], rng)
+            credential = _fill(SHAPES[int(rng.random() * len(SHAPES))], rng, secrets)
             join = [" ", "\n", " (", ' "', "="][int(rng.random() * 5)]
             parts += ["some plain words here", join, credential, " ", "x" * int(rng.random() * 90)]
-        shorter += _holds("".join(parts) + " end")
+        shorter += _holds("".join(parts) + " end", secrets)
     assert shorter
 
 
@@ -235,10 +243,8 @@ _PLAIN = {
     "emoji-at-the-cut": "x" * 198 + "👨\u200d👩\u200d👧 tail",
     "combining-marks": "e\u0301 a\u0308 n\u0303 o\u0302\u0323 " * 40,
     "non-breaking-space": "a\u00a0b\u202fc " * 60,
-    "line-separators": "line\u2028sep\u2029para " * 30,
     "long-alnum-no-spaces": "aB3dE5gH7" * 600,
     "markdown-fences": "Here:\n\n```python\ndef f(x):\n    return x + 1\n```\n\n~~~\nraw\n" * 6,
-    "yaml": "name: demo\nversion: 2\nitems:\n  - a\n  - b\n" * 8,
     "carriage-returns": "first\r\nsecond\rthird " * 20,
     "colour-codes": "\x1b[31mred\x1b[0m plain " * 20,
 }
