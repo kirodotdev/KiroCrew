@@ -11320,7 +11320,8 @@
         "outcome_kept": "已保留。现在这就是正式页面。",
         "outcome_discarded": "已丢弃。正式页面没有变化。",
         "outcome_closed": "预览已结束。现在这就是正式页面。",
-        "outcome_undo": "想撤销，就让 {{name}} 恢复之前的仪表板。"
+        "outcome_undo": "想撤销，就让 {{name}} 恢复之前的仪表板。",
+        "outcome_refresh_failed": "重启 {{productName}}，以完成清理这个页面的旧刷新任务。"
       },
       "browserLiveStage": {
         "stage_load_failed": "无法加载代理浏览器视图。请检查与网关的连接，然后重试。",

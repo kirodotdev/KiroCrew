@@ -117,7 +117,7 @@ def _page_in_force(slug: str) -> tuple[dict[str, Any], str, int]:
         package_slug, version, content = _older_page(slug)
     else:
         raise _NoPage(NOT_COMPOSED)
-    package = _dashboard.parse_package(_dashboard.canonical_package_content(content))
+    package = _dashboard.parse_package(content)
     if package.get("bound_to") != f"crewmate:{slug}":
         raise _NoPage("the page in force is not bound to you, so it is not drawn")
     return package, package_slug, version
