@@ -58,6 +58,7 @@ from kiro_crew.dashboard import goal_reminder, mate_welcome
 from kiro_crew.dashboard.handlers import guide as guide_routes
 from kiro_crew.dashboard.handlers import member_goals as goal_routes
 from kiro_crew.dashboard.handlers import member_self as self_routes
+from kiro_crew.testing.links import make_dir_link
 
 # ── the record ──
 
@@ -200,9 +201,9 @@ def test_a_symlinked_goal_directory_never_redirects_the_gateways_write(
             child.rename(home / f"moved-{child.name}")
         records.rmdir()
         (sealed / member_goals.GOALS_DIR_NAME).mkdir()
-        records.symlink_to(sealed, target_is_directory=True)
+        make_dir_link(records, sealed)
     else:
-        (records / member_goals.GOALS_DIR_NAME).symlink_to(sealed, target_is_directory=True)
+        make_dir_link(records / member_goals.GOALS_DIR_NAME, sealed)
     with pytest.raises(member_goals.GoalsUnreadable):
         member_goals.set_goal(slug, ORDINARY, "Ship it", by="user")
     with pytest.raises(member_goals.GoalsUnreadable):
@@ -841,7 +842,7 @@ def test_hidden_turn_language_reads_the_configured_dashboard_language(
     ("change", "outcome"),
     [
         ("turn", "skipped: the Bot is busy"),
-        ("queue", "skipped: the Bot is busy"),
+        ("queue", "skipped: the Bot's queued messages wait to run"),
         ("reopen", "skipped: the Bot's thread is not open"),
     ],
     ids=["a-turn-started", "a-message-queued", "the-thread-was-reopened"],
@@ -1568,6 +1569,8 @@ def test_the_daily_reminder_asks_for_a_page_only_while_there_is_none(
 
     _floor_monkeypatch.setattr(dashboard_agentic, "bound_package", _bound)
     _floor_monkeypatch.setattr(dashboard_agentic, "tab_shows_suggestions", lambda _s: True)
+    # The out-of-date line reads the page too; test_dashboard_stale_fields.py owns it.
+    _floor_monkeypatch.setattr(dashboard_agentic, "stale_fields_enabled", lambda: False)
 
     class Job:
         managed_by = goal_reminder.managed_key(slug)
@@ -1751,3 +1754,20 @@ def test_a_hidden_turn_may_raise_a_card_only_for_servers_the_gateway_runs(
     ):
         status, body = _call(state, PROPOSE, ask(draft), slot.key)
         assert (status, body["code"]) == (403, "not_user_turn"), draft
+
+
+def test_a_report_recorded_after_a_backward_clock_step_lists_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The reports list sorts by ``at`` and pages after a slug, so a pointer stamped
+    # before one a client holds would never be listed.
+    slug = _slug(ORDINARY)
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(member_goals, "_now", lambda: now[0])
+    member_goals.record_report(slug, ORDINARY, kind="weekly", artifact="first", title="One")
+    now[0] -= 3600
+    member_goals.record_report(slug, ORDINARY, kind="weekly", artifact="second", title="Two")
+    reports = member_goals.read_goals(slug, ORDINARY)["reports"]
+    ordered = sorted(reports, key=lambda r: float(r["at"]))
+    assert [r["slug"] for r in ordered] == ["first", "second"]
+    assert float(ordered[1]["at"]) > float(ordered[0]["at"])

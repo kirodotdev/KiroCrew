@@ -261,6 +261,18 @@ def _tail_cut(text: str, over: int) -> int | None:
     return None
 
 
+_SENTINEL_RES = (re.compile(re.escape(_SENTINEL)), re.compile(re.escape(_REFUSAL_SENTINEL)))
+
+
+def _sentinel_spans(text: str, patterns: tuple[re.Pattern[str], ...]) -> list[tuple[int, int]]:
+    """Spans of *patterns* in *text* read without control and format characters."""
+    # Imported here: the MCP servers import this module to list their tools, and
+    # the marker tables stay out of that import budget.
+    from kiro_crew.context_assembly.markers import _marker_spans
+
+    return _marker_spans(text, patterns, drop_controls=True)
+
+
 def neutralize_markers(text: str) -> str:
     """Defang any directive/refusal sentinel bytes in *text*.
 
@@ -277,10 +289,14 @@ def neutralize_markers(text: str) -> str:
     applied centrally to every tool result: doing that would defang the genuine
     marker too. Substitution rather than deletion so the operator reading a
     transcript still sees that something marker-shaped was submitted.
+
+    A sentinel is found on the view the shared marker scrubs read, without control
+    and format characters: the MCP reply sanitizer deletes those after this runs,
+    so a sentinel split by one would otherwise come back whole in the answer.
     """
-    for sentinel in (_SENTINEL, _REFUSAL_SENTINEL):
-        text = text.replace(sentinel, _DEFANGED)
-    return text
+    from kiro_crew.context_assembly.markers import _apply_marker_spans
+
+    return _apply_marker_spans(text, _sentinel_spans(text, _SENTINEL_RES), _DEFANGED)
 
 
 def tag_refusal(text: str) -> str:
@@ -522,6 +538,10 @@ def refuse_if_markerless(tool_name: str, text: str) -> str:
             return text
         # Marker-shaped but unvouched: this process did not emit it, so it came
         # in as content. Defang, then treat it as the decline it really is.
+        text = neutralize_markers(text)
+    elif _sentinel_spans(text, _SENTINEL_RES[:1]):
+        # A sentinel split by a character the reply sanitizer deletes: it reads
+        # whole once the answer is framed, so it is defanged the same way.
         text = neutralize_markers(text)
     return tag_refusal(text)
 

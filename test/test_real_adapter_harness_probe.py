@@ -503,19 +503,74 @@ def test_a_resumed_claude_chat_behind_such_a_launcher_loads_its_session(tmp_path
     assert sum(1 for a in starts if _settings_over_stdin(a)) <= 2, starts
 
 
-def test_the_codex_session_waits_for_every_mcp_server_before_its_turn(monkeypatch, tmp_path):
-    """The probe's mount wait sees only the probe servers, so codex's own
-    startup wait is what keeps a slow kirocrew-core's tools on the measured request.
-    The driver asks for it on top of whatever meta the client already sends."""
+def _load_drive(monkeypatch, tmp_path, backend: str):
+    """``drive.py`` as a module, with the argv and home its own process would have."""
     import importlib.util
-    from types import SimpleNamespace
 
-    monkeypatch.setattr(sys, "argv", ["drive.py", "codex", str(tmp_path)])
+    monkeypatch.setattr(sys, "argv", ["drive.py", backend, str(tmp_path)])
     monkeypatch.setattr(sys, "path", list(sys.path))  # drive.py prepends its own dir
     monkeypatch.setenv("HOME", str(tmp_path))
     spec = importlib.util.spec_from_file_location("probe_drive", PROBE_DIR / "drive.py")
     drive = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(drive)
+    return drive
+
+
+def test_a_start_that_stalls_once_reaches_crews_own_retry(monkeypatch, tmp_path):
+    """Crew's client starts a fresh process when a harness never answers. No timer of
+    the driver's may end the run before that, or one stalled start fails every check
+    that reads the run. The loop's clock is moved, so no real time passes."""
+    import asyncio
+    import inspect
+
+    import kiro_crew.acp.client as client_mod
+    from kiro_crew.acp.client_timeouts import _INIT_TIMEOUT
+    from kiro_crew.acp.transport_errors import AcpTimeoutError
+
+    drive = _load_drive(monkeypatch, tmp_path, "goose")
+    monkeypatch.setattr(drive, "TOOLLESS", True)  # no probe servers to wait for
+    monkeypatch.setenv("PROBE_NO_TURN", "1")
+    client = client_mod.AcpClient(work_dir=tmp_path, acp_backend="goose")
+    loop = asyncio.new_event_loop()
+    real_time, skipped, starts = loop.time, [], []
+
+    async def spawn():
+        starts.append("spawn")
+
+    async def initialize():
+        # Each start spends the client's whole window; only the first is a stall.
+        skipped.append(_INIT_TIMEOUT)
+        for _ in range(3):  # loop passes in which an expired timer would cancel this
+            await asyncio.sleep(0)
+        if len(starts) == 1:
+            raise AcpTimeoutError(message="ACP session/new timed out")
+
+    async def nothing():
+        return None
+
+    monkeypatch.setattr(loop, "time", lambda: real_time() + sum(skipped))
+    monkeypatch.setattr(client, "_spawn", spawn)
+    monkeypatch.setattr(client, "_initialize_session", initialize)
+    for name in ("_snapshot_process_tree", "_cleanup_failed_live_spawn", "shutdown"):
+        monkeypatch.setattr(client, name, nothing)
+    monkeypatch.setattr(client_mod, "AcpClient", lambda **_kwargs: client)
+    try:
+        assert loop.run_until_complete(drive.drive_client()) == {}
+    finally:
+        loop.close()
+
+    assert starts == ["spawn", "spawn"]
+    # The run's lost-run ceiling leaves room for both windows.
+    assert inspect.signature(_run).parameters["run_s"].default > sum(skipped)
+
+
+def test_the_codex_session_waits_for_every_mcp_server_before_its_turn(monkeypatch, tmp_path):
+    """The probe's mount wait sees only the probe servers, so codex's own
+    startup wait is what keeps a slow kirocrew-core's tools on the measured request.
+    The driver asks for it on top of whatever meta the client already sends."""
+    from types import SimpleNamespace
+
+    drive = _load_drive(monkeypatch, tmp_path, "codex")
 
     calls = []
 

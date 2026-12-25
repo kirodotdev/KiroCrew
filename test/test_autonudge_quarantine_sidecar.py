@@ -372,9 +372,9 @@ class TestTheQuarantineSidecarIsWrittenSafely:
             events.append(f"fsync_dir:{Path(path).name}")
             return real_fsync_dir(path, **kwargs)
 
-        def _record_replace(src, dst):
+        def _record_replace(src, dst, **kwargs):
             events.append(f"replace:{Path(dst).name}")
-            return real_replace(src, dst)
+            return real_replace(src, dst, **kwargs)
 
         monkeypatch.setattr(_an, "fsync_dir", _record_fsync)
         monkeypatch.setattr(_an, "replace_with_retry", _record_replace)
@@ -609,9 +609,9 @@ class TestTheQuarantineSidecarIsWrittenSafely:
             events.append(f"fsync_dir:{Path(path).name}")
             return real_fsync_dir(path, **kwargs)
 
-        def _record_replace(src, dst):
+        def _record_replace(src, dst, **kwargs):
             events.append(f"replace:{Path(dst).name}")
-            return real_replace(src, dst)
+            return real_replace(src, dst, **kwargs)
 
         monkeypatch.setattr(_an, "fsync_dir", _record_fsync)
         monkeypatch.setattr(_an, "replace_with_retry", _record_replace)

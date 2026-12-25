@@ -7,9 +7,6 @@ only where the record's backend has it (``agent_sdk.background_tasks.BACKEND_ACT
 Output lines pass the tool-output redactor and fail closed. The output read is a
 proxied poll of KAS's ``_kiro/job/output``, capped per slot (:data:`_OUTPUT_RATE`).
 
-While the ``kas_background_jobs`` Feature Preview is off, the list says
-``enabled: false`` with no task, and every action answers 409.
-
 Contract: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 """
 
@@ -113,8 +110,6 @@ async def _gets_jobs(request: web.Request, slot: Any) -> tuple[bool, web.Respons
     from kiro_crew.dashboard.chat_handlers import slot_not_found
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    if not bt.preview_on():
-        return False, None
     key = effective_session_key(slot)
     gets = await asyncio.to_thread(bt.chat_gets_jobs, key, getattr(slot, "agent", "") or "")
     state = request.app["state"]
@@ -133,8 +128,6 @@ def _availability(
     *gets_jobs* is :func:`_gets_jobs`, read by the caller before this runs on the loop.
     """
     session_id, backend = bt.provider_session(provider)
-    if not bt.preview_on():
-        return False, None, backend or None, session_id
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     # A chat whose session start stated jobs on is one they are for: a Bot's thread
@@ -149,7 +142,7 @@ def _availability(
         return False, _UNAVAILABLE_FLOOR, backend, session_id
     if backend == bt.BACKEND_KAS and not bt.provider_jobs_on(provider):
         # The session's own start decided it (``acp.kas_background_jobs``), not the
-        # preview's value now: a chat started with jobs off keeps them off.
+        # config now: a chat started with jobs off keeps them off.
         return False, _UNAVAILABLE_SESSION, backend, session_id
     if backend not in bt.BACKEND_ACTIONS:
         return False, None, backend or None, session_id
@@ -174,26 +167,25 @@ async def api_background_tasks(request: web.Request) -> web.Response:
     tasks = [t.to_wire(slot.key) for t in bt.STORE.tasks(session_id)] if enabled else []
     listed = enabled
     omitted = 0
-    if bt.preview_on():
-        # The jobs a gateway stop interrupted: no session of this process holds them,
-        # so they are listed (ended, ``outcome_unknown``) whatever the chat runs now.
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    # The jobs a gateway stop interrupted: no session of this process holds them,
+    # so they are listed (ended, ``outcome_unknown``) whatever the chat runs now.
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-        shown = {t["id"] for t in tasks}
-        key = effective_session_key(slot)
-        # Their engine is gone, so nothing can stop them or read their output.
-        tasks += [
-            {**t.to_wire(slot.key), "can_cancel": False, "can_read_output": False}
-            for t in bt.STORE.interrupted(key)
-            if t.id not in shown
-        ]
-        # How many more of them the kept bound left out (the chat's restart notice
-        # counts them all).
-        omitted = bt.STORE.interrupted_omitted(key)
-        # The dashboard drops the whole list while ``enabled`` is false, so a chat
-        # with interrupted rows lists them before its next session; ``actions``
-        # stays the live session's, so nothing can act on them.
-        listed = listed or bool(tasks)
+    shown = {t["id"] for t in tasks}
+    key = effective_session_key(slot)
+    # Their engine is gone, so nothing can stop them or read their output.
+    tasks += [
+        {**t.to_wire(slot.key), "can_cancel": False, "can_read_output": False}
+        for t in bt.STORE.interrupted(key)
+        if t.id not in shown
+    ]
+    # How many more of them the kept bound left out (the chat's restart notice
+    # counts them all).
+    omitted = bt.STORE.interrupted_omitted(key)
+    # The dashboard drops the whole list while ``enabled`` is false, so a chat
+    # with interrupted rows lists them before its next session; ``actions``
+    # stays the live session's, so nothing can act on them.
+    listed = listed or bool(tasks)
     return web.json_response(
         {
             "slot": slot.key,

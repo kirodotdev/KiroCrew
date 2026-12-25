@@ -186,6 +186,8 @@ def bot_sender_views(ids: list[str], entry_owner: str = "") -> list[dict[str, st
     _, saved = shared_access._settings(cfg)
     views: list[dict[str, str]] = []
     for user_id in ids:
+        if user_id == "*":
+            continue  # everyone in the Bot's channels: no one person's row
         key = people.person_key(people.CHANNEL_SLACK, user_id)
         person = people.resolve(cfg, key)
         given = person or people.resolve(_listed_view(saved + [user_id]), key)

@@ -41,14 +41,12 @@ def _typed_turn_ran_it_unbound():
 
 
 def _jobs_on(monkeypatch: pytest.MonkeyPatch, on: bool = True) -> None:
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: on)
-    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: on)
+    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: on)
     monkeypatch.setattr(bt, "_SLACK_BINDINGS", {})
     bt.note_slack_binding(_KEY, bound=False)  # the typed turn ran it with no Bot binding
 
 
-def test_a_native_slack_thread_gets_jobs_with_the_preview_on(monkeypatch):
+def test_a_native_slack_thread_gets_jobs(monkeypatch):
     _jobs_on(monkeypatch)
     assert jobs.session_gets_jobs(_KEY, "default", _CAPS) is True
     assert bt.jobs_need_cold_start(_KEY, "default") is True
@@ -76,14 +74,14 @@ def test_a_slack_key_that_is_not_a_native_thread_stays_off(monkeypatch, key, age
     assert jobs.session_gets_jobs(key, agent, _CAPS) is False
 
 
-def test_with_the_preview_off_a_native_slack_thread_states_jobs_off(monkeypatch):
+def test_with_started_turns_off_a_native_slack_thread_states_jobs_off(monkeypatch):
     _jobs_on(monkeypatch, on=False)
     assert jobs.session_gets_jobs(_KEY, "default", _CAPS) is False
     assert bt.jobs_need_cold_start(_KEY, "default") is False
     assert jobs.jobs_settings(False) == {"universalBackgroundTool": {"enabled": False}}
 
 
-def test_with_the_preview_off_a_typed_turn_registers_no_wake_watch(monkeypatch):
+def test_a_session_started_with_jobs_off_registers_no_wake_watch(monkeypatch):
     registered: list[Any] = []
     import kiro_crew.agent_sdk as sdk
 

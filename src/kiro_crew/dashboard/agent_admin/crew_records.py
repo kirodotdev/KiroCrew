@@ -246,8 +246,10 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
             # What Inherited gives, pinned or not, so the picker can always say it.
             "inherited_harness": inherited.harness,
             # Where Inherited comes from: the legacy agent.member_acp_backend, the
-            # Settings harness, KAS because Crew bots cannot run on that one, or
-            # KAS because it cannot apply this Crew bot's worker tool limits.
+            # Settings harness, KAS because Crew bots cannot run on that one (where a
+            # policy denies KAS, the harness a Bot pin lands on, or the gate's own
+            # landing when no selectable harness carries a Bot), or KAS because it
+            # cannot apply this Crew bot's worker tool limits.
             "inherited_source": inherited.source,
             "settings_harness": inherited.settings_harness,
             # The picker's choices: what a save accepts, bar a harness this host's

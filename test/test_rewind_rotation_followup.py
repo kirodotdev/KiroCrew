@@ -1,8 +1,8 @@
 """Edits of a dashboard chat a rotation can reach: headerless files and rebound tabs.
 
 A rotation of a transcript with no metadata line writes one carrying the advanced
-``rotation_generation``, so a truncating save pinned at generation 0 sees it and the
-edit does not refuse such a file up front. A refused save whose tab now points at
+``rotation_generation``, so a truncating save pinned at generation 0 sees it. The new
+line counts against the rotation's byte budget. A refused save whose tab now points at
 another transcript answers the route's rebound code, whatever that transcript holds.
 """
 
@@ -30,16 +30,6 @@ def _no_agent_run(_floor_monkeypatch):
     )
 
 
-def _strip_header(log, key) -> None:
-    """Make *key*'s transcript a legacy one: its rows with no metadata line."""
-    path = log._path(key)
-    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    assert '"_type"' in lines[0]
-    path.write_text("".join(lines[1:]), encoding="utf-8")
-    log._invalidate_cache(key)
-    assert log.get_metadata(key) == {}
-
-
 def test_a_rotation_of_a_headerless_file_advances_its_generation(tmp_path, monkeypatch):
     """The rotation writes a metadata line: generation 1, marker 0, the kept rows after it."""
     import kiro_crew.history as history
@@ -64,35 +54,25 @@ def test_a_rotation_of_a_headerless_file_advances_its_generation(tmp_path, monke
     assert len(log.read_messages(key)) == 200
 
 
-@pytest.mark.asyncio
-async def test_a_rewind_that_keeps_sub_agents_swaps_on_a_headerless_transcript(
-    tmp_path, monkeypatch
-):
-    """A file with no metadata line far from its budget is edited on the live process."""
+def test_a_headerless_rotation_counts_its_metadata_line_in_the_budget(tmp_path, monkeypatch):
+    """Two rows that fill the budget leave room for one once the line is added."""
     import kiro_crew.history as history
+    from kiro_crew.history import ConversationLog
 
-    state, slot, key = await _open_chat_at_the_cap(tmp_path, monkeypatch, turns=150)
-    held = next(m for m in slot.messages if m.get("content") == "question 149")
-    log = state.conversation_log
-    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", log._path(key).stat().st_size * 100)
-    _strip_header(log, key)
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.chat_utils_completion.subagents_attached_async",
-        AsyncMock(return_value=True),
-    )
-    state.sessions.swap_conversation = AsyncMock(return_value="swapped")
-    state.sessions.discard_conversation = AsyncMock(return_value=True)
-    state.sessions.aflush = AsyncMock()
-    async with TestClient(TestServer(_make_app(state))) as client:
-        resp = await client.post(
-            "/api/chat/slots/s1/rewind", json={"ts": held["ts"], "content": "edited"}
-        )
-        body = await resp.json()
-    assert resp.status == 200, body
-    state.sessions.swap_conversation.assert_awaited_once()
-    state.sessions.discard_conversation.assert_not_awaited()
-    assert "edited" in _corpus(state, key)
-    assert "question 149" not in _corpus(state, key)
+    log = ConversationLog(base_dir=tmp_path)
+    key = "dashboard:legacy"
+    path = log._path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = json.dumps({"role": "user", "content": "x" * 400, "ts": "2026-05-21T16:00:00Z"})
+    path.write_text((row + "\n") * 3, encoding="utf-8")
+    log.append(key, "assistant", "y" * 400)
+    last_two = sum(len(line) for line in path.read_bytes().splitlines(keepends=True)[-2:])
+    path.write_text((row + "\n") * 3, encoding="utf-8")
+    log._invalidate_cache(key)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", last_two + 1)
+    log.append(key, "assistant", "y" * 400)
+    assert path.stat().st_size <= last_two + 1
+    assert len(log.read_messages(key)) == 1
 
 
 @pytest.mark.asyncio

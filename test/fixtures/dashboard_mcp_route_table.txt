@@ -60,6 +60,11 @@ POST /api/slack/permissions api_slack_permissions
 POST /api/pinned-memory api_pinned_memory
 POST /api/memory/rate api_memory_rate
 POST /api/crew-api/turn-result api_crew_api_turn_result
+HEAD /api/desktop-agent-sessions/overview api_desktop_agent_sessions_overview
+GET /api/desktop-agent-sessions/overview api_desktop_agent_sessions_overview
+HEAD /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
+GET /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
+POST /api/desktop-agent-sessions/open api_desktop_agent_open_in_app
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action

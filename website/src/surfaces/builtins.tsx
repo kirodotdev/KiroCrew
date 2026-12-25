@@ -7,7 +7,7 @@
  * Order in this file = order in the rail (within each group). Add new
  * built-in surfaces here; do not add hardcoded badge logic to `App.tsx`.
  */
-import { MessageSquare, Bell, Component, CalendarDays, Settings, Compass, Webhook, BookOpen, Library, MessageSquareText, Workflow, ScrollText, Bot, Server } from 'lucide-react'
+import { MessageSquare, Bell, Component, CalendarDays, Settings, Compass, Webhook, BookOpen, Library, MessageSquareText, Workflow, ScrollText, Bot, Server, Zap } from 'lucide-react'
 import type { ReactElement } from 'react'
 import { createSelector } from '@reduxjs/toolkit'
 import AppIcon from '../components/AppIcon'
@@ -212,6 +212,7 @@ const CAPABILITY_SUB_ITEM_ICONS: Record<string, ReactElement> = {
   steering: <ScrollText size={16} />,
   hooks: <Webhook size={16} />,
   workflows: <Workflow size={16} />,
+  automations: <Zap size={16} />,
 }
 
 for (const s of CAPABILITY_SUB_ITEM_NAV) {

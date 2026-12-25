@@ -1028,6 +1028,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _display_transport,
         _encoding_reason,
         _mcp_names_from_file,
+        _rebuild_merged_spec,
         _server_from_spec,
         configured_mcp_aliases,
     )
@@ -1076,6 +1077,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_discovery_probe_state import (  # noqa: F401
         _ISO_DATE,
         _LOCAL_PROBE_TIMEOUT_FACTOR,
+        _MAX_TOOL_PAGES,
+        _MAX_TOOL_PAGES_CHARS,
         _NODE_PROGRAMS,
         _PROBE_ERROR_MAX_CHARS,
         _PROBE_TEARDOWN_WAIT_SECS,
@@ -1100,6 +1103,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _warn_unresolvable_once,
         cached_probe_is_current,
         downgrade_protocol_version,
+        list_every_page,
+        listed_tool_names,
         negotiated_protocol_version,
         probe_metadata,
         reset_unresolvable_warnings,
@@ -1114,7 +1119,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_bearer_challenge,
         _needs_authorization,
         _probe_remote,
+        _read_crew_custody,
         _read_jsonrpc_response,
+        _record_crew_custody,
         _record_grant_presence,
         _redirect_error,
         _runtime_grant_present,
@@ -1137,6 +1144,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mcp_json_paths,
         _mcp_sources,
         _scope_priority,
+        crew_grant_refused,
         redact_mcp_error,
         redact_mcp_headers,
     )

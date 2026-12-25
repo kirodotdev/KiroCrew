@@ -110,11 +110,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _canonical_candidate,
         _existing_binary_digest,
         _identity_probe_env,
-        _installer_lacks_unzip,
         _is_runnable_executable,
         _probe_env,
         _probe_filesystem_state,
         _register_operator_override_attestation,
+        installer_lacks_tool,
         register_process_start_override_attestation,
         snapshot_trusted_acp_executable,
     )

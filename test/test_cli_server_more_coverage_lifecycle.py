@@ -29,6 +29,7 @@ from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.service import linux as svc_linux
 from kiro_crew.service import macos as svc_macos
 from kiro_crew.service.common import Platform, RestartReport
+from kiro_crew.usage_limit_dev_fakes import ENV_FAKE_USAGE_FILE
 
 # --------------------------------------------------------------------------
 # _stop
@@ -172,7 +173,7 @@ class TestStopLockHolderFallback:
         monkeypatch.setattr(cli_server.service_controller, "stop_service", lambda: False)
         monkeypatch.setattr(platform_compat, "find_listening_pids", lambda port: [])
         monkeypatch.setattr(platform_compat, "listening_pid_tool_available", lambda: True)
-        monkeypatch.setattr(cli_server, "_report_authenticated_shutdown", lambda port: False)
+        monkeypatch.setattr(cli_server, "_report_authenticated_shutdown", lambda port, **_kw: False)
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(cli_server, "_pid_exited", lambda pid: True)
         # flake-ok: pre-existing time.sleep stub moved verbatim; the stop path's exit poll returns at once and no test waits on real time
@@ -353,7 +354,7 @@ class TestRestartIndeterminateLock:
         monkeypatch.setattr(cli_server.service_controller, "installed_unit_path", lambda: None)
         monkeypatch.setattr(platform_compat, "find_listening_pids", lambda port: [])
         monkeypatch.setattr(platform_compat, "listening_pid_tool_available", lambda: True)
-        monkeypatch.setattr(cli_server, "_report_authenticated_shutdown", lambda port: False)
+        monkeypatch.setattr(cli_server, "_report_authenticated_shutdown", lambda port, **_kw: False)
         monkeypatch.setattr(cli_server.run_marker, "read_pid", lambda port: None)
         lock_path = Path("/var/lib/kirocrew/gateway.lock")
 
@@ -394,7 +395,7 @@ class TestStopOnWindows:
         # flake-ok: pre-existing time.sleep stub moved verbatim; the stop path's exit poll returns at once and no test waits on real time
         # nosemgrep: kirocrew.test-stdlib-clock-rebound -- pre-existing time.sleep stub moved verbatim so the stop path's exit poll returns at once
         monkeypatch.setattr("time.sleep", lambda s: None)
-        monkeypatch.setattr(cli_server, "_request_gateway_shutdown", lambda port: False)
+        monkeypatch.setattr(cli_server, "_request_gateway_shutdown", lambda port, **_kw: False)
 
     def test_tree_kill_reports_terminated(self, monkeypatch, sel_rec, capsys) -> None:
         seen: list[int] = []
@@ -751,24 +752,29 @@ class TestLogsCmdSystemd:
         assert exc.value.file == "journalctl"
         assert "sudo" not in exc.value.argv
 
-    def test_a_notice_with_the_access_hint_is_execed_as_the_base_did(
-        self, monkeypatch, sel_rec, fake_execvp
+    @pytest.mark.parametrize("tty", [True, False], ids=["tty", "no-tty"])
+    def test_a_journal_saying_no_entries_takes_the_sudo_rung(
+        self, monkeypatch, sel_rec, fake_execvp, capsys, tty
     ) -> None:
-        """The base pin, kept: the sudo rung is for a probe that printed NOTHING.
-        A probe that printed `-- No entries --` (with journalctl's access hint
-        on stderr) is exec'd unprivileged and shows that notice plus the hint,
-        which is what the base showed such a user; the hint is not read."""
-        hint = "Hint: You are currently not seeing messages from other users and the system.\n"
-        monkeypatch.setattr(
-            subprocess,
-            "run",
-            lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "-- No entries --\n", hint),
-        )
-        monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: True))
-        with pytest.raises(_ExecCalled) as exc:
+        """An operator outside the journal groups: unless asked quietly, journalctl
+        answers `-- No entries --` on STDOUT with exit 0 (systemd 252), which is
+        not a row. It must reach sudo, or the group advice without a TTY."""
+
+        def journalctl(argv, *a, **k):
+            quiet = "--quiet" in argv or "-q" in argv
+            return subprocess.CompletedProcess(argv, 0, "" if quiet else "-- No entries --\n", "")
+
+        monkeypatch.setattr(subprocess, "run", journalctl)
+        monkeypatch.setattr(svc_linux, "user_unit_installed", lambda: False)
+        monkeypatch.setattr(svc_linux, "user_unit_active", lambda: False)
+        monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: tty))
+        with pytest.raises(_ExecCalled if tty else SystemExit) as exc:
             cli_server._logs_cmd(argparse.Namespace(follow=False, lines=3))
-        assert exc.value.file == "journalctl"
-        assert "sudo" not in exc.value.argv
+        if tty:
+            assert exc.value.argv[:2] == ["sudo", "journalctl"]
+        else:
+            assert exc.value.code == 1
+            assert "systemd-journal" in capsys.readouterr().err
 
     def test_missing_unit_falls_through_to_the_plain_log_file(
         self, monkeypatch, tmp_path, sel_rec, fake_execvp
@@ -778,16 +784,16 @@ class TestLogsCmdSystemd:
         log.write_text("hi\n", encoding="utf-8", newline="\n")
         monkeypatch.setattr(cli_server, "config_dir", lambda: tmp_path)
 
-        def only_the_user_scope_query(argv, *a, **k):
-            # No system unit: the one spawn allowed is the user-scope
-            # `systemctl --user show` that asks whether THAT scope has the unit
-            # (answer: no). journalctl must not be probed without an installed
-            # unit in either scope.
-            if list(argv)[:3] == ["systemctl", "--user", "show"]:
+        def only_the_scope_queries(argv, *a, **k):
+            # No unit: the only spawns allowed are the `systemctl show` reads
+            # that ask whether a scope has the unit (answer: no). journalctl
+            # must not be probed without a unit in either scope.
+            head = list(argv)[:3]
+            if head[:2] == ["systemctl", "show"] or head == ["systemctl", "--user", "show"]:
                 return subprocess.CompletedProcess(argv, 0, "LoadState=not-found\n", "")
             raise AssertionError(f"unexpected spawn without an installed unit: {argv}")
 
-        monkeypatch.setattr(subprocess, "run", only_the_user_scope_query)
+        monkeypatch.setattr(subprocess, "run", only_the_scope_queries)
         with pytest.raises(_ExecCalled) as exc:
             cli_server._logs_cmd(argparse.Namespace(follow=False, lines=3))
         assert exc.value.file == "tail"
@@ -803,6 +809,7 @@ class TestLogsCmdUserScope:
     def _user_unit_only(self, monkeypatch, tmp_path):
         monkeypatch.setattr(cli_server, "current_platform", lambda: Platform.SYSTEMD)
         monkeypatch.setattr(svc_linux, "UNIT_PATH", tmp_path / "absent.service")
+        monkeypatch.setattr(svc_linux, "system_unit_runs_without_unit_file", lambda: False)
         monkeypatch.setattr(svc_linux, "user_unit_installed", lambda: True)
 
     def test_user_journal_is_execed_when_only_the_user_unit_exists(
@@ -1029,7 +1036,9 @@ class TestGateway:
             saved = 0
 
         monkeypatch.setattr(cli_server, "KiroCrewConfig", _Cfg)
-        monkeypatch.setattr("kiro_crew.cli._node_ok", lambda: True)
+        monkeypatch.setattr("kiro_crew.cli._node_ok", lambda **_: True)
+        # Off: ``_gateway`` installs the developer usage fake when set, and nothing undoes it.
+        monkeypatch.delenv(ENV_FAKE_USAGE_FILE, raising=False)
         return captured, _Cfg
 
     def test_flags_are_forwarded_to_run_gateway(self, gw) -> None:
@@ -1048,9 +1057,32 @@ class TestGateway:
     def test_missing_config_is_created_before_load(self, gw, monkeypatch, tmp_path, capsys) -> None:
         captured, cfg_cls = gw
         monkeypatch.setattr(cli_server, "config_path", lambda: tmp_path / "absent.json")
+        recovered_at: list[int] = []  # an interrupted first save would refuse the default
+        monkeypatch.setattr(
+            "kiro_crew.config.loosening_provenance.adopt_interrupted_save",
+            lambda: recovered_at.append(cfg_cls.saved),
+        )
         asyncio.run(cli_server._gateway())
+        assert recovered_at == [0]
         assert cfg_cls.saved == 1
         assert "Created default config" in capsys.readouterr().out
+
+    def test_a_config_that_appears_during_the_start_is_kept(
+        self, gw, monkeypatch, tmp_path, capsys
+    ) -> None:
+        """The refused default save does not stop the start: it goes on with that file."""
+        from kiro_crew.config.loader import ConfigWriteRefused
+
+        captured, cfg_cls = gw
+
+        def refuse(self) -> None:
+            raise ConfigWriteRefused("not loaded from that file")
+
+        monkeypatch.setattr(cfg_cls, "save", refuse)
+        monkeypatch.setattr(cli_server, "config_path", lambda: tmp_path / "absent.json")
+        asyncio.run(cli_server._gateway())
+        assert "cfg" in captured
+        assert "Created default config" not in capsys.readouterr().out
 
     def test_a_config_link_whose_target_is_gone_gets_no_default(
         self, gw, monkeypatch, tmp_path, capsys
@@ -1096,10 +1128,20 @@ class TestGateway:
 
     def test_stale_node_triggers_ensure_node(self, gw, monkeypatch) -> None:
         calls: list[str] = []
-        monkeypatch.setattr("kiro_crew.cli._node_ok", lambda: False)
-        monkeypatch.setattr("kiro_crew.cli._ensure_node", lambda *a: calls.append("ensured"))
+        monkeypatch.setattr("kiro_crew.cli._node_ok", lambda **_: False)
+        monkeypatch.setattr("kiro_crew.cli._ensure_node", lambda *a, **_: calls.append("ensured"))
         asyncio.run(cli_server._gateway(no_dashboard=True))
         assert calls == ["ensured"]
+
+    def test_the_node_probe_runs_off_the_event_loop(self, gw, monkeypatch) -> None:
+        """A timed-out probe waits for its tree to stop, a wait that must not freeze the loop."""
+        from kiro_crew.atomic_write import on_event_loop
+
+        seen: list[bool] = []
+        monkeypatch.setattr("kiro_crew.cli._node_ok", lambda **_: seen.append(on_event_loop()))
+        monkeypatch.setattr("kiro_crew.cli._ensure_node", lambda **_: seen.append(on_event_loop()))
+        asyncio.run(cli_server._gateway(no_dashboard=True))
+        assert seen == [False, False]
 
     def test_mise_activation_is_logged_when_it_changes_the_env(
         self, gw, monkeypatch, caplog

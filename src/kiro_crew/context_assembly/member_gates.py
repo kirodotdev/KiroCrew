@@ -121,6 +121,9 @@ def _build_member_section(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     soul_override: tuple[str, bool] | None = None,
+    crew_text_out: list[str] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -134,6 +137,9 @@ def _build_member_section(
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing_out,
         soul_override=soul_override,
+        crew_text_out=crew_text_out,
+        own_library=own_library,
+        own_worker=own_worker,
         # Absent on a stand-in builder, which then reads as a build with no dashboard.
         dashboard_state=getattr(self, "dashboard_state", None),
     )
@@ -163,7 +169,10 @@ def _build_v2_essentials(
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
     loads_project_memory: bool = False,
+    user_memory_loaded: frozenset[str] = frozenset(),
     soul_override: tuple[str, bool] | None = None,
+    own_library: bool = True,
+    own_worker: bool = False,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
@@ -193,4 +202,7 @@ def _build_v2_essentials(
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing_out,
         loads_project_memory=loads_project_memory,
+        own_library=own_library,
+        own_worker=own_worker,
+        user_memory_loaded=user_memory_loaded,
     )

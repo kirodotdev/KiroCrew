@@ -207,14 +207,24 @@ class TestStripImageRefs:
 
         assert strip_image_refs(text) == text
 
-    def test_two_paths_glued_by_a_backslash_follow_the_host_grammar(self, tmp_path):
+    @pytest.mark.parametrize("grammar", ["host", "posix", "nt"])
+    def test_two_paths_glued_by_a_backslash_follow_the_host_grammar(self, monkeypatch, grammar):
         # A backslash is a symbol to the POSIX grammar (nothing scrubbed) and a
         # path character to the Windows one (the pair is one token, one marker).
-        a = _dest(_png(tmp_path, "a.png"))
-        b = _dest(_png(tmp_path, "b.png"))
-        text = f"look {a}\\{b}"
+        # "host" reads the grammar the import picked for this platform; the other
+        # two patch in each grammar, so either branch runs on any host. The
+        # scrubber reads no files, so the paths are spelled out without a space:
+        # a span holding one is read conservatively and keeps its text.
+        from kiro_crew import image_refs
 
-        expected = f"look {STRIPPED_IMAGE_MARKER}" if os.name == "nt" else text
+        host = os.name if grammar == "host" else grammar
+        if grammar != "host":
+            pattern = image_refs._WINDOWS_PATH_RE if host == "nt" else image_refs._POSIX_PATH_RE
+            monkeypatch.setattr(image_refs, "_PATH_RE", pattern)
+        root = "C:/" if host == "nt" else "/"
+        text = f"look {root}x/a.png\\{root}y/b.png"
+
+        expected = f"look {STRIPPED_IMAGE_MARKER}" if host == "nt" else text
         assert strip_image_refs(text) == expected
 
     @pytest.mark.parametrize(

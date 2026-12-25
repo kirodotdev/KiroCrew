@@ -9,6 +9,7 @@ family that holds the name.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
@@ -20,10 +21,16 @@ from kiro_crew.config.loader import (  # noqa: F401 - read_config_text: served b
     read_merged_config_files,
 )
 
+try:
+    import termios
+except ImportError:  # pragma: no cover - Windows has none
+    termios = None  # type: ignore[assignment]
+
 if TYPE_CHECKING:
     from aiohttp import web
 
     from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.dashboard.terminal_run_wake import Run
 
 
 # Global ceiling across ALL chats' terminal tabs. The dashboard sets no count
@@ -136,6 +143,38 @@ class _TerminalSession:
     # that chat to a session environment retires the shell, so input typed into
     # it cannot keep reaching the gateway after the chat moved.
     chat_slot: str = ""
+    # Run in terminal opens a fresh tab and types one command into it. The PTY
+    # output offset at the first submitted line marks where that command's output
+    # starts, ``run_output_next`` the offset at the next submitted line (where it
+    # must end), and ``run_output_claimed`` that a watch already reads it
+    # (``dashboard.terminal_run_output``).
+    run_output_from: int | None = None
+    #: The run's record for a Stop and a reset, from the tab's opening for a chat.
+    run: Run | None = None
+    run_output_next: int | None = None
+    #: What the command had printed by then, as the scrollback held it: output after
+    #: the typing would push it out before the run ends.
+    run_output_typed_at: bytes = b""
+    run_output_claimed: bool = False
+    # Whether the line editor has taken that command: its bracketed-paste "off"
+    # mark was seen in the output after it, checked as each read is recorded so
+    # a fast command's output cannot push the mark out of the scrollback first.
+    # ``run_editor_reading``: its last mark since is "on", a prompt reading a new
+    # line. ``run_accept_probe`` keeps the bytes a mark split across two reads needs.
+    run_output_accepted: bool = False
+    #: Whether any line has ended since the command was sent (its echo does), so an
+    #: unmarked shell took it. Kept here for the same reason.
+    run_line_ended: bool = False
+    run_editor_reading: bool = False
+    #: Whether the shell read at its prompt when ``run_output_next`` was recorded.
+    run_editor_reading_at_next: bool = False
+    #: Ctrl-Z was typed after the command: a prompt then may leave it suspended.
+    run_suspended: bool = False
+    run_accept_probe: bytes = b""
+    #: The gateway ended this shell (a closed tab, a sweep): it did not exit itself.
+    killed: bool = False
+    #: Whether the shell read at its prompt when the gateway ended it.
+    run_editor_reading_at_close: bool = False
     # Serializes concurrent WS writes (reader loop + title poller + pong);
     # aiohttp's WebSocket writer is not safe for concurrent sends.
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -158,6 +197,51 @@ class _TerminalSession:
     # must confirm ownership while holding this lock. It also keeps a frame
     # contiguous when ``_write_all`` needs several ``os.write`` calls.
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+def shell_in_front(sess: _TerminalSession) -> bool | None:
+    """Whether the shell holds a POSIX terminal's foreground; None when it cannot be read."""
+    try:
+        fg = os.tcgetpgrp(sess.master_fd)  # wokeignore:rule=master
+    except (AttributeError, OSError):  # Windows has no tcgetpgrp
+        return None
+    return sess.proc is not None and fg == sess.proc.pid
+
+
+def line_editor_reading(sess: _TerminalSession) -> bool:
+    """Whether the tab's own shell reads a line in its editor, by the terminal's mode.
+
+    The mode is the live terminal's, so nothing a command prints can fake it. A line
+    editor turns line mode and echo off, and bash's readline CR-to-NL too. A running
+    command, ``read`` and ``read -n`` keep at least one of them on, whatever they print.
+    A ``read -e`` opens readline too; the caller tells it apart.
+    """
+    if termios is None or shell_in_front(sess) is not True:
+        return False
+    try:
+        mode = termios.tcgetattr(sess.master_fd)  # wokeignore:rule=master
+    except (termios.error, OSError, ValueError):
+        return False
+    if mode[3] & (termios.ICANON | termios.ECHO):
+        return False
+    return os.path.basename(sess.shell) == "zsh" or not mode[0] & termios.ICRNL
+
+
+def run_editor_open(sess: _TerminalSession) -> bool:
+    """Whether the tab's shell took the command and reads a line again now.
+
+    A shell that writes bracketed-paste marks says so with them, too: a command it has
+    not taken yet waits at a prompt that is reading.
+    """
+    said = sess.run_editor_reading if sess.run_output_accepted else sess.run_line_ended
+    return said and line_editor_reading(sess)
+
+
+#: The line editor's bracketed-paste "off" mark (bash 5.1+, zsh 5.1+): written once
+#: the submitted line is accepted, so the command starts after it.
+PASTE_OFF = b"\x1b[?2004l"
+#: Its "on" mark, written as it starts reading a line at a prompt.
+PASTE_ON = b"\x1b[?2004h"
 
 
 def _get_registry(request: web.Request) -> dict[str, _TerminalSession | None]:

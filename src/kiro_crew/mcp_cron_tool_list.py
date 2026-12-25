@@ -72,11 +72,7 @@ def _tool_catalog() -> list[dict[str, Any]]:
                 "summary per job (id, name, status, schedule, next-run, "
                 "kind, agent, channel, last-status, last-error/result "
                 "preview, message preview) — sized to stay well under "
-                "context budget even for large registries (50+ jobs). "
-                "NOTE: the default response shape was compacted from the "
-                "legacy verbose layout; programmatic callers that need "
-                "byte-identical legacy output must pass verbose=true, or "
-                'ids=["<job_id>", ...] to drill in on specific jobs. Set '
+                "context budget even for large registries (50+ jobs). Set "
                 "verbose=true for the full output (full message body and "
                 'full last_error/last_result). Pass ids=["<job_id>", ...] '
                 "to fetch full bodies for only those jobs (drill-in "
@@ -137,7 +133,19 @@ def _tool_catalog() -> list[dict[str, Any]]:
                 "runs on its worker, cannot message other sessions, and comes "
                 "back to the Bot's chat as a worker report; to hand work to "
                 "another session at a time, have the turn report back and send "
-                "the message from the Bot's own chat when the report arrives."
+                "the message from the Bot's own chat when the report arrives. "
+                # Codex shows no field text for a tool this size, so the rules a
+                # model cannot guess are here as well as in the fields.
+                # The function's name stands in angle brackets: written as
+                # `file.py:function`, a small model scheduled a function named "function".
+                "script='~/.kiro/crew/crons/<file>.py:<function name>' runs that "
+                "Python function with no LLM: it takes one argument, ctx, reads "
+                "ctx.message and delivers with ctx.notify(text). "
+                "cron_expr, at_time and skip_dates are read in "
+                "timezone: an IANA name ('America/New_York') or 'local' (the "
+                "computer's own); omitted, the global config timezone, then 'local'. "
+                "timeout bounds a script/command subprocess (default 30s/300s, max "
+                "3600); timeout_secs bounds the whole run (default 1800, max 86400)."
             ),
             "inputSchema": {
                 "type": "object",
@@ -193,7 +201,13 @@ def _tool_catalog() -> list[dict[str, Any]]:
                     "channel": {
                         "type": "string",
                         "description": "Slack channel ID to post results to (e.g. 'C0AP3QR7Z4M'). "
-                        "If omitted, posts in the originating thread/DM.",
+                        "If omitted, a job scheduled from Slack posts in the originating "
+                        "thread/DM, and an agent job scheduled from another chat channel "
+                        "posts in that conversation. A job scheduled from a dashboard chat "
+                        "(not a Bot's) posts nothing in that chat but a script's Done/Report "
+                        "message: an agent job's results go to the dashboard bell and, by "
+                        "default, its own chat tab, a command's output to the bell. An agent "
+                        "run can still write in that chat with send_message(session='origin').",
                     },
                     "thread_ts": {
                         "type": "string",
@@ -266,9 +280,11 @@ def _tool_catalog() -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": "Whether this cron reuses one agent session across "
                         "runs (True, default) or opens a fresh session per run (False). "
+                        "Either way the session is the job's own, not the chat that "
+                        "scheduled it. "
                         "Set False for polling/scanner jobs with no conversational state — "
                         "avoids unbounded context growth. Set True (or omit) for "
-                        "conversational reminders that should remember prior runs.",
+                        "jobs that should remember their own prior runs.",
                     },
                     "new_chat_per_run": {
                         "type": "boolean",
@@ -391,11 +407,9 @@ def _tool_catalog() -> list[dict[str, Any]]:
                     },
                     "timeout_secs": {
                         "type": "integer",
-                        "description": "Per-wake execution budget in seconds "
-                        "(1..86400; the asyncio deadline for one run of this "
-                        "job, default 1800). Distinct from 'timeout', which "
-                        "bounds only script/command subprocesses. Raise it for "
-                        "jobs whose single run legitimately outgrows 30 min.",
+                        "description": "Per-wake budget in seconds for one whole run "
+                        "(1..86400, default 1800); 'timeout' bounds only the "
+                        "script/command subprocess.",
                     },
                     "auto_pause_after_failures": {
                         "type": "integer",
@@ -446,9 +460,9 @@ def _tool_catalog() -> list[dict[str, Any]]:
                     },
                     "timezone": {
                         "type": "string",
-                        "description": "IANA timezone for cron expression evaluation and "
-                        "skip_dates, or 'local' to follow the computer's time zone. Falls back to "
-                        "the global config timezone, then to 'local'.",
+                        "description": "IANA timezone (or 'local', the computer's) for the "
+                        "cron expression and skip_dates; a job with none uses the global config "
+                        "timezone, then 'local'.",
                     },
                     "strict_schedule": {
                         "type": "boolean",
@@ -482,10 +496,9 @@ def _tool_catalog() -> list[dict[str, Any]]:
                     },
                     "hide_in_chat": {
                         "type": "boolean",
-                        "description": "When true, this cron's runs do NOT appear as a chat "
-                        "session in the dashboard active-session list. Set true to keep "
-                        "fire-and-forget jobs out of the Chats sidebar (result still goes to "
-                        "Slack/bell + History).",
+                        "description": "When true, runs stay out of the dashboard's Chats "
+                        "sidebar (results still reach Slack/bell and History): for "
+                        "fire-and-forget jobs.",
                     },
                     "model": {
                         "type": "string",

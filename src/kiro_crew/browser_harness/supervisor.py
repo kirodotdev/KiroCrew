@@ -58,6 +58,7 @@ from kiro_crew.browser_harness import (
     chromium_io_pipes,
     chromium_stderr,
     credentials,
+    desktop_session,
     discover,
 )
 from kiro_crew.browser_harness import governance as browse_governance
@@ -76,6 +77,7 @@ from kiro_crew.browser_harness.relay import (
     PipeUpstream,
     RelayClosed,
     Upstream,
+    fd_at_or_above,
     pipe_upstream_from_fds,
     request_browser_close,
 )
@@ -318,6 +320,7 @@ class HarnessSupervisor:
         self._detail = ""
         self._choice: discover.BrowserChoice | None = None
         self._ensure_lock = LoopBoundLock()
+        self._starts_running = 0
         self._call_lock = LoopBoundLock()
         #: One lock per chat window's worker, by daemon owner; ``_call_lock`` is the
         #: gateway's own worker's.
@@ -482,7 +485,7 @@ class HarnessSupervisor:
     @property
     def holds_browser(self) -> bool:
         """Anything is up or coming up: a handle (even one whose daemon died, or one
-        a cut stop left half-stopped) or a start.
+        a cut stop left half-stopped) or a start, a helper call's direct one included.
 
         What a policy stop asks, rather than :attr:`connected`: a browser whose daemon
         exited still runs its pages, and a start parked on Chrome's Allow sheet would
@@ -493,6 +496,7 @@ class HarnessSupervisor:
             self._handle is not None
             or self._cut_handle is not None
             or (task is not None and not task.done())
+            or self._starts_running > 0
         )
 
     # ── lifecycle ──
@@ -505,13 +509,20 @@ class HarnessSupervisor:
         :class:`BrowserUnavailable`; waits without deadline on the Allow sheet.
         """
         async with self._ensure_lock:
-            if self.connected and self._handle is not None:
-                if self._handle.daemon_link_lost:  # the daemon connected again
-                    self._handle.daemon_link_lost = False
+            live = self._handle if self.connected else None
+            old = await desktop_session.outgrown(self, live)
+            # ``connected`` again after the await: the browser can close during it.
+            if live and not old and self.connected:
+                if live.daemon_link_lost:  # the daemon connected again
+                    live.daemon_link_lost = False
                     self._set(CONNECTED, "")
-                return self._handle
+                return live
             await self._teardown()
-            return await self._start()
+            self._starts_running += 1
+            try:
+                return await self._start()
+            finally:
+                self._starts_running -= 1
 
     def ensure_in_background(self) -> asyncio.Task[HarnessHandle]:
         """Start ``ensure()`` as a task the caller does not wait for (the HTTP routes)."""
@@ -699,14 +710,17 @@ class HarnessSupervisor:
                 else:
                     handle.worker = worker
             assert worker is not None
-            request = {"id": next(self._request_ids), "helper": helper, "kwargs": kwargs}
+            call = next(self._request_ids)
+            request = {"id": call, "helper": helper, "kwargs": kwargs}
             try:
                 reply = await _worker_request(worker, request, self.call_timeout)
             except asyncio.CancelledError:
                 await self._discard_worker(handle, owner)
+                handle.relay.end_call(call)
                 raise
             if reply.get("fatal"):
                 await self._discard_worker(handle, owner)
+                handle.relay.end_call(call)
         if not reply.get("ok"):
             raise HelperError(str(reply.get("error") or "helper failed"))
         handle.last_ok_at = time.monotonic()
@@ -1211,8 +1225,8 @@ class HarnessSupervisor:
         from_browser_r, from_browser_w = os.pipe()
         stderr_r, stderr_w = os.pipe()
         try:
-            to_browser_r = _fd_at_or_above(to_browser_r, _FIRST_SAFE_FD)
-            from_browser_w = _fd_at_or_above(from_browser_w, _FIRST_SAFE_FD)
+            to_browser_r = fd_at_or_above(to_browser_r, _FIRST_SAFE_FD)
+            from_browser_w = fd_at_or_above(from_browser_w, _FIRST_SAFE_FD)
             sh_argv = [
                 _SH,
                 "-c",
@@ -1225,7 +1239,7 @@ class HarnessSupervisor:
             ]
             proc = await self._spawn(
                 sh_argv,
-                env=dict(self._env()),
+                env=await desktop_session.launch_env(self._env(), _HEADLESS_ARG not in argv),
                 pipes=False,
                 pass_fds=(to_browser_r, from_browser_w),
                 stderr=stderr_w,
@@ -1722,22 +1736,6 @@ async def _user_browser_url(profile: Path, kind: str) -> str | None:
         logger.info("browser: %s debugging port is not attached: %s", kind, why)
         return None
     return url
-
-
-def _fd_at_or_above(fd: int, floor: int) -> int:
-    """Return an fd for the same file at or above *floor*; *fd* itself is closed.
-
-    ``F_DUPFD`` picks the lowest free fd at or above *floor* in one call. A loop of
-    ``os.dup`` cannot: with two free slots below *floor* it bounces between them.
-    POSIX only; the pipe launcher is its one caller.
-    """
-    if fd >= floor:
-        os.set_inheritable(fd, True)
-        return fd
-    higher = platform_compat.dup_fd_at_or_above(fd, floor)
-    os.close(fd)
-    os.set_inheritable(higher, True)
-    return higher
 
 
 def _clear_restored_session(profile: Path) -> None:

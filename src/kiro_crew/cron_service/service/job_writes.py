@@ -531,17 +531,24 @@ def enable_job(
 
 
 async def enable_job_async(
-    self: CronService, job_id: str, enabled: bool = True, *, expected_owner: str | None = None
+    self: CronService,
+    job_id: str,
+    enabled: bool = True,
+    *,
+    expected_owner: str | None = None,
+    edits: dict[str, Any] | None = None,
 ) -> bool:
     """Event-loop-safe :meth:`enable_job`: the lock+save runs off the loop.
 
-    Raises :class:`CronStoreBusy` (retryable) on sustained contention.
+    *edits* (``name``, ``message``, ``every_secs``, ``cron_expr`` or ``timezone``
+    only) are saved in the same write as the pause or resume. Raises
+    :class:`CronStoreBusy` (retryable) on sustained contention.
     """
     ok = (
         await asyncio.to_thread(
-            self._enable_job_locked, job_id, enabled, expected_owner=expected_owner
+            self._enable_job_locked, job_id, enabled, expected_owner=expected_owner, edits=edits
         )
-        if expected_owner is not None
+        if expected_owner is not None or edits is not None
         else await asyncio.to_thread(self._enable_job_locked, job_id, enabled)
     )
     if ok:
@@ -742,5 +749,52 @@ def _record_continued_run_locked(
             self._save()
         except BaseException:
             vars(job).update(vars(before))
+            raise
+        return True
+
+
+async def record_crew_api_stop_async(
+    self: CronService, job_id: str, response_id: str, ended_at: float, started_at: float
+) -> bool:
+    """Make a stopped Crew API schedule run the schedule's last run, status ``error``.
+
+    For a run that Cancel run or the reaper ended: they file its terminal record
+    themselves, so the run's own merge never lands its outcome (``crew_api_response``
+    *response_id*, ``""`` when none was kept, and ``crew_api_run_at`` *ended_at*).
+    Nothing is written over an outcome stamped after *started_at*, when this run was
+    claimed. One stamped at that same instant is taken as the run before it, since a
+    clock that steps coarsely can give both the same time.
+    Returns whether it wrote. Raises :class:`CronStoreBusy` (retryable) on sustained
+    contention.
+    """
+    wrote = await asyncio.to_thread(
+        self._record_crew_api_stop_locked, job_id, response_id, ended_at, started_at
+    )
+    if wrote and self._push_refresh:
+        self._push_refresh("crons")
+    return wrote
+
+
+def _record_crew_api_stop_locked(
+    self: CronService, job_id: str, response_id: str, ended_at: float, started_at: float
+) -> bool:
+    """Lock/reload/mutate/save core of :meth:`record_crew_api_stop_async`."""
+    with self._file_lock():
+        self._sync_for_write()
+        job = next((j for j in self._jobs if j.id == job_id), None)
+        # Never over an outcome stamped after this run was claimed.
+        if job is None or job.crew_api_run_at > started_at:
+            return False
+        before = job.crew_api_response, job.crew_api_run_at, job.crew_api_status
+        job.crew_api_response, job.crew_api_run_at, job.crew_api_status = (
+            response_id,
+            ended_at,
+            "error",
+        )
+        # Restore the job a failed save never persisted (see :meth:`_ack_job_locked`).
+        try:
+            self._save()
+        except BaseException:
+            job.crew_api_response, job.crew_api_run_at, job.crew_api_status = before
             raise
         return True

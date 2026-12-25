@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import warnings
+from collections import deque
 
 import pytest
 from conftest_floor_guards import floor_guard
@@ -158,7 +159,12 @@ def _retire_crew_log_eager_fold() -> "BaseException | None":
     retire = getattr(mod, "retire_for_tests", None)
     if retire is None:
         return None
-    return retire()
+    failure = retire()
+    # The stall bookkeeping is module-level state of the worker's last batch: a test that
+    # stopped it inside a batch must not hand the next test a stale timestamp.
+    mod._batch_since = None
+    mod._stall_reported = None
+    return failure
 
 
 def _cancel_session_tree_checkpoints() -> None:
@@ -191,8 +197,8 @@ def _forget_crew_log_slot_index() -> None:
     the next case of a parametrized test gets the same numbered path, and ext4 hands the
     freed inodes back. A unit of the same id in the next test's home would then be filed
     under the slot the earlier test's header named. Clearing ``_slot_index`` alone would
-    do, since both other caches are checked against it by identity; all three are
-    cleared so neither depends on that.
+    do, since the other caches are checked against it by identity; all of them are
+    cleared so none depends on that.
     """
     store_units = sys.modules.get("kiro_crew.crew_log.store_units")
     if store_units is None:
@@ -200,6 +206,7 @@ def _forget_crew_log_slot_index() -> None:
     store_units._slot_index = None
     store_units._SLOT_INDEX_TRUST[0] = None
     store_units._PROVED_ROWS[0] = None
+    store_units._SLOT_INDEX_LISTED[0] = None
 
 
 #: How long the executor join waits before giving up on a wedged job. Long enough for
@@ -700,6 +707,9 @@ _BOOT_WIRED_GLOBALS: tuple[tuple[str, str], ...] = (
     # dict ``set_parent_project_resolver`` writes. The part module's copy stays ``None``.
     ("kiro_crew.subagent", "_parent_project_resolver"),
     ("kiro_crew.decisions.impl_llm", "_runner_factory"),
+    # ``register_coordinator``: a ``SubagentManager`` publishes its dependency
+    # coordinator, whose stall monitor holds the manager and every mock it was built on.
+    ("kiro_crew.taskq.dependency", "_current"),
 )
 
 
@@ -1114,3 +1124,69 @@ def _drain_windows_proactor_finalizers() -> None:
             pass
 
     atexit.register(_final_gc_pass)
+
+
+#: The containers the walk in :func:`release_module_tracebacks` looks inside.
+_TABLE_CONTAINERS = (dict, list, tuple, set, frozenset)
+
+#: The most references one walk queues, duplicates included, so a module holding a large
+#: table costs a bounded scan.
+_MODULE_TRACEBACK_WALK_CAP = 50_000
+
+
+def _drop_tracebacks(values, own_module: str) -> int:
+    """Set ``__traceback__`` to None on the exceptions the walk reaches from *values*.
+
+    It enters plain containers (dict keys and values included), an exception's ``args``,
+    cause, context and attributes, and instances of classes *own_module* defines (a
+    scenario row). It does not enter mocks, closures, partials, or instances of classes
+    from other modules. Children come from ``gc.get_referents``, so no ``__iter__``,
+    ``values()`` or ``__getattr__`` of the walked objects runs. Every reference it
+    queues counts against :data:`_MODULE_TRACEBACK_WALK_CAP`.
+    """
+
+    def walked(value: object) -> bool:
+        # type(), never isinstance(): a proxy whose ``__class__`` raises must not stop it.
+        kind = type(value)
+        return issubclass(kind, (BaseException, *_TABLE_CONTAINERS)) or (
+            kind.__module__ == own_module and not issubclass(kind, type)
+        )
+
+    pending = deque(value for value in values if walked(value))
+    seen: set[int] = set()
+    dropped = 0
+    budget = _MODULE_TRACEBACK_WALK_CAP
+    while pending and budget > 0:
+        value = pending.popleft()
+        budget -= 1
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if issubclass(type(value), BaseException) and value.__traceback__ is not None:
+            value.__traceback__ = None
+            dropped += 1
+        pending.extend(inner for inner in gc.get_referents(value) if walked(inner))
+    return dropped
+
+
+def release_module_tracebacks(item, nextitem) -> int:
+    """Drop the tracebacks a test module's tables keep alive, once the worker leaves it.
+
+    An exception instance kept at module level (a scenario table, a ``parametrize``
+    value) gets ``__traceback__`` set each time a test raises it, and that traceback
+    holds every frame it passed through, with the test's gateway, mocks and state.
+    pytest keeps every test module and every item's parameters for the session, so the
+    last raise of each such exception would stay alive for the rest of the worker.
+
+    Each item's own parameters are walked after its teardown. The module's globals are
+    walked once the next item is in another module, or there is none. Returns how many
+    tracebacks it dropped.
+    """
+    callspec = getattr(item, "callspec", None)
+    module = getattr(item, "module", None)
+    own = getattr(module, "__name__", "")
+    params = getattr(callspec, "params", None)
+    dropped = _drop_tracebacks(dict.values(params), own) if type(params) is dict else 0
+    if module is None or (nextitem is not None and getattr(nextitem, "module", None) is module):
+        return dropped
+    return dropped + _drop_tracebacks(dict.values(vars(module)), own)

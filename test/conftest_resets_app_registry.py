@@ -14,16 +14,24 @@ from conftest_guards import per_test_guard
 
 @per_test_guard
 def _forget_registry_prewarm_window():
-    """Start each registry at its first row, even if a test first imports store_art."""
-    module = sys.modules.get("kiro_crew.apps.registry_pipeline.store_art")
-    next_row = getattr(module, "_PREWARM_NEXT_ROW", None)
-    if next_row is not None:
-        next_row.clear()
+    """Start each registry at its first row with no background batch, even if a test
+    first imports store_art."""
+    _clear_prewarm_state()
     yield
-    module = sys.modules.get("kiro_crew.apps.registry_pipeline.store_art")
-    next_row = getattr(module, "_PREWARM_NEXT_ROW", None)
-    if next_row is not None:
-        next_row.clear()
+    _clear_prewarm_state()
+
+
+def _clear_prewarm_state() -> None:
+    for leaf, name in (
+        ("store_art", "_PREWARM_NEXT_ROW"),
+        ("prewarm_batch", "_PREWARM_BACKGROUND"),
+        ("prewarm_batch", "_PREWARM_OWNERS"),
+        ("prewarm_batch", "_PREWARM_CLOSED"),
+    ):
+        module = sys.modules.get(f"kiro_crew.apps.registry_pipeline.{leaf}")
+        held = getattr(module, name, None)
+        if held is not None:
+            held.clear()
 
 
 @per_test_guard

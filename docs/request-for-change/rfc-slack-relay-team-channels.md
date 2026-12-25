@@ -153,7 +153,10 @@ What the Relay forwards, and the one field it reads team and channel from. The t
 |---|---|---|---|---|---|
 | Event | JSON | `message`, `channel_type` `channel` or `group` | outer `team_id` | `event.channel` | in |
 | Event | JSON | `app_mention` | outer `team_id` | `event.channel` | in |
+| Event | JSON | `reaction_added` on a message (`item.type` `message`), its item's `channel_type` absent, `channel` or `group` | outer `team_id` | `event.item.channel` | in |
+| Event | JSON | `agent_session_stopped`, `agent_session_title_changed` | outer `team_id` | `event.channel` | in |
 | Button click | form, `payload=` JSON | `block_actions` in a message | `team.id` | `channel.id` | in |
+| Event | JSON | `reaction_added` on a file or a file comment | | | off |
 | Event | JSON | `message`, `channel_type` `im` or `mpim` | | | off |
 | Event | JSON | `app_home_opened` | | | off |
 | Event | JSON | any other type | | | off |
@@ -165,7 +168,9 @@ What the Relay forwards, and the one field it reads team and channel from. The t
 - An event with `is_ext_shared_channel: true` is off: a mapping is for a channel of the installing workspace. A button click carries no such flag; the Crew's own access rules decide who clicked.
 - `api_app_id` must be the shared app's, or the delivery is off.
 - Both ids must match a strict id pattern before the Relay builds the mapping key.
-- The Crew's own app subscribes to more event types today (`bot_events` in `src/kiro_crew/slack-manifest.yaml`). None joins version 1. Adding one is an amendment to this table.
+- The Crew's own app subscribes to more event types today (`bot_events` in `src/kiro_crew/slack-manifest.yaml`). Of those, `reaction_added`, `agent_session_stopped` and `agent_session_title_changed` are in; no other joins version 1. Adding one is an amendment to this table.
+- The shared app subscribes to those three events, and holds `reactions:read` for `reaction_added`. The agent-session events need `chat:write`, which it already holds.
+- The Crew's door reads the same fields. It routes a relayed `reaction_added`, and the built-in Slack has no handler for it yet, so it is dropped after routing; it is in the table for the Slack channel server.
 
 ### 4. The method table
 
@@ -179,6 +184,7 @@ What the Crew may ask the answer door for. A method is on the table only when th
 | `pins.add`, `pins.remove`, `pins.list` | `channel` |
 | `conversations.info`, `conversations.history`, `conversations.replies` | `channel` |
 | `assistant.threads.setStatus`, `assistant.threads.setTitle`, `assistant.threads.setSuggestedPrompts` | `channel_id` |
+| `agents.sessions.setStatus`, `agents.sessions.rename` | `channel_id`, required (below) |
 | `auth.test` | `channel`, door-only (below) |
 | `users.info` | `channel`, door-only (below); the answer is cut to id, names, bot flag and time zone |
 
@@ -187,6 +193,7 @@ Rules the door applies, and the Crew must expect:
 - **The call.** `POST https://slack.<client suffix>/api/<method>`, the host token in `Authorization: Bearer`, and nothing else carrying it. `slack_sdk` already sends it that way when the client's `base_url` points at the door. No `token` argument in the body.
 - **One channel field.** The named field must be there. Any other argument whose name contains `channel` is refused. The value must be a channel id mapped to this Crew; a user id or a channel name finds no mapping, so a Crew cannot open a direct message through `chat.postMessage`.
 - **Door-only channel.** `auth.test` and `users.info` take no channel at Slack. The door requires a `channel` that is one of this Crew's mapped channels, checks it, and removes it before calling Slack. So only a Crew with at least one mapped channel may ask. The Crew passes the channel of the event it is handling. At start-up, with no event yet, it uses the first channel in `channels.posture.slack.allowed_channel_ids` when one is set, and otherwise makes the call on the first relayed event.
+- **Required channel.** Slack lets `agents.sessions.*` run with no `channel_id` for a direct message's session. The door does not: a call with no `channel_id` is refused, so a Crew's session is always in one of its channels. The Crew's client refuses such a call itself, with `not_available_in_relay_mode`, and sends nothing.
 - **Team.** A `team_id` argument that is not the installed team's is refused.
 - **Never sent.** `token`, `file`, `file_ids` and `file_comment` arguments are refused on every method.
 - **Refused always.** `conversations.list`, `conversations.open`, and every method not in the table.
@@ -213,7 +220,8 @@ The start-up steps of `init_socket_mode` other than opening the socket (the owne
 | Slash commands | Not delivered | `!` commands in a message keep working |
 | Lookup by email | Not on the table | The feature that needs it says so |
 | The channel list | `conversations.list` refused | A channel picker that needs the list says it is not available in relay mode |
-| Code channels | `agents.sessions.*`, `agents.conversations.*`, `conversations.canvases.create` not on the table | Code channels cannot be turned on in relay mode |
+| Code channels | `agents.conversations.*`, `conversations.canvases.create` not on the table | Code channels cannot be turned on in relay mode |
+| Agent sessions (the native working state, Stop and rename) | A feature runs only when the install's granted scopes hold its scope, read from `auth.test`'s `x-oauth-scopes` header. In relay mode nothing reads them yet: the answer door passes back only `content-type` and `retry-after`. Once the relay's `auth.test` scope header change is deployed (its `auth.test` answer carries `x-oauth-scopes`), a separate change has the Crew read them over the relay | Threads use the older `assistant.threads.*` status and title; Slack's Stop button and renames are ignored |
 
 ### 6. Who may drive the Crew
 

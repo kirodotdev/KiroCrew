@@ -13,6 +13,7 @@ from aiohttp import web
 
 from kiro_crew import publish_sync
 from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND
+from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE
 from kiro_crew.artifacts import (
     USER_SELECTABLE_KINDS,
     ArtifactAlreadyExistsError,
@@ -112,6 +113,11 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
         body = await _read_json_body(request)
     except ArtifactValidationError as exc:
         return _err(str(exc))
+    # The store's create refuses this too, but the dedup below updates an existing
+    # record without reaching it.
+    if body.get("kind") == "image":
+        _audit(tool="artifact_save", request=request, outcome="denied", error=IMAGE_NEEDS_PICTURE)
+        return _err(IMAGE_NEEDS_PICTURE)
     # ── Auto-dedup by source_path ─────────────────────
     # When the caller passes a source_path that matches an existing artifact,
     # silently bump the existing one to a new version rather than creating a

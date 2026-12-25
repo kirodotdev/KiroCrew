@@ -377,6 +377,22 @@ def windows_tree_job_member_pids(root_pid: int) -> list[int] | None:
     return read[1]
 
 
+def windows_tree_keeps_job(root_pid: int) -> bool:
+    """Whether an admitted, unretired tree pins *root_pid* and keeps a Job object.
+
+    Tells the two meanings of None from :func:`windows_tree_job_member_pids` apart:
+    True, the job is there and its members could not be read; False, there is no job.
+    """
+    with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
+        return any(
+            state.root_pid == root_pid
+            and root_pid in state.handles
+            and not state.retired
+            and state.job is not None
+            for state in _WINDOWS_TREE_ADMISSIONS
+        )
+
+
 def _terminate_windows_tree_job(job: int) -> None:
     """End every process left in a drained tree's job; raise ``OSError`` if refused.
 

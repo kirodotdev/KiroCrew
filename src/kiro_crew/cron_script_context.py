@@ -164,7 +164,7 @@ class ScriptContext:
 
         Raises RuntimeError if delivery fails.
         """
-        safe_text = redact(text)
+        safe_text = redact(text, escaped_quotes=True)
         # Redact kwargs values
         kwargs_str = json.dumps(kwargs) if kwargs else "{}"
         kwargs_str = redact(kwargs_str)
@@ -238,8 +238,8 @@ class ScriptContext:
         script can build a nested layout; an empty one creates it at the top
         level. ``list_session_folders()`` returns each folder's ``id`` and
         ``parent_id``, which is how a script finds an existing child to reuse.
-        The name is redacted the way ``notify()`` redacts its text, because it
-        is rendered in the dashboard sidebar. Raises RuntimeError if the gateway
+        The name is redacted with ``redact()``, because it is rendered in the
+        dashboard sidebar. Raises RuntimeError if the gateway
         refuses or cannot be reached.
         """
         body = {"name": redact(name)}
@@ -251,13 +251,22 @@ class ScriptContext:
         return result
 
     def open_session(
-        self, name: str = "", *, folder_id: str = "", agent: str = "", model: str = ""
+        self,
+        name: str = "",
+        *,
+        folder_id: str = "",
+        agent: str = "",
+        model: str = "",
+        muted: bool = False,
     ) -> str:
         """Open a dashboard session and return its slot key (``POST /api/chat/slots``).
 
         An omitted argument is left out of the request, so the gateway applies
-        its own default for it. The name is redacted the way ``notify()``
-        redacts its text, because it is rendered in the dashboard sidebar.
+        its own default for it. ``muted=True`` opens a new session muted, as
+        its menu's Mute does: no turn-done chime, toast or unread badge, while
+        a tool-approval prompt still shows. The person can unmute it, and
+        reopening a session this job closed keeps the mute it had. The name is
+        redacted with ``redact()``, because it is rendered in the dashboard sidebar.
         A name starting with ``cron-`` or ``workflow-`` is the gateway's own
         for a scheduled run's tab and is refused with ``not_creator``.
         When ``agent.session_control`` is false the gateway refuses with
@@ -266,8 +275,10 @@ class ScriptContext:
         ``member_scope_denied``; ``notify(text, session="origin")`` instead
         starts or queues a turn in the chat that owns the job if that chat is
         reachable, and otherwise sends the text like a plain ``notify(text)``.
+        A *muted* that is not a bool raises TypeError before anything is sent.
         Raises RuntimeError if the gateway refuses or cannot be reached.
         """
+        muted = require_bool_muted(muted)
         body = {
             key: value
             for key, value in (
@@ -276,6 +287,7 @@ class ScriptContext:
                 ("folder_id", folder_id),
                 ("agent", agent),
                 ("model", model),
+                ("muted", muted),
             )
             if value
         }
@@ -293,7 +305,7 @@ class ScriptContext:
         ``{"ok": True, "slot": <key>}`` and starts the turn. A slot that is busy
         answers ``{"ok": True, "queued": True, "queue_id": <id>}`` and runs the
         turn when its current one ends, so read ``slot`` with ``.get()``. The
-        message is redacted the way ``notify()`` redacts its text. When
+        message is redacted with ``redact()``. When
         ``agent.session_control`` is false the gateway refuses with
         ``session_control_disabled``, and a slot another creator made, the chat
         that armed the job included, with ``not_creator``, and a cron bound to
@@ -377,8 +389,8 @@ class ScriptContext:
         underscores in a row, which is reserved for an installed app's key), at most 64
         characters, so a page binds it as ``custom.latest.<type>``; *data* is a JSON
         object of at most 8 KiB
-        serialized and 8 levels deep. The record is redacted the way ``notify()``
-        redacts its text, because a page renders it.
+        serialized and 8 levels deep. The record is redacted with ``redact()``,
+        because a page renders it.
 
         *max_age_s* (60 to 2592000 seconds) says how long the record stays current;
         pass about twice the job's interval. The fold then carries ``stale_after``,
@@ -537,6 +549,13 @@ class ScriptContext:
         except Exception as exc:
             logger.warning("ScriptContext %s failed: %s", where, exc)
             return {"error": str(exc)}
+
+
+def require_bool_muted(muted: object) -> bool:
+    """*muted* as given, or TypeError when it is not a bool (a ``"true"`` read from a file)."""
+    if not isinstance(muted, bool):
+        raise TypeError(f"open_session() muted must be True or False, not {type(muted).__name__}")
+    return muted
 
 
 def _redact_pair(key: str, value: str) -> str:

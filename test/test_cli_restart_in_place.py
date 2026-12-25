@@ -193,6 +193,14 @@ class _Host:
         self.spawn.assert_not_called()
 
 
+def _point_sel_key(monkeypatch, tmp_path, data: "bytes | None") -> None:
+    """Make the SEL key path this test's own file; the live singleton's path is shared state."""
+    path = tmp_path / "own-sel-key"
+    if data is not None:
+        path.write_bytes(data)
+    monkeypatch.setattr("kiro_crew.sel.sel_hmac_key_path", lambda: path)
+
+
 @pytest.fixture
 def host(monkeypatch, tmp_path):
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
@@ -523,6 +531,47 @@ class TestFallback:
 
         assert host.sent == []
         host.assert_stopped_and_spawned()
+
+    def test_a_restart_inside_a_routed_backend_stops_nothing_and_spawns_nothing(
+        self, host, monkeypatch, capsys, tmp_path
+    ):
+        # Its sandbox hides the audit signing key (an empty stand-in is what it reads), so a
+        # replacement started from here would lose every audit write: the refusal comes
+        # before the running gateway is stopped.
+        monkeypatch.setenv("KIROCREW_SEL_ROUTE", "1")
+        _point_sel_key(monkeypatch, tmp_path, b"")
+        host.secret = ""  # the gateway cannot restart in place, so the fallback would run
+        host.boot_after_reads = None
+
+        with pytest.raises(SystemExit) as exc:
+            cli_server._restart(_PORT)
+
+        assert exc.value.code == 1
+        host.assert_not_stopped_or_spawned()
+        err = capsys.readouterr().err
+        assert "Nothing was stopped" in err and "from outside the backend" in err
+
+    @pytest.mark.parametrize("key", [b"K" * 32, None], ids=["key-readable", "no-key-file"])
+    def test_a_routed_backend_that_can_read_the_key_stops_and_spawns(
+        self, host, monkeypatch, tmp_path, key
+    ):
+        # An unconfined host leaves the key readable, so the replacement can sign rows.
+        monkeypatch.setenv("KIROCREW_SEL_ROUTE", "1")
+        _point_sel_key(monkeypatch, tmp_path, key)
+        host.secret = ""
+        host.boot_after_reads = None
+
+        cli_server._restart(_PORT)
+
+        host.assert_stopped_and_spawned()
+
+    def test_a_restart_inside_a_routed_backend_still_restarts_in_place(self, host, monkeypatch):
+        # The gateway re-execs itself, so no replacement is started in the backend's sandbox.
+        monkeypatch.setenv("KIROCREW_SEL_ROUTE", "1")
+        cli_server._restart(_PORT)
+
+        host.assert_not_stopped_or_spawned()
+        assert len(host.sent) == 1
 
     def test_no_secret_sends_nothing_and_falls_back(self, host):
         host.secret = ""

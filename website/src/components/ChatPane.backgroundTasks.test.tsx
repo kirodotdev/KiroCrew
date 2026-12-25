@@ -14,7 +14,6 @@ import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import type { RootState } from '../store'
 import { api } from '../api/client'
-import { BACKGROUND_TASKS_PREVIEW_KEY } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import ChatPane from './ChatPane'
 
 vi.mock('../api/client', () => ({
@@ -59,7 +58,6 @@ afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals() })
 
 describe('ChatPane background tasks in a Bot chat', () => {
   it('draws the Background tasks bar with a Stop for a running job', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue({
       slot: SLOT, enabled: true, backend: 'kas', actions: { cancel: true, move: true, output: true }, wake_paused_until: null,
       tasks: [{

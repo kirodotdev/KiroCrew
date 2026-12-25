@@ -671,6 +671,7 @@ _DASHBOARD_CHAIN = (
     ("route_latency_middleware", "make_route_latency_middleware.<locals>."),
     ("card_turn_arrival_middleware", "card_turn_arrival_middleware"),
     ("shared_turn_arrival_middleware", "shared_turn_arrival_middleware"),
+    ("contract_refusals_middleware", "contract_refusals_middleware"),
     ("_relay_ingress", "relay_ingress_middleware.<locals>."),
     ("relay_header_strip_middleware", "relay_header_strip_middleware"),
     ("entry_gate_middleware", "entry_gate_middleware"),
@@ -782,7 +783,7 @@ _API_HOOKS = {
 #: a record that boot adopts already has its frozen strict paths in the chain.
 _DASHBOARD_BOOT = tuple("""
     consume_managed_service_launch_environment set_pending_staged_hook
-    set_pending_consumed_hook _register_lesson_change_hook set_lessons_changed_hook
+    set_pending_consumed_hook set_skill_drafting_hook _register_lesson_change_hook set_lessons_changed_hook
     set_global_hook_store register_skill_read_observer
     wire_session_subagent_probe _wire_tunnel_shutdown install_acquire_identity_check
     _wire_status_delta_sink register_status_delta_sink _precompute_telemetry
@@ -791,6 +792,7 @@ _DASHBOARD_BOOT = tuple("""
     _register_mcp_routes _deferred _deferred setup_spawn_resume_routes _deferred
     _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -852,15 +854,16 @@ _DASHBOARD_BOOT = tuple("""
     record_boot_to_ready _dispatch_healthy_boot_marker
     """.split())
 _DASHBOARD_TEARDOWN = tuple("""
-    unregister_status_delta_sink stop_hook_reconciler
-    on_gateway_shutdown async_safe_context_call current_context _release_sleep_block
+    unregister_status_delta_sink
+    async_safe_context_call current_context _release_sleep_block
     """.split())
 _DASHBOARD_ELSEWHERE = tuple("""
     S:_initialize_workflow_service S:_install_kas_workflow_hooks
     S:_prebuild_memory_after_preparation
     S:_retake_hops_then_revive S:_revive_intended_instances
     S:_stt_idle_sweep
-    S:_stt_startup_prewarm S:_sweep_remote_closes T:_apply_startup_yolo T:_claimed_dashboard_slots
+    S:_stt_startup_prewarm S:_sweep_remote_closes S:on_gateway_shutdown S:stop_hook_reconciler
+    T:_apply_startup_yolo T:_claimed_dashboard_slots
     T:_live_sibling_port T:_register_deploy_skills
     T:_take_prior_dropped_grant
     T:_write_instance_credentials T:_write_secret_file T:_write_secret_file
@@ -887,6 +890,7 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred
     _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred

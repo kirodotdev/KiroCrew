@@ -724,7 +724,7 @@ class TestKasInvocation:
             "codeIntelligence": {"enabled": True},
             "memory": {"mode": "disabled", "reflection": False},
             "toolSearch": {"enabled": True, "minPct": 5, "minTokens": 50_000},
-            "universalBackgroundTool": {"enabled": False},
+            "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True},
         }
         assert not (tmp_path / "ws-ts" / ".kiro" / "settings" / "cli.json").exists()
 
@@ -780,7 +780,7 @@ class TestKasInvocation:
         assert settings == {
             "codeIntelligence": {"enabled": True},
             "memory": {"mode": "disabled", "reflection": False},
-            "universalBackgroundTool": {"enabled": False},
+            "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True},
         }
 
     @pytest.mark.asyncio

@@ -16,7 +16,7 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 import { hasNoCrewmates } from './rosterFilter'
 import { useMobileRosterBar, type MobileRosterBarState } from '../../components/MobileNavRailContext'
 import { SIDE_PANEL_MIN_W } from '../chat/LazySidePanel'
-import { safeAreaSideX } from '../../lib/safeAreaSideX'
+import { useSafeAreaSideX } from '../../lib/safeAreaSideX'
 import { useColumnResize } from '../../hooks/useColumnResize'
 import { loadRosterWidth, panelChrome, panelSitsBeside, ROSTER_MAX, ROSTER_MIN, ROSTER_WIDTH_KEY } from './membersPageModel'
 import { type MembersPageRosterRead } from './useMembersPageRoster'
@@ -185,7 +185,8 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
     if (target === 'roster' && rosterPinned) rosterAsideRef.current?.querySelector('input')?.focus()
     if (target === 'chip' && !rosterPinned) switcherSlotRef.current?.querySelector('button')?.focus()
   }, [rosterPinned])
-  const beside = panelSitsBeside({ winW, rosterW: rosterShown ? roster.width : 0, isMobile })
+  const insetX = useSafeAreaSideX()
+  const beside = panelSitsBeside({ winW: winW - insetX, rosterW: rosterShown ? roster.width : 0, isMobile })
   // On a phone the overlay must FILL its scrim. SidePanel's own mobile
   // fallback is `width: 100%`, which cannot resolve here: the overlay's inner
   // wrapper is a shrink-to-fit flex item, so a percentage child falls back to
@@ -195,7 +196,7 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // (sidePanelFillWidth's mobile branch); this is that branch. `undefined` off
   // the phone, where the panel keeps its own resizable width in both
   // placements — the docked/overlay split is panelSitsBeside's, not this.
-  const panelFillWidth = isMobile ? Math.max(SIDE_PANEL_MIN_W, winW) - safeAreaSideX() : undefined
+  const panelFillWidth = isMobile ? Math.max(SIDE_PANEL_MIN_W, winW) - insetX : undefined
   const onAssistant = useMemo(() => {
     const open = members.find((m) => m.name === activeName)
     return !!open && isAssistantMember(open)

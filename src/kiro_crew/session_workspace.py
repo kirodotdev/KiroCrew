@@ -21,6 +21,7 @@ _SAFE_ID_RE = __import__("re").compile(r"^[a-zA-Z0-9_.:-]+$")
 def _validate_id(value: str, label: str = "id") -> str:
     if (
         not value
+        or value == "."  # joins to the sessions dir itself, not one session's
         or ".." in value
         or "/" in value
         or "\\" in value

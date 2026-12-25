@@ -1743,12 +1743,14 @@ export async function setModel(model: string): Promise<SetModelResult> {
  * Edit a previous user message and re-run from it.
  *
  * Core's contract is {ts, content} — the message is addressed by its TIMESTAMP,
- * not an index, which is what the ported call site already passes. Returns the
+ * not an index, which is what the ported call site already passes — plus the
+ * row's server id (`meta.mid`) when it has one. Returns the
  * `{ok}` shape that call site checks so a failure falls back to a plain send
  * instead of silently dropping the edit. A refusal that ran nothing comes back
  * as `refused` with its code and the gateway's text, so the caller shows it
- * instead of sending: a chat whose history was rotated refuses every edit
- * (`rewind_rotated_chat`), and a busy, closing or paused chat refuses this one.
+ * instead of sending: a chat whose history was rotated refuses an edit it cannot
+ * place by that id (`rewind_rotated_chat`), and a busy, closing or paused chat
+ * refuses this one.
  * Any failed answer that names a code is such a refusal (a 409, a save that
  * failed with 503); only a failure without one falls back.
  */
@@ -1756,13 +1758,14 @@ export async function setModel(model: string): Promise<SetModelResult> {
 export async function editResend(
   text: string,
   ts: string,
+  mid?: string,
 ): Promise<{ ok: boolean; refused?: boolean; code?: string; message?: string }> {
   try {
     const res = await fetch(`/api/chat/slots/${MOCHI_SLOT}/edit-resend`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ts, content: text }),
+      body: JSON.stringify({ ts, content: text, ...(mid ? { at_message_id: mid } : {}) }),
     })
     if (!res.ok) {
       const body = await res.json().catch(() => null)

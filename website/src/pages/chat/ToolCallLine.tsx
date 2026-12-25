@@ -1,7 +1,7 @@
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppDispatch, type RootState } from '../../store'
-import { clearFocusToolCallId, isRefusedQuietEnd, mcpAppKey } from '../../store/chatSlice'
+import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey } from '../../store/chatSlice'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import { useBackgroundTaskForToolCall } from './backgroundTasks/backgroundTasksData'
 import { MoveToBackgroundBtn, ToolJobLine, taskPillIcon } from './backgroundTasks/ToolJobState'
@@ -16,6 +16,7 @@ import { lazyRetry } from '../../components/lazyRetry'
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import type { ChatMessage } from '../../types'
 import { ToolDetails } from './ToolDetails'
+import { QuietToolNotice, isSilentCall } from './QuietToolNotice'
 import { extractDenyDetail, extractDenyNotice } from '../../utils/denyReason'
 import { registerToolPill } from '../../store/toolPillRegistry'
 import { ROW_PILL_BUTTON_CLASS, ROW_PILL_WRAPPER_CLASS } from './rowPill'
@@ -39,7 +40,7 @@ import { fmtDateFields, fmtDuration as fmtDurationParts, fmtUnit } from '../../i
 import { api } from '../../api/client'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { isApprovedDecision, isRejectedDecision } from '../../utils/approvalDecision'
-import { selectToolRowIndex, lookupLogEntry, denySiblingContent, isNewestOccurrence } from './toolRowIndex'
+import { selectToolRowIndex, lookupLogEntry, denySibling as denySiblingRow, isNewestOccurrence, isRestoredRowRunning } from './toolRowIndex'
 import { slotRowByKey } from '../../store/slotIndex'
 import type { ToolActivity } from '../../types'
 import { pathBasename, decodePathForDisplay } from '../../utils/pathBasename'
@@ -53,6 +54,7 @@ import { useSecondClock } from '../../hooks/useSecondClock'
 import { toolReturned } from '../../utils/toolReturned'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { ComputerUseSetupLink, computerUseSetupNeeded } from './ComputerUseSetupLink'
+import { CronForkHint } from './CronForkHint'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 // Lazy so the rarely-shown answers card stays out of the App chunk. A chunk
@@ -119,9 +121,9 @@ registerModuleStateReset(resetOpenedDiffCards)
 const SLIDE_DURATION = 0.22
 const SLIDE_EASE = [0.4, 0, 0.2, 1] as const
 
-// ── Shell elapsed line threshold ──
-// The "Running · Ns" line under a shell pill exists so a reader can tell that a
-// LONG command is still going. Most shell calls (a grep, a git show) return well
+// ── Elapsed line threshold ──
+// The "Running · Ns" line under a tool pill exists so a reader can tell that a
+// LONG call is still going. Most tool calls (a grep, a git show) return well
 // under a second, and a line under every one of them is noise: the elapsed clock
 // only ticks once a second, so a call that finishes before its first tick reads
 // a meaningless "0s". The line therefore waits until the command has run this
@@ -216,6 +218,9 @@ function WaitRemainingLabel({ deadlineTs }: { deadlineTs: number }) {
 }
 
 type ToolCallLineProps = { message: ChatMessage; slot?: string; onFileOpen?: (path: string) => void; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; appInPanel?: boolean; onOpenApp?: (toolCallId: string) => void;
+  /** The Crew API items overlay the host drew this row's transcript with, so the
+   *  row indexes are built from the same rows the host draws. */
+  crewItemsOverlay?: CrewItemsOverlay
   /** True while the transcript is streaming at high frequency (host-derived
    *  from useStreamIdle). Gates the entrance/status height eases: a hot-stream
    *  mount lands at full height in one frame, a quiet-transcript mount keeps
@@ -223,10 +228,13 @@ type ToolCallLineProps = { message: ChatMessage; slot?: string; onFileOpen?: (pa
    *  animations unconditionally. */
   transcriptHot?: boolean }
 
-/** The slot's transcript, the same choice every selector in this file makes. */
-const slotMessagesOf = (s: RootState, slot: string | undefined): ChatMessage[] => {
+type CrewItemsOverlay = RootState['chat']['crewItemsOverlay']
+
+/** The slot's transcript as the host draws it, the same choice every selector in
+ *  this file makes. The overlay is the active slot's. */
+const slotMessagesOf = (s: RootState, slot: string | undefined, overlay?: CrewItemsOverlay): ChatMessage[] => {
   const bg = slot && slot !== s.chat.activeSlot ? slot : null
-  return bg ? (s.chat.slotMessages[bg] ?? EMPTY_MESSAGES) : s.chat.messages
+  return bg ? (s.chat.slotMessages[bg] ?? EMPTY_MESSAGES) : crewItemsRows(s.chat.messages, overlay)
 }
 
 /** The slot's tool log, the same choice every selector in this file makes. */
@@ -235,8 +243,8 @@ const slotToolLogOf = (s: RootState, slot: string | undefined): ToolActivity[] =
   return bg ? (s.chat.slotActivity[bg]?.toolLog ?? EMPTY_TOOL_LOG) : s.chat.toolLog
 }
 
-const slotEditRuns = (s: RootState, slot: string | undefined) =>
-  selectEditRuns(slotMessagesOf(s, slot), slotToolLogOf(s, slot))
+const slotEditRuns = (s: RootState, slot: string | undefined, overlay: CrewItemsOverlay) =>
+  selectEditRuns(slotMessagesOf(s, slot, overlay), slotToolLogOf(s, slot))
 
 /** Same members, same order: the run index rebuilds on every transcript flush,
  *  and a fresh array of the same rows must not repaint the row. */
@@ -251,15 +259,14 @@ const NO_OUTPUTS: readonly string[] = []
  *  expansion as well as completion status for the icon. All transcript scans
  *  go through the shared per-slot index (see toolRowIndex.ts): built once per
  *  (messages, toolLog) identity change, O(1) per row per dispatch. */
-function readToolEntry(s: RootState, slot: string | undefined, message: ChatMessage, toolCallId: string | undefined, label: string) {
+function readToolEntry(s: RootState, slot: string | undefined, message: ChatMessage, toolCallId: string | undefined, label: string, overlay: CrewItemsOverlay) {
   // Slot-aware: for a non-active slot (split-view pane) read that slot's
   // per-slot tool log / messages / running state; `slot` undefined or equal to
   // the active slot → active-slot globals.
   const bg = slot && slot !== s.chat.activeSlot ? slot : null
   const log = bg ? (s.chat.slotActivity[bg]?.toolLog ?? EMPTY_TOOL_LOG) : s.chat.toolLog
   const slotRunning = bg ? ((s.chat.slotRun[bg]?.state ?? 'idle') !== 'idle') : s.chat.slotRunning
-  const msgs = bg ? (s.chat.slotMessages[bg] ?? EMPTY_MESSAGES) : s.chat.messages
-  const index = selectToolRowIndex(msgs, log)
+  const index = selectToolRowIndex(slotMessagesOf(s, slot, overlay), log)
 
   // Was this tool's permission resolved as rejected? Only the NEWEST
   // permission message for the id carries the decision.
@@ -286,8 +293,13 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   // user-reject path also appends a Refused: message, but that flow ALSO resolves
   // a permission message as rejected — wasRejectedByPerm() takes precedence
   // below, so a user rejection still shows red, not amber.
-  const denySibling = denySiblingContent(index, toolCallId, message)
+  const refusedRow = denySiblingRow(index, toolCallId, message)
+  const denySibling = refusedRow?.content ?? ''
   const autoDenied = !!denySibling
+  // The gateway's Fork offer on a cron tab's refusal. Only in the active chat:
+  // the fork it runs forks the active chat, not a split-view pane's. The paired
+  // refusal belongs to this Tool: occurrence even when another call reuses its id.
+  const cronForkOffer = !bg && refusedRow?.meta?.fork_offer === 'cron'
   const autoDenyReason = extractDenyDetail(denySibling)
   const autoDenyNotice = extractDenyNotice(denySibling)
 
@@ -307,6 +319,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
       isAutoDenied: !rejected && autoDenied,
       autoDenyReason,
       autoDenyNotice,
+      cronForkOffer,
       purpose: e.purpose || '',
       input: e.input || (typeof message.meta?.input === 'string' ? message.meta.input : ''),
       output: e.output || metaOutput,
@@ -319,6 +332,9 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
       auto: !!e.auto,
       ts: e.ts || 0,
       executionStartedAt: e.execution_started_at || 0,
+      // `ts` moves with each refinement of the call; `created_at` does not.
+      startedAt: e.created_at || e.ts || 0,
+      outputAt: e.output_at || 0,
       hasEntry: true,
       // Older ACP update frames may omit is_shell; execute is the stable
       // tool-kind value used by the transport and keeps those frames live.
@@ -348,17 +364,15 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   const metaInput = (message.meta?.input as string | undefined) || ''
   const metaOutput = (message.meta?.output as string | undefined) || ''
   // A transcript read mid-call (a reload, a URL opened) has no log entry for
-  // the call still running. Its row reads running while the turn runs, the
-  // server has not marked it done (`meta.done`, set by a terminal result), and
-  // nothing but its tool run follows it.
-  const stillRunning = slotRunning && !!toolCallId && message.meta?.done !== true
-    && !rejected && !autoDenied && index.trailingToolRows.has(message)
+  // the call still running; the move-to-background chord reads the same test.
+  const stillRunning = isRestoredRowRunning(index, message, slotRunning)
   return {
     effectiveId: toolCallId || null,
     isDone: !stillRunning, isRejected: rejected,
     isAutoDenied: !rejected && autoDenied,
     autoDenyReason,
     autoDenyNotice,
+    cronForkOffer,
     purpose: (message.meta?.purpose as string) || '',
     // Persisted meta is served whole by the server (_tool_meta caps at 1 MB,
     // never clamps), so a historical row has no seam to mark.
@@ -367,7 +381,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
     // parse it for the meta-row time renderer. Falls to 0 if unparseable —
     // fmtTime hides the row when ts is 0.
     ts: typeof message.ts === 'number' ? message.ts : (message.ts ? Date.parse(String(message.ts)) || 0 : 0),
-    executionStartedAt: 0,
+    executionStartedAt: 0, startedAt: 0, outputAt: 0,
     // Treat the message as having an entry when persisted I/O is available,
     // so the empty-state copy only shows for truly bare historical messages.
     hasEntry: !!(metaInput || metaOutput),
@@ -393,7 +407,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
 /** The `wait` countdown this row owns, or null. See the comment above the
  *  countdown in ToolCallLineBody for why each guard is here. */
 function readWaitState(s: RootState, slot: string | undefined, waitSlotKey: string | null, toolCallId: string | undefined,
-  isWaitTool: boolean, hasPendingPerm: boolean, fromLog: boolean, isDone: boolean) {
+  isWaitTool: boolean, hasPendingPerm: boolean, fromLog: boolean, isDone: boolean, overlay: CrewItemsOverlay) {
   if (!isWaitTool || hasPendingPerm) return null
   if (fromLog && isDone) return null
   const found = waitSlotKey ? slotRowByKey(s.dashboard.slots, waitSlotKey) : undefined
@@ -404,9 +418,8 @@ function readWaitState(s: RootState, slot: string | undefined, waitSlotKey: stri
   // this an idle slot's old wait pill would count down against a deadline
   // belonging to some other sleep the backend is tracking.
   if (!found?.running) return null
-  const bg = slot && slot !== s.chat.activeSlot ? slot : null
-  const msgs = bg ? (s.chat.slotMessages[bg] ?? EMPTY_MESSAGES) : s.chat.messages
-  const log = bg ? (s.chat.slotActivity[bg]?.toolLog ?? EMPTY_TOOL_LOG) : s.chat.toolLog
+  const msgs = slotMessagesOf(s, slot, overlay)
+  const log = slotToolLogOf(s, slot)
   // Exactly one pill owns the countdown, and it must be the transcript's
   // newest TOOL call of any kind -- not merely its newest wait. Scanning only
   // for waits would let a completed wait from earlier in the turn light up
@@ -422,11 +435,11 @@ function readWaitState(s: RootState, slot: string | undefined, waitSlotKey: stri
  *  thirteen subscriptions per row, which made the transcript's tool rows the
  *  largest share of the selector calls per dispatch. Compare with
  *  `sameToolRowView`, which keeps each fact's old equality rule. */
-function selectToolRowView(s: RootState, slot: string | undefined, message: ChatMessage, toolCallId: string | undefined, label: string) {
-  const entry = readToolEntry(s, slot, message, toolCallId, label)
+function selectToolRowView(s: RootState, slot: string | undefined, message: ChatMessage, toolCallId: string | undefined, label: string, overlay: CrewItemsOverlay) {
+  const entry = readToolEntry(s, slot, message, toolCallId, label, overlay)
   const waitSlotKey = slot ?? s.chat.activeSlot
   const bg = slot && slot !== s.chat.activeSlot ? slot : null
-  const msgs = slotMessagesOf(s, slot)
+  const msgs = slotMessagesOf(s, slot, overlay)
   const log = slotToolLogOf(s, slot)
   const index = selectToolRowIndex(msgs, log)
   // MCP App (SEP-1865) render payload attached to this tool call, if any.
@@ -449,10 +462,17 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // A merged row is one row for several calls, so it reads as running until
   // the last of them has returned. Followers draw nothing of their own.
   const slotRunning = bg ? ((s.chat.slotRun[bg]?.state ?? 'idle') !== 'idle') : s.chat.slotRunning
-  const runMemberRunning = isRun && slotRunning && runMembers.slice(1).some(m => {
-    const e = index.logById.get(m.meta?.tool_call_id as string)
-    return !!e && !toolReturned(e) && !e.turn_ended && !e.rejected
+  const unfinished = !isRun || !slotRunning ? [] : runMembers.flatMap(m => {
+    const id = m.meta?.tool_call_id as string // no log entry: a reload restored the call, so its row times it
+    const e: ToolActivity | undefined = index.logById.get(id) ?? (isRestoredRowRunning(index, m, slotRunning) ? { type: 'tool', text: '', tool_call_id: id, ts: new Date(m.ts ?? '').getTime() || 0 } : undefined)
+    return e && isNewestOccurrence(index, e.tool_call_id, m) && !toolReturned(e) && !e.turn_ended && !e.rejected ? [{ ...e, output: e.output || (m.meta?.output as string | undefined) || '' }] : []
   })
+  const runMemberRunning = unfinished.length > 0
+  const idReused = !isNewestRow && !runMemberRunning && !!index.toolMsgsById.get(toolCallId ?? '')?.includes(message)
+  // A merged row times its running calls: from the oldest start, quiet since the newest start or output.
+  const executionStartedAt = runMemberRunning ? Math.min(...unfinished.map(e => e.execution_started_at || e.created_at || e.ts)) : entry.executionStartedAt
+  const outputAt = runMemberRunning ? Math.max(...unfinished.map(e => e.output_at || e.created_at || e.ts)) : entry.outputAt
+  const untimedOutput = runMemberRunning ? unfinished.map(e => e.output_at ? '' : e.output).join('') : entry.outputAt ? '' : entry.output
   // Every member's output, lead first: its newest tool-log entry's output when
   // the log has one, else the output persisted on the row (history). The
   // details panel lists them all, so a later member's result stays reachable.
@@ -466,7 +486,8 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // Only match when tool_call_id is present on both sides — prevents batched approvals from
   // incorrectly lighting up all pills as pending approval.
   const hasPendingPerm = !isDone && !!toolCallId && index.pendingPermIds.has(toolCallId)
-  const waitState = readWaitState(s, slot, waitSlotKey, toolCallId, isWaitToolTitle(entry.toolName), hasPendingPerm, entry.fromLog, isDone)
+  const silent = isSilentCall(entry.toolName, entry.toolKind, entry.mcpServer, entry.trustedToolName)
+  const waitState = readWaitState(s, slot, waitSlotKey, toolCallId, isWaitToolTitle(entry.toolName), hasPendingPerm, entry.fromLog, isDone, overlay)
   // External focus signal (e.g. ChatInput's "Jump to tool" link) aimed at this pill.
   const focusId = s.chat.focusToolCallId
   const focused = !!focusId && !!entry.effectiveId && focusId === entry.effectiveId
@@ -483,7 +504,7 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // A waiting first-use AWS card: the row shows the card's text (the resolved
   // account and role), not the words the agent asked with.
   const input = hasPendingPerm && perm?.meta?.aws_first_use === '1' ? String(perm.meta.tool_input || '') : entry.input
-  return { ...entry, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
+  return { ...entry, executionStartedAt, outputAt, untimedOutput, idReused, silent, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
 }
 
 type ToolRowView = ReturnType<typeof selectToolRowView>
@@ -507,13 +528,13 @@ function sameToolRowView(a: ToolRowView, b: ToolRowView): boolean {
  *  shows purpose / input / output. A row folded into an earlier edit run of
  *  the same file (see editRuns.ts) draws nothing: the run's lead row shows it. */
 export default memo(function ToolCallLine(props: ToolCallLineProps) {
-  const follower = useAppSelector(s => slotEditRuns(s, props.slot).followers.has(props.message))
+  const follower = useAppSelector(s => slotEditRuns(s, props.slot, props.crewItemsOverlay).followers.has(props.message))
   return follower ? null : <ToolCallLineBody {...props} />
 })
 
 // Not memo()ized: the wrapper above is the memo boundary, and every store
 // read below subscribes on its own.
-function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey, onDisclosureChange, appInPanel, onOpenApp, transcriptHot = false }: ToolCallLineProps) {
+function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey, onDisclosureChange, appInPanel, onOpenApp, transcriptHot = false, crewItemsOverlay }: ToolCallLineProps) {
   // memo() bails out of the provider-level repaint; subscribe directly. The
   // generation is also a dependency of the derived-title memo below, whose
   // `i18nT` output would otherwise stay in the previous locale after a switch.
@@ -568,8 +589,8 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const noticeServer = (message.meta?.mcp_server as string | undefined) || ''
 
   // Every store fact this row draws, in ONE subscription (selectToolRowView).
-  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, purpose, input, output, inputCut, outputCut, auto, ts, executionStartedAt, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
-    useAppSelector(s => selectToolRowView(s, slot, message, toolCallId, label), sameToolRowView)
+  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, startedAt, executionStartedAt, outputAt, untimedOutput, idReused, silent, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
+    useAppSelector(s => selectToolRowView(s, slot, message, toolCallId, label, crewItemsOverlay), sameToolRowView)
 
   const isRun = runMembers.length > 1
 
@@ -598,7 +619,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
     || isAskQuestionToolName(askToolTitle)
     || askToolTitle === `${ASK_QUESTION_SERVER}/ask_question`
   )
-  const liveShellActivity = (isShell || isAskTool) && turnRunning && !hasPendingPerm
+  const liveShellActivity = turnRunning && !hasPendingPerm && !waitState && !idReused // a reused id's log entry is the newest row's call
 
   // ── `wait` countdown ──
   // Matched to this pill by tool NAME, not by id: the wait_id is minted inside
@@ -646,7 +667,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // survives remount, and records when execution actually began after
   // approval, so it wins. Then the in-mount approval instant, then the tool
   // log ts (tool issuance time), then the mount for brand-new calls.
-  const activityStart = executionStartedAt || approvalResolvedAt || ts || mountedAt
+  const activityStart = executionStartedAt || approvalResolvedAt || startedAt || ts || mountedAt
   const [endingWait, setEndingWait] = useState(false)
   // The refused End-wait press. Previously the button only rolled back to its
   // idle label, so a transport failure looked like a press that did nothing.
@@ -1453,11 +1474,12 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
             this secondary line starts exactly where the pill's label text
             does. (The outer wrapper's gap-1 is between pill and file chip —
             not the icon-to-label gap.) */}
-        <div className="ml-5 mt-1 text-[12px] leading-5 text-muted" data-testid="shell-activity">
+        <div className="ml-5 mt-1 flex flex-wrap gap-x-3 text-[12px] leading-5 text-muted" data-testid="shell-activity">
           <span className="sr-only" aria-live="polite">{activityLabel}</span>
           <span aria-hidden="true" className="tabular-nums font-mono">
             {activityLabel} · <ShellElapsedLabel anchor={activityStart} />
           </span>
+          {!silent && <QuietToolNotice slot={waitSlotKey} start={activityStart} untimedOutput={untimedOutput} outputAt={outputAt} />}
         </div>
       </StatusRow>
       <StatusRow show={showWaitCountdown} snap={transcriptHot}>
@@ -1523,6 +1545,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
       {/* A computer-use refusal that setup can clear gets the one button that
           opens the setup dialog, visible without expanding the row. */}
       {isDone && !denied && computerUseSetupNeeded({ mcpServer, trustedToolName, output }) && <ComputerUseSetupLink />}
+      {cronForkOffer && <CronForkHint />}
 
       {/* MCP App (SEP-1865): inline sandboxed render attached to this tool
           call. Appears below the details panel; presence is driven by the

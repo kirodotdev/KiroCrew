@@ -54,7 +54,7 @@ def _copy() -> dict:
     }
 
 
-def test_the_adoption_carries_exactly_its_seven_families_in_order() -> None:
+def test_the_adoption_carries_exactly_its_eight_families_in_order() -> None:
     assert checks.ADOPTION_CARRIED_FAMILIES == (  # flake-ok: the order is this test's contract
         "agentTools",
         "workflows",
@@ -63,11 +63,14 @@ def test_the_adoption_carries_exactly_its_seven_families_in_order() -> None:
         "slack",
         "pods",
         "pullRequests",
+        "hosts",
     )
 
 
-def test_only_unattended_and_pods_are_held_for_the_owner_and_both_ride_the_adoption() -> None:
-    assert checks.OWNER_HELD_FAMILIES == ("unattended", "pods")
+def test_only_unattended_pods_and_hosts_are_held_for_the_owner_and_ride_the_adoption() -> None:
+    # Which families wait for the owner is a security decision, so a new one edits this line.
+    held = checks.OWNER_HELD_FAMILIES
+    assert held == ("unattended", "pods", "hosts")  # flake-ok: a reviewed security decision
     assert set(checks.OWNER_HELD_FAMILIES) <= set(checks.ADOPTION_CARRIED_FAMILIES)
     # hostData is held entry by entry, never as a family, and the swap does not carry it.
     assert host_data_grants.GRANT_KEY not in checks.OWNER_HELD_FAMILIES

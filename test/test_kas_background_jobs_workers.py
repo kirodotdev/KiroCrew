@@ -1,12 +1,12 @@
 """KAS background jobs in a dispatched worker's and a conductor's chat.
 
-With the ``kas_background_jobs`` Feature Preview on, a worker (``kirocrew-worker``) and
-a conductor get jobs as a plain dashboard chat does (``kas_background_jobs.chat_kind``).
+A worker (``kirocrew-worker``) and a conductor get jobs as a plain dashboard chat does (``kas_background_jobs.chat_kind``).
 Pinned here: which kinds of chat get jobs; a worker parked on a running job is not
 stale on any surface; closing a worker names the jobs it stops; the gateway-wide wake
 cap; a gateway restart while a worker's job runs; a work-ledger wake beside a job's
-wake on a conductor; the job rule each one's contract gets; and that with the preview
-off every kind keeps today's settings, prompt and warm-pool choice byte for byte.
+wake on a conductor; the job rule each one's contract gets; and that with
+``agent.agent_started_turns`` off every kind keeps today's settings, prompt and
+warm-pool choice byte for byte.
 """
 
 from __future__ import annotations
@@ -56,10 +56,8 @@ def _off_windows(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def setting(monkeypatch):
-    def _set(preview: bool) -> None:
-        monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: preview)
-        monkeypatch.setattr(bt, "preview_on", lambda cfg=None: preview)
-        monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
+    def _set(on: bool) -> None:
+        monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: on)
 
     return _set
 
@@ -98,7 +96,7 @@ def test_each_kind_of_chat_is_named_and_only_plain_worker_and_conductor_get_jobs
     gets = kind in {jobs.CHAT_PLAIN, jobs.CHAT_WORKER, jobs.CHAT_CONDUCTOR}
     assert jobs.chat_gets_jobs(key, agent) is gets
     assert bt.chat_gets_jobs(key, agent) is gets
-    assert jobs.session_gets_jobs(key, agent, _CAPS) is (gets and jobs.preview_on())
+    assert jobs.session_gets_jobs(key, agent, _CAPS) is (gets and jobs.started_turns_on())
 
 
 def test_a_worker_another_crew_dispatched_here_gets_no_jobs(conductors, setting, monkeypatch):
@@ -492,7 +490,7 @@ def test_the_worker_rule_says_what_the_ledger_does():
     assert "goes stale" in rule and "goes stale" in sections.JOBS_CONDUCTOR_RULE
 
 
-# ── case 14: preview off, every kind is today's, byte for byte ──
+# ── case 14: agent-started turns off, every kind is today's, byte for byte ──
 
 
 _EVERY_KIND = [
@@ -509,7 +507,7 @@ _EVERY_KIND = [
 
 
 @pytest.mark.parametrize(("key", "agent"), _EVERY_KIND)
-def test_preview_off_every_kind_keeps_todays_settings_prompt_and_pool(
+def test_started_turns_off_every_kind_keeps_todays_settings_prompt_and_pool(
     conductors, setting, key, agent
 ):
     setting(False)

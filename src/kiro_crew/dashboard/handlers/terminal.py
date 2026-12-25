@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from kiro_crew import _facade_mirror, platform_compat
-from kiro_crew.dashboard import terminal_commands, ws_heartbeat
+from kiro_crew.dashboard import terminal_commands, terminal_run_wake, ws_heartbeat
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _run_path_probe
 from kiro_crew.dashboard.handlers.terminal_complete import (
@@ -851,6 +851,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 remote=remote_argv is not None,
                 chat_slot=local_chat_slot,
             )
+            chat = request.app["state"].get_slot(local_chat_slot) if local_chat_slot else None
+            if chat is not None:
+                sess.run = terminal_run_wake.open_run(request.app["state"], chat)
             ready_marker: bytes | None = None
             close_cancelled: asyncio.CancelledError | None = None
             spawn_error: BaseException | None = None
@@ -1624,10 +1627,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_terminal_list,
     )
     from kiro_crew.dashboard.handlers.terminal_session import (  # noqa: F401
+        PASTE_OFF,
+        PASTE_ON,
         _ConptyBackend,
         _enabled_cache,
         _policy_refuses_terminal,
         _read_terminal_config,
+        line_editor_reading,
+        run_editor_open,
+        shell_in_front,
     )
     from kiro_crew.dashboard.handlers.terminal_shell import (  # noqa: F401
         _CMD_UNC_NOTICE,
@@ -1642,10 +1650,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _STALE_OWNER_ERROR_MESSAGE,
         _TAKEOVER_CATCH_UP_ROUNDS,
         _TAKEOVER_REPLAY_SEND_TIMEOUT_S,
+        _TERMINAL_REPLY_PART,
         _TERMINAL_WS_CLEANUP_TIMEOUT_S,
         _consume_ready_marker,
         _csi_query_end,
         _is_colour_query,
+        _is_terminal_reply,
+        _note_line_editor,
         _string_end,
         _strip_terminal_queries,
         _write_all,

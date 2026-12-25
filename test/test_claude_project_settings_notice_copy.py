@@ -261,3 +261,25 @@ def test_a_key_name_cannot_add_a_line_or_a_command_to_the_row(tmp_path, monkeypa
         f"kirocrew project-settings status {quoted}",
         f"kirocrew project-settings allow {quoted}",
     ]
+
+
+def test_the_row_lists_its_commands_for_a_windows_folder_with_a_parenthesis(monkeypatch):
+    # The row's text and the commands its meta lists quote the folder the same way, so
+    # the card still draws both lines as code once such a folder is double-quoted.
+    from kiro_crew import platform_compat
+    from kiro_crew.agent_sdk.claude_project_settings_gate import UNREADABLE
+    from kiro_crew.dashboard.claude_project_settings_notice import (
+        cannot_show_text,
+        crew_command_lines,
+        too_many_rows_text,
+    )
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    folder = "C:\\a(1)\\repo"
+    status = 'kirocrew project-settings status "C:\\a(1)\\repo"'
+    allow = 'kirocrew project-settings allow "C:\\a(1)\\repo"'
+
+    many = "lead." + too_many_rows_text(folder, 40, 30)
+    assert crew_command_lines(folder, many) == [status, allow]
+    unread = "lead." + cannot_show_text(folder, [(f"{folder}\\.claude\\settings.json", UNREADABLE)])
+    assert crew_command_lines(folder, unread) == [allow]

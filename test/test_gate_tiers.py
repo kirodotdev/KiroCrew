@@ -374,7 +374,13 @@ BRANCH_SCENARIOS: tuple[Scenario, ...] = (
     Scenario(
         "read-only",
         TOOL_AUTO_APPROVE,
-        ToolCall(title="Reading README.md", kind="read", mcp_tool="fs_read", identity_trusted=True),
+        ToolCall(
+            title="Reading README.md",
+            kind="read",
+            raw_params={"path": os.path.abspath(os.path.join(os.sep, "srv", "notes", "README.md"))},
+            mcp_tool="fs_read",
+            identity_trusted=True,
+        ),
         {"classifier_only": True},
     ),
     Scenario("read-only", TOOL_ALLOW, ToolCall(title=_OPAQUE), {"classifier_only": True}),

@@ -245,7 +245,7 @@ async def test_a_refresh_rotates_the_single_use_refresh_token(tmp_path, monkeypa
     store = TokenStore(SecretVault(tmp_path))
     store.replace(SLUG, Tokens("a1", "r1", time.time() - 10, "", None, "123.456"))
     try:
-        assert await crew_oauth.access_token(SLUG, store=store) == "a2"
+        assert (await crew_oauth.access_grant(SLUG, store=store))[0] == "a2"
     finally:
         await server.close()
     assert seen[0][1] == {
@@ -268,7 +268,7 @@ async def test_a_dead_refresh_token_asks_for_a_reconnect_and_keeps_the_pair(tmp_
     store.replace(SLUG, Tokens("a1", "r1", time.time() - 10, ""))
     try:
         with pytest.raises(CrewOAuthError) as err:
-            await crew_oauth.access_token(SLUG, store=store)
+            await crew_oauth.access_grant(SLUG, store=store)
     finally:
         await server.close()
     assert err.value.code == "needs_auth"

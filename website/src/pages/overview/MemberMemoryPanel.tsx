@@ -19,6 +19,7 @@ import MemoryDocCard from './MemoryDocCard'
 import MemoryPageShell, { type MemoryPageTab } from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
 import { MemoryEmbeddedLine } from './memoryPage/MemoryEmbeddedLine'
+import { KnowledgeDocsLine } from './memoryPage/KnowledgeDocsLine'
 import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
 import { memoryRoute } from '../settings/memoryRoute'
 import { SEED_FAILED, seedInBatches, sourceRows, type SeedCounts } from './memorySeedBatches'
@@ -199,7 +200,11 @@ export default function MemberMemoryPanel({ store, summary, onDirtyChange, focus
     </Card></div>
   }
   return <div className="min-w-0 space-y-4">
-    <MemoryPageShell id={store} label={storeName} botName={botName} switcher={switcher} switcherLine={switcherLine} embedded={<MemoryEmbeddedLine store={store} />}
+    <MemoryPageShell id={store} label={storeName} botName={botName} switcher={switcher} switcherLine={switcherLine}
+      embedded={<>
+        <MemoryEmbeddedLine store={store} />
+        {privateMemory && summary.owner_member && <KnowledgeDocsLine bot={summary.owner_member} onOpen={path => leave(() => navigate(path), path)} />}
+      </>}
       notices={notices}
       initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : 'memories')} onTabChange={onTabChange} canCreate={false} canRecall={privateMemory || (legacyMemory && !summary.is_default)}
       onCopy={privateMemory ? () => setCopying(true) : undefined} copyDisabled={!summary.exists}

@@ -253,7 +253,9 @@ the child `PATH`. This lets the CLI find a bare `credential_process` helper by
 name when a desktop-launched gateway's minimal `PATH` holds neither fallback.
 Per-user dirs such as `~/.local/bin` are reached only through the inherited
 `PATH`. The child gets none of the gateway's Python interpreter settings
-(`sandbox.without_python_env`), because aws-cli v1 is a Python program.
+(`sandbox.without_python_env`), because aws-cli v1 is a Python program, and none
+of the gateway-owned credentials the standard launcher keeps
+(`sandbox.scrub_agent_denied_env`).
 
 ## Drive and destructive operations
 

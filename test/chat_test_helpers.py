@@ -579,3 +579,9 @@ def store_unlistable(log: ConversationLog) -> Iterator[list[str]]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(os, "scandir", _scandir)
         yield refused
+
+
+def shown_session(row: dict[str, Any]) -> str:
+    """The session a row of the desktop agent's tools names, where a test's entry has its
+    slot as its identity."""
+    return row["target"].removeprefix("session:")

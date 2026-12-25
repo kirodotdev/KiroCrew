@@ -23,14 +23,14 @@ from computer_use_atspi_fake import FakeAccessible, FakeAtspiBus, make_app
 from computer_use_x11_fake import FakeDisplay, FakeXServer, connect_fake
 from desktop_peer_fake import PeerSocket
 
-from kiro_crew import platform_compat
+from kiro_crew import dbus_client, platform_compat
 from kiro_crew.computer_use import atspi_bus as ab
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use import desktop_peer
 from kiro_crew.computer_use import linux_session as ls
 from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.computer_use.atspi_tree import AtspiClient, Ref
-from kiro_crew.dbus_client import DBusConnectError, DBusPeerRefused, DBusTimeout
+from kiro_crew.dbus_client import DBusPeerRefused, DBusTimeout
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import default_timeout, wait_until
 
@@ -129,8 +129,15 @@ class Connector:
     before anything is sent, and a refused bus is closed and never called.
     """
 
-    def __init__(self, buses: dict[str, FakeAtspiBus] | None = None) -> None:
+    def __init__(
+        self,
+        buses: dict[str, FakeAtspiBus] | None = None,
+        *,
+        absent: str = "DBusConnectError",
+    ) -> None:
         self.buses = buses or {}
+        #: The ``dbus_client`` error a connect to any other address raises.
+        self.absent = absent
         self.asked: list[str] = []
 
     def __call__(
@@ -145,7 +152,7 @@ class Connector:
         self.asked.append(address)
         bus = self.buses.get(address)
         if bus is None:
-            raise DBusConnectError("nothing listens there")
+            raise getattr(dbus_client, self.absent)("nothing listens there")
         reason = "" if refusal is None else refusal(PeerSocket(bus.listener_credentials()))
         if reason:
             bus.close()
@@ -307,13 +314,28 @@ def test_an_explicit_address_is_used_without_the_session_bus(
     assert_tree(client, deadline)
 
 
+@pytest.mark.parametrize("absent", ["DBusConnectError", "DBusNoListener"])
 def test_an_explicit_address_that_does_not_connect_is_unavailable(
-    deadline: float, clock: ManualClock, proc: str
+    absent: str, deadline: float, clock: ManualClock, proc: str
 ) -> None:
-    connect = Connector()
+    # Whether the bus is proven absent or only could not be opened makes no difference here.
+    connect = Connector(absent=absent)
     with pytest.raises(ab.AtspiUnavailable):
         find({"AT_SPI_BUS_ADDRESS": A11Y, **ENV}, clock, connect, proc, deadline, uid=1000)
     assert connect.asked == [A11Y]
+
+
+@pytest.mark.parametrize("absent", ["DBusConnectError", "DBusNoListener"])
+def test_a_session_bus_that_does_not_connect_gives_way_to_the_next(
+    absent: str, deadline: float, clock: ManualClock, proc: str
+) -> None:
+    gone, per_user = "unix:path=/tmp/gone", "unix:path=/run/user/1000/bus"
+    session = FakeAtspiBus(clock=clock)
+    connect = Connector({per_user: session, A11Y: tree(clock)}, absent=absent)
+    env = {"DBUS_SESSION_BUS_ADDRESS": gone}
+    client = find(env, clock, connect, proc, deadline, uid=1000)
+    assert connect.asked == [gone, per_user, A11Y]
+    assert_tree(client, deadline)
 
 
 def test_the_address_comes_from_get_address_on_an_owned_bus(

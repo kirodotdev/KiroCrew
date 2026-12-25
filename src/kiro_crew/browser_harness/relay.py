@@ -71,6 +71,7 @@ import hmac
 import itertools
 import json
 import logging
+import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine
 from typing import Any, Protocol
@@ -78,6 +79,8 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
+
+from kiro_crew import platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -239,14 +242,28 @@ class PipeUpstream:
             pass
 
 
+def fd_at_or_above(fd: int, floor: int) -> int:
+    """Return an fd for the same file at or above *floor*; *fd* itself is closed.
+
+    ``F_DUPFD`` picks the lowest free fd at or above *floor* in one call. A loop of
+    ``os.dup`` cannot: with two free slots below *floor* it bounces between them.
+    POSIX only; the pipe launcher is its one caller.
+    """
+    if fd >= floor:
+        os.set_inheritable(fd, True)
+        return fd
+    higher = platform_compat.dup_fd_at_or_above(fd, floor)
+    os.close(fd)
+    os.set_inheritable(higher, True)
+    return higher
+
+
 async def pipe_upstream_from_fds(read_fd: int, write_fd: int) -> PipeUpstream:
     """Wrap the gateway's ends of the two debugging pipes (POSIX only).
 
     *read_fd* is where the browser's fd 4 writes; *write_fd* feeds the browser's
     fd 3. Both are owned by the returned upstream from here on.
     """
-    import os
-
     # Wrapped before the first await, so each fd has exactly one owner from here:
     # its file object, then the transport that adopts that same object. Closing the
     # objects on failure is idempotent and never closes a reused fd number.
@@ -346,6 +363,9 @@ class CdpRelay:
         #: A close does not cancel one: its request then fails ``RelayClosed`` instead.
         self._naming: set[asyncio.Task[str]] = set()
         self._own_sessions: dict[str, EventCallback] = {}
+        #: The helper call that each attach on its way (by id) and its session are for.
+        self._attached_for: dict[int | str, int] = {}
+        self._ended_calls: set[int] = set()
         #: Child sessions a relay-owned session auto-attached (out-of-process iframes).
         self._children: dict[str, set[str]] = {}
         #: Child sessions dropped with their parent: Chrome's late detach events for
@@ -366,6 +386,8 @@ class CdpRelay:
         self._open_tags: dict[str, str] = {}
         #: Session key -> the browser context its tabs open in (per-chat isolation).
         self._session_contexts: dict[str, str] = {}
+        #: How many per-chat contexts Chrome has been asked for and not yet named.
+        self._contexts_opening = 0
 
         #: Popup target -> the agent target that opened it (see the module doc).
         self._openers: dict[str, str] = {}
@@ -627,6 +649,10 @@ class CdpRelay:
         """Every open per-chat context on this connection."""
         return list(self._session_contexts.values())
 
+    def opening(self) -> bool:
+        """Whether a chat's context or tab is being made: neither is listed yet."""
+        return bool(self._contexts_opening or self._naming)
+
     async def ensure_session_context(self, key: str) -> tuple[str, bool]:
         """The browser context *key*'s tabs open in; and whether it was created just now.
 
@@ -636,7 +662,11 @@ class CdpRelay:
         existing = self._session_contexts.get(key)
         if existing:
             return existing, False
-        created = await self.send("Target.createBrowserContext", {"disposeOnDetach": True})
+        self._contexts_opening += 1
+        try:
+            created = await self.send("Target.createBrowserContext", {"disposeOnDetach": True})
+        finally:
+            self._contexts_opening -= 1
         context = str(created.get("browserContextId") or "")
         if not context:
             raise RuntimeError("the browser created no context for this session")
@@ -918,6 +948,8 @@ class CdpRelay:
             return
         if msg.get("method") == "Target.setDiscoverTargets":
             self._client_discovers = bool((msg.get("params") or {}).get("discover"))
+        params = msg.get("params")
+        call = params.pop("kcCall", None) if isinstance(params, dict) else None
         if "id" in msg:
             if msg.get("method") == "Target.createTarget":
                 # Only the gateway opens an agent tab (:meth:`open_agent_tab`), in the
@@ -928,6 +960,8 @@ class CdpRelay:
                 return
             gid = next(self._down_ids)
             self._routes[gid] = (ws, msg["id"])
+            if isinstance(call, int):
+                self._attached_for[gid] = call
             msg["id"] = gid
             raw = json.dumps(msg)
         if self._up is None or self._closed:
@@ -1032,6 +1066,8 @@ class CdpRelay:
         if not sid and msg.get("method") == "Fetch.requestPaused" and self.on_browser_paused:
             self._spawn_callback(self.on_browser_paused(msg), "cdp-relay-browser-paused")
             return
+        if msg.get("method") == "Target.detachedFromTarget":
+            self._attached_for.pop(str((msg.get("params") or {}).get("sessionId")), None)
         await self._observe_event(msg)
         if msg.get("method") in _DISCOVERY_EVENTS and not sid and not self._client_discovers:
             return
@@ -1042,7 +1078,20 @@ class CdpRelay:
                 pass
         self.forwarded_down += 1
 
+    def end_call(self, call: int) -> None:
+        """Detach what the helper call *call* attached, now or by a reply still on its way:
+        its worker was stopped before it could."""
+        self._ended_calls.add(call)
+        for sid in [k for k, c in self._attached_for.items() if c == call and isinstance(k, str)]:
+            del self._attached_for[sid]
+            self._spawn_callback(self.detach(sid), "relay-ended-call")
+
     async def _route_reply(self, gid: int, msg: dict[str, Any]) -> None:
+        call, sid = self._attached_for.pop(gid, None), (msg.get("result") or {}).get("sessionId")
+        if call is not None and isinstance(sid, str):
+            self._attached_for[sid] = call
+            if call in self._ended_calls:
+                self.end_call(call)
         await self._deliver_reply(self._routes.pop(gid, None), msg)
 
     async def _deliver_reply(

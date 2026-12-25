@@ -14,6 +14,7 @@ The store transaction around them -- lock, reload, save -- is the service's.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import time
 import uuid
@@ -60,8 +61,9 @@ def resolve_project_path(raw: str) -> str:
     through the chat folder's own project-directory validator
     (``_validate_project_dir``: absolute or ``~``, ``realpath``, no
     ``canonical_path_refusal``, an existing directory), so the two fences cannot
-    drift. A UNC-shaped path, raw or resolved, is refused before and after it,
-    so a share is never probed. Raises ``ValueError`` naming the rule. Called on
+    drift. A UNC-shaped path is refused after it, and on Windows also before
+    it, so a share is never probed; elsewhere a raw ``//`` names no host.
+    Raises ``ValueError`` naming the rule. Called on
     every write AND at every fire, so a directory that was removed, or that a
     symlink now points somewhere sensitive, fails the run loudly instead of
     running it with no project rules.
@@ -73,7 +75,7 @@ def resolve_project_path(raw: str) -> str:
         return ""
     if not isinstance(raw, str):
         raise ValueError("project_path must be a string")
-    if is_unc_shape(raw):
+    if os.name == "nt" and is_unc_shape(raw):
         raise ValueError("project_path must be a local directory, not a network share")
     resolved, err = _validate_project_dir(raw)
     if err:
@@ -1039,6 +1041,19 @@ def reads_job_holds(job: Any) -> bool:
     return effective_job_approval_mode(getattr(job, "approval_mode", "")) == job_modes.READS
 
 
+def current_job(cron_svc: Any, job: Any) -> Any:
+    """The scheduler's current record of *job*'s id, else None. From memory.
+
+    A run keeps the job object it fired with, and an edit swaps a new object into
+    the scheduler's snapshot, so a per-request grant check reads this record: a
+    job switched off its mode, or removed, stops approving at its next call.
+    """
+    try:
+        return cron_svc.get_job(job.id) if cron_svc is not None else None
+    except Exception:  # noqa: BLE001 - an unreadable record grants nothing
+        return None
+
+
 def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
     """The approver an ``auto`` job's turn runs with: approve while ``auto`` holds.
 
@@ -1052,11 +1067,13 @@ def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
 
     async def _approve(event: Any) -> bool:
         from kiro_crew.mate_held_rules import current_held
-        from kiro_crew.person_ask import held_past_trust
+        from kiro_crew.person_ask import answered_by_mode, held_past_trust
 
-        # A call under a Bot limit held for a person always goes to the person; a
-        # plan approval held for nothing else is approved as any other call.
+        # A call under a Bot limit held for a person always goes to the person; a plan
+        # approval and a first AWS use, held for nothing else, are approved as any other
+        # call is.
         if still() and not held_past_trust(current_held()):
+            answered_by_mode(event, "trust")
             return True
         return bool(await fallback(event))
 

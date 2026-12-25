@@ -437,7 +437,7 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
             "user which ones were dropped. A verbatim re-add is DECLINED while this "
             f"rule is stored, {restore}"
         )
-    lost += _swept_warning(d)
+    lost += _evicted_warning(d) + _swept_warning(d)
     if outcome == "refused":
         if reason == LESSON_REFUSED_AT_CAPACITY:
             return (
@@ -504,7 +504,11 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
             winner_where = f" (applies only in {selector})" if selector else ""
             # A keyword match can say the opposite of the submission: name that
             # winner as the lesson kept, never as one that covers it.
-            kept = "was kept" if reason == "higher_authority_overlap" else "covers it"
+            kept = (
+                "was kept"
+                if reason in ("higher_authority_overlap", "stored_clause_kept")
+                else "covers it"
+            )
             winner_line = f"\nThe stored lesson that {kept}{winner_where}: {winner}"
         # ``rule`` is the SUBMITTED text, not the stored lesson that claimed the
         # write. The old wording put it directly after "an existing stored lesson
@@ -531,6 +535,19 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
                 f"stays in effect. The text below is what was DROPPED -- it is NOT "
                 f"the stored lesson: {rule}{winner_line}\n"
                 "Only the user can replace their own lesson; do not remove it on "
+                "their behalf."
+                f"{lost}"
+            )
+        if reason == "stored_clause_kept":
+            # A stored lesson with a NOT-clause was kept over a re-add without one.
+            # No replace path is named: a clause re-add retires every lesson the keyword
+            # rule matches, a remove-and-re-add can meet another overlap's decline, and
+            # the dashboard Edit of a string-backed lesson replaces its whole value.
+            return (
+                f"Lesson was NOT saved{detail}. The text below is what was DROPPED -- it "
+                f"is NOT the stored lesson: {rule}{winner_line}\n"
+                "A stored lesson with a NOT-clause overlaps it and was kept, NOT-clause "
+                "included. Tell the user it was kept. Do not remove or replace it on "
                 "their behalf."
                 f"{lost}"
             )
@@ -589,6 +606,26 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
     # and means no future outcome can drop the warning by being added to a branch that
     # forgot it -- which is the mistake that made this field necessary in the first place.
     return f"Saved lesson{scope_note}: {rule}{lost}"
+
+
+def _evicted_warning(d: dict[str, Any]) -> str:
+    """The older lessons the store's row cap dropped to make room, or ``""``.
+
+    Filtered like ``superseded``: this crosses HTTP, and a gateway that predates the
+    field sends none.
+    """
+    raw = d.get("evicted")
+    rows = [s for s in raw if isinstance(s, str) and s.strip()] if isinstance(raw, list) else []
+    if not rows:
+        return ""
+    shown = "".join(f"\n  - {s}" for s in rows)
+    return (
+        f"\n\nWARNING -- the lesson store was at its row cap, so saving this REMOVED "
+        f"{len(rows)} older stored lesson{'s' if len(rows) != 1 else ''} to make room:"
+        f"{shown}\n"
+        "Those are no longer in effect and will not appear in learn_list. Tell the user "
+        "which ones were dropped, so they can re-add any that should stay."
+    )
 
 
 def _swept_warning(d: dict[str, Any]) -> str:
@@ -1081,7 +1118,7 @@ def _remember_lesson_and_pin(sk: str, content: str) -> str:
     saved = mcp_core._post("/api/lessons", lesson, session_key=sk)
     if not isinstance(saved, dict):
         return "Nothing pinned: the gateway did not confirm whether the lesson was saved."
-    lost = _replaced_note(saved) + _swept_warning(saved)
+    lost = _replaced_note(saved) + _evicted_warning(saved) + _swept_warning(saved)
     if saved.get("transport_error"):
         return (
             "Nothing pinned: the lesson may still be saved. Check learn_list before retrying."

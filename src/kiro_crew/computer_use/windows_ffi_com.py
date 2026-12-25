@@ -301,6 +301,11 @@ class WindowInfo:
     #: ``exe_name`` comes from the process's own module list and is kept for display,
     #: resolution and the deny lists; an allowed-apps entry is matched against this.
     image_path: str = ""
+    #: Why the operator cannot see the window although its app holds it: ``"minimized"``
+    #: or ``"cloaked"`` (:data:`~kiro_crew.computer_use.windows_ffi_window.PARKED_MINIMIZED`,
+    #: :data:`~kiro_crew.computer_use.windows_ffi_window.PARKED_CLOAKED`). ``""`` for a
+    #: window on screen, the only kind ``window_list`` yields unless asked for parked ones.
+    parked: str = ""
 
 
 # ── Flat Win32 function table ──

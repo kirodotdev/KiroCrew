@@ -219,6 +219,7 @@ class TestConnectSnapshot:
         state.folders_generation.return_value = 0
         state.tags_generation.return_value = 0
         state.slot_list_rebuilding = rebuilding
+        state.restore_progress = (3, 9)
         state.slot_list_held_keys.return_value = ["chat-held"]
         state.slot_list_hold_channels.return_value = True
 
@@ -267,6 +268,7 @@ class TestConnectSnapshot:
         assert frames[0]["slotsPartial"] is rebuilding
         assert frames[0]["slotsHeldKeys"] == ["chat-held"]
         assert frames[0]["slotsHoldChannels"] is True
+        assert frames[0].get("slotsRestoring") == ([3, 9] if rebuilding else None)
         state.serialize_slots.assert_called_once()
 
     @pytest.mark.asyncio
@@ -278,6 +280,7 @@ class TestConnectSnapshot:
         assert [row["key"] for row in frames[0]["data"]] == ["chat-1-1"]
         assert "slotsHeldKeys" not in frames[0]
         assert "slotsHoldChannels" not in frames[0]
+        assert "slotsRestoring" not in frames[0]
         state.slot_list_held_keys.assert_not_called()
         state.slot_list_hold_channels.assert_not_called()
 
@@ -341,7 +344,7 @@ class TestBootRestore:
     ) -> None:
         seen = []
 
-        async def _open(st) -> int:
+        async def _open(st, **_k) -> int:
             st.restoring_open_slot_keys = frozenset({"chat-1-100"})
             return 0
 
@@ -365,7 +368,7 @@ class TestBootRestore:
     async def test_owed_keys_are_cleared_when_the_recent_sessions_pass_raises(
         self, state, _floor_monkeypatch
     ) -> None:
-        async def _open(st) -> int:
+        async def _open(st, **_k) -> int:
             st.restoring_open_slot_keys = frozenset({"chat-1-100"})
             st.owed_slot_keys_known.set()
             return 0

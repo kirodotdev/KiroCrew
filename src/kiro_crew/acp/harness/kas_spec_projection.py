@@ -165,6 +165,7 @@ def resolve_projected_spec(
     *,
     project_hooks: bool = True,
     read_from: list[Path] | None = None,
+    keys_dropped: list[str] | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """The spec KAS is handed for *agent*, and the directory its prompt anchors to.
 
@@ -210,6 +211,7 @@ def resolve_projected_spec(
     *read_from* gets the path of the agent file a spec of the user level, the
     crewmate folder or the service folder was read from
     (:func:`~kiro_crew.acp.kas_agents.load_agent_spec`); a checkout's spec adds none.
+    *keys_dropped* gets the checkout spec's dropped keys that hold a value.
     """
     from kiro_crew.agent_files import is_mate_service_agent
 
@@ -353,6 +355,8 @@ def resolve_projected_spec(
             agent,
             ", ".join(map(repr, dropped)),
         )
+        if keys_dropped is not None:
+            keys_dropped.extend(k for k in dropped if project[k])
         if notices is not None:
             # Key names only, never values: they come from a cloned folder.
             names = ", ".join(k for k in dropped if k.isidentifier()) or "some keys"

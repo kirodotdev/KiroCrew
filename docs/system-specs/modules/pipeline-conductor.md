@@ -125,6 +125,12 @@ arguments, so trusting the five bundled scripts cannot be told apart from
 trusting arbitrary shell. A conductor session that was not armed therefore stalls
 on its first probe, not on its first intervention.
 
+Its chat's `[AWS ACCESS]` line is the dispatch-only conductor's
+(`aws_access.conductor_note`): AWS work is a work item for a worker, whose own
+chat gets a chat's note, and where its charter lets it run `aws` itself it runs
+it plainly and, when `aws` finds no credentials or no profile, does not retry it
+and calls `aws_access` once.
+
 After the initial seed, every direct Pipeline Conductor message to an existing
 worker passes `steer: true`. Rulings, corrections, nudges, resume requests and
 follow-ups therefore reach a busy worker's current turn instead of queueing
@@ -192,6 +198,11 @@ the exit code: `CLAIM` 0, `UNKNOWN` 3, `SKIP` 10, `CLOSE` 11, `REVIEW` 13. Two
 rules are load-bearing. `UNKNOWN` is never permission. And `REVIEW` is a closure
 request read out of the item's prose, which the conductor confirms itself,
 because prose never closes an item.
+
+`CLOSE` needs a merged pull request that claims to close the item, landed on the
+base, and merged after the item's last `reopened` timeline event. A fix that
+merged before the reopen decides nothing, so the item falls through to the
+remaining checks.
 
 Check 6, `forge_claim`, enforces the cross-operator lock live: it reads the
 item's `claimed` / `in-progress` label and its assignees. Either one is a claim,

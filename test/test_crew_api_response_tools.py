@@ -30,6 +30,7 @@ from kiro_crew.dashboard import crew_api_chat_stream as live
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, _checked
 from kiro_crew.dashboard.crew_api_response_stream import TOOL_SEQUENCE_START, Events
 from kiro_crew.session_directive import MAX_TOOL_RESULT_CHARS
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 client = _grant_turn_client
 grants = _grants_fixture
@@ -496,8 +497,14 @@ class _ScriptTurn:
 
     def __init__(self, *steps: tuple[Any, ...]) -> None:
         self.steps = steps
+        #: The turn's own task, once it runs.
+        self.task: asyncio.Task[Any] | None = None
+
+    async def ended(self) -> None:
+        await async_wait_until(lambda: self.task is not None and self.task.done())
 
     async def __call__(self, state: Any, slot: Any, message: str, **kwargs: Any) -> None:
+        self.task = slot.task
         live.open_turn(state, slot, 1)
         for n, step in enumerate(self.steps):
             if step[0] == "text":
@@ -788,6 +795,82 @@ async def test_an_approval_whose_id_is_still_read_at_the_end_is_counted(
         {"reason": "tool_call_limit"},
     )
     assert body["crew"]["omitted_tool_items"] == 1
+
+
+class _ReadBehindALaterTurn:
+    """Stands in for ``_run_chat``: the turn ends while its approval's id is still read,
+    a later turn of the same cycle opens and says its text, and the read ends while
+    that later turn runs on and says nothing more."""
+
+    def __init__(self) -> None:
+        self.finish = asyncio.Event()
+
+    async def __call__(self, state: Any, slot: Any, message: str, **kwargs: Any) -> None:
+        live.open_turn(state, slot, 1)
+        release = asyncio.Event()
+
+        async def _lookup() -> list[tuple[dict[str, Any], Any]]:
+            await release.wait()
+            return [({"request_id": "req-1", "id": APPROVAL}, None)]
+
+        record = live.watched(state, slot.key)[0]
+        ask = live._Ask(
+            record=record,
+            request_id="req-1",
+            server_label="builtin",
+            name="Write",
+            arguments="",
+            lookup=_lookup,
+        )
+        live._add(state, slot.key, live._ASK, payload=ask, size=1)
+        ask.start()
+        _ToolTurn._say(state, slot, "first ")
+        live.close_turn(state, slot.key, 1, "completed")
+        live.open_turn(state, slot, 2)
+        _ToolTurn._say(state, slot, "second ")
+        # The route's reader drained those rows and waits again: only the read wakes it.
+        await async_wait_until(lambda: not slot.event.is_set())
+        release.set()
+        await self.finish.wait()
+        live.close_turn(state, slot.key, 2, "completed")
+        slot.append("done", "", "done")
+
+
+async def _item_added(response: Any, kind: str, read: list[str]) -> dict[str, Any]:
+    """The first item of *kind* the stream *response* adds; every line read goes to *read*."""
+    while True:
+        line = (await response.content.readline()).decode()
+        assert line, "the stream ended first"
+        read.append(line)
+        if line.startswith("data: "):
+            event = json.loads(line[len("data: ") :])
+            if event["type"] == "response.output_item.added" and event["item"]["type"] == kind:
+                return event["item"]
+
+
+@pytest.mark.asyncio
+async def test_an_approval_read_on_an_earlier_turn_of_the_cycle_is_streamed_at_once(
+    client, monkeypatch
+) -> None:
+    from kiro_crew.dashboard import crew_api_responses as responses
+
+    turn = _ReadBehindALaterTurn()
+    monkeypatch.setattr(responses, "WAKE_SECS", 3600)  # flake-ok: a timer that must not fire
+    monkeypatch.setattr(responses, "_run_chat", turn)
+    response = await client.post(PATH, json={**ASK, "stream": True}, headers=AS_OWNER)
+    read: list[str] = []
+    try:
+        item = await await_until(
+            asyncio.ensure_future(_item_added(response, "mcp_approval_request", read)),
+            what="the approval's item while the later turn runs",
+        )
+    finally:
+        turn.finish.set()
+    assert item["id"] == APPROVAL
+    output = _events("".join(read) + await response.text())[-1]["response"]["output"]
+    # No item stands between the two turns' texts, so they are one message.
+    assert [i["type"] for i in output] == ["mcp_approval_request", "message"]
+    assert _texts(output) == ["first second "]
 
 
 class _CallPastBound:
@@ -1329,15 +1412,16 @@ async def test_a_reader_gone_during_a_call_keeps_the_text_it_was_sent(client, mo
     assert "".join(_texts(read["output"])) == _received(frames)
 
 
-def _fails_at(monkeypatch, fails: Any) -> list[bytes]:
+def _fails_at(monkeypatch, fails: Any, turn: _ScriptTurn) -> list[bytes]:
     """The frames the route wrote before the first event *fails* picks, whose write
-    raises as a reader that left makes it raise."""
+    raises as a reader that left makes it raise. No frame is written before *turn* ended."""
     from kiro_crew.dashboard import crew_api_responses as responses
 
     frames: list[bytes] = []
     real = responses.write_sse_or_abort
 
     async def _write(request: Any, resp: Any, data: bytes) -> None:
+        await turn.ended()
         if any(fails(event) for event in _events(data.decode())):
             raise ConnectionResetError("the reader left")
         await real(request, resp, data)
@@ -1363,8 +1447,9 @@ async def test_a_stream_cut_short_keeps_only_the_text_it_wrote(client, monkeypat
     from kiro_crew.dashboard import crew_api_responses as responses
 
     steps = (("text", "Let me look. "), ("call", "the notes"), ("text", "Found it in the notes."))
-    monkeypatch.setattr(responses, "_run_chat", _ScriptTurn(*steps))
-    frames = _fails_at(monkeypatch, fails)
+    turn = _ScriptTurn(*steps)
+    monkeypatch.setattr(responses, "_run_chat", turn)
+    frames = _fails_at(monkeypatch, fails, turn)
     await (await client.post(PATH, json={**ASK, "stream": True}, headers=AS_OWNER)).read()
     response_id = _events(b"".join(frames).decode())[0]["response"]["id"]
     written = _received(frames)

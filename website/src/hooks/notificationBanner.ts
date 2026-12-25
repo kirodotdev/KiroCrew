@@ -124,7 +124,8 @@ export function targetsCurrentView(n: Notification, ctx: Pick<BannerGateContext,
   // would strip the query and match the bare `/chat` route, suppressing the
   // banner whenever the operator is on ANY chat page -- including a DIFFERENT
   // chat, which is the exact "work stopped elsewhere" case it exists for.
-  if (n.channel === STOPPED_CHAT_CHANNEL) return false
+  // A Bot's DM thread open on the Members page is that slot's view too.
+  if (n.channel === STOPPED_CHAT_CHANNEL) return !!n.slot && n.slot === ctx.viewedThread
   if (n.url) {
     const path = n.url.split(/[?#]/)[0]
     if (path === ctx.pathname) return true

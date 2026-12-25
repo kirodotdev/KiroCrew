@@ -260,8 +260,12 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``computer_use.types_cursor_motion`` (``types`` sat at the line-cap target) and re-exports
 #: them; the module count rose by those two files, which import nothing of the package, and
 #: nothing new loads.
+#: Raised by 1 for ``mcp-core`` (534 to 535): the line-cap split of
+#: ``browser_harness.ops`` moved the walker-source assembly into
+#: ``browser_harness.ops_walker``, which ``ops`` imports; the module count rose by that
+#: one file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 534,
+    "mcp-core": 535,
     "mcp-cron": 389,
     "mcp-guide": 383,
     "mcp-mate": 387,

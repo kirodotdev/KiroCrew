@@ -54,8 +54,8 @@ import {
   PREVIEW_VISUAL_REFRESH,
   PREVIEW_CREW_REPLY_STATUS,
   PREVIEW_CREW_API_DATA,
+  PREVIEW_FIRST_RUN_CARDS,
   PREVIEW_WEBHOOKS,
-  PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_WIDGETS,
@@ -422,8 +422,7 @@ describe('Settings > Developer > Feature Previews', () => {
     })
 
   /** Declared rows the stubbed state does not draw, because their gate is closed. */
-  // The long-commands row draws only while the KAS background jobs preview is on.
-  const ROWS_GATED_OFF_IN_STUB = new Set(['Move long commands to the background automatically', 'Remote dispatch', 'Shared Crew'])
+  const ROWS_GATED_OFF_IN_STUB = new Set(['Remote dispatch', 'Shared Crew'])
 
   it('gives every drawn row the InfoTip its declaration asks for', async () => {
     // A `hint` the row was given but does not show leaves an unfinished feature
@@ -661,16 +660,11 @@ describe('Settings > Developer > Feature Previews', () => {
     }
   })
 
-  it('offers one out-of-date fields switch, which also wakes the Bot and says it uses credits', async () => {
-    // The mark and the wake are one preview: no second switch appears when it is on.
+  it('draws no out-of-date fields switch: the mark and the wake are always on', async () => {
     renderTab()
-    const mark = () => screen.getByRole('switch', { name: /^mark out-of-date dashboard fields and wake bots to update them$/i })
-    expect(mark().getAttribute('aria-checked')).toBe('false')
-    expect(mark()).toHaveAccessibleDescription(/uses model credits/i)
-    expect(mark()).toHaveAccessibleDescription(/up to one short turn per bot every 30 minutes/i)
-    await act(async () => { mark().click() })
-    expect(localStorage.getItem(PREVIEW_DASHBOARD_STALE_FIELDS)).toBe('1')
-    expect(screen.queryByRole('switch', { name: /^wake bots to update out-of-date fields$/i })).toBeNull()
+    // A neighbouring switch first, so the list is drawn when the absence is read.
+    await screen.findByRole('switch', { name: /^send pending approvals to chat apps$/i })
+    expect(screen.queryByRole('switch', { name: /out-of-date (dashboard )?fields/i })).toBeNull()
   })
 
   it('offers the pending-approvals switch, off by default', async () => {
@@ -726,6 +720,18 @@ describe('Settings > Developer > Feature Previews', () => {
     const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
       .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
     expect(written).toEqual([PREVIEW_CREW_REPLY_STATUS])
+  })
+
+  it('has a first-run cards switch that starts off and writes only its own key', async () => {
+    expect(readPreviewFlag(PREVIEW_FIRST_RUN_CARDS)).toBe(false)
+    renderTab()
+    const toggle = () => screen.getByRole('switch', { name: /^three starter cards on a new chat$/i })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { toggle().click() })
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
+    expect(written).toEqual([PREVIEW_FIRST_RUN_CARDS])
   })
 
   it('has an Artifacts via Crew API switch that starts off and writes only its own key', async () => {

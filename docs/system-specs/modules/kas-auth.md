@@ -34,7 +34,7 @@
 > route) Crew spawns its own installed engine and is the auth owner: the callback
 > reaches Crew, and there is no `--auth-method cli` to fall back to. The one
 > exception is `agent.kas_api_key_sign_in` (default on, `restart=True`; a `false` a
-> 0.17 or older release wrote on its own is removed once on load as a superseded default,
+> 0.17.0-rc.3 or older release wrote on its own is removed once on load as a superseded default,
 > and the operator's own `false` turns it off): when
 > it is on, KAS machine mode is off (`agent.kas_auth` `machine`
 > under the `crew_client` preview wins: the engine reads its token file and the key
@@ -61,7 +61,7 @@
 > v0.14.0 to v0.17.0-rc.3 wrote `false` on a whole-document save, so the
 > `agent.kas_api_key_sign_in` row of `config/superseded_defaults.py` (`auto_adopt`)
 > removes a stored `false` from `config.json` once, recorded in the adoption ledger,
-> but only from a file whose `meta.lastTouchedVersion` names a 0.17 or older build
+> but only from a file whose `meta.lastTouchedVersion` names a 0.17.0-rc.3 or older build
 > (`_written_before_key_controls`). A 0.18.0 nightly or insider build already had Stop
 > using key, which wrote its `false` with no ack, so a file one last wrote keeps its
 > `false`, even one an earlier pre-release wrote on its own: the two cannot be told
@@ -113,7 +113,11 @@
 > its own Remove key (below), and `kirocrew kas logout` prints the line to set
 > `agent.kas_api_key_sign_in` to false and restart when
 > the same check holds after its sign-out, as the CLI's own environment and the data home's `.env` show it. `kirocrew kas whoami` still reports no
-> Kiro Crew sign-in and names the key. The agent's own commands can read the key on that route, as on the kiro backend.
+> Kiro Crew sign-in and names the key. Only the engine gets the key: it starts with a `--require` preload
+> (`acp/kas_key_preload.py`) that takes `KIRO_API_KEY` out of the environment of every process it
+> starts, so the agent's commands, tools and MCP servers do not inherit it. They
+> run as the same user as the engine, so a command that reads the engine's own process environment
+> (`/proc/<engine pid>/environ`) can still read the key.
 >
 > **Settings > Kiro account saves the key** (decision 2026-12-17, "Settings saves a Kiro API key
 > and removes it", in `docs/decisions/`). With Kiro
@@ -1157,7 +1161,8 @@ signs in again; the failure comes at session start or at its first prompt (`acp/
 Two exceptions: with `agent.kas_api_key_sign_in` on (the default) and `KIRO_API_KEY` set, the new
 process signs in with the key, and new work runs on the key's account; and a bundle
 engine in a pod given its host's sign-in socket is answered with the host's sign-in
-(`pod_host_sign_in`). On the relay
+(`pod_host_sign_in`: the Feature Preview, or the owner's own choice of `host_login` for
+pods, `pods.host_login_allowed`). On the relay
 route the spawn reads the vault (`vault_holds_identity_off_loop`), finds it empty
 and spawns cli-owned, so new work runs on kiro-cli's own sign-in when kiro-cli is
 signed in.
@@ -1281,9 +1286,9 @@ started in a new process, runs on whatever account the vault holds then.
   ("Couldn't copy the code. Select it and copy it by hand.", or the link's form);
   the attempt keeps polling, and the next copy that works clears it.
 - The dashboard surfaces that NAME the signed-in account read the vault, never
-  `kiro-cli whoami`, whenever the vault is the harness's credential (the KAS bundle
-  route whatever the vault holds, or the relay route with a usable Crew sign-in --
-  the usage poll's `_vault_owns_usage` verdict): the credit reading's `account_type`
+  `kiro-cli whoami`, whenever a session here runs on KAS (the main harness or a Bot,
+  `crewmate_harness.kas_runs_here`, whatever the vault holds -- the usage poll's
+  `_vault_owns_usage` verdict): the credit reading's `account_type`
   label and the identity door `fetch_local_identity` both come from
   `auth/bridge.vault_identity_claims`, one `resolve()` that yields the identity
   fingerprint and the token-free slot, provider and recorded start-URL claims
@@ -1660,6 +1665,12 @@ started in a new process, runs on whatever account the vault holds then.
   failed turn's record, and the status is only re-probed at boot and on Check
   again, so a status that cannot name the commands or still reads signed in keeps
   the row's own text, with Check sign-in again where kiro-cli is installed.
+  Once the row's own Check sign-in again reads kiro-cli installed and signed in, the
+  row is one line in place of its text and buttons: signed in, send the message
+  again. The turn is not re-sent for the person. With `crew_sign_in` the outlined
+  "Use the Kiro Crew sign-in" button (a teammate's owner notice) stays under that
+  line, since the sign-in that failed may be Kiro Crew's own. The line appears inside
+  a polite live region the row keeps mounted, so a screen reader announces it.
   A Check sign-in again that fails keeps the last answer and shows an inline
   `ErrorNotice` saying the check did not run.
   The request id behind the strip's copy button is shown as selectable text in an

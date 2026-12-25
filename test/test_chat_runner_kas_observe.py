@@ -17,7 +17,7 @@ import pytest
 from chat_runner_coverage_helpers import _async_iter, _complete, _drive, _runner_state, _slot
 from kas_workflow_helpers import driven
 
-from kiro_crew.acp.types import EVENT_TEXT_CHUNK
+from kiro_crew.acp.types import EVENT_COMPACTION_STATUS, EVENT_TEXT_CHUNK
 from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -153,6 +153,28 @@ async def test_an_empty_observe_turn_says_so_and_is_not_retried(tmp_path, router
     notices = _texts(slot, "notice")
     assert any("did not reply to the workflow" in n for n in notices)
     assert not any("returned nothing" in n for n in notices)
+
+
+@pytest.mark.asyncio
+async def test_an_observe_turn_that_compacted_is_not_continued(tmp_path, router):
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, False, False)
+    _kas_client(client)
+    calls = _scripted(
+        client,
+        [
+            LLMEvent(kind=EVENT_COMPACTION_STATUS, text="started"),
+            LLMEvent(kind=EVENT_COMPACTION_STATUS, text="completed"),
+            _complete(),
+        ],
+    )
+    slot = _slot()
+    message = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+    await _drive(state, slot, message)
+    assert calls == {"observe": 1, "stream": 0}
+    assert slot._queue == []
+    # ``_drive`` cancels a queued follow-up turn, so the card is what shows one.
+    assert [m["content"] for m in slot.messages if m["content"]] == ["Conversation compacted."]
 
 
 @pytest.mark.asyncio

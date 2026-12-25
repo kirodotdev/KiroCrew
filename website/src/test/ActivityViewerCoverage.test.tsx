@@ -298,6 +298,22 @@ describe('ActivityViewer — subagent transcript loading', () => {
     expect(screen.getByText('macOS memory pressure did not ease in time; once it eases or a running agent finishes, use “Retry failed”')).toBeInTheDocument()
   })
 
+  it('names the per-lane share, not memory, for a run the share held past the bound', () => {
+    const { container } = renderPanel(
+      <ActivityViewer
+        {...baseProps}
+        view="subagents"
+        subagents={{ s1: mkAgent('s1', { status: 'error', error: 'never started: waiting for its turn (subagents in another lane kept waiting to start and this lane already ran its share); retry once a running agent finishes' }) }}
+      />,
+    )
+    fireEvent.click(cardHeader(container))
+    expect(screen.getByText('Never started')).toBeInTheDocument()
+    expect(screen.queryByText('Error')).not.toBeInTheDocument()
+    expect(screen.getByText('Waited too long for its turn: subagents in another lane kept waiting to start; once a running agent finishes, use “Retry failed”')).toBeInTheDocument()
+    expect(screen.queryByText(/memory/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Retry failed \(1\)/)).toBeInTheDocument()
+  })
+
   it('hands the agent the backend terminal, not the reworded notice', () => {
     const terminal = 'never started: waiting for memory (not enough memory freed up in time); retry once memory frees up'
     setGatewayConnected(true)
@@ -618,6 +634,28 @@ describe('ActivityViewer — subagent card controls', () => {
       () => expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'false'),
       { timeout: 4000 },
     )
+  })
+
+  it('unfolds a card whose agent works again, and folds it at the next end', () => {
+    vi.useFakeTimers()
+    try {
+      const panel = (status: SubagentActivity['status'], streaming = '') => (
+        <ActivityViewer {...baseProps} view="subagents" subagents={{ s1: mkAgent('s1', { status, streaming }) }} />
+      )
+      const { container, rerender } = renderPanel(panel('done'))
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'false')
+
+      // A running card has no control to unfold it.
+      rerender(panel('running', 'second run'))
+      expect(screen.getByTestId('subagent-output-body')).toHaveTextContent('second run')
+
+      rerender(panel('done'))
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'true')
+      act(() => { vi.advanceTimersByTime(2000) })
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'false')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('cancels a running agent without selecting the card', () => {

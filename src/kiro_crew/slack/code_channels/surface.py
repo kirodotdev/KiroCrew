@@ -34,6 +34,7 @@ import contextlib
 import contextvars
 import logging
 import re
+import weakref
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -593,13 +594,53 @@ _OWN_PASS: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
+class _Pass:
+    """A running pass, and the unbound channels adopted since it began."""
+
+    def __init__(self) -> None:
+        self.adopted: set[str] = set()
+
+
+#: Weak: a pass goes with the last context that runs in it (a task it started included).
+_passes: weakref.WeakSet[_Pass] = weakref.WeakSet()
+_PASS: contextvars.ContextVar[_Pass | None] = contextvars.ContextVar(
+    "code_channel_adoption_pass", default=None
+)
+
+
+@contextlib.contextmanager
+def adoption_pass() -> Iterator[None]:
+    """Run the block as a pass that :func:`adopted_since_pass` can call out of date."""
+    began = _Pass()
+    _passes.add(began)
+    mark = _PASS.set(began)
+    try:
+        yield
+    finally:
+        _PASS.reset(mark)
+
+
+def mark_adopted(channel_id: str) -> None:
+    """*channel_id* is being adopted (again): refusals the running passes bring are stale."""
+    for running in _passes:
+        running.adopted.add(channel_id)
+
+
+def adopted_since_pass(channel_id: str) -> bool:
+    """Whether *channel_id* was adopted after this context's pass began (a session
+    replaced on a channel that stayed bound is no adoption). False outside a pass."""
+    current = _PASS.get()
+    return current is not None and channel_id in current.adopted
+
+
 @contextlib.contextmanager
 def own_pass() -> Iterator[None]:
     """Run the block as a pass that is no turn (the board's, the comment poll's;
     see :func:`channel_stopped`)."""
     mark = _OWN_PASS.set(True)
     try:
-        yield
+        with adoption_pass():
+            yield
     finally:
         _OWN_PASS.reset(mark)
 
@@ -612,9 +653,11 @@ def outside_passes() -> Iterator[None]:
     it must be fenced by its own start only, never by the pass that routed it.
     """
     marks = (_OWN_PASS.set(False), _ADMITTED.set(None), _SEND_FENCE.set(None))
+    outer = _PASS.set(None)
     try:
         yield
     finally:
+        _PASS.reset(outer)
         _SEND_FENCE.reset(marks[2])
         _ADMITTED.reset(marks[1])
         _OWN_PASS.reset(marks[0])

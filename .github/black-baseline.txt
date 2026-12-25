@@ -10,16 +10,6 @@
 src/kiro_crew/acp/worker_pool.py
 src/kiro_crew/apps/app_storage.py
 src/kiro_crew/apps/backend.py
-src/kiro_crew/apps/builtins/auto_improvement/spine/gate.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_data_home_isolation.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_finding_detail.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_github_profile.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_lint_findings.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_checks.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_profile_capture.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_runner.py
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_spine_scope_cov80.py
 src/kiro_crew/apps/builtins/workflows/server.py
 src/kiro_crew/apps/cron_sdk.py
 src/kiro_crew/apps/dependencies.py
@@ -203,7 +193,6 @@ test/test_chat_slot_end_wait.py
 test/test_chat_title.py
 test/test_cli_desktop.py
 test/test_cli_lazy_imports.py
-test/test_cloud_ec2.py
 test/test_config_meta_stamp.py
 test/test_connections_kiro_spec_fields.py
 test/test_connections_l0_probe.py
@@ -213,7 +202,6 @@ test/test_continuable_followups.py
 test/test_crash_dump_store.py
 test/test_cron.py
 test/test_cron_acp_retry.py
-test/test_cron_approval_mode.py
 test/test_cron_arbiter_items.py
 test/test_cron_count_from_disk.py
 test/test_cron_dedup.py
@@ -460,7 +448,6 @@ test/test_skill_script_validator.py
 test/test_slack_dashboard_live_sync.py
 test/test_slack_linked_approval.py
 test/test_slack_pins_reactions.py
-test/test_slack_scope_probe.py
 test/test_slack_sessions_view.py
 test/test_slack_thread_session_binding.py
 test/test_slack_transport_integration.py

@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Iterator, NamedTuple
+from typing import TYPE_CHECKING, Any, Iterator, NamedTuple
 
 from kiro_crew import hooks as hooks_module
 from kiro_crew import skill_trust
@@ -34,6 +34,9 @@ from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.sel import sel
 from kiro_crew.skills_discovery import _installed_package_bytes_match, _within_any
 from kiro_crew.user_json import strip_utf8_bom
+
+if TYPE_CHECKING:
+    from kiro_crew.skills import SkillsLoader
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -230,8 +233,9 @@ _TOOL_READ_PATH_KEYS = ("path", "file_path", "filePath", "paths", "files")
 
 #: A whitespace/quote-delimited token ending in the skill basename — how a skill
 #: read appears inside a shell command (``cat /x/SKILL.md``). Anchored on the
-#: basename so it cannot match an arbitrary argument.
-_SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md""")
+#: basename so it cannot match an arbitrary argument, nor another file's or an
+#: NTFS stream's longer name (``SKILL.md.bak``, ``SKILL.md:Zone.Identifier``).
+_SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md(?![\w.:])""")
 
 
 #: Shell commands that deliver a file's CONTENT to the model. Deliberately
@@ -239,7 +243,11 @@ _SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md""")
 #: merely names a path — ``rm``, ``mv``, ``wc``, ``chmod`` — earns nothing, and
 #: neither does ``grep``, which emits matching lines rather than the body.
 #: ``head``/``tail`` deliver a prefix, which is still a body the model read.
-_SHELL_READ_VERBS = frozenset({"cat", "bat", "head", "tail", "less", "more", "view", "type"})
+#: PowerShell's ``Get-Content`` and its ``gc`` alias print the file too; names
+#: are compared lower-case.
+_SHELL_READ_VERBS = frozenset(
+    {"cat", "bat", "head", "tail", "less", "more", "view", "type", "get-content", "gc"}
+)
 
 #: Tools whose result hands the model a file's content. ``grep``/``glob`` are
 #: read-KIND but return matches and names, not bodies, so they are excluded for
@@ -809,6 +817,27 @@ def read_scoped_skill(
     return self._read_exact_key(
         key, only=only, project_dir=project_dir, max_bytes=max_bytes
     ).content
+
+
+def key_of_row_file(
+    loader: SkillsLoader,
+    key: str,
+    *,
+    only: list[str] | None = None,
+    project_dir: str | Path | None = None,
+) -> str:
+    """The catalog key of the skill whose file *key* is, else *key* unchanged.
+
+    A startup index row shows a skill's key and its file, and a model at times passes the
+    file. The path is compared with the files of the scope's own rows and never opened, so
+    it admits nothing its key does not. A confined project row shows no file and is not
+    matched.
+    """
+    path = Path(key)
+    if path.name != "SKILL.md":
+        return key
+    entries = loader._scoped_entries(project_dir, only)
+    return next((e.key for e in entries if e.project_root is None and e.path == path), key)
 
 
 def read_scoped_skill_page(

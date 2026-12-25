@@ -388,7 +388,11 @@ def first_row_created_at(r: Any) -> str:
         return ""
     if (prefetched := getattr(r.purpose, "first_row_at", None)) is not None:
         return str(prefetched)
-    key = getattr(r.purpose, "history_key", "") or slot_transcript_key(r.slot.key)
+    key = (
+        getattr(r.purpose, "history_key", "")
+        or getattr(r.purpose, "transcript_key", "")
+        or slot_transcript_key(r.slot.key)
+    )
     return first_row_time(getattr(r.state, "conversation_log", None), key, r.meta)
 
 

@@ -506,7 +506,7 @@ def _replay_tail(
             if name in live_names:
                 return (0, 0)
             try:
-                newest = newest_segment(root / name)
+                newest = newest_segment(root / name, nonempty=True)
                 return (1, -(newest.stat().st_mtime_ns if newest is not None else 0))
             except OSError:
                 return (1, 0)

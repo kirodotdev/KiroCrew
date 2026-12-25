@@ -119,6 +119,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/artifacts/{slug}/versions/{version}"),
         ("GET", "/api/ask-question/pending"),
         ("GET", "/api/auth/me"),
+        ("GET", "/api/automations"),
         ("GET", "/api/autonudge"),
         ("GET", "/api/autonudge/slot/{slot_key}"),
         ("GET", "/api/aws/consent"),

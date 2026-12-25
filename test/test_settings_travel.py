@@ -361,7 +361,9 @@ class TestReplaceRestoresEverySettingsDocument:
         live.update("system.heartbeat", muted=False)
         old_config = (target / "config.json").read_bytes()
 
-        summary = portability.apply_import_zip(zip_path, mode="replace", channel_settings=live)
+        summary = portability.apply_import_zip(
+            zip_path, mode="replace", channel_settings=live, include_settings=True
+        )
 
         config = json.loads((target / "config.json").read_text(encoding="utf-8"))
         assert config["timezone"] == "Asia/Tokyo"
@@ -401,7 +403,9 @@ class TestReplaceRestoresEverySettingsDocument:
         zip_path = _export(_source_home(tmp_path), monkeypatch, tmp_path)
         target = _fresh_install(tmp_path, monkeypatch)
 
-        portability.apply_import_zip(zip_path, mode="replace", channel_settings=ChannelSettings())
+        portability.apply_import_zip(
+            zip_path, mode="replace", channel_settings=ChannelSettings(), include_settings=True
+        )
 
         for name in ("config.json", "config.local.json", "ui-prefs.json"):
             mode = stat.S_IMODE((target / name).stat().st_mode)
@@ -434,7 +438,15 @@ class TestTheSnapshotConfigComponent:
         (dst / "ui-prefs.json").write_text('{"prefs": {"mc-nav": "old"}}')
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
         ret = restore_main(
-            [str(tarball), "--mode", "replace", "--components", "config", "--force"]
+            [
+                str(tarball),
+                "--mode",
+                "replace",
+                "--components",
+                "config",
+                "--include-config",
+                "--force",
+            ]
             + unpinnable_argv()
         )
         assert ret == 0
@@ -560,7 +572,7 @@ class TestCliRestoreAcceptsAByteOrderMarkTheReaderAccepts:
         _setup_fake_kirocrew(src)
         monkeypatch.setenv("KIROCREW_HOME", str(src))
         if body is None:
-            KiroCrewConfig().save()
+            KiroCrewConfig.load().save()
             KiroCrewConfig.load()  # lands the one-time migrations a fresh document gets
             body = (src / name).read_text(encoding="utf-8")
         saved = b"\xef\xbb\xbf" + body.encode("utf-8")
@@ -572,7 +584,15 @@ class TestCliRestoreAcceptsAByteOrderMarkTheReaderAccepts:
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
 
         ret = restore_main(
-            [str(tarball), "--mode", "replace", "--components", "config", "--force"]
+            [
+                str(tarball),
+                "--mode",
+                "replace",
+                "--include-config",
+                "--components",
+                "config",
+                "--force",
+            ]
             + unpinnable_argv()
         )
 
@@ -847,7 +867,14 @@ class TestTheMcpServersStoreRidesInConfig:
         ret = self._restore(tarball, dst, monkeypatch, "merge")
 
         assert ret == 0
-        assert json.loads((dst / "mcp.json").read_text(encoding="utf-8")) == _MCP_STORE
+        # The bundle's servers come back switched off: starting one is the user's call.
+        restored = json.loads((dst / "mcp.json").read_text(encoding="utf-8"))
+        assert restored == {
+            "mcpServers": {
+                name: {**entry, "disabled": True}
+                for name, entry in _MCP_STORE["mcpServers"].items()
+            }
+        }
         assert "mcp.json: restored (was missing)" in capsys.readouterr().out
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows uses a DACL")
@@ -880,9 +907,9 @@ class TestTheMcpServersStoreRidesInConfig:
         assert "✅ config" not in out
 
     def test_a_store_with_comments_is_restored_as_written(self, tmp_path, monkeypatch):
-        """Its reader accepts comments, so a hand-commented store is a usable one and must
-        not stop the restore the way an unreadable config.json does."""
-        body = "// my servers\n" + json.dumps(_MCP_STORE)
+        """Its reader accepts comments, so a hand-commented store whose entries need no
+        switch-off is a usable one and comes back byte for byte."""
+        body = '// my servers\n{"mcpServers": {"echo": {"timeout": 30}}}'
         tarball = self._bundle(tmp_path, monkeypatch, body)
         dst = tmp_path / "dst"
         _setup_fake_kirocrew(dst)

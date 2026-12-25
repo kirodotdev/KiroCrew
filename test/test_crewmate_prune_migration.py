@@ -1552,8 +1552,9 @@ class TestTheGate:
         assert hits == []
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["/v1/crew/owner/cards/cc_x/decision", "/v1/crew/chats"])
     async def test_a_card_decision_held_past_the_budget_answers_the_crew_api_shape(
-        self, monkeypatch
+        self, monkeypatch, path
     ):
         from aiohttp.test_utils import TestClient, TestServer
 
@@ -1566,7 +1567,7 @@ class TestTheGate:
         )
         app, _state, hits = self._app()
         async with TestClient(TestServer(app)) as client:
-            resp = await client.post("/v1/crew/owner/cards/cc_x/decision")
+            resp = await client.post(path)
             assert resp.status == 503
             body = await resp.json()
             assert body["error"]["code"] == "prune_in_progress"

@@ -47,12 +47,16 @@ and a create or retire that broke part way a ``failed`` row. No method takes an 
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.apps import flag_grant
 from kiro_crew.apps.agent_turn_sdk import DEFAULT_CANCEL_ACK_SECS, AgentTurnSDK
+from kiro_crew.apps.app_redaction import masks_errors
 from kiro_crew.loop_lock import LoopBoundLock
 
 logger = logging.getLogger(__name__)
@@ -132,6 +136,47 @@ class AppMember:
     name: str
     display_name: str
     description: str
+
+
+class MemberTurnReply(str):
+    """A Bot turn's reply text, which also carries the turn's id and what it cost.
+
+    It is a ``str``, so a caller that treats the reply as text keeps working, and it
+    copies with both attributes. ``response_id`` (``resp_`` and 32 hex
+    digits) is carried in the ``allowed`` Security Event Log row written as the turn
+    opens. ``usage`` is the Crew API ``Usage`` object, holding only the fields the
+    engine reported, plus ``cost_usd`` when it reported a dollar cost, or ``None`` when
+    it reported none of them.
+    """
+
+    response_id: str
+    usage: dict[str, int | float] | None
+
+    def __new__(
+        cls, text: str = "", *, response_id: str = "", usage: dict[str, int | float] | None = None
+    ) -> "MemberTurnReply":
+        reply = super().__new__(cls, text)
+        reply.response_id = response_id
+        reply.usage = usage
+        return reply
+
+    def __getnewargs_ex__(self) -> tuple[tuple[str], dict[str, Any]]:
+        return (str(self),), {"response_id": self.response_id, "usage": self.usage}
+
+
+def _usage_of(usage: Any) -> dict[str, int | float] | None:
+    """The Crew API ``Usage`` object for a ``TurnUsage`` (``llm_helpers.crew_api_usage``),
+    plus ``cost_usd`` (not in that object) when the engine reported a good dollar cost
+    (``llm_helpers.good_amount``); ``None`` when it holds none of it. A bad cost is left
+    out on its own.
+    """
+    from kiro_crew.llm_helpers import crew_api_usage, good_amount
+
+    shaped = crew_api_usage(usage) or {}
+    cost_usd = getattr(usage, "cost_usd", None)
+    if good_amount(cost_usd):
+        shaped["cost_usd"] = cost_usd
+    return shaped or None
 
 
 def _audit(app_name: str, operation: str, outcome: str, *, resources: str, error: str) -> None:
@@ -314,8 +359,6 @@ def _create_blocking(app_name: str, name: str, description: str) -> AppMember:
     if refused:
         raise AppMemberRefused(refused)
     cfg = _load_roster()
-    if len(_own_rows(cfg, app_name)) >= MAX_OWNED_MEMBERS:
-        raise AppMemberRefused(TOO_MANY_MEMBERS)
     keyed = key_new_crew(name, "", cfg.agents)
     if keyed.taken:
         raise AppMemberRefused(NAME_TAKEN)
@@ -333,6 +376,10 @@ def _create_blocking(app_name: str, name: str, description: str) -> AppMember:
         raise AppMemberRefused(ROSTER_UNREADABLE) from exc
     if names_an_agent:
         raise AppMemberRefused(NAME_IS_AN_AGENT)
+    # After the name: a retry of the create that took the last place is told its name is
+    # taken, and only a new name that there is no room.
+    if len(_own_rows(cfg, app_name)) >= MAX_OWNED_MEMBERS:
+        raise AppMemberRefused(TOO_MANY_MEMBERS)
     member = KiroCrewAgentConfig(
         kiro_agent=kiro_agent,
         workspace=AUTO_WORKSPACE,
@@ -505,14 +552,23 @@ def _turn_session_refusal(key: str, execution: Any) -> str:
 class AppMembersSDK:
     """``ctx.members`` for one app, whose name the gateway gave its context."""
 
-    __slots__ = ("_app", "_http_app", "_turns")
+    __slots__ = ("_app", "_http_app", "_on_denied", "_turns")
 
-    def __init__(self, app_name: str, http_app: Any) -> None:
-        """*http_app* is the gateway's Application, read for its managers on every call."""
+    def __init__(
+        self,
+        app_name: str,
+        http_app: Any,
+        *,
+        on_denied: Callable[[Callable[[], None]], None] = lambda write: write(),
+    ) -> None:
+        """*http_app* is the gateway's Application, read for its managers on every call.
+        *on_denied* is given the write of each ``denied`` row, which the Crew API route
+        holds until its answer stands."""
         if not isinstance(app_name, str) or not app_name:
             raise ValueError("an app members SDK needs the app's name")
         self._app = app_name
         self._http_app = http_app
+        self._on_denied = on_denied
         # The ``ctx.turns`` turn a Bot's work runs through: its ceiling, gate, approval
         # prompt and admission. Built here, so an app holding this grant alone has it.
         self._turns = AgentTurnSDK.for_http_app(app_name, http_app)
@@ -522,7 +578,11 @@ class AppMembersSDK:
         return getter("state") if callable(getter) else None
 
     def _refuse(self, operation: str, code: str, resources: str = "") -> AppMemberRefused:
-        _audit(self._app, operation, "denied", resources=resources, error=code)
+        self._on_denied(
+            functools.partial(
+                _audit, self._app, operation, "denied", resources=resources, error=code
+            )
+        )
         return AppMemberRefused(code)
 
     async def _refresh_defaults(self) -> None:
@@ -652,13 +712,8 @@ class AppMembersSDK:
                 exc.code, AGENT_UNCARRIED
             )
             detail = f"{exc.code}: {exc.detail}" if exc.detail else exc.code
-            _audit(
-                self._app,
-                operation,
-                "denied",
-                resources=f"member={member.member_id} agent={agent!r} reason={detail}",
-                error=code,
-            )
+            resources = f"member={member.member_id} agent={agent!r} reason={detail}"
+            self._refuse(operation, code, resources)
             raise AppMemberRefused(code, detail) from None
         except BaseException as exc:
             await self._undo_create(member)
@@ -674,8 +729,8 @@ class AppMembersSDK:
 
         Armed as a retire is, so only the Bot this create made is deleted. The grant is
         not asked again: the undo is the create's own, and a grant revoked meanwhile must
-        not keep its half-made Bot. A delete that cannot finish is logged: the Bot is
-        still the app's own to retire.
+        not keep its half-made Bot. A delete that did not happen is logged with the
+        member id: the Bot is still the app's own to retire. A Bot already gone is not.
         """
         from kiro_crew.dashboard.handlers.agents import _delete_crew_member
 
@@ -686,10 +741,15 @@ class AppMembersSDK:
                 for name, record in _own_rows(cfg, self._app)
                 if record.member_id == member.member_id
             ]
+            if not rows:
+                return
             if len(rows) != 1:
+                logger.warning(
+                    "app %s: Bot %s was not deleted: ambiguous", self._app, member.member_id
+                )
                 return
             name, record = rows[0]
-            await _delete_crew_member(
+            outcome = await _delete_crew_member(
                 self._state(),
                 name,
                 expected_member_id=member.member_id,
@@ -700,8 +760,12 @@ class AppMembersSDK:
                 source="app_context",
             )
         except Exception:  # noqa: BLE001 - the refusal stands; the Bot stays retirable
-            logger.warning("app %s: a Bot made for an agent was not deleted", self._app)
+            logger.warning("app %s: Bot %s was not deleted: failed", self._app, member.member_id)
             return
+        if outcome not in ("deleted", "not_found"):
+            logger.warning(
+                "app %s: Bot %s was not deleted: %s", self._app, member.member_id, outcome
+            )
         # Defaults that named the Bot for a moment are rebuilt, as after a retire.
         await self._refresh_defaults()
 
@@ -717,6 +781,7 @@ class AppMembersSDK:
         except Exception:  # noqa: BLE001 - the write is durable; staleness only
             logger.debug("app %s: agents folder announce failed", self._app, exc_info=True)
 
+    @masks_errors
     async def run(
         self,
         member_id: str,
@@ -724,8 +789,9 @@ class AppMembersSDK:
         *,
         timeout_secs: float | None = None,
         cancel_ack_secs: float = DEFAULT_CANCEL_ACK_SECS,
-    ) -> str:
-        """Run one turn of the app's own Bot *member_id* on *text*; the Bot's reply.
+    ) -> MemberTurnReply:
+        """Run one turn of the app's own Bot *member_id* on *text*; the Bot's reply, a
+        :class:`MemberTurnReply` that also carries the turn's ``response_id`` and ``usage``.
 
         The turn is the Bot's work, so it runs on the Bot's worker, as its scheduled turn
         does: its own servers, tools, limits and memory store. It runs on a session of the
@@ -752,7 +818,8 @@ class AppMembersSDK:
             name, key, execution, cwd = await asyncio.to_thread(_turn_plan, self._app, member_id)
         except AppMemberRefused as exc:
             raise self._refuse(operation, exc.code, f"member={member_id!r}") from None
-        resources = f"member={member_id} session={key}"
+        response_id = "resp_" + uuid.uuid4().hex
+        resources = f"member={member_id} session={key} response={response_id}"
 
         from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 
@@ -779,7 +846,7 @@ class AppMembersSDK:
 
         async with _turn_lock(key):
             try:
-                return await self._turns.run_member_turn(
+                reply, usage = await self._turns.run_member_turn(
                     key,
                     text,
                     bot=name,
@@ -794,6 +861,7 @@ class AppMembersSDK:
                 from kiro_crew.members import forget_crewmate_worker_session
 
                 forget_crewmate_worker_session(key)
+        return MemberTurnReply(reply, response_id=response_id, usage=_usage_of(usage))
 
     async def retire(self, member_id: str) -> bool:
         """Delete the app's own Bot *member_id*; ``True`` once deleted.
@@ -875,5 +943,6 @@ __all__ = [
     "AppMember",
     "AppMemberRefused",
     "AppMembersSDK",
+    "MemberTurnReply",
     "grant_refusal",
 ]

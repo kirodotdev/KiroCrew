@@ -1,7 +1,6 @@
 """A cron run's or a sub-agent's KAS background jobs: the run waits for them before it ends.
 
-With the ``kas_background_jobs`` Feature Preview on, a model cron run and a
-``spawn_run`` sub-agent start their KAS session with background jobs on, as a
+A model cron run and a ``spawn_run`` sub-agent start their KAS session with background jobs on, as a
 person's own chat does, so a long call moves to a job
 (``kas_background_jobs.jobs_settings``). Nobody reads such a session between
 turns, so the run reads it itself: after its turn ends, :func:`next_wake` waits while
@@ -12,8 +11,8 @@ still running are stopped (:func:`stop_running`) and the run says which.
 
 Only a session key a run admitted before its session started (:func:`admit`) gets
 jobs this way, so a cron sequence step, a KAS engine sub-agent and every other
-session keep what they had. With the preview off nothing here changes what a
-session states, and a run whose session started with jobs off waits for nothing.
+session keep what they had. A run whose session started with jobs off waits for
+nothing.
 """
 
 from __future__ import annotations
@@ -118,7 +117,7 @@ def track(session_key: str, provider: Any) -> bool:
 
     Called once the run holds its session, before its prompt, so a wake queued while
     the turn runs is seen when it ends. Nothing is registered for a session that
-    started with jobs off, which is every session while the preview is off.
+    started with jobs off.
     """
     if not admitted(session_key) or not bt.provider_jobs_on(provider):
         return False

@@ -1543,8 +1543,11 @@ empty value's list reset and the host-scoped keys `credential.https://<host>.hel
 (`_helper_applies`), and speaks the helper protocol itself: a user name one helper
 returns goes to the next, an expired password is dropped, `quit` stops. The secret
 is read from the helper's stdout pipe only; it is in no argv, environment or
-file. Git Credential Manager, which Git for Windows ships beside `git.exe`
-(`mingw64\bin`), is a candidate there under the same protected-install walk. A
+file. Git Credential Manager, which Git for Windows ships in its prefix's `bin`
+(`mingw64\bin`, `ucrt64\bin`), is a candidate there under the same
+protected-install walk: the folder of the trusted git (often the `cmd\git.exe`
+redirector) and the `bin` beside `git --exec-path`'s `libexec\git-core` are
+both searched. A
 lookup that times out or is cancelled kills the CLI's whole process tree (`az` is
 `az.cmd`). The relay token file gets an owner-only, inheritance-protected DACL
 (Owner Rights and the gateway user's SID), read back before the token is
@@ -1661,10 +1664,12 @@ stream; other slash commands keep prior evidence. A `/clear` empties the native
 history while the session id and process stay the same, so without this the
 next warm turn would deduplicate against an acknowledgment the conversation no
 longer holds. The receipt observes events yielded inside a `stream` or
-`stream_command`. If a between-turn notification is yielded only after the next
-prompt is written, an otherwise unchanged warm prompt can omit essentials before
-that event invalidates the receipt. Whether kiro-cli emits such between-turn
-notifications, and whether the queued frame surfaces before or after the next
+`stream_command`, and in a turn no prompt opened: `stream_unsolicited` and
+`stream_observe`, on both ACP providers, hand each event to
+`EssentialDelivery.note_event`. If a between-turn notification is yielded only
+after the next prompt is written, an otherwise unchanged warm prompt can omit
+essentials before that event invalidates the receipt. Whether kiro-cli emits such
+between-turn notifications, and whether the queued frame surfaces before or after the next
 prompt is written, has not been established by a live run (see "Native harness
 notifications relied on" below).
 
@@ -1699,8 +1704,8 @@ its partial answer in place (its pause event read `aborted`, with no tombstone).
 `checkpoint_revert` tombstones in such logs follow `error` turns that never
 answered: Crew rewinds that one prompt before it re-sends
 (`discard_unanswered_prompt`), and everything before it stays. So on a harness
-whose `SessionCapabilities.keeps_history_on_unanswered_failure` is set (KAS and
-kiro-cli), a turn that fails before any model output (no text, no tool call: a
+whose `SessionCapabilities.keeps_history_on_unanswered_failure` is set (KAS,
+kiro-cli and Claude Code), a turn that fails before any model output (no text, no tool call: a
 throttle, a dropped connection, an exception) leaves the earlier acknowledgments
 standing, and its own candidates unacknowledged; a turn that failed after output
 still voids every receipt. Every other harness voids every receipt on any failed
@@ -1717,37 +1722,60 @@ evidence (claude-agent-acp 0.113.0 with Claude Code 2.1.331, and 2.1.323): after
 turn cancelled before the model answered, while it streamed, or while a tool ran,
 the next model request still carried every earlier turn and the cancelled prompt,
 followed by Claude Code's `[Request interrupted by user]` line, or
-`[Request interrupted by user for tool use]` when a tool ran.
+`[Request interrupted by user for tool use]` when a tool ran. A failed request behaves
+the same way: a Bot chat whose credentials expired kept every failed prompt, and
+re-sending the member essentials after each of 115 failures grew its history past
+5 million tokens.
 
 A delivery holds one envelope per slot, each with its own acknowledgment. A turn
 that carries member essentials binds those (`ESSENTIALS_SLOT`, the default). Any
 turn that carries the `[REPLY FORMAT RULES]` block, on a provider that reports its
 compaction (`LLMProvider.reports_compaction`), binds the block in `RULES_SLOT`, so
-the engine is not sent the rules on every message, in a member's chat too. The
-same turn binds its `[RUNTIME]` line in `RUNTIME_SLOT` and its `[PROJECT]` line
-in `PROJECT_SLOT`; a build that does not bind one withdraws its candidate
-(`EssentialDelivery.withdraw`), keeping the acknowledgments. A
-forced bind drops only its own slot's acknowledgment; invalidation and a failed
-attempt drop every slot's. The rules bind is forced only by `needs_reinjection` (see
-[context-management](../../architecture/context-management.md)). It shares the
-limit in the paragraph above.
+the engine is not sent the rules on every message, in a member's chat too. Its
+suggest_followup paragraph, which only a turn a person sent carries, is bound in
+`FOLLOWUP_SLOT`, so an automated turn that leaves it out does not change the
+rules' digest. Every such turn, interactive or not, binds its `[RUNTIME]` line in
+`RUNTIME_SLOT` and its `[PROJECT]` line in `PROJECT_SLOT` when it carries the rules
+or its caller read the re-injection mark (`needs_reinjection` not `None`). A turn
+that carries the `[APPROVAL MODE]` note binds all but its first line in
+`APPROVAL_SLOT`, and a turn a person sent without the note forgets that slot. A turn
+in a Slack thread binds the block that only names the thread in `THREAD_SLOT`. These
+six are `SEND_ONCE_SLOTS`. A start binds its own `[RUNTIME]` header in
+`RUNTIME_SLOT` with `stands_for` set to the follow-up line: the receipt records
+that line's digest, so the first follow-up on the start's surface is not sent it. A
+channel's follow-up line brings the channel's diff rule, so its digest is recorded
+only when the start states that rule too.
+A build that does not bind one withdraws its candidate
+(`EssentialDelivery.withdraw`), keeping the acknowledgments. A forced bind drops
+only its own slot's acknowledgment, and `EssentialDelivery.forget` drops the
+named slots' (here and in `_RETAINED`): a build that reads a set
+`needs_reinjection` forgets every send-once slot it does not bind. Invalidation
+and a failed attempt drop every slot's. A start's or a resume's `[RUNTIME]`
+header bind is always forced, so a start never strips its own header. The
+per-turn send-once binds are forced only by `needs_reinjection` (see
+[context-management](../../architecture/context-management.md)), and they share
+the limit in the paragraph above.
 
 Acknowledgments also outlive their provider, as digests only, keyed by the
 session key and the native session id (`essential_delivery._RETAINED`, at most
 512 conversations, in process memory): `build_message` names the conversation on
 every build (`EssentialDelivery.name_conversation`), a commit keeps the slot's
 digest there, and anything that voids receipts (`invalidate`, a failed attempt, a
-forced bind of that slot) drops them. A slim resume whose restored history holds
+forced bind of that slot, `forget` of that slot) drops them. A slim resume whose restored history holds
 the session start (the re-injection mark read and unset, on a provider that
 reports compaction) adopts them for its own incarnation
 (`EssentialDelivery.adopt_retained`) and binds its essentials unforced, so an
 unchanged snapshot and unchanged send-once lines are not sent again after an idle
-expiry; a changed one still differs in digest and goes out. The `[RUNTIME]`
-line's receipt (`RUNTIME_SLOT`) is the one it does not adopt: a resume builds no
+expiry; a changed one still differs in digest and goes out. It does not adopt two
+receipts. The approval note's (`APPROVAL_SLOT`) is one, so a resumed chat is told in
+full what it may do without asking. The `[RUNTIME]`
+line's (`RUNTIME_SLOT`) is the other: a resume builds no
 `[RUNTIME]` follow-up line, while its session header names the resume's own
 surface, so the earlier provider's digest would take the line out of the next
 turn when that turn is back on the earlier surface (a resume from a linked Slack
-thread, then a dashboard turn). A resume after a compaction, with an unread mark,
+thread, then a dashboard turn). The resume's header is bound for that line
+instead, as a start's is, so only a follow-up on the resume's own surface is not
+sent it. A resume after a compaction, with an unread mark,
 or after a gateway restart (nothing kept) sends in full as before.
 
 `EssentialDelivery.report_next_send(prompt, report)` is how the Context tab's
@@ -1948,9 +1976,12 @@ cannot supply its ownership. The inline prompt is published (as
 relay kiro-cli at or above `KAS_AGENT_PROMPT_MIN_KIRO_CLI`, or Crew's bundled engine
 at or above `KAS_AGENT_PROMPT_MIN_ENGINE`, the engine release that kiro-cli floor
 ships (`acp/kas_engine_prompt.py`; the bundle is the same engine package, so it is
-judged by its own release). An unknown release publishes none. The session-start
+judged by its own release). An unknown release publishes none. The
 `[AGENT SYSTEM PROMPT]` block is left out when it equals that published prompt word
-for word, and a member's essentials keep only the header of a `#prompt` document
+for word, at session start and on the turn after a compaction (the engine's summary
+keeps its first message, seen on the wire with KAS 0.66.179:
+`SessionCapabilities.keeps_agent_prompt_on_compaction`), and
+a member's essentials keep only the header of a `#prompt` document
 whose body equals it. A session's own custom agent whose prompt carries Crew's
 placeholders is sent that prompt as the block renders it, on live readings
 (`acp/kas_prompt.py`), so the two are equal unless a reading moved before the first
@@ -1965,7 +1996,8 @@ that do not change within a session, `[AGENT SYSTEM PROMPT]`, the dashboard
 short gateway note. The engine caches its first message, which holds that prompt, so
 later chats read those bytes from the cache. The runtime records each block
 (`crew-head://agent-prompt`, `crew-head://critical-rules`, `crew-head://tool-names`)
-on `session/new` and `session/load`, and the session-start build leaves a block out
+on `session/new` and `session/load`, and a session start, or the turn after a
+compaction, leaves a block out
 only when its record equals it byte for byte. A resumed chat that started with a head
 (`head_sid` on the session map) and whose resumed session holds none gets
 `[AGENT SYSTEM PROMPT]` back in its resume message, because the engine then rebuilt
@@ -2098,6 +2130,7 @@ harness can get wrong:
 | `context_usage_pct`, `context_usage_unknown`, `context_window_tokens`, `context_used_tokens` | The context meter. `context_usage_unknown` is what distinguishes "0%" from "not measured". |
 | `session_id`, `cleanup_session`, `cwd` | Session identity and cleanup routing; a wrong `cwd` persists the wrong workspace on resume. |
 | `served_model`, `available_models` | The model actually served, which can differ from the id Crew stored. |
+| `reported_effort` | A bounded effort name from the harness effort option's `currentValue`, or `None` when it reports none. Requested levels, model-id suffixes and a reported `default` are not evidence of an applied level. ACP reads the backend-specific option; the base provider returns `None`. |
 | `maybe_refresh_available_models(catalog_ids)` | Revalidate the advertised snapshot before the model picker narrows the catalog with it. The default returns the current snapshot unchanged; ACP kiro sessions re-probe a suspect snapshot that would hide a row and raise `EntitlementRevalidating` on a deadline miss. `AcpProvider` forwards only when it wraps an `LLMProvider` (the shared-runtime path); on the dedicated `AcpClient` transport it re-probes itself through `AcpClient.refresh_available_models` when a catalog row would drop, rate-limited by `_picker_probe_at` and bounded by the read deadline (raising `EntitlementRevalidating` on a miss). See [model-selection](../common/model-selection.md). |
 | `steer` / `supports_steer` / `last_steer_monotonic` | The steer extension. Non-implementers answer `-32601`, so `supports_steer` must be honest. |
 | `supports_refusal_steer` | Whether a deny notice steered mid-turn reaches the refused turn's model; gates deny-notice steers. Narrower than `supports_steer`. Default `False`. |
@@ -2227,7 +2260,7 @@ in [agent-host-contract.md](agent-host-contract.md).
 - **Why the thresholds are not forced to 0:** deferral costs a round-trip — a deferred tool's spec is absent from the model's tool list, so the first direct call fails with `A tool with the name '<name>' does not exist` and has to be recovered with `tool_search`. That only pays once the specs are genuinely large, which is what the thresholds express (kiro-cli defers when EITHER is exceeded). Setting both to `0` restores unconditional deferral for operators who want it. The thresholds are always written **explicitly** rather than omitted, so a value already in the file is replaced rather than silently kept.
 - Writing both `true` and `false` makes the Kiro Crew toggle authoritative over any value in the user's global `~/.kiro/settings/cli.json`. The write is merge-safe with the effort `chat.modelDefaults` keys in the same file.
 - kiro-cli reads workspace settings only from `<cwd>/.kiro/settings/cli.json`, so the overlay cannot move out of the work dir. When the work dir is a git work-tree top, the shared overlay lock adds the overlay and its lock to the repository's local `info/exclude`, keeping the user's `git status` clean (see [acp-client](acp-client.md)); an already-tracked `cli.json` is not hidden.
-- **KAS:** never opens `cli.json`; it reads the setting from the ACP `initialize` request, `clientCapabilities._meta.kiro.settings.toolSearch` — a process-wide channel filled by `AcpRuntime._handshake_client_capabilities`, entered from the spawn path only when the harness answers `client_meta_settings` (the harnesses in `ACP_BACKENDS_CLIENT_META_SETTINGS`; every other host reads its constant with no new step), from the same `agent.tool_search*` values (`agent_sdk/tool_search.py`). KAS 2.34's deferral path reads none of `enabled`, `minPct` or `minTokens`: it defers **every** MCP tool whose `<server>::<tool>` id is not on `toolSearch.neverDefer` (and whose server is not an operator mandatory server), and injects its own `tool_load` / `tool_call` to reach them. So the client keeps the invariant: for a spawn agent whose spec grants no `tool_search`, and for every spawn agent while `agent.tool_search` is off (`acp/runtime_spawn_launch`: `not (loader_granted and enabled)`), `neverDefer` lists every MCP tool that spec can call (`agent_sdk/tool_search.kas_never_defer_ids`) — `@server/tool` as `server::tool`, a tool glob and a whole-server `@server` grant expanded from the names Crew already holds for that server (`acp/runtime_spawn_launch._known_server_tool_names`: the last probe's `tools/list`, read from the probe cache; it never imports a Crew server's declaration module into the gateway, because that package is writable by the agent's uid), `"*"` as every server in the spec's `mcpServers`; KAS has no server-level or wildcard `neverDefer` form, so a server Crew holds no list for stays deferred and reachable through KAS's `tool_load`, which is the host's behaviour without the list. On a custom agent (`acp/default_crew_servers.is_custom_agent`) the Crew servers Crew itself added are the exception: `crew_added_servers` names each whose entry is exactly the managed launch, and `agent_sdk/tool_search.custom_agent_never_defer_ids` leaves their whole-server and `"*"` share off the list, adds `CUSTOM_AGENT_JOB_TOOLS` (`spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`), and keeps every tool the author named one by one, so Crew's own tools are deferred there as on the default agent while the author's stay direct; a custom agent whose spec grants the loader (`"*"`, `@builtin`) is sent those same job tools (`job_tool_ids(..., custom=True)`), because `crew_added_servers` is asked for every spec on a host that reads the channel. The handshake reads the spec and asks `crew_added_servers` inside one `build_reuse.one_build` block, so a spawn for a custom agent reads each installed app once to learn that no app owns the agent (`manager_lookup._declared_agents`), and nothing is kept past the block. With `agent.tool_search` on, a spec that grants the loader is sent the spawn agent's declared job tools on `neverDefer` (`agent_sdk/tool_search.job_tool_ids`, reading the one `JOB_TOOLS` table; [mcp.md](../../architecture/mcp.md#what-belongs-in-kirocrew-core-and-what-does-not) states its rules and budgets), so the calls that agent's prompt makes its procedure (and, for the default agent, its most used small tools) cost no load round trip, and no `neverDefer` at all when it declares none or when the operator set `ASBX_KIRO_MANDATORY_MCPS`. `enabled` is still sent, as `true` only when the spawn agent's spec grants `tool_search` — named in `tools`, or via `"*"` / `@builtin` — and does not take it back in `excludedTools`; it is sent as an explicit `false` otherwise — never omitted, so a host default cannot flip a session into "deferred, unreachable". The spec judged is the one the KAS projection puts on the wire (`AcpRuntime._projected_spawn_spec`: the freshness gate's snapshot for a derived agent, else `acp/harness/kas.resolve_projected_spec`, the call the projection itself makes, after the same `ensure_agent_materialized` self-heal the projection runs) — so a project checkout's `.kiro/agents` spec is judged exactly when it is the one projected; an unreadable spec grants nothing. The setting is process-wide, so every later `create_session` on a deferral-enabled process judges the payload it is about to send: a projection that grants no loader — another agent, or the same agent whose spec has since lost the grant — is refused with `AcpToolSurfaceBindingError` (an `AcpWorkspaceBindingError`), which the run-runtime caller already answers by giving that session a runtime of its own. The check lives in `AcpRuntime._kas_custom_agents`, the projection seam both `create_session` and `load_session` go through, so a resumed session is judged the same way. It is deliberately one-directional: a process whose handshake sent `enabled: false` may serve a later session whose agent does grant the loader — that session simply runs with full tool specs, today's behaviour and never a loss of tools — whereas the reverse pairing loses every MCP tool, which is the only shape worth a refusal. Every KAS-capable runtime constructor threads the same resolved settings — the foreground provider, its resume-respawn fallback, the companion-runtime kwargs mirror (`session_allocation._collect_parent_runtime_kwargs`, reading the parent's `LLMProvider.tool_search_settings` capability — default `None`, answered by `AcpProvider`; harness-parity H14) and the background runtime (`session_background`) — so no KAS process is left to the host's default. KAS does not read the toggle or the two thresholds — deferral there is all-or-nothing, with `toolSearch.neverDefer` as its keep-list — so Crew carries the toggle through that list: an operator who turns `agent.tool_search` off gets every MCP tool the spec can call on `neverDefer`, loader or not, and the values are still forwarded verbatim so the setting means one thing. One exception defers for a spec with no `tool_search`: a dashboard chat's own process whose every row of `acp/kas_engine_loader.GATE_ROWS` is clear (the founder's chat key, read as `""` on the KAS handshake for a task run's bootstrap provider, `founder_hosts_other_sessions`; a server whose `@<name>` would exclude the loader pins) is sent `enabled: false` with a short `neverDefer` (`kas_engine_loader.never_defer_ids`), relying on KAS's own loader; the refusal above reads `enabled` and so lets its sessions start, and `AcpRuntime.defers_mcp_tools` keeps other chats (`chat_joinable`), sub-agents (`kas_subagent_sharing`) and run steps (`session_allocation`) off that process.
+- **KAS:** never opens `cli.json`; it reads the setting from the ACP `initialize` request, `clientCapabilities._meta.kiro.settings.toolSearch` — a process-wide channel filled by `AcpRuntime._handshake_client_capabilities`, entered from the spawn path only when the harness answers `client_meta_settings` (the harnesses in `ACP_BACKENDS_CLIENT_META_SETTINGS`; every other host reads its constant with no new step), from the same `agent.tool_search*` values (`agent_sdk/tool_search.py`). KAS 2.34's deferral path reads none of `enabled`, `minPct` or `minTokens`: it defers **every** MCP tool whose `<server>::<tool>` id is not on `toolSearch.neverDefer` (and whose server is not an operator mandatory server), and injects its own `tool_load` / `tool_call` to reach them. So the client keeps the invariant: for a spawn agent whose spec grants no `tool_search`, and for every spawn agent while `agent.tool_search` is off (`acp/runtime_spawn_launch`: `not (loader_granted and enabled)`), `neverDefer` lists every MCP tool that spec can call (`agent_sdk/tool_search.kas_never_defer_ids`) — `@server/tool` as `server::tool`, a tool glob and a whole-server `@server` grant expanded from the names Crew already holds for that server (`acp/runtime_spawn_launch._known_server_tool_names`: the last probe's `tools/list`, read from the probe cache; it never imports a Crew server's declaration module into the gateway, because that package is writable by the agent's uid), `"*"` as every server in the spec's `mcpServers`; KAS has no server-level or wildcard `neverDefer` form, so a server Crew holds no list for stays deferred and reachable through KAS's `tool_load`, which is the host's behaviour without the list. On a custom agent (`acp/default_crew_servers.is_custom_agent`) the Crew servers Crew itself added are the exception: `crew_added_servers` names each whose entry is exactly the managed launch, and `agent_sdk/tool_search.custom_agent_never_defer_ids` leaves their whole-server and `"*"` share off the list, adds `CUSTOM_AGENT_JOB_TOOLS` (`spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`), and keeps every tool the author named one by one, so Crew's own tools are deferred there as on the default agent while the author's stay direct; a custom agent whose spec grants the loader (`"*"`, `@builtin`) is sent those same job tools (`job_tool_ids(..., custom=True)`), because `crew_added_servers` is asked for every spec on a host that reads the channel. The handshake reads the spec and asks `crew_added_servers` inside one `build_reuse.one_build` block, so a spawn for a custom agent reads each installed app once to learn that no app owns the agent (`manager_lookup._declared_agents`), and nothing is kept past the block. With `agent.tool_search` on, a spec that grants the loader is sent the spawn agent's declared job tools on `neverDefer` (`agent_sdk/tool_search.job_tool_ids`, reading the one `JOB_TOOLS` table; [mcp.md](../../architecture/mcp.md#what-belongs-in-kirocrew-core-and-what-does-not) states its rules and budgets), so the calls that agent's prompt makes its procedure (and, for the default agent, its most used small tools) cost no load round trip, and no `neverDefer` at all when it declares none or when the operator set `ASBX_KIRO_MANDATORY_MCPS`. `enabled` is still sent, as `true` only when the spawn agent's spec grants `tool_search` — named in `tools`, or via `"*"` / `@builtin` — and does not take it back in `excludedTools`; it is sent as an explicit `false` otherwise — never omitted, so a host default cannot flip a session into "deferred, unreachable". The spec judged is the one the KAS projection puts on the wire (`AcpRuntime._projected_spawn_spec`: the freshness gate's snapshot for a derived agent, else `acp/harness/kas.resolve_projected_spec`, the call the projection itself makes, after the same `ensure_agent_materialized` self-heal the projection runs; for a Bot's worker process started for one session, that session's worker spec with the Bot's own file merged in, `mate_worker_projection`, as the projection merges it, while a process other sessions run on keeps the stock worker spec) — so a project checkout's `.kiro/agents` spec is judged exactly when it is the one projected; an unreadable spec grants nothing. The setting is process-wide, so every later `create_session` on a deferral-enabled process judges the payload it is about to send: a projection that grants no loader — another agent, or the same agent whose spec has since lost the grant — is refused with `AcpToolSurfaceBindingError` (an `AcpWorkspaceBindingError`), which the run-runtime caller already answers by giving that session a runtime of its own. The check lives in `AcpRuntime._kas_custom_agents`, the projection seam both `create_session` and `load_session` go through, so a resumed session is judged the same way. It is deliberately one-directional: a process whose handshake sent `enabled: false` may serve a later session whose agent does grant the loader — that session simply runs with full tool specs, today's behaviour and never a loss of tools — whereas the reverse pairing loses every MCP tool, which is the only shape worth a refusal. Every KAS-capable runtime constructor threads the same resolved settings — the foreground provider, its resume-respawn fallback, the companion-runtime kwargs mirror (`session_allocation._collect_parent_runtime_kwargs`, reading the parent's `LLMProvider.tool_search_settings` capability — default `None`, answered by `AcpProvider`; harness-parity H14) and the background runtime (`session_background`) — so no KAS process is left to the host's default. KAS does not read the toggle or the two thresholds — deferral there is all-or-nothing, with `toolSearch.neverDefer` as its keep-list — so Crew carries the toggle through that list: an operator who turns `agent.tool_search` off gets every MCP tool the spec can call on `neverDefer`, loader or not, and the values are still forwarded verbatim so the setting means one thing. One exception defers for a spec with no `tool_search`: a dashboard chat's own process whose every row of `acp/kas_engine_loader.GATE_ROWS` is clear (the founder's chat key, read as `""` on the KAS handshake for a task run's bootstrap provider, `founder_hosts_other_sessions`; a server whose `@<name>` would exclude the loader pins) is sent `enabled: false` with a short `neverDefer` (`kas_engine_loader.never_defer_ids`), relying on KAS's own loader; the refusal above reads `enabled` and so lets its sessions start, and `AcpRuntime.defers_mcp_tools` keeps other chats (`chat_joinable`), sub-agents (`kas_subagent_sharing`) and run steps (`session_allocation`) off that process.
 - **Non-kiro-family backends** — no-op on both channels. `_apply_tool_search_overlay` returns early when the backend does not read the overlay, the handshake channel is filled only for members of `ACP_BACKENDS_CLIENT_META_SETTINGS`, and both are silent when no toggle value was threaded in (`tool_search is None`).
 - **Native-resume compatibility:** for a direct dashboard turn with Tool Search enabled (dashboard session identity and no resumable linked-channel identity), the kiro backend does not use `session/load`. Before provider acquisition, dashboard chat resolves the slot's dedicated Slack field unconditionally and uses the channel-neutral `SessionMap.mirror` link only when `mirror_accepts_inbound` is true. Thus inbound-capable Telegram/Discord links remain distinguishable when they reuse a `dashboard:*` key after restart, while outbound-only iMessage/WhatsApp mirrors still take the direct-dashboard recovery path. A loaded transcript can return without Tool Search's activated schemas: `tool_search` reports a match, but the next inference still cannot invoke that tool. The provider instead creates a fresh native session and sets `_history_replay_needed`, so `SessionManager` marks conversation replay pending against the rebuilt tool registry. That decision is the pure module-level `resume_takes_tool_search_replay` in `agent_sdk/tool_search.py` — below both callers, because the dashboard may not import the ACP layer (`scripts/check_agent_sdk_boundary.py`) — (Tool Search on, `ACP_BACKEND_KIRO`, no channel identity, a key `telemetry_channel_of` classifies as `dashboard`) — the ONE definition, read by `_start_kiro_runtime_impl` once a resume sid is in hand and by the dashboard's resume prefetch (`chat_turn.eager_spawn._eager_spawn`) BEFORE any runtime exists: a speculative load the provider replaces this way can only come back `resumed=False` and be refused after a full spawn and teardown, so the prefetch logs `left to first turn (tool-search replay)` and spawns nothing, and the first real turn takes the fresh-session path described here. On that turn the replay lease also outranks a `resumed` observation: `chat_runner._run_chat` treats the provider as holding no history whenever the lease is armed and its replay not yet delivered (`_replay_pending`), so the turn builds the full first-turn context with the replay and never takes the slim-resume path that tells the model its history was restored. Only this direct-dashboard compatibility branch also makes `defer_replay_sid_promotion` true; `SessionMap` keeps the prior full-history SID durable while that lease is pending, allocation does not publish the fresh SID yet, and `close_all()` refuses to overwrite the retained mapping while `provider_switch_replay` remains armed. Generic `session/load` recovery still requests history replay but publishes its fresh SID immediately because non-dashboard dispatchers do not own the dashboard settlement contract; a later channel restart therefore resumes the recovered native transcript rather than the stale pre-recovery SID. Replay settlement runs from the dashboard turn's `finally`, so exceptions, task cancellation, early returns, and synthetic terminals cannot bypass it. A landed, non-synthetic replay-bearing `end_turn` promotes the fresh SID, as does confirmed `/clear` after native history deletion. Cancellation, incomplete streams, and every other non-committed terminal leave the prior SID in place and re-arm replay, so a second gateway restart cannot strand a slash-only or discarded transcript. A non-committed terminal that still kept its prompt on the live session (`_kiro_cli_kept_the_prompt`, the first-turn history rule) notes the replay delivered to the provider's current `context_incarnation`: the lease keeps the prior SID, but later prompts on that native conversation do not rebuild the replay (a respawned process is a new incarnation: a turn admitted before the respawn commits and notes nothing, and the next turn sends the replay again), and the next landed non-slash `end_turn` promotes the fresh SID. That lease drives every replayable dashboard session-start prompt block (history, ContextBuilder, member context, folder, persona, and context telemetry). `AgentSpawn` hooks remain keyed to the actual provider spawn so script side effects execute once; a slash-first turn does not re-fire them during replay. Non-destructive native slash commands bypass `ContextBuilder` and leave the lease intact; a confirmed `/clear` consumes it at `EVENT_CLEAR_STATUS` so later replay cannot restore deleted history. Authorization, shutdown, or pre-dispatch Stop aborts preserve it. Async stream creation is not acceptance: a replay-bearing non-slash turn records acceptance in runner-local state only when its stream yields the first provider event, while the shared lease remains armed throughout the in-flight turn. A turn admitted on a lease whose replay an earlier turn delivered records acceptance at admission instead, so its settlement can promote the fresh SID; a slash command's answer never promotes it. Empty streams and pre-output failures therefore retain replay without settlement, and a concurrent shutdown can observe only the still-pending old SID. Final settlement synchronously promotes the fresh SID and consumes the lease only for a landed, non-synthetic, non-empty `end_turn`; every empty-response verdict is unlanded for replay durability, including the terminal give-up rung when retry budget is exhausted or auto-continue is disabled. If an accepted turn ends cancelled, the still-armed lease carries forward because kiro-cli discards that turn; the next prompt receives the full older replay plus its cancelled-turn preamble, unless an earlier turn already delivered the replay. This trades the native resume latency win, and the model's native history, for a usable dashboard tool surface: the replay keeps the newest messages within its budget and never undoes an explicit clear, but it carries no tool calls, no tool results and no reasoning, and its `[CONVERSATION HISTORY …]` header tells the model so ([context-management](../../architecture/context-management.md), block 21). Setting `agent.tool_search=false` keeps dashboard-native `session/load`; a dashboard-keyed resumable channel turn and every channel dispatcher remain on native resume regardless of Tool Search.
 
@@ -2345,6 +2378,12 @@ owner of its responsibility:
 | `turn_stream` | `stream_and_collect` and `stream_and_collect_json` |
 | `background_turns` | `run_bg_oneliner` and `background_turn` |
 
+A turn that ends at `timeout` or `stale_recover` raises in both collectors. One cut at a
+limit (`max_tokens`, `max_turn_requests`) returns its text from `stream_and_collect` and
+`run_bg_oneliner`, and raises the same non-transient `AcpTimeoutError` from
+`stream_and_collect_json` and from `run_bg_oneliner(limits_fail=True)`: a record nested in
+a cut JSON object would otherwise parse as the answer.
+
 While the memory posture is critical, `background_turns` skips helper work:
 `run_bg_oneliner` at `BACKGROUND` start priority and every `background_turn` raise
 before acquiring a session, on the same `resource_status.admission_check` verdict that
@@ -2352,8 +2391,9 @@ defers cron firings and task-runner steps (fail-open, off with
 `agent.admission_gate: false`), and the gate logs one INFO line per skip. The raise
 lands where a failed acquisition already does, so the skipped call sends and bills
 nothing and each caller's own failure path runs (history consolidation backs off and
-retries). A one-liner its caller starts at `FOREGROUND` is never skipped, and neither
-is a call passing `memory_gate=False`: the `nudge.wake` judge, whose refusal would fire the
+retries). The automatic title paths (`chat_title.py`, `messaging/auto_title.py`) log it as
+one WARNING line with the reason and no traceback. A one-liner its caller starts at
+`FOREGROUND` is never skipped, and neither is a call passing `memory_gate=False`: the `nudge.wake` judge, whose refusal would fire the
 full wake turn it exists to suppress, and an explicit retitle (`chat_title_explicit`), which a
 person is waiting on.
 

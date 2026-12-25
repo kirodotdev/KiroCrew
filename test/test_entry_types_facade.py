@@ -105,7 +105,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "background/completed": "c2baf07274afb461f17f4254c09cf3a6",
     "ledger/recorded": "ce8a9e0246ca5f62f01fe4d9edaad4b9",
     "object/observed": "3aa509be5a56048bafed2769c376e08f",
-    "work/recorded": "9e762011c28fb5e1030c1e2105885a3c",
+    "work/recorded": "f18b5165a4083cb3b5d7b4a54fd9085d",
     "work/charged": "dfafeefd53bcb426be1351ea831bb481",
     "panel/published": "3bed4520ab9f3b183255124dfa140c1e",
     "dashboard/instance_changed": "e89026634b8f99bc617fc02e0839cecc",
@@ -120,7 +120,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "dashboard/waiting_changed": "c66ee05089867149eb2c7cdfa2e2d8a5",
     "dashboard/custom_value": "081599d743b2ec9d384eb75653350287",
     "dashboard/custom_failed": "144633a23583fc8f2eca57e14a8120b6",
-    "dashboard/stale_wake": "8398472dab91aa29bee1a08da9c458c0",
+    "dashboard/stale_wake": "44f936ef8b62ccc3a44119b10057d165",
 }
 
 

@@ -8,6 +8,8 @@
 import type { DesktopAgentRun, DesktopAgentState } from './client/browserAndComputerUse'
 
 export const DESKTOP_AGENT_STATE_QUERY_KEY = ['desktop-agent-state'] as const
+/** The desktop app's own answer (`desktopAgentAPI.getConfig`), which has it read the switch. */
+export const DESKTOP_AGENT_CONFIG_QUERY_KEY = ['desktop-agent-config'] as const
 
 const RUN_STATES: ReadonlySet<string> = new Set(['idle', 'running', 'paused', 'stopped'])
 const RUN_REASONS: ReadonlySet<string> = new Set(['', 'person', 'takeover', 'computer_use_off', 'done'])
@@ -40,6 +42,7 @@ export function readDesktopAgentState(value: unknown): DesktopAgentState | null 
     reason: text(raw.reason),
     screenshots: raw.screenshots === true,
     speak_replies: raw.speak_replies === true,
+    preview: raw.preview === true,
     slot: text(raw.slot),
     session_key: text(raw.session_key),
     run,

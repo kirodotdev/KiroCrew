@@ -829,6 +829,58 @@ class TestEnsureReady:
         assert client._cleanup_failed_live_spawn.await_count == 1
         assert client._reset_state.call_count == 1
 
+    @pytest.mark.asyncio
+    async def test_missing_node_refusal_does_not_retry_the_spawn(self, tmp_path, monkeypatch):
+        """An npm harness whose Node script finds no node.exe refuses the start ONCE.
+
+        Raised through the real ``self_served_command``, before any process exists, so a
+        respawn would only repeat the preflight and the Node lookup. Pins the dedicated
+        arm in ``ensure_ready``: deleting it, or moving it below the generic ``AcpError``
+        handler, retries the refusal and turns this red.
+        """
+        from kiro_crew import env as env_mod
+        from kiro_crew.acp import launch as launch_mod
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE
+
+        npm = tmp_path / "npm"
+        script = npm / "node_modules" / "opencode-ai" / "bin" / "opencode"
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+        shim = npm / "opencode.cmd"
+        shim.write_text("@echo off\n", encoding="utf-8")
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        # Crew's own PATH lookup answers an empty folder, so no real Node here counts.
+        monkeypatch.setattr(env_mod, "augmented_path", lambda *_a, **_kw: str(empty))
+        # On Windows ``shutil.which`` also searches the working directory.
+        monkeypatch.chdir(empty)
+        monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+
+        client = _client(tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+        calls = {"resolve_spawn": 0}
+
+        class _NodelessAdapter:
+            async def resolve_spawn(self, _ctx):
+                calls["resolve_spawn"] += 1
+                launch_mod.self_served_command(ACP_BACKEND_OPENCODE, str(shim), {})
+
+        monkeypatch.setattr(acp_client, "process_adapter_for", lambda _b: _NodelessAdapter())
+        monkeypatch.setattr(acp_client_start, "refuse_contested_agent_spec", lambda _a: None)
+        monkeypatch.setattr(client, "_prepare_spawn_workspace", lambda: None)
+        client._cleanup_failed_live_spawn = AsyncMock()
+        client._reset_state = MagicMock()
+
+        with pytest.raises(
+            AcpError, match=r"needs Node\.js, but no node\.exe was found"
+        ) as excinfo:
+            await client.ensure_ready()
+
+        assert calls["resolve_spawn"] == 1, "the missing-Node refusal was retried"
+        assert excinfo.value.transient is False
+        assert excinfo.value.user_worded is True
+        assert client._cleanup_failed_live_spawn.await_count == 1
+        assert client._reset_state.call_count == 1
+
     def test_sandbox_preflight_translates_the_gate_refusal(self, monkeypatch):
         """The RAW gate exception must not escape the preflight.
 

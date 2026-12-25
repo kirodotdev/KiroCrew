@@ -6,8 +6,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import { createRequire } from 'node:module'
-import { remoteEditorUrl } from '../utils/remoteEditorUrl'
-import { editorFileUrl, vscodeFileUrl } from '../components/DiffBlock'
+import { editorFileUrl, localEditorPathLinkable, remoteEditorUrl } from '../utils/remoteEditorUrl'
+import { vscodeFileUrl } from '../components/DiffBlock'
 
 // The desktop shell's own allowlist: every link the diff builds must pass it.
 const { isEditorLink } = createRequire(import.meta.url)('../../electron/external-scheme.js') as {
@@ -37,6 +37,19 @@ describe('editorFileUrl', () => {
     expect(editorFileUrl('kiro', '/a/b c.ts', 7)).toBe('kiro://file/a/b%20c.ts:7')
     expect(editorFileUrl('vscode', 'C:\\x\\y.ts', 2)).toBe('vscode://file/C:/x/y.ts:2')
     expect(vscodeFileUrl('/a/b.ts', 3)).toBe(editorFileUrl('vscode', '/a/b.ts', 3))
+  })
+})
+
+describe('localEditorPathLinkable', () => {
+  it('takes an absolute path and refuses what the link check or the encoder would refuse', () => {
+    expect(localEditorPathLinkable('/a/b c.ts')).toBe(true)
+    expect(localEditorPathLinkable('C:\\x\\y.ts')).toBe(true)
+    expect(localEditorPathLinkable('relative/x.ts')).toBe(false)
+    expect(localEditorPathLinkable('/a/../b.ts')).toBe(false)
+    expect(localEditorPathLinkable('/a\\b.ts')).toBe(false)
+    expect(localEditorPathLinkable('/a/\u0007.ts')).toBe(false)
+    // A lone surrogate (a non-UTF-8 file name) would throw inside editorFileUrl during render.
+    expect(localEditorPathLinkable('/a/\udc80.ts')).toBe(false)
   })
 })
 
