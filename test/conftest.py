@@ -302,7 +302,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _isolate_display_verdicts,
     _isolate_kiro_window_cache,
     _isolate_member_identity_cache,
-    _isolate_member_records_seal,
     _ledger_create_ignores_live_memory,
     _no_boot_heap_freeze,
     _no_boot_sandbox_sweep,
@@ -381,6 +380,9 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
     _forget_registry_prewarm_window,
     _no_host_ssh_agent_in_registry_git_env,
 )
+from conftest_resets_app_token_denials import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_app_token_refusal_streaks,
+)
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_auto_update_state,
     _forget_crew_api_stops_in_memory,
@@ -410,8 +412,8 @@ from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound fo
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
     _fake_computer_use_display_hold,
     _fresh_accessibility_child_reading,
-    _fresh_computer_use_driver_runtime,
     _fresh_computer_use_gateway_facts,
+    _fresh_computer_use_process_state,
     _fresh_computer_use_warning,
     _fresh_macos_keyboard_layout,
     _fresh_windows_uia_client_facts,
@@ -481,6 +483,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _reset_built_metrics_recorder,
     _reset_decision_burst_windows,
 )
+from conftest_resets_desktop_session import _no_desktop_session  # noqa: E402,F401
 from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_diag_ondemand_baseline,
 )
@@ -511,13 +514,11 @@ from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound fo
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
 )
-from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_frozen_host_grants_warning,
-)
+from conftest_resets_host_grants import _fresh_frozen_host_grants_warning  # noqa: E402,F401
+from conftest_resets_host_pods import _forget_host_pod_runner_choice  # noqa: E402,F401
 from conftest_resets_host_sign_in_probe import _forget_host_sign_in_probe  # noqa: E402,F401
-from conftest_resets_identity_store import (  # noqa: E402,F401 -- bound for pytest and importers
-    _forget_identity_store_reads,
-)
+from conftest_resets_identity_store import _forget_identity_store_reads  # noqa: E402,F401
+from conftest_resets_inbox_settle import _reset_inbox_settle_tasks  # noqa: E402,F401
 from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_unreceipted_stamp_pacing,
 )
@@ -546,6 +547,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _fresh_backend_tmp_socket_room_warnings,
     _fresh_kas_env_left_out_marks,
     _no_backend_sandbox,
+    _no_call_meta_provider_kept,
     _no_first_sight_measure,
     _no_mcp_auto_share,
     _project_mcp_walk_stays_in_basetemp,
@@ -558,6 +560,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_sources_read_snapshot,
     _reset_operator_deny_unlisted_servers,
 )
+from conftest_resets_member_records import _isolate_member_records_seal  # noqa: E402,F401
 from conftest_resets_memory_edit import _isolate_memory_edit_caches  # noqa: E402,F401
 from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_memory_graph_redactions,
@@ -656,6 +659,7 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
 from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_shared_skill_walks,
     _patient_cold_skill_catalog,
+    _reset_skill_drafting,
 )
 from conftest_resets_slack_role_files import _fresh_slack_role_file_warnings  # noqa: E402,F401
 from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -820,8 +824,8 @@ def __getattr__(name: str):
 
 #: ``pytest_collection_modifyitems`` -- which applies the
 #: ``windows-expected-failures.txt`` skips -- lives in the ROOTDIR ``conftest.py``.
-#: That list already names node ids under
-#: ``src/kiro_crew/apps/builtins/auto_improvement/tests/``, and a hook rooted here never
+#: That list can name node ids under
+#: ``src/kiro_crew/apps/builtins/<app>/tests/``, and a hook rooted here never
 #: runs when only those in-package tests are collected (which is exactly what CI's
 #: reduced-scope Windows job does on a frontend-only diff), so the skips silently did
 #: not apply where they were needed.
@@ -887,6 +891,14 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
         _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
+
+
+@per_test_guard
+def _no_duplex_providers(_floor_monkeypatch):
+    """Give every test no duplex voice provider that another one's boot kept."""
+    module = sys.modules.get("kiro_crew.speech_providers")
+    if module is not None:
+        _floor_monkeypatch.setattr(module, "_duplex", ())
 
 
 @per_test_guard

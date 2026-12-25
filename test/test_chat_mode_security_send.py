@@ -284,6 +284,8 @@ _TURN_ONLY_BODY_KEYS = frozenset(
         "embed_app",
         # Sends this turn's text as context; the slot keeps nothing.
         "launch_origin",
+        # Names the wait this send answers; it can only have the send refused.
+        "answers",
     }
 )
 _SETTINGS_BODY_KEYS: dict[str, object] = {

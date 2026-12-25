@@ -58,6 +58,7 @@ from kiro_crew.browser_harness import (
     chromium_io_pipes,
     chromium_stderr,
     credentials,
+    desktop_session,
     discover,
 )
 from kiro_crew.browser_harness import governance as browse_governance
@@ -76,6 +77,7 @@ from kiro_crew.browser_harness.relay import (
     PipeUpstream,
     RelayClosed,
     Upstream,
+    fd_at_or_above,
     pipe_upstream_from_fds,
     request_browser_close,
 )
@@ -507,11 +509,14 @@ class HarnessSupervisor:
         :class:`BrowserUnavailable`; waits without deadline on the Allow sheet.
         """
         async with self._ensure_lock:
-            if self.connected and self._handle is not None:
-                if self._handle.daemon_link_lost:  # the daemon connected again
-                    self._handle.daemon_link_lost = False
+            live = self._handle if self.connected else None
+            old = await desktop_session.outgrown(self, live)
+            # ``connected`` again after the await: the browser can close during it.
+            if live and not old and self.connected:
+                if live.daemon_link_lost:  # the daemon connected again
+                    live.daemon_link_lost = False
                     self._set(CONNECTED, "")
-                return self._handle
+                return live
             await self._teardown()
             self._starts_running += 1
             try:
@@ -1135,9 +1140,7 @@ class HarnessSupervisor:
             cfg = {}
         if discover.configured_choice(cfg) != discover.CHOICE_AUTO:
             return False
-        if choice.user_data_dir is not None and await _user_browser_url(
-            choice.user_data_dir, choice.kind
-        ):
+        if await _user_browser_url(choice):
             return False
         logger.info(
             "browser: %s is not accepting debugging connections; trying the next browser",
@@ -1146,11 +1149,10 @@ class HarnessSupervisor:
         return True
 
     async def _user_browser_ws_url(self, choice: discover.BrowserChoice) -> str:
-        profile = choice.user_data_dir
         name = "Chrome" if choice.kind == "user_chrome" else "Edge"
-        if profile is None:
+        if choice.user_data_dir is None:
             raise BrowserUnavailable(f"{name} has no profile directory on this machine")
-        url = await _user_browser_url(profile, choice.kind)
+        url = await _user_browser_url(choice)
         if url is None:
             self._set(DISCONNECTED, f"turn on {name}'s remote debugging")
             raise BrowserUnavailable(
@@ -1220,8 +1222,8 @@ class HarnessSupervisor:
         from_browser_r, from_browser_w = os.pipe()
         stderr_r, stderr_w = os.pipe()
         try:
-            to_browser_r = _fd_at_or_above(to_browser_r, _FIRST_SAFE_FD)
-            from_browser_w = _fd_at_or_above(from_browser_w, _FIRST_SAFE_FD)
+            to_browser_r = fd_at_or_above(to_browser_r, _FIRST_SAFE_FD)
+            from_browser_w = fd_at_or_above(from_browser_w, _FIRST_SAFE_FD)
             sh_argv = [
                 _SH,
                 "-c",
@@ -1234,7 +1236,7 @@ class HarnessSupervisor:
             ]
             proc = await self._spawn(
                 sh_argv,
-                env=dict(self._env()),
+                env=await desktop_session.launch_env(self._env(), _HEADLESS_ARG not in argv),
                 pipes=False,
                 pass_fds=(to_browser_r, from_browser_w),
                 stderr=stderr_w,
@@ -1720,33 +1722,18 @@ async def _devtools_ws_url(profile: Path) -> str | None:
     return f"ws://{_LOOPBACK}:{port}{path}"
 
 
-async def _user_browser_url(profile: Path, kind: str) -> str | None:
-    """:func:`_devtools_ws_url` of the person's browser *kind* at *profile*, ``None`` also
-    when the program holding that port may not be attached (:mod:`.user_browser_proof`)."""
-    url = await _devtools_ws_url(profile)
-    if url is None:
-        return None
-    why = await asyncio.to_thread(user_browser_proof.listener_refusal, url, _PORT_PROBE_SECS)
-    if why:
-        logger.info("browser: %s debugging port is not attached: %s", kind, why)
-        return None
-    return url
-
-
-def _fd_at_or_above(fd: int, floor: int) -> int:
-    """Return an fd for the same file at or above *floor*; *fd* itself is closed.
-
-    ``F_DUPFD`` picks the lowest free fd at or above *floor* in one call. A loop of
-    ``os.dup`` cannot: with two free slots below *floor* it bounces between them.
-    POSIX only; the pipe launcher is its one caller.
-    """
-    if fd >= floor:
-        os.set_inheritable(fd, True)
-        return fd
-    higher = platform_compat.dup_fd_at_or_above(fd, floor)
-    os.close(fd)
-    os.set_inheritable(higher, True)
-    return higher
+async def _user_browser_url(choice: discover.BrowserChoice) -> str | None:
+    """The first live :func:`_devtools_ws_url` among *choice*'s directories whose port's
+    holder may be attached (:mod:`.user_browser_proof`), else ``None``."""
+    for profile in (choice.user_data_dir, *choice.more_data_dirs):
+        url = await _devtools_ws_url(profile) if profile is not None else None
+        if url is None:
+            continue
+        why = await asyncio.to_thread(user_browser_proof.listener_refusal, url, _PORT_PROBE_SECS)
+        if not why:
+            return url
+        logger.info("browser: %s debugging port is not attached: %s", choice.kind, why)
+    return None
 
 
 def _clear_restored_session(profile: Path) -> None:

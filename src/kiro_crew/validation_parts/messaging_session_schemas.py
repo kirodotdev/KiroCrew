@@ -15,6 +15,7 @@ import string
 from typing import Any
 
 from kiro_crew.config.sections import AUTOCOMPACT_PCT_MAX, AUTOCOMPACT_PCT_MIN
+from kiro_crew.config.sections_limits import SEARCH_WINDOW_INDEX_MAX
 from kiro_crew.constants import (
     CHANNEL_OWNER_DM_NAMESPACES,
     MAX_SHORT_STRING,
@@ -153,6 +154,9 @@ SEND_MESSAGE_SCHEMA = ToolSchema(
         # advertises but the schema does not declare; the gateway builds the URL
         # server-side, so nothing but this flag crosses the wire.
         FieldSpec("include_session_link", bool),
+        # The dashboard note waits on the person (``notifications.inbox``). Advertised only
+        # while Smart notification is on (``mcp_tools.catalog.messaging``), accepted either way.
+        FieldSpec("waits_on_person", bool, advertised=False),
         # Must accept every value ``mcp_tools.messaging._SESSION_TARGETS``
         # advertises: this pattern runs BEFORE the handler, so a value missing
         # here is rejected as malformed even though the tool's own enum offers
@@ -224,8 +228,24 @@ READ_SLACK_HISTORY_SCHEMA = ToolSchema(
     tool_name="read_slack_history",
     fields=[
         FieldSpec("channel", str, required=True, max_len=CHANNEL_MAX_LEN, pattern=CHANNEL_ID_RE),
-        FieldSpec("thread_ts", str, max_len=30, pattern=SLACK_THREAD_TS_RE),
-        FieldSpec("oldest", str, max_len=30, pattern=SLACK_THREAD_TS_RE),
+        FieldSpec(
+            "thread_ts",
+            str,
+            max_len=30,
+            pattern=SLACK_THREAD_TS_RE,
+            pattern_hint="a Slack ts such as 1712793600.000123",
+        ),
+        # Slack's history and replies reads take whole Unix seconds as oldest too;
+        # the read_slack_history handler pads such a value to Slack's ts form.
+        FieldSpec(
+            "oldest",
+            str,
+            max_len=30,
+            pattern=re.compile(r"^[0-9]{10,}(?:\.[0-9]{6,})?$"),
+            pattern_hint=(
+                "a Slack ts such as 1712793600.000123, or whole Unix seconds such as 1712793600"
+            ),
+        ),
         FieldSpec("limit", int, min_val=1, max_val=100),
     ],
 )
@@ -360,6 +380,9 @@ SEARCH_CHAT_HISTORY_SCHEMA = ToolSchema(
         FieldSpec("after", str, required=False, max_len=10, pattern=_ISO_DATE_RE),
         FieldSpec("all_workspaces", bool, required=False, default=False),
         FieldSpec("crew", str, required=False, max_len=MAX_SHORT_STRING, pattern=_CREW_RE),
+        FieldSpec(
+            "window", int, required=False, min_val=0, max_val=SEARCH_WINDOW_INDEX_MAX, default=0
+        ),
     ],
 )
 

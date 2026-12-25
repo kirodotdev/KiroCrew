@@ -3893,7 +3893,7 @@ pub struct ErrorError {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub latest_seq: ::std::option::Option<i64>,
-    #[doc = "Only on concurrency_limit and on a wake's rate_limited: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes. Open set: a later server may send others."]
+    #[doc = "Only on concurrency_limit and on a wake's rate_limited or wake_queue_full: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. On the owner's own wake (createOwnerBotWake, amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713): bot_wakes is the wakes of this Bot in the last 5 minutes, and waiting_wakes is the wakes that already wait for this Bot. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes, waiting_wakes. Open set: a later server may send others."]
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -8817,6 +8817,77 @@ pub struct OwnerBotRemoved {
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotWake`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotWake {
+    #[doc = "The Bot's name, as bot in bot.turn.completed."]
+    pub bot: ::std::string::String,
+    pub id: ::std::string::String,
+    pub object: OwnerBotWakeObject,
+    #[serde(rename = "ref")]
+    pub ref_: ::std::string::String,
+    pub slug: ::std::string::String,
+    #[doc = "started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot is busy, stopped or paused. Known values: started, queued. Open set: a later server may send others."]
+    pub status: ::std::string::String,
+    #[doc = "How many refs wait for this Bot, this one included; 0 when status is started."]
+    pub waiting: i64,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotWakeObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerBotWakeObject {
+    #[serde(rename = "bot.wake")]
+    BotWake,
+}
+impl ::std::convert::TryFrom<&str> for OwnerBotWakeObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerBotWakeObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerBotWakeObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::BotWake => f.write_str("bot.wake"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerBotWakeObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "bot.wake" => Ok(Self::BotWake),
+            _ => Err("invalid value".into()),
+        }
+    }
 }
 #[doc = "One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]

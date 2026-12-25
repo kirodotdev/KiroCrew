@@ -1367,6 +1367,7 @@ def _notify_dashboard(
             "Code channel work to resume" if held else "Code channel work resumed",
             "\n\n".join(parts),
             meta={"channel_id": binding.channel_id, "session_key": binding.session_key},
+            waits_on_person=bool(held),
         )
     except Exception:  # pragma: no cover
         logger.debug("restart-resume dashboard notification failed", exc_info=True)

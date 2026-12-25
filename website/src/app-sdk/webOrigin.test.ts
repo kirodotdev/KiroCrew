@@ -19,6 +19,14 @@ describe('appWebOrigin', () => {
     expect(appWebOrigin('docs', at('kc-pod-80.localhost', ''))).toBe('http://docs.apps.localhost:80')
   })
 
+  it("offers none on an app host pod's tagged link host, which a forward from another host serves", () => {
+    expect(appWebOriginStatus('notes', at('kc-pod-5000-a1b2.localhost', '5000'))).toEqual({
+      origin: null,
+      reason: 'remote-front-door',
+    })
+    expect(appWebOrigin('docs', at('kc-pod-7462-3f9a01bc77de.localhost', '7462'))).toBeNull()
+  })
+
   it('keeps the port the browser used, so a tunnel on another local port still matches', () => {
     expect(appWebOrigin('docs', at('localhost', '6000'))).toBe('http://docs.apps.localhost:6000')
     expect(appWebOrigin('docs', at('localhost', ''))).toBe('http://docs.apps.localhost:80')

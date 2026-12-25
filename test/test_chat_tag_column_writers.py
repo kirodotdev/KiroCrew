@@ -446,8 +446,8 @@ async def test_the_owner_a_teammate_and_an_internal_caller_keep_every_write(
 
 
 @pytest.mark.asyncio
-async def test_an_app_token_gets_what_it_got_before(tmp_path, monkeypatch):
-    """An app is refused create and rename, and its tag delete is not changed here."""
+async def test_an_app_token_is_refused_every_tag_write_including_delete(tmp_path, monkeypatch):
+    """An app is refused create, rename and delete alike, and the tag is kept."""
     state, app = _owned_app(tmp_path, monkeypatch)
     headers = {"X-As-App": "some-app"}
     async with TestClient(TestServer(app)) as client:
@@ -460,12 +460,13 @@ async def test_an_app_token_gets_what_it_got_before(tmp_path, monkeypatch):
         assert renamed.status == 403
         assert (await renamed.json())["code"] == "app_forbidden"
         deleted = await client.delete("/api/chat/tags/t00000000001", headers=headers)
-        assert deleted.status == 200
-    assert state._tags == []
+        assert deleted.status == 403
+        assert (await deleted.json())["code"] == "app_forbidden"
+    assert state._tags == [_TAG]
 
 
 @pytest.mark.asyncio
-async def test_a_channel_reachable_agent_tag_delete_is_not_changed(tmp_path, monkeypatch):
+async def test_a_channel_reachable_agent_is_refused_tag_delete(tmp_path, monkeypatch):
     from unittest.mock import MagicMock
 
     from kiro_crew.messaging.link import ChannelLink
@@ -485,5 +486,6 @@ async def test_a_channel_reachable_agent_tag_delete_is_not_changed(tmp_path, mon
         assert made.status == 403
         assert (await made.json())["code"] == "channel_reachable_caller"
         resp = await client.delete("/api/chat/tags/t00000000001", headers=headers)
-        assert resp.status == 200
-    assert state._tags == []
+        assert resp.status == 403
+        assert (await resp.json())["code"] == "channel_reachable_caller"
+    assert state._tags == [_TAG]

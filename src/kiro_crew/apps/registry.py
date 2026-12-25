@@ -885,6 +885,7 @@ if _typing.TYPE_CHECKING:
         _shlex,
         _subprocess,
         _urlsplit,
+        per_user_git,
     )
     from kiro_crew.apps.registry_pipeline.git_targets import (  # noqa: F401
         _FETCH_CAUSE_AUTH,
@@ -968,6 +969,7 @@ if _typing.TYPE_CHECKING:
         _SCRIPT_LOG_TAIL_CHARS,
         _SCRIPT_TIMEOUT,
         NATIVE_WINDOWS_HOOK_REFUSAL,
+        NO_BASH_HOOK_REFUSAL,
         RESERVED_APP_NAME_CODE,
         Awaitable,
         StreamingLogLines,
@@ -981,6 +983,7 @@ if _typing.TYPE_CHECKING:
         _trust_grant_would_stay_local,
         app_name_error,
         git_unavailable_refusal,
+        hook_bash,
         install_app,
         install_from_registry,
         install_receipt,
@@ -989,6 +992,7 @@ if _typing.TYPE_CHECKING:
         repository_bound_grant_denied,
         set_app_provenance,
         trusted_app_repository,
+        unknown_permissions_warnings,
         update_app,
         verified_signer,
     )
@@ -1210,9 +1214,11 @@ if _typing.TYPE_CHECKING:
         _found_agent_socket,
         _git_network_env,
         _git_network_step_env,
+        _index_tls_config,
         _is_probe_env_key,
         _is_safe_env_key,
         _proxy_env_has_credentials,
+        _system_tls_backend,
         _uses_http_proxy,
         _with_windows_longpaths,
         agent_socket_refusal,

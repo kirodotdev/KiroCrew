@@ -157,7 +157,9 @@ def _synced_snapshot(
     return self._snapshot(list(self._jobs), include_disabled)
 
 
-async def list_jobs_async(self: CronService, include_disabled: bool = False) -> list[CronJob]:
+async def list_jobs_async(
+    self: CronService, include_disabled: bool = False, *, strict: bool = False
+) -> list[CronJob]:
     """Freshness-guaranteed :meth:`list_jobs`: offloads a locked sync to a worker.
 
     For the rare loop-side caller that must observe a write made by another
@@ -166,8 +168,11 @@ async def list_jobs_async(self: CronService, include_disabled: bool = False) -> 
     ``asyncio.to_thread`` worker so the event loop is never blocked; the
     deferred timer arm (if the worker's ``_sync()`` reloaded an external
     change) is drained back on the loop.
+
+    *strict* raises :class:`CronStoreBusy` or :class:`CronStoreUnreadable` instead of
+    answering from the cache, for a caller that decides, writes or deletes from the list.
     """
-    jobs = await asyncio.to_thread(self._synced_snapshot, include_disabled)
+    jobs = await asyncio.to_thread(self._synced_snapshot, include_disabled, strict)
     return jobs
 
 

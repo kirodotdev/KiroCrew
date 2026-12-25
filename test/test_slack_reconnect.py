@@ -1186,6 +1186,7 @@ def test_the_undelivered_notice_names_its_dashboard_copy(subject: str, place: st
     params = {"text": "deploy #ops"} if subject == "text" else {}
     params.update({"channel": "general"} if place == "named" else {})
     assert call.kwargs["i18n"] == {"id": copy_id, "params": params}
+    assert call.kwargs["waits_on_person"] is True
     catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
     copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
     note_copy = copy["systemNote"]

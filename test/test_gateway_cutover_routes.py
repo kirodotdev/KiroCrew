@@ -25,6 +25,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import TEAMMATE_SUBJECT, enable_teammates, publish_teammate
 
+import kiro_crew.apps.manifest as manifest_mod
 import kiro_crew.sel as sel_module
 from kiro_crew import gateway_service_facts
 from kiro_crew.apps.core_route_grants import app_holds_exact_entry
@@ -97,6 +98,14 @@ def app_home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     token_auth_app_scope._app_perms_cache.clear()
     return home
+
+
+@pytest.fixture(autouse=True)
+def _no_other_gateway_on_host(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """It asks the host's own service manager, which can run a system-wide kirocrew unit."""
+    _floor_monkeypatch.setattr(
+        service.gateway_identity, "restart_hits_another_gateway", lambda: False
+    )
 
 
 @pytest.fixture
@@ -378,8 +387,11 @@ async def test_the_service_facts_drop_a_start_identity_that_is_no_number(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry", ["/api", "/api/*", "/api/gateway", "/api/gateway/*", "*"])
 async def test_a_broad_entry_the_scope_check_admits_is_refused_on_the_pointer(
-    entry: str, audit, service_answer, tmp_path
+    entry: str, audit, service_answer, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Install now refuses a one-segment entry (``manifest.api_entry_errors``); an app
+    # installed before that rule still holds one, so install as such an app did.
+    monkeypatch.setattr(manifest_mod, "api_entry_errors", lambda _name, _entries: [])
     _installed(tmp_path, [entry])
     assert app_token_path_allowed(APP, POINTER), "the token check admits it"
     status, body = await _call("app", "GET", POINTER)

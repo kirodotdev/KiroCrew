@@ -21,6 +21,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk.background_job_contract import started_with_jobs
 from kiro_crew.dashboard import background_tasks as dash_bt
 
 logger = logging.getLogger(__name__)
@@ -134,7 +135,7 @@ def _availability(
     # names its Bot on the slot, not the conductor agent its session runs.
     if (
         not gets_jobs
-        and bt.session_jobs_record(effective_session_key(slot)) is not True
+        and not started_with_jobs(effective_session_key(slot))
         and not (_bot_slot(slot) and bt.provider_jobs_on(provider))
     ):
         return False, _UNAVAILABLE_CHAT, backend or None, session_id

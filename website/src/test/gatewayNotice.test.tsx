@@ -422,6 +422,12 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       text: 'The model sent nothing back for 60 s after the message was sent.',
       tone: 'info',
     })
+    // Where a harness behind the Windows mask can write, said before its first card.
+    expect(resolveGatewayNotice(row('notice', 'harness_write_limit', { harness: 'OpenCode' }), [], 0)).toEqual({
+      card: 'notice',
+      text: "On Windows, OpenCode is set up to write in this chat's project folder. Approving can't make a protected folder, such as your user folder, writable. To put a file elsewhere, move it there yourself or pick another project folder.",
+      tone: 'warn',
+    })
     // The mode a harness's session moved to, by the name the session advertised.
     expect(resolveGatewayNotice(row('notice', 'harness_mode_changed', { mode: 'Plan' }), [], 0)).toEqual({
       card: 'notice',
@@ -679,6 +685,26 @@ describe('the status rows composed outside the dashboard', () => {
     )
     expect(resolved?.text).not.toContain('{{setting}}')
     expect(resolved?.text).toContain('agent.member_acp_backend')
+  })
+})
+
+describe('the row for a program wake that is not run again', () => {
+  const FAILED = "This bot failed your program's request (ref: msg_1) and won't retry. Check what it already did, then have your program send it again."
+  const row = (role: string, notice: string) => msg(role, { content: `fallback prose for ${notice}`, meta: { notice, notice_args: { ref: 'msg_1' } } } as Partial<ChatMessage>)
+  const legacy = (role: string, content: string) => msg(role, { content })
+
+  it.each([
+    ['error', 'program_wake_failed', FAILED, { card: 'error', text: FAILED }],
+  ] as const)('draws %s %s from its token and from its words alone', (role, token, words, drawn) => {
+    expect(resolveGatewayNotice(row(role, token), [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(legacy(role, words), [], 0)).toEqual(drawn)
+  })
+
+  it('ends the wait of the retry row above a failed wake', () => {
+    const retrying = row('error', 'transient_retrying')
+    const rows = [retrying, row('error', 'program_wake_failed')]
+    expect(resolveGatewayNotice(retrying, rows, 0)?.tone).toBe('info')
+    expect(resolveGatewayNotice(retrying, [retrying], 0)?.tone).toBe('warn')
   })
 })
 

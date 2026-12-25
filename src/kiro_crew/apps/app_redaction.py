@@ -32,6 +32,27 @@ _TEXT_WITHHELD = "The agent turn failed. The gateway log has the details."
 _UNLOGGED = "An app's agent turn failed, and its error could not be logged"
 
 
+def unknown_permissions_warnings(unknown_keys: list[str]) -> tuple[str, ...]:
+    """The one warning naming the ``permissions`` keys a manifest guessed, or nothing.
+
+    The keys are the manifest's own text, so each is masked, and ``repr`` escapes a line
+    break or a lone surrogate. Never raises: the operation it reports on has landed.
+    """
+    if not unknown_keys:
+        return ()
+    # Deferred for import weight: scaffold loads the snapshot code, for this line alone.
+    from kiro_crew.apps.scaffold import MANIFEST_REFERENCE_URL
+
+    try:
+        keys = ", ".join(repr(redacted_for_app(f"permissions.{k}")) for k in unknown_keys)
+    except Exception:  # noqa: BLE001 - no credential policy to mask with
+        keys = "names withheld, they could not be checked for credentials"
+    return (
+        "ignored unknown manifest keys, which grant nothing "
+        f"(the known keys: {MANIFEST_REFERENCE_URL}#permissions): {keys}",
+    )
+
+
 def redacted_for_app(text: str) -> str:
     """*text*, on its way to an app's own code, with credentials masked. Blocking.
 
@@ -290,6 +311,8 @@ _NOT_CARRIED = {
     "completed": "the AWS CLI hardening steps already done, a tuple: a copy would hold None",
     "aside": "a checkout path the app registry keeps: args names the failure",
     "kirocrew_spawn_blocked_binary": "a mark the session code turns into AcpSpawnBlocked.binary",
+    "commits": "the host's missing bases, a tuple the pods code reads before it retries",
+    "answer_lost": "a mark the pods code reads: the host may have acted, args names the failure",
 }
 
 

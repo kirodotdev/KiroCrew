@@ -924,6 +924,8 @@ class Permissions:
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
     exposeToApps: list[str] = field(default_factory=list)  # noqa: N815
+    #: The declared keys no field above reads, which grant nothing. Not serialized.
+    unknown_keys: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {}
@@ -1100,6 +1102,12 @@ class Permissions:
             harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815
             bad_harness_requirements=not reqs_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
+            # The ``bad_*`` fields and this one are parse state, not manifest keys.
+            unknown_keys=sorted(
+                k
+                for k in data
+                if k not in cls.__dataclass_fields__ or k.startswith("bad_") or k == "unknown_keys"
+            ),
         )
 
 
@@ -1149,7 +1157,7 @@ class SetupConfig:
     onUninstall: str = ""  # shell command run before removing app files  # noqa: N815
     onEnable: str = ""  # run on enable, and after an enabled app's update  # noqa: N815
     onDisable: str = ""  # shell command run when app is disabled  # noqa: N815
-    # onEnable / onDisable / onUninstall run through `/bin/bash` and are NOT run
+    # onEnable / onDisable / onUninstall run through the system bash and are NOT run
     # on native Windows (no `/bin/bash`): the runner refuses them with an
     # unsupported-platform reason before any spawn. (`onInstall` runs in the
     # separate install transaction and is not covered by that refusal.) See

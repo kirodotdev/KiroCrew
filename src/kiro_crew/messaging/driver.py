@@ -112,6 +112,7 @@ from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfilt
 from kiro_crew.sel import sel
 from kiro_crew.tool_call_title import derive_tool_call_title
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
+from kiro_crew.tool_grant_launch_audit import follow_agent_switch
 from kiro_crew.tracing import steps as trace_steps
 from kiro_crew.tracing import surfaces as trace_surfaces
 
@@ -1356,9 +1357,8 @@ class TurnDriver:
                     )
                 await hooks.on_tool_result(event)
             elif kind == EVENT_AGENT_SWITCHED:
-                # The harness switched this session's agent in place: a grant a
-                # sender made for their own turns named the agent before it.
-                self._end_sender_grants("agent_switched")
+                self._end_sender_grants("agent_switched")  # sender grants named the old agent
+                follow_agent_switch(self.tool_gate, self.provider, event)
             elif kind == EVENT_PERMISSION_REQUEST:
                 # Untrusted sender: no tool runs, full stop. This precedes even
                 # the PreToolUse gate's auto_approve branch and the

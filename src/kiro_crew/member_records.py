@@ -170,9 +170,36 @@ last_failure: str = ""
 
 _sealed_homes: set[Path] = set()
 
+#: Resolved data homes this process has checked for records left under ``trust/`` after
+#: the seal, so the warning below is logged at most once per home per process.
+_stranded_checked: set[Path] = set()
+
 
 def _inside_sandbox() -> bool:
     return bool(os.environ.get(_IN_SANDBOX_MARKER))
+
+
+def _warn_stranded(home: Path) -> None:
+    """Log once per process when a sealed *home* still has records under ``trust/``.
+
+    Those are never promoted or read (an older build after a rollback writes them there).
+    Names the folder and the kinds only, never a file name or its contents. Never raises.
+    """
+    if home in _stranded_checked:
+        return
+    _stranded_checked.add(home)
+    try:
+        kinds = outstanding_kinds()
+        if kinds:
+            logger.warning(
+                "%s may still hold member %s records that are not read: the one-time move "
+                "into %s is sealed, so a record written under trust/ after it is never used",
+                home / LEGACY_PARENT,
+                ", ".join(kinds),
+                MEMBER_RECORDS_LEAF,
+            )
+    except Exception:  # noqa: BLE001 - a warning must never stop a record read
+        logger.debug("could not check %s for records left after the move", home, exc_info=True)
 
 
 def ensure_migrated(*, recheck: bool = False) -> bool:
@@ -201,6 +228,7 @@ def ensure_migrated(*, recheck: bool = False) -> bool:
     # ``os.stat``, not ``Path.is_file()``: from Python 3.14 that returns False on EACCES.
     try:
         if stat.S_ISREG(os.stat(root / MIGRATION_MARKER).st_mode):
+            _warn_stranded(home)
             _sealed_homes.add(named)
             return True
     except PermissionError as exc:

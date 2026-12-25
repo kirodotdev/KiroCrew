@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection
 from kiro_crew import project_mcp_files
 from kiro_crew.agent_sdk import native_allow_stores
 from kiro_crew.security import write_protected_home_targets
+from kiro_crew.security.paths_resolver import _WIN_LOCAL_NS_RE
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
@@ -55,10 +56,11 @@ def _claude_root_pattern(path: str, *, windows: bool = os.name == "nt") -> str:
     """*path* as a Claude Code ``//`` rule pattern: absolute from the filesystem root.
 
     Claude Code matches POSIX spellings, and writes a Windows drive path as
-    ``/c/Work/...``, so ``C:\\Work\\a`` becomes ``//c/Work/a``.
+    ``/c/Work/...``, so ``C:\\Work\\a`` becomes ``//c/Work/a``. A local-namespace drive
+    (``\\\\?\\C:\\Work\\a``) is that drive and gets the same rule; a share keeps its spelling.
     """
     if windows:
-        win = PureWindowsPath(path)
+        win = PureWindowsPath(_WIN_LOCAL_NS_RE.sub("", path, count=1))
         path = win.as_posix()
         if len(win.drive) == 2 and win.drive[1] == ":":
             path = f"/{win.drive[0].lower()}{path[2:]}"
@@ -179,11 +181,14 @@ def _carry_own_file_asks(
     settings: dict[str, Any],
     fits: _Fits,
     log_credential_over: Callable[[], None],
+    *,
+    own: _OwnAsks | None = None,
 ) -> dict[str, Any]:
     """Envelope *settings* with as many of the session's own file asks as *fits* allows.
 
     Both sets if they fit the command line; else the first of :func:`_ask_cuts` that
-    fits, or the last one, with its warning.
+    fits, or the last one, with its warning. *own* is what the cuts read (by default
+    :func:`_own_ask_sets`).
     """
     asks = (
         *getattr(client, "_claude_credential_asks", ()),
@@ -193,7 +198,7 @@ def _carry_own_file_asks(
     if fits(carried):
         return carried
     warn: Callable[[], None] | None = None
-    for cut, warn in _ask_cuts(_own_ask_sets(client), log_credential_over):
+    for cut, warn in _ask_cuts(own or _own_ask_sets(client), log_credential_over):
         kept = [rule for rule in asks if rule not in cut]
         carried = _with_asks(settings, kept) if kept else settings
         if fits(carried):
@@ -204,7 +209,8 @@ def _carry_own_file_asks(
 
 
 #: ``(credential-path, write-protected, repeats)``: a session's own ask rules, and those of
-#: either set that only spell the home folder a second way (:func:`_respelled_home_asks`).
+#: either set that only spell the home folder a second way (:func:`_respelled_home_asks`)
+#: or otherwise protect nothing the session mounts, which the cuts drop first.
 _OwnAsks = tuple[set[str], set[str], Collection[str]]
 
 
@@ -221,7 +227,8 @@ def _ask_cuts(
     own: _OwnAsks, log_credential_over: Callable[[], None]
 ) -> list[tuple[set[str], Callable[[], None] | None]]:
     """What to leave out of settings past the command-line budget: each cut to try, in
-    order, with the warning it needs. The last one is taken whether or not it fits.
+    order, with the warning it needs. The last one is taken whether or not it fits,
+    unless its warning (*log_credential_over*) refuses the session instead.
 
     The write-protected asks go before the credential-path ones, and a set's repeats
     before the set. A set is cut to its repeats only where it would otherwise go whole.
