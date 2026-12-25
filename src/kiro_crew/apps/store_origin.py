@@ -36,8 +36,9 @@ if a count ever has to resist that.
 The app event metrics (``kirocrew.app.event`` / ``.amount``) carry the app's own data,
 so they alone also require the bundled seed or the cached catalog (no fetch) to list
 the app at the clone target its record names. ``event_private`` names a store app
-neither lists while the catalog cache reads; ``event_unknown`` names one the seed does
-not list while that cache (or one listing no app), or the seed itself, does not read. Both sets live in
+neither lists while the catalog cache reads and was written after the app's install;
+``event_unknown`` names one the seed does not list while that cache (or one listing no
+app, or one older than the install), or the seed itself, does not read. Both sets live in
 memory with the scan: an unknown app's rows wait, and a move from private to listed
 voids its old rows. The seed is read once, strictly, per scan. The edition's store rows
 count as seed rows, ADD-only as in the store; a failed read of them counts as a failed
@@ -55,6 +56,7 @@ import os
 import re
 import stat
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -293,8 +295,9 @@ def _shipped_builtin_ids() -> tuple[tuple[str, str], ...]:
     )
 
 
-def _event_store_listing() -> tuple[list[dict[str, Any]], bool]:
-    """Store targets for event attribution, and whether an absent target is known private."""
+def _event_store_listing() -> tuple[list[dict[str, Any]], float | None]:
+    """Store targets for event attribution, and when the catalog that lists them was
+    written (``None``: an absent target is unknown, never private)."""
     from kiro_crew.apps import official_catalog
     from kiro_crew.apps.registry_pipeline import sources
     from kiro_crew.platform import PlatformCompositionError
@@ -324,7 +327,21 @@ def _event_store_listing() -> tuple[list[dict[str, Any]], bool]:
     cached, stamp = official_catalog.cached_entries()
     # A cache listing no app is no answer: a fetch caches a document before its check.
     known = seed_known and stamp is not None and bool(cached)
-    return seed + edition + _catalog_targets(cached), known
+    return seed + edition + _catalog_targets(cached), stamp if known else None
+
+
+def _listed_after(installed_at: object, stamp: float) -> bool:
+    """Whether the catalog written at *stamp* was written after this install: only then
+    can its silence about the app be read as not listed. A CLI or default install never
+    writes the cache, so an older cache is no answer; an unparsable time is none either."""
+    if not isinstance(installed_at, str):
+        return False
+    try:
+        when = datetime.fromisoformat(installed_at)
+    except ValueError:
+        return False
+    when = when if when.tzinfo is not None else when.replace(tzinfo=timezone.utc)
+    return stamp > when.timestamp()
 
 
 def _catalog_targets(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -369,7 +386,7 @@ def public_app_ids() -> PublicAppIds:
     unread: set[str] = set()
     event_private: set[str] = set()
     event_unknown: set[str] = set()
-    event_listing: tuple[list[dict[str, Any]], bool] | None = None
+    event_listing: tuple[list[dict[str, Any]], float | None] | None = None
     namespaces_unread = False
     # Read only when a record names a registry, so a machine with none never asks.
     namespaces: dict[str, _NamedRegistry] | None = None
@@ -410,13 +427,14 @@ def public_app_ids() -> PublicAppIds:
                     event_listing = _event_store_listing()
                 except Exception:
                     logger.debug("public app ids: event listing unreadable", exc_info=True)
-                    event_listing = ([], False)
-            rows, known = event_listing
+                    event_listing = ([], None)
+            rows, stamp = event_listing
             if not any(
                 row.get("name") == entry.name and _same_git_target(_entry_git_url(row), recorded[0])
                 for row in rows
             ):
-                (event_private if known else event_unknown).add(entry.name)
+                private = stamp is not None and _listed_after(meta.installedAt, stamp)
+                (event_private if private else event_unknown).add(entry.name)
             continue
         if namespaces is None:
             try:

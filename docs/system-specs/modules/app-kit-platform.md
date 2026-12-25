@@ -19741,7 +19741,9 @@ in the bundled seed or cached official catalog (no network). The gate reads the 
 once, strictly, and uses that snapshot; the edition's store rows join it ADD-only, as in
 the store, and a failed read of them counts as a failed seed read. A failed seed read leaves apps absent from the
 usable cached catalog unknown. Only usable reads of both sources with no match make
-an app private; a missing or unreadable cache, or one listing no app, leaves a non-seed app unknown,
+an app private, and only when the cache was written after the app's `installedAt` (a
+CLI or default install writes no cache); a missing or unreadable cache, one listing no
+app, or one older than the install leaves a non-seed app unknown,
 with its rows and consent untouched. The scan carries these results in memory
 (`PublicAppIds.event_private`, `event_unknown`); the event move count treats them as
 private or unknown respectively. Other app metrics keep their install-record ids.

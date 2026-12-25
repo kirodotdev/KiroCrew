@@ -64,6 +64,10 @@ def test_a_forged_listing_never_touches_another_inbox(
         assert not root.exists()
 
 
+#: A catalog cache written after every install these tests make.
+LATER = 4_000_000_000.0
+
+
 @pytest.fixture
 def edition(monkeypatch):
     rows: list = []
@@ -85,7 +89,7 @@ def store_app(tmp_path, monkeypatch, edition):
     seed_file.is_file.return_value = True
     seed_file.read_text.side_effect = lambda **_: json.dumps(seed)
     monkeypatch.setattr(sources, "_REGISTRY_FILE", seed_file)
-    monkeypatch.setattr(official_catalog, "cached_entries", lambda: (cached, 1.0))
+    monkeypatch.setattr(official_catalog, "cached_entries", lambda: (cached, LATER))
     return manager.app_dir("weather-app") / "data", STORE_URL, seed, cached
 
 
@@ -292,3 +296,26 @@ def test_a_shipped_builtin_name_is_never_gated_by_the_catalog(
     ids = fu.refresh_public_app_ids()  # the store catalog does not list it
     assert "weather-app" not in ids.event_private | ids.event_unknown
     assert ae._label("weather-app") == "weather-app"
+
+
+@pytest.mark.parametrize("cache_age", ["older", "newer"])
+def test_a_cache_older_than_the_install_cannot_make_it_private(
+    store_app, spec, rec, monkeypatch, cache_age  # noqa: F811 -- imported fixtures
+):
+    data, url, seed, cached = store_app
+    seed.append({"name": "weather-app", "repo": url})
+    fu.refresh_public_app_ids()
+    ae.drain_app("weather-app", data, spec)
+    queued = _publish(data, _line("el.run_started"))
+    told = (data / ae.TELEMETRY_DIR / ae.CONSENT).read_bytes()
+    seed.clear()  # a CLI or default install the cache does not know: it was written before
+    stamp = 1.0 if cache_age == "older" else LATER
+    monkeypatch.setattr(official_catalog, "cached_entries", lambda: (cached, stamp))
+    ids = fu.refresh_public_app_ids()
+    private = cache_age == "newer"
+    assert ("weather-app" in ids.event_private) is private
+    assert ("weather-app" in ids.event_unknown) is not private
+    assert ae.drain_app("weather-app", data, spec) == 0 and rec.counters == []
+    assert queued.exists() is not private
+    if not private:
+        assert (data / ae.TELEMETRY_DIR / ae.CONSENT).read_bytes() == told
