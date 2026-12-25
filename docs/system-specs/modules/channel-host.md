@@ -46,7 +46,14 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   server drops `*` from every sender set), and the Bots page refuses `*` for WeCom. WeCom sends a plain
   user id only when the company's super admin created the AI bot, otherwise a
   coded one, so the server logs each sender it drops once (`dropped_sender`, with
-  the id), capped at 200.
+  the id), capped at 200, and keeps the last `REFUSED_SHOWN` (5) distinct ones of
+  WeCom's id shape in `status.json` (`refused_senders`, ids only, never a
+  message's text). The Bots page row reads them for the entry the host applied
+  while its server runs, checks each id's shape again, leaves out any now listed,
+  and offers **Add**, the page's own save with the id appended. A WeCom Bot may be
+  saved with an empty list (`ChannelType.senders_optional`): it hears nobody and
+  its row says so, which is how an owner who does not know their id finds it.
+  Slack still needs at least one id.
 - **Trust.** None: a WeCom sender's turn never follows the Bot chat's grants, so its
   tool calls always ask on the dashboard. The trusted path is Slack's own, by the
   host's `channel_type` (`boot.TRUSTED_LIVE_MEMBERS`; docs/decisions 2026-12-18 and

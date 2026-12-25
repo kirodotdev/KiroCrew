@@ -22165,14 +22165,17 @@
       "bot_channels_wecom_secret": "Secret",
       "bot_channels_wecom_bot_id_where": "Nella console di amministrazione di WeCom, vai in «安全与管理 > 管理工具 > 智能机器人», apri il bot, attiva «API 模式» con «长连接» (connessione lunga) e copia il suo Bot ID.",
       "bot_channels_wecom_secret_where": "Nella stessa pagina, copia il Secret. Lì puoi anche reimpostarlo.",
-      "bot_channels_wecom_senders_hint": "ID utente WeCom, separati da virgole. Metti solo il tuo ID perché ascolti solo te. WeCom invia l’ID utente reale solo se il bot IA l’ha creato il super amministratore; altrimenti invia ID cifrati, e il log del canale nomina ognuno di quelli scartati.",
+      "bot_channels_wecom_senders_hint": "ID utente WeCom, separati da virgole. Non conosci l'ID? Lascia vuoto, salva e poi invia un messaggio al bot. L'ID comparirà qui.",
       "bot_channels_wecom_err_ids": "Un ID WeCom contiene solo lettere, cifre e . _ @ -.",
       "bot_channels_status_builtin_same_bot": "Non connesso: il WeCom integrato (Impostazioni > Canali di messaggistica) usa questo bot IA WeCom. Dai a questo Bot un altro bot IA WeCom, oppure spegni lì il WeCom integrato e poi riavvia.",
       "bot_channels_status_preview_off": "Non connesso: attiva l’anteprima di questa app di chat e riavvia.",
       "bot_channels_status_taken_over": "Fermato: un altro programma ha preso questo bot IA WeCom, come il WeCom integrato o un altro {{productName}} con lo stesso bot. Fermalo, poi riavvia questa connessione.",
-      "bot_channels_status_credentials_rejected": "Non connesso: WeCom ha rifiutato questo Bot ID o questo Secret. Controlla entrambi, poi salva.",
+      "bot_channels_status_credentials_rejected": "Non connesso: WeCom ha rifiutato questo Bot ID o Secret. Aprilo, correggi entrambi e salva.",
       "bot_channels_status_same_bot_twice": "Non connesso: la connessione WeCom di un altro Bot usa questo bot IA WeCom. Dai a ogni Bot il suo bot IA WeCom.",
-      "bot_channels_status_unreachable": "Impossibile raggiungere WeCom. Nuovo tentativo in corso."
+      "bot_channels_status_unreachable": "Impossibile raggiungere WeCom. Nuovo tentativo in corso.",
+      "bot_channels_wecom_hears_nobody": "Connesso, ma non ascolta ancora nessuno. Invia un messaggio al bot: il tuo ID comparirà qui.",
+      "bot_channels_wecom_refused": "Non in elenco: {{id}}",
+      "bot_channels_wecom_add": "Aggiungi"
     },
     "tasksCapacityCard": {
       "title": "Attività e capacità",

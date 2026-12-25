@@ -9,10 +9,11 @@
  *   04-taken-over-<theme>       stopped: another connection took the bot over
  *   07-same-bot-twice-<theme>   held back: another Bot's WeCom connection uses this bot
  *   08-unreachable-<theme>      WeCom has not answered for about a minute; still trying
- *   09-preview-off-row-<theme>  held: this chat app's Feature preview is off
+ *   09-preview-off-row-<theme>  held: this chat app's Feature preview is off, with a link to it
  *   10-wrong-id-error-<theme>   the dialog after a save with an ID WeCom cannot have
  *   11-bots-page-preview-off-<theme> the Channels group with the WeCom v2 preview off
  *   06-credentials-rejected-<theme> WeCom refused the Bot ID or Secret
+ *   12-refused-senders-<theme>  saved hearing nobody: the ids its server refused, each with Add
  *   05-settings-row-<theme>     Feature previews: the WeCom v2 row (MCP events off)
  *
  * Real BotChannelsSection and FeaturePreviewsSection against a stubbed /api
@@ -78,6 +79,10 @@ for (const theme of ['dark', 'light']) {
   check(`${theme} form: Secret`, (await page.getByTestId('bot-channel-secret').count()) === 1)
   check(`${theme} form: no conversations`, (await page.getByTestId('bot-channel-allow_conversations').count()) === 0)
   check(`${theme} form: no owner id`, (await page.getByTestId('bot-channel-owner_id').count()) === 0)
+  check(`${theme} form: says how to find the ID`, /Leave this empty, save, then send the bot a message/.test(await page.getByTestId('bot-channel-dialog').textContent()))
+  await page.getByTestId('bot-channel-bot_id').fill('aib-1')
+  await page.getByTestId('bot-channel-secret').fill('s3cret')
+  check(`${theme} form: saves with nobody listed`, await page.getByTestId('bot-channel-save').isEnabled())
   await shot(page, `01-connect-form-${theme}`)
   await page.close()
 
@@ -106,6 +111,7 @@ for (const theme of ['dark', 'light']) {
   const off = page.getByTestId('bot-channel-wecom')
   await off.waitFor()
   check(`${theme} preview off: says so`, /Feature preview/.test(await off.textContent()))
+  check(`${theme} preview off: links to it`, (await page.getByTestId('bot-channel-wecom-preview-link').count()) === 1)
   await shot(page, `09-preview-off-row-${theme}`)
   await page.close()
 
@@ -137,8 +143,17 @@ for (const theme of ['dark', 'light']) {
   page = await botPage(theme, read([{ ...ROW, credentials_rejected: true }]))
   const refused = page.getByTestId('bot-channel-wecom')
   await refused.waitFor()
-  check(`${theme} credentials: says so`, /refused this Bot ID or Secret/.test(await refused.textContent()))
+  check(`${theme} credentials: says so`, /refused this Bot ID or Secret\. Open it, fix both, then save\./.test(await refused.textContent()))
   await shot(page, `06-credentials-rejected-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([{ ...ROW, allow_senders: [], refused_senders: ['zhangsan', 'wo7Xc2dA9f'] }]))
+  const nobody = page.getByTestId('bot-channel-wecom')
+  await nobody.waitFor()
+  check(`${theme} nobody: says so`, /hears nobody yet/.test(await nobody.textContent()))
+  check(`${theme} nobody: names each refused id`, (await page.getByTestId('bot-channel-wecom-refused').count()) === 2)
+  check(`${theme} nobody: offers Add`, (await page.getByTestId('bot-channel-wecom-add-zhangsan').count()) === 1)
+  await shot(page, `12-refused-senders-${theme}`)
   await page.close()
 
   page = await botPage(theme, read([{ ...ROW, unreachable: true }]))

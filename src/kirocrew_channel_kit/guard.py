@@ -82,6 +82,16 @@ class Posting:
         #: Whether the policy lets this channel use a conversation; None admits all.
         self.conversation_ok = conversation_ok
 
+    async def may_write(self, bot: str, conversation: str) -> bool:
+        """The grant and the conversation policy, asked again before a further write:
+        the Guard asks them once, at dispatch, and a call may outlive a revocation."""
+        if bot not in self.allowed:
+            return False
+        if self.conversation_ok is not None and not await self.conversation_ok(conversation):
+            return False
+        # Asked again: set_posting(False) may have landed during the await above.
+        return bot in self.allowed
+
     def scrub(self, value: Any) -> Any:
         if self.redact is None:
             return value

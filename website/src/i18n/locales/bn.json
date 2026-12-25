@@ -21658,14 +21658,17 @@
       "bot_channels_wecom_secret": "Secret",
       "bot_channels_wecom_bot_id_where": "WeCom অ্যাডমিন কনসোলে “安全与管理 > 管理工具 > 智能机器人”-এ যাও, বটটি খোলো, “API 模式”-এ “长连接” (দীর্ঘ সংযোগ) চালু করো আর এর Bot ID কপি করো।",
       "bot_channels_wecom_secret_where": "একই পেজে Secret কপি করো। সেখানে এটি রিসেটও করা যায়।",
-      "bot_channels_wecom_senders_hint": "WeCom ইউজার ID, কমা দিয়ে আলাদা। শুধু তোমার কথা শুনতে শুধু নিজের ID দাও। AI বটটি সুপার অ্যাডমিন বানালে তবেই WeCom আসল ইউজার ID পাঠায়; নইলে কোড করা ID পাঠায়, আর চ্যানেলের লগ বাদ দেওয়া প্রতিটি ID লেখে।",
+      "bot_channels_wecom_senders_hint": "কমা দিয়ে আলাদা করা WeCom ইউজার ID। ID জানেন না? ফাঁকা রেখে সেভ করুন, তারপর বটকে একটি মেসেজ পাঠান। ID এখানে দেখা যাবে।",
       "bot_channels_wecom_err_ids": "WeCom ID-তে শুধু অক্ষর, অঙ্ক আর . _ @ - থাকে।",
       "bot_channels_status_builtin_same_bot": "সংযুক্ত নয়: বিল্ট-ইন WeCom (সেটিংস > মেসেজিং চ্যানেল) এই WeCom AI বটটি ব্যবহার করছে। এই Bot-কে অন্য WeCom AI বট দাও, অথবা সেখানে বিল্ট-ইন WeCom বন্ধ করে রিস্টার্ট করো।",
       "bot_channels_status_preview_off": "সংযুক্ত নয়: এই চ্যাট অ্যাপের ফিচার প্রিভিউ চালু করে রিস্টার্ট করো।",
       "bot_channels_status_taken_over": "থেমে আছে: অন্য একটি প্রোগ্রাম এই WeCom AI বটটি নিয়ে নিয়েছে, যেমন বিল্ট-ইন WeCom বা একই বট ব্যবহার করা আরেকটি {{productName}}। সেটি থামাও, তারপর এই সংযোগ রিস্টার্ট করো।",
-      "bot_channels_status_credentials_rejected": "সংযুক্ত নয়: WeCom এই Bot ID বা Secret মানেনি। দুটোই দেখে নিয়ে সেভ করো।",
+      "bot_channels_status_credentials_rejected": "সংযুক্ত নয়: WeCom এই Bot ID বা Secret প্রত্যাখ্যান করেছে। এটি খুলুন, দুটোই ঠিক করুন, তারপর সেভ করুন।",
       "bot_channels_status_same_bot_twice": "সংযুক্ত নয়: অন্য একটি Bot-এর WeCom সংযোগ এই WeCom AI বটটি ব্যবহার করছে। প্রতিটি Bot-কে তার নিজের WeCom AI বট দাও।",
-      "bot_channels_status_unreachable": "WeCom-এ পৌঁছানো যাচ্ছে না। আবার চেষ্টা চলছে।"
+      "bot_channels_status_unreachable": "WeCom-এ পৌঁছানো যাচ্ছে না। আবার চেষ্টা চলছে।",
+      "bot_channels_wecom_hears_nobody": "সংযুক্ত, কিন্তু এখনও কাউকে শোনে না। বটকে একটি মেসেজ পাঠান: আপনার ID এখানে দেখা যাবে।",
+      "bot_channels_wecom_refused": "তালিকায় নেই: {{id}}",
+      "bot_channels_wecom_add": "যোগ করুন"
     },
     "tasksCapacityCard": {
       "title": "কাজ ও সামর্থ্য",

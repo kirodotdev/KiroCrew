@@ -21151,14 +21151,17 @@
       "bot_channels_wecom_secret": "Secret",
       "bot_channels_wecom_bot_id_where": "WeCom 관리 콘솔에서 보안 및 관리 > 관리 도구 > AI 봇으로 가서 봇을 열고 API 모드의 긴 연결을 켠 다음 Bot ID를 복사하세요.",
       "bot_channels_wecom_secret_where": "같은 페이지에서 Secret을 복사하세요. 거기서 재설정할 수도 있습니다.",
-      "bot_channels_wecom_senders_hint": "WeCom 사용자 ID를 쉼표로 구분해 입력하세요. 내 ID만 넣으면 나만 쓸 수 있습니다. 최고 관리자가 만든 AI 봇에만 WeCom이 원래 사용자 ID를 보내고, 그 밖에는 암호화된 ID를 보냅니다. 채널 로그에 버린 ID가 하나씩 남습니다.",
+      "bot_channels_wecom_senders_hint": "WeCom 사용자 ID를 쉼표로 구분해 입력하세요. ID를 모르면 비워 두고 저장한 다음 봇에게 메시지를 보내세요. ID가 여기에 표시됩니다.",
       "bot_channels_wecom_err_ids": "WeCom ID에는 영문자, 숫자와 . _ @ -만 쓸 수 있습니다.",
       "bot_channels_status_builtin_same_bot": "연결 안 됨: 내장 WeCom(설정 > 메시징 채널)이 이 WeCom AI 봇을 쓰고 있습니다. 이 Bot에 다른 WeCom AI 봇을 주거나, 거기서 내장 WeCom을 끈 다음 다시 시작하세요.",
       "bot_channels_status_preview_off": "연결 안 됨: 이 채팅 앱의 기능 미리 보기를 켜고 다시 시작하세요.",
       "bot_channels_status_taken_over": "중지됨: 다른 프로그램이 이 WeCom AI 봇을 가져갔습니다. 예를 들어 내장 WeCom이나 같은 봇을 쓰는 다른 {{productName}}입니다. 그것을 멈춘 다음 이 연결을 다시 시작하세요.",
-      "bot_channels_status_credentials_rejected": "연결 안 됨: WeCom이 이 Bot ID 또는 Secret을 거부했습니다. 둘 다 확인한 다음 저장하세요.",
+      "bot_channels_status_credentials_rejected": "연결 안 됨: WeCom이 이 Bot ID 또는 Secret을 거부했습니다. 열어서 둘 다 고친 뒤 저장하세요.",
       "bot_channels_status_same_bot_twice": "연결 안 됨: 다른 Bot의 WeCom 연결이 이 WeCom AI 봇을 쓰고 있습니다. Bot마다 자체 WeCom AI 봇을 주세요.",
-      "bot_channels_status_unreachable": "WeCom에 연결할 수 없습니다. 다시 시도하는 중입니다."
+      "bot_channels_status_unreachable": "WeCom에 연결할 수 없습니다. 다시 시도하는 중입니다.",
+      "bot_channels_wecom_hears_nobody": "연결됨. 아직 아무의 말도 듣지 않습니다. 봇에게 메시지를 보내면 내 ID가 여기에 표시됩니다.",
+      "bot_channels_wecom_refused": "목록에 없음: {{id}}",
+      "bot_channels_wecom_add": "추가"
     },
     "tasksCapacityCard": {
       "title": "작업 및 용량",

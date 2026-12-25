@@ -36,6 +36,7 @@ from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
+from kiro_crew.http_proxy import _PROXY_ENV_VARS
 
 logger = logging.getLogger(__name__)
 
@@ -54,16 +55,8 @@ _INHERITED_ENV = (
 #: Chat apps whose server reaches its platform through the gateway's own proxy
 #: setting: the WeCom server runs the built-in WeCom client, which reads it.
 _PROXY_MEMBERS = frozenset({"wecom"})
-_PROXY_ENV = (
-    "HTTPS_PROXY",
-    "https_proxy",
-    "HTTP_PROXY",
-    "http_proxy",
-    "ALL_PROXY",
-    "all_proxy",
-    "NO_PROXY",
-    "no_proxy",
-)
+#: The gateway's own proxy variables, and the hosts that bypass them.
+_PROXY_ENV = (*_PROXY_ENV_VARS, "NO_PROXY", "no_proxy")
 #: Extra environment the upload gate (``file_gate``) gets on top of the server's.
 #: ``KIROCREW_WORKSPACE`` too: without it the gate judges against the default workspace
 #: root, not this gateway's (a pod's is under its own home).

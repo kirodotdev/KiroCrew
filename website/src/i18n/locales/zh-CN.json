@@ -21151,14 +21151,17 @@
       "bot_channels_wecom_secret": "Secret",
       "bot_channels_wecom_bot_id_where": "在企业微信管理后台进入“安全与管理 > 管理工具 > 智能机器人”，打开该机器人，开启“API 模式”并选择“长连接”，然后复制它的 Bot ID。",
       "bot_channels_wecom_secret_where": "在同一页面复制 Secret。也可以在那里重置。",
-      "bot_channels_wecom_senders_hint": "企业微信用户 ID，用逗号分隔。只填你自己的 ID，就只听你的。若智能机器人不是超级管理员创建，企业微信会发加密 ID；频道日志会写出每个被丢弃 ID。",
+      "bot_channels_wecom_senders_hint": "企业微信用户 ID，用逗号分隔。不知道 ID？先留空并保存，再给机器人发一条消息，ID 会显示在这里。",
       "bot_channels_wecom_err_ids": "企业微信 ID 只能包含字母、数字和 . _ @ -。",
       "bot_channels_status_builtin_same_bot": "未连接：内置企业微信（设置 > 聊天平台）正在使用这个企业微信智能机器人。给这个 Bot 换一个智能机器人，或者在那里关闭内置企业微信，然后重启。",
       "bot_channels_status_preview_off": "未连接：打开这个聊天应用的功能预览后重启。",
       "bot_channels_status_taken_over": "已停止：另一个程序接管了这个企业微信智能机器人，比如内置企业微信，或用同一机器人的另一台 {{productName}}。先停掉它，再重启这个连接。",
-      "bot_channels_status_credentials_rejected": "未连接：企业微信拒绝了这个 Bot ID 或 Secret。检查两者后保存。",
+      "bot_channels_status_credentials_rejected": "未连接：企业微信拒绝了这个 Bot ID 或 Secret。打开它，改好两者后保存。",
       "bot_channels_status_same_bot_twice": "未连接：另一个 Bot 的企业微信连接正在使用这个企业微信智能机器人。给每个 Bot 各配一个智能机器人。",
-      "bot_channels_status_unreachable": "无法连接企业微信，正在重试。"
+      "bot_channels_status_unreachable": "无法连接企业微信，正在重试。",
+      "bot_channels_wecom_hears_nobody": "已连接，但还没有允许任何人。给机器人发一条消息，你的 ID 会显示在这里。",
+      "bot_channels_wecom_refused": "不在名单上：{{id}}",
+      "bot_channels_wecom_add": "添加"
     },
     "tasksCapacityCard": {
       "title": "任务与容量",

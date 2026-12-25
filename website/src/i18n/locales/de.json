@@ -21658,14 +21658,17 @@
       "bot_channels_wecom_secret": "Secret",
       "bot_channels_wecom_bot_id_where": "Öffne in der WeCom-Admin-Konsole „安全与管理 > 管理工具 > 智能机器人“, öffne den Bot, schalte „API 模式“ mit „长连接“ (lange Verbindung) ein und kopiere seine Bot ID.",
       "bot_channels_wecom_secret_where": "Kopiere auf derselben Seite das Secret. Dort kannst du es auch zurücksetzen.",
-      "bot_channels_wecom_senders_hint": "WeCom-Benutzer-IDs, durch Kommas getrennt. Trag nur deine eigene ID ein, damit er nur dir zuhört. WeCom schickt die echte Benutzer-ID nur, wenn der Super-Admin den KI-Bot angelegt hat; sonst schickt es verschlüsselte IDs, und das Log des Kanals nennt jede, die verworfen wurde.",
+      "bot_channels_wecom_senders_hint": "WeCom-Benutzer-IDs, durch Kommas getrennt. ID unbekannt? Lass das Feld leer, speichere und schick dem Bot dann eine Nachricht. Die ID erscheint hier.",
       "bot_channels_wecom_err_ids": "Eine WeCom-ID enthält nur Buchstaben, Ziffern und . _ @ -.",
       "bot_channels_status_builtin_same_bot": "Nicht verbunden: Das eingebaute WeCom (Einstellungen > Chat-Plattformen) nutzt diesen WeCom-KI-Bot. Gib diesem Bot einen anderen WeCom-KI-Bot oder schalte dort das eingebaute WeCom aus und starte dann neu.",
       "bot_channels_status_preview_off": "Nicht verbunden: Schalte die Funktionsvorschau dieser Chat-App ein und starte neu.",
       "bot_channels_status_taken_over": "Angehalten: Ein anderes Programm hat diesen WeCom-KI-Bot übernommen, etwa das eingebaute WeCom oder ein anderes {{productName}} mit demselben Bot. Halte es an und starte dann diese Verbindung neu.",
-      "bot_channels_status_credentials_rejected": "Nicht verbunden: WeCom hat diese Bot ID oder dieses Secret abgelehnt. Prüfe beides und speichere dann.",
+      "bot_channels_status_credentials_rejected": "Nicht verbunden: WeCom hat diese Bot ID oder dieses Secret abgelehnt. Öffne sie, korrigiere beides und speichere dann.",
       "bot_channels_status_same_bot_twice": "Nicht verbunden: Die WeCom-Verbindung eines anderen Bot nutzt diesen WeCom-KI-Bot. Gib jedem Bot seinen eigenen WeCom-KI-Bot.",
-      "bot_channels_status_unreachable": "WeCom ist nicht erreichbar. Neuer Versuch läuft."
+      "bot_channels_status_unreachable": "WeCom ist nicht erreichbar. Neuer Versuch läuft.",
+      "bot_channels_wecom_hears_nobody": "Verbunden, hört aber noch niemanden. Sende dem Bot eine Nachricht: Deine ID erscheint hier.",
+      "bot_channels_wecom_refused": "Nicht auf der Liste: {{id}}",
+      "bot_channels_wecom_add": "Hinzufügen"
     },
     "tasksCapacityCard": {
       "title": "Aufgaben & Kapazität",

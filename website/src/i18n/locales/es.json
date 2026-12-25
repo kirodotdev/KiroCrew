@@ -22165,14 +22165,17 @@
       "bot_channels_wecom_secret": "Secret",
       "bot_channels_wecom_bot_id_where": "En la consola de administración de WeCom, ve a «安全与管理 > 管理工具 > 智能机器人», abre el bot, activa «API 模式» con «长连接» (conexión larga) y copia su Bot ID.",
       "bot_channels_wecom_secret_where": "En la misma página, copia el Secret. También puedes restablecerlo ahí.",
-      "bot_channels_wecom_senders_hint": "ID de usuario de WeCom, separados por comas. Pon solo tu ID para que solo te escuche a ti. WeCom envía el ID de usuario real solo si el superadministrador creó el bot de IA; si no, envía ID cifrados, y el registro del canal nombra cada uno que descartó.",
+      "bot_channels_wecom_senders_hint": "ID de usuario de WeCom, separados por comas. ¿No conoces el ID? Déjalo vacío, guarda y envía un mensaje al bot. El ID aparecerá aquí.",
       "bot_channels_wecom_err_ids": "Un ID de WeCom solo tiene letras, dígitos y . _ @ -.",
       "bot_channels_status_builtin_same_bot": "Sin conectar: el WeCom integrado (Ajustes > Canales de mensajería) usa este bot de IA de WeCom. Da a este Bot otro bot de IA de WeCom, o desactiva ahí el WeCom integrado y luego reinicia.",
       "bot_channels_status_preview_off": "Sin conectar: activa la vista previa de esta app de chat y reinicia.",
       "bot_channels_status_taken_over": "Detenido: otro programa tomó este bot de IA de WeCom, como el WeCom integrado u otro {{productName}} con el mismo bot. Detenlo y luego reinicia esta conexión.",
-      "bot_channels_status_credentials_rejected": "Sin conectar: WeCom rechazó este Bot ID o este Secret. Revisa ambos y guarda.",
+      "bot_channels_status_credentials_rejected": "Sin conexión: WeCom rechazó este Bot ID o Secret. Ábrelo, corrige ambos y guarda.",
       "bot_channels_status_same_bot_twice": "Sin conectar: la conexión de WeCom de otro Bot usa este bot de IA de WeCom. Da a cada Bot su propio bot de IA de WeCom.",
-      "bot_channels_status_unreachable": "No se puede conectar con WeCom. Reintentando."
+      "bot_channels_status_unreachable": "No se puede conectar con WeCom. Reintentando.",
+      "bot_channels_wecom_hears_nobody": "Conectado, pero aún no escucha a nadie. Envía un mensaje al bot: tu ID aparecerá aquí.",
+      "bot_channels_wecom_refused": "No está en la lista: {{id}}",
+      "bot_channels_wecom_add": "Añadir"
     },
     "tasksCapacityCard": {
       "title": "Tareas y capacidad",

@@ -21658,14 +21658,17 @@
       "bot_channels_wecom_secret": "Secret",
       "bot_channels_wecom_bot_id_where": "WeCom एडमिन कंसोल में “安全与管理 > 管理工具 > 智能机器人” पर जाओ, बॉट खोलो, “API 模式” में “长连接” (लंबा कनेक्शन) चालू करो और उसका Bot ID कॉपी करो।",
       "bot_channels_wecom_secret_where": "उसी पेज पर Secret कॉपी करो। वहीं इसे रीसेट भी कर सकते हो।",
-      "bot_channels_wecom_senders_hint": "WeCom यूज़र ID, कॉमा से अलग। सिर्फ़ अपना ID डालो ताकि यह सिर्फ़ तुम्हारी सुने। WeCom असली यूज़र ID तभी भेजता है जब AI बॉट सुपर एडमिन ने बनाया हो; वरना वह कोड किए हुए ID भेजता है, और चैनल का लॉग हर छोड़े गए ID को लिखता है।",
+      "bot_channels_wecom_senders_hint": "WeCom यूज़र ID, कॉमा से अलग करके। ID नहीं पता? इसे खाली छोड़ें, सेव करें, फिर बॉट को एक मैसेज भेजें। ID यहाँ दिखेगी।",
       "bot_channels_wecom_err_ids": "WeCom ID में सिर्फ़ अक्षर, अंक और . _ @ - होते हैं।",
       "bot_channels_status_builtin_same_bot": "कनेक्ट नहीं: बिल्ट-इन WeCom (सेटिंग्स > मैसेजिंग चैनल) यही WeCom AI बॉट इस्तेमाल कर रहा है। इस Bot को दूसरा WeCom AI बॉट दो, या वहाँ बिल्ट-इन WeCom बंद करके रीस्टार्ट करो।",
       "bot_channels_status_preview_off": "कनेक्ट नहीं: इस चैट ऐप का फ़ीचर प्रीव्यू चालू करके रीस्टार्ट करो।",
       "bot_channels_status_taken_over": "रुका हुआ: किसी दूसरे प्रोग्राम ने यह WeCom AI बॉट ले लिया, जैसे बिल्ट-इन WeCom या उसी बॉट वाला दूसरा {{productName}}। उसे रोको, फिर यह कनेक्शन रीस्टार्ट करो।",
-      "bot_channels_status_credentials_rejected": "कनेक्ट नहीं: WeCom ने यह Bot ID या Secret नहीं माना। दोनों जाँचो, फिर सेव करो।",
+      "bot_channels_status_credentials_rejected": "कनेक्ट नहीं: WeCom ने यह Bot ID या Secret अस्वीकार किया। इसे खोलें, दोनों ठीक करें, फिर सेव करें।",
       "bot_channels_status_same_bot_twice": "कनेक्ट नहीं: किसी दूसरे Bot का WeCom कनेक्शन यही WeCom AI बॉट इस्तेमाल कर रहा है। हर Bot को उसका अपना WeCom AI बॉट दो।",
-      "bot_channels_status_unreachable": "WeCom तक नहीं पहुँच पा रहे। फिर से कोशिश हो रही है।"
+      "bot_channels_status_unreachable": "WeCom तक नहीं पहुँच पा रहे। फिर से कोशिश हो रही है।",
+      "bot_channels_wecom_hears_nobody": "कनेक्ट है, पर अभी किसी को नहीं सुनता। बॉट को एक मैसेज भेजें: आपकी ID यहाँ दिखेगी।",
+      "bot_channels_wecom_refused": "सूची में नहीं: {{id}}",
+      "bot_channels_wecom_add": "जोड़ें"
     },
     "tasksCapacityCard": {
       "title": "कार्य और क्षमता",

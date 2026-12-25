@@ -176,15 +176,17 @@ by default, and the built-in channel above does not change.
    the same bot, and the Bots page says so.
 3. On the Bots page, open the Bot's Profile card → **Channels → Connect WeCom**.
    Paste the Bot ID and Secret, and the WeCom user IDs it listens to. The values go
-   to Settings → Secrets, never into `config.json`.
+   to Settings → Secrets, never into `config.json`. Don't know your ID? Leave the
+   list empty and save: the Bot then hears nobody. Send the bot a message, and the
+   row shows "Not on the list: <ID>" with an **Add** button.
 
 How it behaves:
 
 - **One-to-one chats** go to the Bot's own chat. Group chats are not taken yet: a
   group's message is dropped before anything in it is read.
-- **User IDs.** WeCom sends plain user IDs only when your company's super admin
-  made the AI bot; otherwise it sends coded ones. The channel's log names each
-  sender it dropped, so you can list the ID it really sends.
+- **User IDs.** The row under the connection names the last five people whose
+  messages were dropped because they are not on the list, by ID only (never their
+  text). **Add** puts one on the list.
 - **Strangers** (anyone not on the list by their own ID) are dropped.
 - **Tools always ask.** A WeCom message never runs a tool without your approval on
   the dashboard, whatever the Bot chat's approval setting. That includes the Bot's

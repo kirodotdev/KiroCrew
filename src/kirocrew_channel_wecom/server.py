@@ -30,6 +30,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import time
 import urllib.parse
@@ -69,8 +70,15 @@ BOT_LEAF = "allowed_bot_ids"
 DM_PREFIX = "u:"
 #: The most distinct unheard senders the log names, so an owner can list one.
 _UNHEARD_LOG_MAX = 200
-#: The state-folder file the Bots page reads when the connection stopped for good.
+#: The state-folder file the Bots page reads: why the connection stopped, and the
+#: last senders it refused.
 STATUS_FILE = "status.json"
+#: The most refused senders ``status.json`` names, newest last, so an owner who
+#: does not know their WeCom id finds it on the Bots page after one message.
+REFUSED_SHOWN = 5
+#: A WeCom user id, as ``kiro_crew.bot_channels`` takes it; anything else is never
+#: written for the page.
+_USER_ID = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
 TAKEN_OVER = "taken_over"
 CREDENTIALS_REJECTED = "credentials_rejected"
 UNREACHABLE = "unreachable"
@@ -132,16 +140,18 @@ def _highest_id(state_dir: Path, skip: Path | None = None) -> int:
     return best
 
 
-def _write_status(state_dir: Path | None, state: str) -> None:
+def _write_status(state_dir: Path | None, state: str, refused: list[str] | None = None) -> None:
+    """Write *state* and the *refused* sender ids (ids only, never a message's text)."""
     if state_dir is None:
         return
     path = state_dir / STATUS_FILE
-    if not state:
+    if not state and not refused:
         path.unlink(missing_ok=True)
         return
     # Whole or not at all: the Bots page reads it at any moment.
     part = path.with_suffix(".part")
-    part.write_text(json.dumps({"state": state, "at": time.time()}), encoding="utf-8")
+    body = {"state": state, "at": time.time(), "refused_senders": list(refused or [])}
+    part.write_text(json.dumps(body), encoding="utf-8")
     os.replace(part, path)
 
 
@@ -314,6 +324,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             if m.userid not in unheard and len(unheard) < _UNHEARD_LOG_MAX:
                 unheard.add(m.userid)
                 log("dropped_sender", user=m.userid)
+            show_refused(m.userid)
             return
         if posting.conversation_ok is not None and not await posting.conversation_ok(conversation):
             # The administrator's posture refuses this chat: nothing from it is kept.
@@ -381,6 +392,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
 
     #: The state status.json holds now, and the pending "cannot reach" mark.
     shown = {"state": ""}
+    #: The last refused senders status.json names, oldest first.
+    refused: list[str] = []
     unreachable_mark: list[asyncio.TimerHandle] = []
 
     def show(state: str) -> None:
@@ -388,7 +401,15 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             handle.cancel()
         unreachable_mark.clear()
         shown["state"] = state
-        _write_status(state_dir, state)
+        _write_status(state_dir, state, refused)
+
+    def show_refused(user: str) -> None:
+        """Name *user* on the Bots page: the one way an owner learns their own id."""
+        if not _USER_ID.fullmatch(user) or user in refused:
+            return
+        refused.append(user)
+        del refused[:-REFUSED_SHOWN]
+        _write_status(state_dir, shown["state"], refused)
 
     #: What a minute of failed attempts may replace: nothing, or an earlier refused
     #: Secret, which later attempts failing on the network no longer explain.
@@ -520,10 +541,17 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             target, data = await anyio.to_thread.run_sync(read)
         except kit_files.FileError as exc:
             raise ToolError(str(exc)) from None
+        # The Guard asked at dispatch; the host may have revoked the grant since. Asked
+        # again before any byte leaves, and before the uploaded file is posted.
+        refused = "not allowed now: Kiro Crew's policy stopped this bot from posting here"
+        if not await posting.may_write(bot, conversation):
+            raise ToolError(refused)
         try:
             media_id = await client.upload_media(data, "file", target.name)
         except WeComUploadError as exc:
             raise ToolError(str(exc)) from None
+        if not await posting.may_write(bot, conversation):
+            raise ToolError(refused)
         if not await client.send_file_proactive(chatid, media_id):
             raise ToolError(
                 "WeCom did not confirm the file message; it may still have arrived, so do "

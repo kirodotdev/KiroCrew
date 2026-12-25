@@ -144,11 +144,17 @@ class Run:
         return self.host.delivered[start:]
 
     def status(self) -> str:
+        return str(self._status().get("state", ""))
+
+    def refused(self) -> list[str]:
+        return list(self._status().get("refused_senders", []))
+
+    def _status(self) -> dict[str, Any]:
         try:
             raw = (self.state / wecom_server.STATUS_FILE).read_text(encoding="utf-8")
-            return str(json.loads(raw)["state"])
-        except (OSError, ValueError, KeyError):
-            return ""
+            return dict(json.loads(raw))
+        except (OSError, ValueError, TypeError):
+            return {}
 
 
 def _file(
@@ -358,6 +364,27 @@ async def file_out(run: Run) -> None:
     assert len([f for f in run.fake.frames if f["cmd"].startswith("aibot_upload_media")]) == 6
 
 
+async def revoked_mid_upload(run: Run) -> None:
+    # The host revokes the grant while the file uploads: the file is never posted.
+    from kiro_crew.wecom.client import WeComClient
+
+    real = WeComClient.upload_media
+
+    async def upload(self: WeComClient, *args: Any, **kwargs: Any) -> Any:
+        out = await real(self, *args, **kwargs)
+        await run.tool("set_posting", HARNESS, allowed=False)
+        return out
+
+    run.mp.setattr(WeComClient, "upload_media", upload)
+    with pytest.raises(ToolError, match="not allowed now"):
+        await run.tool("upload_file", conversation="u:alice", path="out.txt")
+    assert run.fake.sent("aibot_send_msg") == []
+    # And no byte leaves once it is revoked.
+    with pytest.raises(ToolError):
+        await run.tool("upload_file", conversation="u:alice", path="out.txt")
+    assert len(run.fake.sent("aibot_upload_media_init")) == 1
+
+
 async def takeover(run: Run) -> None:
     await run.fake.kick()
     # Written once the client's reconnect loop has ended: it will not fight.
@@ -372,6 +399,29 @@ _GATE = (
     "    ids = json.loads(line)['ids']\n"
     "    print(json.dumps({'ok': ids.get('allowed_channel_ids') != 'u:bob'}), flush=True)\n"
 )
+
+
+async def refused_shown(run: Run) -> None:
+    # The last five refused ids, newest last, each once; a malformed one never.
+    for n, user in enumerate(["mallory", "bad id", "p1", "p2", "p3", "mallory", "p4", "p5"]):
+        await run.fake.callback(text_body(f"r{n}", "secret words", user=user))
+        if user != "bad id":
+            await async_wait_until(lambda u=user: u in run.refused(), off_loop=True)
+    assert run.refused() == ["p1", "p2", "p3", "p4", "p5"]
+    # Ids only: no message text reaches the file, and the state is still "connected".
+    raw = (run.state / wecom_server.STATUS_FILE).read_text(encoding="utf-8")
+    assert "secret words" not in raw and run.status() == ""
+    await run.fake.callback(text_body("m1", "mine"))
+    [(_, _, text)] = await run.delivered()
+    assert text == "mine"
+
+
+async def hears_nobody(run: Run) -> None:
+    # Saved with no id: every message is dropped, and the sender's id is shown.
+    await run.fake.callback(text_body("m1", "hello"))
+    await async_wait_until(lambda: run.refused() == ["alice"], off_loop=True)
+    assert run.host.delivered == []
+
 
 Scenario = Callable[[Run], Awaitable[None]]
 #: (name, Momo's senders, server env over the default, scenario)
@@ -399,6 +449,9 @@ ROWS: list[tuple[str, list[str], dict[str, str], Scenario]] = [
     ("file_expired", ["alice"], {}, file_expired),
     ("file_out", ["alice"], {}, file_out),
     ("takeover", ["alice"], {}, takeover),
+    ("revoked_mid_upload", ["alice"], {}, revoked_mid_upload),
+    ("refused_shown", ["alice"], {}, refused_shown),
+    ("hears_nobody", [], {}, hears_nobody),
 ]
 
 

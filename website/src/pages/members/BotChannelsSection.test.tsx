@@ -82,6 +82,55 @@ describe('BotChannelsSection', () => {
       // A takeover ends at a restart of this connection; the built-in's bot does not.
       expect(!!screen.queryByTestId('bot-channel-restart-wecom')).toBe(restartable)
     })
+
+    it('saves with nobody listed, and says on the row that it hears nobody', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      const hearsNobody = { ...WECOM, allow_senders: [] }
+      vi.mocked(api.botChannels).mockResolvedValue({ preview: true, channel_types: ['wecom'], connections: [] })
+      vi.mocked(api.saveBotChannel).mockResolvedValue({ preview: true, channel_types: ['wecom'], live: true, connections: [hearsNobody] })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      fireEvent.click(await screen.findByTestId('bot-channel-connect-wecom'))
+      const dialog = await screen.findByTestId('bot-channel-dialog')
+      expect(dialog.textContent).toContain(i18nT('pages.membersPage.bot_channels_wecom_senders_hint'))
+      fireEvent.change(within(dialog).getByTestId('bot-channel-bot_id'), { target: { value: 'aib-1' } })
+      fireEvent.change(within(dialog).getByTestId('bot-channel-secret'), { target: { value: 's3cret' } })
+      fireEvent.click(within(dialog).getByTestId('bot-channel-save'))
+      await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
+      expect(vi.mocked(api.saveBotChannel).mock.calls[0][2].allow_senders).toEqual([])
+      const row = await screen.findByTestId('bot-channel-wecom')
+      expect(row.textContent).toContain(i18nT('pages.membersPage.bot_channels_wecom_hears_nobody'))
+    })
+
+    it('names the ids its server refused and adds one to the list with one press', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      const refused = { ...WECOM, refused_senders: ['lisi', 'wangwu'] }
+      vi.mocked(api.botChannels).mockResolvedValue({ preview: true, channel_types: ['wecom'], live: true, connections: [refused] })
+      vi.mocked(api.saveBotChannel).mockResolvedValue({
+        preview: true, channel_types: ['wecom'], live: true,
+        connections: [{ ...WECOM, allow_senders: ['zhangsan', 'lisi'], refused_senders: ['wangwu'] }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      const lines = await screen.findAllByTestId('bot-channel-wecom-refused')
+      expect(lines.map((l) => l.textContent)).toEqual(
+        ['lisi', 'wangwu'].map((id) => i18nT('pages.membersPage.bot_channels_wecom_refused', { id }) + i18nT('pages.membersPage.bot_channels_wecom_add')),
+      )
+      fireEvent.click(screen.getByTestId('bot-channel-wecom-add-lisi'))
+      await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalledWith('momo', 'wecom', {
+        member: 'momo', create: false, tokens: {}, allow_senders: ['zhangsan', 'lisi'],
+      }))
+      await waitFor(() => expect(screen.getAllByTestId('bot-channel-wecom-refused')).toHaveLength(1))
+    })
+
+    it('leads a row held for its preview to Feature Previews', async () => {
+      setPreviewFlag(PREVIEW_SLACK_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, channel_types: ['slack', 'wecom'], live: true, connections: [{ ...WECOM, held: 'preview_off' }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      const link = await screen.findByTestId('bot-channel-wecom-preview-link')
+      expect(link.textContent).toBe(i18nT('pages.settings.developerPanel.feature_previews'))
+      expect(screen.getByTestId('bot-channel-wecom').textContent).toContain(i18nT('pages.membersPage.bot_channels_status_preview_off'))
+    })
   })
   it('shows only the Feature Preview row and reads nothing while MCP events is off', () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)

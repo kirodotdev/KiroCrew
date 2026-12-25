@@ -22672,14 +22672,17 @@
       "bot_channels_wecom_secret": "Secret",
       "bot_channels_wecom_bot_id_where": "В консоли администратора WeCom открой «安全与管理 > 管理工具 > 智能机器人», выбери бота, включи «API 模式» с «长连接» (долгое соединение) и скопируй его Bot ID.",
       "bot_channels_wecom_secret_where": "На той же странице скопируй Secret. Там же его можно сбросить.",
-      "bot_channels_wecom_senders_hint": "ID пользователей WeCom через запятую. Укажи только свой ID, чтобы бот слушал только тебя. Настоящий ID пользователя WeCom присылает, только если ИИ-бота создал главный администратор; иначе присылает зашифрованные ID, и журнал канала называет каждый отброшенный.",
+      "bot_channels_wecom_senders_hint": "ID пользователей WeCom через запятую. Не знаете ID? Оставьте поле пустым, сохраните и отправьте боту сообщение. ID появится здесь.",
       "bot_channels_wecom_err_ids": "ID WeCom состоит только из букв, цифр и . _ @ -.",
       "bot_channels_status_builtin_same_bot": "Не подключено: встроенный WeCom (Настройки > Каналы сообщений) использует этого ИИ-бота WeCom. Дай этому Bot другого ИИ-бота WeCom или выключи там встроенный WeCom и перезапусти.",
       "bot_channels_status_preview_off": "Не подключено: включи предварительную функцию этого чат-приложения и перезапусти.",
       "bot_channels_status_taken_over": "Остановлено: другая программа забрала этого ИИ-бота WeCom, например встроенный WeCom или другой {{productName}} с тем же ботом. Останови её, затем перезапусти это подключение.",
-      "bot_channels_status_credentials_rejected": "Не подключено: WeCom отклонил этот Bot ID или Secret. Проверь оба и сохрани.",
+      "bot_channels_status_credentials_rejected": "Не подключено: WeCom отклонил этот Bot ID или Secret. Откройте, исправьте оба и сохраните.",
       "bot_channels_status_same_bot_twice": "Не подключено: подключение WeCom другого Bot использует этого ИИ-бота WeCom. Дай каждому Bot своего ИИ-бота WeCom.",
-      "bot_channels_status_unreachable": "Не удаётся связаться с WeCom. Пробуем снова."
+      "bot_channels_status_unreachable": "Не удаётся связаться с WeCom. Пробуем снова.",
+      "bot_channels_wecom_hears_nobody": "Подключено, но пока никого не слушает. Отправьте боту сообщение: ваш ID появится здесь.",
+      "bot_channels_wecom_refused": "Нет в списке: {{id}}",
+      "bot_channels_wecom_add": "Добавить"
     },
     "tasksCapacityCard": {
       "title": "Задачи и ёмкость",

@@ -109,6 +109,10 @@ class ChannelType:
     #: Whether a Bot lists the conversations it listens in. WeCom's Bot takes its
     #: one-to-one chats only, so it lists none.
     conversations: bool = True
+    #: Whether a Bot may be saved listening to nobody. A WeCom owner rarely knows
+    #: their own user id: they save an empty list, message the bot, and the Bots
+    #: page shows the id the server refused (``refused_senders``).
+    senders_optional: bool = False
 
 
 CHANNEL_TYPES: dict[str, ChannelType] = {
@@ -145,6 +149,7 @@ CHANNEL_TYPES: dict[str, ChannelType] = {
         owner_id=re.compile(r"^$"),
         fixed_env=(("CHANNEL_REAL", "1"),),
         conversations=False,
+        senders_optional=True,
     ),
 }
 
@@ -257,7 +262,7 @@ def parse_request(
     if unknown:
         raise ChannelRequestError("invalid_tokens", "tokens has a field this channel does not take")
     senders = body.get("allow_senders")
-    if not isinstance(senders, list) or not senders:
+    if not isinstance(senders, list) or not (senders or ct.senders_optional):
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
     # Only a missing key is "left out": a null is refused like any other non-list.
     conversations = body.get("allow_conversations")
@@ -568,9 +573,12 @@ def connections_for(
             }
             # The server's own word counts only for the entry the host applied, while
             # its server runs: a file an earlier run left says nothing about this one.
-            stopped = (
-                _stopped(server_dir(state_dir, row["server"])) if runs and kind == "wecom" else ""
+            status = (
+                _status(server_dir(state_dir, row["server"])) if runs and kind == "wecom" else {}
             )
+            stopped = str(status.get("state") or "")
+            if ct is not None and kind == "wecom":
+                row["refused_senders"] = _refused(status, ct.user_id, row["allow_senders"])
             row["taken_over"] = stopped == "taken_over"
             row["credentials_rejected"] = stopped == "credentials_rejected"
             row["unreachable"] = stopped == "unreachable"
@@ -590,15 +598,29 @@ def connections_for(
     return out
 
 
-def _stopped(folder: Path) -> str:
-    """Why the server in *folder* stopped talking to its chat app, "" when it did not:
-    ``taken_over``, ``credentials_rejected`` or ``unreachable`` (``kirocrew_channel_wecom``'s
-    status; ``unreachable`` while it keeps retrying)."""
+def _status(folder: Path) -> dict[str, Any]:
+    """The ``status.json`` of the server in *folder* (``kirocrew_channel_wecom``), {} when
+    none. Its ``state`` is why it stopped talking to its chat app: ``taken_over``,
+    ``credentials_rejected`` or ``unreachable`` (while it keeps retrying), "" when it
+    did not; ``refused_senders`` the last sender ids it refused."""
     try:
         raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ""
-    return str(raw.get("state") or "") if isinstance(raw, dict) else ""
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+#: The most refused senders a row names, as the server keeps them.
+REFUSED_SHOWN = 5
+
+
+def _refused(status: dict[str, Any], user_id: re.Pattern[str], listed: list[str]) -> list[str]:
+    """The refused sender ids *status* names that are still not *listed*, each one an
+    id of the chat app's shape: the file is the server's, so it is checked again."""
+    raw = status.get("refused_senders")
+    ids = raw if isinstance(raw, list) else []
+    good = [i for i in ids if isinstance(i, str) and user_id.fullmatch(i) and i not in listed]
+    return list(dict.fromkeys(good))[-REFUSED_SHOWN:]
 
 
 def _safe_server(kind: str, slug: str) -> str:

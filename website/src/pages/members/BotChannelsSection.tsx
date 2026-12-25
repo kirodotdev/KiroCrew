@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
@@ -19,6 +19,7 @@ import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { fmtList, fmtNumber } from '../../i18n/format'
 import { RestartGatewayButton } from '../settings/AboutPanelUpdateFlow'
 import { parseAddInput } from '../settings/slackMemberInput'
+import BotChannelWecomNotes from './BotChannelWecomNotes'
 import { Row, RowGroup, RowIcon, RowText } from './profileRow'
 import { slackChannelCreateAppUrl } from './slackChannelManifest'
 
@@ -52,6 +53,9 @@ type ChannelForm = {
   slackRules?: boolean
   /** What a refused id reads as, for senders, owner and conversations alike. */
   idError?: (t: TFn) => string
+  /** The list may be saved empty: the Bot then hears nobody, and the row shows the
+   *  ids its server refused, so an owner finds their own. */
+  sendersOptional?: boolean
 }
 
 const CHANNEL_FORMS: Record<string, ChannelForm> = {
@@ -75,6 +79,7 @@ const CHANNEL_FORMS: Record<string, ChannelForm> = {
     idExample: 'user_id',
     sendersHint: (t) => t('pages.membersPage.bot_channels_wecom_senders_hint'),
     idError: (t) => t('pages.membersPage.bot_channels_wecom_err_ids'),
+    sendersOptional: true,
   },
 }
 
@@ -192,6 +197,9 @@ function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: 
       ? t('pages.membersPage.bot_channels_status_shared', { bots })
       : t('pages.membersPage.bot_channels_status_shared_no_dm', { bots })
   }
+  if (CHANNEL_FORMS[c.channel_type]?.sendersOptional && c.allow_senders.length === 0) {
+    return t('pages.membersPage.bot_channels_wecom_hears_nobody')
+  }
   return t('pages.membersPage.bot_channels_status_connected')
 }
 
@@ -287,17 +295,19 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
             const form = CHANNEL_FORMS[c.channel_type]
             const label = form ? form.label(t) : c.channel_type
             return c.managed && c.valid && form ? (
-              <Row
-                key={c.server}
-                icon={<ChannelBrandIcon channel={c.channel_type} size={16} />}
-                label={label}
-                sub={statusLine(c, slackRelay, t, live)}
-                // A shared or refused connection's line names Bots and a channel:
-                // it wraps so none of it is cut off.
-                wrap
-                onClick={() => setEditing({ kind: c.channel_type, connection: c })}
-                testId={`bot-channel-${c.channel_type}`}
-              />
+              <Fragment key={c.server}>
+                <Row
+                  icon={<ChannelBrandIcon channel={c.channel_type} size={16} />}
+                  label={label}
+                  sub={statusLine(c, slackRelay, t, live)}
+                  // A shared or refused connection's line names Bots and a channel:
+                  // it wraps so none of it is cut off.
+                  wrap
+                  onClick={() => setEditing({ kind: c.channel_type, connection: c })}
+                  testId={`bot-channel-${c.channel_type}`}
+                />
+                {c.channel_type === 'wecom' && <BotChannelWecomNotes slug={slug} member={member} connection={c} />}
+              </Fragment>
             ) : (
               <div key={c.server} className="flex items-center gap-3 w-full px-3.5 py-3 border-t border-border first:border-t-0" data-testid={`bot-channel-${c.server}`}>
                 <RowIcon icon={<ChannelBrandIcon channel={c.channel_type} size={16} />} />
@@ -568,7 +578,7 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
   const ownerSent = form.slackRules && (creating || ownerId.trim() !== (connection?.owner_id ?? '').trim())
   const conversationIds = new Set(senderList(conversations))
   const ids = (text: string) => (kind === 'slack' ? senderIds(text) : senderList(text))
-  const canSave = !busy && !missingToken && ids(senders).length > 0 && (!relay || relayListens(conversationIds))
+  const canSave = !busy && !missingToken && (form.sendersOptional || ids(senders).length > 0) && (!relay || relayListens(conversationIds))
   // Untouched text sends nothing. Edited text is compared with the stored
   // entries as the host reads them, each trimmed and none split: spacing, order
   // and separators are not a change, and splitting a two-id entry is one.

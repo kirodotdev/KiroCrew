@@ -231,3 +231,46 @@ def test_a_slack_entry_never_reads_a_wecom_status_left_under_its_name(tmp_path: 
     applied = {"slack-momo": entry_fingerprint(raw)}
     [row] = bot_channels.connections_for({"slack-momo": raw}, "Momo", "momo", tmp_path, applied)
     assert row["taken_over"] is False
+
+
+def test_a_wecom_bot_may_be_saved_hearing_nobody_and_a_slack_bot_may_not() -> None:
+    # An owner who does not know their WeCom id saves none, then messages the bot.
+    parsed = bot_channels.parse_request(
+        "wecom",
+        {"tokens": {"bot_id": "aib-1", "secret": "s3cret"}, "allow_senders": []},
+        creating=True,
+    )
+    entry = bot_channels.build_entry(
+        "wecom", "momo", "Momo", parsed, now=1.0, rev="r1", python=sys.executable
+    )
+    assert entry["bots"]["momo"]["allow_senders"] == []
+    # The host runs it: it hears nobody.
+    assert _spec("wecom-momo", entry).bots[0].allow_senders == ()
+    with pytest.raises(bot_channels.ChannelRequestError) as refused:
+        bot_channels.parse_request("slack", {"tokens": {}, "allow_senders": []}, creating=False)
+    assert refused.value.code == "missing_allow_senders"
+
+
+def test_the_bots_page_names_the_senders_a_running_wecom_server_refused(tmp_path: Path) -> None:
+    from kiro_crew.channel_host.host import runtime_file
+
+    raw = _entry("wecom", WECOM_BOT_ID="secret://x", WECOM_BOT_SECRET="secret://y")
+    applied = {"wecom-momo": entry_fingerprint(raw)}
+    folder = server_dir(tmp_path, "wecom-momo")
+    folder.mkdir(parents=True)
+    # The file is the server's: only ids of WeCom's shape, not listed, at most five.
+    ids = ["a1", "alice", "not an id", 7, "x" * 65, "a1", "b2", "c3", "d4", "e5", "f6"]
+    (folder / "status.json").write_text(
+        json.dumps({"state": "", "refused_senders": ids}), encoding="utf-8"
+    )
+    [row] = bot_channels.connections_for({"wecom-momo": raw}, "Momo", "momo", tmp_path, applied)
+    # Not running: an earlier run's file says nothing.
+    assert row["refused_senders"] == []
+    key = runtime_file(tmp_path, "wecom-momo", "momo")
+    key.parent.mkdir(parents=True)
+    key.write_text("{}", encoding="utf-8")
+    [row] = bot_channels.connections_for(
+        {"wecom-momo": raw}, "Momo", "momo", tmp_path, applied, listening=lambda name: True
+    )
+    assert row["refused_senders"] == ["b2", "c3", "d4", "e5", "f6"]
+    assert row["credentials_rejected"] is False and row["taken_over"] is False

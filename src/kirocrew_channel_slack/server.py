@@ -514,20 +514,11 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     def bot_of(ctx: Context) -> str:
         return model_bot(keys, ctx)
 
-    async def may_write(bot: str, conversation: str) -> bool:
-        """Kiro Crew's grant and conversation policy, asked again before a further write."""
-        if bot not in posting.allowed:
-            return False
-        if posting.conversation_ok is not None and not await posting.conversation_ok(conversation):
-            return False
-        # Asked again: set_posting(False) may have landed during the await above.
-        return bot in posting.allowed
-
     async def write(bot: str, method: str, body: dict[str, Any], **where: Any) -> dict[str, Any]:
         """One post or edit; a block Slack refuses is sent again as its text alone."""
 
         def may() -> Awaitable[bool]:
-            return may_write(bot, where["channel"])
+            return posting.may_write(bot, where["channel"])
 
         try:
             return await api.web_call(method, may, **where, **body)
@@ -537,7 +528,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 or str(exc).rsplit(": ", 1)[-1] not in slack_md.BLOCK_REFUSALS
             ):
                 raise
-            if not await may_write(bot, where["channel"]):
+            if not await posting.may_write(bot, where["channel"]):
                 raise ToolError(_REVOKED) from None
             # An edit clears the refused message's old blocks; a new post has none.
             cleared = {"blocks": []} if method == "chat.update" else {}
@@ -553,7 +544,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             raise ToolError(str(exc)) from None
         ids: list[str] = []
         for body in parts:
-            if ids and not await may_write(bot, conversation):
+            if ids and not await posting.may_write(bot, conversation):
                 # Kiro Crew revoked posting while the earlier parts were in flight.
                 raise ToolError(
                     f"{_REVOKED}; parts 1-{len(ids)} of {len(parts)} were posted first "

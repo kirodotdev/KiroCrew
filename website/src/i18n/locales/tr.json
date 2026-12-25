@@ -16342,14 +16342,17 @@
       "bot_channels_wecom_secret": "Secret",
       "bot_channels_wecom_bot_id_where": "WeCom yönetim konsolunda “安全与管理 > 管理工具 > 智能机器人” bölümüne gidin, botu açın, “API 模式” içinde “长连接” (uzun bağlantı) seçeneğini açın ve Bot ID'sini kopyalayın.",
       "bot_channels_wecom_secret_where": "Aynı sayfada Secret'ı kopyalayın. Orada sıfırlayabilirsiniz de.",
-      "bot_channels_wecom_senders_hint": "WeCom kullanıcı kimlikleri, virgülle ayrılmış. Yalnızca sizi dinlemesi için yalnızca kendi kimliğinizi yazın. WeCom gerçek kullanıcı kimliğini yalnızca yapay zekâ botunu süper yönetici oluşturduysa gönderir; yoksa şifreli kimlikler gönderir ve kanalın günlüğü düşürdüğü her birini yazar.",
+      "bot_channels_wecom_senders_hint": "Virgülle ayrılmış WeCom kullanıcı kimlikleri. Kimliği bilmiyor musunuz? Boş bırakıp kaydedin, sonra bota bir mesaj gönderin. Kimlik burada görünür.",
       "bot_channels_wecom_err_ids": "Bir WeCom kimliğinde yalnızca harf, rakam ve . _ @ - olur.",
       "bot_channels_status_builtin_same_bot": "Bağlı değil: yerleşik WeCom (Ayarlar > Mesajlaşma Kanalları) bu WeCom yapay zekâ botunu kullanıyor. Bu Bot'a başka bir WeCom yapay zekâ botu verin ya da oradan yerleşik WeCom'u kapatıp yeniden başlatın.",
       "bot_channels_status_preview_off": "Bağlı değil: bu sohbet uygulamasının özellik önizlemesini açıp yeniden başlatın.",
       "bot_channels_status_taken_over": "Durdu: başka bir program bu WeCom yapay zekâ botunu devraldı; örneğin yerleşik WeCom ya da aynı botu kullanan başka bir {{productName}}. Onu durdurun, sonra bu bağlantıyı yeniden başlatın.",
-      "bot_channels_status_credentials_rejected": "Bağlı değil: WeCom bu Bot ID'yi veya Secret'ı reddetti. İkisini de kontrol edip kaydedin.",
+      "bot_channels_status_credentials_rejected": "Bağlı değil: WeCom bu Bot ID veya Secret değerini reddetti. Açın, ikisini de düzeltin ve kaydedin.",
       "bot_channels_status_same_bot_twice": "Bağlı değil: başka bir Bot'un WeCom bağlantısı bu WeCom yapay zekâ botunu kullanıyor. Her Bot'a kendi WeCom yapay zekâ botunu verin.",
-      "bot_channels_status_unreachable": "WeCom'a ulaşılamıyor. Yeniden deneniyor."
+      "bot_channels_status_unreachable": "WeCom'a ulaşılamıyor. Yeniden deneniyor.",
+      "bot_channels_wecom_hears_nobody": "Bağlı, ama henüz kimseyi dinlemiyor. Bota bir mesaj gönderin: kimliğiniz burada görünür.",
+      "bot_channels_wecom_refused": "Listede yok: {{id}}",
+      "bot_channels_wecom_add": "Ekle"
     },
     "migrationPage": {
       "app_migration": "Uygulama Taşıma",

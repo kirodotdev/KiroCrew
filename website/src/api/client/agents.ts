@@ -94,6 +94,9 @@ export interface BotChannelConnection {
   credentials_rejected?: boolean
   /** WeCom: the server has failed to reach WeCom for about a minute and keeps trying. */
   unreachable?: boolean
+  /** WeCom: the last sender ids (at most 5) its server refused and the list still
+   *  lacks, so an owner finds their own id after one message. */
+  refused_senders?: string[]
   /** The other Bots on this chat app's one connection; absent when the Bot has its own. */
   shared_with?: string[]
   /** On a shared connection: the Bot that takes direct messages, '' when none does. */
