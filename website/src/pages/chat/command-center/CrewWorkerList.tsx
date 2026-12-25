@@ -150,7 +150,8 @@ export function crewWorkersPushKey(slots: readonly ChatSlot[], root: string): st
 }
 
 /** The full key that wakes the worker and board reads: slot activity plus the
- * workflow and automation stores, whose events do not change a slot row. */
+ * workflow and automation stores, whose events do not change a slot row, and how
+ * many remote workers are still inside their running bound. */
 export function crewWorkersRuntimePushKey(state: RootState, root: string): string {
   if (!root) return ''
   const slots = state.dashboard.slots
@@ -165,10 +166,19 @@ export function crewWorkersRuntimePushKey(state: RootState, root: string): strin
   const automations = selectSidebarAutomationRunningKeys(state)
     .filter(key => crewKeys.has(key))
     .sort()
+  const now = Date.now()
+  let remoteRunning = 0
+  for (const slot of slots) {
+    if (!crewKeys.has(slot.key) || !Array.isArray(slot.crew_work?.items)) continue
+    for (const item of slot.crew_work.items) {
+      if (item && typeof item.remote_running_until_ms === 'number' && item.remote_running_until_ms > now) remoteRunning += 1
+    }
+  }
   return JSON.stringify({
     slots: crewWorkersPushKey(slots, root),
     workflows,
     automations,
+    remoteRunning,
   })
 }
 

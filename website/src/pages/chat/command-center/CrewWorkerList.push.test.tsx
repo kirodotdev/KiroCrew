@@ -10,7 +10,8 @@ import { Provider } from 'react-redux'
 import { createTestStore } from '../../../test/helpers'
 import { sseAutomation, sseWorkflowEvent } from '../../../store/chatSlice'
 import { sseSlotPatch } from '../../../store/dashboardSlice'
-import type { ChatSlot } from '../../../types'
+import type { ChatSlot, CrewWorkFacts } from '../../../types'
+import { useCrewRootAttention } from '../../../components/crew/useCrewRootAttention'
 
 const api = vi.hoisted(() => ({ crewWorkers: vi.fn() }))
 vi.mock('../../../api/client', () => ({ api }))
@@ -137,6 +138,31 @@ describe('useCrewWorkerSummary push', () => {
 
     // The same summary pushed again moves nothing.
     act(() => { store.dispatch(sseSlotPatch({ slots: [{ key: 'sub', crew_work: { open: 1, person: 1, person_workers: ['g1'], items: [] } }] })) })
+    await settle()
+    expect(api.crewWorkers).toHaveBeenCalledTimes(2)
+  })
+
+  it("re-reads once when a remote worker's running bound passes with no push", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const now = Date.UTC(2026, 10, 2, 12, 0)
+    vi.setSystemTime(now)
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const work: CrewWorkFacts = { open: 1, person: 0, person_workers: [], items: [{ worker: '', stale_at_ms: 0, remote_running_until_ms: now + 30_000 }] }
+    const slots = SLOTS.map(s => (s.key === 'root' ? { ...s, crew_work: work } : s))
+    function Attention() {
+      useCrewRootAttention('root', work)
+      return null
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const store = createTestStore({ dashboard: { slots } } as never)
+    render(<QueryClientProvider client={qc}><Provider store={store}><Attention /></Provider></QueryClientProvider>)
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalledTimes(1))
+    await settle()
+    expect(api.crewWorkers).toHaveBeenCalledTimes(1)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000 + 50) })
+    await settle()
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalledTimes(2))
     await settle()
     expect(api.crewWorkers).toHaveBeenCalledTimes(2)
   })
