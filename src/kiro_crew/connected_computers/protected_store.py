@@ -33,10 +33,13 @@ Adapter API (also what a native host adapter, e.g. the desktop app's
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
+import socket
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Callable, Final, Optional, Protocol
 
@@ -124,7 +127,7 @@ class LibsecretStore:
             raise ProtectionUnavailable(
                 "this computer has no Secret Service tool (secret-tool from libsecret)"
             )
-        if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and not _runtime_bus_exists():
+        if not _session_bus_reachable():
             raise ProtectionUnavailable("this login has no session bus for the Secret Service")
         return cls(account, tool=tool)
 
@@ -159,9 +162,42 @@ class LibsecretStore:
             raise ProtectionUnavailable("the Secret Service did not keep the key")
 
 
-def _runtime_bus_exists() -> bool:
-    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
-    return bool(runtime) and os.path.exists(os.path.join(runtime, "bus"))
+def _session_bus_reachable() -> bool:
+    """Whether a session bus for ``secret-tool`` answers a connect.
+
+    With ``DBUS_SESSION_BUS_ADDRESS`` set: true when one ``unix:path=`` socket
+    answers, or when an entry is a transport this does not dial (abstract, tcp,
+    ...), which counts as a bus as before. Without it, only ``$XDG_RUNTIME_DIR/bus``
+    is checked, as before. A path that names no listening socket
+    (a regular file, a dead address, a bus whose daemon is gone) is no bus, so the
+    refusal names the missing bus and not a locked keyring.
+    """
+    address = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "")
+    if not address:
+        runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+        return bool(runtime) and _socket_answers(os.path.join(runtime, "bus"))
+    for entry in address.split(";"):
+        transport, _, params = entry.partition(":")
+        if not entry.strip():
+            continue
+        values = dict(param.partition("=")[::2] for param in params.split(","))
+        if transport != "unix" or "path" not in values:
+            return True
+        decoded = urllib.parse.unquote_to_bytes(values["path"])
+        if decoded and b"\0" not in decoded and _socket_answers(os.fsdecode(decoded)):
+            return True
+    return False
+
+
+def _socket_answers(path: str) -> bool:
+    """A non-blocking connect to *path*: a listener with a full backlog counts."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.setblocking(False)
+            err = sock.connect_ex(path)
+    except (OSError, AttributeError) as exc:
+        err = getattr(exc, "errno", None) or errno.EIO
+    return err in (0, errno.EAGAIN, errno.EINPROGRESS)
 
 
 def protected_store_for(config_dir: str | Path) -> ProtectedStore:

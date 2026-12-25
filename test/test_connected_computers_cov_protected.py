@@ -6,6 +6,7 @@ lookup are replaced, so no real keyring is read or written.
 
 from __future__ import annotations
 
+import socket
 import subprocess
 from types import SimpleNamespace
 
@@ -121,31 +122,75 @@ class TestSessionBus:
             ps.LibsecretStore.for_account("acct")
 
     def test_no_runtime_dir_is_no_bus(self, monkeypatch):
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
         monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-        assert ps._runtime_bus_exists() is False
+        assert ps._session_bus_reachable() is False
 
     def test_a_runtime_bus_socket_is_enough(self, monkeypatch, tmp_path):
+        with _Listening(tmp_path / "bus"):
+            monkeypatch.setattr(
+                ps, "trusted_system_bin_quiet", lambda _name: "/usr/bin/secret-tool"
+            )
+            monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+            monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+            assert ps._session_bus_reachable() is True
+            store = ps.LibsecretStore.for_account("acct-1")
+        assert store._tool == "/usr/bin/secret-tool"
+        assert store._attrs() == ["service", ps.SERVICE, "account", "acct-1"]
+
+    def test_a_bus_address_that_answers_is_enough(self, monkeypatch, tmp_path):
+        with _Listening(tmp_path / "bus"):
+            monkeypatch.setattr(
+                ps, "trusted_system_bin_quiet", lambda _name: "/usr/bin/secret-tool"
+            )
+            monkeypatch.setenv(
+                "DBUS_SESSION_BUS_ADDRESS", f"unix:path=/nonexistent/bus;unix:path={tmp_path}/bus"
+            )
+            monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+            assert ps.LibsecretStore.for_account("acct")._tool == "/usr/bin/secret-tool"
+
+    def test_a_transport_with_no_path_counts_as_a_bus(self, monkeypatch):
+        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=/tmp/dbus-x,guid=0")
+        assert ps._session_bus_reachable() is True
+
+    def test_a_regular_file_named_bus_is_no_bus(self, monkeypatch, tmp_path):
         (tmp_path / "bus").write_text("", encoding="utf-8")
         monkeypatch.setattr(ps, "trusted_system_bin_quiet", lambda _name: "/usr/bin/secret-tool")
         monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
         monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-        assert ps._runtime_bus_exists() is True
-        store = ps.LibsecretStore.for_account("acct-1")
-        assert store._tool == "/usr/bin/secret-tool"
-        assert store._attrs() == ["service", ps.SERVICE, "account", "acct-1"]
+        with pytest.raises(ProtectionUnavailable, match="no session bus"):
+            ps.LibsecretStore.for_account("acct")
 
-    def test_a_bus_address_in_the_environment_is_enough(self, monkeypatch):
+    def test_a_dead_bus_address_is_no_bus(self, monkeypatch):
         monkeypatch.setattr(ps, "trusted_system_bin_quiet", lambda _name: "/usr/bin/secret-tool")
         monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
         monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-        assert ps.LibsecretStore.for_account("acct")._tool == "/usr/bin/secret-tool"
+        with pytest.raises(ProtectionUnavailable, match="no session bus"):
+            ps.LibsecretStore.for_account("acct")
+
+
+class _Listening:
+    """A listening ``AF_UNIX`` socket at *path* for the length of a ``with`` block."""
+
+    def __init__(self, path) -> None:
+        if len(str(path)) > 100:
+            pytest.skip(f"tmp_path too long for an AF_UNIX socket: {path}")
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._sock.bind(str(path))
+        self._sock.listen(1)
+
+    def __enter__(self) -> "_Listening":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._sock.close()
 
 
 class TestPlatformChoice:
     def test_linux_uses_the_secret_service_for_this_data_home(self, monkeypatch, tmp_path):
         monkeypatch.setattr(ps.sys, "platform", "linux")
         monkeypatch.setattr(ps, "trusted_system_bin_quiet", lambda _name: "/usr/bin/secret-tool")
-        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        monkeypatch.setattr(ps, "_session_bus_reachable", lambda: True)
         store = ps.protected_store_for(tmp_path)
         assert isinstance(store, ps.LibsecretStore)
         assert store._account == ps.account_for(tmp_path)
