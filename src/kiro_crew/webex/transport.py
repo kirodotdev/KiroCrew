@@ -458,10 +458,37 @@ class WebexTransport(MessagingTransport):
         )
         if not self.authorize(msg):
             return
+        if inbound.room_type == ROOM_GROUP:
+            self._audit_unmentioned_group(inbound)
         if self._dispatch is not None:
             # Received from a person: its start is FOREGROUND (kiro_crew.start_priority).
             inbound.person_origin = True
             await self._dispatch(inbound)
+
+    def _audit_unmentioned_group(self, inbound: WebexInbound) -> None:
+        """Record a space message Webex delivered without the bot's @mention.
+
+        Records only, enforces nothing: the caller dispatches the message either
+        way. A card press carries no mentions and an unknown bot id proves
+        nothing, so neither is recorded.
+        """
+        try:
+            bot_id = getattr(self._client, "bot_person_id", None)
+            if inbound.card_inputs is not None or not bot_id:
+                return
+            if bot_id in inbound.mentioned_people:
+                return
+            sel().log_api_access(
+                caller="webex",
+                operation="webex_transport.receive",
+                outcome="delivered_without_bot_mention",
+                source="webex",
+                resources=f"room_type={inbound.room_type} room={inbound.room_id}",
+            )
+        except Exception as exc:
+            # A failed record must never stop the message it describes. Only the
+            # error's type is logged: its text could quote the room id.
+            logger.debug("webex: the unmentioned-group audit failed (%s)", type(exc).__name__)
 
     def room_permitted(self, inbound: WebexInbound) -> bool:
         """Whether this ROOM may be answered in. Fail-closed, and audited.

@@ -5614,6 +5614,14 @@ the mention, so `commands.strip_bot_mention` removes a LEADING mention of the
 bot's own name (matched on a word boundary, so `Kiro` does not eat the `Kiro` in
 `KiroCrew`). A mention later in the sentence is content and is left alone.
 
+That delivery rule is Webex's; the code does NOT enforce it. `WebexTransport.receive`
+only records a message that breaks it: a space message with no card input that
+passed the room gate and the sender allow-list, and whose `mentionedPeople` lacks
+the bot's own person id, writes one `webex_transport.receive` audit row with the
+outcome `delivered_without_bot_mention` (room type and room id; no text, no sender)
+and is dispatched like any other message. No row is written while the bot's person
+id is unknown, and a failed write never stops the dispatch.
+
 **Files.** `files_inbound` and `files_outbound` are both live. Inbound: a message
 arrives on the `share` verb (not `post`), so the accepted-verb set is what makes
 file messages visible at all; `webex/attachments.py` HEADs each opaque
