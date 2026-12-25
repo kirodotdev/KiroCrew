@@ -5900,7 +5900,8 @@
       "defaultValue": {
         "servers": {},
         "auto_event_subscriptions": {},
-        "auto_event_sessions": []
+        "auto_event_sessions": [],
+        "inboxes": {}
       }
     },
     {
@@ -5987,6 +5988,35 @@
       "label": "*",
       "help": "",
       "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.inboxes",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": true,
+      "tags": [],
+      "label": "Inboxes",
+      "help": "Inbox name -> {session, address, path, account} for a local file, or {session, address, url, token} for an inbox service. session is the session key each message starts an untrusted turn in; address is what python -m kiro_crew.portable_events create printed; token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) runs nothing. A bad entry is skipped with a warning. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.inboxes.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
       "enumValues": null,
       "defaultValue": null
     },
