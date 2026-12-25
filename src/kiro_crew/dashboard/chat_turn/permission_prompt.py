@@ -244,8 +244,9 @@ async def _on_permission_prompt(
         slot.append("permission", _title, json.dumps(perm_meta))
         logger.warning("AUTO-REJECTED tool=%r (batch rejection)", _log_title)
         return _Flow.CONTINUE
-    from kiro_crew.dashboard import deferred_approvals
+    from kiro_crew.dashboard import approval_opener, deferred_approvals
 
+    await approval_opener.ready_opener(turn)
     # Names the call, and the deny rule its card asks to pass, when the card may outlive
     # this turn's wait, else "".
     _defer_key = deferred_approvals.deferral_key(
@@ -530,9 +531,9 @@ async def _on_permission_prompt(
     # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
     # is not mirrored, relayed or waited on, and the decline is named below.
     _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
-    if _defer_key and not deferred_approvals.outlives_wait(slot, turn, event):
-        # A channel's message joined the turn while the card was prepared: the yes kept for
-        # the call stays for a turn of the owner's, and this card keeps the plain window.
+    if _defer_key and not deferred_approvals.outlives_wait(slot, turn, event, _defer_key):
+        # Another's message joined the turn while the card was prepared: the yes kept for
+        # the call stays for a turn of its opener's, and this card keeps the plain window.
         _defer_key = ""
         perm_meta.pop("outlives_turn", None)
     _late_answer = (
@@ -1008,7 +1009,7 @@ async def _on_permission_prompt(
                     _answered, _ = await asyncio.wait({fut}, timeout=max(0.0, _foreground))
                     # Such a message during the wait: the turn waits the window out.
                     _deferred = not _answered and deferred_approvals.outlives_wait(
-                        slot, turn, event
+                        slot, turn, event, _defer_key
                     )
                     if not _deferred:
                         outcome = await asyncio.wait_for(

@@ -769,6 +769,7 @@ async def steer_into_running_turn(
     # turn": its tool prompts go back to the owner alone. It also ends "this is
     # the Bot's own check-in" (``slot._turn_goal_checkin``). Before the RPC, as below.
     forget_turn_requester(slot)
+    slot._turn_steered = True
     if channel_origin:
         # NARROW the running turn's directive provenance, at admission. The turn's
         # ``_directive_channel_origin`` is its opener's -- False for a
