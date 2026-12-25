@@ -11000,6 +11000,7 @@
         "harness_api_retry_server_error": "Serverfehler",
         "harness_api_retry_cloud_credential_error": "Fehler bei Cloud-Anmeldedaten",
         "harness_api_retry_status": "HTTP {{status}}",
+        "harness_write_limit": "Unter Windows ist {{harness}} zum Schreiben im Projektordner dieses Chats eingerichtet. Ein geschützter Ordner, etwa dein Benutzerordner, wird auch durch deine Genehmigung nicht beschreibbar. Soll eine Datei woanders liegen, verschiebe sie selbst dorthin oder wähle einen anderen Projektordner.",
         "first_event_wait": "Das Modell hat {{seconds}} s lang nach dem Senden der Nachricht nichts zurückgeschickt.",
         "crew_name_undispatchable": "Der Crew-Name dieses Threads kann nicht verwendet werden. Benenne den Bot um oder erstelle ihn neu.",
         "code_channel_worktree_not_ready": "Der Worktree dieses Code-Kanals ist noch nicht bereit. Sende die Nachricht gleich noch einmal.",

@@ -11248,6 +11248,7 @@
         "harness_api_retry_server_error": "error del servidor",
         "harness_api_retry_cloud_credential_error": "error de credenciales de la nube",
         "harness_api_retry_status": "HTTP {{status}}",
+        "harness_write_limit": "En Windows, {{harness}} está configurado para escribir en la carpeta del proyecto de este chat. Aunque lo apruebes, no podrá escribir en una carpeta protegida, como tu carpeta de usuario. Para poner un archivo en otro lugar, muévelo tú mismo o elige otra carpeta del proyecto.",
         "first_event_wait": "El modelo no devolvió nada durante {{seconds}} s después de enviar el mensaje.",
         "crew_name_undispatchable": "No se puede usar el nombre de crew de este hilo. Cambia el nombre del Bot o vuelve a crearlo.",
         "code_channel_worktree_not_ready": "El worktree de este canal de código aún no está listo. Vuelve a enviar el mensaje en un momento.",

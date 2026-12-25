@@ -5009,6 +5009,7 @@
         "harness_api_retry_server_error": "server error",
         "harness_api_retry_cloud_credential_error": "cloud credential error",
         "harness_api_retry_status": "HTTP {{status}}",
+        "harness_write_limit": "On Windows, {{harness}} is set up to write in this chat's project folder. Approving can't make a protected folder, such as your user folder, writable. To put a file elsewhere, move it there yourself or pick another project folder.",
         "first_event_wait": "The model sent nothing back for {{seconds}} s after the message was sent.",
         "crew_name_undispatchable": "This thread's crew name cannot be dispatched. Rename or recreate the bot.",
         "code_channel_worktree_not_ready": "This code channel’s worktree is not ready yet. Send the message again in a moment.",

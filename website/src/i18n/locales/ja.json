@@ -10752,6 +10752,7 @@
         "harness_api_retry_server_error": "サーバーエラー",
         "harness_api_retry_cloud_credential_error": "クラウド認証情報エラー",
         "harness_api_retry_status": "HTTP {{status}}",
+        "harness_write_limit": "Windows では、{{harness}} はこのチャットのプロジェクトフォルダーに書き込むように設定されています。承認しても、ユーザーフォルダーなどの保護されたフォルダーには書き込めません。ファイルを別の場所に置くには、ご自身で移動するか、別のプロジェクトフォルダーを選んでください。",
         "first_event_wait": "メッセージの送信後 {{seconds}} 秒間、モデルから何も返ってきませんでした。",
         "crew_name_undispatchable": "このスレッドのクルー名は使用できません。Bot の名前を変更するか、作り直してください。",
         "code_channel_worktree_not_ready": "このコードチャンネルの worktree はまだ準備できていません。少し待ってからメッセージをもう一度送信してください。",

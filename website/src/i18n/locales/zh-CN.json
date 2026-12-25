@@ -10752,6 +10752,7 @@
         "harness_api_retry_server_error": "服务器错误",
         "harness_api_retry_cloud_credential_error": "云凭证错误",
         "harness_api_retry_status": "HTTP {{status}}",
+        "harness_write_limit": "在 Windows 上，{{harness}} 已设置为写入此聊天的项目文件夹。即使你批准，也无法写入受保护的文件夹，例如你的用户文件夹。要把文件放到其他位置，请自己移动，或选择其他项目文件夹。",
         "first_event_wait": "消息发出后 {{seconds}} 秒内，模型没有返回任何内容。",
         "crew_name_undispatchable": "无法使用此话题的团队名称。请重命名或重新创建该 Bot。",
         "code_channel_worktree_not_ready": "此代码频道的 worktree 尚未就绪。稍后重新发送消息。",

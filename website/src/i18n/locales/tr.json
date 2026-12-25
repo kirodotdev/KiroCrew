@@ -11651,6 +11651,7 @@
         "filter_retry_cancelled_rebound": "İçerik filtresi yeniden denemesi iptal edildi — bu sohbet başka bir oturuma taşındı.",
         "filter_retry_cancelled_stopped": "İçerik filtresi yeniden denemesi iptal edildi — tur durduruldu.",
         "filter_retry_cancelled_superseded": "İçerik filtresi yeniden denemesi iptal edildi — onun yerine daha yeni mesajınız çalıştırılıyor.",
+        "harness_write_limit": "Windows'ta {{harness}}, bu sohbetin proje klasörüne yazacak şekilde ayarlanmıştır. Onaylasanız bile kullanıcı klasörünüz gibi korunan bir klasöre yazılamaz. Bir dosyayı başka bir yere koymak için kendiniz taşıyın veya başka bir proje klasörü seçin.",
         "first_event_wait": "Mesaj gönderildikten sonra model {{seconds}} sn boyunca hiçbir şey döndürmedi.",
         "harness_api_retry": "Claude başarısız bir isteği yeniden deniyor{{reason}}, deneme {{attempt}}/{{max}}.",
         "harness_api_retry_cloud_credential_error": "bulut kimlik bilgisi hatası",

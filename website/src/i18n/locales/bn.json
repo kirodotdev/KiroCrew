@@ -11000,6 +11000,7 @@
         "harness_api_retry_server_error": "সার্ভার ত্রুটি",
         "harness_api_retry_cloud_credential_error": "ক্লাউড ক্রেডেনশিয়াল ত্রুটি",
         "harness_api_retry_status": "HTTP {{status}}",
+        "harness_write_limit": "Windows-এ {{harness}} এই চ্যাটের প্রজেক্ট ফোল্ডারে লেখার জন্য সেট আপ করা। তুমি অনুমোদন করলেও সুরক্ষিত ফোল্ডারে, যেমন তোমার ইউজার ফোল্ডারে, লেখা যাবে না। ফাইল অন্য কোথাও রাখতে চাইলে নিজে সেখানে সরাও বা অন্য প্রজেক্ট ফোল্ডার বেছে নাও।",
         "first_event_wait": "বার্তা পাঠানোর পর {{seconds}} সেকেন্ড ধরে মডেল কিছুই ফেরত পাঠায়নি।",
         "crew_name_undispatchable": "এই থ্রেডের ক্রু নাম ব্যবহার করা যাবে না। Bot-এর নাম বদলাও বা আবার তৈরি করো।",
         "code_channel_worktree_not_ready": "এই কোড চ্যানেলের worktree এখনও তৈরি নয়। একটু পরে বার্তাটি আবার পাঠাও।",

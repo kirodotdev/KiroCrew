@@ -27,6 +27,7 @@ from kiro_crew.dashboard.grant_answers import (
     takes_answers,
     turn_grant,
 )
+from kiro_crew.dashboard.harness_notice_rows import note_write_limit
 from kiro_crew.dashboard.slack_reconnect_wait import (
     APPROVAL_NOTICE,
     slack_reply_client,
@@ -296,13 +297,14 @@ async def _on_permission_prompt(
         perm_meta["tool_input"] = sanitized
     # Flag read-only bash commands for context-aware buttons
     cmd = _extract_bash_command(event.tool_input) if event.is_shell and event.tool_input else ""
+    _reads_only = bool(cmd) and is_read_only_bash(cmd)
     if cmd:
         # Same rule as _on_permission_request's trust-reads branch, so the
         # card never offers a trust-reads grant that would not cover git or a
         # Windows share read.
         perm_meta["is_read_only"] = (
             "1"
-            if is_read_only_bash(cmd)
+            if _reads_only
             and not command_invokes_git(cmd)
             and not await asyncio.to_thread(
                 reads_unfamiliar_share, cmd, project_dir=getattr(event, "session_cwd", "") or ""
@@ -549,6 +551,8 @@ async def _on_permission_prompt(
         # Only a card someone can still answer gets the held notices.
         for _notice in _declined_grant_notices.values():
             slot.append("system", _notice, "msg msg-info")
+        # The command's own verdict: the card's flag is also empty for a git read.
+        await note_write_limit(slot, client, event, state.conversation_log, read_only=_reads_only)
     if (
         # A reconnect took the client this turn mirrors through: wait for it
         # BEFORE the card's future exists, so a turn cancelled in the wait leaves
