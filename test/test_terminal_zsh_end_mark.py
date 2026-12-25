@@ -296,18 +296,12 @@ def test_the_start_file_is_shipped_and_nothing_else():
     assert f"include src/kiro_crew/{rel}" in manifest
 
 
-@pytest.fixture
-def program(tmp_path):
-    """A zsh built to read *tmp_path*'s ``zshenv`` first."""
-    path = tmp_path / "bin-zsh"
-    path.write_bytes(b"\x7fELF\0.zshenv\0" + os.fsencode(tmp_path / "zshenv") + b"\0")
-    return str(path)
-
-
 @pytest.mark.skipif(sys.platform != "darwin", reason="Apple's own zsh")
-def test_apples_own_zsh_gets_the_start_file():
+def test_apples_own_zsh_gets_the_start_file(monkeypatch, tmp_path):
     """Else the marks would be off on every Mac, and the real-zsh tests only skipped."""
-    assert terminal._zsh_start_env("/bin/zsh", "t0k", {})
+    monkeypatch.setattr(terminal, "_PROBE_SECONDS", 60)
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+    assert terminal._zsh_start_env("/bin/zsh", "t0k", env, str(tmp_path))
 
 
 @pytest.mark.parametrize(
@@ -315,51 +309,17 @@ def test_apples_own_zsh_gets_the_start_file():
     [({}, "t0k:0"), ({"ZDOTDIR": ""}, "t0k:1:"), ({"ZDOTDIR": "/a b:c"}, "t0k:1:/a b:c")],
     ids=["unset", "empty", "set"],
 )
-def test_the_users_zdotdir_is_handed_over(program, inherited, want):
-    assert terminal._zsh_start_env(program, "t0k", inherited) == {
+def test_the_users_zdotdir_is_handed_over(monkeypatch, inherited, want):
+    monkeypatch.setattr(terminal, "_moves_zdotdir", lambda *_: False)
+    assert terminal._zsh_start_env(ZSH, "t0k", inherited, "/") == {
         "ZDOTDIR": str(terminal._ZSH_START_DIR),
         "_KIROCREW_ZSH": want,
     }
 
 
-@pytest.mark.parametrize(
-    "name,text,used",
-    [
-        ("zshenv", "# This file is sourced. ZDOTDIR\nexport PATH=/bin:../x\n", True),
-        ("zshenv", "export ZDOTDIR=${ZDOTDIR:-~/.config/zsh}\n", False),
-        ("zshenv", "[ -r /x ] && . /x\n", False),
-        ("zshenv", "  source /x\n", False),
-        ("zshenv", "unsetopt RCS\n", False),
-        ("zshenv", "set -f\n", False),
-        ("zshenv.zwc", "", False),
-    ],
-    ids=[
-        "harmless",
-        "names it",
-        "reads another",
-        "sources another",
-        "no other files",
-        "no others, short",
-        "compiled",
-    ],
-)
-def test_a_system_start_file_that_may_set_zdotdir_is_left_alone(
-    program, tmp_path, name, text, used
-):
-    """It may choose the user's folder only when ``ZDOTDIR`` is not set."""
-    (tmp_path / name).write_text(text, encoding="utf-8")
-    assert bool(terminal._zsh_start_env(program, "t0k", {})) is used
-
-
-@pytest.mark.parametrize("text", [None, b"#!/bin/sh\nexec real-zsh\n", b"\x7fELF\0.zshenv\0"])
-def test_a_program_that_does_not_tell_its_system_start_file_is_left_alone(tmp_path, text):
-    if text is not None:
-        (tmp_path / "zsh").write_bytes(text)
-    assert terminal._zsh_start_env(str(tmp_path / "zsh"), "t0k", {}) == {}
-
-
 @pytest.mark.parametrize("gone", ["folder", "file", "unreadable"])
-def test_without_the_start_file_nothing_is_set(monkeypatch, tmp_path, program, gone):
+def test_without_the_start_file_nothing_is_set(monkeypatch, tmp_path, gone):
+    monkeypatch.setattr(terminal, "_moves_zdotdir", lambda *_: False)
     folder = tmp_path / "zsh"
     if gone != "folder":
         folder.mkdir()
@@ -367,4 +327,4 @@ def test_without_the_start_file_nothing_is_set(monkeypatch, tmp_path, program, g
         (folder / ".zshenv").write_text(":", encoding="utf-8")
         monkeypatch.setattr(os, "access", lambda *_: False)
     monkeypatch.setattr(terminal, "_ZSH_START_DIR", folder)
-    assert terminal._zsh_start_env(program, "t0k", {"ZDOTDIR": "/z"}) == {}
+    assert terminal._zsh_start_env(ZSH, "t0k", {"ZDOTDIR": "/z"}, "/") == {}

@@ -152,8 +152,8 @@ def _bash_ready_env(token: str) -> dict[str, str]:
     }
 
 
-def _mark_ends(shell: str, env: dict[str, str]) -> tuple[str, bytes | None]:
-    """Set up *env* so that the dock's own *shell* marks each command's end. It may read files.
+def _mark_ends(shell: str, env: dict[str, str], cwd: str) -> tuple[str, bytes | None]:
+    """Set up *env* so that the dock's own *shell* marks each command's end. It may start a program.
 
     Returns the tab's token ("" for a shell that marks nothing) and the readiness marker to
     wait for, which only Bash writes.
@@ -162,7 +162,7 @@ def _mark_ends(shell: str, env: dict[str, str]) -> tuple[str, bytes | None]:
     if _is_bash_shell(shell):
         env.update(_bash_ready_env(token))
         return token, f"\x1b]697;KiroCrewReady;{token}\x07".encode("ascii")
-    start = _zsh_start_env(shell, token, env) if is_zsh(shell) else {}
+    start = _zsh_start_env(shell, token, env, cwd) if is_zsh(shell) else {}
     env.update(start)
     return (token if start else ""), None
 

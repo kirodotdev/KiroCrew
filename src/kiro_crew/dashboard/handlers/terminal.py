@@ -794,7 +794,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                         env = _remote_pty_env({"TERM": "xterm-256color", "KIROCREW_TERMINAL": "1"})
                     else:
                         token, ready_marker = await asyncio.get_running_loop().run_in_executor(
-                            discovery_executor(), _mark_ends, shell, env
+                            discovery_executor(), _mark_ends, shell, env, cwd
                         )
 
                     # RLIMIT_PROFILE_NONE: the user's own interactive shell carries no
@@ -1577,7 +1577,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _write_all,
     )
     from kiro_crew.dashboard.handlers.terminal_zsh_prompt import (  # noqa: F401
-        _PROMPT_SP,
+        _PROBE_SECONDS,
         _ZSH_MARK,
         _ZSH_START_DIR,
         _ZSH_TERMINAL,

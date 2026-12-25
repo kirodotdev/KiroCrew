@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF
 
 if TYPE_CHECKING:
@@ -30,12 +32,6 @@ _ZSH_START_DIR = Path(__file__).parent / "zsh_start"
 #: Our start mark (no status, no count) or end mark: (status, id).
 _ZSH_MARK = re.compile(rb"\x1b\]133;(?:C|D;(\d{1,3}));aid=([0-9a-f]{32})\x07")
 
-#: ``PROMPT_SP``: before any hook, zsh writes a ``%`` in standout (``#`` for root), fills the
-#: line up and goes back to its start, so an output with no newline at its end stays.
-_PROMPT_SP = re.compile(
-    rb"(?:\x1b\[[\d;]*m|\x1b\(B|\x0f)+[%#](?:\x1b\[[\d;]*m|\x1b\(B|\x0f)+ +\r *\r"
-)
-
 #: A terminal device in a command's text. For ``>log >/dev/tty`` zsh copies the output with a
 #: helper that it does not wait for, so the last of it can come after the end mark.
 _ZSH_TERMINAL = re.compile(rb"/dev/(?:tty|pts|std|fd)|/proc/")
@@ -45,15 +41,15 @@ def is_zsh(shell: str) -> bool:
     return os.path.basename(shell) == "zsh"
 
 
-def _zsh_start_env(shell: str, token: str, env: Mapping[str, str]) -> dict[str, str]:
-    """What to add to *env* so that zsh reads our start file first. It reads files, so it is
-    not for the event loop. Nothing when our file cannot be read, since zsh would then find
-    none of the user's files either, or when :func:`_moves_zdotdir` says so.
+def _zsh_start_env(shell: str, token: str, env: Mapping[str, str], cwd: str) -> dict[str, str]:
+    """What to add to *env* so that zsh reads our start file first. Not for the event loop.
+    Nothing when our file cannot be read, since zsh would then find none of the user's files
+    either, or when :func:`_moves_zdotdir` says so.
 
     The user's own ``ZDOTDIR`` travels with *token*, as unset is not the same as empty. The
     start file takes both out of the environment before it reads any file of the user's.
     """
-    if not os.access(_ZSH_START_DIR / ".zshenv", os.R_OK) or _moves_zdotdir(shell):
+    if not os.access(_ZSH_START_DIR / ".zshenv", os.R_OK) or _moves_zdotdir(shell, env, cwd):
         return {}
     own = env.get("ZDOTDIR")
     return {
@@ -62,25 +58,35 @@ def _zsh_start_env(shell: str, token: str, env: Mapping[str, str]) -> dict[str, 
     }
 
 
-def _moves_zdotdir(shell: str) -> bool:
-    """Whether the system start file that *shell* reads before ours may choose the user's
-    folder, which it may do only when ``ZDOTDIR`` is not set: it names that, reads another
-    file or none (``unsetopt rcs``), or is compiled. True when it cannot be told.
+#: How long a tab waits for the answer.
+_PROBE_SECONDS = 1.0
 
-    Which file that is was fixed when *shell* was built, and is a plain text in the program.
+
+def _moves_zdotdir(shell: str, env: Mapping[str, str], cwd: str) -> bool:
+    """Whether the system's own start file (``/etc/zshenv``), which *shell* reads before ours,
+    chooses the user's folder. It may do so only when ``ZDOTDIR`` is not set. True when it
+    cannot be told.
+
+    *shell* itself is asked, as the tab starts it: ``-f`` leaves out every file of the user's
+    and still reads the system's, which thus runs once more for each tab. The answer is the
+    exit status, as that file may print.
     """
+    own = env.get("ZDOTDIR")
+    same = '(( ${+ZDOTDIR} == $1 )) && [[ ${ZDOTDIR-} == "$2" ]] && builtin exit 97'
     try:
-        found = re.findall(rb"(?<![^\0])/[^\0]*zshenv(?=\0)", Path(shell).read_bytes())
-        for path in {Path(os.fsdecode(name)) for name in found}:
-            if path.with_name(path.name + ".zwc").exists():
-                return True
-            if path.exists():
-                text = re.sub(rb"(?m)^\s*#.*$", b"", path.read_bytes())
-                if re.search(rb"ZDOTDIR|(?i:rcs)|\b(?:source|eval|set)\b|(?<!\S)\.\s", text):
-                    return True
-    except OSError:
+        done = platform_compat.run_killing_tree_on_timeout(
+            [shell, "-filc", same, "zsh", "0" if own is None else "1", own or ""],
+            env=dict(env),
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            timeout=_PROBE_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
         return True
-    return not found
+    return done.returncode != 97
 
 
 def _zsh_output(sess: _TerminalSession, at: int, said: bytes) -> bytes | None:
@@ -98,7 +104,10 @@ def _zsh_output(sess: _TerminalSession, at: int, said: bytes) -> bytes | None:
     held = bytes(sess.scrollback + said)
     size = at - (last if start is None else start)
     text = held[-size:] if size > 0 else b""
-    fills = list(_PROMPT_SP.finditer(text))
+    # ``PROMPT_SP``: before any hook, zsh writes a ``%`` in standout (``#`` for root), fills the
+    # line up and goes back to its start, so an output with no newline at its end stays.
+    sp = rb"(?:\x1b\[[\d;]*m|\x1b\(B|\x0f)+[%#](?:\x1b\[[\d;]*m|\x1b\(B|\x0f)+ +\r *\r"
+    fills = list(re.finditer(sp, text))
     if not fills or not sess.run_output_accepted:
         return None
     text = text[: fills[-1].start()]
