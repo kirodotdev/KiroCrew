@@ -1412,7 +1412,20 @@ def _deny_pattern_passes(
     # (``curl .* \| sh``) is in no segment's view, so the full input is also matched
     # with its program words unsuffixed, nested shell payloads included, after the raw
     # string.  The narrowings still read the command as written, as Pass 2 does.
-    for whole in (lower, *_submodule("deny_gate_windows")._unsuffixed_whole_views(lower)):
+    # On Windows, unless only a POSIX ``sh`` runs it, each of those is matched once more
+    # with its environment reads spelt as POSIX ones (``env_read_view``), after them:
+    # ``Get-ChildItem Env: | Select-String AWS_SECRET`` spans a separator too.
+    from kiro_crew import platform_compat
+
+    _windows = _submodule("deny_gate_windows")
+    windows = platform_compat.IS_WINDOWS and not posix_shell_only
+    wholes = [lower, *_windows._unsuffixed_whole_views(lower)]
+    if windows:
+        try:
+            wholes += [r for r in map(_windows.env_read_view, wholes) if r not in wholes]
+        except Exception:
+            logger.debug("windows env whole view failed; other views only", exc_info=True)
+    for whole in wholes:
         for pattern, is_regex in all_patterns:
             if _rules._deny_pattern_matches(pattern, whole, is_regex):
                 whole_string_exception_match = _rules._exception_applies(
@@ -1492,6 +1505,18 @@ def _deny_pattern_passes(
     if win_folded != folded:
         extra = [s.strip() for s in _split_segments(win_folded)]
         segments += [s for s in extra if s and s not in segments]
+    # Windows environment reads (``env_read_view``), read on the whole command BEFORE
+    # the split, which would cut a quoted ``'a; $env:X'`` away from its opening quote.
+    # Extra segments only, like the escapes above.
+    if windows:
+        try:
+            env_read = _windows.env_read_view(folded.lower())
+        except Exception:
+            logger.debug("windows env segment view failed; other views only", exc_info=True)
+            env_read = folded.lower()
+        if env_read != folded.lower():
+            extra = [s.strip() for s in _split_segments(env_read)]
+            segments += [s for s in extra if s and s not in segments]
     for seg_raw in segments:
         work.append((seg_raw.lower(), _deny_segment_views(seg_raw)))
     for seg_lower, segment_views in work:
@@ -1533,6 +1558,7 @@ def is_denied_synthesized_target(
     reason_notes: dict[str, str] | None = None,
     segments: bool = False,
     waived: "frozenset[str]" = frozenset(),
+    posix_shell_only: bool = False,
 ) -> str | None:
     """Evaluate a SYNTHESIZED target against the patterns that participate in one.
 
@@ -1592,6 +1618,7 @@ def is_denied_synthesized_target(
         reason_notes: Optional ``{pattern: operator note}`` map, presentation only.
         segments: Also run the per-segment pass (see above).  Default ``False``.
         waived: Refusal keys a person overrode, as on :func:`is_denied`.
+        posix_shell_only: :func:`is_denied`'s, for a ``segments=True`` title.
 
     Returns:
         Denial reason string (mentioning the matched pattern), or ``None`` if allowed.
@@ -1612,6 +1639,7 @@ def is_denied_synthesized_target(
             all_patterns,
             lambda matched: _denied_rules._deny_reason(matched, reason_notes),
             waive=waive,
+            posix_shell_only=posix_shell_only,
         )
     for pattern, is_regex in all_patterns:
         if not _denied_rules._deny_pattern_matches(pattern, lower, is_regex):

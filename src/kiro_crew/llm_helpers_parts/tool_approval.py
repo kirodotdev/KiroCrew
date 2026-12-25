@@ -597,7 +597,11 @@ def tool_input_screen(
             operator_regexes = hooks.operator_denied_regexes()
             if operator_regexes:
                 shown_reason = is_denied_synthesized_target(
-                    normalized, operator_regexes, segments=True, waived=waived
+                    normalized,
+                    operator_regexes,
+                    segments=True,
+                    waived=waived,
+                    posix_shell_only=_posix_shell_only,
                 )
                 if shown_reason:
                     return ("regex", shown_reason, normalized, "always_deny")
