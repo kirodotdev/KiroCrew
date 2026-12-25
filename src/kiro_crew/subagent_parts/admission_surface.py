@@ -984,6 +984,19 @@ def carry_spawn_follows(
             del carried[next(iter(carried))]
 
 
+def keep_queued_senders(manager: Any, agent_id: str) -> None:
+    """Keep who the spawn the gate is admitting now rests on
+    (``deny_override.SPAWN_SENDERS``), none included, unless something is kept for it
+    already: a member nothing is kept for at its drain is one a restart left
+    (:func:`_take_spawn_senders`)."""
+    from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
+
+    carried = manager.__dict__.setdefault("_queued_spawn_senders", {})
+    carried.setdefault(agent_id, SPAWN_SENDERS.get())
+    while len(carried) > _QUEUED_SPAWN_ATTEMPT_LIMIT:
+        del carried[next(iter(carried))]
+
+
 def _take_spawn_follows(self: SubagentManager, agent_id: str, queued: bool) -> bool:
     """``SubagentInfo._deny_follows_chat_mode`` for a member starting now: what was carried
     for a *queued* one, False when nothing was; what the call starting any other says
@@ -1008,7 +1021,8 @@ def _take_spawn_senders(
     a continuation everyone the conversation's earlier runs rested on: it runs their words
     again (``turn_sender.of_conversation``). A queued member this process kept nothing for
     (a restart) rests on words nobody here can name where a teammate may have written in
-    the chat *parent_session_key* (``deny_override.teammate_wrote_in``)."""
+    the chat *parent_session_key*, its spawn tree's root session
+    (``deny_override.teammate_wrote_in``)."""
     from kiro_crew.shared_crew.turn_sender import UNNAMED, merge, of_conversation
 
     if not queued:

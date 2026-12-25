@@ -22,6 +22,7 @@ import pytest
 from teammate_caller import TEAMMATE_INVITE, enable_teammates, publish_teammate
 from test_subagent_queued_visibility import _Req
 from test_teammate_rights_routes import KEY, _request, _spawn, world  # noqa: F401
+from test_trust_yolo_rule_table_children import run_under  # noqa: F401 - fixture
 
 from kiro_crew import subagent_persistence_layout
 from kiro_crew.dashboard import deny_override
@@ -161,7 +162,7 @@ async def test_a_chat_no_person_made_or_wrote_in_keeps_what_main_gives(records, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("make", NO_PERSON_CHATS, ids=NO_PERSON_IDS)
-@pytest.mark.parametrize("how", ["writes", "steers", "turn-of-another-chat"])
+@pytest.mark.parametrize("how", ["writes", "steers", "turn-of-another-chat", "unnamed"])
 async def test_a_teammate_in_a_chat_no_person_made_asks_after_a_restart(records, make, how) -> None:
     chat = make()
     if how == "writes":
@@ -170,6 +171,8 @@ async def test_a_teammate_in_a_chat_no_person_made_asks_after_a_restart(records,
         req = _Req(None)
         publish_teammate(req)
         turn_sender.note_teammate(chat, req)
+    elif how == "unnamed":
+        turn_sender.note_unnamed(chat)  # its list holds nobody named, and still saves it
     else:
         theirs = _chat("dashboard:chat-2", creator=TEAMMATE)
         _wrote(theirs, TEAMMATE)
@@ -474,3 +477,109 @@ async def test_a_workflow_runs_end_reaching_a_chat_is_noted(records, monkeypatch
     _restarted(chat)
     records("r0", parent_session=KEY, conversation_key="")
     assert await _continued(_state(chat)) is (not senders)
+
+
+@pytest.mark.parametrize("teammate", [False, True], ids=["owner-only", "a-teammate-wrote"])
+def test_a_member_queued_in_this_process_rests_on_what_its_spawn_named(teammate) -> None:
+    """Before a restart nothing changes: a queued member that named nobody rests on nobody,
+    whoever wrote in the chat. Only one nothing was kept for, as after a restart, reads the
+    chat's list."""
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    if teammate:
+        _wrote(chat, TEAMMATE)
+    state = _state(chat)
+    with deny_override.spawn_mode(None, False, ()):
+        admission_surface.keep_queued_senders(state.subagents, "q1")
+    take = admission_surface._take_spawn_senders
+    assert take(state.subagents, "q1", True, "", KEY) == ()
+    left = take(state.subagents, "q2", True, "", KEY)
+    assert left == (turn_sender.UNNAMED if teammate else ())
+
+
+def test_the_dashboard_state_names_itself_to_its_sub_agents(tmp_path) -> None:
+    """So a queued run a restart left finds its chat before any spawn carried a row."""
+    from chat_test_helpers import _make_state
+
+    manager = SimpleNamespace()
+    state = _make_state(tmp_path, subagents=manager)
+    assert manager.spawn_dashboard_state is state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["reply", "question", "control"])
+async def test_a_teammates_order_to_a_kiro_workflows_run_is_noted(records, monkeypatch, route):
+    """A step reply, a question's answer or a run control from a teammate notes them in
+    the run's chat before the router sends it."""
+    from kiro_crew.dashboard.handlers import kas_workflows
+    from kiro_crew.kas_workflows import router as router_mod
+
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    state = _state(chat)
+    seen: list[bool] = []
+
+    async def send(*_a, **_k):
+        seen.append(deny_override.teammate_wrote_in_slot(state, chat))
+        return None
+
+    router = SimpleNamespace(
+        slot_of=lambda _w: KEY,
+        _questions={"k1": SimpleNamespace(workflow_id="w1")},
+        reply_to_step=send,
+        answer_question=send,
+        control=send,
+        run_row=lambda _w: {},
+    )
+    monkeypatch.setattr(router_mod, "get_router", lambda: router)
+    monkeypatch.setattr(router_mod, "CONTROL_METHODS", {"pause": "pause"}, raising=False)
+    monkeypatch.setattr(kas_workflows, "_refusal", _no_refusal)
+    monkeypatch.setattr(kas_workflows, "_audit_authorization", lambda *_a: None)
+
+    async def saved(*_a, **_k):
+        return True
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_persistence_parts.save_transaction.save_slot_off_loop", saved
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
+    body = {"text": "go", "answers": {"q": "a"}, "action": "pause"}
+    req = _Req(state, body=body)
+    req.app = {"state": state}
+    req.match_info = {"workflow_id": "w1", "node_id": "n1", "key": "k1", "action": "pause"}
+    publish_teammate(req)
+    handler = {
+        "reply": kas_workflows.api_kas_step_reply,
+        "question": kas_workflows.api_kas_question_answer,
+        "control": kas_workflows.api_kas_run_control,
+    }[route]
+    resp = await handler(req)
+    assert resp.status < 500, resp.text
+    assert seen == [True], "noted before the router sent it"
+    _restarted(chat)
+    records("r0", parent_session=KEY, conversation_key="")
+    assert await _continued(state) is False
+
+
+async def _no_refusal(*_a, **_k):
+    return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("close_subagent_managers", "healthy_host_memory", "ample_host_free_memory")
+async def test_a_hidden_jobs_continuation_asks_and_ends_with_nobody_there(
+    run_under,  # noqa: F811
+) -> None:
+    """Named limit: a hidden job (no chat tab) on Trust, whose sub-agent is continued after
+    a restart, asks. With nobody there the card's window closes and the call is declined,
+    as an unattended job's is on main, and the run goes on: nothing waits forever."""
+    import test_trust_yolo_rule_table_children as harness
+    from test_trust_yolo_rule_table import shell
+
+    run = run_under(harness.CRON, "trust", follows=False)
+    run.info._spawn_senders = turn_sender.UNNAMED
+    run.state._APPROVAL_TIMEOUT = run.state._BACKGROUND_APPROVAL_TIMEOUT_SECS = 0.05
+    settled = await run.call(shell(1, "ls", **harness._ROUTED), answer=None)
+    assert not settled.approved
+    assert len(run.cards) == 1, "it asked once"
+    assert run.state._pending_approvals == {}, "and the card is gone"

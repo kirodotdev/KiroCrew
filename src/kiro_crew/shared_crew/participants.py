@@ -132,11 +132,12 @@ def ordered(slot: Any) -> list[dict[str, Any]]:
 
 
 def metadata_value(slot: Any) -> dict[str, Any] | None:
-    """The ``participants`` value a save writes, or ``None`` to write nothing."""
+    """The ``participants`` value a save writes, or ``None`` to write nothing. A list of
+    dropped people alone is written too: it still counts who wrote."""
     entries = _entries(slot)
-    if not entries:
-        return None
     ids, more = _dropped(slot)
+    if not entries and not ids and not more:
+        return None
     return {"entries": [dict(e) for e in entries], "dropped_ids": list(ids), "dropped_more": more}
 
 

@@ -865,6 +865,10 @@ class _GateMixin(ManagerComponent):
             "_agent_prevalidated": _agent_prevalidated,
             "_preassigned_id": agent_id,
         }
+        if not _from_queue:  # who it rests on, so a restart's leftover is told apart
+            from kiro_crew.subagent_parts.admission_surface import keep_queued_senders
+
+            keep_queued_senders(self._manager, agent_id)
         if _recovering_row:
             # The window's ``recovering`` mark (``WINDOW_ENTRY_RECOVERING``)
             # rides the round-trip like the id: a drained restart survivor
@@ -1802,7 +1806,7 @@ class _GateMixin(ManagerComponent):
         info._taskq_generation = info._taskq_attempt = taskq_generation
         info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
         info._spawn_senders = self._manager._take_spawn_senders(
-            agent_id, _from_queue, conversation_key, parent_session_key
+            agent_id, _from_queue, conversation_key, _root_session_key or parent_session_key
         )
         info._owner_grants_withheld = _owner_grants_withheld
         self._manager._agents[agent_id] = info

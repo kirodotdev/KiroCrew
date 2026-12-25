@@ -141,6 +141,26 @@ def _keeps_its_mode(request: web.Request) -> bool:
     return steer_keeps_following(request, request.app.get("state"))
 
 
+async def _noted(request: web.Request, workflow_id: str = "", slot_key: str = "") -> Any:
+    """Note the teammate behind *request* in the chat run *workflow_id* (or the chat
+    *slot_key*) belongs to, before their words or orders reach the run
+    (``deny_override.note_asking``): what comes through a restart from that chat then
+    asks. ``None``, or the refusal to send when the chat could not be saved."""
+    from kiro_crew.dashboard import deny_override
+
+    if not slot_key and workflow_id:
+        from kiro_crew.kas_workflows.router import get_router
+
+        try:
+            slot_key = get_router().slot_of(workflow_id) or ""
+        except Exception:  # noqa: BLE001 -- no chat: what comes through a restart asks
+            slot_key = ""
+    state = request.app.get("state")
+    if await deny_override.note_asking(state, request, "", slot_key):
+        return None
+    return deny_override.note_refused()
+
+
 def _router_error(exc: Exception) -> web.Response:
     from kiro_crew.kas_workflows.router import KasWorkflowError
 
@@ -1213,6 +1233,9 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
             # teardown keeps the record of the run's parent; set before it goes out.
             mark_holds_engine_state(provider)
             owners = _keeps_its_mode(request)
+            not_noted = await _noted(request, slot_key=slot.key)
+            if not_noted is not None:
+                return not_noted
             row = await router.start_in_session(*binding, launch, owners=owners)
         except Exception as exc:  # noqa: BLE001
             return _router_error(exc)
@@ -1309,6 +1332,9 @@ async def api_kas_run_control(request: web.Request) -> web.Response:
     reason = body.get("reason") if isinstance(body.get("reason"), str) else None
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
+    not_noted = await _noted(request, workflow_id)
+    if not_noted is not None:
+        return not_noted
     try:
         await router.control(workflow_id, action, reason, owners=_keeps_its_mode(request))
     except Exception as exc:  # noqa: BLE001
@@ -1336,6 +1362,9 @@ async def api_kas_step_reply(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import StepNotStarted, get_router
 
     workflow_id = request.match_info["workflow_id"]
+    not_noted = await _noted(request, workflow_id)
+    if not_noted is not None:
+        return not_noted
     try:
         await get_router().reply_to_step(
             workflow_id,
@@ -1482,6 +1511,9 @@ async def api_kas_run_retry(request: web.Request) -> web.Response:
 
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
+    not_noted = await _noted(request, workflow_id)
+    if not_noted is not None:
+        return not_noted
     try:
         retried = await router.retry(
             workflow_id, raw_node, _body_path(body), owners=_keeps_its_mode(request)
@@ -1505,6 +1537,9 @@ async def api_kas_run_restart(request: web.Request) -> web.Response:
 
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
+    not_noted = await _noted(request, workflow_id)
+    if not_noted is not None:
+        return not_noted
     try:
         await router.restart(workflow_id, owners=_keeps_its_mode(request))
     except Exception as exc:  # noqa: BLE001
@@ -1540,6 +1575,9 @@ async def api_kas_step_grant(request: web.Request) -> web.Response:
 
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
+    not_noted = await _noted(request, workflow_id)
+    if not_noted is not None:
+        return not_noted
     try:
         await router.grant(
             workflow_id,
@@ -1572,6 +1610,9 @@ async def api_kas_step_complete(request: web.Request) -> web.Response:
 
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
+    not_noted = await _noted(request, workflow_id)
+    if not_noted is not None:
+        return not_noted
     try:
         message = await router.end_step(
             workflow_id,
@@ -1651,6 +1692,10 @@ async def api_kas_question_answer(request: web.Request) -> web.Response:
         return _error("answers must map a question id to its answer", "invalid_answers", 400)
     from kiro_crew.kas_workflows.router import get_router
 
+    asked = get_router()._questions.get(request.match_info["key"])
+    not_noted = await _noted(request, getattr(asked, "workflow_id", "") or "")
+    if not_noted is not None:
+        return not_noted
     try:
         await get_router().answer_question(
             request.match_info["key"], answers, dismiss=dismiss, owners=_keeps_its_mode(request)

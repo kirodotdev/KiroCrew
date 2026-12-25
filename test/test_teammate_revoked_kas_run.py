@@ -375,6 +375,7 @@ def test_a_revoke_ends_the_mode_of_a_running_sub_agent_its_teammate_started(stat
 
 def test_a_queued_sub_agent_keeps_the_teammates_it_was_spawned_for(tmp_path) -> None:
     from kiro_crew.dashboard import deny_override
+    from kiro_crew.shared_crew.turn_sender import UNNAMED
     from kiro_crew.subagent_parts import admission_surface
 
     manager = type("M", (), {})()
@@ -382,5 +383,6 @@ def test_a_queued_sub_agent_keeps_the_teammates_it_was_spawned_for(tmp_path) -> 
     with deny_override.spawn_mode(None, True, WHO):
         admission_surface.carry_spawn_follows(manager, "q1", None)
     assert admission_surface._take_spawn_follows(manager, "q1", True) is True
-    assert admission_surface._take_spawn_senders(manager, "q1", True, "", []) == WHO
-    assert admission_surface._take_spawn_senders(manager, "q1", True, "", []) == ()
+    assert admission_surface._take_spawn_senders(manager, "q1", True, "", "") == WHO
+    # Taken once: a second drain finds nothing kept, as after a restart, and no chat.
+    assert admission_surface._take_spawn_senders(manager, "q1", True, "", "") == UNNAMED
