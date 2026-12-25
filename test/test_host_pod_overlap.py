@@ -182,6 +182,8 @@ def _starts(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     monkeypatch.setattr(job_mod, "unit_active", lambda name: False)
     monkeypatch.setattr(job_mod, "reset_job", lambda *a: None)
     monkeypatch.setattr(job_mod, "kirocrew", lambda: "/bin/kirocrew")
+    # The host has a pod driver, whatever this runner has installed.
+    monkeypatch.setattr(job_mod, "installed_kirocrew", lambda: "/bin/kirocrew")
 
     def _launch(unit: str, name: str, max_secs: int, body: list) -> None:
         launched.append(body)
