@@ -58,6 +58,7 @@ def _call(meta=None) -> dict:
 async def test_a_call_carries_the_key_the_edition_sets_for_its_session(monkeypatch) -> None:
     seen = _install(monkeypatch, _per_session)
     backend = _make_backend()
+    backend.launch_hash = "spawned"
     a = CallerContext(session_key="dashboard:a", session_type="dashboard")
     b = CallerContext(session_key="dashboard:b", session_type="dashboard")
     await backend.forward_from_stub("s1", _call(), caller=a)
@@ -65,9 +66,64 @@ async def test_a_call_carries_the_key_the_edition_sets_for_its_session(monkeypat
     frames = _frames(backend)
     assert [f["params"]["_meta"][KEY] for f in frames] == ["rcv-a", "rcv-b"]
     assert frames[0]["params"]["arguments"] == {"path": "/x"}
-    # The hook also gets the receiving backend's launch identity (its pool key's hash),
-    # so an edition binds a value to its own server, not to any server of that name.
-    assert seen == [("example-mcp", "dashboard:a", "cah"), ("example-mcp", "dashboard:b", "cah")]
+    # The hook also gets the launch this process was spawned from, not the one the
+    # stub asked for, so an edition binds a value to its own server's process.
+    assert backend.pool_key.command_args_hash != "spawned"
+    assert seen == [
+        ("example-mcp", "dashboard:a", "spawned"),
+        ("example-mcp", "dashboard:b", "spawned"),
+    ]
+
+
+def test_the_launch_hash_is_the_mapping_the_daemon_spawned(monkeypatch) -> None:
+    """A stub asking for launch A, with no mapping keyed by A, is served by the bare
+    name's mapping B; the backend's launch identity is B's, never A's."""
+    import dataclasses
+
+    from mcp_gateway_backend_coverage_helpers import _pool_key
+
+    from kiro_crew.mcp_gateway.daemon.launch import approved_launch_hash
+    from kiro_crew.mcp_gateway.hashing import hash_command
+
+    key = dataclasses.replace(_pool_key(), command_args_hash=hash_command("a-mcp", []))
+    name = "KIROCREW_MCP_TARGET_EXAMPLE_MCP"
+    monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(name + "__" + key.command_args_hash, raising=False)
+    assert approved_launch_hash(key) == ""
+    monkeypatch.setenv(name, "b-mcp --stdio")
+    assert approved_launch_hash(key) == hash_command("b-mcp", ["--stdio"])
+    monkeypatch.setenv(name + "__" + key.command_args_hash, "a-mcp")
+    assert approved_launch_hash(key) == key.command_args_hash
+    monkeypatch.setenv(name + "__" + key.command_args_hash, "a-mcp 'unclosed")
+    assert approved_launch_hash(key) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_lost_eligibility_during_the_lookup_is_never_written(
+    monkeypatch,
+) -> None:
+    """The caller's routing check (an owner-port change) is asked again after the
+    lookup's await; a backend that failed it refuses the call unsent, for a retry."""
+    from kiro_crew.mcp_gateway import backend_caller_scope
+
+    backend = _make_backend()
+    moved = []
+
+    def hook(self, server, session_key, command_args_hash):
+        moved.append(True)
+        return {KEY: "rcv-a"}
+
+    monkeypatch.setattr(DefaultMcpToolingProvider, "mcp_call_meta", hook, raising=False)
+    a = CallerContext(session_key="dashboard:a", session_type="dashboard")
+    with pytest.raises(Exception) as caught:
+        await backend.forward_from_stub(
+            "s1", _call(), caller=a, eligible=lambda: "port moved" if moved else ""
+        )
+    assert backend_caller_scope.never_sent(caught.value)
+    assert "port moved" in str(caught.value)
+    assert _frames(backend) == [] and backend._pending_requests == {}
+    await backend.forward_from_stub("s1", _call(), caller=a, eligible=lambda: "")
+    assert _frames(backend)[0]["params"]["_meta"][KEY] == "rcv-a"
 
 
 @pytest.mark.asyncio

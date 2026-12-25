@@ -315,6 +315,7 @@ from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _target_unknown_reason,
     _TargetUnknown,
     agent_socket_resolver,
+    approved_launch_hash,
     bind_control_plane_to_owner,
     bound_to_owner_port,
     env_target_resolver,
@@ -1704,6 +1705,7 @@ async def _acquire_backend(
         # gateway answers them (``backend_caller_scope``).
         _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
+        backend.launch_hash = approved_launch_hash(pool_key)
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().

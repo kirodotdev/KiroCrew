@@ -168,6 +168,11 @@ class Backend:
     # announces a different port, the pool retires a backend whose value differs
     # and never hands it out again (``launch.bound_to_owner_port``).
     owner_port: int = 0
+    # ``hash_command`` of the approved launch this process was spawned from
+    # (``launch.approved_launch_hash``): the stub's ``pool_key.command_args_hash``
+    # names the launch it asked for, which a name-only target mapping may serve
+    # with another. Empty when the gateway cannot name it (a custom resolver).
+    launch_hash: str = ""
     _shutdown_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # --- Sharing boundary state (Milestone 2) -------------------------------
     # Each attached stub appears in ``_stub_inboxes`` keyed by stub_uuid; the

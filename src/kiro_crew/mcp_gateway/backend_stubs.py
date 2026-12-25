@@ -320,6 +320,7 @@ async def forward_from_stub(
     caller: Optional[CallerContext] = None,
     tenant_nonce: str = "",
     admitted: Optional[Callable[[], bool]] = None,
+    eligible: Optional[Callable[[], str]] = None,
 ) -> None:
     """Forward one JSON-RPC message from ``stub_uuid`` to the backend.
 
@@ -349,6 +350,11 @@ async def forward_from_stub(
     :class:`~kiro_crew.mcp_gateway.backend_wire.ForwardWithdrawn` with nothing
     written and the request's pending entry dropped. Every other method, the
     subscription lease paths above included, ignores it.
+
+    ``eligible`` is the caller's own routing check (why this backend may no longer
+    take a new frame, or ``""``), asked again after the edition's call-meta lookup:
+    the caller ran it before this forward, and the lookup awaits. A reason raises
+    the same never-sent refusal as a backend that went away.
     """
     from kiro_crew.mcp_gateway import (
         backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
@@ -382,17 +388,24 @@ async def forward_from_stub(
             return
 
     # The edition's call meta is looked up HERE, before the call is registered as
-    # pending, so no await sits between that registration and the write; a backend
-    # that went away meanwhile refuses the call the same way as above.
+    # pending, so no await sits between that registration and the write. Every
+    # routing decision taken before the lookup is taken again after it: a backend
+    # that went away, was retired, or lost the caller's eligibility meanwhile refuses
+    # the call unsent, so the connection retries it on the replacement. The hook is
+    # given the launch this process was spawned from (``Backend.launch_hash``), not
+    # the one the stub asked for: a name-only mapping can serve another launch.
     call_meta: Any = None
     if method == "tools/call":
         call_meta = await _edition_call_meta(
             self.pool_key.server_name,
             caller.session_key if caller is not None else "",
-            self.pool_key.command_args_hash,
+            self.launch_hash,
         )
         if self._gone_broadcast:
             raise _scope_hooks.gone_before_send(self._dead_reason or "backend is not alive")
+        refused = _scope_hooks.refusal(self, stub_uuid, msg) or (eligible() if eligible else "")
+        if refused:
+            raise _scope_hooks.gone_before_send(refused)
 
     if method == "initialize":
         await self._handle_initialize(stub_uuid, msg)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import time
 from collections import deque
@@ -291,6 +292,13 @@ async def _attest_control_plane(
 def _admission(conn: _StubConn, backend: Optional[Backend]) -> Callable[[], bool]:
     """The write-time check a forward hands *backend* (``forward_from_stub(admitted=...)``)."""
     return lambda: not _barred(conn, backend)
+
+
+def _owner_port_refusal(backend: Backend) -> str:
+    """Why *backend* may no longer take a frame under the owner port, or ``""``."""
+    if bound_to_owner_port(backend):
+        return ""
+    return f"bound to owner port {backend.owner_port}, which is now {facade._OWNER_PORT}"
 
 
 def _drop_if_confined(conn: _StubConn, backend: Optional[Backend]) -> bool:
@@ -1019,18 +1027,17 @@ async def _handle_connection(
                     restart_for_agent = False
                     agent_rebind_initialize = msg.get("method") == "initialize"
                     raise BackendGone("its declaring agent was bound after it started")
-                if not bound_to_owner_port(backend):
+                stale_port = _owner_port_refusal(backend)
+                if stale_port:
                     # The owner announced a new port after this connection
                     # attached (``control._apply_owner_port``). The pool hands
                     # this backend to no one else, but this connection still
                     # holds it, and it dials the old port. Replaced through the
                     # respawn below BEFORE the forward, so neither this frame
                     # nor the caller block it would carry reaches a process
-                    # bound to a port that another process can now bind.
-                    raise _scope_hooks.gone_before_send(
-                        f"bound to owner port {backend.owner_port}, "
-                        f"which is now {facade._OWNER_PORT}"
-                    )
+                    # bound to a port that another process can now bind. The
+                    # forward asks again after its own awaits (``eligible``).
+                    raise _scope_hooks.gone_before_send(stale_port)
                 if _drop_if_confined(conn, backend):
                     return
                 if _should_leave_unshareable(backend, stub_uuid, msg):
@@ -1051,6 +1058,7 @@ async def _handle_connection(
                     caller=forward_caller,
                     tenant_nonce=conn.tenant_nonce,
                     admitted=_admission(conn, backend),
+                    eligible=functools.partial(_owner_port_refusal, backend),
                 )
             except ForwardWithdrawn:
                 # Never written: confinement landed while the call waited.
@@ -1150,6 +1158,7 @@ async def _handle_connection(
                             caller=forward_caller,
                             tenant_nonce=conn.tenant_nonce,
                             admitted=_admission(conn, replacement),
+                            eligible=functools.partial(_owner_port_refusal, replacement),
                         )
                     except ForwardWithdrawn:
                         _drop_if_confined(conn, replacement)
@@ -1181,6 +1190,7 @@ async def _handle_connection(
                             caller=_caller_for_backend(replacement, caller, conn),
                             tenant_nonce=conn.tenant_nonce,
                             admitted=_admission(conn, replacement),
+                            eligible=functools.partial(_owner_port_refusal, replacement),
                         )
                     except ForwardWithdrawn:
                         _drop_if_confined(conn, replacement)

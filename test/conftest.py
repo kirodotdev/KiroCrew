@@ -305,7 +305,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _ledger_create_ignores_live_memory,
     _no_boot_heap_freeze,
     _no_boot_sandbox_sweep,
-    _no_call_meta_provider_kept,
     _no_carried_auto_update_effect,
     _no_host_posture_published,
     _no_inherited_git_proxy_env,
@@ -346,6 +345,11 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _shut_down_shared_pools_in_session,
     _small_default_host,
     forget_home_bound_caches,
+)
+
+# Per-test resets of process-global kiro_crew.mcp_gateway state.
+from conftest_resets_mcp_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_call_meta_provider_kept,
 )
 
 # Per-test resets of process-global kiro_crew.acp state.
