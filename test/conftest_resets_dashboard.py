@@ -243,6 +243,8 @@ _CLEARED_IN_PLACE = {
     _DASH + "handlers.usage_outcome": ("_memo",),
     _DASH + "handlers.artifacts_parts.remote_artifacts": ("_remote_comment_cache",),
     _DASH + "handlers.knowledge_sync": ("_LIVE_SYNC_CLAIMS",),
+    # Each loop's latest Sources estimate task, which holds that test's loop.
+    _DASH + "handlers.knowledge_sources": ("_running_estimates",),
     _DASH + "state_parts.status_payload": ("_BUNDLE_ID_CACHE",),
     _DASH + "terminal_commands": ("_cache",),
     _DASH + "warm_task_brief_inputs": ("_live_cache",),

@@ -324,7 +324,7 @@ async def test_a_held_steer_dropped_at_turn_end_emits_no_span(spans, monkeypatch
     turn = turns.start_turn(_source(client._session_id))
     try:
         assert await client.steer("private held steer") is True
-        assert client._steers_held == [(1, "private held steer")]
+        assert client._steers_held == [(1, "private held steer", "user")]
         assert client._release_accepted_steers(1, "end_turn", None) == []
         await client._send_held_steers()
         assert client._steers_held == []

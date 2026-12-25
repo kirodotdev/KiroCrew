@@ -14,6 +14,7 @@ The store transaction around them -- lock, reload, save -- is the service's.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import time
 import uuid
@@ -60,8 +61,9 @@ def resolve_project_path(raw: str) -> str:
     through the chat folder's own project-directory validator
     (``_validate_project_dir``: absolute or ``~``, ``realpath``, no
     ``canonical_path_refusal``, an existing directory), so the two fences cannot
-    drift. A UNC-shaped path, raw or resolved, is refused before and after it,
-    so a share is never probed. Raises ``ValueError`` naming the rule. Called on
+    drift. A UNC-shaped path is refused after it, and on Windows also before
+    it, so a share is never probed; elsewhere a raw ``//`` names no host.
+    Raises ``ValueError`` naming the rule. Called on
     every write AND at every fire, so a directory that was removed, or that a
     symlink now points somewhere sensitive, fails the run loudly instead of
     running it with no project rules.
@@ -73,7 +75,7 @@ def resolve_project_path(raw: str) -> str:
         return ""
     if not isinstance(raw, str):
         raise ValueError("project_path must be a string")
-    if is_unc_shape(raw):
+    if os.name == "nt" and is_unc_shape(raw):
         raise ValueError("project_path must be a local directory, not a network share")
     resolved, err = _validate_project_dir(raw)
     if err:
@@ -1065,11 +1067,13 @@ def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
 
     async def _approve(event: Any) -> bool:
         from kiro_crew.mate_held_rules import current_held
-        from kiro_crew.person_ask import held_past_trust
+        from kiro_crew.person_ask import answered_by_mode, held_past_trust
 
-        # A call under a Bot limit held for a person always goes to the person; a
-        # plan approval held for nothing else is approved as any other call.
+        # A call under a Bot limit held for a person always goes to the person; a plan
+        # approval and a first AWS use, held for nothing else, are approved as any other
+        # call is.
         if still() and not held_past_trust(current_held()):
+            answered_by_mode(event, "trust")
             return True
         return bool(await fallback(event))
 

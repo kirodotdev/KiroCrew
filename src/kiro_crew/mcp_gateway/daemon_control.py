@@ -159,11 +159,14 @@ def _ping_detailed(socket_path: Path) -> tuple[str, Optional[dict[str, Any]]]:
         return PROBE_INVALID_CONTEXT, None
 
 
-def _refused_outcome() -> str:
-    # transport.connect raises ConnectionRefusedError on Windows when the pipe's
-    # server principal is not our own; on POSIX it is ECONNREFUSED on a socket
-    # file with no listener, which is absence.
-    return PROBE_REFUSED_PRINCIPAL if platform_compat.IS_WINDOWS else PROBE_ABSENT
+def _refused_outcome(exc: ConnectionRefusedError) -> str:
+    # transport.connect raises ServerPrincipalRefused on every platform when the
+    # listener is not confirmed as our own. On POSIX any other refusal is
+    # ECONNREFUSED on a socket file with no listener, which is absence; a pipe
+    # connect on Windows refuses only on the principal.
+    if isinstance(exc, transport.ServerPrincipalRefused) or platform_compat.IS_WINDOWS:
+        return PROBE_REFUSED_PRINCIPAL
+    return PROBE_ABSENT
 
 
 async def _ping_async(socket_path: Path) -> tuple[str, Optional[dict[str, Any]]]:
@@ -182,8 +185,8 @@ async def _ping_async(socket_path: Path) -> tuple[str, Optional[dict[str, Any]]]
         return PROBE_CONNECT_TIMEOUT, None
     except FileNotFoundError:
         return PROBE_ABSENT, None
-    except ConnectionRefusedError:
-        return _refused_outcome(), None
+    except ConnectionRefusedError as exc:
+        return _refused_outcome(exc), None
     except OSError:
         return PROBE_CONNECT_ERROR, None
     try:
@@ -250,8 +253,8 @@ async def _recycle_async(socket_path: Path, server: str) -> RecycleResult:
         return RecycleResult(PROBE_CONNECT_TIMEOUT)
     except FileNotFoundError:
         return RecycleResult(PROBE_ABSENT)
-    except ConnectionRefusedError:
-        return RecycleResult(_refused_outcome())
+    except ConnectionRefusedError as exc:
+        return RecycleResult(_refused_outcome(exc))
     except OSError:
         return RecycleResult(PROBE_CONNECT_ERROR)
     try:

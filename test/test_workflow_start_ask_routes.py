@@ -50,7 +50,9 @@ def _manager(*, policy: str = "", yolo: bool = False, auto_spawn: bool = False, 
 
 
 def _state(mode: str = "interactive", manager=None, **extra):
-    return SimpleNamespace(gateway_approval_mode=mode, subagents=manager, **extra)
+    return SimpleNamespace(
+        gateway_approval_mode=mode, subagents=manager, is_yolo_active=lambda: False, **extra
+    )
 
 
 # --- the launch routes ----------------------------------------------------------

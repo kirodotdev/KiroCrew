@@ -135,6 +135,19 @@ class TestCronPreviewError:
         assert "Error" in out
         assert "ValueError" in out
 
+    def test_a_muted_that_is_not_a_bool_fails_the_preview_as_it_fails_a_run(
+        self, tmp_path: Path, capsys
+    ):
+        p = _write_script(
+            tmp_path, "s.py",
+            "def run(ctx): ctx.open_session('Quiet', muted='true')\n")
+        with _patch_resolve(tmp_path):
+            with pytest.raises(SystemExit):
+                _cron_preview(_make_args(f"{p}:run"))
+        out = capsys.readouterr().out
+        assert "TypeError" in out, out
+        assert "[open_session suppressed]" not in out, out
+
 
 class TestCronPreviewEndsTheProcess:
     """A script that ends the process previews as the failed run a scheduled run makes of it.

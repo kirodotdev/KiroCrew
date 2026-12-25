@@ -69,6 +69,22 @@ def withheld_credentials_notice(
     )
 
 
+def names_withheld_server(
+    withheld: WithheldOut,
+    *,
+    own_registry: bool = True,
+    from_file: Set[str] = frozenset(),
+) -> bool:
+    """Whether :func:`withheld_credentials_notice` names a server that does not run or
+    lost settings, not only ones KAS starts itself. Same arguments."""
+    held = {
+        name: entry
+        for name, entry in withheld.items()
+        if not (name in from_file and NOT_RUN_REGISTRY in entry[1])
+    }
+    return bool(withheld_credentials_notice(held, own_registry=own_registry))
+
+
 def _share_notice(withheld: WithheldOut) -> str:
     """The one line naming servers that turning on Share would fix, or ``""``."""
     from kiro_crew.agent import crew_owned_mcp_servers
@@ -213,8 +229,9 @@ def started_without_own_notice(failures: Mapping[str, str], shown: str = "") -> 
             "⚠ Kiro could not read your organization's MCP settings, so this session "
             "started without Kiro Crew's own servers:\n"
             + "\n".join(f"• {_server_label(n)}" for n in unread)
-            + "\nStart a new session to try again. If it happens again, sign out of Kiro "
-            "and sign in again, or ask your organization's admin to check its MCP settings."
+            + "\nCheck that this machine is online and that your Kiro sign-in or API key "
+            "still works, then start a new session. If it happens again, ask your "
+            "organization's admin to check its MCP settings."
         )
     if dropped and _REGISTRY_MODE_HEAD in shown:
         # *shown* already opens with the mode and ends with the way out of it.

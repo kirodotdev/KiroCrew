@@ -18,10 +18,10 @@ This module gives the job that grant with two reads:
   auto-approves only when the stored mode is ``trust``, the fire runs on that
   same Bot's worker, AND the Bot's live Profile mode is still ``trust`` under
   policy. So the job is never above the mode its creator held, and lowering the
-  Bot's Profile lowers the job at its next request. The grant covers the turn's
-  own tool calls only: the session's stored policy and the mode a ``spawn_run``
-  child inherits stay the job's own, so no child keeps a grant the Profile
-  change cannot reach.
+  Bot's Profile lowers the job at its next request. The session's stored policy
+  stays the job's own; what the run starts (a ``spawn_run`` child, a workflow)
+  reads the grant through ``run_mode`` on each request, so the Profile change
+  reaches it too.
 
 The job's own Approval field stays the owner's switch, which no tool can turn on.
 The mode carried here is the Bot's Profile Permissions, which only the owner sets.

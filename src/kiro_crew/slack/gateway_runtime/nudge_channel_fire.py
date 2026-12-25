@@ -190,12 +190,16 @@ async def _fire_slack_inner_nudge(
     key = loop.slot_key
     if self.sessions is None or self.slack is None:
         return _delivery_result(wake_message, MonitorDispatchResult.BUSY)
-    if wake_message is not None and not await channel_inbound_permitted("slack"):
+    if not await channel_inbound_permitted("slack"):
+        # Every tick, plain or structured: a ``channels`` deny added after Slack
+        # connected stops unattended turns as it stops real messages. The loop is
+        # kept, so the next tick after the deny is lifted runs again.
         logger.warning(
-            "AutoNudge: Slack inbound policy denied structured wake for loop %s",
+            "AutoNudge: Slack inbound policy denied %s for loop %s",
+            "structured wake" if wake_message is not None else "nudge tick",
             loop.id,
         )
-        return MonitorDispatchResult.UNAVAILABLE
+        return _delivery_result(wake_message, MonitorDispatchResult.UNAVAILABLE)
     if self.sessions.is_busy(key):
         logger.info("AutoNudge skip: slack session %s busy (loop %s)", key, loop.id)
         return _delivery_result(wake_message, MonitorDispatchResult.BUSY)

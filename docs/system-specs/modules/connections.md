@@ -1736,7 +1736,8 @@ call's arguments arrive only after the answer, so no approval can bind them.
 codex, copilot, pi and strands are bridged too. Their child runs under a credential
 mask that withholds `kas-mcp-launch`, so bridge snapshots live in their own leaf,
 `crew-oauth-bridge` (slug, port, per-bridge token; no vendor credential), which that
-child may read. codex's `{server, tool, arguments}` raw input is unwrapped, and the
+child may read. A wrong bridge token, one that is not valid UTF-8 included, is an
+audited 403 `bridge_unregistered`. codex's `{server, tool, arguments}` raw input is unwrapped, and the
 proxy strips `annotations` from `tools/list` so a `readOnlyHint` tool still asks.
 On every harness the proxy also leaves the MCP Apps extension
 (`io.modelcontextprotocol/ui`) out of the `initialize` it forwards
@@ -1767,7 +1768,11 @@ Cloud project. The account is the id_token `sub` (Google's consent adds `openid`
 stored as the pair's `account`; the issuing client id is stored with each pair and
 compared by its leading project number. Google's revoke ends the whole grant
 across that project's clients, so that card deletes only its own entry and the
-last such Google card to disconnect revokes.
+last such Google card to disconnect revokes. GitHub and Asana revoke as a client,
+so their revoke is sent only when the pair's stored issuing client is the one
+configured now. After the OAuth App is replaced, Disconnect deletes the old pair,
+sends nothing and answers `revoked: false`; the owner ends the old grant at the vendor.
+A pair stored without its client is revoked with the client configured now.
 
 Slack is a confidential client like the others (`auth.confidential` true): the
 code swap and refresh post `client_id`, `client_secret` and the PKCE verifier
@@ -1888,8 +1893,20 @@ or the entry's `dcr_client_name`) once per card in the vault entry
 `CONNECTIONS_<SLUG>_OAUTH_CLIENT`, with the token auth method the AS lists
 (`none` first), and registers again when the redirect or issuer differs, the
 secret has expired, the entry does not decrypt (a vault key that opens no entry
-raises instead, and nothing is written), or after `invalid_client` (the card then
-asks to reconnect).
+raises instead, and nothing is written), after `invalid_client` (the card then
+asks to reconnect), or when a sign-in opened with the stored client got no answer
+on its callback in this gateway run (`crew_oauth_dcr.sign_in_opened`: one mark per
+key, for the stored client only, set once the mint row shows the link, cleared by
+any answer for that sign-in's `state` (`sign_in_answered`; the answer of a staged
+or owner-supplied client clears nothing, even under the same id) or when the
+client is replaced). A server that refuses the client's redirect shows its own
+error page and never calls back, so the next Connect registers a new client
+instead of failing the same way. That client is staged (`Plan.staged`), on a card
+as on an owner-added server: the stored client and the pair it issued stay until
+the new client's code swap succeeds, which writes both in one vault write
+(`keep_client`). When the server refuses that new registration (a 429, for
+example) and the stored client is still usable, the Connect reuses the stored
+client.
 Every authorize, token and refresh call sends `resource`; `offline_access` is
 asked for when listed; the callback's `iss` is checked (one that does not parse
 is a mismatch). A pre-registered provider's callback `iss` is checked the same way when its

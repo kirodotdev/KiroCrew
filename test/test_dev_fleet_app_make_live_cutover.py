@@ -55,6 +55,25 @@ def test_sd_value_rejects_control_char_paths():
 
 
 @_POSIX_ONLY
+def test_dropin_working_directory_is_written_unquoted():
+    """systemd reads ``WorkingDirectory=`` to the end of the line and never
+    unquotes it, so a path with a space is written bare, as ``service install``
+    writes it; ``%`` still doubles."""
+    wt = Path("/srv/my wt/100%")
+    content = cutover_mod._dropin_content(wt, wt / ".venv" / "bin" / "kirocrew")
+    assert "WorkingDirectory=/srv/my wt/100%%" in content.splitlines()
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("bad", ["/srv/wt ", "/srv/ wt/ ", "/srv/wt\\", "/srv/w\nt"])
+def test_dropin_refuses_a_working_directory_systemd_cannot_read_bare(bad):
+    """systemd strips a line's outer spaces and joins a trailing backslash to the
+    next line, so such a path cannot be written bare and is refused."""
+    with pytest.raises(cutover_mod._UnsafeUnitValue):
+        cutover_mod._dropin_content(Path(bad), Path("/srv/wt/.venv/bin/kirocrew"))
+
+
+@_POSIX_ONLY
 def test_dropin_path_keeps_the_gateway_path_after_the_venv(monkeypatch):
     """The drop-in PATH is the target venv, then the gateway's own PATH, then the
     fixed bin dirs, each once. A relative, empty or control-character entry is left

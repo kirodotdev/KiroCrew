@@ -9,8 +9,9 @@ in the vault.
 Gates, in order: app tokens are refused; only the owner reads or writes; a write
 must come from the machine running the gateway, as every channel settings panel's
 save does (a remote or tunnelled session cannot plant a chat app token); the
-``member`` named must be the one Bot the slug belongs to. A read never returns a
-token. A change is applied to the running host at once
+``member`` named must be the one Bot the slug belongs to; a new connection is refused
+for a Bot whose chat runs on a harness that cannot mount the connection's tools
+(``bot_grant.chat_harness_without_tools``). A read never returns a token. A change is applied to the running host at once
 (``channel_host.boot.apply_config``): only the server of a changed entry restarts.
 While no host runs (the switch was off at the gateway's start) a change waits for
 a gateway restart, and the read says per connection whether it still waits.
@@ -97,14 +98,23 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         STATE_DIRNAME,
         config_applied,
         config_denied,
+        config_shared,
         host_running,
+        server_listening,
     )
     from kiro_crew.config.paths import data_home
     from kiro_crew.dashboard.slack_shared_access import bot_sender_views
 
     servers = getattr(getattr(cfg, "channel_servers", None), "servers", {}) or {}
     connections = bot_channels.connections_for(
-        servers, bot, slug, data_home() / STATE_DIRNAME, config_applied(), config_denied()
+        servers,
+        bot,
+        slug,
+        data_home() / STATE_DIRNAME,
+        config_applied(),
+        config_denied(),
+        config_shared(),
+        server_listening,
     )
     for row in connections:
         if row["channel_type"] == "slack":
@@ -121,7 +131,53 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         # What the owner field offers on a button: the built-in Slack's saved
         # owner id, when there is one. The route is the owner's only.
         "saved_owner_id": _saved_owner_id(cfg),
+        # The harness this Bot chats on when it cannot mount a connection's tools
+        # ("" when it can): a new connection is then refused (:func:`_no_tools_refusal`).
+        "no_tools_harness": (no_tools := _no_tools_harness(cfg, bot)),
+        # The harnesses it could switch to that can (only when it cannot).
+        "reply_harnesses": _reply_harnesses(cfg) if no_tools else [],
     }
+
+
+def _reply_harnesses(cfg: KiroCrewConfig) -> list[str]:
+    from kiro_crew.channel_host.bot_grant import reply_harness_labels
+
+    try:
+        return reply_harness_labels(cfg)
+    except Exception:  # noqa: BLE001 - the row then names no harness
+        logger.warning("bot channels: harness list unreadable", exc_info=True)
+        return []
+
+
+def _no_tools_harness(cfg: KiroCrewConfig, bot: str) -> str:
+    """The readable name of the harness *bot* chats on when it mounts no channel
+    tools, else "". Blocking; an unreadable harness refuses nothing here."""
+    from kiro_crew.channel_host.bot_grant import chat_harness_without_tools
+    from kiro_crew.crewmate_harness import harness_label
+
+    try:
+        stored = chat_harness_without_tools(cfg, bot)
+    except Exception:  # noqa: BLE001 - the chat's own start reports an unreadable harness
+        logger.warning("bot channels: harness of %s unreadable", bot, exc_info=True)
+        return ""
+    return harness_label(stored) if stored else ""
+
+
+def _no_tools_refusal(cfg: KiroCrewConfig, bot: str) -> web.Response | None:
+    """A refusal when *bot*'s chat could hear a connection and never answer it. Blocking."""
+    harness = _no_tools_harness(cfg, bot)
+    if not harness:
+        return None
+    return web.json_response(
+        {
+            "error": f"this Bot chats on {harness}, which cannot use a connection's tools, "
+            "so it could read messages and never reply; pick another harness in its "
+            "settings first",
+            "code": "harness_without_channel_tools",
+            "harness": harness,
+        },
+        status=409,
+    )
 
 
 def _saved_owner_id(cfg: KiroCrewConfig) -> str:
@@ -155,6 +211,7 @@ async def api_bot_channels_get(request: web.Request) -> web.Response:
 def _mutate_entry(
     server: str,
     build: Callable[[object], dict[str, Any]] | None,
+    cfg: KiroCrewConfig,
     *,
     creating: bool,
 ):
@@ -191,6 +248,13 @@ def _mutate_entry(
                     "this Bot already has this connection" if creating else "no such connection",
                 )
             servers[server] = build(current)
+            # Asked under the config lock, against the other Bots' entries as they
+            # are now. The host asks again at its start: this is only the early word.
+            from kiro_crew.channel_host.boot import config_applied, config_shared
+
+            bot_channels.refuse_shared_claims(
+                servers, server, config_shared().get(server), config_applied(), cfg
+            )
         section["servers"] = servers
         data["channel_servers"] = section
         return data
@@ -218,6 +282,17 @@ async def _write_config(mutate) -> web.Response | None:
     try:
         await run_config_write(update_config_locked, mutate=mutate)
     except bot_channels.ChannelRequestError as exc:
+        if exc.detail:
+            # A clash on a shared connection: the dialog names the Bot and channel.
+            return web.json_response(
+                {
+                    "error": str(exc),
+                    "code": exc.code,
+                    "refused_bot": exc.detail.get("refused_bot", ""),
+                    "refused_conversation": exc.detail.get("refused_conversation", ""),
+                },
+                status=409,
+            )
         return _refuse(exc.code, str(exc), 409)
     except ConfigWriteRefused as exc:
         # Nothing was written (a change made outside Kiro Crew awaits review, say);
@@ -272,6 +347,11 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
             "preview_off", "turn on MCP events and Slack v2 in Feature previews first", 409
         )
     creating = body.get("create") is True
+    # A new connection only: an existing one stays editable (a token rotated, the
+    # senders narrowed) and removable while its Bot is on such a harness.
+    refused = await asyncio.to_thread(_no_tools_refusal, cfg, bot) if creating else None
+    if refused is not None:
+        return refused
     kind = request.match_info["kind"]
     # Over the relay a Slack entry takes no token (fresh below is then empty) and
     # must list a channel; the transport is read once, for the parse and the build.
@@ -307,7 +387,7 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
             kind, slug, bot, parsed, now=now, rev=rev, current=current, relay=relay
         )
 
-    failed = await _write_config(_mutate_entry(server, build, creating=creating))
+    failed = await _write_config(_mutate_entry(server, build, cfg, creating=creating))
     if failed is not None:
         await _drop_unpublished(vault, set(fresh.values()))
         return failed
@@ -338,7 +418,7 @@ async def api_bot_channel_delete(request: web.Request) -> web.Response:
         server = bot_channels.server_name(kind, slug)
     except bot_channels.ChannelRequestError as exc:
         return _refuse(exc.code, str(exc))
-    failed = await _write_config(_mutate_entry(server, None, creating=False))
+    failed = await _write_config(_mutate_entry(server, None, cfg, creating=False))
     if failed is not None:
         return failed
     logger.info("bot channels: removed %s for Bot slug %s", kind, slug)
@@ -399,10 +479,12 @@ async def api_bot_channel_restart(request: web.Request) -> web.Response:
     rows = (await asyncio.to_thread(_payload, cfg, slug, bot))["connections"]
     # A row the policy denied at the host's last read is still asked: the apply
     # reads the policy again, and the answer below is from that read.
-    if not any(row["server"] == server and row["valid"] for row in rows):
+    row = next((row for row in rows if row["server"] == server and row["valid"]), None)
+    if row is None:
         return _refuse("not_found", "no such connection", 404)
     assert isinstance(server, str)
-    applied = await _apply((server,))
+    entry = row["entry"]
+    applied = await _apply((entry,))
     if applied is None:
         return _refuse(
             "host_not_running", "restart Kiro Crew once to start its channel connections", 409
@@ -411,14 +493,18 @@ async def api_bot_channel_restart(request: web.Request) -> web.Response:
         return _refuse("restart_failed", "the connection could not be restarted", 500)
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     payload = await asyncio.to_thread(_payload, cfg, slug, bot)
-    if not any(row["server"] == server for row in payload["connections"]):
+    row = next((row for row in payload["connections"] if row["entry"] == entry), None)
+    if row is None:
         # Removed meanwhile (another tab's remove won): nothing restarted.
         return _refuse("not_found", "the connection was removed", 404)
-    if any(row["server"] == server and row["denied"] for row in payload["connections"]):
+    if row["denied"]:
         return _refuse("denied", "the channels policy turns this connection off", 409)
-    if any(row["server"] == server and row["restart_needed"] for row in payload["connections"]):
-        # Its key file is written when it listens (``ServerProcess.replace`` drops
-        # it), so none means the server did not come back: a refused token, say.
+    if row.get("refused"):
+        return _refuse(row["refused"], "the shared connection could not be started", 409)
+    if row["restart_needed"]:
+        # The host says it does not listen, or the Bot has no key file (written
+        # when it listens): the server did not come back, on a refused token, say.
+        # A key file an earlier start left does not make it read as back.
         logger.warning("bot channels: %s did not come back for Bot slug %s", server, slug)
         return _refuse("not_listening", "the connection did not come back; check its tokens", 502)
     logger.info("bot channels: restarted %s for Bot slug %s", server, slug)

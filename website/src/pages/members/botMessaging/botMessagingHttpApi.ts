@@ -54,6 +54,7 @@ export function createHttpBotMessagingApi(): BotMessagingApi {
     removeMember: (id, who) => done(t.del(`${conv(id)}/members/${encodeURIComponent(who)}`)),
     setListenMode: (id, bot, mode: ListenMode) => done(t.put(`${conv(id)}/bots/${encodeURIComponent(bot)}/listen`, { mode })),
     getStatus: () => read<BotMessagingStatus>(t.get(`${BASE}/status`)),
+    openHome: (bot) => read<Conversation>(t.put(`${BASE}/bots/${encodeURIComponent(bot)}/home`, {})),
     subscribe(onChange) {
       const timer = window.setInterval(onChange, POLL_MS)
       return () => { window.clearInterval(timer) }

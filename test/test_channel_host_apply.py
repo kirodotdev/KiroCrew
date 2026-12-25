@@ -112,10 +112,12 @@ async def _running_host(
                 return name not in down
 
             ready = SimpleNamespace(is_set=lambda: name not in down)
-            return SimpleNamespace(starts=0, listening=listening, ready=ready)
+            proc = SimpleNamespace(returncode=1 if name in exited else None)
+            return SimpleNamespace(starts=0, listening=listening, ready=ready, proc=proc)
 
     #: The server names whose start does not reach listening, and the denied apps.
     down: set[str] = set()
+    exited: set[str] = set()
     denied: set[str] = set()
 
     async def delivered(*args: Any, trusted: bool = False, **kwargs: Any) -> bool:
@@ -152,6 +154,7 @@ async def _running_host(
             applied=applied,
             turns=turns,
             down=down,
+            exited=exited,
             denied=denied,
             listened=listened,
             policy=policy,
@@ -164,6 +167,19 @@ async def _running_host(
 
 
 class TestApplyConfig:
+    @pytest.mark.asyncio
+    async def test_server_listening_requires_a_ready_running_child(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        name = "slack-momo"
+        async with _running_host(monkeypatch, tmp_path, {name: _entry([OWNER])}) as h:
+            assert boot.server_listening(name)
+            h.exited.add(name)
+            assert not boot.server_listening(name)
+            h.exited.clear()
+            h.down.add(name)
+            assert not boot.server_listening(name)
+
     @pytest.mark.asyncio
     async def test_a_save_takes_effect_without_a_restart_and_no_other_server_restarts(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

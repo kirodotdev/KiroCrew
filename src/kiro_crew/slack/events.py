@@ -1447,7 +1447,7 @@ async def _route_message(
 
     # ── !restart (either mention copy): bang alias for /kirocrew restart — intercept here so it
     #    never reaches the LLM session. Delegates to the slash handler
-    #    (_handle_restart) which owns owner-check + supervisor guard, keeping
+    #    (_handle_restart) which owns the owner check and how it restarts, keeping
     #    a single source of truth for the restart logic. ──
     if _past_own_mention(clean_text, is_mention).strip().lower() == "!restart":
 

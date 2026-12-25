@@ -75,11 +75,9 @@ class _GateMixin(ManagerComponent):
     # Each name below IS its owner module's function, whose first parameter is ``self``:
     # ``_hoist_impls`` and ``bind_component_globals`` see a bound ``*_impl`` exactly as
     # one defined in this class body, and a member without the suffix runs on its
-    # owner's globals.
-    #
-    # The execution a spawn runs under (store, identity, template, app):
-    # ``gate_execution``.
+    # owner's globals. The execution and agent a spawn runs under: ``gate_execution``.
     resolve_spawn_execution = _gate_execution.resolve_spawn_execution
+    resolve_spawn_agent = _gate_execution.resolve_spawn_agent
 
     def spawn_impl(
         self,
@@ -126,6 +124,7 @@ class _GateMixin(ManagerComponent):
         require: "tuple[str, ...] | list[str]" = (),
         task_kind: str = "",
         _execution_context: dict | None = None,
+        _execution_is_parent: bool = False,
         _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
         _parent_project_dirs: "list[str] | None" = None,
         _parent_held_spawn: "tuple[str, ...] | None" = None,
@@ -136,6 +135,7 @@ class _GateMixin(ManagerComponent):
         _memory_reading: "tuple[float, str] | None" = None,
         _depth: int | None = None,
         _root_session_key: str | None = None,
+        _live_place: "list[str] | None" = None,
         _card_turn: bool = False,
         _first_run_key: str | None = None,
         _guard_consent: "tuple | None" = None,
@@ -455,6 +455,8 @@ class _GateMixin(ManagerComponent):
             from kiro_crew.subagent_manager.admission.start_rungs import lineage_root
 
             _root_session_key = lineage_root(self._manager, parent_session_key, _parent_run_id)
+        if _live_place is None and not _from_queue and self._manager.spawn_place is not None:
+            _live_place = self._manager.spawn_place(parent_session_key, _root_session_key)
         # The second half of a claimed dispatch is never refused for depth: its
         # first half already was checked, and a refusal here would return the
         # claimed row to the store as claimable work the caller was told was
@@ -527,7 +529,7 @@ class _GateMixin(ManagerComponent):
 
         # Capture the immutable parent/continuation before queueing or awaiting.
         try:
-            execution = self.resolve_spawn_execution(
+            agent, execution = self.resolve_spawn_agent(
                 parent_session_key=parent_session_key,
                 agent=agent,
                 conversation_key=conversation_key,
@@ -537,6 +539,7 @@ class _GateMixin(ManagerComponent):
                 target_member=target_member,
                 _memory_mode=_memory_mode,
                 _execution_context=_execution_context,
+                _execution_is_parent=_execution_is_parent,
             )
             app = execution.app
             memory_store = execution.store.legacy_name
@@ -598,7 +601,16 @@ class _GateMixin(ManagerComponent):
         resolved_cwd = cwd if cwd and not _gate else ""
         if cwd and _gate:
             try:
-                allowed_roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+                from kiro_crew.config import load_memo
+                from kiro_crew.subagent_backend_guards import allowed_cwd_roots
+
+                allowed_roots = list(
+                    load_memo.memoized(
+                        "agent.subagent_cwd_allowed_roots",
+                        KiroCrewConfig.load,
+                        lambda c: tuple(allowed_cwd_roots(c)),
+                    )
+                )
             except Exception:
                 # Fail closed: if config is unavailable, treat cwd override as
                 # disabled. Defaulting to the permissive default here would
@@ -653,12 +665,14 @@ class _GateMixin(ManagerComponent):
         # must be permitted; with none named, the parent's surface decides.
         gov_spawn_err = None
         if _gate:
+            from kiro_crew.mate_worker import spawn_policy_agent
+
             for _parent_agent in _spawning_agents(
                 self._manager._agents.values(), parent_session_key or ""
             ) or ("",):
                 gov_spawn_err = _vet_spawn_governance(
                     parent_session_key,
-                    agent,
+                    spawn_policy_agent(agent, execution, crew),
                     app=app,
                     **({"parent_agent": _parent_agent} if _parent_agent else {}),
                 )
@@ -838,6 +852,8 @@ class _GateMixin(ManagerComponent):
             "_memory_mode": _memory_mode,
             "_depth": _depth,
             "_root_session_key": _root_session_key,
+            # The chat's row this spawn came from: read again at the drain, it would be a later one.
+            "_live_place": _live_place,
             "_owner_grants_withheld": _owner_grants_withheld,
             # Same rule for the asking turn: `spawn_async` re-enters from this
             # dict (prepare -> write -> re-enter), so a follow-up whose asking
@@ -1091,7 +1107,10 @@ class _GateMixin(ManagerComponent):
         agents_snapshot = list(self._manager._agents.values())
         loaded_cfg = None
         try:
-            loaded_cfg = KiroCrewConfig.load()
+            from kiro_crew.config import load_memo
+
+            # Read-only and shared across spawns while the config files are unchanged.
+            loaded_cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
         except Exception:
             logger.debug("Subagent spawn: config unreadable; pricing at defaults", exc_info=True)
         # Clamped once here, so every price below is built on the same
@@ -1256,14 +1275,28 @@ class _GateMixin(ManagerComponent):
                 MEMORY_CAUSE_READ_UNANSWERED: (
                     "memory headroom unknown: the host memory reading did not answer in time"
                 ),
+                # No reading was taken, so the words name the share, never a
+                # shortage: the host may have plenty free while it holds. They
+                # say lane, not chat: one person's chats share a lane under
+                # Shared Crew, and every background job shares the system lane.
                 self.MEMORY_CAUSE_LANE_SHARE: (
-                    "waiting for memory: subagents of another chat are waiting for memory "
-                    "and this chat already runs its share"
+                    "waiting for its turn: subagents in another lane are waiting to start "
+                    "and this lane already runs its share (agent.lane_weights)"
                 ),
             }.get(memory_cause, "")
             unknown_usage = bool(unknown_note)
+            if lane_held:
+                memory_detail = unknown_note
+            elif unknown_usage:
+                memory_detail = f"{unknown_note}; need {min_mem:.1f} GB"
+            else:
+                memory_detail = (
+                    f"low memory: {avail_gb:.1f} GB free, needs {min_mem:.1f} GB; "
+                    "close other apps to free some"
+                )
             # The record keeps what this start charges, which the event wake's
-            # fit pass rebuilds the bar from.
+            # fit pass rebuilds the bar from, and the sentence a read of a start
+            # with no durable row answers with.
             self._manager._admission.memory_wait_began(
                 agent_id,
                 parent_session_key=parent_session_key,
@@ -1272,6 +1305,7 @@ class _GateMixin(ManagerComponent):
                 nested=_is_child,
                 durable=_durable,
                 remote=remote_child,
+                detail=memory_detail,
             )
             if lane_held:
                 # No reading was taken and the bar is not what holds it.
@@ -1289,7 +1323,7 @@ class _GateMixin(ManagerComponent):
                 session_key=parent_session_key or "",
                 source="subagent",
                 tool_name="spawn_run",
-                outcome="deferred_low_memory",
+                outcome="deferred_lane_share" if lane_held else "deferred_low_memory",
                 metadata={
                     # No figure when nothing was read: -1 is not an amount.
                     **(
@@ -1305,15 +1339,6 @@ class _GateMixin(ManagerComponent):
                     **_task_audit,
                 },
             )
-            if lane_held:
-                memory_detail = unknown_note
-            elif unknown_usage:
-                memory_detail = f"{unknown_note}; need {min_mem:.1f} GB"
-            else:
-                memory_detail = (
-                    f"low memory: {avail_gb:.1f} GB free, needs {min_mem:.1f} GB; "
-                    "close other apps to free some"
-                )
             # A floor wait carries no pressure clock (the hold below is not
             # evaluated for it): one an earlier hold started is dropped, so time
             # spent below the floor never counts toward the hold's bound.
@@ -1763,6 +1788,8 @@ class _GateMixin(ManagerComponent):
             memory_mode=_memory_mode,
             depth=_depth,
             root_session_key=_root_session_key,
+            computer_use_row=tuple(_live_place[:2]) if _live_place and any(_live_place[:2]) else (),
+            computer_use_top=_live_place[2] if _live_place else "",
             **run_fields,
         )
         info._start_price_gb = candidate_price
@@ -1773,7 +1800,7 @@ class _GateMixin(ManagerComponent):
         info._raw_task = task  # unredacted prompt for kiro-cli execution
         info._memory_mode_ready = not bool(conversation_key)
         info._taskq_generation = info._taskq_attempt = taskq_generation
-        info._deny_follows_chat_mode = False if _from_queue else None  # deny_override
+        info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
         info._owner_grants_withheld = _owner_grants_withheld
         self._manager._agents[agent_id] = info
         # A member that waited in the queue gets the parent turn attempt its
@@ -1844,6 +1871,7 @@ class _GateMixin(ManagerComponent):
         # The ladder (YOLO, the spawn's own ``approval_mode="auto"``, a trusted parent,
         # ``hooks.auto_approve_subagent_spawn``) is shared with a workflow the model starts.
         from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung
+        from kiro_crew.subagent_manager.turn_session import job_mode_starts
 
         rung = (
             ""
@@ -1855,6 +1883,8 @@ class _GateMixin(ManagerComponent):
                 approval_mode,
                 # Rungs 1, 3 and 4 are the owner's grants (``messaging.owner_grants``).
                 owner_grants=not _owner_grants_withheld,
+                follows=info._deny_follows_chat_mode is True,
+                job_answers=lambda: job_mode_starts(self._manager, info),
             )
         )
         if rung:

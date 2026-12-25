@@ -12,6 +12,7 @@ job alert whatever the threshold. The default of 1 is today's behaviour.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from pathlib import Path
 from typing import Any
@@ -407,6 +408,207 @@ async def test_an_uncounted_script_failure_still_alerts_on_the_default() -> None
     assert job.last_failure_hash != ""
     assert job.last_failure_at > 0.0
     orch.slack.post_message.assert_awaited_once()
+
+
+def _bell_texts(orch: Any) -> list[tuple[str, str]]:
+    """``(title, body)`` per bell row, in order."""
+    rows: list[tuple[str, str]] = []
+    for name, args, _kwargs in orch.dashboard_state.mock_calls:
+        if name == "notify":
+            rows.append((args[1], args[2]))
+        elif name == "notification_bus.push":
+            rows.append((args[0].title, args[0].body))
+    return rows
+
+
+_SENT = [("Cron: watcher", "sounds")]
+_HELD_UNCOUNTED = [("Cron: watcher (no failure counted)", "no_sound")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("run", "alert_after", "pause_after", "bell"),
+    [
+        # alert_after below, equal to and above the pause limit, then pause off
+        ("counted", 1, 3, _SENT),
+        ("counted", 1, 1, _SENT),
+        ("counted", 3, 1, _SENT),
+        ("counted", 3, 0, [("Cron: watcher (failure 1 of 3)", "no_sound")]),
+        ("uncounted", 1, 3, _SENT),
+        ("uncounted", 1, 1, _SENT),
+        ("uncounted", 3, 1, _HELD_UNCOUNTED),
+        ("uncounted", 3, 0, _HELD_UNCOUNTED),
+        ("one-shot", 1, 3, _SENT),
+        ("one-shot", 1, 1, _SENT),
+        ("one-shot", 3, 1, _SENT),
+        ("one-shot", 3, 0, _SENT),
+    ],
+)
+async def test_only_a_counted_failure_takes_the_auto_pause_limit_past_the_threshold(
+    run: str, alert_after: int, pause_after: int, bell: list[tuple[str, str]]
+) -> None:
+    orch = _orchestrator()
+    job = _job(alert_after_failures=alert_after, auto_pause_after_failures=pause_after)
+    if run == "one-shot":
+        job.schedule = CronSchedule(kind="at", at_ts=1767225600.0)
+    with patch.object(gw, "sel", lambda: MagicMock()):
+        if run == "counted":
+            job.record_failure()
+        await orch._alert_cron_failure(job, "unavailable", uncounted=run != "counted")
+    assert _bell(orch) == bell
+    sent = bell[0][1] == "sounds"
+    assert orch.slack.post_message.await_count == int(sent)
+    [(title, body)] = _bell_texts(orch)
+    told = [body, *([orch.slack.post_message.await_args.args[1]] if sent else [])]
+    said = "Run failed" if run == "counted" else "no failure counted"
+    assert all(said in text for text in told)
+    if run != "counted":
+        assert not any(
+            "failure 1 of" in t or "Run failed" in t or "held until" in t for t in [title, *told]
+        )
+
+
+_TOLD = {
+    "counted": ("Cron: watcher", "Run failed:", "sounds"),
+    "uncounted": ("Cron: watcher", "Not run, no failure counted:", "sounds"),
+}
+_REPEAT = {
+    "counted": ("Cron: watcher (repeat)", "Still failing (suppressed — same reason):", "no_sound"),
+    "uncounted": (
+        "Cron: watcher (repeat)",
+        "Still not run (suppressed — same reason):",
+        "no_sound",
+    ),
+}
+_HELD_OF_3 = {
+    "counted": (
+        "Cron: watcher (failure 1 of 3)",
+        "Run failed (alert held until failure 3):",
+        "no_sound",
+    ),
+    "uncounted": ("Cron: watcher (no failure counted)", "Not run, no failure counted:", "no_sound"),
+}
+_HELD_LOG = {
+    "counted": "Cron 'watcher': failure 1 of 3 held below alert_after_failures",
+    "uncounted": "Cron 'watcher': not run, no failure counted, held below alert_after_failures",
+}
+_DUP_LOG = "Cron 'watcher': duplicate failure alert suppressed ({})"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "second", "past_window", "alert_after", "bell", "sends", "log_lines"),
+    [
+        pytest.param(
+            "uncounted",
+            "counted",
+            False,
+            1,
+            [_TOLD["uncounted"], _TOLD["counted"]],
+            2,
+            [[], []],
+            id="refusal-then-failure",
+        ),
+        pytest.param(
+            "counted",
+            "uncounted",
+            False,
+            1,
+            [_TOLD["counted"], _TOLD["uncounted"]],
+            2,
+            [[], []],
+            id="failure-then-refusal",
+        ),
+        pytest.param(
+            "uncounted",
+            "uncounted",
+            False,
+            1,
+            [_TOLD["uncounted"], _REPEAT["uncounted"]],
+            1,
+            [[], [_DUP_LOG.format("uncounted")]],
+            id="refusal-repeat-in-window",
+        ),
+        pytest.param(
+            "counted",
+            "counted",
+            False,
+            1,
+            [_TOLD["counted"], _REPEAT["counted"]],
+            1,
+            [[], [_DUP_LOG.format("failed")]],
+            id="failure-repeat-in-window",
+        ),
+        pytest.param(
+            "uncounted",
+            "uncounted",
+            True,
+            1,
+            [_TOLD["uncounted"], _TOLD["uncounted"]],
+            2,
+            [[], []],
+            id="refusal-repeat-past-window",
+        ),
+        pytest.param(
+            "uncounted",
+            "counted",
+            False,
+            3,
+            [_HELD_OF_3["uncounted"], _HELD_OF_3["counted"]],
+            0,
+            [[_HELD_LOG["uncounted"]], [_HELD_LOG["counted"]]],
+            id="held-refusal-then-failure",
+        ),
+        pytest.param(
+            "counted",
+            "uncounted",
+            False,
+            3,
+            [_HELD_OF_3["counted"], _HELD_OF_3["uncounted"]],
+            0,
+            [[_HELD_LOG["counted"]], [_HELD_LOG["uncounted"]]],
+            id="held-failure-then-refusal",
+        ),
+    ],
+)
+async def test_an_uncounted_refusal_and_a_counted_failure_dedup_apart(
+    caplog: pytest.LogCaptureFixture,
+    first: str,
+    second: str,
+    past_window: bool,
+    alert_after: int,
+    bell: list[tuple[str, str, str]],
+    sends: int,
+    log_lines: list[list[str]],
+) -> None:
+    """Each mutes only its own repeat inside the reminder window, never the other's first alert."""
+    orch = _orchestrator()
+    job = _job(alert_after_failures=alert_after, auto_pause_after_failures=0)
+    said: list[list[str]] = []
+    for nth, run in enumerate((first, second)):
+        if nth and past_window:
+            job.last_failure_at -= gw._FAILURE_REMINDER_SECS + 1
+        caplog.clear()
+        with (
+            caplog.at_level(logging.INFO, logger=gw.logger.name),
+            patch.object(gw, "sel", lambda: MagicMock()),
+        ):
+            if run == "counted":
+                job.record_failure()
+            await orch._alert_cron_failure(
+                job, "the turn could not be run", uncounted=run == "uncounted"
+            )
+        said.append([r.getMessage() for r in caplog.records if r.name == gw.logger.name])
+    rows = [
+        (title, body.split("\n")[0], sound)
+        for (title, sound), (_title, body) in zip(_bell(orch), _bell_texts(orch))
+    ]
+    assert rows == bell
+    assert orch.slack.post_message.await_count == sends
+    for run, lines, expected in zip((first, second), said, log_lines):
+        assert [line for line in lines if "held below" in line or "suppressed" in line] == expected
+        if run == "uncounted":
+            assert not any("failure 1 of" in line or "(failed)" in line for line in lines)
 
 
 @pytest.mark.asyncio

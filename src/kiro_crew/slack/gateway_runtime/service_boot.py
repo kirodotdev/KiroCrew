@@ -1334,6 +1334,12 @@ async def run(self: GatewayOrchestrator) -> None:
             self._background_tasks.add(_warn_task)
             _warn_task.add_done_callback(self._background_tasks.discard)
 
+        # An existing Windows workspace root outside the profile becomes owner-only, in a
+        # daemon thread a stopping gateway does not wait for (its next start finishes it).
+        from kiro_crew.workspace_root_lock import start_workspace_root_lock
+
+        start_workspace_root_lock()
+
         # Same contract: name files another account owns, with the repair line.
         from kiro_crew.data_home_owner import warn_if_data_home_not_owned
 
@@ -1949,10 +1955,10 @@ async def run(self: GatewayOrchestrator) -> None:
         self.dashboard_state.slack_owner_claim = OwnerClaim(self)
 
     # Deferred tracked-channel capability probe (fire-and-forget, never
-    # awaited — boot latency is unaffected). A Slack install created before
-    # the manifest gained groups:history keeps its old grant, so a tracked
-    # private channel delivers no events and nothing logs; the probe turns
-    # that silent-dead state into a warning + dashboard notification.
+    # awaited — boot latency is unaffected). Under a Slack install without
+    # groups:history (the default manifest leaves it out) a tracked private
+    # channel delivers only @mentions and nothing logs; the probe turns
+    # that quiet state into a warning + dashboard notification.
     if connected and self.slack is not None and self._tracking_channels:
         _scope_task = asyncio.create_task(
             warn_unreadable_tracked_channels(

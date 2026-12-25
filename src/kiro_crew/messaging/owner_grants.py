@@ -64,6 +64,12 @@ class withheld_turn:
                     _withheld_turns.pop(self._key, None)
 
 
+def turn_withheld(session_key: str) -> bool:
+    """Whether a turn runs on *session_key* now whose sender gets none of the owner's grants."""
+    with _lock:
+        return _withheld_turns.get(session_key, 0) > 0
+
+
 def _live_run_withheld(subagents: Any, session_key: str) -> bool:
     """Whether a live run on *session_key* (``subagent:<id>``) carries the mark."""
     agents = getattr(subagents, "_agents", None) or {}
@@ -100,8 +106,7 @@ def dispatch_withheld(
         return _live_run_withheld(getattr(state, "subagents", None), session_key)
     if session_key.startswith("taskrunner:"):
         return _task_run_withheld(run_of_key(state, session_key), session_key)
-    with _lock:
-        return _withheld_turns.get(session_key, 0) > 0
+    return turn_withheld(session_key)
 
 
 def admitted_withheld(

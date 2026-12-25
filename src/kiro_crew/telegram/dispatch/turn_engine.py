@@ -734,6 +734,7 @@ async def _run_turn(
             auto_approve_tool=(
                 build_auto_approve(self.ctx_builder) if self._is_owner(user_id) else None
             ),
+            owners_turn=self._is_owner(user_id),
             # /yolo: read the grant per request, not once at boot, so turning
             # it on (or letting it expire) takes effect on the very next tool
             # instead of after a gateway restart. TurnDriver runs the
@@ -768,6 +769,7 @@ async def _run_turn(
             # NAME has no spec file, so its template's hooks would never fire.
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
+            stopped=hook_turn.cancelled,
         )
         # The owner's grants above do not reach work another sender's turn dispatches.
         with owner_grants.withheld_turn(session_key, self._is_owner(user_id)):

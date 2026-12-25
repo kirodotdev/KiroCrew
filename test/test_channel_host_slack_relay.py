@@ -227,6 +227,8 @@ async def test_the_door_sends_only_a_bot_s_own_channels_on_through_the_relay(
             for bad in ({}, {"Authorization": "Bearer not-a-key"}):
                 status, data, _h = await call("chat.postMessage", {"channel": "C0MOMO"}, bad)
                 assert status == 401 and data["error"] == "invalid_auth"
+            # The raw byte 0xFF as aiohttp delivers it: no key, never a raise.
+            assert relay._server_of("Bearer a\udcffb") is None
             # Another Bot's channel, or one no Bot lists: refused here, never sent.
             for channel in ("C0KIKI", "C0BUILTIN", "D0DM"):
                 _s, data, _h = await call("chat.postMessage", {"channel": channel}, momo)

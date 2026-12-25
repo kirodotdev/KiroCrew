@@ -8,8 +8,7 @@ them over the worker base (:func:`layer_policy`, called by
 ``docs/decisions``).
 
 Carrying is exact or refused. A hook is added beside the base's (an array-form hook
-document with no name of its own as the object-form entry Crew fires alike,
-:func:`object_form_hooks`),
+document as the object-form entry Crew fires alike, :func:`object_form_hooks`),
 a permission rule beside the base's rules, and a ``toolsSettings`` entry is copied whole for a
 tool the base sets nothing for, when it sets only the keys of
 :data:`CARRIED_TOOLS_SETTINGS`. A ``deniedCommands`` entry nobody can judge is
@@ -171,7 +170,46 @@ def without_held(policy: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]
     return out
 
 
-def object_form_hooks(hooks: list[Any]) -> dict[str, list[dict[str, Any]]] | None:
+def hook_names(agent: str, hooks: Any) -> dict[str, str]:
+    """The name each array-form hook document of agent *agent* has in its ``hooks`` ruleset.
+
+    ``<agent>/<Event>/<name>`` by the document as written (:func:`_canon`), for
+    :func:`object_form_hooks` to carry. Names are taken over the documents *agent*'s
+    own reader reads, as it takes them (``agent_sdk.spec_hooks``), so one past its
+    document cap has none, a name two documents share names neither, and such a
+    document stays held.
+    """
+    if not isinstance(hooks, list):
+        return {}
+    from kiro_crew.agent import (
+        _MAX_SPEC_HOOK_DOCUMENTS,
+        _event_for_hook_trigger,
+        normalize_spec_hooks,
+    )
+    from kiro_crew.agent_sdk.spec_hooks import (
+        _OBJECT_EVENT_TO_HOOK_EVENT,
+        UNFIRED_DOCUMENT_TRIGGERS,
+        _matcher_ok,
+    )
+    from kiro_crew.hook_event_governance import with_stable_names
+
+    found = [
+        (entry, doc)
+        for entry in hooks[:_MAX_SPEC_HOOK_DOCUMENTS]
+        for doc in normalize_spec_hooks([entry], matcher_ok=_matcher_ok)
+        if doc.get("trigger") not in UNFIRED_DOCUMENT_TRIGGERS
+    ]
+    out: dict[str, str] = {}
+    for (entry, _), (doc, name) in zip(found, with_stable_names([d for _, d in found])):
+        event = _OBJECT_EVENT_TO_HOOK_EVENT.get(_event_for_hook_trigger(doc["trigger"]) or "")
+        if name and event:
+            out[_canon(entry)] = f"{agent}/{event}/{name}"
+    return out
+
+
+def object_form_hooks(
+    hooks: list[Any], names: dict[str, str] | None = None
+) -> dict[str, list[dict[str, Any]]] | None:
     """Array-form *hooks* as the object form a KAS worker fires exactly alike, else ``None``.
 
     The worker spec holds ``hooks`` in kiro-cli's object form, and Crew fires the
@@ -182,8 +220,10 @@ def object_form_hooks(hooks: list[Any]) -> dict[str, list[dict[str, Any]]] | Non
     ``hook_document_unsent_reason``'s call, through the ``kiro_crew.agent`` facade:
     one switched off (``enabled: false``) runs nowhere and is skipped. ``None`` when
     it leaves another out for any other reason, or the reader refuses a document.
-    ``None`` too for a document with a name of its own, since the object form has
-    no slot for the name the ``hooks`` ruleset knows it by (``with_stable_names``).
+    A document with a name of its own keeps the name the ``hooks`` ruleset knew it by,
+    its entry in *names* (:func:`hook_names`, given only by a Bot's move or its repair,
+    which record it in the Bot-move ledger), in ``hook_event_governance.CARRIED_NAME_KEY``;
+    ``None`` for one *names* lacks.
     """
     from kiro_crew.agent import (
         UNSENT_DISABLED,
@@ -192,7 +232,7 @@ def object_form_hooks(hooks: list[Any]) -> dict[str, list[dict[str, Any]]] | Non
         normalize_spec_hooks,
     )
     from kiro_crew.agent_sdk.spec_hooks import _matcher_ok
-    from kiro_crew.hook_event_governance import with_stable_names
+    from kiro_crew.hook_event_governance import CARRIED_NAME_KEY, with_stable_names
 
     out: dict[str, list[dict[str, Any]]] = {}
     for entry in hooks:
@@ -203,7 +243,7 @@ def object_form_hooks(hooks: list[Any]) -> dict[str, list[dict[str, Any]]] | Non
         reason = hook_document_unsent_reason(doc)
         if reason == UNSENT_DISABLED:
             continue
-        if reason is not None or with_stable_names([doc])[0][1]:
+        if reason is not None:
             return None
         event = _event_for_hook_trigger(doc.get("trigger"))
         hook: dict[str, Any] = {"command": doc["action"]["command"]}
@@ -211,13 +251,20 @@ def object_form_hooks(hooks: list[Any]) -> dict[str, list[dict[str, Any]]] | Non
             hook["matcher"] = doc["matcher"]
         if "timeout" in doc:
             hook["timeout_ms"] = doc["timeout"] * 1000
+        if with_stable_names([doc])[0][1]:
+            name = (names or {}).get(_canon(entry))
+            if name is None:
+                return None
+            hook[CARRIED_NAME_KEY] = name
         out.setdefault(str(event), []).append(hook)
     return out
 
 
-def _layer_hooks(target: dict[str, Any], hooks: Any, lost: list[str]) -> None:
+def _layer_hooks(
+    target: dict[str, Any], hooks: Any, lost: list[str], names: dict[str, str] | None
+) -> None:
     if isinstance(hooks, list):
-        hooks = object_form_hooks(hooks)
+        hooks = object_form_hooks(hooks, names)
         if hooks == {}:
             return
     if not isinstance(hooks, dict):
@@ -678,17 +725,24 @@ def without_settings(spec: dict[str, Any], pairs: list[tuple[str, str]]) -> dict
     return out
 
 
-def layer_policy(target: dict[str, Any], policy: dict[str, Any], *, worker: bool = False) -> None:
+def layer_policy(
+    target: dict[str, Any],
+    policy: dict[str, Any],
+    *,
+    worker: bool = False,
+    hook_names: dict[str, str] | None = None,
+) -> None:
     """Layer *policy* (:func:`policy_of`) onto *target*, in place, exactly.
 
     Raises :func:`uncarried` naming every field that could not land as written;
     *target* is then partly layered and must be discarded. *worker* says *target*
     is the merged worker spec, whose ``allowedTools`` KAS's projection reads: an
     allow that list neither grants nor lets travel is then refused too.
+    *hook_names* are the move's :func:`hook_names` for *policy*'s hook documents.
     """
     lost: list[str] = []
     if "hooks" in policy:
-        _layer_hooks(target, policy["hooks"], lost)
+        _layer_hooks(target, policy["hooks"], lost, hook_names)
     if "permissions" in policy:
         _layer_permissions(target, policy["permissions"], lost, worker=worker)
     if "toolsSettings" in policy:

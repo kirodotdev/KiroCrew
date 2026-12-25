@@ -11,6 +11,7 @@
  * engine does. With STT off it opens its setup state and records nothing, as
  * the real `startVoice` does.
  */
+import type { ReactNode } from 'react'
 import { expect, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 
@@ -20,7 +21,7 @@ const fx = vi.hoisted(() => ({
   cancelVoice: vi.fn(),
   cutUtterance: vi.fn(),
   disarmForSend: vi.fn(),
-  host: null as null | { setInput: (v: string) => void; onAutoSubmit: () => void },
+  host: null as null | { inputRef: { current: string }; setInput: (v: string) => void; onAutoSubmit: () => void },
   /** Ends or starts the fake's capture from outside, as the transport would. */
   setRecording: null as null | ((v: boolean) => void),
   stopSpeaking: vi.fn(),
@@ -30,6 +31,13 @@ const fx = vi.hoisted(() => ({
   streaming: true,
   sttReason: 'disabled' as 'disabled' | 'unavailable',
   voiceError: null as string | null,
+  /** The stream's code for it (`useVoiceInput.errorCode`). */
+  voiceErrorCode: '',
+  /** Whether the window took the page's first size: true here, where nothing is
+   *  laid out to measure; null leaves it to the page's own fit. */
+  placed: true as boolean | null,
+  /** The face waits out of view for the window's room. */
+  held: false,
   /** How the fake's next start fails, as the engine can for a microphone that
    *  opened with no audio track: it reports the error and records nothing, or
    *  it rejects. */
@@ -56,9 +64,9 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
     useComposerVoice: (host: Host) => {
       const [recording, setRecording] = React.useState(false)
       const [setupOpen, setSetupOpen] = React.useState(false)
-      /** Starts that failed with an error: the error comes with a state
-       *  change, as the engine's does, so the render that reads it commits. */
-      const [, setFailedStarts] = React.useState(0)
+      /** Why the last start failed, or null: state, as the engine's error is,
+       *  so no render that commits nothing reads it. */
+      const [startError, setStartError] = React.useState<string | null>(null)
       // The voice's run of writes, as the real hook records it: a test's
       // `fx.host.setInput` is the voice writing the field, at its end, so the
       // recognizer's words a write carries are what follows the run's start.
@@ -79,10 +87,11 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
         fx.startVoice(opts)
         // A start clears the last error, as `useVoiceInput.start` does.
         fx.voiceError = null
+        fx.voiceErrorCode = ''
+        setStartError(null)
         if (!fx.sttReady) { setSetupOpen(true); return }
         if (fx.startFails === 'error') {
-          fx.voiceError = t('hooks.mic.could_not_start_the_microphone')
-          setFailedStarts(n => n + 1)
+          setStartError(t('hooks.mic.could_not_start_the_microphone'))
           return
         }
         if (fx.startFails === 'reject') throw new DOMException('MediaStream has no audio track', 'InvalidStateError')
@@ -104,7 +113,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
         lastWrite,
         noteComposerValue: () => {},
         noteUserInput: () => {},
-        voice: { recording, transcribing: false, level: 0, partial: '', error: fx.voiceError, streamEnabled: fx.streaming },
+        voice: { recording, transcribing: false, level: 0, partial: '', error: fx.voiceError ?? startError, errorCode: fx.voiceErrorCode, streamEnabled: fx.streaming },
         voiceOwned: true,
         sttReady: fx.sttReady,
         setup: { open: setupOpen, setOpen: setSetupOpen, reason: fx.sttReason },
@@ -143,6 +152,18 @@ vi.mock('../components/chat-input/approval', async () => {
     }),
   }
 })
+// A card's arm takes every press at once on these pages; the card tests
+// (`DesktopAgentApproval.test.tsx`, `PendingQuestionCard.compact.test.tsx`)
+// hold it to its time.
+vi.mock('../pages/desktop-agent/useIslandWindow', async importOriginal => {
+  const own = await importOriginal<typeof import('../pages/desktop-agent/useIslandWindow')>()
+  return { ...own, useIslandFit: (...args: Parameters<typeof own.useIslandFit>) => { const fit = own.useIslandFit(...args); return { ...fit, placed: fx.placed ?? fit.placed, ...(fx.held ? { held: true, check: () => ({ held: true, clamp: null, box: null }) } : undefined) } } }
+})
+vi.mock('../components/pressArm', async importOriginal => ({
+  ...(await importOriginal<typeof import('../components/pressArm')>()),
+  usePressArm: () => ({ ref: () => {}, press: (act: () => void) => act, beside: (act: () => void) => act, ready: () => true, carried: () => false, armed: true, round: 0, held: false }),
+  ArmFade: ({ children }: { children: ReactNode }) => <>{children}</>,
+}))
 vi.mock('../components/MarkdownRenderer', () => ({
   default: ({ content }: { content: string }) => <div>{content}</div>,
 }))
@@ -158,13 +179,14 @@ import { createTestStore, renderWithProviders } from './helpers'
 import { appendSlotMessage, selectSlotMessages } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
 import DesktopAgentPage from '../pages/desktop-agent/DesktopAgentPage'
-import { INPUT_MODE_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from '../pages/desktop-agent/useDesktopAgentPanel'
+import { INPUT_MODE_STORAGE_KEY, UNSENT_NEW_CHAT_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from '../pages/desktop-agent/useDesktopAgentPanel'
 
 export const state = (run: DesktopAgentState['run']['state'], extra: Partial<DesktopAgentState> = {}): DesktopAgentState => ({
   available: true,
   reason: '',
   screenshots: false,
   speak_replies: false,
+  preview: true,
   slot: 'desktop-1',
   session_key: 'session-1',
   run: { state: run, reason: '', target_app: run === 'running' ? 'Calculator' : '' },
@@ -180,15 +202,23 @@ export let shortcut: () => void = () => {}
 export let summon: () => void = () => {}
 export let shellStop: () => void = () => {}
 export let panelHidden: () => void = () => {}
+/** The panel's window shows again. */
+export let panelShown: () => void = () => {}
 export const calls: string[] = []
+/** Whether the panel's window has the keys: the person is in it, not in another app. */
+export const windowKeys = { here: true }
 /** The chat's answer to a send unless a test says otherwise: dispatched. */
 export const sendDispatched = async () => { calls.push('sendTurn'); return { status: 'dispatched', body: {} } }
 
-export type Report = { live: boolean; listening: boolean }
+export type Report = { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace }
 
 /** The shell's answer to each state report: by default it takes every one. */
 export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerReport: (state: Report) => Promise<boolean> = async () => true) {
+  panelHidden = () => {}
+  panelShown = () => {}
   bridge = {
+    // This shell keeps the panel's top-left corner (preload.js).
+    pinsPanelOrigin: true,
     getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true })),
     setConfig: vi.fn(async () => ({ ok: true, error: '' })),
     openAskApp: vi.fn(async () => true),
@@ -199,10 +229,13 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
     getMicStatus: vi.fn(async () => mic),
     askMic: vi.fn(async () => ({ granted: true, error: '' })),
     onShellStop: vi.fn((cb: () => void) => { shellStop = cb; return () => {} }),
-    onPanelHidden: vi.fn((cb: () => void) => { panelHidden = cb; return () => {} }),
+    // The page and its panel hook each listen.
+    onPanelHidden: vi.fn((cb: () => void) => { const before = panelHidden; panelHidden = () => { before(); cb() }; return () => { panelHidden = before } }),
+    onPanelShown: vi.fn((cb: () => void) => { const before = panelShown; panelShown = () => { before(); cb() }; return () => { panelShown = before } }),
     onStopOtherVoice: vi.fn(() => () => {}),
     claimMic: vi.fn(() => { calls.push('claimMic') }),
     setPanelSize: vi.fn(),
+    openInApp: vi.fn(async () => true),
   }
   window.desktopAgentAPI = bridge as unknown as DesktopAgentAPI
 }
@@ -225,13 +258,17 @@ export const escape = () => press({ key: 'Escape', code: 'Escape' })
 export const commandD = () => press({ key: 'd', code: 'KeyD', metaKey: true })
 /** The panel has its State. */
 export const ready = () => waitFor(() => expect(panel()).toHaveAttribute('data-ready', 'true'))
-/** The face the panel shows: `pill`, `mark` or `island`. */
+/** The face the panel shows: `orb`, `pill`, `mark` or `island`. */
 export const viewIs = (view: string) => waitFor(() => expect(panel()).toHaveAttribute('data-view', view))
 /** A primary press and release on *el* and no `click`, as when the browser drops it. */
 export const pressOn = (el: Element) => { fireEvent.pointerDown(el, { pointerId: 1, button: 0 }); fireEvent.pointerUp(el, { pointerId: 1, button: 0 }) }
-/** Opens the run's mark into the island. */
+/** Opens the run's mark into the island: by its orb, or by the face's own key
+ *  where the orb is no button (a session, kept words). */
 export async function openIsland() {
-  fireEvent.click(await screen.findByTestId('desktop-agent-mark'))
+  await screen.findByTestId('desktop-agent-mark-face')
+  const orb = screen.queryByTestId('desktop-agent-mark')
+  if (orb) fireEvent.click(orb)
+  else press({ key: 'ArrowDown', code: 'ArrowDown' })
   await viewIs('island')
 }
 export const tool = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -260,7 +297,10 @@ export function resetDesktopAgentPageCase() {
   fx.sttReady = true
   fx.streaming = true
   fx.sttReason = 'disabled'
+  fx.voiceErrorCode = ''
   fx.voiceError = null
+  fx.placed = true
+  fx.held = false
   fx.startFails = null
   fx.approval = {}
   fx.handleApprovalAction.mockReset()
@@ -273,6 +313,8 @@ export function resetDesktopAgentPageCase() {
   fx.disarmForSend.mockReset()
   fx.stopSpeaking.mockReset()
   fx.sendTurn.mockReset().mockImplementation(sendDispatched)
+  windowKeys.here = true
+  vi.spyOn(document, 'hasFocus').mockImplementation(() => windowKeys.here)
   vi.spyOn(api, 'summonDesktopAgent').mockImplementation(async () => { calls.push('summon'); return { front_app: null } })
   vi.spyOn(api, 'askDesktopAgent').mockImplementation(async () => { calls.push('ask'); return { ok: true, slot: SLOT, session_key: 'session-1' } })
   vi.spyOn(api, 'stopDesktopAgent').mockImplementation(async () => { calls.push('stop'); return state('stopped') })
@@ -284,8 +326,11 @@ export function resetDesktopAgentPageCase() {
 
 /** A case's end, for `afterEach`. */
 export function endDesktopAgentPageCase() {
+  // Here and not only in a case's `finally`, which a case that times out has not reached yet.
+  vi.useRealTimers()
   delete window.desktopAgentAPI
   localStorage.removeItem(INPUT_MODE_STORAGE_KEY)
   localStorage.removeItem(UNSENT_WORDS_STORAGE_KEY)
+  localStorage.removeItem(UNSENT_NEW_CHAT_STORAGE_KEY)
   vi.restoreAllMocks()
 }

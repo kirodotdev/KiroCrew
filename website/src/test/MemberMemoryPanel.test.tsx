@@ -4,6 +4,7 @@
 import { i18nT } from '../i18n/t'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import MemoryTab from '../pages/overview/MemoryTab'
 import MemberMemoryPanel from '../pages/overview/MemberMemoryPanel'
@@ -516,7 +517,7 @@ describe('private member memory lifecycle', () => {
     expect(api.memoryRestoreBackup).not.toHaveBeenCalled()
   })
 
-  it('keeps text typed during a profile save visibly unsaved', async () => {
+  it('takes no typing during a profile save, so no typed text is dropped or shown as saved', async () => {
     let finishSave!: (value: unknown) => void
     api.saveMemoryPreferences.mockImplementation(() => new Promise(resolve => { finishSave = resolve }))
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
@@ -526,12 +527,13 @@ describe('private member memory lifecycle', () => {
     const card = preferences.parentElement!
     fireEvent.change(preferences, { target: { value: 'Saved snapshot' } })
     fireEvent.click(within(card).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('Saved snapshot', MEMBER_STORE))
-    fireEvent.change(preferences, { target: { value: 'Newer unsaved draft' } })
+    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('Saved snapshot', MEMBER_STORE, `Preferences for ${MEMBER_STORE}`))
+    expect(preferences).toHaveAttribute('readonly')
+    await userEvent.type(preferences, ' and a newer draft')
+    expect(preferences).toHaveValue('Saved snapshot')
     finishSave({ ok: true })
-    await waitFor(() => expect(within(card).getByRole('button', { name: 'Save' })).toBeEnabled())
-    expect(preferences).toHaveValue('Newer unsaved draft')
-    expect(within(card).queryByRole('button', { name: 'Saved' })).toBeNull()
+    await within(card).findByRole('button', { name: 'Saved' })
+    await waitFor(() => expect(preferences).not.toHaveAttribute('readonly'))
   })
 
   it('retries a failed profile read without discarding the other profile draft', async () => {
@@ -802,7 +804,7 @@ describe('private member memory lifecycle', () => {
     fireEvent.change(preferences, { target: { value: 'Keep reviews concise' } })
     const card = preferences.parentElement!
     fireEvent.click(within(card).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('Keep reviews concise', MEMBER_STORE))
+    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('Keep reviews concise', MEMBER_STORE, `Preferences for ${MEMBER_STORE}`))
     await within(card).findByRole('button', { name: 'Saved' })
     await chooseWriter()
     expect(await screen.findByRole('tablist', { name: 'Memory for writer' })).toBeInTheDocument()

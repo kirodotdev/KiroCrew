@@ -130,7 +130,7 @@ The other spawn tools:
 - `spawn_status` — read a run's transcript: the live partial view while it runs, the retained full transcript once complete (see below). A spawn that was accepted but has not started yet answers `QUEUED` with the reason it waits; it starts on its own, so do not spawn it again
 - `resource_status` — advisory host headroom (available memory, CPU load, posture, the current concurrent sub-agent cap, and the agent slice's task count against its `pids.max` ceiling). In a nested container whose memory limit sits above the visible cgroup, an ample host reading shows the posture as `unknown` and says the container's limit cannot be read; tight and critical readings still show, and admission keeps using the host figure
 
-When a backend does not run an agent's own guards and the chat the work came from has no tab, the first such run carries one line that says so, as its `guard_note`. A blocking batch returns it beside that member's result, `spawn_status` and `spawn_list` print it, and the completion notification starts with it. `kirocrew spawn run` prints it to stderr, so a pipe still receives only the result, and `kirocrew spawn list` prints it under the run's row.
+When a backend does not run an agent's own guards and the chat the work came from has no tab, the first such run carries one line that says so, as its `guard_note`. A blocking batch returns it beside that member's result, `spawn_status` and `spawn_list` print it, and the completion notification starts with it. `kirocrew spawn run` prints it to stderr, so a pipe still receives only the result, and `kirocrew spawn list` prints it under the run's row. On the KAS backend, the default, a run whose agent file denies every shell command carries a line in the same place that names the file.
 
 ## How It Works
 
@@ -155,9 +155,14 @@ When a backend does not run an agent's own guards and the chat the work came fro
    one on the chat's own agent included. A helper already running keeps what
    it started with. When a helper's shell command hits a denied-command rule
    that offers an override card, it follows the mode of the chat that started
-   it: under YOLO the call runs once and is written to the audit log, and under
-   Normal or Trust the card shows in that chat for you to answer (see
-   [Security model](security-model.md#denied-command-rules))
+   it. Under YOLO the call runs and is written to the audit log. Under Trust the
+   card shows in that chat, and one yes covers commands of that kind for the
+   chat and all its helpers until the chat ends. Under Normal the card shows in that
+   chat, where you allow the call once or that rule for the session. A rule held for
+   you asks on every call, under Trust and YOLO too. A cloud command that cannot be
+   undone asks once per service under Trust and never under YOLO. Every other call a
+   helper makes under Trust or YOLO, browser scripts included, shows no card (see
+   [What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask))
 3. Results are automatically injected back as `[Subagent completion event]`
 4. Kiro Crew synthesizes the results into a final response
 

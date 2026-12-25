@@ -40,6 +40,12 @@ export interface SourceLocation {
   source_id: string
   section_title?: string
   chunk_range?: string
+  /** The source's display name. */
+  source_name?: string | null
+  /** The cited file within a folder or vault source. */
+  file_path?: string
+  /** The cited artifact's display name, shown as is: it may hold a slash. */
+  artifact_name?: string
 }
 
 /**
@@ -67,7 +73,9 @@ export interface SourceSpend {
   files_skipped: number
   files_pending: number
   chunks_embedded: number
-  estimated_llm_calls_remaining: number
+  /** `null` when the size stats could not run: the source's folder sits on a
+   * mount whose probes are stuck, so the list answers without an estimate. */
+  estimated_llm_calls_remaining: number | null
 }
 
 export interface Source {

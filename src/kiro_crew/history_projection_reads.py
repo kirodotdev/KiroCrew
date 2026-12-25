@@ -1223,9 +1223,10 @@ class TranscriptReadProjection:
                 tab_id = cached[1]
             else:
                 generation = self._log._tab_id_generation
-                self._log._meta_cache.pop(key, None)
                 try:
-                    metadata, readable = self._log._read_metadata_status(key)
+                    # By stem, the spelling the listing caches under, so the listing
+                    # and this index share one read of the line.
+                    metadata, readable = self._log._read_metadata_status(path.stem)
                 except Exception:
                     # A read that raises skips the key, as one reporting unreadable does below.
                     continue
@@ -1835,16 +1836,17 @@ class TranscriptReadProjection:
                 # damaged line no retry will ever read, not a read in flight.
                 with open(path, "rb") as handle:
                     raw_first = handle.readline()
-            except OSError:
+            except OSError as exc:
                 if attempt + 1 < attempts:
                     self._log._pause_for_transient_retry()
                     continue
+                # Neither the key nor the traceback, whose text holds the file's name: a
+                # request can ask for any name before it is judged (`chat_names.usable`).
                 _HISTORY_LOGGER.warning(
-                    "history: could not read metadata for %s after %d attempts; "
+                    "history: could not read metadata after %d attempts (%s); "
                     "reporting no metadata",
-                    key,
                     attempts,
-                    exc_info=True,
+                    exc.strerror or type(exc).__name__,
                 )
                 return {}, METADATA_LINE_TRANSIENT
             # Damaged bytes are reported CORRUPT, never TRANSIENT: reporting them

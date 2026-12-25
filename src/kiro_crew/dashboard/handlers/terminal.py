@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from kiro_crew import _facade_mirror, platform_compat
-from kiro_crew.dashboard import terminal_commands, ws_heartbeat
+from kiro_crew.dashboard import terminal_commands, terminal_run_wake, ws_heartbeat
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _run_path_probe
 from kiro_crew.dashboard.handlers.terminal_complete import (
@@ -851,6 +851,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 remote=remote_argv is not None,
                 chat_slot=local_chat_slot,
             )
+            chat = request.app["state"].get_slot(local_chat_slot) if local_chat_slot else None
+            if chat is not None:
+                sess.run = terminal_run_wake.open_run(request.app["state"], chat)
             ready_marker: bytes | None = None
             close_cancelled: asyncio.CancelledError | None = None
             spawn_error: BaseException | None = None
@@ -1630,6 +1633,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _enabled_cache,
         _policy_refuses_terminal,
         _read_terminal_config,
+        line_editor_reading,
+        run_editor_open,
+        shell_in_front,
     )
     from kiro_crew.dashboard.handlers.terminal_shell import (  # noqa: F401
         _CMD_UNC_NOTICE,

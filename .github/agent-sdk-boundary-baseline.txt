@@ -38,7 +38,7 @@
 1 src/kiro_crew/dashboard/handlers/agents.py
 1 src/kiro_crew/dashboard/handlers/hooks.py
 1 src/kiro_crew/dashboard/handlers/optimizer.py
-2 src/kiro_crew/dashboard/handlers/sessions.py
+1 src/kiro_crew/dashboard/handlers/sessions.py
 1 src/kiro_crew/dashboard/handlers/side.py
 1 src/kiro_crew/dashboard/handlers/taskrunner.py
 1 src/kiro_crew/dashboard/handlers/usage.py

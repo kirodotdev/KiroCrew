@@ -179,6 +179,7 @@ from kiro_crew.acp.kas_prompt import (
     _KAS_FALLBACK_PROMPT_AGENTS,
     _PROMPT_FILE_SCHEME,
     prompt_file_path,
+    prompt_file_spelling,
     spec_prompt,
 )
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path as _is_unsafe_prompt_path
@@ -568,7 +569,7 @@ def resolve_prompt(
     except (OSError, RuntimeError) as exc:  # ``~nosuchuser``, a symlink loop
         bad = f"agent {agent_id!r} prompt path {ref!r} cannot be resolved: {exc}"
         raise KasPromptFileUnreadable(bad, agents_dir / ref) from exc
-    if _is_unsafe_prompt_path(path):
+    if _is_unsafe_prompt_path(path, prompt_file_spelling(ref, agents_dir)):
         raise KasAgentTranslationError(
             f"agent {agent_id!r} prompt path {str(path)!r} is not an allowed location; "
             "refusing to inline it"

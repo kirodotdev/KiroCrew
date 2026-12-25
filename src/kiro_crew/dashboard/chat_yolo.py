@@ -12,10 +12,12 @@ asks where it applies:
   (``yolo_max_seconds``, ``until_shutdown`` governance) as the gateway grant.
 
 A per-chat grant reaches the chat's own turns, its sub-agents' calls and its
-background turns (a loop, a nudge, a sub-agent completion): every turn that
-follows the chat's mode (``deny_override.turn_follows_chat_mode``). It never
-reaches a cron, app, channel-linked or teammate slot (``slot_is_owners``), and a
-turn a messaging channel opened or steered keeps asking.
+background turns (a loop, a nudge, a sub-agent completion, a cron delivery): every
+turn that follows the chat's mode (``deny_override.turn_follows_chat_mode``), in any
+person's chat (``deny_override.slot_takes_chat_mode``: a conductor's, a worker's, a
+Bot's and one mirrored to Slack included). It never reaches a cron's own session or an
+app's or channel-bound slot, and a turn a messaging channel opened or steered keeps
+asking.
 
 The state (per-chat available, and each live grant with its wall-clock expiry)
 is kept across every exit the user did not choose in the signed

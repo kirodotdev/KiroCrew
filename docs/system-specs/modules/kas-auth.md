@@ -1161,7 +1161,8 @@ signs in again; the failure comes at session start or at its first prompt (`acp/
 Two exceptions: with `agent.kas_api_key_sign_in` on (the default) and `KIRO_API_KEY` set, the new
 process signs in with the key, and new work runs on the key's account; and a bundle
 engine in a pod given its host's sign-in socket is answered with the host's sign-in
-(`pod_host_sign_in`). On the relay
+(`pod_host_sign_in`: the Feature Preview, or the owner's own choice of `host_login` for
+pods, `pods.host_login_allowed`). On the relay
 route the spawn reads the vault (`vault_holds_identity_off_loop`), finds it empty
 and spawns cli-owned, so new work runs on kiro-cli's own sign-in when kiro-cli is
 signed in.

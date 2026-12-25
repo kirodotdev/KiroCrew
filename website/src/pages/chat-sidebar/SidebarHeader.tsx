@@ -2,8 +2,13 @@
  *  toggle, cleanup, model switch, tags, PR status refresh) and the split New
  *  button with its create menu (folders, private chats, import, chat in a folder
  *  or on a crew), then, on a team Crew, the identity row (`SidebarIdentityRow`). */
-import { Plus, Monitor, FolderPlus, FolderX, MessageSquarePlus, Folder, ChevronRight, ChevronDown, ChevronsDownUp, BrushCleaning, MoreVertical, Tag as TagIcon, Columns3, Loader2, Cpu, Server, Megaphone, RefreshCw, Settings2 } from 'lucide-react'
+import { Plus, Monitor, FolderPlus, FolderX, MessageSquarePlus, Folder, ChevronRight, ChevronDown, ChevronsDownUp, BrushCleaning, MoreVertical, Tag as TagIcon, Columns3, Loader2, Cpu, Server, Megaphone, RefreshCw, Settings2, Zap, ZapOff } from 'lucide-react'
+import { useId } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
+import { useCrewMode } from '../../hooks/usePreviewFlag'
+import { memoryModeAllowsCrewMode, newChatCrewModeOffered } from '../../lib/crewMode'
 import { isPermissionRefusal } from '../../api/apiError'
 import ErrorNotice, { ErrorNoticeMenuItem } from '../../components/ErrorNotice'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from '../../components/ui/dropdown-menu'
@@ -20,8 +25,10 @@ import OfflineMenuReason from '../../components/OfflineMenuReason'
 import { offlineMenuRow, offlineProps } from '../../utils/offline'
 import { isMateManaged } from '../../utils/mateFolders'
 import { errMessage } from '../../utils/thunkError'
+import { reportForError } from '../../utils/errorReport'
 import { SidebarIdentityRow } from './SidebarIdentityRow'
 import { SessionCreateItemLabel, useSessionCreateItems, type SessionCreateItem } from '../../apps/sessionCreateContributions'
+import InfoTip from '../../components/InfoTip'
 
 /** The New menu rows enabled apps contribute; renders nothing when none do. */
 function AppSessionCreateRows({ connected, gatewayConnecting, disabled, onPick }: { connected: boolean; gatewayConnecting: boolean; disabled: boolean; onPick: (item: SessionCreateItem) => void }) {
@@ -34,6 +41,70 @@ function AppSessionCreateRows({ connected, gatewayConnecting, disabled, onPick }
         </DropdownMenuItem>
       ))}
     </>
+  )
+}
+
+/** The New menu row that makes, in one click, the chat type a plain New does not:
+ *  a conductor mode chat when New chats start plain, a plain chat when they start
+ *  in conductor mode (`dashboard.new_chat_crew_mode`). The label and the create
+ *  both read the same render's setting, so the row makes what it names. Absent
+ *  while the setting is unread, in a build or gateway without conductor mode,
+ *  under a conductor default agent, and when New chats are Incognito or
+ *  Temporary, where conductor mode cannot run. A failed read says so in its
+ *  place, with the agent hand-off as a sibling menu item. */
+function InverseChatRow({ connected, gatewayConnecting, disabled, onPick }: { connected: boolean; gatewayConnecting: boolean; disabled: boolean; onPick: (conductor: boolean) => void }) {
+  const crewMode = useCrewMode()
+  const { data: cfg, error: cfgError } = useQuery<{ new_chat_crew_mode?: boolean; default_memory_mode?: string }>({ queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000 })
+  // shortcut: the agent catalog is a module read with no subscription, so a menu
+  // opened before the first catalog lands shows no row until the next render;
+  // subscribe to it if a first-second open ever needs the row.
+  const tipId = useId()
+  const hintId = useId()
+  const errorId = useId()
+  if (!crewMode || !newChatCrewModeOffered()) return null
+  if (!cfg) {
+    if (!cfgError) return null
+    const message = i18nT('pages.chatSidebar.new_chat_type_read_failed')
+    const report = reportForError(cfgError)
+    return (
+      <>
+        <div className="px-2 py-1.5">
+          <ErrorNotice id={errorId} message={message} report={report} variant="inline" testId="new-inverse-chat-error" />
+        </div>
+        <ErrorNoticeMenuItem Item={DropdownMenuItem} message={message} report={report} describedBy={errorId} />
+      </>
+    )
+  }
+  if (!memoryModeAllowsCrewMode(cfg.default_memory_mode || undefined)) return null
+  const conductor = cfg.new_chat_crew_mode !== true
+  const label = conductor ? i18nT('pages.chatSidebar.new_conductor_mode_chat') : i18nT('pages.chatSidebar.new_plain_chat')
+  const tip = i18nT('pages.chatSidebar.new_chat_conductor_mode_tip')
+  // The label names the type, and the bolt (the composer's Conductor mode chip)
+  // or the struck-out bolt shows it, never New chat's plus. What conductor mode
+  // does is the InfoTip. The lock its first message sets (`409 crew_mode_locked`)
+  // is a consequence the reader needs before the click, so the conductor row
+  // shows it as a visible hint line, in the private-mode rows' layout
+  // (PrivateChatRow); a plain chat locks nothing and has none. A menu keeps Tab
+  // from reaching the tip's glyph, so the hint and the tip are also the row's
+  // description, read when the arrow keys reach the row; the row's name is its
+  // label alone, not the glyph's. Offline, `offlineMenuRow`'s own name replaces it.
+  return (
+    <DropdownMenuItem className={conductor ? 'items-start' : undefined} data-testid="new-inverse-chat" data-chat-type={conductor ? 'conductor' : 'plain'} disabled={disabled} aria-label={label} aria-describedby={conductor ? `${hintId} ${tipId}` : tipId} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), label, () => { onPick(conductor) }, gatewayConnecting)}>
+      {conductor
+        ? <>
+          <Zap size={13} className="text-muted mt-[3px] shrink-0" aria-hidden="true" />
+          <span className="flex min-w-0 flex-1 flex-col gap-px">
+            <span>{label}</span>
+            <span id={hintId} data-testid="new-inverse-chat-hint" className="whitespace-normal text-[11px] leading-snug text-muted">{i18nT('pages.chatSidebar.new_conductor_mode_chat_hint')}</span>
+          </span>
+        </>
+        : <>
+          <ZapOff size={14} className="text-muted" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{label}</span>
+        </>}
+      <InfoTip text={tip} />
+      <span id={tipId} hidden>{tip}</span>
+    </DropdownMenuItem>
   )
 }
 
@@ -229,9 +300,11 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
                 <DropdownMenuItem data-testid="new-plain-chat" disabled={creatingSlot} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat'), () => { createChatMutation.mutate({ inNewTab: false }) }, gatewayConnecting)}>
                   <MessageSquarePlus size={14} className="text-muted" /> {i18nT('pages.chatSidebar.new_chat')}
                 </DropdownMenuItem>
-                {/* New folder sits right under New chat: the two everyday
-                 *  create actions come first, then a divider, then the less
-                 *  common kinds of session. */}
+                {/* The other chat type, one click, right under the default one. */}
+                <InverseChatRow connected={connected} gatewayConnecting={gatewayConnecting} disabled={creatingSlot} onPick={conductor => { createChatMutation.mutate({ inNewTab: false, conductor }) }} />
+                {/* New folder follows the chat rows: the everyday create
+                 *  actions come first, then a divider, then the less common
+                 *  kinds of session. */}
                 <DropdownMenuItem data-testid="new-folder" {...offlineMenuRow(connected, i18nT('utils.offline.create_folders'), i18nT('pages.chatSidebar.new_folder'), () => { setFolderModal({ mode: 'create', parentId: '' }) }, gatewayConnecting)} {...uiLocation('sessions.create-menu.new-folder')}>
                   <FolderPlus size={14} className="text-muted" /> {i18nT('pages.chatSidebar.new_folder')}
                 </DropdownMenuItem>

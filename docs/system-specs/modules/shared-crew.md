@@ -869,8 +869,10 @@ confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`
 which is the machine owner's; a teammate keeps the per-browser copy. The same check
 writes a dashboard turn's owner mark (`_directive_owner_origin`, read back as the
 slot's `_turn_owner_sent`): a teammate's message into the owner's chat opens a turn
-that is not the owner's, so it gets no deny-rule override card, no YOLO or Trust
-answer given only on the owner's turn, no "Always allow" on a confirm card, no
+that is not the owner's and does not follow the chat's mode
+(`deny_override.turn_follows_chat_mode`), so it gets no deny-rule override card, no
+YOLO or Trust answer to a denied command or a confirm-only ask, not the chat's own
+YOLO, no "Always allow" on a confirm card, no
 Approve-for-me, no crew-scoped session read and no `crew=` dispatch. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only
@@ -1026,7 +1028,7 @@ says. `token_auth_middleware(ssm_gate=...)` hands every such request to
 | Check | Refusal (403, `code: ssm_refused`) |
 |---|---|
 | `X-Internal-Secret` header, or a strict internal path | `internal_path` |
-| No valid invite cookie, or a revoked or wrong invite | `not_invited` |
+| No valid invite cookie (a malformed one included, whatever bytes it holds), or a revoked or wrong invite | `not_invited` |
 | A valid invite | none |
 
 A dashboard token, cookie or app token on this port means nothing. An admitted
@@ -1846,9 +1848,11 @@ CPU, memory and pids ceilings for cooperative or buggy work, but every runtime r
 the gateway's uid, which can reach the user bus and the delegated subtree, so
 adversarial escape is not closed (`adversarial_escape_closed: false`). IO is not
 delegated on the supported profile and is `unavailable`. Disk is `app_accounting`:
-`shared_crew.accounting` charges accepted request bytes per principal to the durable
-`principal_storage` ledger and refuses past `principal_storage_bytes` with
-`storage_limit`; it is not a filesystem quota.
+`shared_crew.accounting` sums the request bytes on a principal's kept `accepted_work`
+rows and refuses past `principal_storage_bytes` with `storage_limit`; it is not a
+filesystem quota. A row's bytes stop counting when the row is purged (a send over the
+limit purges expired rows before it is refused) or when its session is deleted from
+history (`slot_teardown._remove_slot_for_history_key`).
 
 `hard_limits` turns any missing prerequisite (`not_linux`, `systemd_run_untrusted`,
 `systemctl_untrusted`, `no_user_session`, `user_bus_unreachable`, `not_cgroup_v2`,
@@ -2511,6 +2515,8 @@ calls opens a window of its own. In a browser the dashboard opens a new tab and
 the gateway (`POST /api/relay-viewer/browser-open`, owner-only, direct local
 request only) mints the token, keeps it, and relays the Crew on an origin of its
 own per open, `http://kcr-<sid>.localhost:<port>` (`relay_viewer/browser_origin.py`).
+Once the open is redeemed, a request whose cookie is missing or wrong, one that is not
+valid UTF-8 included, gets the closed page (401) and a `denied` SEL row.
 The gateway dials the relay through the proxy the environment names (`HTTPS_PROXY`,
 `NO_PROXY`; `relay_client/proxy_env.py`'s `env_proxy_for`), as the Crew list and lease calls do.
 Each relayed page gets one gateway-served same-origin script (`/.kcr/watch.js`)
@@ -2823,8 +2829,9 @@ chat, or any queued or admitted item by the cancel route with its `expected_revi
 work (section 4): nothing that may have run is replayed, and a chat turn queued across
 a restart ends `cancelled` with its user row in the transcript to resend.
 
-Cleanup. The admission service purges terminal work records from the task store
-24 hours after they ended (`IDEMPOTENCY_TTL_SECONDS`), while admission is on.
+Cleanup. The admission service purges terminal work records that ended more than
+24 hours ago (`IDEMPOTENCY_TTL_SECONDS`) from the task store at a process's first
+admission and when a send is over the storage limit, while admission is on.
 Presence, observed people and shared decisions are in memory and reset on restart.
 Principal slices are runtime-only systemd units and disappear with the user session.
 

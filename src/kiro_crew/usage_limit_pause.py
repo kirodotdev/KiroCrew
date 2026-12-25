@@ -42,6 +42,7 @@ the error names its harness.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import threading
@@ -72,6 +73,17 @@ _windows: tuple[UsageWindowReading, ...] = ()
 _refresh_requested = False
 _limit_met_at: float | None = None
 _account: tuple[str | None, ...] | None = None
+#: The account scheduled jobs' saved holds are judged against (:func:`usage_hold_ends`):
+#: the tag of the last account a reading named, "" before the first, :data:`_LEFT` once
+#: that account was left and no reading named the next.
+_hold_account = ""
+_LEFT: Final[str] = "left"
+_TAG_SALT: Final[bytes] = b"kiro-crew usage hold account"
+#: Near two milliseconds, for each name in a usage reading (the count of an API key's digest).
+_TAG_ROUNDS: Final[int] = 10_000
+#: When every window the newest reading with windows shows spent has reset, 0.0 with none
+#: spent; ``None`` before such a reading of this account.
+_spent_until: float | None = None
 _refresher: Callable[[], Awaitable[object]] | None = None
 _refreshing: set[asyncio.Future[object]] = set()
 
@@ -110,10 +122,12 @@ def note_usage_windows(windows: Sequence[UsageWindowReading]) -> None:
     hold starts only when a Kiro 402 was met in the last :data:`_LIMIT_MET_SECS`. An
     empty *windows* is a reading without windows.
     """
-    global _windows, _limit_met_at
+    global _windows, _limit_met_at, _spent_until
     reset_at = spent_reset_at(list(windows))
     with _lock:
         _windows = tuple(windows)
+        if windows:
+            _spent_until = reset_at or 0.0
         met = _limit_met_at is not None and time.monotonic() - _limit_met_at <= _LIMIT_MET_SECS
         # The same bound :func:`limit_reset_at` holds a wait to, so a far reset
         # (a spent monthly window) stops work as before and holds nothing.
@@ -143,6 +157,14 @@ def note_published_windows(published: object) -> None:
 
 def forget_account() -> None:
     """The signed-in account changed: drop its windows, its hold and any 402 not yet read."""
+    global _hold_account, _spent_until
+    _drop_account_state()
+    with _lock:
+        _hold_account = _LEFT
+        _spent_until = None
+
+
+def _drop_account_state() -> None:
     global _windows, _hold_until, _limit_met_at, _account
     with _lock:
         _account = None
@@ -151,27 +173,100 @@ def forget_account() -> None:
         _limit_met_at = None
 
 
-def note_account(account: tuple[str | None, ...]) -> None:
+def _account_tag(account: tuple[str | None, ...]) -> str:
+    """Short digests of what names *account*, to save beside a hold: the store names no account.
+
+    One digest for a sign-in to Crew; for kiro-cli's sign-in, one each for the source, the
+    user id and the e-mail, empty for what a reading lacks (:func:`_same_account`). A new
+    sign-in to Crew, or an API key read by a new gateway process, has a new identity and so
+    a new tag: its held job runs once more, meets the limit and is held again.
+    """
+    vault_fp, *names = account
+    parts: list[str | None] = [vault_fp] if vault_fp else ["kiro-cli", *names]
+    return ".".join(_digest(part) if part else "" for part in parts)
+
+
+def _digest(name: str) -> str:
+    # A key derivation, not a bare hash: the salt is fixed so a restart gets the same tag,
+    # and the rounds are what makes guessing an account from the store expensive.
+    raw = hashlib.pbkdf2_hmac("sha256", name.encode("utf-8", "replace"), _TAG_SALT, _TAG_ROUNDS)
+    return raw.hex()[:16]
+
+
+def _same_account(one: str, other: str) -> bool:
+    """Whether two tags can be one account: nothing both of them name differs."""
+    return all(not a or not b or a == b for a, b in zip(one.split("."), other.split(".")))
+
+
+def hold_account() -> str:
+    """The tag of the account the newest reading named, "" when it named none.
+
+    Saved beside a new hold, so the last account named before it is no answer. The tag
+    keeps what earlier readings of the same account named and the newest one lacks.
+    """
+    with _lock:
+        return "" if _account is None else _hold_account
+
+
+def usage_hold_ends(account: str, until: float) -> float:
+    """When a hold until *until*, read off the usage of *account* (its tag), ends; 0.0 at once.
+
+    At once when the readings are for another account. Else no later than the windows the
+    newest reading with windows still shows spent, so at once when it shows none. Judged on
+    every read of the schedule and never written, so no save or late merge can lose or undo
+    the end of a hold. Before this process has a reading, or for a hold that names no
+    account, nothing disproves the account.
+    """
+    with _lock:
+        current, spent_until = _hold_account, _spent_until
+    if not _same_account(account, current):
+        return 0.0
+    return until if spent_until is None else min(until, spent_until)
+
+
+def note_account(account: tuple[str | None, str | None], email: object = None) -> None:
     """Usage was read for *account*: when the state here is another account's, drop it.
 
     Kept here, not taken from the last reading served: a failure marker that names
     no account can come between the two accounts, and must not hide the change.
-    An *account* of only empty parts is an unknown one.
+    *account* is the Crew sign-in's fingerprint and kiro-cli's user id; *email* names a
+    kiro-cli sign-in that has no user id, such as a Builder ID. With none of them the
+    account is unknown: it proves no change to the holds scheduled jobs saved
+    (:func:`usage_hold_ends`).
     """
-    global _account
-    known = account if any(account) else None
+    global _account, _hold_account, _spent_until
+    named = (*account, email if isinstance(email, str) and not account[0] else None)
+    known = named if any(named) else None
+    tag = "" if known is None else _account_tag(known)
     with _lock:
-        changed = _account is not None and _account != known
+        # A reading of the same account can lack the e-mail, so only another one is a change.
+        changed = _account is not None and (
+            named[:2] != _account[:2] or bool(named[2] and _account[2] and named[2] != _account[2])
+        )
     if changed:
-        forget_account()
+        _drop_account_state()
     with _lock:
         _account = known
+        if not _same_account(tag, _hold_account):
+            _hold_account = tag
+            _spent_until = None
+        elif tag:  # the same account: keep what an earlier reading named and this one lacks
+            earlier = _hold_account.split(".")
+            earlier += [""] * (tag.count(".") + 1 - len(earlier))
+            _hold_account = ".".join(a or b for a, b in zip(tag.split("."), earlier))
+
+
+def reset_from_usage(exc: BaseException) -> bool:
+    """Whether *exc*'s reset is read off the account's usage: a Kiro limit that names none."""
+    return (
+        getattr(exc, "usage_limit_reset_at", None) is None
+        and getattr(exc, "kiro_usage_limit", False) is True
+    )
 
 
 def _known_reset(exc: BaseException) -> object:
-    at = getattr(exc, "usage_limit_reset_at", None)
-    if at is not None or getattr(exc, "kiro_usage_limit", False) is not True:
-        return at
+    if not reset_from_usage(exc):
+        return getattr(exc, "usage_limit_reset_at", None)
     with _lock:
         windows = list(_windows)
     return spent_reset_at(windows)
@@ -279,11 +374,13 @@ def first_notice(reset_at: float) -> bool:
 def reset_state() -> None:
     """Forget the hold, the notice, the windows, any refresh request and the refresher. Test helper."""
     global _hold_until, _noticed_reset, _windows, _refresh_requested, _limit_met_at, _refresher
-    global _account
+    global _account, _hold_account, _spent_until
     _refresher = None
     _refreshing.clear()
     with _lock:
         _account = None
+        _hold_account = ""
+        _spent_until = None
         _hold_until = None
         _noticed_reset = None
         _windows = ()
@@ -296,6 +393,7 @@ __all__ = [
     "SCOPE",
     "first_notice",
     "forget_account",
+    "hold_account",
     "hold_in_force",
     "hold_until",
     "limit_reset_at",
@@ -306,8 +404,10 @@ __all__ = [
     "record_hold",
     "refuse_while_held",
     "request_usage_refresh",
+    "reset_from_usage",
     "reset_state",
     "resolve_reset",
     "set_usage_refresher",
     "take_refresh_request",
+    "usage_hold_ends",
 ]

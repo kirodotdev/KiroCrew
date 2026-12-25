@@ -303,6 +303,13 @@ jobs:
           # failure contradicts permits a merge.
           RATE_RESERVE_PERCENT: "20"
           DISPATCH_COST: "25"
+          # How many stale pull requests a sweep may re-fire as soon as the scan
+          # reads them, instead of after the whole walk (~5 minutes later). Only
+          # while the REST pool has room for the full MAX_DISPATCH above the
+          # reserve, so under any pressure every stale pull request still waits
+          # for the oldest-first second pass. Measured 2026-12-23 over 60 sweeps:
+          # 10 stale a sweep at p50, 25 at most. "0" turns early re-fires off.
+          EARLY_DISPATCH: "40"
         run: |
           set -euo pipefail
 
@@ -584,23 +591,57 @@ jobs:
           # with a `::warning::` (a cursor comes only from the page that failed),
           # so the sweep runs less completely rather than not at all -- the same
           # trade the concurrency block above already takes.
-          scan="$(with_read_token python3 .github/scripts/readiness_sweep_scan.py \
-            --repo "$REPO" --status-context "$STATUS_CONTEXT")"
+          # The scanner writes each row as its page is read, and the loop below
+          # reads the rows as they come.
+          #
+          # First pass: COLLECT every stale PR for the oldest-first second pass
+          # below. Inline dispatch in SCAN order plus a cap starves whichever
+          # stale PRs land past the cap on every sweep, so a row is re-fired here,
+          # as it is read, only when the cap cannot bind: the REST pool has room
+          # for the whole MAX_DISPATCH above the reserve, and fewer than
+          # EARLY_DISPATCH rows went early. Both are read before the walk starts.
+          # Everything else waits for the second pass, in today's order.
+          stale_file="$(mktemp)"
+          early_active_pairs="$(mktemp)"
+          early=0
+          early_room=0
+          early_cap="${EARLY_DISPATCH:-0}"
+          case "$early_cap" in '' | *[!0-9]*) early_cap=0 ;; esac
+          if [ "$early_cap" -gt 0 ]; then
+            early_pool="$(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.limit)"' 2>/dev/null || true)"
+            read -r early_remaining early_limit <<<"$early_pool" || true
+            if [[ "${early_remaining:-}" =~ ^[0-9]+$ ]] && [[ "${early_limit:-}" =~ ^[0-9]+$ ]]; then
+              early_fit=$(( (early_remaining - early_limit * RATE_RESERVE_PERCENT / 100) / DISPATCH_COST ))
+              if [ "$early_fit" -ge "$MAX_DISPATCH" ]; then
+                early_room=1
+              fi
+            fi
+          fi
+          if [ "$early_room" = 1 ]; then
+            # The same skip set the second pass builds, read once before the walk.
+            if early_wd_json="$(with_read_token gh api \
+                "repos/$REPO/actions/workflows/pr-readiness.yml/runs?event=workflow_dispatch&per_page=100" \
+                --paginate --slurp 2>/dev/null)"; then
+              jq -r '[.[].workflow_runs[]?
+                       | select(.status == "queued" or .status == "in_progress")
+                       | .display_title
+                       | select(test("^PR-wd-[0-9]+-[0-9a-f]{40}$"))
+                       | capture("^PR-wd-(?<pr>[0-9]+)-(?<sha>[0-9a-f]+)$")
+                       | "\(.pr)::\(.sha)"]
+                     | .[]' <<<"$early_wd_json" >>"$early_active_pairs" || true
+            else
+              early_room=0
+            fi
+          fi
+          [ "$early_room" = 1 ] || echo "Early re-fires are off for this sweep; every stale PR waits for the oldest-first pass."
 
           total=0
-          [ -z "$scan" ] || total="$(printf '%s\n' "$scan" | wc -l | tr -d ' ')"
-          echo "Scanning $total open pull request(s) for stale PR Readiness."
-          echo "scanned=$total" >> "$GITHUB_OUTPUT"
-
-          # First pass: COLLECT every stale PR; do NOT dispatch inline. Inline
-          # dispatch in SCAN order plus a cap starves whichever stale PRs land
-          # past the cap on every sweep -- in practice the oldest, lowest-numbered
-          # ones, since the scan walks newest-updated first. Gather them all here,
-          # then dispatch oldest-first in the second pass below.
-          stale_file="$(mktemp)"
-
-          while read -r row; do
+          exec {scan_fd}< <(with_read_token python3 .github/scripts/readiness_sweep_scan.py \
+            --repo "$REPO" --status-context "$STATUS_CONTEXT")
+          scan_pid=$!
+          while read -r -u "$scan_fd" row; do
             [ -n "$row" ] || continue
+            total=$(( total + 1 ))
             number="$(jq -r '.number' <<<"$row")"
             sha="$(jq -r '.sha' <<<"$row")"
             pr_updated_at="$(jq -r '.pr_updated_at // empty' <<<"$row")"
@@ -1115,8 +1156,27 @@ jobs:
             # Record as "staleness_epoch<TAB>number<TAB>sha<TAB>urgent<TAB>reason". The
             # staleness epoch is the status's own updated_at, so a numeric sort
             # ascending on column 1 orders by HOW LONG each PR has been frozen.
+            if [ "$early_room" = 1 ] && [ "$early" -lt "$early_cap" ] \
+                && ! grep -Fxq "${number}::${sha}" "$early_active_pairs" 2>/dev/null; then
+              echo "PR #$number: PR Readiness $reason at $sha -> re-firing recompute."
+              if gh workflow run pr-readiness.yml --repo "$REPO" \
+                  -f pr="$number" -f sha="$sha" >/dev/null 2>&1; then
+                early=$(( early + 1 ))
+                continue
+              fi
+              echo "PR #$number: failed to dispatch pr-readiness.yml; the second pass tries again."
+            fi
             printf '%s\t%s\t%s\t%s\t%s\n' "$updated_epoch" "$number" "$sha" "$urgent" "$reason" >>"$stale_file"
-          done < <(printf '%s\n' "$scan")
+          done
+          exec {scan_fd}<&-
+          # The scanner's own exit status, which reading its output through a
+          # process substitution would otherwise drop.
+          wait "$scan_pid"
+          rm -f "$early_active_pairs"
+
+          echo "Scanning $total open pull request(s) for stale PR Readiness."
+          echo "Re-fired $early stale PR(s) as the scan read them."
+          echo "scanned=$total" >> "$GITHUB_OUTPUT"
 
           stale_total=0
           [ -s "$stale_file" ] && stale_total="$(wc -l <"$stale_file" | tr -d ' ')"
@@ -1150,7 +1210,8 @@ jobs:
                    | "\(.pr)::\(.sha)"]
                  | .[]' <<<"$active_wd_json" >>"$active_wd_pairs" || true
 
-          dispatched=0
+          # The early re-fires count against the same cap.
+          dispatched="$early"
           skipped_cap=0
           skipped_reserve=0
           # How many recomputes fit above the reserve. An unreadable or

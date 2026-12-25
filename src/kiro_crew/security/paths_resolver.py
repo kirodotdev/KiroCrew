@@ -1146,6 +1146,51 @@ def _is_unc_path(expanded: str) -> bool:
     return bool(_UNC_PREFIX_RE.match(expanded))
 
 
+def _on_drive_of(path: str, *homes: str) -> bool:
+    r"""Whether *path* is on the drive or share of one of *homes* (spellings of one home).
+
+    ``\\?\C:\x`` reads as ``C:\x`` and a share's namespace spellings (``\\?\UNC\host\share``,
+    ``\\.\UNC\host\share``) as ``\\host\share`` (:func:`_fold_unc_namespace`); a ``..`` that
+    climbs past the drive (``\\.\C:\..\GLOBALROOT``) leaves it. Lexical: it never touches a
+    volume.
+    """
+
+    def drive(spelling: str) -> str:
+        folded = spelling if _climbs_past_drive(spelling) else _fold_windows_namespace(spelling)
+        return os.path.normcase(os.path.splitdrive(_fold_unc_namespace(folded))[0])
+
+    return any(drive(path) == drive(home) for home in homes)
+
+
+def _fold_unc_namespace(path: str) -> str:
+    r"""A share named through a namespace prefix in its plain spelling (``\\?\UNC\h\s\x`` and
+    ``\\.\UNC\h\s\x`` -> ``\\h\s\x``), else *path* as written; identity off Windows.
+
+    A verbatim prefix (exactly ``\\?\`` or ``\??\``) gets none of its ``..`` applied by Win32:
+    one inside the share is applied here, and one that would remove the share, or a ``/``,
+    leaves *path* as written. Below a device prefix (``\\.\``, ``//?/``) Win32 normalizes, so
+    a ``..`` there can move the path to another share. Lexical: it never asks a share anything,
+    and another name for the same host (another DNS name, an address) stays a different spelling.
+    """
+    if not _ON_WINDOWS or path[4:7].upper() != "UNC" or path[7:8] not in ("\\", "/"):
+        return path
+    verbatim = path[:4] in ("\\\\?\\", "\\??\\")
+    if verbatim and "/" in path:
+        return path
+    if not verbatim and path[:4].replace("/", "\\") not in ("\\\\?\\", "\\\\.\\"):
+        return path
+    names: list[str] = []
+    for name in (path[8:] if verbatim else path[8:].replace("/", "\\")).split("\\"):
+        if name == "..":
+            if len(names) <= (2 if verbatim else 0):
+                return path
+            names.pop()
+        elif name not in ("", "."):
+            trailing_dot = not verbatim and name[-1:] == "." and name[-2:] != ".."
+            names.append(name[:-1] if trailing_dot else name)
+    return "\\\\" + "\\".join(names) if len(names) >= 2 else path
+
+
 _ResolvedT = TypeVar("_ResolvedT")
 
 
@@ -1507,6 +1552,24 @@ def _expanded_env_root(name: str) -> str | None:
     if not raw:
         return None
     return os.path.expanduser(raw)
+
+
+def _qualified_env_root(name: str) -> str | None:
+    """A store row's root as staging reads it (``identity_stores.configured_store_root``: no ``~``
+    or variable expanded), fully qualified (``provider_check_settings.qualify_path``: a relative,
+    drive-relative or drive-less value names the folder this process opens), then normalized as
+    :func:`_lexical_root` does. Lexical: it asks no volume anything."""
+    from kiro_crew.identity_stores import configured_store_root  # kept off the floor's imports
+    from kiro_crew.provider_check_settings import qualify_path
+
+    value = configured_store_root(name, os.environ)
+    return None if value is None else os.path.normpath(qualify_path(value))
+
+
+def _held_off_drive(root: str | None, logical_home: str) -> bool:
+    """Whether *root*, a qualified root only profile-folder rows name, is off *logical_home*'s
+    drive: it is never probed, so those rows are held in that spelling alone. Lexical."""
+    return root is not None and not _on_drive_of(root, logical_home)
 
 
 def _lexical_root(expanded: str) -> str:

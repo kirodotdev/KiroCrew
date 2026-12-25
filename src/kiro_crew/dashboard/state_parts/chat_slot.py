@@ -139,6 +139,7 @@ class _ChatSlot:
         "_trusted_patterns",
         "_trusted_pattern_deadlines",
         "_deny_waivers",
+        "_session_approvals",
         "_titled",
         "_title_origin",
         "_title_epoch",
@@ -263,6 +264,7 @@ class _ChatSlot:
         "_tool_stall_exhausted_emitted",
         "_transient_5xx_retries",
         "_transient_ladder_started",
+        "_retry_wait_until",
         "_turn_retries",
         "_infra_retries",
         "_fallback_candidate_idx",
@@ -294,6 +296,7 @@ class _ChatSlot:
         "_session_not_found_retry_used",
         "_empty_response_retries",
         "_empty_episode_productive",
+        "_empty_episode_refused",
         "_carried_ttft_clock",
         "_prev_turn_ctx_used",
         "_prev_turn_ctx_session",
@@ -402,6 +405,8 @@ class _ChatSlot:
         "_others_wrote",
         "_wake_foreign_wrote",
         "_wake_mark_restored",
+        "_wake_card_wrote",
+        "_turn_job_wake",
         "_wake_foreign_writes",
         "_turn_channel_origin",
         "_turn_run_from_channel",
@@ -682,6 +687,7 @@ class _ChatSlot:
     _trusted_patterns: set[str]
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
+    _session_approvals: set[str]
     _hook_continuation_depth: int
     _refusal_recovery_depth: int
     _on_message: Callable[[str, dict], None] | None
@@ -773,6 +779,7 @@ class _ChatSlot:
     _tool_stall_exhausted_emitted: bool
     _transient_5xx_retries: int
     _transient_ladder_started: float
+    _retry_wait_until: float
     _turn_retries: dict[str, int]
     _infra_retries: int
     _fallback_candidate_idx: int
@@ -804,6 +811,7 @@ class _ChatSlot:
     _session_not_found_retry_used: bool
     _empty_response_retries: int
     _empty_episode_productive: bool
+    _empty_episode_refused: bool
     _carried_ttft_clock: Any
     _prev_turn_ctx_used: int
     _prev_turn_ctx_session: str
@@ -835,6 +843,8 @@ class _ChatSlot:
     _others_wrote: bool
     _wake_foreign_wrote: bool
     _wake_mark_restored: bool
+    _wake_card_wrote: bool
+    _turn_job_wake: bool
     _wake_foreign_writes: int
     _turn_channel_origin: bool
     _turn_run_from_channel: bool

@@ -159,8 +159,9 @@ def run_parks_one_shot(job: CronJob) -> bool:
     not parked, whatever the job's shape: nothing ran, so the one-shot stays
     enabled and retries, as :meth:`CronService._merge_job_result` keeps a
     ``delete_after_run`` one-shot whose fire never started. The exception is a
-    plain one-shot refused for a reason in its own configuration
-    (``refusal_cannot_clear``): a retry meets the same refusal, so it is parked.
+    plain one-shot refused for a reason it should not retry on every tick
+    (``refusal_cannot_clear``: one in its own configuration, which a retry meets
+    again, or a Crew API schedule's refusal other than a busy one), so it is parked.
     """
     if job.schedule.kind != "at":
         return False
@@ -376,6 +377,8 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # reached the stamp in `_execute`, so on it these still hold the
     # last completed run's values and the copy changes nothing.
     target.limit_hold_until = run.limit_hold_until
+    target.usage_hold_until = run.usage_hold_until
+    target.usage_hold_account = run.usage_hold_account
     # A Crew API schedule's last ``resp_`` id, which only its run path writes. Never
     # over a newer outcome: a record Cancel run or the reaper froze before its stopped
     # run wrote one (``record_crew_api_stop_async``) carries the run before it.

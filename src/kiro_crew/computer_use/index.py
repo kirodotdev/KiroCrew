@@ -90,6 +90,7 @@ from kiro_crew.computer_use.types import (
     Snapshot,
     SnapshotRequest,
     StaleIndex,
+    TurnFence,
 )
 
 if TYPE_CHECKING:
@@ -179,6 +180,7 @@ class SnapshotIndex:
         # the first one to evict once the cap is hit. Keyed by the COMPOSITE
         # (session, app) — see the module docstring for why app alone is unsafe.
         self._snapshots: dict[tuple[str, str], _Entry] = {}
+        self._fence = TurnFence()
 
     def __len__(self) -> int:
         with self._lock:
@@ -199,7 +201,7 @@ class SnapshotIndex:
         """Entries held by *session_key*. Caller holds the lock."""
         return sum(1 for sess, _app in self._snapshots if sess == session_key)
 
-    def put(self, snap: Snapshot, *, session_key: str) -> None:
+    def put(self, snap: Snapshot, *, session_key: str, turn: int | None = None) -> None:
         """Cache *snap* for *session_key*, replacing that session's prior entry.
 
         Evicts the oldest entry OF THIS SESSION when the per-session cap is hit.
@@ -207,9 +209,14 @@ class SnapshotIndex:
         bound RSS (each snapshot holds its encoded JPEG), not to manage
         contention — and it is per-session so a chatty surface cannot evict
         another's live indices.
+
+        *turn* is the one whose call read it: a walk that returns once a later turn has
+        stored or released a snapshot of the session is not kept.
         """
         composite = (session_key, snap.key)
         with self._lock:
+            if self._fence.late(session_key, turn):
+                return
             self._snapshots.pop(composite, None)
             self._snapshots[composite] = _Entry(snap)
             while self._count_locked(session_key) > self._max_apps:
@@ -330,31 +337,40 @@ class SnapshotIndex:
         entry = self._snapshots.get(composite)
         return entry is not None and entry.snap is snap
 
-    def get(self, app_key: str, *, session_key: str, now: float | None = None) -> Snapshot | None:
+    def get(
+        self,
+        app_key: str,
+        *,
+        session_key: str,
+        now: float | None = None,
+        turn: int | None = None,
+    ) -> Snapshot | None:
         """This session's cached snapshot for *app_key*, or ``None`` if absent/expired.
 
         An expired entry is DROPPED here rather than left to rot, so a later
-        call cannot resurrect it and the cap is not consumed by dead entries.
+        call cannot resurrect it and the cap is not consumed by dead entries. A call of
+        *turn* finds none once a later turn was here: the entry may be that one's.
         """
         stamp = time.monotonic() if now is None else now
         composite = (session_key, app_key)
         with self._lock:
             entry = self._snapshots.get(composite)
-            if entry is None:
+            if entry is None or self._fence.late(session_key, turn):
                 return None
             if stamp - entry.snap.captured_at > self._ttl:
                 self._snapshots.pop(composite, None)
                 return None
             return entry.snap
 
-    def held(self, app_key: str, *, session_key: str) -> Snapshot | None:
+    def held(self, app_key: str, *, session_key: str, turn: int | None = None) -> Snapshot | None:
         """This session's cached snapshot for *app_key*, expired or not, or ``None``.
 
         Read WITHOUT the TTL drop, so an expiry refusal can quote the real age and
-        carry the budget the expired walk used.
+        carry the budget the expired walk used. *turn* as in :meth:`get`.
         """
         with self._lock:
-            entry = self._snapshots.get((session_key, app_key))
+            late = self._fence.late(session_key, turn)
+            entry = None if late else self._snapshots.get((session_key, app_key))
         return None if entry is None else entry.snap
 
     def require(
@@ -364,6 +380,7 @@ class SnapshotIndex:
         *,
         session_key: str,
         now: float | None = None,
+        turn: int | None = None,
     ) -> Snapshot:
         """Return a live snapshot for *app_key* or raise :class:`StaleIndex`.
 
@@ -374,8 +391,8 @@ class SnapshotIndex:
         "call get_state first" refusal rather than someone else's tree.
         """
         stamp = time.monotonic() if now is None else now
-        held = self.held(app_key, session_key=session_key)
-        snap = self.get(app_key, session_key=session_key, now=stamp)
+        held = self.held(app_key, session_key=session_key, turn=turn)
+        snap = self.get(app_key, session_key=session_key, now=stamp, turn=turn)
         if snap is None:
             if held is None:
                 raise StaleIndex(ERR_NO_STATE.format(app=app_label, tool=TOOL_GET_STATE))
@@ -406,12 +423,16 @@ class SnapshotIndex:
             )
         )
 
-    def invalidate(self, app_key: str, *, session_key: str) -> None:
-        """Drop THIS session's cached snapshot for one app (post-action, or on drift)."""
-        with self._lock:
-            self._snapshots.pop((session_key, app_key), None)
+    def invalidate(self, app_key: str, *, session_key: str, turn: int | None = None) -> None:
+        """Drop THIS session's cached snapshot for one app (post-action, or on drift).
 
-    def end_turn(self, *, session_key: str) -> None:
+        A call of *turn* drops none once a later turn was here.
+        """
+        with self._lock:
+            if not self._fence.late(session_key, turn):
+                self._snapshots.pop((session_key, app_key), None)
+
+    def end_turn(self, *, session_key: str, turn: int | None = None) -> None:
         """Drop every snapshot cached for *session_key* — the explicit early release.
 
         Called by ``computer_end_turn``: once the model is done acting, holding
@@ -420,8 +441,13 @@ class SnapshotIndex:
         Scoped to the calling session. A process-wide clear would let any surface
         invalidate every OTHER surface's live indices, turning another session's
         next action into a spurious "call computer_get_state first".
+
+        *turn* is the ending one: its call takes nothing once a later turn has stored or
+        released a snapshot, and no walk of an earlier turn is kept after it.
         """
         with self._lock:
+            if self._fence.late(session_key, turn):
+                return
             for key in [k for k in self._snapshots if k[0] == session_key]:
                 self._snapshots.pop(key, None)
 

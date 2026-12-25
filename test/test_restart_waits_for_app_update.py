@@ -103,7 +103,7 @@ class TestTheDashboardRestart:
             "kiro_crew.cli.drain_log_queue_before_hard_exit", AsyncMock(return_value=None)
         )
         monkeypatch.setattr(platform_compat, "hard_exit", lambda code: order.append(f"exit:{code}"))
-        monkeypatch.setenv("INVOCATION_ID", "abc")
+        monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
         set_owner_id("U_OWNER")
         orch = MagicMock()
         orch.dashboard_state = None
@@ -156,7 +156,7 @@ class TestTheDashboardRestart:
         monkeypatch.setattr(auto_update, "settle_for_restart", _settle)
         monkeypatch.setattr("kiro_crew.slack.events.sel", lambda: MagicMock())
         monkeypatch.setattr(platform_compat, "hard_exit", lambda code: order.append(f"exit:{code}"))
-        monkeypatch.setenv("INVOCATION_ID", "abc")
+        monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
         set_owner_id("U_OWNER")
         orch = MagicMock()
         orch.dashboard_state = None

@@ -30,6 +30,7 @@ superseded-by: []
   | 2026-10-21 | With #21172's review fixes, § 3.2 adds that a wake proposes no new milestones while a milestones card waits on the user, checks a stopping gateway once (after its reads), and reads the monitor-loop skip from `ledger_wake.worker_looping`. Acceptance of this addition is not recorded yet. |
   | 2026-10-29 | The owner, Zezhen Xu (CrysisDeu), decided on [#25476](https://github.com/kirodotdev/KiroCrew/pull/25476#issuecomment-6485903226) that the Heartbeat is offered in plain words when a goal is saved, instead of after milestones are confirmed. § 3.6 and § 7 now say so; see [the decision entry](../decisions/2026-10-29-a-saved-goal-offers-the-heartbeat-in-plain-words.md). Implemented in #25476. |
   | 2026-10-31 | The owner (CrysisDeu) ruled in [#26398](https://github.com/kirodotdev/KiroCrew/issues/26398): "a mate's heartbeat must always wake the mate." § 3.2 and § 3.6 now say that a wake loads the crewmate's own DM thread when no slot holds it, including one closed with ✕ or by the idle sweep, and that every other thread still skips when closed. Implemented in [#26401](https://github.com/kirodotdev/KiroCrew/pull/26401). |
+  | 2026-12-24 | [#57987](https://github.com/kirodotdev/KiroCrew/issues/57987) asked for a 10-minute interval for a Bot that waits on hand-offs nothing else wakes it for. § 3.6 and § 7 now list 10 minutes as an opt-in floor (at most 144 wakes a day); the default stays 1 hour and 30 minutes stays on the list. Acceptance of this addition is not recorded yet. |
 - Author: buluoray
 - Related: [rfc-crewmate-goals.md](rfc-crewmate-goals.md) § 3.5 (check-ins, and
   which turns may raise a card), [rfc-crewmate-dynamic-dashboard.md](rfc-crewmate-dynamic-dashboard.md)
@@ -98,7 +99,9 @@ closed with ✕ or by the idle sweep, and then wakes the mate. Any other kind of
 thread keeps the close-stays-closed rule. A thread that cannot be built (no
 transcript, or a binding that resolves to no crewmate) is skipped. The wake also
 inherits the path's other skips, so a heartbeat does nothing that time when a
-turn is running or queued, the switch is off, or no goal is left. It adds two
+turn is running or queued, the switch is off, or no goal is left. A card restored
+after a restart that nobody chose waits for its person and is not a queued turn
+([#57986](https://github.com/kirodotdev/KiroCrew/issues/57986)). It adds two
 skips of its own. A wake that finds the
 gateway stopping after its own reads (`kiro_crew.shutdown_event` set) starts no
 turn, since the stop would cancel a turn that had already been paid for; the
@@ -215,7 +218,8 @@ interval sets a ceiling on wakes a day, and the user picks the ceiling.
 
 | Interval | At most, per crewmate |
 |---|---|
-| 30 minutes (the floor) | 48 wakes a day |
+| 10 minutes (the floor, opt-in) | 144 wakes a day |
+| 30 minutes | 48 wakes a day |
 | 1 hour (the default) | 24 wakes a day |
 | 2 hours | 12 wakes a day |
 | 4 hours | 6 wakes a day |
@@ -250,6 +254,31 @@ A dedicated per-crewmate worker, a worker config the crewmate can grow, and
 moving all of a crewmate's work out of its own chat are a separate change. When
 that lands, only the first row's wording changes; the switch, the schedule, the
 quiet end and the cost rules above stay as they are.
+
+### 3.8 The page's refresh scripts and the stale-page hint
+
+Accepted design, shipped by #54907 and not on main before it merges (decision:
+Bolin Chen, https://github.com/kirodotdev/KiroCrew/pull/54907#issuecomment-8013897819, Q1 and
+Q2).
+
+- **Refresh jobs first.** A heartbeat starts the page's refresh jobs (the managed
+  crons `dashboard-refresh:<slug>:<type>` of the page in force) before its wake, with
+  no model turn, so the page is current even when the wake skips as busy or ends
+  quietly. It does so also when the wake itself cannot run because the host waits
+  for a sign-in. A job that is off stays off: only the owner turns one on.
+- **Summaries.** The same heartbeat, and each refresh record the page takes in,
+  schedules the page's declared summaries, which call the `background` model only
+  when their input data changed, at most once per summary every 10 minutes
+  (decision: Bolin Chen,
+  https://github.com/kirodotdev/KiroCrew/pull/54907#issuecomment-7971516361).
+- **One stale-page hint per page version.** When the page in force has hand-written
+  fields whose names say a fold or a refresh script should feed them, the wake's
+  prompt carries one hint naming each field and its fix, and asks the crewmate to
+  apply them as one new page version, so one rollback returns the old page. The
+  hint is given at most once per page version: the noted version is kept on disk,
+  so a restart does not repeat it, and a wake that never started records nothing.
+  It is given only when the crewmate has the page tools. A template page, or a page
+  with nothing to fix, gets none. Nothing rewrites a page on its own.
 
 ## 4. UI
 
@@ -314,8 +343,8 @@ before this change reads with `heartbeat` off and the default interval.
 
 | Fact | Where |
 |---|---|
-| The `heartbeat` cadence and its `interval`: 30, 60 (default), 120 or 240 minutes | `member_goals.CADENCES`, `HEARTBEAT_INTERVALS`, `DEFAULT_HEARTBEAT_INTERVAL` |
-| The job `goal-heartbeat:<slug>`, named `Heartbeat: <name>`, on `*/30 * * * *`, `0 * * * *`, `0 */2 * * *` or `0 */4 * * *` | `goal_reminder.cron_expr_for` |
+| The `heartbeat` cadence and its `interval`: 10, 30, 60 (default), 120 or 240 minutes | `member_goals.CADENCES`, `HEARTBEAT_INTERVALS`, `DEFAULT_HEARTBEAT_INTERVAL` |
+| The job `goal-heartbeat:<slug>`, named `Heartbeat: <name>`, on `*/10 * * * *`, `*/30 * * * *`, `0 * * * *`, `0 */2 * * *` or `0 */4 * * *` | `goal_reminder.cron_expr_for` |
 | The wake prompt, with the silent-end line under the goal block | `goal_reminder.heartbeat_prompt` |
 | No new milestones while a milestones card waits on the user | `goal_reminder.milestones_card_waiting` |
 | The stopping skip, once, after the wake's reads | `goal_reminder.gateway_stopping` |

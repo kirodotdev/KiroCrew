@@ -259,6 +259,12 @@ not this one — owns the session:
 Only **live** sessions appear here. The other machine's closed ones are reachable
 through search.
 
+The same switch adds a connected machine's **Channels rooms** to the Channels
+page: one section per crew, under its name, below your own rooms. Open one to
+read it and post in it; it refreshes every few seconds while open. Everything
+else a room offers (closing it, adding or changing members, answering an
+approval, WhatsApp and Weixin setup) stays on that machine's own tab.
+
 ## Searching every machine's history
 
 With at least one machine connected, both search surfaces — the ⌘K palette's

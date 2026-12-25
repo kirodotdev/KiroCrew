@@ -19,6 +19,10 @@ import { i18next } from '../i18n/all'
 import zh from '../i18n/locales/zh-CN.json'
 
 vi.mock('../api/client')
+beforeEach(() => {
+  vi.mocked(api.updateWorkspace).mockReset()
+  vi.mocked(api.deleteWorkspace).mockReset()
+})
 
 // The tab stakes a leave guard with its SidePanelLayout host; this suite renders
 // the tab bare, so capture the registration instead.
@@ -910,9 +914,9 @@ describe('KiroCrewCfgTab workspace actions', () => {
   beforeEach(() => {
     // Row forms persist their draft; start every test with none.
     localStorage.clear()
-    const m = seed()
-    m.updateWorkspace = vi.fn().mockResolvedValue({ ok: true })
-    m.deleteWorkspace = vi.fn().mockResolvedValue({ ok: true })
+    seed()
+    vi.mocked(api.updateWorkspace).mockResolvedValue({ ok: true })
+    vi.mocked(api.deleteWorkspace).mockResolvedValue({ ok: true })
   })
 
   it('offers Delete on every workspace but the default', async () => {
@@ -961,7 +965,7 @@ describe('KiroCrewCfgTab workspace actions', () => {
   })
 
   it('locks the directory box while its save is in flight', async () => {
-    vi.mocked(api).updateWorkspace = vi.fn(() => new Promise(() => {}))
+    vi.mocked(api.updateWorkspace).mockImplementation(() => new Promise(() => {}))
     await renderTab()
     fireEvent.click(within(row('ws-idle')).getByRole('button', { name: 'Change directory' }))
     fireEvent.change(within(form('ws-idle')).getByRole('textbox'), { target: { value: '/data/idle' } })
@@ -994,8 +998,8 @@ describe('KiroCrewCfgTab workspace actions', () => {
   it('offers no Delete on a workspace an agent uses', async () => {
     const cfg = clone()
     cfg.agents['crew-beta'].workspace = 'ws-idle'
-    const m = seed(cfg)
-    m.deleteWorkspace = vi.fn()
+    seed(cfg)
+    vi.mocked(api.deleteWorkspace).mockReset()
     await renderTab()
     expect(within(row('ws-idle')).queryByRole('button', { name: 'Delete' })).toBeNull()
     expect(within(row('ws-idle')).getByRole('button', { name: 'Change directory' })).toBeInTheDocument()
@@ -1032,7 +1036,7 @@ describe('KiroCrewCfgTab workspace actions', () => {
   })
 
   it('keeps the typed name and shows the refusal when delete fails', async () => {
-    vi.mocked(api).deleteWorkspace = vi.fn().mockRejectedValue(new Error("Workspace 'ws-idle' is referenced by agents: bot"))
+    vi.mocked(api.deleteWorkspace).mockRejectedValue(new Error("Workspace 'ws-idle' is referenced by agents: bot"))
     await renderTab()
     fireEvent.click(within(row('ws-idle')).getByRole('button', { name: 'Delete' }))
     fireEvent.change(within(form('ws-idle')).getByRole('textbox'), { target: { value: 'ws-idle' } })

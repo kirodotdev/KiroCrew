@@ -39,6 +39,7 @@ const {
   postShutdown,
   probePortBinding,
 } = require("./gateway-stop");
+const { gatewayFetch } = require("./gateway-socket");
 const {
   windowsGatewayExecutablePaths,
   windowsProcessCommand,
@@ -58,6 +59,7 @@ const { readBakedEdition } = require("./edition");
 // Read once: the edition is part of the build, not of any one launch.
 const BAKED_EDITION = readBakedEdition();
 const { createLivenessMonitor, createBackendProbe } = require("./gateway-liveness");
+const { createStallDeadlineReader } = require("./gateway-stall-deadline");
 const {
   chooseRecoveryStrategy,
   revealWindowForConnect,
@@ -489,7 +491,7 @@ function createGatewaySupervisor({
     waitForPortFree,
     waitForIncumbentExit,
   });
-  const { fetchRemoteToken, mintLocalToken, ownsLocalListener } = createTokenSources({
+  const { fetchRemoteToken, mintLocalToken, ownsLocalListener, loopbackNameUncovered } = createTokenSources({
     store,
     port: PORT,
     backendUrl: BACKEND_URL,
@@ -624,7 +626,11 @@ function createGatewaySupervisor({
     isInstallingUpdate: () => installingUpdate,
     getGatewayProcess: () => gatewayProcess,
     getSecret: () => readInternalSecret(BACKEND_URL),
-    fetchFn, log: glog,
+    // Over TCP a Linux gateway can fail to identify this app and refuse all three asks.
+    fetchFn: (url, init) => gatewayFetch(url, init, {
+      home: KIROCREW_HOME, fetchFn, httpMod: http, fsMod: fs, pathMod: path, platform: processObj.platform,
+    }),
+    log: glog,
   });
 
   function sendStatus(message) {
@@ -698,8 +704,13 @@ function createGatewaySupervisor({
   // Host-capability IPC may verify only this launch's primary gateway. Keep the
   // port out of the public call shape so an untrusted renderer cannot turn the
   // supervisor's process inspection into an arbitrary-port probe.
-  function probePrimaryPortOwner() {
-    return probeGatewayPortOwner(PORT);
+  // A gateway that reports its other loopback family held elsewhere shares
+  // `localhost` with that holder, so the port is not ours whatever the pids say.
+  async function probePrimaryPortOwner() {
+    if (loopbackNameUncovered(BACKEND_URL)) return "foreign";
+    const verdict = await probeGatewayPortOwner(PORT);
+    // Asked again: a listener can be lost while the pid probe runs.
+    return loopbackNameUncovered(BACKEND_URL) ? "foreign" : verdict;
   }
 
   // The LISTEN socket, not an HTTP answer, is the mutex. A wedged process or
@@ -903,9 +914,9 @@ function createGatewaySupervisor({
       resolve(false);
       return;
     }
-    // The gateway owns its data root. Create it before deriving the redirected
-    // bytecode cache, honoring an explicit KIROCREW_HOME without touching the
-    // deprecated legacy directory on a clean install.
+    // The gateway owns its data root. Create it, honoring an explicit
+    // KIROCREW_HOME without touching the deprecated legacy directory on a clean
+    // install.
     const kirocrewDir = processObj.env.KIROCREW_HOME || canonicalHome();
     try {
       fs.mkdirSync(kirocrewDir, { recursive: true, mode: 0o700 });
@@ -1071,11 +1082,7 @@ function createGatewaySupervisor({
         ...bundledKasEnvironment(fs, path, processObj.resourcesPath, {
           log: glog,
         }),
-        ...gatewayBytecodeEnvironment(
-          processObj.platform,
-          path.join(kirocrewDir, "cache", "pycache"),
-          app.isPackaged,
-        ),
+        ...gatewayBytecodeEnvironment(processObj.platform, app.isPackaged),
       }, { bundled, platform: processObj.platform, discoverProxyEnv: discoverGatewayProxyEnv }),
     });
     setOwnedChild(child);
@@ -1278,6 +1285,8 @@ function createGatewaySupervisor({
       // Not checkBackend(): that is the boot poll's 2s probe. The post-handoff
       // probe has its own, wider budget — see LIVENESS_PROBE_TIMEOUT_MS.
       probe: createBackendProbe({ httpMod: http, url: HEALTH_URL }),
+      gatewayHasTime: createStallDeadlineReader({ fs, path, home: KIROCREW_HOME, log: (message) => glog(`liveness: ${message}`),
+        childPid: () => (gatewayOwnership === "spawned" && gatewayProcess ? gatewayProcess.pid : null) }),
       isWindowAlive: () => !!window && !window.isDestroyed(),
       onUnresponsive: () => {
         if (livenessMonitor) {
@@ -1545,7 +1554,7 @@ function createGatewaySupervisor({
     start: startGateway,
     connect: showLoadingThenConnect,
     mintLocalToken,
-    ownsLocalListener, getGatewayOwnership,
+    ownsLocalListener, getGatewayOwnership, loopbackNameUncovered,
     fetchRemoteToken,
     entryUrl: dashboardEntryUrl,
     probePrimaryPortOwner,

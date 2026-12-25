@@ -9,7 +9,12 @@ A route calls :func:`run_once` once, after its own caller checks and its own bod
 checks, with the parsed body and the work that has the request's effect. Those checks
 therefore answer as they do without the header, an oversized body is refused before
 anything here reads it, and a caller a check refuses (a revoked grant, a missing
-scope) is refused before any key is looked up.
+scope) is refused before any key is looked up. An app's request is judged again by its
+route's own row, then by the Bot or other thing the route had asked for beyond it
+(:func:`_refused_now`), once it holds its key and before the work; one sent without a
+key is judged there too. Such a
+refusal keeps nothing and lets the key go, so once the owner gives the access back a
+retry with the same key runs.
 
 Whose a key is: a verified app credential's keys are its grant's
 (``grant:<grant id>``); every other caller's are that person's
@@ -29,9 +34,11 @@ While the first request runs, its claim is held in memory with the request's has
 A second one with the same key is ``422`` when its request differs and ``409
 idempotency_key_in_use`` when it is the same; for a turn that is readable already the
 ``409`` carries its ``response_id``. A gateway that stops while a request runs keeps
-no claim, so after a restart that key runs again. A result whose file could not be
-written is held in memory until it expires, so the key does not run again in this
-process. A kept turn whose record cannot be read now is ``503``, not gone.
+no claim, so after a restart that key runs again, unless the route calls
+:func:`keep_first` before its effect: the key is then ``404 idempotency_result_gone``. A
+result whose file could not be written is held in memory until it expires, so the key
+does not run again in this process. A kept turn whose record cannot be read now is
+``503``, not gone.
 
 A turn the route stopped because its caller's connection dropped answers ``500``, is
 not kept, and a retry with the same key runs a new turn; tool calls that ran before
@@ -61,7 +68,7 @@ from aiohttp import web
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, JUDGE_AGAIN_KEY, LAST_CHECK_KEY
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -93,6 +100,8 @@ SWEEP_EVERY_SECS: Final = 60 * 60
 #: What a route keeps as its result.
 BODY: Final = "body"
 TURN: Final = "turn"
+#: What :func:`keep_first` keeps: the request began, and nothing says how it ended.
+UNFINISHED: Final = "unfinished"
 
 _SUFFIX: Final = ".json"
 _HEX64_LEN: Final = 64
@@ -115,8 +124,8 @@ class ResultUnreadable(Exception):
     """A kept result whose record cannot be read now; it may be readable later."""
 
 
-#: Sends the kept turn *result_id* again (``stream`` as it was first answered), or
-#: answers ``None`` when that turn is not kept. Raises :class:`ResultUnreadable` when its
+#: Sends the kept result *result_id* again (``stream`` as it was first answered), or
+#: answers ``None`` when it is not kept: a turn, or what :func:`keep_first` named. Raises :class:`ResultUnreadable` when its
 #: record cannot be read.
 Replay = Callable[[web.Request, str, bool], Awaitable[web.StreamResponse | None]]
 Work = Callable[[], Awaitable[web.StreamResponse]]
@@ -161,6 +170,8 @@ class _Claim:
     created_at: float
     result_id: str | None = None
     stream: bool = False
+    #: Whether :func:`keep_first` wrote a record for it that a refusal removes.
+    kept_first: bool = False
 
 
 @dataclass
@@ -211,7 +222,8 @@ class IdempotencyStore:
             if not self._expired(float(unwritten["created_at"])):
                 return unwritten
             del self.unwritten[(caller, key)]
-            self._uncount(caller)
+            if not self._path(caller, key).exists():
+                self._uncount(caller)
         path = self._path(caller, key)
         try:
             raw = read_bytes_with_retry(path, max_bytes=MAX_BODY_BYTES * 8)
@@ -238,8 +250,9 @@ class IdempotencyStore:
             self._counts[caller] -= 1
 
     def keep_unwritten(self, caller: str, key: str, record: dict[str, Any]) -> None:
-        """Hold *record* in memory: its file could not be written."""
-        if (caller, key) not in self.unwritten:
+        """Hold *record* in memory: its file could not be written. A key whose first
+        record (:func:`keep_first`) is on disk is counted already."""
+        if (caller, key) not in self.unwritten and not self._path(caller, key).exists():
             self._counts[caller] = self._counted(caller) + 1
         self.unwritten[(caller, key)] = record
 
@@ -252,10 +265,13 @@ class IdempotencyStore:
                 del self.unwritten[(who, key)]
 
     def _recount(self, caller: str) -> int:
-        """*caller*'s count from its directory and its live in-memory results."""
+        """*caller*'s count from its directory and its live in-memory results. A key in
+        both counts once."""
         self._prune_unwritten(caller)
         on_disk = len(self._ages(caller))
-        in_memory = sum(1 for (who, _key) in self.unwritten if who == caller)
+        in_memory = sum(
+            1 for who, key in self.unwritten if who == caller and not self._path(who, key).exists()
+        )
         self._counts[caller] = on_disk + in_memory
         return self._counts[caller]
 
@@ -286,6 +302,13 @@ class IdempotencyStore:
         fsync_dir(path.parent, best_effort=True)
         self.sweep()
 
+    def drop(self, caller: str, key: str) -> None:
+        """Remove the record of *key*: its request had no effect."""
+        path = self._path(caller, key)
+        if path.exists():
+            path.unlink()
+            self._uncount(caller)
+
     def _ages(self, caller: str) -> list[tuple[float, Path]]:
         """``(created_at, path)`` of each of *caller*'s kept files, expired ones removed."""
         kept: list[tuple[float, Path]] = []
@@ -306,16 +329,24 @@ class IdempotencyStore:
                 kept.append((created_at, Path(entry.path)))
         return kept
 
-    def wait_for_room(self, caller: str, running: int) -> int:
-        """``0`` when *caller* may hold one more key beside its *running* claims, else
+    def _running(self, caller: str) -> int:
+        """*caller*'s claims with no file: :func:`keep_first`'s file is counted already."""
+        return sum(
+            1
+            for who, key in list(self.claims)
+            if who == caller and not self._path(who, key).exists()
+        )
+
+    def wait_for_room(self, caller: str) -> int:
+        """``0`` when *caller* may hold one more key beside its running claims, else
         the seconds until it may.
 
         The count is the one kept in memory; only a caller at the limit has its
         directory read again, which drops what expired and finds the oldest key.
         """
-        if self._counted(caller) + running < MAX_KEYS_PER_CALLER:
+        if self._counted(caller) + self._running(caller) < MAX_KEYS_PER_CALLER:
             return 0
-        if self._recount(caller) + running < MAX_KEYS_PER_CALLER:
+        if self._recount(caller) + self._running(caller) < MAX_KEYS_PER_CALLER:
             return 0
         kept = [created_at for created_at, _path in self._ages(caller)]
         kept += [
@@ -360,6 +391,30 @@ def note_result(request: web.Request, result_id: str, *, stream: bool) -> None:
     if isinstance(claim, _Claim):
         claim.result_id = result_id
         claim.stream = stream
+
+
+async def keep_first(request: web.Request, result_id: str | None = None) -> None:
+    """Keep the key, with no result, before the request's work has its effect.
+
+    For a route whose effect must never happen twice, a gateway that stops included. The
+    work's own 2xx answer replaces the record and a refusal removes it, unless the route
+    called :func:`leave_unfinished`. When neither comes, whether the effect happened is
+    not known: the key does not run again and answers ``404 idempotency_result_gone``,
+    unless the route's *replay* finds the effect by *result_id*.
+    Raises when the record cannot be written: the route then does nothing. A request
+    without a key holds no claim, and this does nothing.
+    """
+    claim = request.get(_CLAIM_KEY)
+    if not isinstance(claim, _Claim):
+        return
+    store: IdempotencyStore = request.app[STORE_KEY]
+    record = _record(request, claim, 202, UNFINISHED)
+    record["result_id"] = result_id
+    async with store.lock:
+        claim.kept_first = True
+        await asyncio.to_thread(
+            store.save, _digest(_caller(request)), _digest(request.headers[HEADER]), record
+        )
 
 
 def _caller(request: web.Request) -> str:
@@ -427,6 +482,17 @@ def _kept_body(response: web.StreamResponse) -> tuple[str, str] | None:
         return None
 
 
+async def _refused_now(request: web.Request) -> web.Response | None:
+    """The refusal of an app's request whose access the owner took away while it waited
+    here, or ``None``: by its route's own row, then by what the route needs beyond it."""
+    denied: web.Response | None = None
+    for left in (JUDGE_AGAIN_KEY, LAST_CHECK_KEY):
+        judge = request.get(left)
+        if judge is not None and denied is None:
+            denied = await judge()
+    return denied
+
+
 async def run_once(
     request: web.Request,
     body: Any,
@@ -439,11 +505,14 @@ async def run_once(
 
     *body* is the request's parsed body, checked by the route already. *result* is
     :data:`BODY` or :data:`TURN`; a :data:`TURN` route passes *replay* and calls
-    :func:`note_result` from its work.
+    :func:`note_result` from its work. A route that names its effect to
+    :func:`keep_first` passes *replay* too.
     """
     sent = request.headers.getall(HEADER, [])
     if not sent:
-        return await work()
+        # Reading the body off the loop, or its Bot, was a wait too.
+        denied = await _refused_now(request)
+        return await work() if denied is None else denied
     route = _route(request)
     if len(sent) != 1 or not valid_key(sent[0]):
         return await _refused(
@@ -462,10 +531,11 @@ async def run_once(
     asked = await asyncio.to_thread(fingerprint, request.method, route, path_values, body)
 
     async with store.lock:
+        running = store.claims.get((caller, key))
         try:
-            kept = await asyncio.to_thread(store.load, caller, key)
-            running_here = sum(1 for (who, _key) in store.claims if who == caller)
-            wait = 0 if kept else await asyncio.to_thread(store.wait_for_room, caller, running_here)
+            # A running request may have written its record already (keep_first).
+            kept = None if running else await asyncio.to_thread(store.load, caller, key)
+            wait = 0 if kept else await asyncio.to_thread(store.wait_for_room, caller)
         except OSError as exc:
             logger.warning("Crew API idempotency records unreadable: %s", type(exc).__name__)
             return await _refused(
@@ -476,7 +546,6 @@ async def run_once(
                 "the idempotency records cannot be used right now",
                 "idempotency-records-unavailable",
             )
-        running = store.claims.get((caller, key))
         claim: _Claim | None = None
         if kept is None and running is None and wait == 0:
             claim = _Claim(asked, store.clock())
@@ -525,15 +594,57 @@ async def run_once(
 
     request[_CLAIM_KEY] = claim
     try:
+        # Judged when it arrived and once its body was read; it waited for the key since.
+        denied = await _refused_now(request)
+        if denied is not None:
+            return denied
         response = await work()
         if 200 <= response.status < 300:
             await _keep(request, store, caller, key, claim, response, result)
+        elif claim.kept_first:
+            await _drop(store, caller, key)
         return response
+    except web.HTTPException:
+        # A refusal too. Any other exception may follow the effect: its record stays.
+        if claim.kept_first:
+            await _drop(store, caller, key)
+        raise
     finally:
         # Every way out, a failure and a cancelled handler included: a claim left
         # behind would answer 409 until the gateway restarts.
         if store.claims.get((caller, key)) is claim:
             del store.claims[(caller, key)]
+
+
+def leave_unfinished(request: web.Request) -> None:
+    """Leave the record :func:`keep_first` wrote when the request ends in a refusal: its
+    effect came first, so the key must not run again."""
+    claim = request.get(_CLAIM_KEY)
+    if isinstance(claim, _Claim):
+        claim.kept_first = False
+
+
+async def _drop(store: IdempotencyStore, caller: str, key: str) -> None:
+    async with store.lock:
+        try:
+            await asyncio.to_thread(store.drop, caller, key)
+        except OSError as exc:  # the record must never change the answer
+            logger.warning("Crew API idempotency record not removed: %s", type(exc).__name__)
+
+
+def _record(request: web.Request, claim: _Claim, status: int, kind: str) -> dict[str, Any]:
+    """A record of *claim* with no result."""
+    return {
+        "fingerprint": claim.fingerprint,
+        "created_at": claim.created_at,
+        "status": status,
+        "kind": kind,
+        "content_type": "",
+        "body": None,
+        "result_id": None,
+        "stream": False,
+        "request_id": request_id_for(request),
+    }
 
 
 async def _keep(
@@ -546,17 +657,7 @@ async def _keep(
     result: str,
 ) -> None:
     """Write the first result of *key*, while the claim is still this request's."""
-    record: dict[str, Any] = {
-        "fingerprint": claim.fingerprint,
-        "created_at": claim.created_at,
-        "status": response.status,
-        "kind": result,
-        "content_type": "",
-        "body": None,
-        "result_id": None,
-        "stream": False,
-        "request_id": request_id_for(request),
-    }
+    record = _record(request, claim, response.status, result)
     if result == TURN:
         # A turn that was not kept leaves no id, and its key answers that it is gone.
         record["result_id"] = claim.result_id
@@ -578,7 +679,7 @@ async def _keep(
             logger.warning(
                 "Crew API idempotency result kept in memory only: %s", type(exc).__name__
             )
-            store.keep_unwritten(caller, key, record)
+            await asyncio.to_thread(store.keep_unwritten, caller, key, record)
         del store.claims[(caller, key)]
 
 
@@ -587,7 +688,7 @@ async def _replayed(
 ) -> web.StreamResponse:
     """The first result of a key, again, or ``404 idempotency_result_gone``."""
     where = f"{resources} first_request={kept['request_id']}"
-    if kept["kind"] == TURN:
+    if kept["kind"] in (TURN, UNFINISHED):
         response = None
         if kept["result_id"] is not None and replay is not None:
             try:
@@ -603,14 +704,22 @@ async def _replayed(
                     "idempotency-result-unreadable",
                 )
         if response is not None:
-            await _audit(request, where)
+            # A credential refused after the read has its own ``denied`` row.
+            if response.status < 400:
+                await _audit(request, where)
             return response
         return await _refused(
             request,
             where,
             404,
             "idempotency_result_gone",
-            "The first result of this Idempotency-Key is no longer kept; it is not run again.",
+            (
+                "The first request with this Idempotency-Key was cut off: it may or may not have"
+                " taken effect. It is not run again."
+                if kept["kind"] == UNFINISHED
+                else "The first result of this Idempotency-Key is no longer kept; it is not run"
+                " again."
+            ),
             "idempotency-result-gone",
         )
     await _audit(request, where)

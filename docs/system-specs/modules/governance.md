@@ -425,7 +425,8 @@ pins ride in the policy file for it:
   (a glob so one pin covers a mirror set, and so non-URL remote shapes —
   SCP-style, local path — are pinnable). Empty = unpinned. A checkout whose
   remote cannot be resolved is **denied when a pin exists**: an admin's pin must
-  not be satisfied by "we could not tell". The `cli.sh` managed venv's update
+  not be satisfied by "we could not tell". A `.` or `..` path component is
+  denied too, read after percent-decoding in a `scheme://` URL as git reads it (`%2e%2e`), and as written in a plain or SCP-style path, which git does not decode. The `cli.sh` managed venv's update
   checks the same pin against the feed and download URLs, so a git-only glob
   blocks that install's updates, mandatory ones included.
 - **`channel`** — the release channel the fleet follows (`stable`, `insider`
@@ -2952,7 +2953,16 @@ read-your-writes should add it deliberately, with its own tests.
   `<agent>/<Event>/<name>` (`hook_stable_name`; never the normalizer's
   `<Trigger>-<n>` default, never all digits, never holding `/`, `\`, `*`, `?`
   or `[`, never shared by two of the spec's documents other than a `PreCompact`,
-  `PostCompact` or `SubagentStop` one, see `with_stable_names`).
+  `PostCompact` or `SubagentStop` one, see `with_stable_names`); an object-form
+  entry a Bot's move or repair wrote for such a document is also the name its old
+  agent knew it by, kept in the entry's `_crewHookName` key (`CARRIED_NAME_KEY`),
+  honoured only on that Bot's worker session and only when the Bot-move ledger's
+  rows for that Bot list the name with the entry's event, command and matcher
+  (`carried_identity`, `mate_restriction_carry.session_hook_names`; every other
+  reader, and every entry the rows do not list, reads by its own number). While the
+  ledger is damaged on disk, or the session's record or its member id cannot be
+  read, such a `preToolUse` entry blocks the turn's tool calls and one on another
+  event does not run. Its old number is not kept.
   Each name is asked once through `vet_and_audit`, so policy and profile
   together, with one audit row per name: an explicit deny of either, or an LTS
   evaluation error on either, refuses, and short of that a permit of either
@@ -3097,7 +3107,8 @@ real arguments** the ACP event carries:
   `raw_params["path"]` → `filesystem.read`. When every read target the
   arguments name is anchored (a local path that `tool_paths._is_anchored`
   with `require_drive` calls absolute, so with a drive or UNC share on
-  Windows, and spelled so that `~` / `$VAR` / `%VAR%` expansion leaves it
+  Windows (without it a rooted path with no drive counts too, on every Python
+  version, although `ntpath.isabs` rejects one from 3.13), and spelled so that `~` / `$VAR` / `%VAR%` expansion leaves it
   unchanged, since the matcher expands it but the reading tool may not; or a
   guest path its workdir anchors) and every batch `operations` entry names a
   path (an Image entry keeps its title), `gate_decision` judges the read on them and drops the
@@ -4713,9 +4724,14 @@ edition rules included), to the lowest stop that rule may sit at while it is on:
 `security.deny_scope`, without `off`; `parsing.DENY_RULE_MIN_STOPS`, pinned equal
 to it). Any other key or stop, or a value that is not an object, fails the load,
 and a profile carrying it is rejected. Example: `{"deny_rule_min_stop": {"*":
-"trust", "git-publish-push-protected-branch-name": "yolo"}}` keeps every rule's
+"trust", "iac-teardown-terraform-destroy": "yolo"}}` keeps every rule's
 card from being answered by Trust or Approve for me, and that one rule's card
-(a push to a protected branch name) from being answered even by YOLO. Read through `deny_scope.policy_min_stop`, a memory read of the
+from being answered even by YOLO. This minimum is the only thing that holds an
+ordinary rule at `yolo`: a stop the owner saves for one ends at `trust`, and a rule
+held for a person (a disk or home wipe, a refused protected-branch push, a reverse
+shell) sits at `yolo` with no entry
+([2026-12-21](../../decisions/2026-12-21-only-the-class-held-for-a-person-reaches-the-yolo-stop.md)).
+Read through `deny_scope.policy_min_stop`, a memory read of the
 installed ceiling (the higher of the rule's entry and `*`; `normal`, no minimum,
 when it names neither; `yolo` when the ceiling cannot be read). A rule's stop is
 the higher of its saved stop and this minimum, everywhere the stop is read.
@@ -4890,7 +4906,9 @@ process.
 Separately, a mode report read after a requested-`auto` start has settled that puts the
 session in a mode it may not hold (`acceptEdits` or `bypassPermissions`, which it never
 requested, or an `auto` Crew withdrew, the ceiling does not permit as `trust`, or that a
-session on the foreign-`settings.local.json` exclusion path reached) schedules the same
+session on the foreign-`settings.local.json` exclusion path reached, unless the file it
+leaves out is another Crew session's seed, both file-ask builds succeeded, and its own
+start request carried all of Crew's file ask rules) schedules the same
 captured-process stop from the existing reader and waits for it before that reader can
 dispatch an agent-started turn. Any other settled `auto`, such as the end of a `plan`
 cycle approved with the adapter's "use auto mode" option, schedules nothing; a report read
@@ -4914,6 +4932,10 @@ path that can arm it — and every path that HONOURS an existing grant — refus
   points that honour a LIVE grant. Gating only at arming left an already-armed grant
   running to its own TTL, so an admin who denied `yolo` mid-session kept
   auto-approving every tool for up to 24h.
+- `safety_override.renew` — the one path that can arm a grant that already LAPSED.
+  A deny does not revoke a lapsed grant (there is none to revoke), so its 5-minute
+  renew grace window outlives the install. `renew` refuses under a deny, at entry and
+  again under the lock before it commits, and answers `reason: not_active`.
 
 **A denial REVOKES the grant; it does not merely mask it.** This matters because the
 same predicate answers two different questions. `is_active` is both "may this tool

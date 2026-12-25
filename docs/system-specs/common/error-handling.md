@@ -169,6 +169,18 @@ keeps the draft dirty until the page unmounts, so a second ask was a second live
 confirm — one whose "keep my draft" cancelled a hand-off the first ask had
 already accepted. An ungated caller still asks through the navigator.
 
+A notice that renders a caught request error passes
+`report={reportForError(error)}`: the transport pins each failure's report to its
+rejection (`attachReport`), and `findReport`'s message match is only the fallback
+for a rejection nothing pinned. A proxy answers every request it gives up on with
+one body, so a message match names whichever request failed last. The crew
+switcher's list-failure notice and Settings' remote crews list notice both pin.
+
+A proxy timeout (HTTP 504 or 524) whose body carries no JSON `error`/`detail`/
+`message` field reads "The gateway took too long to answer (HTTP <status>)"
+(`friendlyErrText`); the proxy's own text stays on `ApiError.body` and in the
+report's `detail`. A gateway JSON message on such a status still wins.
+
 A failed run is a hand-off source too, not only a failed request. An
 expanded `failure` or `timeout` row in a scheduled job's history (`LogEntry`)
 renders `AskAgentButton` with a report built by `utils/cronRunReport.prompt.ts`:
@@ -399,8 +411,11 @@ Notable terminal (non-retryable) classes:
   `acp/usage_limit_window.is_kiro_limit` reads a frame from the Kiro family only
   (`kiro`, `kas`, and `""`, the Kiro id), named one by one, so a Claude seat's
   "5-hour limit" is never read as Kiro's. Such a frame is a spent limit when
-  `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for every
-  HTTP 402; the service's reason for a spent window is `WINDOW_LIMIT_EXCEEDED`),
+  `data.errorType` is a limit type (KAS sends `UsageLimitReachedError` for a quota
+  refusal whose reason it knows; the service's reason for a spent window is
+  `WINDOW_LIMIT_EXCEEDED`, and a KAS that does not know it sends a plain `-32603`
+  with the service's sentence in `data.details`, which is a limit only when the
+  text rules below match),
   when `_RE_USAGE_LIMIT` matches, or when it is one of the two Kiro sentences that
   pattern misses (an hourly limit, a "5-hour usage limit"); it is then terminal
   and takes the usage-limit wording and card, and a frame the pattern already
@@ -706,6 +721,19 @@ answer goes to `_raise_acp_error` as it came, a sign-in error. pi is not a membe
 `ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR`: only the envelope is read, never the
 provider's text. A prompt pi rejects before any model call is not affected by this envelope.
 
+MiMo Code 0.1.18 writes nothing of a failed model call either (#57706): signed
+out on a picked Xiaomi model, Xiaomi answers 401, MiMo Code logs it in its own
+log, and the prompt gets one `usage_update` (`used` 0) and `end_turn` with a
+`usage` whose every count is zero. MiMo Code runs on `AcpClient`, so
+`_prompt_loop`, which every read loop goes through, fails that turn
+(`acp/client_mimocode_session.raise_if_empty_turn`) when no text, thinking,
+tool-call or plan frame came before the answer. The error is non-transient and
+says the model call returned nothing; when the session is on a Xiaomi hosted
+model and the read-back found no sign-in, it carries MiMo Code's signed-out
+message and `sign_in_needed`. A turn that answered with zero usage (a refused
+tool call) and an answer with no `usage` at all (the busy-session drop) end as
+before.
+
 The selected model and effort are untouched, and no recovery is added: whether
 the failed turn is retried is decided downstream from the raised error, exactly
 as for any other harness.
@@ -766,7 +794,17 @@ each surface does what it did before.
    charged (no `consecutive_failures`, so no auto-pause and no failure backoff),
    the job's `limit_hold_until` is set to the reset and persisted, and
    `CronJob.failure_backoff_until` returns it, so `is_due`, `next_wake_secs` and
-   `compute_next_run_ts` all wait for it. A success clears it. The
+   `compute_next_run_ts` all wait for it. A success clears it. A reset
+   read off the account's usage (a Kiro 402) is saved apart, as `usage_hold_until` with a
+   tag of the account (`usage_hold_account`: digests of the Crew sign-in, or of kiro-cli's
+   user id and e-mail), and the later of the two resets counts
+   (`limit_hold_ends`). That usage hold also stops counting once the readings are for
+   another account (a reading that names none proves no change), and it never outlasts the
+   windows the newest reading with windows still shows spent, so it ends when none is. The
+   schedule judges this on every read (`usage_limit_pause.usage_hold_ends`) and writes
+   nothing. The readings live in the
+   gateway process: after a restart the hold counts until a reading disproves it, and
+   `cron_list` in another process still names the wait. The
    Schedule board's failure-backoff note (`backoff_delaying_next_run`) leaves the
    hold out, since it is no failure; the board's next run names the reset. The run's
    history row is `held`, not `failure` (`execution.close_run`, through

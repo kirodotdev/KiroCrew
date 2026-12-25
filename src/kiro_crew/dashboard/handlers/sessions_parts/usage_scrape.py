@@ -1,12 +1,12 @@
 """Reading the credit-pill numbers out of ``kiro-cli``: the parse, the identity checks, the spawns.
 
-Everything the usage refresh in :mod:`kiro_crew.dashboard.handlers.sessions` needs that
+Everything the usage refresh in ``usage_refresh`` needs that
 holds no state of its own: parsing the ``/usage`` table and its bonus grants, normalising a
 text scrape, comparing two ``whoami`` identities, redacting the payload before it is cached,
 the sandboxed argv the ``whoami`` and ``/usage`` spawns run under (pinned to the engine that
-answers ``/usage`` locally), and the ``whoami`` fetch itself. The refresh loop, the cache it
-publishes and the usage routes stay in the facade, which resolves ``kiro-cli`` through the
-ACP layer. New parsing or identity rules for the usage reading go here.
+answers ``/usage`` locally), and the ``whoami`` fetch itself. The refresh, the cache it
+publishes and the usage routes are ``usage_refresh``'s. New parsing or identity rules for
+the usage reading go here.
 """
 
 from __future__ import annotations

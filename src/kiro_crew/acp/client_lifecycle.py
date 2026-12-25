@@ -108,9 +108,14 @@ _T = TypeVar("_T")
 # forwarded line costs a synchronous file write plus two redaction passes on the
 # gateway event loop. This reduces log volume; it is not a fix for any stall.
 #
+# The second marker is the same branch's echo of a session title: the adapter
+# reports the `session_title_changed` system message once for each name Crew gives
+# a session (`ACP_BACKENDS_CREW_NAMES_SESSION`), and its payload is that name, so
+# the line tells the operator nothing.
+#
 # Match a stable substring, not the full JSON, and keep the tuple NARROW so a
 # genuine error line is never swallowed.
-_SUPPRESSED_STDERR_MARKERS = ("thinking_tokens",)
+_SUPPRESSED_STDERR_MARKERS = ("thinking_tokens", '"subtype":"session_title_changed"')
 
 
 def _is_process_alive(self: AcpClient) -> bool:
@@ -409,11 +414,10 @@ async def _snapshot_process_tree(self: AcpClient) -> None:
 
     new_pids = [p for p in descendants if p not in self._child_pids]
     if new_pids:
-        self._child_pids.update(
-            await _loop.run_in_executor(
-                subprocess_executor(), runtime_process_tree._capture_child_records, new_pids
-            )
+        captured = await _loop.run_in_executor(
+            subprocess_executor(), runtime_process_tree._capture_child_records, new_pids
         )
+        self._child_pids.update(runtime_process_tree._identified_children(captured))
 
     if self._child_pids:
         from kiro_crew.session import _track_child_pids

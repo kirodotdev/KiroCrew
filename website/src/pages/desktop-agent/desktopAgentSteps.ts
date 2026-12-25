@@ -87,6 +87,8 @@ export interface DesktopAgentFeed {
   steps: DesktopAgentStep[]
   /** The reply text so far, '' before it starts. */
   reply: string
+  /** The reply came after the last step, so it can say why that one failed. */
+  replyLast: boolean
   /** The reply is still streaming. */
   streaming: boolean
   /** The request row this feed follows, as one comparable value ('' before
@@ -183,6 +185,7 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
   const notDone = notDoneCalls(messages.slice(start), log)
   const steps: DesktopAgentStep[] = []
   let reply = ''
+  let replyLast = false
   let streaming = false
   for (let i = start; i < messages.length; i += 1) {
     const row = messages[i]
@@ -190,16 +193,17 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
     if (step) {
       const callId = row.meta?.tool_call_id
       steps.push(typeof callId === 'string' && notDone.has(callId) ? { ...step, failed: true } : step)
+      replyLast = false
       continue
     }
     if (row.role === 'assistant' || row.role === 'streaming') {
       const text = replyWords(row.content ?? '', row.role === 'streaming')
-      if (text) { reply = text; streaming = row.role === 'streaming' }
+      if (text) { reply = text; replyLast = true; streaming = row.role === 'streaming' }
     }
   }
   const asked = start > 0 ? messages[start - 1] : undefined
   const request = asked ? [asked.ts ?? '', asked.content ?? ''].join('\u0000') : ''
-  return { steps, reply, streaming, request }
+  return { steps, reply, replyLast, streaming, request }
 }
 
 /** One row of the step list: a run of consecutive steps that read the same
