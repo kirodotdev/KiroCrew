@@ -448,6 +448,19 @@ class TestModelRegistry:
         # default first
         assert rows[0]["model_name"] == "opus-4.8-1m"
 
+    def test_no_two_picker_rows_share_a_description(self):
+        # The Claude Code picker prints each row's description under its name,
+        # so a line copied from another row gives the reader nothing to choose
+        # by. An empty description is not a copied line, so it is left out.
+        rows = mr.display_list("claude_code")
+        assert rows
+        keys_by_text: dict[str, list[str]] = {}
+        for row in rows:
+            if row["description"]:
+                keys_by_text.setdefault(row["description"], []).append(row["model_name"])
+        shared = {text: keys for text, keys in keys_by_text.items() if len(keys) > 1}
+        assert not shared, shared
+
 
 class TestAcpProviderIds:
     """kiro-cli (the 'acp' provider) advertises BARE dotted ids (no

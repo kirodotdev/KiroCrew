@@ -23,6 +23,7 @@ from typing import Callable
 
 from kiro_crew.config import live
 from kiro_crew.deploy import _SKILLS_DIR as _DEPLOY_SKILLS_DIR
+from kiro_crew.frontmatter import user_only
 from kiro_crew.project_scope import project_scope_satisfied
 from kiro_crew.sel import sel
 from kiro_crew.skills_builtin_provenance import _PROVENANCE_MARKER
@@ -57,9 +58,9 @@ _FAMILY_LINE_MAX_LABELS = 6
 # few verbose descriptions can't dominate the block. Sized as a guardrail against
 # a pathological description rather than a routine trim: the description is the
 # only signal the model has for deciding whether to load a skill, so the cap sits
-# above the typical length (~290 chars across the built-in set) and bites only the
-# outliers. Descriptions also arrive from the public registry, where their length
-# is not ours to control — hence a cap rather than hand-trimming.
+# above a packaged one's target (200 characters, test_builtin_skill_index_line.py)
+# and bites only the outliers. Descriptions also arrive from the public registry,
+# where their length is not ours to control — hence a cap rather than hand-trimming.
 _SHORT_DESC_CHARS = 300
 # A skill whose file mtime is within this window gets a recency boost in the
 # ranking so a freshly-added, never-used skill still surfaces instead of being
@@ -253,7 +254,7 @@ def get_triggered_skills(
         if meta.get("always", "").strip().lower() == "true":
             continue
         triggers = meta.get("triggers", "")
-        if not triggers:
+        if not triggers or user_only(meta):
             continue
         # Repo-scoped skills are mechanically suppressed outside their
         # repo — word-overlap can fire on ordinary user phrasing, and a

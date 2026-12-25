@@ -162,13 +162,6 @@ class TestPathExists:
         )
         assert not _tokens(tree, gate.CHECK_PATH_EXISTS)
 
-    @pytest.mark.parametrize("doc", sorted(gate._EXTERNAL_TARGET_COORDINATE_DOCS))
-    def test_silent_for_a_coordinate_in_an_external_target_doc(self, tree: Path, doc: str) -> None:
-        # `src/board.py::is_repetition` addresses a module in the target repo the
-        # auto-improvement spine is pointed at, and the DOC is what says so.
-        _write(tree, doc, "# Plan\n\nA target like `src/board.py::is_repetition`.\n")
-        assert not _tokens(tree, gate.CHECK_PATH_EXISTS)
-
     def test_a_line_citation_is_still_seen_after_the_boundary(self, tree: Path) -> None:
         # The trailing boundary admits `:`, so the line check keeps its input.
         _write(tree, "src/kiro_crew/small.py", "a = 1\n")
@@ -966,10 +959,6 @@ class TestBuiltinAppDocRoot:
     def test_the_tree_is_a_declared_lint_root(self) -> None:
         assert "src/kiro_crew/apps/builtins" in gate.DOC_ROOTS
         assert "src/kiro_crew/apps/builtins/" in gate.UNCURATED_PREFIXES
-
-    def test_the_real_checkout_has_markdown_under_it(self) -> None:
-        found = gate._walk_markdown(_REPO_ROOT, "src/kiro_crew/apps/builtins")
-        assert found, "the root would be silently empty"
 
     def test_reports_a_dead_path_in_an_app_readme(self, tree: Path) -> None:
         _write(

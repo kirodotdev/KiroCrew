@@ -478,8 +478,12 @@ async def api_crew_resume(request: web.Request) -> web.Response:
         if crew_pause.record(root) is None:
             return await _resume(request)  # not paused: answered there, marking nothing
         # A Bot's job wake meanwhile is cancelled, as while paused (``turn_dispatch_gates``).
-        with crew_pause.resuming_root(root):
-            return await _resume(request)
+        try:
+            with crew_pause.resuming_root(root):
+                return await _resume(request)
+        finally:
+            # After the mark, which holds them, and however the Resume ended.
+            _flush_bot_wakes(request.app["state"], root)
 
 
 async def _resume(request: web.Request) -> web.Response:
@@ -501,7 +505,13 @@ async def _resume(request: web.Request) -> web.Response:
     started = {
         key: slot._turns_started for key in held_keys if (slot := state.get_slot(key)) is not None
     }
-    record = await asyncio.to_thread(crew_pause.resume, root)
+    dropping = asyncio.ensure_future(asyncio.to_thread(crew_pause.resume, root))
+    try:
+        record = await asyncio.shield(dropping)
+    except asyncio.CancelledError:
+        # The thread goes on: the route ends after it, so what waits meets no old hold.
+        await asyncio.wait([dropping])
+        raise
     if record is None:
         return _bad("not_paused", "this crew is not paused", status=409)
     # Every session the record held or stopped that still has a tab, read from
@@ -557,7 +567,6 @@ async def _resume(request: web.Request) -> web.Response:
         for k, o in zip([root, *keys], outcomes, strict=True)
         if o not in _HANDED_BACK and o != "running" and (k in stopped)
     ]
-    _flush_bot_wakes(state, root)
     state.push_slots_update()
     _audit(root, "resume", f"handed_back={len(keys)} pending={len(pending)} saved={saved}")
     if not saved:
@@ -581,7 +590,8 @@ async def _resume(request: web.Request) -> web.Response:
 
 
 def _flush_bot_wakes(state: Any, root: str) -> None:
-    """Deliver what waited for a Bot's thread while it was paused (worker reports, app wakes).
+    """Deliver what waited for a Bot's thread while it was paused or resumed (worker
+    reports, app and program wakes).
 
     A thread the Resume continued delivers them at that turn's end anyway; an
     idle one has no turn end to wait for, so its flush is scheduled here.

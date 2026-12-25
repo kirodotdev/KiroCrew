@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import sys
 from datetime import datetime
 
 import pytest
@@ -835,14 +836,23 @@ async def test_real_store_failures_reach_registry_durability_reporting(
 
             patch.setattr(Path, "mkdir", mkdir)
         elif failure == "write":
-            original = Path.write_text
+            # The record is written while its random temp is staged; fail that.
+            def write(*args, **kwargs):
+                raise OSError(sentinel)
 
-            def write(candidate, *args, **kwargs):
-                if candidate == path.with_suffix(".json.tmp"):
-                    raise OSError(sentinel)
-                return original(candidate, *args, **kwargs)
+            if sys.platform == "win32":
+                # Windows writes through the handle that creates the temp; fail that open.
+                original_open = store_module.os.open
 
-            patch.setattr(Path, "write_text", write)
+                def open_failing_temp(name, *args, **kwargs):
+                    candidate = Path(name)
+                    if candidate.parent == store.runs_dir and candidate.name.endswith(".tmp"):
+                        raise OSError(sentinel)
+                    return original_open(name, *args, **kwargs)
+
+                patch.setattr(store_module.os, "open", open_failing_temp)
+            else:
+                patch.setattr(store_module, "atomic_write", write)
         else:
             original = store_module.os.replace
 
@@ -859,6 +869,7 @@ async def test_real_store_failures_reach_registry_durability_reporting(
         assert snapshot["result"] == {"kept": True}
         assert path.read_bytes() == saved
         assert not path.with_suffix(".json.tmp").exists()
+        assert not list(store.runs_dir.glob("*.tmp"))
         assert sentinel not in caplog.text
         assert str(tmp_path) not in caplog.text
         assert all(

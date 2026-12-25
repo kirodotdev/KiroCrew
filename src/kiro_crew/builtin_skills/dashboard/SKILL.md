@@ -1,6 +1,6 @@
 ---
 name: dashboard
-description: "Build or change a Bot's Dashboard tab: a page worth returning to, with real work woven into its design. dashboard_save stores it; dashboard_apply puts it live. Values arrive through declared fields, independently of the page."
+description: "Use when you build or change a Bot's Dashboard tab, a page worth returning to with real work woven into its design: dashboard_save stores it, dashboard_apply puts it live, values via declared fields."
 triggers: dashboard, my dashboard, dashboard tab, change my dashboard, another dashboard, dashboard page, show me a different, go back to the old dashboard, build a dashboard, dashboard gallery, dashboard template
 ---
 
@@ -288,6 +288,16 @@ continuous history. `usage`, `tools`, `timeline` and `subagents` describe the
 live session only, from when it last started; spend across the project is each
 workstream's `credits`, with `credits_reported` false where nothing was measured. Lists expose omitted counts; retain that
 meaning when drawing a subset. Unreported spend differs from measured zero.
+
+**Refresh scripts.** For outside data (CI, tickets), put the poll in the page
+itself: `dashboard_save` takes `refresh`, up to four `{type, every_min,
+script}` entries. `script` is Python source defining `def refresh(ctx)` that
+calls `ctx.crew_log_append(type, data, max_age_s=2 * every_min * 60)`; bind
+`custom.latest.<type>`. It is versioned with the page and runs only once the
+page is applied and the person has turned it on in Schedule (a new or changed
+script waits for that; tell them it does): every `every_min` minutes and on each
+Heartbeat, with no model turn. A rollback runs the older script. Leave `refresh` out of a save to keep the stored scripts; pass
+`[]` to remove them.
 
 `custom` is what a script cron bound to you feeds without a model turn: each
 `ctx.crew_log_append(type, data)` call lands as the latest record under

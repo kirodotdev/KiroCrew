@@ -879,7 +879,7 @@ async def test_a_flush_that_fails_does_not_abandon_the_rest_of_the_uninstall(
             return_value=MagicMock(ok=True, to_dict=lambda: {"ok": True}),
         ),
         patch("kiro_crew.apps.routes.stop_app_backend", return_value=None),
-        patch("kiro_crew.apps.routes.deregister_app", return_value=None),
+        patch("kiro_crew.apps.routes.deregister_app", return_value=bridges.RegistrationResult()),
         patch(
             "kiro_crew.apps.teardown.on_app_disable",
             new_callable=AsyncMock,
@@ -1000,7 +1000,7 @@ async def test_a_teardown_that_raises_still_leaves_the_suppression_durable(tmp_p
             return_value=MagicMock(ok=True, to_dict=lambda: {"ok": True}),
         ),
         patch("kiro_crew.apps.routes.stop_app_backend", return_value=None),
-        patch("kiro_crew.apps.routes.deregister_app", return_value=None),
+        patch("kiro_crew.apps.routes.deregister_app", return_value=bridges.RegistrationResult()),
         patch(
             "kiro_crew.apps.teardown.on_app_disable",
             new_callable=AsyncMock,

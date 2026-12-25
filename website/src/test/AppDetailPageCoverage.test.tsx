@@ -875,6 +875,22 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.queryByText(/using them by disabling it/)).not.toBeInTheDocument()
   })
 
+  it('says in plain words that held-back attach entries let the app attach a machine', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: {
+        displayName: 'Ledger Lens',
+        permissions: { api: ['=/api/hosts/attached', '/api/hosts/attached/*/detach'], events: [] },
+      },
+      approvedGrants: { api: [], events: [] },
+    }))
+    renderDetail()
+    await loaded()
+
+    const notice = screen.getByText(/asks for new permissions\. They stay off until you approve them\./).closest('[role="status"]') as HTMLElement
+    expect(within(notice).getByText('=/api/hosts/attached')).toBeInTheDocument()
+    expect(within(notice).getByText(/attach a machine you already have over SSH/)).toBeInTheDocument()
+  })
+
   it('lists held-back permissions and approves them on click', async () => {
     getApp.mockResolvedValue(installedApp({
       manifest: {

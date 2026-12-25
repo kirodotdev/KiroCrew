@@ -131,6 +131,7 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
             timeout=_CLAUDE_WRITE_ASK_BUILD_TIMEOUT_S,
         )
     except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
+        client._claude_file_asks_incomplete = True
         logger.warning(
             "the write-protected ask rules of a claude session could not be built "
             "(%s), so this session's file-edit tools reach those files without asking Crew",
@@ -178,11 +179,14 @@ def _carry_own_file_asks(
     settings: dict[str, Any],
     fits: _Fits,
     log_credential_over: Callable[[], None],
+    *,
+    own: _OwnAsks | None = None,
 ) -> dict[str, Any]:
     """Envelope *settings* with as many of the session's own file asks as *fits* allows.
 
     Both sets if they fit the command line; else the first of :func:`_ask_cuts` that
-    fits, or the last one, with its warning.
+    fits, or the last one, with its warning. *own* is what the cuts read (by default
+    :func:`_own_ask_sets`).
     """
     asks = (
         *getattr(client, "_claude_credential_asks", ()),
@@ -192,7 +196,7 @@ def _carry_own_file_asks(
     if fits(carried):
         return carried
     warn: Callable[[], None] | None = None
-    for cut, warn in _ask_cuts(_own_ask_sets(client), log_credential_over):
+    for cut, warn in _ask_cuts(own or _own_ask_sets(client), log_credential_over):
         kept = [rule for rule in asks if rule not in cut]
         carried = _with_asks(settings, kept) if kept else settings
         if fits(carried):
@@ -203,7 +207,8 @@ def _carry_own_file_asks(
 
 
 #: ``(credential-path, write-protected, repeats)``: a session's own ask rules, and those of
-#: either set that only spell the home folder a second way (:func:`_respelled_home_asks`).
+#: either set that only spell the home folder a second way (:func:`_respelled_home_asks`)
+#: or otherwise protect nothing the session mounts, which the cuts drop first.
 _OwnAsks = tuple[set[str], set[str], Collection[str]]
 
 
@@ -220,7 +225,8 @@ def _ask_cuts(
     own: _OwnAsks, log_credential_over: Callable[[], None]
 ) -> list[tuple[set[str], Callable[[], None] | None]]:
     """What to leave out of settings past the command-line budget: each cut to try, in
-    order, with the warning it needs. The last one is taken whether or not it fits.
+    order, with the warning it needs. The last one is taken whether or not it fits,
+    unless its warning (*log_credential_over*) refuses the session instead.
 
     The write-protected asks go before the credential-path ones, and a set's repeats
     before the set. A set is cut to its repeats only where it would otherwise go whole.

@@ -73,7 +73,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, Iterable
 
-from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG, NOT_UTF8_NOTICE, ConfigNotUtf8Error
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle with the loader at runtime
     from kiro_crew.config.loader import KiroCrewConfig
@@ -474,6 +474,8 @@ class ConfigWatch:
         # True while the snapshot held is the boot load of a torn file, until a read
         # adopts the file whole. The note then says defaults run, as the start report's.
         self._booted_torn = False
+        # The tear sentences of files that are not UTF-8 the start report has printed.
+        self.start_reported: frozenset[str] = frozenset()
         # The ``.env`` fingerprint a credential apply last FAILED on. A failed
         # apply keeps the fingerprint unadvanced so the next tick retries, which
         # means the same bad file re-fails every ~2s; this dedups the WARNING to
@@ -1026,9 +1028,12 @@ class ConfigWatch:
                     # person deleted rings again; the note itself drops a repeat.
                     self._tear_sent = None
                 if not unread:
+                    # Booted on this very tear: the start report said it, and that defaults run.
+                    said = self._booted_torn and bool(tear) and self.start_reported.issuperset(tear)
                     logger.warning(
                         "config.json does not parse; keeping the previous settings until it does%s",
                         (": " + " ".join(tear)) if tear else "",
+                        extra={NOT_UTF8_NOTICE: said},
                     )
                 elif self._cfg is not None and all(
                     getattr(kept, f.name) == getattr(self._cfg, f.name) for f in fields(kept)
@@ -1517,6 +1522,8 @@ def _tear_reason(path: Any, error: Exception) -> str:
         from kiro_crew.config.syntax_report import position_sentence
 
         return position_sentence(path, error.lineno, error.colno, error.msg)
+    if isinstance(error, ConfigNotUtf8Error):
+        return str(error)
     return f"{path} could not be read ({type(error).__name__})."
 
 

@@ -5,8 +5,9 @@ leaves out the newline (each row's own text is unchanged), and the git-publish f
 and the product-import reader skip whitespace after their own opener the same way: a
 newline is itself an opener. The decoder-literal reader's whitespace is optional as
 a unit with the parens, a function definition keeps one whitespace run in one place,
-a ``name()`` definition starts only where a word starts, and the read-only
-classifier splits a command on its separators alone.
+a ``name()`` definition starts only where a word starts, the read-only
+classifier splits a command on its separators alone, and the ``%`` format reader
+gives each zero of a format spec and each space after ``%`` one reading.
 """
 
 from __future__ import annotations
@@ -22,12 +23,19 @@ from denied_commands_security_helpers import (
     _RULE_KILL,
     _RULE_MINT,
     _TOK,
+    _denied_by,
     _rule_pattern,
 )
 
 from conftest import assert_rejected_without_backtracking
 from kiro_crew import security
-from kiro_crew.security import argv_floor_git, argv_floor_ssh, inline_payload, readonly_bash
+from kiro_crew.security import (
+    argv_floor_git,
+    argv_floor_ssh,
+    deny_gate,
+    inline_payload,
+    readonly_bash,
+)
 
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
 # back after, as every test of the test_denied_commands_security family does (see conftest.py).
@@ -275,3 +283,48 @@ def test_the_read_only_classifier_is_linear_on_a_whitespace_run():
 )
 def test_whitespace_around_a_separator_gives_the_same_read_only_verdict(command, reason):
     assert readonly_bash.unsafe_bash_reason(command) == reason
+
+
+def test_the_format_spec_reader_is_linear_on_a_run_of_zeros():
+    def reject(text: str) -> None:
+        assert deny_gate._FORMAT_SPEC_RE.search(text) is None
+
+    assert_rejected_without_backtracking(reject, lambda n: "%" + "0" * n + "%")
+
+
+def test_the_percent_format_reader_is_linear_on_spaces_after_the_operator():
+    def reject(text: str) -> None:
+        assert deny_gate._PERCENT_FORMAT_RE.search(text) is None
+
+    assert_rejected_without_backtracking(reject, lambda n: '"a" %' + " " * n + "x")
+
+
+_PRIOR_FORMAT_SPEC_RE = re.compile(r"%[-+ #0]*\d*(?:\.\d+)?[sridfge]")
+_PRIOR_PERCENT_FORMAT_RE = re.compile(
+    r"""(['"])([^'"]*)\1\s*%\s*\(?\s*((?:['"][^'"]*['"]\s*,?\s*)+)\)?"""
+)
+
+
+def test_the_percent_format_readers_give_their_prior_matches():
+    specs = ("s", "d", "05d", "005s", "0s", "10s", "-010.2f", "+ #0r", "0.3e", ".2f", "0", "0x")
+    specs += ("\uff11s", "0\uff10s", "\u0661\u0660d")  # non-ASCII decimal digits
+    for spec in specs:
+        text = "%" + spec + " %00 %"
+        prior = [m.span() for m in _PRIOR_FORMAT_SPEC_RE.finditer(text)]
+        assert [m.span() for m in deny_gate._FORMAT_SPEC_RE.finditer(text)] == prior, text
+    for gap in ("", " ", "  ", " ( ", "(", "(  ", " \t(\n"):
+        for close in ("", ")", " )"):
+            text = 'x("%s %s" %' + gap + '"a", "b"' + close + ")"
+            prior = _PRIOR_PERCENT_FORMAT_RE.search(text)
+            current = deny_gate._PERCENT_FORMAT_RE.search(text)
+            assert prior is not None and current is not None, text
+            assert current.groups() == prior.groups(), text
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ['os.system("%05s %s" % ("{n}", "{v}"))', 'os.system("%s %0s" %   (  "{n}", "{v}"))'],
+)
+def test_a_zero_flagged_or_spaced_percent_format_still_reads_as_a_mint(payload):
+    body = payload.format(n=_NAME, v=_TOK)
+    assert _denied_by("python -c " + chr(39) + body + chr(39)) == _RULE_MINT + "-argv"

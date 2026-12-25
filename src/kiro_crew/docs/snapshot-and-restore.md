@@ -304,6 +304,8 @@ When it is on:
   that restores complete.
 - Databases are rewritten value-by-value through SQL rather than over their bytes, and
   every outbound database is rebuilt afterwards so no old value survives in page slack.
+- A Python cache file (`.pyc`) is left out when its script stands beside its folder. It
+  is not text, and Python writes it again. The report says how many were left out.
 - A pass that cannot complete **refuses the send**. "Could not redact" never falls through
   to "send it unredacted", so a redaction failure costs you that upload, not your secrets.
 - Content that cannot be proven safe is refused rather than shipped: a file whose bytes are
@@ -383,7 +385,11 @@ result.
 A restored `mcp.json` (a replace, or a merge into an install that has none) comes back
 with every server entry that can run a command, connect to a URL or change a server
 another file declares switched off. The command
-names them; turn each one back on from the MCP Servers page after reading it. The
+names them; turn each one back on from the MCP Servers page after reading it. A server
+you already have with the same settings stays on or off as it is, so on a new computer
+every server comes back switched off, and on the same one only what changed. The restore can
+also replace a file that such a server runs, for example a script in your workspace, so the
+result names each server that is still on: check the ones that run a file of yours. The
 dashboard import does the same when a replace installs the file and lists the names in
 `disabled_mcp_servers`. If switching a server off would discard comments or trailing
 commas, the restore or import refuses the bundle before installing it.
@@ -457,8 +463,10 @@ this home (not the home itself, the data home or a folder holding it, or a
 protected folder); otherwise this install's copy stays and the result names it.
 A settings file in the archive that is not
 usable is named in the result and never installed, in either mode.
-Memory, crons, workspace files and skills follow the never-overwrite rules
-above in both tools.
+Memory, crons and workspace files follow the never-overwrite rules above in
+both tools. Skills do not: a dashboard Merge installs none of the archive's
+skills, even ones this install lacks, and the result names the skills it held
+back. Only the dashboard's Replace, or `kirocrew restore`, installs them.
 
 **Restore only a bundle you made.** The settings files a restore installs are the
 bundle's own, with its approval, hook and sandbox settings, such as the tools and

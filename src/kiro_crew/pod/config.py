@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kiro_crew import platform_compat
-from kiro_crew.config.paths import _default_home
+from kiro_crew.config.paths import _default_home, config_dir
 from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 
 logger = logging.getLogger(__name__)
@@ -219,7 +219,23 @@ def environment_vars(cfg: PodConfig) -> dict[str, str]:
         from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 
         out[BUNDLED_KAS_DIR_ENV] = str(cfg.kas_engine_dir)
+    out.update(cli_data_home_env())
     return out
+
+
+def cli_data_home_env() -> dict[str, str]:
+    """``KIROCREW_HOME`` for a service the CLI starts, when it is overridden.
+
+    The data home the CLI uses, so the boot's own data-home work and audit rows land
+    there too. Pinned only when an override names a home other than the default; the
+    pod's gateway still gets a home of its own (``runtime.build_pod_env``). It is a
+    per-start value, so the shared systemd template never carries it: the pod's own
+    drop-in, rewritten at every start, does (``unit.render_dropin``).
+    """
+    # Resolved like the override is, so an explicit default home emits nothing.
+    if os.environ.get("KIROCREW_HOME") and config_dir() != _default_home().resolve():
+        return {"KIROCREW_HOME": str(config_dir())}
+    return {}
 
 
 @dataclass(frozen=True)

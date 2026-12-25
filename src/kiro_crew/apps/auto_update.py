@@ -765,6 +765,8 @@ def deliver(state: Any, note: dict[str, Any]) -> None:
             url=note["url"],
             actions=note.get("actions"),
             channel=NOTE_CHANNEL,
+            # Sent once per version, and the app stays on the old one until the owner reviews.
+            waits_on_person=note["meta"].get("needsConsent") is True,
         )
     except Exception:
         logger.warning("app auto-update: could not deliver a note", exc_info=True)

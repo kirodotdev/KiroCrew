@@ -10,6 +10,7 @@ from aiohttp import web
 from body_stream_helpers import attach_body
 from dashboard_owner_helpers import owner_claims
 
+from kiro_crew.apps import dependency_ledger
 from kiro_crew.platform.interfaces import McpScope
 from kiro_crew.testing.wait import await_until
 
@@ -1156,6 +1157,7 @@ class TestBoundedCapabilityManager:
         fake.uninstall_mcp = AsyncMock(return_value=MagicMock(ok=True, message="done"))
         monkeypatch.setattr(_shared, "_capability_manager", lambda: fake)
 
+        dependency_ledger.record_person_install("capability/mcp/srv", "capability.mcp")
         resp = await mcp_mod.api_mcp_apply(
             _make_request({"changes": [{"name": "srv", "uninstall": True}]})
         )
@@ -1163,6 +1165,7 @@ class TestBoundedCapabilityManager:
         fake.uninstall_mcp.assert_awaited_once_with("srv")
         srv = next(r for r in json.loads(resp.text)["results"] if r.get("name") == "srv")
         assert srv["actions"]["capability"] == "uninstalled"
+        assert dependency_ledger.get_entry("capability/mcp/srv") is None
 
     @pytest.mark.asyncio
     async def test_apply_uninstall_phase_timeout_marks_timed_out(

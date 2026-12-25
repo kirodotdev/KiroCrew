@@ -371,7 +371,7 @@ visible_sources = {"text", "spec", "file", "chat", "dashboard", "mcp", "yaml"}
 | MCP `task_run` tool | `"mcp"` | ✅ |
 | CLI `kirocrew run` | `""` (`runner.run` without `source`, in a process-local runner) | ❌ (not the gateway's runner) |
 | `plan()` API | `"text"`, `"spec"`, `"file"` | ✅ |
-| Cron job | must pass `source="cron"` | ❌ (filtered out) |
+| Cron job | must pass `source="cron"` | ❌ (filtered out, unless Smart notification is on and a stored note says the run was paused, or said so when the page last listed it: `task_run_notices.runs_the_bell_leads_to`) |
 
 The status response derives its top-level `running` flag from the runs that remain
 visible after the source filter. Hidden cron work cannot make an otherwise idle
@@ -424,6 +424,12 @@ reader.
 A YAML plan with no workflow name, no `# ` line and no path is named after its first
 step's title (`auto_name`'s `first_step`), not after its first line, a YAML key such as
 `agents:`.
+Credentials are taken out of the spec and the step title before a line is chosen
+(`credential_cut.without_credentials`), and the name is cut by `credential_cut.cut_head`
+at 60 characters. A long run with no space (a file name, a link), which that cut drops
+whole, keeps its first 60 characters instead: it was already cleaned with the whole
+text. A spec with no usable line gives an empty name, and a run is then shown by its task
+id or spec file name.
 
 ### Data Types
 
@@ -1070,7 +1076,9 @@ result right after the declared status file, before verification, so a test comm
 never runs for it, and this covers the review-rejected retry too: the step returns to
 `PENDING` with `task.error` = `Waiting on input: <question>` (the reply's last paragraph
 and its choices) plus "Edit this step with your answer, then Resume.", which the Task
-Runner page shows on the step; a `running` run turns `paused` with the question in
+Runner page shows on the step (with Smart notification on, "To answer, add your answer to
+the task description, save it, then press Resume.", since the bell's card leads to that
+editor); a `running` run turns `paused` with the question in
 `run.error` (`kirocrew run` prints it and exits 1); and a `Task N needs input` notice
 names the question. No failure notice or lesson follows, and, as for a denied approval,
 the workflow run gets no finish for the step: Resume runs it again under the same agent
@@ -1115,7 +1123,8 @@ a different command; a list with an empty-string element is malformed too, and
 loads as empty without a warning.
 
 The exit status alone is the verdict. `run_tests` keeps only the tail of a
-failing log, so output text never decides it. A runner that exits 0 without
+failing log (2,000 characters, cut by `credential_cut.cut_tail` in a worker thread, so
+the kept end holds no part of a credential), so output text never decides it. A runner that exits 0 without
 running a test (pytest with every test skipped, for example) therefore reads
 `passed`; choose a command that fails on zero tests. A `failed` verdict takes the
 existing bounded retry path (`MAX_RETRIES`, loop detection).
@@ -1165,7 +1174,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Plan ready | Plan ready | Step list |
 | Task passed | Done: Task N/M | Title + bounded result preview |
 | Task failed | Error: Task N/M failed | Title + error |
-| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." |
+| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." (Smart notification on: "In Task Runner, add your answer to the task description, save it, then press Resume.") |
 | Task completed | Task completed | Steps passed/failed, elapsed, tokens, folder (for a git run, the repository its branch is in: the run's worktree is removed as it ends; a worktree `finalize` keeps for uncommitted work (§ Git Coordination, Finalize) is named instead, with a `Not committed:` line and the branch marked as checked out there), full step list |
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |

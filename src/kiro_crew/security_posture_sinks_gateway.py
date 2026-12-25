@@ -780,126 +780,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "target process — so it is an egress boundary, redacted on the way out.",
     ),
     (
-        "Auto-Improvement fallback tool audit",
-        "apps/builtins/auto_improvement/spine/agent_runner.py",
-        "Per-tool SEL events for the unattended subprocess agent carry the tool's TARGET "
-        "HINT — a path, glob or shell command the model chose. On-disk SEL records are not "
-        "redacted by the writer and the persisted HMAC chain signs the bytes as-written, so "
-        "the hint is redacted here, before `log_tool_invocation`. Fail-closed: a redactor "
-        "that cannot run emits a fixed placeholder rather than raw agent text.",
-    ),
-    (
-        "Auto-Improvement commit messages",
-        "apps/builtins/auto_improvement/spine/driver_commit.py",
-        "Agent-authored commit subjects/bodies redacted before they become PERMANENT git "
-        "history — both the local keep commit and the direct-push commit. A pushed commit "
-        "message cannot be edited without rewriting history, so this is a one-way egress "
-        "boundary.",
-    ),
-    (
-        "Auto-Improvement one-click commit",
-        "apps/builtins/auto_improvement/backend/commit.py",
-        "The operator-triggered commit path builds its message from the queued PR body "
-        "(agent-authored prose) and redacts before committing — same "
-        "cannot-be-unpublished reason as the driver's path.",
-    ),
-    (
-        "Auto-Improvement MCP tool results",
-        "apps/builtins/auto_improvement/backend/mcp_server.py",
-        "Every `tools/call` result is serialized run evidence handed to an LLM — a finding's "
-        "note/signature/hypothesis are the model's own prose. Redacted BEFORE truncation so "
-        "the cut cannot split a credential into a fragment the scanner misses. FAIL-CLOSED: "
-        "these six tools are conveniences, so withholding a result beats leaking. The ERROR "
-        "paths are scanned too (`_redact_error`): tool ARGUMENTS reach exception text by "
-        'design — `get_finding` raises "no finding with fingerprint <fp>" with the caller\'s '
-        "raw value — so a credential-shaped argument would be echoed straight back to the "
-        "model and into the SEL record unless scrubbed. The exception type and JSON-RPC "
-        "error code are composed in after scrubbing, so the message stays actionable.",
-    ),
-    (
-        # The watcher's residual risk, disclosed because accepting it is the OPERATOR's
-        # decision and a silent limitation is the real defect. Measured: a nested process under
-        # `mode="strict"` sees ~/.aws, ~/.config/gh and ~/.docker EMPTY on a populated host,
-        # and ~/.ssh exposes only `known_hosts` (host-key verification needs it) while
-        # id_rsa/*.key stay hidden — so CREDENTIALS are confined. NETWORK EGRESS is NOT: the
-        # sandbox never enters a network namespace (no CLONE_NEWNET; its docstring explains
-        # agentic commands need reachable networking), and while curl/wget/nc are denied,
-        # `python helper.py` is allowed and can open a socket. The shell denylist cannot close
-        # that — it gates the requested command, not what the command then does. Consequence:
-        # point the PR watcher only at repositories whose PR comments you would be willing to
-        # execute; the row detail below states that consequence to the operator.
-        "Auto-Improvement PR-watcher egress boundary",
-        "apps/builtins/auto_improvement/backend/pr_watchers.py",
-        "The watcher reads UNTRUSTED text (pull-request comments, check logs) and runs with an "
-        "auto-approved shell, because its job is to run the repository's own build/test/lint, "
-        "rebase, and commit. Credential stores are hidden by the strict sandbox (verified), but "
-        "network EGRESS is deliberately reachable and a nested interpreter can open a socket "
-        "even though curl/wget/nc are denied. Two OPT-IN gates, both default OFF, both a "
-        "one-time consent: `watcherAcceptEgressRisk` is a HARD precondition — `_make_runner` "
-        "refuses to build any watcher runner without it, so a watcher cannot run at all until "
-        "the operator acknowledges this egress boundary — and `watcherAutoStart` separately "
-        "gates whether a polled GET may PROMOTE watchers (without it a promote would need no "
-        "operator action, leaving no consent moment). Treat setting either flag as agreeing to "
-        "execute the pull request's comments.",
-    ),
-    (
-        "Auto-Improvement run activity feed",
-        "apps/builtins/auto_improvement/backend/runner.py",
-        "The live activity ring buffer carries RAW model output — assistant text and the "
-        "`command` of a bash tool call — and is served verbatim by GET /run into the "
-        "dashboard — so this is an egress boundary, not an internal log. FAIL-CLOSED: an "
-        "unscannable string becomes a fixed placeholder while the event structure, "
-        "timestamps and other fields survive, so the operator still sees the run "
-        "progressing without unscanned text reaching the browser. Recursive, because the "
-        "agent event is nested. The WATCHER snapshot and chat-session records are scanned on "
-        "the same grounds (`routes._redact_tree`): the watcher log ring is redacted on WRITE, "
-        "and `WatcherState.as_dict` beside it serves `target`/`title`/`lastNote`/"
-        "`verdictReason`/`fixing` — all model- or pull-request-derived, and the watcher "
-        "ingests PR text as untrusted input by design, so unscanned a credential-shaped "
-        "`target` would reach the browser verbatim. The session "
-        "records go through it too, because `save_session` merges the caller's patch and the "
-        "stored `title` is built from a finding's target. So do the route ERROR bodies: "
-        "`commit.py` builds its `error` from git stderr — which quotes refs, paths and "
-        "whatever a repository's own hooks printed — scrubbed at that source "
-        "(redact-then-bound) so its character bound can never cut a credential mid-match. "
-        "A refused commit is surfaced at the finding row, which makes that error a live path "
-        'to the browser, so all five `result.get("error")` responses plus the '
-        "PR-status and draft bodies are scanned. "
-        "Covers the TERMINAL ERROR field on the same response too "
-        '(`_fail`): `f"{type(exc).__name__}: {exc}"` is scanned like the feed beside it, '
-        "because an exception message routinely quotes what failed — a git url, a "
-        "subprocess argv, a path — so a run dying on an agent-influenced value would carry "
-        "it to the browser. The exception TYPE is composed in after redaction so "
-        "the message stays actionable.",
-    ),
-    (
-        "Auto-Improvement PR prose",
-        "apps/builtins/auto_improvement/profiles/pr_recipe_base.py",
-        "The pull/merge-request TITLE and BODY are agent-authored prose published by "
-        "`gh pr create` or `glab mr create`, and a published description cannot be "
-        "un-published. Redacted in place because prose survives rewriting; the DIFF "
-        "beside it is instead detected-and-refused by "
-        "`spine/push_policy.py:scan_content_for_secrets`, since rewriting a patch would "
-        "corrupt the fix the gate proved.",
-    ),
-    (
-        "Auto-Improvement finding evidence",
-        "apps/builtins/auto_improvement/backend/routes.py",
-        "The candidate diff and drafted PR body are agent-authored text read back off "
-        "disk and rendered in the operator's browser by GET /findings/{fp}. FAIL-CLOSED, "
-        "unlike the watcher log below: the text stays on disk and re-readable, so "
-        "withholding it beats serving it unscanned.",
-    ),
-    (
-        "Auto-Improvement watcher log",
-        "apps/builtins/auto_improvement/backend/pr_watchers.py",
-        "Per-PR watcher log lines carry agent output and third-party CI text and are "
-        "served to the dashboard via GET /watchers/{fp}/log with NO second scan, so this is "
-        "the only pass between that text and the browser. FAIL-CLOSED: an unscannable "
-        "line becomes a fixed placeholder, so the log keeps advancing without serving "
-        "unscanned text.",
-    ),
-    (
         "Side-chat parent snapshot",
         "dashboard/side_context.py",
         "Parent user/assistant turns embedded in the side-chat prompt. The prompt "
@@ -1273,6 +1153,17 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redactors before it reaches the owner's browser.",
     ),
     (
+        "App backend audit rows",
+        "apps/sel_client.py",
+        "Every audit row a spawned app backend posts to the gateway's `_sel` route, "
+        "where the gateway signs it into the security log. Each text field (outcome, "
+        "resources, error and an event's metadata values) passes `_redact_and_clip` "
+        "before the row is queued or sent, so a credential cannot ride in the row and "
+        "the row stays under the route's body cap. That pass runs both scanners, "
+        "exfiltration URLs and credentials, in the client, and the gateway "
+        "redacts the row again when it signs it.",
+    ),
+    (
         "App Kiro call error bodies",
         "apps/kiro_calls.py",
         "The Kiro BFF's own error message, passed back to the app that made the call "
@@ -1391,6 +1282,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "text and the failure log never cross.",
     ),
     (
+        "An app's pods on its hosts",
+        "apps/host_pods_sdk.py",
+        "A pod's state, answers and failures on a host an app launched, through "
+        "`ctx.hosts.pod` and `pod_api` (App Kit seam level 109), on their way to the app. The "
+        "host job's error and log tails, a transport failure's detail and a bundle's note "
+        "pass `redacted_for_app` (through `hosts_sdk._redacted`), and a pod's API answer "
+        "passes `redacted_for_app` before the app reads it.",
+    ),
+    (
         "An app's workflow runs",
         "apps/workflows_sdk.py",
         "The status, events and result of a Dynamic Workflow run an app started through "
@@ -1406,7 +1306,10 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`ctx.turns.run_oneshot` (App Kit seam level 2). The whole reply passes "
         "`redacted_for_app` in a worker thread, the app pass the gh output takes too: the "
         "active credential policy, both scanners, under `always_scan`, so a secret the model "
-        "repeats from a file or a tool result is masked before the app reads it.",
+        "repeats from a file or a tool result is masked before the app reads it. The error a "
+        "failed turn raises, of `ctx.turns.pool().run` and `ctx.members.run` too, is a new "
+        "exception whose message and attributes take the same pass "
+        "(`app_redaction.masks_errors`), with no cause, context or traceback of the original.",
     ),
     (
         "A pooled agent turn's tool titles",
@@ -1501,5 +1404,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "a credential a tool printed: every string passes the credential and "
         "exfiltration-URL redactors (`search_shown_text.installed_text`) "
         "before it is put on one line, and again before it is cut.",
+    ),
+    (
+        "Chat context in the notification inbox",
+        "dashboard/inbox_context.py",
+        "The newest request and reply of the chat a Smart notification inbox item "
+        "belongs to, on their way to the browser through `GET /api/notifications/inbox`. "
+        "Each text passes the chat display redactors (`_redact_for_display`) before "
+        "it is cut to its cap.",
     ),
 )

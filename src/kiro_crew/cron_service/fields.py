@@ -47,6 +47,28 @@ from kiro_crew.cron_service.zone_default_migration import release_legacy_zone
 from kiro_crew.validation import CHANNEL_MAX_LEN, MAX_CRON_MESSAGE, MAX_SHORT_STRING
 
 _MIN_INTERVAL_SECS = 60
+#: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
+#: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
+_MAX_INTERVAL_SECS = 86400 * 30
+
+
+def refuse_every_past_ceiling(every_secs: float | None) -> None:
+    """Refuse a new ``every`` interval above :data:`_MAX_INTERVAL_SECS`.
+
+    The doors a person uses call it: ``kirocrew cron add`` and ``cron update``
+    (``--every``), ``POST /api/crons`` and the dashboard's update route. The MCP
+    tools have the same bound in their schemas. The store itself (``add_job``,
+    :func:`apply_job_update`) does not, so an app, the Crew API and an import
+    keep the intervals they were given.
+    """
+    # A value that is not a finite number is left to build_job's own refusal.
+    if (
+        every_secs is not None
+        and _is_representable_number(every_secs)
+        and every_secs > _MAX_INTERVAL_SECS
+    ):
+        raise ValueError(f"every: must be <= {_MAX_INTERVAL_SECS}")
+
 
 _PROJECT_PATH_AGENT_ONLY = (
     "project_path applies only to agent (message) jobs: a --script or "
@@ -116,24 +138,29 @@ def cron_session_cwd(job: CronJob, resolved_cwd: str | None) -> str | None:
 
 
 # Shown verbatim under the Schedule form's Save button, so it names the rule
-# and the next step rather than only the refusal.
+# and the next step rather than only the refusal. A switch is named by the
+# form's label, with the field the CLI and the tools take in parentheses.
 _CHAT_FOLDER_NEEDS_PERSISTENT = (
-    "Filing runs into a chat folder needs a chat tab to file: a stateless job "
-    "has one only when it starts each run in a new chat. Clear the chat folder, "
-    "keep the session, or turn new_chat_per_run on."
+    "Filing runs into a chat folder needs a chat tab to file: a job on a fresh "
+    "session each run has one only when it starts each run in a new chat. Clear "
+    'the chat folder, turn off "Fresh session each run" (persistent_session true), '
+    'or turn on "Start each run in a new chat" (new_chat_per_run).'
 )
 
 _NEW_CHAT_PER_RUN_NEEDS_STATELESS = (
-    "A new chat per run needs a fresh session per run: set persistent_session "
-    "to false, or turn new_chat_per_run off."
+    '"Start each run in a new chat" (new_chat_per_run) needs a fresh session '
+    'per run: turn on "Fresh session each run" (persistent_session false), or '
+    "turn the new chat per run off."
 )
 
 # Each run keeps a tab, and every tab counts against the dashboard's live-tab
 # ceiling, so the switch is held to jobs that run at most once a day.
 _NEW_CHAT_PER_RUN_TOO_OFTEN = (
-    "A new chat per run is for jobs that run at most once a day: every run "
-    "keeps a chat tab. Use a schedule with at least 24 hours between runs, "
-    "or turn new_chat_per_run off."
+    '"Start each run in a new chat" (new_chat_per_run) is for jobs that run at '
+    "most once a day: every run keeps a chat tab. Use a schedule with at least "
+    "24 hours between runs, or turn it off. For a job that runs more often, "
+    '"Fresh session each run" (persistent_session false) gives each run a '
+    "fresh session without a chat tab."
 )
 
 _NOTIFY_ONLY_MESSAGE_ONLY = (

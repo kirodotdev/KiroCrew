@@ -726,6 +726,7 @@ from kiro_crew.subagent_completion_meta import (
     wave_final_meta,
 )
 from kiro_crew.subagent_wait_reasons import (
+    NEVER_STARTED_LANE_SHARE_PREFIX,
     NEVER_STARTED_MEMORY_PREFIX,
     QUEUED_WAIT_EXPIRED_TEXT,
 )

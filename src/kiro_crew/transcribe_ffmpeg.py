@@ -790,12 +790,12 @@ DECODER_NOT_EXECUTABLE = "decoder_not_executable"
 
 #: Windows loader refusals worth naming in the build gate's report. Both mean the
 #: image was rejected BEFORE its entry point ran -- a missing or wrong-version
-#: import -- which is a property of the host, never of the bytes. Spelled as the
-#: signed values ``subprocess`` reports, because CPython surfaces the Windows exit
-#: DWORD through a signed C int.
+#: import -- which is a property of the host, never of the bytes. Keyed by the
+#: unsigned DWORD, which ``subprocess`` reports on Windows; the lookup masks the
+#: code, so a signed spelling of the same status names it too.
 _WINDOWS_LOADER_STATUS: dict[int, str] = {
-    -1073741515: "STATUS_DLL_NOT_FOUND",
-    -1073741511: "STATUS_ENTRYPOINT_NOT_FOUND",
+    0xC0000135: "STATUS_DLL_NOT_FOUND",
+    0xC0000139: "STATUS_ENTRYPOINT_NOT_FOUND",
 }
 
 
@@ -830,9 +830,9 @@ class PackagedDecoderProbe:
 def _decoder_exit_detail(source_path: str, result: subprocess.CompletedProcess[bytes]) -> str:
     """Describe a decoder that authenticated but would not run."""
     code = result.returncode
-    named = _WINDOWS_LOADER_STATUS.get(code)
-    # The unsigned spelling is what a reader can look up; the signed one is what
-    # the log of a failing build will actually have shown them.
+    named = _WINDOWS_LOADER_STATUS.get(code & 0xFFFFFFFF)
+    # The hex spelling is what a reader can look up; the decimal one is what the
+    # log of a failing build will actually have shown them.
     status = f"exit {code} (0x{code & 0xFFFFFFFF:08X}{f', {named}' if named else ''})"
     # Decoded here rather than by asking subprocess for text mode: a loader or
     # dynamic-linker complaint arrives in the host's console encoding, not
