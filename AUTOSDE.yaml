@@ -1290,8 +1290,10 @@ custom-rules:
 
       Still findings (flag these as usual; they are defects, not limits):
       - A grant that reaches a caller the decision does not name: a Shared
-        Crew teammate's turn outside a session (in a session it is the
-        owner's, by
+        Crew teammate's turn (except, while Shared Crew roles are off, an
+        admitted Shared Crew teammate's turn in a session, a plain dashboard
+        chat or a conductor chat, never a Bot's chat, which counts as the
+        owner's turn, by
         docs/decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md),
         a turn a Dashboard card's reply, an app or an
         untrusted channel sender opened (`_card_origin`), a sub-agent such a
