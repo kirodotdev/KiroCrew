@@ -54,6 +54,10 @@ def _logged_version_check(caplog, client: AcpClient) -> tuple[str, str]:
             "y" * 50 + _GITHUB_TOKEN_SHAPE + "z" * 990 + "\n",
             "; stderr tail: stderr withheld: redacted content",
         ),
+        (
+            "opencode: \x1b[2Kodd\x07\tx\n",
+            "; stderr tail: opencode: \\u001B[2Kodd\\u0007\\u0009x",
+        ),
     ],
     ids=[
         "unrecognised",
@@ -61,6 +65,7 @@ def _logged_version_check(caplog, client: AcpClient) -> tuple[str, str]:
         "credential-withheld",
         "credential-before-the-last-five-lines",
         "credential-across-the-length-cut",
+        "control-characters-spelled-out",
     ],
 )
 def test_an_unrecognised_stderr_tail_reaches_the_log_only(
@@ -69,7 +74,7 @@ def test_an_unrecognised_stderr_tail_reaches_the_log_only(
     _version_gate(monkeypatch, returncode=1, stdout="1.19.0", stderr=stderr)
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
     issue, logged = _logged_version_check(caplog, client)
-    assert logged.endswith(logged_tail)
+    assert logged.endswith(logged_tail) and logged.isprintable()
     assert "stderr tail" not in issue and "/tmp/x" not in issue
     assert _GITHUB_TOKEN_SHAPE not in logged
 

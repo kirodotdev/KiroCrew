@@ -39,7 +39,7 @@ from kiro_crew.config.sections import (
     MEMBER_APPROVAL_MODES,
     TASK_KINDS,
 )
-from kiro_crew.terminal_safe import _is_invisible
+from kiro_crew.terminal_safe import _is_invisible, escape_hidden_characters  # noqa: F401
 
 KIND_SETTING_CHANGE = "setting.change"
 KIND_SCHEDULE_CREATE = "schedule.create"
@@ -1109,30 +1109,6 @@ def _clean_at(params: dict[str, Any]) -> str:
     except ValueError:
         raise _fail("invalid_at", "'at' is not a real date and time") from None
     return parsed.isoformat(timespec="minutes" if parsed.second == 0 else "seconds")
-
-
-def escape_hidden_characters(text: str) -> str:
-    """*text* with every character that draws as nothing, or out of place, spelled out.
-
-    Format characters (``Cf``: bidi controls, zero-width characters), line and
-    paragraph separators (``Zl``/``Zp``), control characters but tab (``Cc``,
-    U+0085 among them) and Default_Ignorable_Code_Points read as ``\\uXXXX``
-    (``\\UXXXXXXXX`` past U+FFFF). A card shows a removed diff line this way: that
-    line comes from a revision saved earlier, which never passed the card's own
-    character checks, and drawn raw it could split in two or reorder.
-    """
-
-    def spelled(ch: str) -> str:
-        if (
-            unicodedata.category(ch) in ("Cf", "Zl", "Zp")
-            or (unicodedata.category(ch) == "Cc" and ch != "\t")
-            or _is_invisible(ch)
-        ):
-            cp = ord(ch)
-            return f"\\u{cp:04X}" if cp <= 0xFFFF else f"\\U{cp:08X}"
-        return ch
-
-    return "".join(spelled(ch) for ch in text)
 
 
 #: Longest source line a card accepts, in characters. A longer line scrolls past
