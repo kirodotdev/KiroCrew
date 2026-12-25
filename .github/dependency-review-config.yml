@@ -70,9 +70,14 @@ allow-dependencies-licenses:
   # - typing-extensions: PSF-2.0; the GPL id comes from the historical license
   #   notice in its LICENSE file, which grants no GPL terms.
   #   https://github.com/python/typing_extensions/blob/main/LICENSE
+  # One more is flagged for a permissive license allow-licenses does not carry:
+  # - pillow: MIT-CMU, the PIL license text (use, copy, modify and distribute,
+  #   keeping the notices and not using the authors' names in advertising).
+  #   https://github.com/python-pillow/Pillow/blob/13.0.0/LICENSE
   - pkg:pypi/torch                 # BSD-3-Clause + permissive bundled parts — local model env only
   - pkg:pypi/regex                 # Apache-2.0 AND CNRI-Python — local model env only
   - pkg:pypi/typing-extensions     # PSF-2.0 (GPL id is a mis-detection) — local model env only
+  - pkg:pypi/pillow                # MIT-CMU — local model env only
 
   # The optional kc_native extension (native/kc_native/Cargo.lock). Two crates
   # are flagged for compound expressions whose every part is permissive; both
