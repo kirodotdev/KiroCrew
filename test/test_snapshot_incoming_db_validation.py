@@ -8,6 +8,7 @@ bearing rather than tidy.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 import tarfile
@@ -353,16 +354,21 @@ def _opened_by_the_check(monkeypatch) -> list[str]:
 
 
 def _asked_of_the_home(monkeypatch, home: Path) -> list[str]:
-    """Every path under *home* the check stats from here on, relative to it."""
+    """Every path under *home* that is stat-ed from here on, relative to it."""
     asked: list[str] = []
-    real = Path.stat
 
-    def stat(self, *args, **kwargs):
-        if home in self.parents:
-            asked.append(self.relative_to(home).as_posix())
-        return real(self, *args, **kwargs)
+    def watch(name: str) -> None:
+        real = getattr(os, name)
 
-    monkeypatch.setattr(Path, "stat", stat)
+        def call(path, *args, **kwargs):
+            if not isinstance(path, int) and home in Path(os.fsdecode(path)).parents:
+                asked.append(Path(os.fsdecode(path)).relative_to(home).as_posix())
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, call)
+
+    watch("stat")
+    watch("lstat")
     return asked
 
 
@@ -392,9 +398,7 @@ _OTHER_NAMES = [
 class TestOnWindowsAProductDatabaseInAnotherCaseIsChecked:
     """NTFS opens `KNOWLEDGE.DB` as `knowledge.db`, so it is checked as `knowledge.db` is.
 
-    The Windows flag is set the way `test_snapshot_named_workspaces.py` sets it for
-    `snapshot_archive` (`_AsOnWindows`): on the one module under test. NTFS itself is
-    not what runs here, so these pin the check, not the name resolution.
+    The flag is set on the module under test only: these pin the check, not NTFS.
     """
 
     @pytest.fixture
@@ -427,42 +431,42 @@ class TestOnWindowsAProductDatabaseInAnotherCaseIsChecked:
     def test_any_other_name_is_not_opened_and_costs_the_home_nothing(
         self, on_windows, home, tmp_path, monkeypatch, member, data
     ):
-        """Only a product database's own path is picked; `FOO.DB` stays the operator's.
-
-        Nor does asking load the module that owns the store layout.
-        """
+        """`FOO.DB` stays the operator's, and asking loads no store layout module."""
         payload = _staged(tmp_path, member, data)
         opened = _opened_by_the_check(monkeypatch)
         asked = _asked_of_the_home(monkeypatch, home)
         monkeypatch.delitem(sys.modules, "kiro_crew.memory")
 
-        snap._refuse_corrupt_source_databases(payload, ["memory"], mc_for_merge=None)
-        snap._refuse_corrupt_source_databases(payload, ["memory"], mc_for_merge=home)
+        for components in (["memory"], None):
+            snap._refuse_corrupt_source_databases(payload, components, mc_for_merge=None)
+            snap._refuse_corrupt_source_databases(payload, components, mc_for_merge=home)
 
         assert opened == [] and asked == [] and "kiro_crew.memory" not in sys.modules
         assert (payload / member).read_bytes() == data
 
     @pytest.mark.parametrize(
-        ("member", "asked_for"),
+        ("member", "components", "asked_for"),
         [
-            ("workspace/knowledge/knowledge.db", ["workspace/knowledge/knowledge.db"]),
-            (
-                "workspace/knowledge/KNOWLEDGE.DB",
-                ["workspace/knowledge/KNOWLEDGE.DB", "workspace/knowledge/knowledge.db"],
-            ),
-            ("memory_stores/alpha/memory.db", ["memory_stores/alpha"]),
-            ("memory_stores/alpha/MEMORY.DB", ["memory_stores/alpha", "memory_stores/alpha"]),
+            ("workspace/knowledge/knowledge.db", ["memory"], ["knowledge.db"]),
+            ("workspace/knowledge/KNOWLEDGE.DB", ["memory"], ["KNOWLEDGE.DB", "knowledge.db"]),
+            # Every component: the memory tree and the workspace tree both walk it.
+            ("workspace/knowledge/KNOWLEDGE.DB", None, ["KNOWLEDGE.DB", "knowledge.db"] * 2),
+            ("memory_stores/alpha/memory.db", ["memory"], ["alpha"]),
+            ("memory_stores/alpha/MEMORY.DB", ["memory"], ["alpha"]),
+            ("memory_stores/alpha/MEMORY.DB", None, ["alpha"]),
+            ("memory_stores/alpha/Memory_Index.db", None, ["alpha"]),
         ],
     )
-    def test_a_merge_asks_the_home_once_more_for_the_lower_case_name(
-        self, on_windows, home, tmp_path, monkeypatch, member, asked_for
+    def test_a_merge_asks_the_home_once_more_only_for_the_lower_case_name(
+        self, on_windows, home, tmp_path, monkeypatch, member, components, asked_for
     ):
+        """A store is asked about once, as for its lower-case name: it is installed whole."""
         payload = _staged(tmp_path, member, _real_db(tmp_path / "sound.db"))
         asked = _asked_of_the_home(monkeypatch, home)
 
-        snap._refuse_corrupt_source_databases(payload, ["memory"], mc_for_merge=home)
+        snap._refuse_corrupt_source_databases(payload, components, mc_for_merge=home)
 
-        assert asked == asked_for
+        assert [Path(path).name for path in asked] == asked_for
 
     @pytest.mark.parametrize(
         ("live", "member"),
@@ -547,11 +551,7 @@ class TestOffWindowsADifferentCaseIsADifferentFile:
         assert all(path == path.lower() for path in PRODUCT_TREE_DATABASES)
 
     def test_a_store_keeps_only_the_root_memory_files(self):
-        """The check asks this before it asks the store layout, which loads `memory`.
-
-        A new file a store keeps must join the root memory files, or the Windows check
-        would pass over it in another case.
-        """
+        """A new store file must join these, or Windows passes over it in another case."""
         names = {
             value
             for module in (memory, memory_stores)

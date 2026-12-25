@@ -860,7 +860,13 @@ def _refuse_corrupt_source_databases(
                     continue
                 # It is ours only where the product's own name would be installed as
                 # well: a merge that keeps the live database does not read this copy.
-                ours = bool(product) and _will_install(product)
+                ours = bool(product)
+                if ours:
+                    # A store is installed whole, so for its files the question
+                    # above was the product's own. Any other product path is asked.
+                    parts = PurePosixPath(rel).parts
+                    if not (len(parts) == 3 and parts[0] == MEMORY_STORES_DIR_NAME):
+                        ours = _will_install(product)
                 if not (named or ours):
                     continue
                 _refuse_unless_sound(src, rel, strict=ours or is_product_tree_database(rel))
