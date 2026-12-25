@@ -355,7 +355,7 @@ async def test_a_prompt_hook_that_floods_the_tab_costs_no_output(instant, monkey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", STOPS)
-@pytest.mark.parametrize("command", ["vi $(x)", "make"])
+@pytest.mark.parametrize("command", ["vi $(x)", "make", "make 'a&b'"])
 async def test_a_stopped_command_has_not_ended(instant, monkeypatch, name, command):
     """Stopped from elsewhere: no Ctrl-Z was typed, and the prompt is back."""
     monkeypatch.setattr(terminal, "run_editor_open", bool)
@@ -790,8 +790,8 @@ async def test_no_mark_once_work_may_be_left_behind(real_tab, monkeypatch, profi
         sess = tab.sess
         await tab.ws.send_bytes(command.encode() + b"\n")
         await async_wait_until(lambda: sess.run_output_from is not None)
-        await tab.ws.send_bytes(b"echo do''ne\n")
-        await async_wait_until(lambda: b"done" in tab.seen.split(b"do''ne")[-1])
+        await tab.ws.send_bytes(b"echo OV''ER\n")
+        await async_wait_until(lambda: b"OVER" in tab.seen)
         assert len(seen) == command.startswith("echo a")
 
 
@@ -966,7 +966,7 @@ async def test_a_command_stopped_from_elsewhere_has_not_ended(real_tab):
         sess = tab.sess
         await tab.ws.send_bytes(b"sh -c 'kill -STOP $$; echo LA''TER'\n")
         await async_wait_until(lambda: sess.run_suspended)
-        assert (sess.run_end, sess.run_lines, b"LATER" in tab.seen) == (None, -1, False)
+        assert (sess.run_end, sess.run_lines, b"LATER" in tab.seen) == (None, 0, False)
         await tab.ws.send_bytes(b"kill -KILL %1\n")
 
 

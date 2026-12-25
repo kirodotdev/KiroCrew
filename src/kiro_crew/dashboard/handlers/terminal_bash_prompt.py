@@ -219,18 +219,17 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None, said: by
     so a run of N lines never writes more than N; a later one is another command's.
     """
     sess.run_took_line = False
-    waits = sess.run_end is None or sess.run_marks < sess.run_lines
-    if status in _STOPPED and sess.run_lines and waits:
+    if status in _STOPPED and (sess.run_end is None or sess.run_marks < sess.run_lines):
         # Stopped from elsewhere (`kill -STOP`), as after Ctrl-Z. A command that really
-        # exits with that code only starts no turn. Also once typing has ended the count:
-        # the prompt must not end that run.
+        # exits with that code only starts no turn. Also when no mark is counted for the
+        # run, or typing has ended the count: the prompt must not end it.
         sess.run_suspended = True
     if sess.run_marks >= sess.run_lines:
         return
     if sess.run_suspended:
         # Ctrl-Z may have left the command suspended, whatever the line's status is
         # (`x; echo` goes on to the echo), and no later mark is surely its own.
-        sess.run_end, sess.run_lines = None, -1
+        sess.run_end, sess.run_lines = None, 0
         return
     sess.run_marks += 1
     sess.run_end = (at, status, bytes(sess.scrollback + said))
@@ -284,4 +283,4 @@ def _settle_run_end(sess: _TerminalSession, data: bytes) -> None:
     if reading and run_marked_end(sess, quiet=True):
         sess.run_lines = sess.run_marks
     elif reading or (sess.run_lines > 1 and (b"\r" in data or b"\n" in data)):
-        sess.run_end, sess.run_lines = None, -1
+        sess.run_end, sess.run_lines = None, 0

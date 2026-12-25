@@ -178,8 +178,8 @@ class _TerminalSession:
     #: then may leave it suspended.
     run_suspended: bool = False
     run_accept_probe: bytes = b""
-    #: How many lines the run was sent as (0: no mark of ours counts for it; -1: typing
-    #: or a stop has ended the count), and how many end marks came for them.
+    #: How many lines the run was sent as, and how many end marks came for them. No mark
+    #: counts for it (any more) when it is 0: its text, typing or a stop says so.
     run_lines: int = 0
     run_marks: int = 0
     #: The last of those: the output offset it came at, the exit status, if known, and the
