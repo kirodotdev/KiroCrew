@@ -136,6 +136,26 @@ class TestCurrentDateTimezone:
         assert lines["Asia/Shanghai"].endswith("10:26 CST (Asia/Shanghai)")
         assert lines["America/Chicago"].endswith("20:26 CST (America/Chicago)")
 
+    @pytest.mark.parametrize(
+        ("turn", "expected"),
+        [
+            ({"needs_reinjection": True}, 1),
+            ({"needs_reinjection": True, "minimal_context": True}, 1),
+            ({"needs_reinjection": True, "is_new_session": True, "resumed": True}, 1),
+            ({"needs_reinjection": False}, 0),
+        ],
+        ids=["after a compaction", "minimal turn", "resume", "no compaction"],
+    )
+    def test_the_first_turn_after_a_compaction_names_the_date_again(self, tmp_path, turn, expected):
+        """The agent prompt that comes back points at the line as its clock and zone."""
+        builder = self._make_builder(tmp_path)
+        turn = {"is_new_session": False, "session_key": "dashboard:t"} | turn
+        with patch("kiro_crew.cron.published_config_timezone", return_value="Asia/Tokyo"):
+            text, _ = builder.build_message("what day is it?", **turn)
+        dates = [ln for ln in text.splitlines() if ln.startswith("[CURRENT DATE]")]
+        assert len(dates) == expected
+        assert all("JST" in ln for ln in dates)
+
 
 class TestLoadSteeringResources:
     """Tests for _load_steering_resources."""

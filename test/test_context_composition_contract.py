@@ -592,8 +592,9 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "follow_up_reinjection": (
-        "7e4c28401c4c3248082eace088bfc0beab011ed706e871bb67cae7bfe813e45e",
+        "8ae1352df79f224bea9b0e9fd0707913e81675a5766a2d8d9e5c53ae340591b3",
         [
+            ("date", 48),
             ("agent_instructions", 1675),
             ("unclassified", 272),
             ("memory_tools", 84),

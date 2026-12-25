@@ -119,6 +119,12 @@ def test_a_chat_whose_list_lacks_the_alias_walks_as_on_main(
     assert _walk(chain, "primary-model", advertised, backend) == on_main
 
 
+def test_an_alias_fallback_naming_the_chats_own_model_tries_nothing(tmp_path: Path) -> None:
+    """The alias's kiro id is the same model, so neither it nor ``auto`` is tried."""
+    _, chain = _load(tmp_path, {"fallback_model": "haiku"})
+    assert _walk(chain, "haiku", [], ACP_BACKEND_KAS) == []
+
+
 def test_cold_claude_cache_keeps_the_alias_and_folds_a_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
