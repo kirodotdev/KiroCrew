@@ -2025,8 +2025,10 @@ They are listed as **concrete names, not a `KIROCREW_POLICY_` prefix**, because 
 list has consumers with different matching rules: the spawn scrubs use `startswith`,
 and `cron_script._clean_cron_env` drops the exact `_CRON_ENV_DENY` names plus any name
 that starts with a trailing-underscore entry (`JIRA_TOKEN_`, the per-host Jira tokens),
-but the other readers of `_CRON_ENV_DENY` test exact membership and `mcp_cron` builds
-`\b`-anchored regexes from it — so a prefix entry silently matches nothing there. A
+but the other readers of `_CRON_ENV_DENY` test exact membership (the script cron's MCP
+spec `env` overlay in any case on Windows, through `platform_compat.env_key_allowed`)
+and `mcp_cron` builds `\b`-anchored regexes from it — so a prefix entry silently
+matches nothing there. A
 test pins the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and
 separately drives `_clean_cron_env` to prove the cron scrub really drops them.
 
