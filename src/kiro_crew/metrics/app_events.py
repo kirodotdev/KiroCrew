@@ -108,7 +108,7 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Iterable, Iterator, Mapping
 
 from kiro_crew.apps.telemetry_block import UNITS
-from kiro_crew.metrics import feature_usage
+from kiro_crew.metrics import feature_usage, known_read
 
 logger = logging.getLogger(__name__)
 
@@ -199,16 +199,33 @@ def _spec_of(block: Any) -> Any:
     return _SPECS[key]
 
 
-def _app_epoch(epoch: str, label: str, moves: int, install: tuple[str, str, str, str]) -> str:
+def _app_epoch(
+    epoch: str, label: str, moves: int, install: tuple[str, str, str, str], spec: Any
+) -> str:
     """The epoch an app is told and its lines must carry: the consent epoch bound to the
-    name its points go out under, to how often that name moved (``app_consent``) and to the
-    install that is told it (*install*, :func:`_install_of`). A move (dev mode and back, an
-    uninstall, another registry, a new personal id), an update or a reinstall changes this
-    app's token alone, so only its queued lines stop counting (``old_epoch``, never under
-    the new version) and every other app's still do."""
+    name its points go out under, to how often that name moved (``app_consent``), to the
+    install that is told it (*install*, :func:`_install_of`) and to the declaration its rows
+    are read against (*spec*). A move (dev mode and back, an uninstall, another registry, a
+    new personal id), an update, a reinstall or a changed ``telemetry`` block (a same-version
+    update, an edit of ``app.json``) changes this app's token alone, so only its queued
+    lines stop counting (``old_epoch``) and every other app's still do."""
     exported, version, installed_at, own = install
     text = f"{epoch}\0{label}\0{moves}\0{exported}\0{version}\0{installed_at}\0{own}"
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{text}\0{_spec_key(spec)}".encode()).hexdigest()[:16]
+
+
+def _spec_key(spec: Any) -> str:
+    """The parsed declaration in one canonical form (sorted, so the same in every process)."""
+    events = getattr(spec, "events", None) or {}
+    body = [
+        [
+            name,
+            event.unit,
+            sorted([key, sorted(values)] for key, values in event.attributes.items()),
+        ]
+        for name, event in sorted(events.items())
+    ]
+    return json.dumps(body, separators=(",", ":"))
 
 
 #: What :func:`_install_of` returns for an app updated on disk whose new version no scan has
@@ -228,10 +245,8 @@ def _install_of(app: str) -> tuple[str, str, str, str] | None:
     the recorded parts are empty."""
     from kiro_crew.apps.manager import _read_installed, get_app_manifest
 
-    # Read at the start of each pass and again once the pass's first file is taken
-    # (:func:`_drain_file`): the check holds per pass, so an update or reinstall since the
-    # token was told voids that pass's rows, and one landing later in the pass is voided by
-    # the next pass's token (its rows meanwhile keep the old label: attribution only).
+    # Read at the start of each pass and again once each file is taken (:func:`_drain_file`):
+    # an update, a reinstall or a disable since the token was told stops that file's rows.
     try:  # any failure is "not known now": the caller keeps the files, never strands one
         meta = _read_installed(app, check_consent=False)
         if getattr(meta, "enabled", True) is False:
@@ -274,26 +289,13 @@ def _version_from_record(app: str, meta: object) -> bool:
     )
 
 
-def _lexists(path: Path) -> bool:
-    """Whether *path* is there (a link included); true when that cannot be told (a stat error
-    other than a missing name: a lock, an access fault), so it never reads as gone. Unlike
-    ``os.path.lexists``, which answers false for any error."""
-    try:
-        os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except OSError:
-        pass
-    return True
-
-
 def _record_present(app: str) -> bool:
     """Whether *app*'s install record is on disk (read or not); true when that cannot be
     told, so a stat error leaves the files alone too."""
     from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
 
     try:
-        return _lexists(app_dir(app) / INSTALLED_META_FILENAME)
+        return known_read.maybe_there(app_dir(app) / INSTALLED_META_FILENAME)
     except ValueError:
         return True
 
@@ -496,9 +498,6 @@ class _Pass:
         self.added = 0.0
         self.read = 0
         self.dropped: collections.Counter[str] = collections.Counter()
-        # The install as read again once the pass's first file is taken (_drain_file).
-        self.install_read = False
-        self.install_now: tuple[str, str, str, str] | None = None
 
     def report(self, app: str) -> None:
         """Log what the caps dropped, once for the pass; nothing when they dropped nothing."""
@@ -616,11 +615,16 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
                 continue
             match = _INBOX_RE.fullmatch(name)
             if match is None:
-                # A taken file a pass left goes now. Any other name no app publishes is never
-                # read either; it goes once a pass saw it before, so a temp file an app is
-                # writing in the inbox (whole in milliseconds) is not deleted under it, and
-                # junk cannot hold the window for good.
-                if name.startswith(TAKEN_PREFIX) or name in strays:
+                # A taken file a pass left goes now: a gateway that stopped while it counted
+                # it may have counted part of it, so its rows are lost, never counted twice
+                # (``taken_left``). Any other name no app publishes is never read either; it
+                # goes once a pass saw it before, so a temp file an app is writing in the
+                # inbox (whole in milliseconds) is not deleted under it, and junk cannot hold
+                # the window for good.
+                if name.startswith(TAKEN_PREFIX):
+                    if _unlink_quietly(inbox, name):
+                        run.dropped["taken_left"] += 1
+                elif name in strays:
                     _unlink_quietly(inbox, name)
                 else:
                     still_strays.add(name)
@@ -727,8 +731,8 @@ def _recording_state() -> tuple[bool, str, int, Any] | None:
     """Whether recording is on, the epoch, the generation of the live recorder and that
     recorder: a pass records into it alone. ``None`` while the epoch is stale, unknown or
     not yet written, or no recorder is live: a pass then changes nothing. Consent on with
-    a finished build that cannot record (no SDK, a failed build) is off: nothing would be
-    counted."""
+    a build that cannot record (rebuilding, no SDK, a failed start) is ``None`` too: it is
+    not a withdrawal, so the files wait (bounded by the queue cap) instead of going."""
     from kiro_crew.metrics import app_consent, provider
 
     provider.get_recorder()  # builds the first recorder, or schedules a due recheck
@@ -746,10 +750,12 @@ def _recording_state() -> tuple[bool, str, int, Any] | None:
     epoch, snapshot, generation = state
     recording = snapshot[0] is True
     if recording and not recorder.enabled:
-        if building:
-            logger.debug("app telemetry pass skipped: the recorder is being rebuilt")
-            return None
-        recording = False
+        # Rebuilding, or a build that could not start the SDK under consent: not a
+        # withdrawal, so nothing is told or deleted; the files wait under the queue cap.
+        logger.debug(
+            "app telemetry pass skipped: the recorder cannot record (building=%s)", building
+        )
+        return None
     return recording, epoch, generation, recorder
 
 
@@ -777,7 +783,7 @@ def _drain_file(
 
     _, epoch, generation, recorder = state
     label, moves = named
-    token = _app_epoch(epoch, label, moves, install)
+    token = _app_epoch(epoch, label, moves, install, spec)
     cut: collections.Counter[str] = collections.Counter()
     try:
         raw = _read(inbox, name, MAX_FILE_BYTES, cut)
@@ -805,14 +811,10 @@ def _drain_file(
         _failed(inbox.key, name, run)
         return 0
     _ATTEMPTS.get(inbox.key, {}).pop(name, None)
-    # The install record is read again once the pass's first file is taken, outside the
-    # epoch lock: an update or reinstall since the token was told voids the rows (old_epoch);
-    # a record that does not read now puts the file back and ends the pass (it waits).
-    # shortcut: read once per pass, not per file, so an update landing between two files of
-    # one pass is caught by the next pass's token; re-read per file if the lake shows it.
-    if not run.install_read:
-        run.install_read, run.install_now = True, _install_of(app)
-    install_now = run.install_now
+    # The install record is read again once each file is taken, outside the epoch lock: an
+    # update or reinstall since the token was told voids the rows (old_epoch); a record that
+    # does not read now, or an owner's disable, puts the file back and ends the pass (it waits).
+    install_now = _install_of(app)
     unknown = install_now is None
     same_install = install_now == install
     recorded = done = 0
@@ -825,6 +827,7 @@ def _drain_file(
             if (
                 not current
                 or not same_install
+                or not feature_usage.app_identity_known(app)  # unknown since the pass began
                 or (_label(app), app_consent.written_moves_held(app)) != named
                 or feature_usage.app_public_version(app) != install[0]
             ):
@@ -840,12 +843,18 @@ def _drain_file(
         done += ROWS_PER_HOLD
     if done < len(rows):
         # While the app's move is not written yet, a restart may read its old count: keep.
+        # A name that cannot be told now has not moved: its rows wait for a read that can.
         written = app_consent.written_moves(app)
         still = (
             app_consent.may_count(epoch)
             and (same_install or unknown)
-            and (written is None or (_label(app), written) == named)
-            and feature_usage.app_public_version(app) == install[0]
+            and (
+                not feature_usage.app_identity_known(app)
+                or (
+                    (written is None or (_label(app), written) == named)
+                    and feature_usage.app_public_version(app) == install[0]
+                )
+            )
         )
         if not _put_back(inbox, name, taken, raws[done:], done == 0, still, run):
             run.dropped.update(cut)  # what the read cut is gone with the file as it was
@@ -1086,7 +1095,7 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         logger.debug("app telemetry: %s waits, its install is not known this pass", app)
         _published(inbox, run)
         return 0
-    _write_consent_quietly(telemetry, _app_epoch(state[1], label, moves, install))
+    _write_consent_quietly(telemetry, _app_epoch(state[1], label, moves, install, spec))
     run.shapes = _SHAPES.setdefault(inbox.key, set())
     recorded = 0
     for name in _published(inbox, run):
@@ -1141,7 +1150,10 @@ def _installed_at(inbox: Path) -> bool:
     from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, INSTALLED_META_FILENAME
 
     root = inbox.parent.parent.parent
-    return any(_lexists(root / name) for name in (APP_MANIFEST_FILENAME, INSTALLED_META_FILENAME))
+    return any(
+        known_read.maybe_there(root / name)
+        for name in (APP_MANIFEST_FILENAME, INSTALLED_META_FILENAME)
+    )
 
 
 def _refused(data: Path) -> bool:
@@ -1152,11 +1164,10 @@ def _refused(data: Path) -> bool:
     from kiro_crew.platform_compat import is_link_or_junction
 
     for path in (data, data / TELEMETRY_DIR):
-        try:
-            mode = os.lstat(path).st_mode
-        except OSError:
-            return False
-        if is_link_or_junction(path) or not stat.S_ISDIR(mode):
+        found = known_read.stat(path, follow=False)
+        if not isinstance(found, known_read.Known) or found.value is None:
+            return False  # cannot be told, or nothing there: not a name _opened refuses
+        if is_link_or_junction(path) or not stat.S_ISDIR(found.value.st_mode):
             return True
     return False
 
@@ -1168,7 +1179,7 @@ def _holds_rows(root: Path) -> bool:
     data, telemetry or inbox folder's name is no inbox: the drain never reads through one,
     so nothing behind it can count."""
     data = root / "data"
-    if not _lexists(data / TELEMETRY_DIR / INBOX):
+    if known_read.gone(data / TELEMETRY_DIR / INBOX):
         return False
     try:
         with _opened(data, root, create=False) as folders:
@@ -1193,14 +1204,14 @@ def _forgettable(root: Path) -> bool:
     so a later install there is told its token afresh)."""
     from kiro_crew.apps.manager import APP_MANIFEST_FILENAME
 
-    if not _lexists(root):
+    if known_read.gone(root):
         return True
-    if _lexists(root / APP_MANIFEST_FILENAME):
+    if known_read.maybe_there(root / APP_MANIFEST_FILENAME):
         return False  # installed again (or still): read from disk now, not from a listing
     data = root / "data"
     if _holds_rows(root):
         return False
-    if not _lexists(data / TELEMETRY_DIR):
+    if known_read.gone(data / TELEMETRY_DIR):
         return True  # no consent file was ever told here
     try:
         with _opened(data, root, create=False) as folders:
@@ -1209,9 +1220,10 @@ def _forgettable(root: Path) -> bool:
                 # through it, so no line behind it can count; it is left as it is. A folder
                 # that did not open for another reason keeps the name: the next pass retries.
                 return _refused(data)
-            if _lexists(root / APP_MANIFEST_FILENAME):
+            if known_read.maybe_there(root / APP_MANIFEST_FILENAME):
                 return False  # installed again meanwhile: it is told its own token
-            _write_consent(folders[0], None)
+            if _gateway_told(data, root):  # never the app's own file of that name
+                _write_consent(folders[0], None)
     except OSError:
         return False
     return True
@@ -1231,7 +1243,7 @@ def _maybe_removed(named: Iterable[str], app_root: Callable[[str], Path]) -> boo
             root = app_root(app)
         except ValueError:
             return True
-        if not _lexists(root / APP_MANIFEST_FILENAME) and not _holds_rows(root):
+        if known_read.gone(root / APP_MANIFEST_FILENAME) and not _holds_rows(root):
             return True
     return False
 
@@ -1267,6 +1279,43 @@ def _forget_removed(app_root: Callable[[str], Path]) -> None:
         app_consent.persist()
 
 
+def _declares(manifest: object) -> bool:
+    """Whether a listed manifest declares a ``telemetry`` block (``null`` is none)."""
+    return isinstance(manifest, dict) and manifest.get("telemetry") is not None
+
+
+def _admitted(name: str) -> bool | None:
+    """Whether the fleet's app policy admits *name* now, as at boot (a ban or an allowlist
+    the gateway skipped the app's start for); ``None`` when that cannot be told."""
+    try:
+        from kiro_crew.apps.admission import app_admission_denied
+        from kiro_crew.apps.manager import get_app_manifest
+
+        denied = app_admission_denied(name, manifest=get_app_manifest(name), action="boot")
+    except Exception:
+        logger.debug("app telemetry: %s waits, its admission did not read", name, exc_info=True)
+        return None
+    return denied is None
+
+
+def _gateway_told(data: Path, root: Path) -> bool:
+    """Whether the consent file in *data*'s telemetry folder is one the gateway wrote (its
+    shape): false when it is the app's own file, absent, or cannot be read."""
+    try:
+        with _opened(data, root, create=False) as folders:
+            if folders is None:
+                return False
+            body = json.loads(_read(folders[0], CONSENT, 4096))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return (
+        isinstance(body, dict)
+        and body.get("v") == 2
+        and isinstance(body.get("recording"), bool)
+        and set(body) <= {"v", "recording", "epoch"}
+    )
+
+
 def drain_once() -> int:
     """Drain every enabled app that declares a ``telemetry`` block, and tell every other app
     that declares one that nothing is recorded. Off the loop; never raises."""
@@ -1278,7 +1327,7 @@ def drain_once() -> int:
         logger.debug("app telemetry drain: listing failed", exc_info=True)
         return 0
     scanned = False
-    if any(isinstance(a.get("manifest"), dict) and "telemetry" in a["manifest"] for a in apps):
+    if any(_declares(a.get("manifest")) for a in apps):
         # The app labels, read now: the first pass can run before anything else filled them,
         # and an app counted as private then would lose its lines for good. A failed read
         # skips the pass, so the files wait.
@@ -1293,15 +1342,12 @@ def drain_once() -> int:
     for app in apps:
         manifest = app.get("manifest")
         name = app.get("name")
-        if (
-            not isinstance(manifest, dict)
-            or not isinstance(name, str)
-            or "telemetry" not in manifest
-            or names[name] != 1
-        ):
+        if not isinstance(manifest, dict) or not isinstance(name, str) or names[name] != 1:
             continue
         try:
             root = app_dir(name)
+            if not _declares(manifest) and known_read.gone(root / "data" / TELEMETRY_DIR / CONSENT):
+                continue  # never told here: an app that declares nothing is not touched
             # list_apps lists only folders holding a record, so none here means it went.
             meta = _read_installed(name, check_consent=False)
             if meta is None or meta.name != name:
@@ -1310,9 +1356,19 @@ def drain_once() -> int:
         except Exception:  # an unread record leaves its inbox alone
             logger.debug("app telemetry: %s skipped, its record did not read", name, exc_info=True)
             continue
+        if not _declares(manifest):
+            # An update removed the block: an inbox the gateway told is stopped, never drained.
+            if _gateway_told(root / "data", root):
+                if off is None:
+                    off = _recording_off()
+                stop_app(root / "data", root, off=off)
+            continue
         listed.add(inbox_key(root / "data"))
         spec = _spec_of(manifest.get("telemetry"))
-        if app.get("enabled") is not True or spec is None:
+        admitted = spec is not None and app.get("enabled") is True and _admitted(name)
+        if admitted is None:
+            continue  # the fleet policy did not read: the files wait
+        if not admitted:
             if off is None:
                 # Read once per pass: while it is on, no stopped app reads it again; while it
                 # is off, each stopped app reads it once more just before its wipe.

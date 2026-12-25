@@ -48,11 +48,9 @@ seed read.
 from __future__ import annotations
 
 import asyncio
-import errno
 import functools
 import json
 import logging
-import os
 import re
 import stat
 from dataclasses import dataclass
@@ -262,25 +260,24 @@ def _maybe_app_folder(path: Path) -> bool:
     """Whether *path* is a folder, or cannot be told just now (a stat error other than a
     missing name: a lock, an access fault). ``Path.is_dir`` answers false for any error on
     Python 3.13+, and an app a scan leaves out reads private, whose inbox is deleted unread."""
-    try:
-        return stat.S_ISDIR(os.stat(path).st_mode)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except OSError:
+    from kiro_crew.metrics import known_read
+
+    found = known_read.stat(path)
+    if not isinstance(found, known_read.Known):
         return True
+    return found.value is not None and stat.S_ISDIR(found.value.st_mode)
 
 
 def _record_there(path: Path) -> bool:
     """Whether an install record is at *path* (read or not): a file there, through a link
     too, or one that cannot be told, so a record a scan cannot stat is unread, not absent. A
     folder, another kind, or a link to nothing (or to itself) is no record: it never reads."""
-    try:
-        mode = os.stat(path).st_mode
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    except OSError as exc:
-        return exc.errno != errno.ELOOP
-    return stat.S_ISREG(mode)
+    from kiro_crew.metrics import known_read
+
+    found = known_read.stat(path)
+    if not isinstance(found, known_read.Known):
+        return True
+    return found.value is not None and stat.S_ISREG(found.value.st_mode)
 
 
 @functools.cache
@@ -324,7 +321,7 @@ def _event_store_listing() -> tuple[list[dict[str, Any]], float | None]:
             seed_known = False
     # shortcut: the cache is agent-writable; attribution resists an app's sandbox, not
     # the agent. Use protected provenance if this must become an agent trust boundary.
-    cached, stamp = official_catalog.cached_entries()
+    cached, stamp = official_catalog.cached_entries(checked=True)
     # A cache listing no app is no answer: a fetch caches a document before its check.
     known = seed_known and stamp is not None and bool(cached)
     return seed + edition + _catalog_targets(cached), stamp if known else None
@@ -373,6 +370,7 @@ def public_app_ids() -> PublicAppIds:
     from kiro_crew.apps.manager import (
         INSTALLED_META_FILENAME,
         InstalledRecordShapeError,
+        _builtin_owns_install,
         _is_sidecar_entry,
         _read_installed,
         apps_dir,
@@ -405,6 +403,12 @@ def public_app_ids() -> PublicAppIds:
         if meta is None:
             if _record_there(entry / INSTALLED_META_FILENAME):
                 unread.add(entry.name)  # a record there that did not read
+            continue
+        if entry.name in shipped and (meta.origin != "registry" or meta.dev):
+            if not _builtin_owns_install(meta):
+                # A local or dev install under a shipped name: its events are its own, never
+                # the built-in's (other app metrics keep the shipped id, as on main).
+                event_private.add(entry.name)
             continue
         if meta.origin != "registry" or meta.dev:
             continue

@@ -2667,13 +2667,15 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   it. The gateway makes the `telemetry` and `inbox` folders for an
   enabled app that declares a block.
 - The gateway reads the inbox about once a minute, lowest sequence first, and deletes
-  each file it counts: every line is counted once. It counts only lines whose `epoch` is
+  each file it counts: a line is counted at most once. A gateway that stops while it counts
+  a file loses that file's lines not counted yet; none is ever counted twice. It counts
+  only lines whose `epoch` is
   the current one. When the person changes anything about usage data (turns it off,
   lets it leave the machine, lets personal apps be named), the epoch changes, and lines
   written under the old one are deleted unread. The epoch also changes when an app the
   gateway already named loses or changes its public name (dev mode, an uninstall), and
   when your app is updated or reinstalled (a self-managed app's own `version` bump
-  included): lines queued before that are deleted unread,
+  included) or its `telemetry` block changes: lines queued before that are deleted unread,
   never counted under the new version: re-read `consent.json` before every publish. A
   store app may read `recording: false` until the gateway has read its update (its inbox is
   kept meanwhile); stop writing until you read a new epoch. While

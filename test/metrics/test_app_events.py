@@ -1634,8 +1634,9 @@ def test_an_app_that_is_not_drained_is_told_nothing_is_recorded(tmp_path, spec, 
 
 
 @pytest.mark.usefixtures("public")
-def test_a_finished_build_that_cannot_record_tells_the_app_false(tmp_path, spec, monkeypatch):
-    """No SDK, or a failed build: consent on, no build running, a no-op recorder."""
+def test_a_finished_build_that_cannot_record_keeps_the_inbox(tmp_path, spec, monkeypatch):
+    """No SDK, or a failed build: consent on, no build running, a no-op recorder. Not a
+    withdrawal: nothing is read, told or deleted."""
     monkeypatch.setattr("kiro_crew.metrics.provider._check_in_flight", False)
     standin = _Rec(enabled=False)
     with _live(standin, True):
@@ -1644,8 +1645,8 @@ def test_a_finished_build_that_cannot_record_tells_the_app_false(tmp_path, spec,
         _publish(tmp_path, _line("el.run_started"), epoch=app_consent._epoch)
         monkeypatch.setattr(ae, "_read", lambda *a: pytest.fail("read while it cannot record"))
         assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert _inbox(tmp_path) == []
-    assert _told(tmp_path) == {"v": 2, "recording": False}
+    assert len(_inbox(tmp_path)) == 1
+    assert not (tmp_path / ae.TELEMETRY_DIR / ae.CONSENT).exists()
 
 
 def test_a_private_apps_published_lines_are_drained_and_dropped(tmp_path, spec, rec, monkeypatch):
@@ -1753,7 +1754,12 @@ def test_the_provider_marks_each_install_and_detach_for_the_epoch(monkeypatch):
     monkeypatch.setattr(fu, "set_personal_ids_wanted", lambda wanted: None)
     with provider._lock:
         provider._install_locked(_Build(MetricsRecorder(None), None, True, None, None, True, False))
-    assert app_consent._live == (True, True, False)
+    assert app_consent._live == (True, app_consent.EXPORT_OPTED_IN, False)
+    with provider._lock:  # the built-in destination alone, with no explicit opt-in
+        provider._install_locked(
+            _Build(MetricsRecorder(None), None, True, None, None, False, exports=True)
+        )
+    assert app_consent._live == (True, app_consent.EXPORT_BUILTIN, False)
     with provider._lock:
         provider._take_provider_locked()
     assert app_consent._live is None

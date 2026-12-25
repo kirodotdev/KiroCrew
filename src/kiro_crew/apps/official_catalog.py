@@ -191,7 +191,7 @@ def forget_cache() -> None:
             logger.debug("could not drop the official catalog cache", exc_info=True)
 
 
-def cached_entries() -> tuple[list[dict[str, Any]], float | None]:
+def cached_entries(*, checked: bool = False) -> tuple[list[dict[str, Any]], float | None]:
     """The cached document's entries and when that cache was written, no fetch.
 
     ``([], None)`` when there is no usable cache, so a caller reads a cold start
@@ -218,6 +218,9 @@ def cached_entries() -> tuple[list[dict[str, Any]], float | None]:
     from a fresh fetch (``fetch_inventory_entries``), and this function does not
     widen that: use it for display facts about an app the caller already knows
     is installed, where a planted value costs a wrong label and no more.
+
+    *checked* applies the store's own envelope rules (:func:`_envelope_error`) first: a
+    document the store refused (an unknown schema, a tombstone list) is no usable cache.
     """
     path = _cache_path()
     try:
@@ -229,6 +232,8 @@ def cached_entries() -> tuple[list[dict[str, Any]], float | None]:
         return [], None
     if not isinstance(data, dict) or _FAILED_KEY in data:
         return [], None
+    if checked and _envelope_error(data) is not None:
+        return [], None  # a document the store refused says nothing, listed or not
     apps = data.get("apps")
     if not isinstance(apps, list):
         return [], mtime

@@ -89,7 +89,7 @@ def store_app(tmp_path, monkeypatch, edition):
     seed_file.is_file.return_value = True
     seed_file.read_text.side_effect = lambda **_: json.dumps(seed)
     monkeypatch.setattr(sources, "_REGISTRY_FILE", seed_file)
-    monkeypatch.setattr(official_catalog, "cached_entries", lambda: (cached, LATER))
+    monkeypatch.setattr(official_catalog, "cached_entries", lambda **_: (cached, LATER))
     return manager.app_dir("weather-app") / "data", STORE_URL, seed, cached
 
 
@@ -310,7 +310,7 @@ def test_a_cache_older_than_the_install_cannot_make_it_private(
     told = (data / ae.TELEMETRY_DIR / ae.CONSENT).read_bytes()
     seed.clear()  # a CLI or default install the cache does not know: it was written before
     stamp = 1.0 if cache_age == "older" else LATER
-    monkeypatch.setattr(official_catalog, "cached_entries", lambda: (cached, stamp))
+    monkeypatch.setattr(official_catalog, "cached_entries", lambda **_: (cached, stamp))
     ids = fu.refresh_public_app_ids()
     private = cache_age == "newer"
     assert ("weather-app" in ids.event_private) is private
@@ -319,3 +319,35 @@ def test_a_cache_older_than_the_install_cannot_make_it_private(
     assert queued.exists() is not private
     if not private:
         assert (data / ae.TELEMETRY_DIR / ae.CONSENT).read_bytes() == told
+
+
+def test_a_local_install_under_a_shipped_name_has_no_built_in_event_identity(
+    tmp_path, rec, monkeypatch  # noqa: F811 -- imported fixtures
+):
+    from kiro_crew.apps import store_origin
+
+    _install(tmp_path, "weather-app", registry_id=None)
+    shipped = (("weather-app", "1.0.0"),)
+    monkeypatch.setattr(store_origin, "_shipped_builtin_ids", lambda: shipped)
+    monkeypatch.setattr(fu, "_public_app_ids", {})
+    ids = fu.refresh_public_app_ids()
+    assert "weather-app" in ids.event_private
+    assert ae._label("weather-app") is None
+    assert fu.app_public_id("weather-app") == "weather-app"  # other app metrics keep the id
+
+
+def test_a_catalog_the_store_refused_is_no_answer(
+    store_app, rec, monkeypatch  # noqa: F811 -- imported fixtures
+):
+    _, url, _, _ = store_app
+    monkeypatch.setattr(official_catalog, "cached_entries", cached_entries)
+    doc = {
+        "schemaVersion": official_catalog.SUPPORTED_SCHEMA_VERSION,
+        "removed": ["withdrawn-app"],
+        "apps": [{"name": "weather-app", "source": {"type": "git", "url": url, "ref": "a" * 40}}],
+    }
+    official_catalog._cache_path().parent.mkdir(parents=True, exist_ok=True)
+    official_catalog._cache_path().write_text(json.dumps(doc))
+    ids = fu.refresh_public_app_ids()
+    assert "weather-app" in ids.event_unknown
+    assert "weather-app" not in ids.event_private

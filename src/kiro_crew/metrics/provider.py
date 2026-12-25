@@ -901,6 +901,7 @@ def _build_recorder() -> _Build:
             "to recording (telemetry.enabled: true in config.json, or KIROCREW_TELEMETRY=1)"
         )
     destinations = kiro_export.exported(destinations, outbound)
+    exports = bool(destinations)  # the app-event epoch's export level (app_consent)
     from kiro_crew.metrics import feature_usage, personal_app_ids
 
     personal_ids = personal_app_ids.wanted_by(cfg, destinations)
@@ -1051,6 +1052,7 @@ def _build_recorder() -> _Build:
             endpoints_key,
             outbound,
             personal_ids,
+            exports,
         )
     except Exception as exc:
         logger.warning("telemetry init failed; metrics disabled: %s", exc)
@@ -1061,7 +1063,8 @@ def _build_recorder() -> _Build:
         # Off this thread, because a reader shutdown performs a final export and
         # joins its ticker with the SDK's 30s default.
         _reap_readers_detached(started_readers)
-        return _Build(MetricsRecorder(None), None, consent, agent_key, endpoints_key, outbound)
+        failed = (MetricsRecorder(None), None, consent, agent_key, endpoints_key, outbound)
+        return _Build(*failed, False, exports)
 
 
 def _egress_degraded() -> tuple:
@@ -1572,7 +1575,7 @@ def _install_locked(built: _Build) -> None:
     _built_outbound = built.outbound
     _built_agent_key = built.agent_key
     _built_endpoints_key = built.endpoints_key
-    app_consent.note_built(built.consent, built.outbound, built.personal_ids)  # app epoch
+    app_consent.note_built(built.consent, built.outbound, built.personal_ids, exports=built.exports)
     from kiro_crew.metrics.feature_usage import set_personal_ids_wanted
 
     set_personal_ids_wanted(built.personal_ids)

@@ -30,6 +30,8 @@ class _Build(NamedTuple):
     outbound: Optional[bool] = None
     # Whether personal apps are labelled ``personal.<id>`` (``feature_usage``).
     personal_ids: bool = False
+    # Whether any destination receives the points, the built-in one included (``app_consent``).
+    exports: bool = False
 
 
 def _agent_key(cfg: object) -> object:

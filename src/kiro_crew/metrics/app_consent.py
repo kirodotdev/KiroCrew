@@ -41,12 +41,23 @@ import threading
 import time
 from typing import Callable, Iterable, Iterator, Optional
 
+from kiro_crew.metrics import known_read
+
 logger = logging.getLogger(__name__)
 
 #: The file in the data home that keeps the epoch across restarts.
 EPOCH_FILE = "app_telemetry_epoch.json"
 
-Snapshot = tuple[bool, bool, bool]
+#: Recording on; where export goes (:data:`EXPORT_NONE`, :data:`EXPORT_BUILTIN` or
+#: :data:`EXPORT_OPTED_IN`); personal apps named by id.
+Snapshot = tuple[bool, int, bool]
+
+#: Nothing leaves the machine.
+EXPORT_NONE = 0
+#: Only the built-in Kiro destination receives points (recording on, no explicit opt-in).
+EXPORT_BUILTIN = 1
+#: The configured destinations receive points too (an explicit opt-in).
+EXPORT_OPTED_IN = 2
 
 #: A config write this old was applied: the watcher polls every 2 s, the consent worker
 #: rechecks every 30 s. A restart within it of a write starts a new epoch.
@@ -72,7 +83,7 @@ _vouched = False
 _owner = False
 #: The config files' write time (ns) the epoch vouches for: every config write up to it was
 #: applied while it was current.
-_config_at: Optional[int] = None  # process-cache-ok: reset per test (conftest)
+_config_at: Optional[str] = None  # process-cache-ok: reset per test (conftest)
 #: What :data:`EPOCH_FILE` last received from this process.
 #: How often each app's exported name moved under the current epoch (``app_events``
 #: binds an app's lines to its name and this count): only a moved app's queued lines stop
@@ -80,7 +91,7 @@ _config_at: Optional[int] = None  # process-cache-ok: reset per test (conftest)
 _moves: dict[str, int] = {}  # process-cache-ok: reset per test (conftest)
 #: Each app's last known exported name, as a digest, so a move is seen across a restart.
 _named: dict[str, str] = {}  # process-cache-ok: reset per test (conftest)
-_Written = tuple[Optional[str], Optional[Snapshot], bool, Optional[int], tuple]
+_Written = tuple[Optional[str], Optional[Snapshot], bool, Optional[str], tuple]
 _written: Optional[_Written] = None  # process-cache-ok: reset per test (conftest)
 #: Moves at every install and detach, so a pass can tell its recorder is still the live one.
 _generation = 0
@@ -99,18 +110,20 @@ def note_built(
     personal: object = _UNSET,
     *,
     export_moved: bool = False,
+    exports: bool = False,
 ) -> None:
     """A recorder was installed with *consent*, *outbound* (``outbound_consented``, ``None``
-    with no destination) and *personal* (``personal_ids``). Called under the provider's
-    lock. With *outbound* unset it is the consent worker's placeholder before a rebuild: an
-    off recorder for a withdrawal, nothing live yet otherwise. That makes the epoch stale
-    when recording or export permission moved against the last recorder installed (a
-    rebuild for a harness or an endpoint keeps it)."""
+    with no destination), *personal* (``personal_ids``) and *exports* (any destination
+    receives its points, the built-in one included). Called under the provider's lock.
+    With *outbound* unset it is the consent worker's placeholder before a rebuild: an off
+    recorder for a withdrawal, nothing live yet otherwise. That makes the epoch stale when
+    recording or where export goes moved against the last recorder installed (a rebuild
+    for a harness or an endpoint keeps it)."""
     global _live, _last, _stale, _generation
     with _lock:
         _generation += 1
         if outbound is _UNSET:
-            _live = (False, False, False) if consent is False else None
+            _live = (False, EXPORT_NONE, False) if consent is False else None
             if export_moved or _last is None or _last[0] != (consent is True):
                 _stale = True
             if consent is False:
@@ -119,7 +132,8 @@ def note_built(
         if consent is None:
             _live = None  # consent unknown (config unreadable): nothing counts, nothing goes
             return
-        _live = _last = (consent is True, outbound is True, personal is True)
+        export = EXPORT_OPTED_IN if outbound is True else EXPORT_BUILTIN if exports else EXPORT_NONE
+        _live = _last = (consent is True, export, personal is True)
         if _snapshot is not None and _live != _snapshot:
             _stale = True
 
@@ -194,6 +208,13 @@ def publishing() -> Iterator[Callable[[Iterable[str], Callable[[str], Optional[s
     counting. It answers whether anything changed; then :func:`persist`."""
 
     def named(apps: Iterable[str], label_of: Callable[[str], Optional[str]]) -> bool:
+        if _live is not None and not _live[0]:
+            # Recording is off: every line is void, and turning it on starts a new epoch, so
+            # no name is kept (none reaches the epoch file while the operator opted out).
+            changed = bool(_named or _moves)
+            _named.clear()
+            _moves.clear()
+            return changed
         changed = False
         for app in set(apps) | set(_named):
             label = label_of(app)
@@ -303,15 +324,18 @@ def _load() -> bool:
     data: dict = loaded if isinstance(loaded, dict) else {}
     epoch, snap, was_stale = data.get("epoch"), data.get("snapshot"), data.get("stale")
     at = data.get("config_at")
-    config_at = at if type(at) is int else None
+    config_at = at if isinstance(at, str) else None
     # A config write this process never saw (made while no gateway ran) may have turned
-    # consent off and on again: an epoch that vouches for another config time is not trusted.
-    edited_since = config_now is None or config_at != config_now
+    # consent off and on again, or removed an overlay: an epoch that vouches for other config
+    # files (each one's presence, write time and size) is not trusted.
+    edited_since = config_now is None or config_at != config_now[1]
     valid = (
         isinstance(epoch, str)
         and isinstance(snap, list)
         and len(snap) == 3
-        and all(isinstance(x, bool) for x in snap)
+        and isinstance(snap[0], bool)
+        and type(snap[1]) is int
+        and isinstance(snap[2], bool)
     )
     with _lock:
         if _epoch is None:
@@ -333,20 +357,26 @@ def _load() -> bool:
     return True
 
 
-def _config_written_at() -> Optional[int]:
-    """When ``config.json`` or ``config.local.json`` was last written, in ns; ``None`` when
-    that cannot be told (so an epoch is not trusted), ``0`` when neither exists."""
+def _config_written_at() -> Optional[tuple[int, str]]:
+    """When ``config.json`` or ``config.local.json`` was last written, in ns (``0`` when
+    neither exists), and a fingerprint of both: each file's presence, write time and size,
+    so removing the older one moves it too. ``None`` when that cannot be told (so an epoch
+    is not trusted)."""
     from kiro_crew.config.loader_locations import config_local_path, config_path
 
     newest = 0
+    parts: list[str] = []
     for config in (config_path(), config_local_path()):
-        try:
-            newest = max(newest, config.stat().st_mtime_ns)
-        except FileNotFoundError:
-            continue
-        except OSError:
+        found = known_read.stat(config)
+        if not isinstance(found, known_read.Known):
             return None
-    return newest
+        if found.value is None:
+            parts.append("-")
+            continue
+        info = found.value
+        newest = max(newest, info.st_mtime_ns)
+        parts.append(f"{info.st_mtime_ns}:{info.st_size}")
+    return newest, hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
 def _write() -> bool:
@@ -423,7 +453,7 @@ def refresh() -> None:
             return
         config_now = _config_written_at()  # read before the check: a later write is not vouched
         settled = config_now is not None and (
-            config_now == 0 or time.time_ns() - config_now >= CONFIG_SETTLED_SECS * 1e9
+            config_now[0] == 0 or time.time_ns() - config_now[0] >= CONFIG_SETTLED_SECS * 1e9
         )
         with _lock:
             if _stale and _live is not None:
@@ -433,8 +463,8 @@ def refresh() -> None:
                     del _named[app]  # a private app's last name guards no line of the new epoch
             if not _stale and _live is not None and _live == _snapshot:
                 _vouched = True
-                if settled:
-                    _config_at = config_now
+                if settled and config_now is not None:
+                    _config_at = config_now[1]
         _warn_once(_write())
     except Exception:
         logger.debug("app telemetry epoch not refreshed", exc_info=True)
