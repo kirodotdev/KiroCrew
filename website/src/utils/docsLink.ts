@@ -10,6 +10,8 @@
 // (router, markdown renderer) into anything that wants the function, which both
 // bloats a lazy chunk and breaks a harness that mounts without those providers.
 
+import { safeHttpUrl } from '../lib/safeUrl'
+
 /** Where the shipped docs are published. Same base the Security and Discord
  *  settings panels link to. */
 const DOCS_BASE = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs'
@@ -68,15 +70,7 @@ export function tipDocHref(doc: string | undefined): string | null {
 export function tipLinkHref(link: string | undefined): string | null {
   if (!link) return null
   if (!/^https?:\/\//i.test(link)) return tipDocHref(link)
-  let url: URL
-  try {
-    url = new URL(link)
-  } catch {
-    return null
-  }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
-  if (url.username || url.password) return null
-  return url.href
+  return safeHttpUrl(link)
 }
 
 /** A shipped docs file and one heading anchor in it: the registry's
