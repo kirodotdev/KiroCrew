@@ -1,0 +1,239 @@
+"""``kirocrew remote-crew [list|add|update]``: the Remote Crew list from a shell.
+
+The terminal side of **Settings → Remote Crew**. Every write goes through
+:class:`~kiro_crew.instances.registry.InstancesRegistry`, which validates the
+coordinates for the transport (SSH, or SSM with an instance id or an ``asg:`` /
+``param:`` target) and rewrites ``~/.kiro/crew/instances.json`` atomically, so a
+row added here is the row the panel's Add form would write. Like the form, it
+stores connection coordinates only: the hub mints the dashboard token when it
+connects. A running gateway reads the file on every request, so the row shows up
+on the next reload and connects when it is opened.
+
+``update`` changes only what does not rebuild a tunnel (the name, the SSM run-as
+user, the token TTL, the remote ``kirocrew`` path): the panel drops a live tunnel
+before it changes a host, port or transport, and this process cannot reach the
+gateway's tunnel manager to do that, so those edits and removal stay in the panel.
+
+This process is outside the gateway's registry lock, as the registry docstring
+says: a write here can still be lost to a dashboard write that lands in the same
+instant. Each add and update leaves a SEL ``remote_crew`` event.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any, NoReturn
+
+_ACTIONS = (
+    ("list", "List the remote crews this Crew can open"),
+    ("add", "Add a remote crew reached over SSH or AWS SSM"),
+    ("update", "Rename a remote crew, or change its SSM user, token TTL or kirocrew path"),
+)
+
+#: Printed after a change when the Remote Crew feature is off in this Crew's config.
+DISABLED_NOTICE = (
+    "Remote Crew is off in this Crew's settings, so the dashboard does not show the "
+    "list yet. To turn it on: kirocrew config set instances.enabled true"
+)
+
+#: ``update`` flag -> registry field. Only fields a live tunnel is not built from.
+_UPDATABLE = {
+    "name": "name",
+    "run_as": "ssm_run_as",
+    "ttl": "ttl",
+    "remote_bin": "remote_bin",
+}
+
+
+def register_parser(sub: Any) -> None:
+    from kiro_crew import cli_help
+
+    parser = cli_help.add_command(sub, "remote-crew")
+    actions = parser.add_subparsers(dest="remote_crew_action")
+    for name, help_text in _ACTIONS:
+        action = actions.add_parser(name, help=help_text, description=help_text)
+        if name == "list":
+            action.add_argument("--json", action="store_true", help="Print JSON")
+            continue
+        if name == "update":
+            action.add_argument("id", help="The crew's id (see: kirocrew remote-crew list)")
+        action.add_argument("--name", required=name == "add", help="Label in the switcher")
+        if name == "add":
+            action.add_argument("--ssh-host", help="Host, user@host or ~/.ssh/config alias")
+            action.add_argument(
+                "--ssm-target", help="SSM target: i-…, mi-…, asg:<group> or param:<parameter>"
+            )
+            action.add_argument("--aws-profile", help="AWS CLI profile name (SSM)")
+            action.add_argument("--aws-region", help="AWS Region (SSM)")
+            action.add_argument("--remote-port", type=int, help="Remote gateway port (5476)")
+        action.add_argument(
+            "--run-as", help="Remote POSIX user the gateway runs as (SSM; default ec2-user)"
+        )
+        action.add_argument("--ttl", help="Dashboard token lifetime, e.g. 20h")
+        action.add_argument("--remote-bin", help="kirocrew path on the remote")
+        if name == "add":
+            action.add_argument("--json", action="store_true", help="Print the new row as JSON")
+
+
+def _audit(outcome: str, resources: str, error: str = "") -> None:
+    from kiro_crew.sel import sel
+
+    try:
+        sel().log_api_access(
+            caller="cli",
+            operation="remote_crew",
+            outcome=outcome,
+            source="cli",
+            resources=resources,
+            error=error,
+        )
+    except Exception:  # an audit failure must not turn a saved change into an error
+        pass
+
+
+def _feature_enabled() -> bool:
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        return bool(KiroCrewConfig.load().instances.enabled)
+    except Exception:
+        return True  # an unreadable config is reported by the commands that need it
+
+
+def _row(inst: Any) -> dict[str, Any]:
+    """The fields a person set, as ``list --json`` prints them."""
+    row: dict[str, Any] = {
+        "id": inst.id,
+        "name": inst.name,
+        "connection_method": inst.connection_method,
+        "remote_port": inst.remote_port,
+        "ttl": inst.ttl,
+    }
+    if inst.connection_method == "ssh":
+        row["ssh_host"] = inst.ssh_host
+    else:
+        row.update(
+            ssm_target=inst.ssm_target,
+            aws_profile=inst.aws_profile,
+            aws_region=inst.aws_region,
+            run_as=inst.ssm_run_as,
+        )
+    if inst.remote_bin:
+        row["remote_bin"] = inst.remote_bin
+    if inst.via_instance_id:
+        row["via"] = inst.via_instance_id
+    if inst.disabled:
+        row["disabled"] = True
+    return row
+
+
+def _where(row: dict[str, Any]) -> str:
+    if row["connection_method"] == "ssh":
+        return f"ssh {row['ssh_host']}"
+    parts = [row["connection_method"], row["ssm_target"], row["aws_profile"], row["aws_region"]]
+    return " ".join(p for p in parts if p) + f" as {row['run_as']}"
+
+
+def _registry() -> Any:
+    from kiro_crew.instances.registry import InstancesRegistry
+
+    return InstancesRegistry()
+
+
+def _fail(message: str, code: int = 1) -> NoReturn:
+    from kiro_crew.terminal_safe import safe_terminal_line
+
+    print(f"Error: {safe_terminal_line(message)}", file=sys.stderr)
+    sys.exit(code)
+
+
+def _list(as_json: bool) -> int:
+    rows = [_row(inst) for inst in _registry().list()]
+    if as_json:
+        print(json.dumps(rows))
+        return 0
+    if not rows:
+        print("No remote crews. Add one: kirocrew remote-crew add --name … --ssh-host …")
+        return 0
+    for row in rows:
+        state = "  (off)" if row.get("disabled") else ""
+        print(f"{row['id']}  {row['name']}  {_where(row)}  port {row['remote_port']}{state}")
+    return 0
+
+
+def _add(args: argparse.Namespace) -> int:
+    from kiro_crew.instances.registry import InstancesError
+
+    ssh_host = (args.ssh_host or "").strip()
+    ssm_target = (args.ssm_target or "").strip()
+    if bool(ssh_host) == bool(ssm_target):
+        _fail("give exactly one of --ssh-host or --ssm-target", code=2)
+    if ssh_host and any(v is not None for v in (args.aws_profile, args.aws_region, args.run_as)):
+        _fail("--aws-profile, --aws-region and --run-as apply to an SSM crew only", code=2)
+    kwargs: dict[str, Any] = {"name": args.name}
+    if ssh_host:
+        kwargs.update(connection_method="ssh", ssh_host=ssh_host)
+    else:
+        kwargs.update(
+            connection_method="ssm",
+            ssm_target=ssm_target,
+            aws_profile=args.aws_profile or "",
+            aws_region=args.aws_region or "",
+        )
+        if args.run_as is not None:
+            kwargs["ssm_run_as"] = args.run_as
+    for flag in ("remote_port", "ttl", "remote_bin"):
+        value = getattr(args, flag)
+        if value is not None:
+            kwargs[flag] = value
+    try:
+        inst = _registry().add(**kwargs)
+    except InstancesError as exc:
+        _audit("denied", f"add name={args.name}", error=str(exc))
+        _fail(str(exc))
+    _audit("allowed", f"add id={inst.id} method={inst.connection_method}")
+    if args.json:
+        print(json.dumps(_row(inst)))
+    else:
+        print(f"Added remote crew {inst.id}: {_where(_row(inst))}")
+        print("   Reload the dashboard to see it; it connects when you open it.")
+    if not _feature_enabled():
+        print(f"   {DISABLED_NOTICE}")
+    return 0
+
+
+def _update(args: argparse.Namespace) -> int:
+    from kiro_crew.instances.registry import InstancesError
+
+    changes = {
+        field: getattr(args, flag)
+        for flag, field in _UPDATABLE.items()
+        if getattr(args, flag, None) is not None
+    }
+    if not changes:
+        _fail("nothing to change: pass --name, --run-as, --ttl or --remote-bin", code=2)
+    registry = _registry()
+    current = registry.get(args.id)
+    if current is None:
+        _fail(f"no remote crew {args.id!r} (see: kirocrew remote-crew list)")
+    if "ssm_run_as" in changes and current.connection_method == "ssh":
+        _fail("--run-as applies to an SSM crew only; an SSH crew's user is in its host", code=2)
+    try:
+        inst = registry.update(args.id, **changes)
+    except InstancesError as exc:
+        _audit("denied", f"update id={args.id}", error=str(exc))
+        _fail(str(exc))
+    _audit("allowed", f"update id={inst.id} fields={','.join(sorted(changes))}")
+    print(f"Updated remote crew {inst.id}: {_where(_row(inst))}")
+    return 0
+
+
+def run(args: argparse.Namespace) -> None:
+    action = getattr(args, "remote_crew_action", None) or "list"
+    if action == "list":
+        sys.exit(_list(bool(getattr(args, "json", False))))
+    if action == "add":
+        sys.exit(_add(args))
+    sys.exit(_update(args))
