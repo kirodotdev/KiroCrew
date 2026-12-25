@@ -139,10 +139,13 @@ async def test_a_job_tab_stays_in_the_chat_list(how, meta, state, tmp_path) -> N
     assert _listed(slot) is True
 
 
-@pytest.mark.asyncio
-async def test_a_marked_line_keeps_its_flag_on_disk_and_is_not_read(state, tmp_path) -> None:
+def test_a_marked_line_keeps_its_flag_on_disk_and_is_not_read(state, tmp_path) -> None:
     from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 
+    # Synchronous, as the gateway's save thread is: with no running loop the restore's
+    # tab_id backfill lands before the save, and the save's rename keeps its Windows
+    # retry. On a loop thread the backfill reads this file from a worker while the
+    # save's one rename attempt fails with ``[WinError 5]``.
     slot = _restored(state, tmp_path, channel_origin=True)
     slot.append("user", "a later turn")
     slot.drain()
