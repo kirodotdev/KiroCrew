@@ -56,11 +56,6 @@ from kiro_crew.session_allocation_parts.errors import SessionClosingError
 from kiro_crew.slack import gateway as gw_mod
 from kiro_crew.testing.wait import finished
 
-# On one worker: this module grows a worker by about 50 MiB (two mocked gateways per test),
-# which the worker keeps for the rest of the run (testing-conventions.md,
-# "Writing a test that is cheap on memory", rule 6).
-pytestmark = pytest.mark.xdist_group(name="memory_once_test_cron_agent_arm_parity")
-
 #: A job id of the shape ``uuid4().hex[:8]``, as every stored job has.
 _JOB_ID = "7c2e91d4"
 #: The reply that ends the run, the same for both arms so their notes compare equal.
@@ -608,28 +603,30 @@ _SCENARIOS: dict[str, tuple[_Scenario, _Outcome]] = {
 
 
 def _drop_scenario_frames() -> None:
-    """Drop the traceback each error in ``_SCENARIOS`` keeps from the test that raised it.
+    """Drop the tracebacks the errors in this module's tables hold.
 
-    The table's errors are built once, at import, and a raise keeps every frame of that
-    test's two runs (gateways, schedulers, mocks) on the error until it is raised again.
+    The tables (``_SCENARIOS``, ``_STEP_PROMPT_PATHS``) build their errors once, at
+    import, and each raise adds that test's frames (gateways, schedulers, mocks) to the
+    traceback the error already holds, so without this the tables grow with every test.
+    Walks the module's containers and its own dataclass rows, and every exception's
+    cause and context.
     """
-    for scenario, _expected in _SCENARIOS.values():
-        values = [
-            *scenario.claims,
-            scenario.last_reply,
-            *(scenario.replies or ()),
-            scenario.folder_error,
-            scenario.delivery_error,
-            scenario.reset_error,
-        ]
-        for value in values:
-            if isinstance(value, _DiesBeforeItsPrompt):
-                value = value.error
-            seen: set[int] = set()
-            while isinstance(value, BaseException) and id(value) not in seen:
-                seen.add(id(value))
-                value.__traceback__ = None
-                value = value.__cause__ or value.__context__
+    pending: list[Any] = list(globals().values())
+    seen: set[int] = set()
+    while pending:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, BaseException):
+            value.__traceback__ = None
+            pending.extend((value.__cause__, value.__context__, *value.args))
+        elif isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            pending.extend(value)
+        elif type(value).__module__ == __name__ and hasattr(type(value), "__dataclass_fields__"):
+            pending.extend(getattr(value, name) for name in type(value).__dataclass_fields__)
 
 
 @pytest.fixture(autouse=True)

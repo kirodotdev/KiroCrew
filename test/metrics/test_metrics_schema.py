@@ -36,7 +36,7 @@ from kiro_crew.metrics import feature_usage, provider
 from kiro_crew.metrics.behavioral_metrics import BEHAVIORAL_SCOPE
 from kiro_crew.metrics.product_metrics import PRODUCT_METRICS
 
-# On one worker: this module grows a worker by up to 120 MiB (parsed source trees),
+# On one worker: two tests here parse source trees and grow a worker by up to 120 MiB,
 # which the worker keeps for the rest of the run (testing-conventions.md,
 # "Writing a test that is cheap on memory", rule 6).
 pytestmark = pytest.mark.xdist_group(name="memory_once_test_metrics_schema")
