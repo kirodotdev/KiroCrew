@@ -332,6 +332,23 @@ async def test_a_stopped_command_has_not_ended(instant, monkeypatch, name, comma
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("typed_after,done", [(False, False), (True, True)])
+async def test_a_stop_after_an_answer(instant, monkeypatch, typed_after, done):
+    """An answer ends the count of a block's marks, not what the stop says. A run that
+    was over by then stays so."""
+    monkeypatch.setattr(terminal, "run_editor_open", bool)
+    command = "pwd\nsh ask"
+    sess = await _tab(command + "\n")
+    end = "{0}{on}" + P if typed_after else ""
+    first = _shown("pwd\n{off}/x\n{0}{on}$ sh ask\n{off}Name?" + end)
+    await terminal._record_and_forward_terminal_output(sess, first)
+    await _send(sess, "me\n")
+    stop = _shown("me\n{off}[1]+  Stopped  sh ask\n{%d}{on}" % (128 + signal.SIGSTOP) + P)
+    await terminal._record_and_forward_terminal_output(sess, stop)
+    assert (await _run(sess, command, monkeypatch)).done is done
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("marks,done", [("{0}", False), ("{0}{on}", True)])
 async def test_later_commands_never_finish_an_older_run(instant, monkeypatch, marks, done):
     """A loop over lines whose end an old Bash cannot show: the user goes on in the tab."""

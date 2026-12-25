@@ -71,7 +71,7 @@ builtin return "$_kirocrew_s"
 case $- in *u*) builtin set +u; _kirocrew_job=$!; builtin set -u;; *) _kirocrew_job=$!;; esac
 %(var)s='%(hand_on)s'
 if [[ -z "${BASH_XTRACEFD-}" ]] &&
-_kirocrew_id=$(builtin hash -r; builtin command -p od -An -v -N16 -tx1 /dev/urandom) &&
+_kirocrew_id=$(builtin hash -r && builtin command -p od -An -v -N16 -tx1 /dev/urandom) &&
 _kirocrew_id=${_kirocrew_id//[!0-9a-f]/} && [[ ${#_kirocrew_id} == 32 ]] &&
 builtin printf '\033]697;KiroCrewEnd;%(token)s;%%s\007' "$_kirocrew_id" >/dev/tty
 then %(var)s='case $-${BASH_XTRACEFD+F} in *T*|*x*F) %(hand_on)s && builtin :;; *) _kirocrew_end "$?" && builtin :;; esac'
@@ -216,12 +216,13 @@ def _note_end_mark(sess: _TerminalSession, at: int, status: int | None) -> None:
     so a run of N lines never writes more than N; a later one is another command's.
     """
     sess.run_took_line = False
+    if status in _STOPPED and (sess.run_end is None or sess.run_marks < sess.run_lines):
+        # Stopped from elsewhere (`kill -STOP`), as after Ctrl-Z. A command that really
+        # exits with that code only starts no turn. Also once typing has ended the count:
+        # the prompt must not end that run.
+        sess.run_suspended = True
     if sess.run_marks >= sess.run_lines:
         return
-    if status in _STOPPED:
-        # Stopped from elsewhere (`kill -STOP`), as after Ctrl-Z. A command that really
-        # exits with that code only starts no turn.
-        sess.run_suspended = True
     if sess.run_suspended:
         # Ctrl-Z may have left the command suspended, whatever the line's status is
         # (`x; echo` goes on to the echo), and no later mark is surely its own.
