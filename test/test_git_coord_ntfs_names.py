@@ -410,10 +410,15 @@ class TestGitCoordNtfsNames:
                 raise AssertionError("case-rename walk descended into a symlinked directory")
             return real_scandir(path)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(os, "scandir", guarded_scandir)
-        renames = git_coord._disk_case_only_renames(str(worktree), ["Docs/A.md"])
-        assert renames == []
-        await git_coord._replace_case_only_renames(run)
+        # Scope the global os.scandir patch to the walk itself: pytest's
+        # tmp_path teardown removes a passing test's directory via shutil.rmtree,
+        # which on Windows (no fd-based rmtree) scans tmp_path/outside by name
+        # while this test's monkeypatch is still active.
+        with monkeypatch.context() as scoped:
+            scoped.setattr(os, "scandir", guarded_scandir)
+            renames = git_coord._disk_case_only_renames(str(worktree), ["Docs/A.md"])
+            assert renames == []
+            await git_coord._replace_case_only_renames(run)
         index = (await _git(worktree, "ls-files")).splitlines()
         assert "Docs/A.md" in index
         await git_coord.finalize(run)
@@ -539,6 +544,9 @@ class TestGitCoordNtfsNames:
     ) -> None:
         run = await _repo(tmp_path, "ignorecase_gate")
         worktree = Path(run.work_dir)
+        # git init turns core.ignorecase on for case-insensitive hosts (Windows);
+        # pin false so the gate's "disabled" half is deterministic everywhere.
+        await _git(worktree, "config", "core.ignorecase", "false")
         (worktree / "README.md").rename(worktree / "readme.md")
         real_git = git_coord._git
         calls: list[tuple[str, ...]] = []
