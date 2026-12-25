@@ -322,3 +322,17 @@ def test_rf_row_49_another_chats_server_starts_once_the_stuck_ones_give_up(
     kas_mcp_lazy._release(turn)
     assert found and found[0] == [True] * cap, "every turn is taken when the chat asks"
     assert waited <= kas_mcp_lazy._SLOT_HOLD_SECS + 2 * kas_mcp_lazy._SLOT_POLL_SECS
+
+
+def test_the_engine_is_told_every_declared_list_is_announced(make) -> None:
+    """KAS hears a ``list_changed`` only for a kind its handshake says announces, and the
+    launcher announces a changed recheck; it still polls what the server does not announce."""
+    relay = make(capabilities={"tools": {}, "prompts": {"listChanged": True}, "logging": {}})
+    relay.open()
+    told = relay.answer(1)["result"]["capabilities"]
+    assert told == {
+        "tools": {"listChanged": True},
+        "prompts": {"listChanged": True},
+        "logging": {},
+    }
+    assert relay.lazy.capabilities["tools"] == {}

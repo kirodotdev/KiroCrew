@@ -142,6 +142,7 @@ from kiro_crew.kas_mcp_lazy_records import (  # noqa: E402 -- once it is loaded
     _list_key,
     _names_unknown_tool,
     _same_json,
+    announced_handshake,
     ask_refused,
     digest,
     list_key,
@@ -1097,6 +1098,9 @@ class LazyServer:
                 if purpose == "\0init":
                     if "result" in msg:
                         self._record(None, msg["result"])
+                        if not self._stateless():  # that protocol announces on its stream
+                            told = {**msg, "result": announced_handshake(msg["result"])}
+                            line = json.dumps(told, separators=(",", ":")).encode("utf-8")
                     self._mark_ready(backend, "result" in msg)
                 elif purpose and "result" in msg:
                     self._keep_list(purpose, msg["result"])

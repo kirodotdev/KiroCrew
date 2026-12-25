@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
 from kiro_crew import kas_mcp_lazy
+from kiro_crew.kas_mcp_lazy_records import announced_handshake
 from kiro_crew.mcp_gateway import per_chat_record, resource_holder
 from kiro_crew.mcp_gateway.backend_leases import (
     _RESOURCE_SUBSCRIPTIONS_MAX_PER_STUB,
@@ -160,31 +161,6 @@ def _opener(copy: "PerChatCopy") -> str:
 def openers() -> set[str]:
     """:func:`_opener` of every copy that runs."""
     return {_opener(copy) for copy in _COPIES.values() if copy.running}
-
-
-#: The capabilities whose ``list_changed`` gatewayd announces itself (:meth:`PerChatCopy._restore`).
-_ANNOUNCED_KINDS = ("tools", "prompts", "resources")
-
-
-def announced_handshake(result: Any) -> Any:
-    """The ``initialize`` answer the engine gets: ``listChanged`` on what gatewayd announces.
-
-    gatewayd sends ``list_changed`` when a chat's copy answers differently than the
-    record it was answered from (:meth:`PerChatCopy._restore`), and KAS acts on
-    one only when the handshake says ``listChanged`` for that kind (``@kiro/agent``
-    0.66.117, ``_setupListChangedHandlers``). So each of ``tools``, ``prompts`` and
-    ``resources`` the server declared says ``listChanged: true`` in the answer sent
-    out; no other key or field is added or changed, and the record keeps the
-    server's own answer.
-    """
-    if not isinstance(result, dict) or not isinstance(result.get("capabilities"), dict):
-        return result
-    capabilities = dict(result["capabilities"])
-    for kind in _ANNOUNCED_KINDS:
-        declared = capabilities.get(kind)
-        if isinstance(declared, dict):
-            capabilities[kind] = {**declared, "listChanged": True}
-    return {**result, "capabilities": capabilities}
 
 
 def _is_unsupported(reply: dict[str, Any]) -> bool:

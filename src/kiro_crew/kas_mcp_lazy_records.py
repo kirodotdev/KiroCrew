@@ -61,6 +61,30 @@ def _same_json(a: Any, b: Any) -> bool:
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
+#: The capabilities whose ``list_changed`` Kiro Crew announces itself: the launcher when a
+#: recheck differs, gatewayd when a chat's copy answers differently than its record.
+_ANNOUNCED_KINDS = ("tools", "prompts", "resources")
+
+
+def announced_handshake(result: Any) -> Any:
+    """The ``initialize`` answer the engine gets: ``listChanged`` on what is announced for it.
+
+    KAS acts on a ``list_changed`` only when the handshake says ``listChanged`` for that
+    kind (``@kiro/agent`` 0.66.117, ``_setupListChangedHandlers``). So each of ``tools``,
+    ``prompts`` and ``resources`` the server declared says ``listChanged: true`` in the
+    answer sent out; no other key or field is added or changed, and what is kept of the
+    handshake is the server's own answer.
+    """
+    if not isinstance(result, dict) or not isinstance(result.get("capabilities"), dict):
+        return result
+    capabilities = dict(result["capabilities"])
+    for kind in _ANNOUNCED_KINDS:
+        declared = capabilities.get(kind)
+        if isinstance(declared, dict):
+            capabilities[kind] = {**declared, "listChanged": True}
+    return {**result, "capabilities": capabilities}
+
+
 def with_handshake(data: dict[str, Any], init_key: str, result: Any) -> tuple[dict[str, Any], bool]:
     """*data* with the handshake answer *result*, and whether it was already the record.
 
