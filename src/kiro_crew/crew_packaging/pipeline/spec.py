@@ -140,7 +140,7 @@ _KNOWN_SPEC_FIELDS = frozenset(
     "permissions toolsSettings resources hooks includeMcpJson useLegacyMcpJson includePowers "
     "model keyboardShortcut welcomeMessage managedToolPolicy includeCrewContext "
     "includeCrossSessionContext slashCommand systemPrompt "
-    "command args cwd url env headers type disabled timeout requestTimeout oauth oauthScopes "
+    "command args cwd url env headers type disabled timeout oauth oauthScopes "
     "allowedPaths deniedPaths allowedCommands deniedCommands autoAllowReadonly denyByDefault "
     "source indexType autoUpdate".split()
 )
