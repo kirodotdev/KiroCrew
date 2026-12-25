@@ -15446,6 +15446,12 @@ remote machine by running a pod of it there. `ctx.hosts.pod`, `pod_api`, `pod_op
 `pod_close` (`apps/host_pods_sdk.py`) do that behind the same grant, on a host the app
 launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's host").
 
+* *A status read may be a kept one.* On a lane whose transport has
+  `status_cache_secs(answer)` (the Lightsail lane, whose every Run Command is billed),
+  `pod(..., "status")` reuses the host's last answer for that long, at most 900 s,
+  kept on the gateway's state (`apps/host_pods_status_cache.py`); `up`, `restart` and
+  `down` drop it. Everything core derives from the answer still runs per call. Other
+  lanes read the host on every call. The answer's shape does not change.
 * *Only the app's.* The job id resolves through `AppHostsSDK._own_job`; the instance id,
   profile and region come from that job, and the host must be a finished, standing one
   whose lane's descriptor declares a `pod_transport` (`host_not_ready`,
@@ -15463,13 +15469,30 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
   `{"id", "kind", "label", "short_label", "pods", "carries_pods", "bills", "sizes",
   "default_size", "attach", "removal"}`, from `RemoteProvisioner.short_label`,
   `pod_transport`, `billed_to_owner` (`False` when a lane does not say) and `attaches`, and
-  the owner's `app_hosts.sizes` (the first is the default; none on a lane that attaches).
+  the owner's `app_hosts.sizes` (the first is the default; none on a lane that attaches; on a lane that declares `size_shapes`, only its own keys: `hosts_sdk.lane_sizes`, which `launch` also admits, refusing any other key `size_not_on_lane` before anything is created).
   Since level 110, `attach` is `False` or `{"notice": attach_engine.ATTACH_NOTICE}` and
   `removal` is `"detach"` on a lane that attaches, else `"delete"`; each host view carries
   `removal` too and `attach` (`False`, or `{port, remote_user, hostname, host_key_checked,
   via_proxy, attached_at, preflight}`, `hosts_sdk._attach_view`); `remove` on an attached
   host answers the host view plus the detach's `DETACH_FACTS` (`left_behind`,
-  `pods_stopped`, `pods_left`, `cleaned`) through `hosts_sdk.remove_host_facts`. Each key is one the lanes in this repository fill; a key
+  `pods_stopped`, `pods_left`, `cleaned`) through `hosts_sdk.remove_host_facts`. Since level 114 the
+  lane row's `attach` also carries `key_notice` (`attach_engine.ATTACH_KEY_NOTICE`, the
+  line while pods sign in with the key saved for them) with `notice_id` and
+  `key_notice_id`, and the host view's `attach` also carries `key_acknowledged`,
+  `key_delivered`, `key_remove_pending` and `key_remove_error` (the pods' key on an
+  attached host is `apps/host_pods_key.py`, [cloud](cloud.md) **Sign-in**). A lane that declares them adds
+  two facts to its row: `billing` (`RemoteProvisioner.billing`: `["instance"]` on EC2,
+  `["instance", "run_command", "session"]` on Lightsail) and `shapes`
+  (`RemoteProvisioner.size_shapes`: each offered size's `{machine, vcpu, memory_gb}`); such a
+  lane offers each machine once, under the first of its size keys the owner allows. A lane
+  whose hosts' pod `status` is reused for a while adds `status_cache_secs`
+  (`RemoteProvisioner.status_cache_secs`, capped at `host_pods_status_cache.MAX_KEEP_SECS`:
+  600 on Lightsail, its transport's `STEADY_KEEP_SECS`), so a page can say how long a pod's
+  status may read stale; EC2 and attached hosts are read on every call and leave it out. Each
+  host view's `steps` rows carry `detail` (the lane's current sub-phase while the step runs,
+  redacted), and `may_remain` is `hosts_sdk.may_remain` on a host whose removal failed and
+  that is not removed, `{}` otherwise (on Lightsail: `lightsail_instance`, `region`,
+  `managed_node`, `delete_by_hand`). Each key is one the lanes in this repository fill; a key
   only a downstream lane would fill is not added. No call reads these to decide anything. The pods an app started are
   `LaunchJob.app_pods`, written under the launch lock through `LaunchJobStore.update`; every
   verb but `up` refuses another name (`unknown_pod`). A new name an `up` added goes back

@@ -7557,7 +7557,8 @@
       "kind_secret_save": "シークレット",
       "kind_owner_action": "オーナーの操作",
       "owner_action_notice": {
-        "attach_notice": "そこの Pod は {{user}} として動作し、そのユーザーのファイルを読み書きできます。"
+        "attach_notice": "そこの Pod は {{user}} として動作し、そのユーザーのファイルを読み書きできます。",
+        "attach_key_notice": "そこの Pod は {{user}} として動作し、そのユーザーのファイルを読み書きでき、Pod 用の Kiro API キーを受け取ります。"
       },
       "owner_action_pod_hint": "Pod は、このアプリの作業をする {{productName}} のコピーです。{{user}} は、そのマシンで Pod が使うアカウントです。",
       "owner_action_undo_attach": "あとで取り消すには、このマシンの接続解除をアプリに頼んでください。",

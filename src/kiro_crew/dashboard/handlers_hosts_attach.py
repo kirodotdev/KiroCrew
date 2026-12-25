@@ -14,19 +14,22 @@ route's path ends in a host id, so no entry has to be a trailing ``*``. Page cod
 the owner's session, so the gateway cannot tell an approved page's request from the
 owner's own: the entry is an in-page guardrail, as for the live-target cutover.
 
-``POST /api/hosts/attached`` ``{app, destination, port?, label?, acknowledged, page_app?}``
+``POST /api/hosts/attached`` ``{app, destination, port?, label?, acknowledged, notice_id?, page_app?}``
     Attach *destination* for *app* (installed, enabled, and holding ``permissions.hosts``
     with the owner's approval: else ``target_not_granted``), inside the app's
     ``max_attached_per_app``. Without ``acknowledged: true`` it answers 400
     ``not_acknowledged`` with what the page shows first: the remote user the owner's ssh
     configuration resolves (``ssh -G``, no connect) and one sentence on what a pod there can
-    reach, with that sentence's ``notice_id`` and ``notice_params`` so the page can show it
-    in the owner's language. Then one preflight run (``hosts_attach.preflight``); 201 with
-    the host view and the preflight, which may read ``ok: false``.
+    reach (while pods sign in with the key saved for them, the sentence says a pod there
+    receives it), with that sentence's ``notice_id`` and ``notice_params`` so the page can
+    show it in the owner's language. Then one preflight run (``hosts_attach.preflight``);
+    201 with the host view and the preflight, which may read ``ok: false``. The pods' key counts as
+    acknowledged only when ``notice_id`` names that sentence (``owner_actions.kinds_hosts``).
 ``GET /api/hosts/attached``
     Every standing attached host, for every app.
-``POST /api/hosts/attached/{job_id}/check`` ``{app}``
-    The preflight again.
+``POST /api/hosts/attached/{job_id}/check`` ``{app, acknowledged?, notice_id?}``
+    The preflight again; with ``acknowledged: true`` and the key sentence's ``notice_id``,
+    the owner's acknowledgment of the pods' key for this host too.
 ``POST /api/hosts/attached/{job_id}/detach`` ``{app, clean?}``
     Detach (``hosts_attach.detach``): never deletes, stops or changes the machine.
 

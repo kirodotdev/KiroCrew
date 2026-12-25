@@ -53,6 +53,8 @@ _ROWS = [
     ("gateway.restart", {}, {}, modes.LOW),
     ("gateway.cutover", {"path": "/w/x", "undo": False}, {"target": "/w/x"}, modes.HIGH),
     ("host.check", {"job_id": "abc123"}, {}, modes.NO_QUESTION),
+    # The pods' Kiro API key may go to the host: an approval.
+    ("host.check", {"job_id": "abc123", "acknowledged": True}, {}, modes.HIGH),
     ("host.sign_in_code", {"job_id": "abc123"}, {}, modes.NO_QUESTION),
     ("host.attached_for_others", {}, {}, modes.NO_QUESTION),
 ]

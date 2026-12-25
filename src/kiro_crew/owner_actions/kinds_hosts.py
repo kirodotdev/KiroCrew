@@ -9,11 +9,24 @@ answers ``(HTTP status, body)``: the body a route sends, and the result a chat's
 
 Arguments, as the routes read them from a request:
 
-* ``host.attach``: ``{app, destination, port?, label?, acknowledged, page_app?}``;
-* ``host.check``: ``{job_id, app, page_app?}``;
+* ``host.attach``: ``{app, destination, port?, label?, acknowledged, notice_id?, page_app?}``;
+* ``host.check``: ``{job_id, app, acknowledged?, notice_id?, page_app?}``;
 * ``host.detach``: ``{job_id, app, clean?, page_app?}``;
 * ``host.forget``: ``{job_id}``;
 * ``host.sign_in_code``: ``{job_id}``.
+
+The pods' Kiro API key (``apps/host_pods_key.py``) goes to an attached host only once the
+owner acknowledged, for that host, the attach sentence that says so
+(``attach_engine.ATTACH_KEY_NOTICE``), which applies while pods sign in with that key: an
+attach or a ``host.check`` with ``acknowledged: true`` whose ``notice_id`` is that
+sentence's id (``attach_engine.ATTACH_KEY_NOTICE_ID``; the words are not compared, so a page
+may show the sentence in the owner's language), and whose question the machine owner answered (``Actor.answered_for_this``:
+their page click, card press or channel answer, or the chat's approval mode on their own
+turn, which the audit row then names as ``via=mode:<mode>``). The record keeps it as
+``key_acknowledged``; a plain check never sets it, and an attach made while pods use another
+mode, or answered by a standing grant, never has it. An answer that is not the machine
+owner's (a Shared Crew teammate's press, a mode on a teammate's turn) still attaches or
+checks, records no acknowledgment, and says so in ``owner_must_read``.
 
 Every attach-route row is one Security Event Log ``api_access`` row whose resources end with
 the actor's ``via= session= app= tool=`` words; a forget or sign-in row is the launch API's
@@ -36,6 +49,16 @@ CHECK_OPERATION = "hosts.attach_check"
 DETACH_OPERATION = "hosts.detach"
 
 NOT_ACKNOWLEDGED = "not_acknowledged"
+#: Refused: a check acknowledges the pods' key while pods do not sign in with one.
+KEY_NOT_USED = "pod_key_not_used"
+#: Refused, or said beside a check or an attach that went ahead: the pods' key is
+#: acknowledged by the machine owner's own answer only.
+OWNER_MUST_READ = "owner_must_read"
+#: What ``owner_must_read`` says when an answer that is not the machine owner's went ahead.
+OWNER_MUST_READ_TEXT = (
+    "Done, but the pods' key is not acknowledged: the machine owner must read this sentence "
+    "and answer it themselves."
+)
 NOT_THIS_APP = "not_this_app"
 TARGET_NOT_GRANTED = "target_not_granted"
 UNKNOWN_APP = "unknown_app"
@@ -129,6 +152,7 @@ def attach_lane_offered() -> bool:
 async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
     """Attach a machine the owner has for an app (``host.attach``)."""
     from kiro_crew.apps import hosts_attach as ha
+    from kiro_crew.apps.host_pods_key import pods_use_key
     from kiro_crew.apps.hosts_sdk import MAX_LABEL_CHARS, UNKNOWN_PROVIDER, host_view
     from kiro_crew.cloud import ssh_pod_transport as st
     from kiro_crew.cloud.attach_engine import notice_view
@@ -174,7 +198,8 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
         # The app whose tool asked, as core resolved it (a page's own claim is page_app).
         "asked_by": actor.app,
     }
-    told = notice_view(seen.user)
+    key_mode = await asyncio.to_thread(pods_use_key)
+    told = notice_view(seen.user, key=key_mode)
     if args.get("acknowledged") is not True:
         _audit(actor, op, "denied", resources + f" user={seen.user}", NOT_ACKNOWLEDGED)
         return 400, {
@@ -193,16 +218,24 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
         )
     except ha.AttachRefused as exc:
         return _refuse(actor, op, resources, exc.code, exc.detail, 409)
+    asked_key = key_mode and args.get("notice_id") == told["notice_id"]
+    key_ack = asked_key and actor.answered_for_this
+    must_read = asked_key and actor.answered_here and not key_ack
     preflight = await ha.preflight(job)
     job = await ha.update_facts(
-        state, job.id, {**ha.preflight_facts(preflight), "acknowledged": True}
+        state,
+        job.id,
+        {**ha.preflight_facts(preflight), "acknowledged": True, "key_acknowledged": key_ack},
     )
     _audit(
         actor,
         op,
         "allowed",
-        f"job={job.id} {resources} acknowledged=yes user={seen.user} preflight={preflight['ok']}",
+        f"job={job.id} {resources} acknowledged=yes user={seen.user} preflight={preflight['ok']} "
+        f"key_acknowledged={'yes' if key_ack else 'no'}"
+        + (f" {OWNER_MUST_READ}" if must_read else ""),
     )
+    must = {OWNER_MUST_READ: OWNER_MUST_READ_TEXT} if must_read else {}
     return 201, {
         "ok": True,
         "job_id": job.id,
@@ -210,6 +243,8 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
         "preflight": preflight,
         "remote_user": seen.user,
         **told,
+        "key_acknowledged": key_ack,
+        **must,
     }
 
 
@@ -272,27 +307,89 @@ async def own_attached_host(
     return job, None
 
 
+async def _key_ack_refusal(job: Any, args: dict[str, Any], actor: Actor) -> Answer | None:
+    """``None`` when the check that acknowledges the pods' key for *job* goes ahead, else the
+    answer. It goes ahead for any answer to its question; only the machine owner's
+    (``Actor.answered_for_this``) must echo the sentence, as only theirs records it."""
+    from kiro_crew.apps.host_pods_key import pods_use_key
+    from kiro_crew.cloud.attach_engine import ATTACH_KEY_NOTICE_ID, notice_view
+
+    op, resources = CHECK_OPERATION, f"job={job.id} for={job.launched_by}"
+    if not await asyncio.to_thread(pods_use_key):
+        error = "pods do not sign in with the Kiro API key saved for them; nothing to acknowledge"
+        return _refuse(actor, op, resources, KEY_NOT_USED, error, 409)
+    if not actor.answered_here:
+        error = (
+            "only an answer to this question acknowledges it: the owner's on a page, a card "
+            "or a channel, or the chat's approval mode"
+        )
+        return _refuse(actor, op, resources, OWNER_MUST_READ, error, 403)
+    if not actor.answered_for_this:
+        return None
+    user = str((job.attach or {}).get("user") or "")
+    if args.get("notice_id") != ATTACH_KEY_NOTICE_ID:
+        _audit(actor, op, "denied", resources + " key=yes", NOT_ACKNOWLEDGED)
+        return 400, {
+            "ok": False,
+            "code": NOT_ACKNOWLEDGED,
+            "error": "show the owner this sentence, then send its notice_id back with "
+            "acknowledged: true",
+            "remote_user": user,
+            **notice_view(user, key=True),
+        }
+    return None
+
+
 async def check(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
-    """The preflight of an attached host again (``host.check``)."""
+    """The preflight of an attached host again (``host.check``).
+
+    A pending removal of the pods' key runs first (``host_pods_key.pending_first``). With
+    ``acknowledged: true`` the check also records that the owner read the key sentence
+    for this host (see the module text); a plain check never does.
+    """
+    from kiro_crew.apps import host_pods_key as hpk
     from kiro_crew.apps import hosts_attach as ha
     from kiro_crew.apps.hosts_sdk import host_view
 
     job, refused = await own_attached_host(state, args, actor, CHECK_OPERATION)
     if refused is not None:
         return refused
+    asked_key = args.get("acknowledged") is True
+    if asked_key:
+        refusal = await _key_ack_refusal(job, args, actor)
+        if refusal is not None:
+            return refusal
+    key_ack = asked_key and actor.answered_for_this
+    must_read = asked_key and not key_ack
+    removal_error = await hpk.pending_first(state, job)
     preflight = await ha.preflight(job)
-    job = await ha.update_facts(state, job.id, ha.preflight_facts(preflight))
+    facts = {**ha.preflight_facts(preflight), **({"key_acknowledged": True} if key_ack else {})}
+    job = await ha.update_facts(state, job.id, facts)
     _audit(
         actor,
         CHECK_OPERATION,
         "allowed",
-        f"job={job.id} for={job.launched_by} preflight={preflight['ok']}",
+        f"job={job.id} for={job.launched_by} preflight={preflight['ok']}"
+        + (" key_acknowledged=yes" if key_ack else "")
+        + (f" key_acknowledged=no {OWNER_MUST_READ}" if must_read else ""),
     )
-    return 200, {
+    answer: dict[str, Any] = {
         "ok": True,
         "host": await asyncio.to_thread(host_view, job),
         "preflight": preflight,
     }
+    if removal_error:
+        answer["key_remove_error"] = removal_error
+    if must_read:
+        from kiro_crew.cloud.attach_engine import notice_view
+
+        user = str((job.attach or {}).get("user") or "")
+        answer.update(
+            key_acknowledged=False,
+            owner_must_read=OWNER_MUST_READ_TEXT,
+            **notice_view(user, key=True),
+        )
+    return 200, answer
 
 
 async def detach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
@@ -482,7 +579,9 @@ __all__ = [
     "ATTACH_OPERATION",
     "CHECK_OPERATION",
     "DETACH_OPERATION",
+    "KEY_NOT_USED",
     "NOT_ACKNOWLEDGED",
+    "OWNER_MUST_READ",
     "NOT_THIS_APP",
     "TARGET_NOT_GRANTED",
     "UNKNOWN_APP",

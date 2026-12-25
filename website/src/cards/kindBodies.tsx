@@ -354,9 +354,10 @@ function handsOverKey(kind: unknown, facts: { mode?: unknown }): boolean {
 /**
  * The attach risk sentence of an `owner.action` card, in the dashboard's language. The
  * gateway names the sentence by its stable id (`facts.notice_id`, `attach_engine`'s
- * `ATTACH_NOTICE_ID`) and gives the remote user; the title keeps its English line. An id
- * this build does not know shows no sentence. A card that hands over the pods' key says
- * what each pod keeps and what a pod is. Both say how to take the yes back.
+ * `ATTACH_NOTICE_ID` / `ATTACH_KEY_NOTICE_ID`) and gives the remote user; the title keeps
+ * its English line. An id this build does not know shows no sentence. A card that hands
+ * over the pods' key says what each pod keeps and what a pod is. Both say how to take the
+ * yes back.
  */
 function ownerActionNotice(kind: unknown, facts: unknown): { text: string; hint: string } {
   const none = { text: '', hint: '' }
@@ -367,9 +368,11 @@ function ownerActionNotice(kind: unknown, facts: unknown): { text: string; hint:
   const { notice_id: id, user } = facts as { notice_id?: unknown; user?: unknown }
   if (typeof user !== 'string' || !user) return none
   const values = { user }
-  const text = id === 'attach_notice'
-    ? i18nT('components.changeCards.owner_action_notice.attach_notice', values)
-    : ''
+  const text = id === 'attach_key_notice'
+    ? i18nT('components.changeCards.owner_action_notice.attach_key_notice', values)
+    : id === 'attach_notice'
+      ? i18nT('components.changeCards.owner_action_notice.attach_notice', values)
+      : ''
   const hint = `${i18nT('components.changeCards.owner_action_pod_hint', values)} ${i18nT('components.changeCards.owner_action_undo_attach')}`
   return text ? { text, hint } : none
 }

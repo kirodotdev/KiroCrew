@@ -7557,7 +7557,8 @@
       "kind_secret_save": "凭据",
       "kind_owner_action": "所有者操作",
       "owner_action_notice": {
-        "attach_notice": "那里的 Pod 以 {{user}} 身份运行，可以读取和修改该用户的文件。"
+        "attach_notice": "那里的 Pod 以 {{user}} 身份运行，可以读取和修改该用户的文件。",
+        "attach_key_notice": "那里的 Pod 以 {{user}} 身份运行，可以读取和修改该用户文件，并会收到 Pod 的 Kiro API 密钥。"
       },
       "owner_action_pod_hint": "Pod 是替这个应用干活的 {{productName}} 副本；{{user}} 是它在那台机器上使用的账号。",
       "owner_action_undo_attach": "以后要撤销，请让应用断开这台机器。",

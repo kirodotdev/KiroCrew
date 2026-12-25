@@ -119,6 +119,35 @@ class Actor:
     def from_page(self) -> bool:
         return self.via == VIA_PAGE
 
+    @property
+    def answered_here(self) -> bool:
+        """Whether this action's own question was answered here and now, by anyone.
+
+        A person's answer (a page, a card, a channel), or an approval mode that answered it
+        (``mode:trust``, ``mode:yolo``; which turns they answer is
+        ``grant_answers.owner_action_answered_by``'s to decide, not this). Not a standing
+        grant, which was given before this action's sentence existed, and not a
+        question-free read (``via=tool``).
+        """
+        return (
+            self.via in (VIA_PAGE, VIA_CARD)
+            or self.via.startswith(VIA_CHANNEL_PREFIX)
+            or self.via.startswith(VIA_MODE_PREFIX)
+        )
+
+    @property
+    def answered_for_this(self) -> bool:
+        """Whether this action's own question was answered by the machine owner, here and now.
+
+        :attr:`answered_here`, given by the machine owner (``host_owner``): their own page
+        click, card press or channel answer, or a mode's answer on their own turn. A Shared
+        Crew teammate's press, and a mode's answer on a teammate's turn, are answers but
+        not the owner's. An effect that rests on the owner having read its sentence (the
+        pods' key on an attached host, ``owner_actions.kinds_hosts``) counts only these, and
+        reads it here alone.
+        """
+        return self.host_owner and self.answered_here
+
     def audit(self) -> str:
         """The ``via= session= app= tool=`` words every action row ends with."""
         return (
