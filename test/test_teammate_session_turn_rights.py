@@ -948,6 +948,7 @@ def test_a_continue_after_the_owners_regenerate_keeps_a_teammates_request_in_mod
     slot = state.get_or_create_slot("s1")
     author = author_stamp(ssm_principal(TEAMMATE_INVITE, TEAMMATE_ALIAS))
     row = {"role": "user", "content": "do it", "meta": {"author": author}}
+
     def outside(rows) -> bool:
         return request_marks(reversed(rows), "").is_outside()
 
