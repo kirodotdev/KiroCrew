@@ -303,12 +303,10 @@ def test_a_pinned_list_holds_every_instance_of_the_package_but_the_built_in_one(
     import json
     import sys
 
-    from kirocrew_channel_bot_messaging.posture import PostureGate, parse_gate
-
     from kiro_crew.channel_host.host import ServerProcess
     from kiro_crew.channel_host.settings import ServerSpec
-
     from kiro_crew.config.paths import config_dir
+    from kirocrew_channel_bot_messaging.posture import PostureGate, parse_gate
 
     pinned = _policy({"mode": "deny", "deny": []}, _pinned(bot_messaging.SERVER))
     # The gate is its own process: it reads the ceiling from the data home.
