@@ -18588,6 +18588,8 @@
       },
       "notificationsPanel": {
         "smart_notification": "Notifications intelligentes",
+        "smart_sound": "Toc-toc (notifications intelligentes)",
+        "category_all_smart_note": "Les notifications intelligentes sont activées : seule la dictée interrompue joue ce son. Choisir Silencieux ici coupe aussi le toc-toc.",
         "smart_notification_hint": "La cloche n’affiche que ce qui t’attend dans tous les chats, comme les approbations, les questions et les choix. Tu peux répondre à la plupart directement. Ce qu’une tâche planifiée envoie elle-même à une appli de chat arrive toujours.",
         "smart_notification_hides": "Masque et rend silencieux tout ce qui n’attend rien de toi, y compris les tâches planifiées et les autres tâches qui ont échoué. Les échecs restent visibles dans les pages Planification et Task Runner, et désactiver ce réglage réaffiche les notifications masquées.",
         "smart_notification_save_failed": "Impossible d’enregistrer les notifications intelligentes. Réessaie.",

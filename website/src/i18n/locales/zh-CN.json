@@ -17682,6 +17682,8 @@
       },
       "notificationsPanel": {
         "smart_notification": "智能通知",
+        "smart_sound": "敲门（智能通知）",
+        "category_all_smart_note": "智能通知已开启，所以只有“口述中断”会播放这个声音。在这里选“静默”，敲门声也不会响。",
         "smart_notification_hint": "铃铛只列出所有聊天中等你回应的事，例如审批、提问和选择。大多数都可以直接在那里回应。定时任务自己发到聊天应用的消息仍会送达。",
         "smart_notification_hides": "不需要你处理的通知都会隐藏，也不再提醒，包括定时任务失败和任务失败。失败仍可在“日程”和 Task Runner 页面看到；关闭此开关后，隐藏的通知会重新显示。",
         "smart_notification_save_failed": "无法更改智能通知，请重试。",

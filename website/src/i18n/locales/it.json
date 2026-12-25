@@ -18588,6 +18588,8 @@
       },
       "notificationsPanel": {
         "smart_notification": "Notifiche intelligenti",
+        "smart_sound": "Toc toc (notifiche intelligenti)",
+        "category_all_smart_note": "Le notifiche intelligenti sono attive, quindi solo Dettatura interrotta usa questo suono. Scegliendo Silenzioso qui si disattiva anche il toc toc.",
         "smart_notification_hint": "La campanella mostra solo ciò che ti aspetta in tutte le chat, come approvazioni, domande e scelte. Alla maggior parte puoi rispondere direttamente lì. Ciò che un job invia da sé a un’app di chat continua ad arrivare.",
         "smart_notification_hides": "Nasconde e silenzia tutto ciò che non richiede nulla da te, compresi i job pianificati e le attività non riusciti. Gli errori restano visibili nelle pagine Pianificazione e Task Runner, e disattivandolo ricompaiono le notifiche nascoste.",
         "smart_notification_save_failed": "Impossibile salvare le notifiche intelligenti. Riprova.",

@@ -18135,6 +18135,8 @@
       },
       "notificationsPanel": {
         "smart_notification": "Smarte Benachrichtigungen",
+        "smart_sound": "Klopfen (Smarte Benachrichtigungen)",
+        "category_all_smart_note": "Smarte Benachrichtigungen sind eingeschaltet, daher spielt nur „Unterbrochenes Diktat“ diesen Ton ab. „Stumm“ schaltet hier auch das Klopfen aus.",
         "smart_notification_hint": "Die Glocke zeigt nur, was in allen Chats auf dich wartet, etwa Freigaben, Fragen und Auswahlen. Das meiste kannst du direkt dort beantworten. Was ein Job selbst an eine Chat-App sendet, kommt weiterhin an.",
         "smart_notification_hides": "Blendet alles aus und schaltet alles stumm, was nichts von dir braucht, auch fehlgeschlagene geplante Jobs und Aufgaben. Fehler siehst du weiter auf den Seiten „Zeitplan“ und „Task Runner“, und beim Ausschalten erscheinen die ausgeblendeten Benachrichtigungen wieder.",
         "smart_notification_save_failed": "Smarte Benachrichtigungen konnten nicht gespeichert werden. Versuche es erneut.",

@@ -18588,6 +18588,8 @@
       },
       "notificationsPanel": {
         "smart_notification": "Notificações inteligentes",
+        "smart_sound": "Toc-toc (notificações inteligentes)",
+        "category_all_smart_note": "As notificações inteligentes estão ativadas, então só Ditado interrompido usa este som. Escolher Silencioso aqui também silencia o toc-toc.",
         "smart_notification_hint": "O sino mostra apenas o que aguarda você em todos os chats, como aprovações, perguntas e escolhas. Você pode responder à maioria ali mesmo. O que um job envia por conta própria a um app de chat continua chegando.",
         "smart_notification_hides": "Oculta e silencia tudo o que não precisa de nada de você, inclusive jobs agendados e tarefas que falham. As falhas continuam visíveis nas páginas Agendamentos e Task Runner, e desativar isto mostra de novo as notificações ocultas.",
         "smart_notification_save_failed": "Não foi possível salvar as notificações inteligentes. Tente novamente.",

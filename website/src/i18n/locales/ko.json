@@ -17708,6 +17708,8 @@
       },
       "notificationsPanel": {
         "smart_notification": "스마트 알림",
+        "smart_sound": "노크(스마트 알림)",
+        "category_all_smart_note": "스마트 알림이 켜져 있어 이 소리는 구술 중단에만 재생됩니다. 여기서 무음을 선택하면 노크도 재생되지 않습니다.",
         "smart_notification_hint": "벨에는 모든 채팅에서 승인, 질문, 선택처럼 응답을 기다리는 항목만 표시됩니다. 대부분은 그 자리에서 바로 응답할 수 있습니다. 예약된 작업이 직접 채팅 앱으로 보내는 메시지는 계속 도착합니다.",
         "smart_notification_hides": "응답이 필요 없는 알림은 예약된 작업과 일반 작업의 실패 알림까지 모두 숨겨지고 소리도 나지 않습니다. 실패는 스케줄 및 Task Runner 페이지에서 계속 볼 수 있으며, 이 설정을 끄면 숨겨진 알림이 다시 표시됩니다.",
         "smart_notification_save_failed": "스마트 알림을 저장하지 못했습니다. 다시 시도하세요.",
