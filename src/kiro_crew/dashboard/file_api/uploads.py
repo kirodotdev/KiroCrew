@@ -884,7 +884,7 @@ async def api_directory_upload(request: web.Request) -> web.Response:
             and (
                 any(ch in '<>:"\\|?*' for ch in safe_name)
                 or safe_name.endswith((".", " "))
-                or safe_name.split(".", 1)[0].lower() in WINDOWS_DEVICE_STEMS
+                or safe_name.split(".", 1)[0].rstrip(" ").lower() in WINDOWS_DEVICE_STEMS
             )
         )
     ):
