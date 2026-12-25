@@ -104,6 +104,11 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
         text=content,
         cause=SEND_DISCARD_QUEUE_CANCEL,
     )
+    from kiro_crew.dashboard import decision_cards_busy
+
+    decision_cards_busy.reopen_discarded(
+        state, [_entry.get("meta") if _entry is not None else None]
+    )
     _redacted = queued_text_for_display(content, user_origin=_user_origin)
     state.broadcast_ws("queue_cancel", {"slot": name, "queue_id": queue_id, "content": _redacted})
     # A cancelled entry whose editor was open took its hold with it, so the
@@ -162,6 +167,16 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
             {
                 "error": "this message is already in the conversation and can no longer be edited",
                 "code": "queue_item_already_sent",
+            },
+            status=409,
+        )
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+
+    if queued is not None and (queued.get("meta") or {}).get(DECISION_CARD_ID_META_KEY):
+        return web.json_response(
+            {
+                "error": "a decision card's answer cannot be edited; cancel it to answer again",
+                "code": "queue_item_card_answer",
             },
             status=409,
         )

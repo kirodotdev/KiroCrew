@@ -79,6 +79,9 @@
    once when the layer opens and once when it closes. Nothing here reads the
    property, so it is registered as non-inherited and the write stays on <body>. */
 @property --removed-body-scroll-bar-size{syntax:"<length>";inherits:false;initial-value:0px}
+/* The decision tray row's end fades (`rowFadeMask`): numbers, so they ease. */
+@property --tray-fade-l{syntax:"<number>";inherits:false;initial-value:0}
+@property --tray-fade-r{syntax:"<number>";inherits:false;initial-value:0}
 
 /* ── Base ── */
 @layer base {

@@ -262,6 +262,10 @@ GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING = "terminal_output_waiting"
 # continuation was dropped because its turn failed. Args: ``ref``, the program's own refs, shortened.
 GATEWAY_NOTICE_PROGRAM_WAKE_FAILED = "program_wake_failed"
 
+# A decision card that is not back yet, because its old answer is still in the chat's
+# saved file (``dashboard/decision_cards_busy``). Fixed text; no args.
+GATEWAY_NOTICE_DECISION_CARD_NOT_BACK = "decision_card_not_back"
+
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
 GATEWAY_CONNECTION_LOST_RETRYING_TEXT = "⟳ Connection lost — retrying…"
@@ -289,6 +293,7 @@ GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
     "The agent gets this command's output with your next message."
 )
 GATEWAY_PROGRAM_WAKE_FAILED_TEXT = "This bot failed your program's request (ref: {ref}) and won't retry. Check what it already did, then have your program send it again."
+GATEWAY_DECISION_CARD_NOT_BACK_TEXT = "Your last answer did not reach this bot, and this chat could not be saved, so its card is not back yet. Check that the bot's computer has free disk space. The card comes back on its own."
 
 
 def gateway_notice_meta(token: str, **args: str | int | float) -> dict[str, object]:

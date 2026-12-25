@@ -82,7 +82,11 @@ async def _owed_prompts_lost_on_line(
     ``drained_to_thread`` rather than running on the gateway event loop —
     the same seam every other blocking read this module performs takes.
     """
-    owed = slot.durable_queue_entries()
+    from kiro_crew.dashboard.decision_cards_busy import saved_only_ids
+
+    # A card's answer its turn has not read yet, or being saved, is no queue card.
+    not_cards = saved_only_ids(slot)
+    owed = [e for e in slot.durable_queue_entries() if e.get("id") not in not_cards]
     if not owed:
         return 0
     holder = state._slots.get(name)

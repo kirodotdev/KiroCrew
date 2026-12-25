@@ -161,6 +161,7 @@ const NOTICE_FAMILIES = {
   terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
   program_wake_failed: { role: 'error', card: 'error' },
+  decision_card_not_back: { role: 'error', card: 'error' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -283,6 +284,7 @@ const COPY_KEY = {
   terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
   terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
+  decision_card_not_back: 'pages.chat.gatewayNotice.decision_card_not_back',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -723,6 +725,10 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,
     token: 'program_wake_failed',
+  },
+  {
+    re: /^Your last answer did not reach this bot, and this chat could not be saved, so its card is not back yet\. Check that the bot's computer has free disk space\. The card comes back on its own\.$/u,
+    token: 'decision_card_not_back',
   },
 ]
 

@@ -17,6 +17,12 @@ describe('queued card kind', () => {
     expect(rows(state)[0].meta?.appLabel).toBe('demo/app')
   })
 
+  it('rides a pushed decision card answer, so its card offers no edit', () => {
+    const card = 'c'.repeat(32)
+    const state = reducer(cold(), appendQueuedMessage({ slot, content: '[Decision card: Ship?] Ship it', ts, queue_id: 'q3', meta: { decisionCardId: card } }))
+    expect(rows(state)[0].meta?.decisionCardId).toBe(card)
+  })
+
   it('ignores values that are not text', () => {
     const state = reducer(cold(), appendQueuedMessage({ slot, content: 'typed', ts, queue_id: 'q2', meta: { kind: 7, appLabel: '' } }))
     expect(rows(state)[0].meta?.kind).toBeUndefined()

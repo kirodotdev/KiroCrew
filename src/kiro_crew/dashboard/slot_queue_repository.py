@@ -342,7 +342,13 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     out: list[dict[str, Any]] = []
     budget = MAX_DURABLE_QUEUE_BYTES
-    for item in queue:
+    queue = list(queue)
+    # A decision card's answer was told taken because it was in the saved queue, so an
+    # entry put before it later does not push it out: answers are counted first. One
+    # still being saved (``_saving``) has only the room behind what waits already.
+    taken = [i for i in queue if _is_card_answer(i)]
+    rest = [i for i in queue if not _is_card_answer(i)] if taken else queue
+    for item in taken + rest:
         if not _is_durable_queue_entry(item):
             continue
         if len(out) >= MAX_DURABLE_QUEUE_ENTRIES:
@@ -375,12 +381,26 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
         put_back = _durable_put_back(item)
         if put_back:
             entry[DURABLE_PUT_BACK_KEY] = put_back
-        cost = len(json.dumps(entry))
+        # ``_room``: what a steered card answer may still gain (``decision_cards_busy``).
+        cost = len(json.dumps(entry)) + item.get("_room", 0)
         if cost > budget:
             continue
         budget -= cost
         out.append(entry)
+    if taken:
+        place = {i.get("id"): at for at, i in enumerate(queue) if isinstance(i, dict)}
+        out.sort(key=lambda entry: place[entry["id"]])
     return out
+
+
+def _is_card_answer(item: Any) -> bool:
+    """Whether *item* is a decision card's answer the queue has taken."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+
+    meta = item.get("meta") if isinstance(item, dict) else None
+    return isinstance(meta, dict) and bool(
+        meta.get(DECISION_CARD_ID_META_KEY) and not item.get("_saving")
+    )
 
 
 def count_durable_candidates(queue: list[dict[str, Any]]) -> int:
@@ -1261,6 +1281,7 @@ class SlotQueueRepository:
             from kiro_crew.dashboard.chat_utils_injected_rows import (
                 AUTOMATION_STEER_META,
                 CARRIED_USER_SEGMENT_META_KEY,
+                DECISION_CARD_ID_META_KEY,
                 GATEWAY_PROMPT_INJECT_KINDS,
                 MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
@@ -1271,6 +1292,9 @@ class SlotQueueRepository:
             if (
                 kind in (MCP_APP_MESSAGE_KIND, RESOURCE_WAKE_KIND)
                 or kind in GATEWAY_PROMPT_INJECT_KINDS
+                # A decision card's answer: its row would settle the card with
+                # words the card never offered. Cancel opens the card again.
+                or (item.get("meta") or {}).get(DECISION_CARD_ID_META_KEY)
             ):
                 return False
             # The lists index the OLD text's markers; drop only what this edit

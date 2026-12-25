@@ -10976,7 +10976,8 @@
         "resource_wake_budget_paused": "La suscripción al recurso {{subscription}} en {{server}} alcanzó sus {{limit}} activaciones del {{day}} (UTC) y queda en pausa hasta el siguiente día UTC. Las actualizaciones de mientras tanto se agrupan en una sola activación después de la pausa.",
         "terminal_output_not_queued_full": "Pega la salida del comando en tu mensaje si el agente la necesita.",
         "terminal_output_not_queued_secret": "Pega tú mismo la salida si el agente la necesita. Parecía una contraseña o una clave.",
-        "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo."
+        "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo.",
+        "decision_card_not_back": "Tu última respuesta no llegó a este bot y no se pudo guardar este chat, así que su tarjeta aún no ha vuelto. Comprueba que el ordenador del bot tenga espacio libre en el disco. La tarjeta vuelve sola."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} pasos anteriores",
@@ -13556,7 +13557,9 @@
         "ask_kiro_crew_desc": "Abre un pequeño panel sobre la app que estás usando, donde le dices a {{productName}} qué hacer en ella.",
         "ask_kiro_crew_mac_app": "Solo en la app de escritorio para Mac",
         "ask_kiro_crew_mac_app_on": "Activado en la app de escritorio para Mac",
-        "ask_kiro_crew_setup": "Abrir Computer Use"
+        "ask_kiro_crew_setup": "Abrir Computer Use",
+        "decision_cards": "Tarjetas de decisión",
+        "decision_cards_desc": "Un Bot puede pedirte que elijas entre hasta cuatro respuestas. La tarjeta espera en una bandeja al pie del panel hasta que respondas."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",
@@ -24155,5 +24158,35 @@
       "turn_on_or_drag_screen_recording": "Activa su interruptor arriba. ¿No aparece? Arrástralo.",
       "tile_failed": "No se pudo cargar el icono para arrastrar"
     }
+  },
+  "decisionCards": {
+    "all_answered": "Todo respondido",
+    "answered_elsewhere": "Esta tarjeta ya se respondió. Busca su respuesta en el chat del Bot.",
+    "answering_elsewhere": "Esta tarjeta se está respondiendo en otro lugar. Si esa respuesta no se envía, la tarjeta vuelve aquí.",
+    "ask_in_chat": "Preguntar en el chat",
+    "count_label": "Decisiones pendientes",
+    "expand": "Mostrar decisiones ({{n}} pendientes)",
+    "expired_said": "«{{title}}» de {{name}} caducó.",
+    "from_bot": "De {{name}}",
+    "gone": "El Bot retiró esta tarjeta o caducó. Pregunta al Bot en su chat si aún la necesitas.",
+    "gone_said": "{{name}} retiró «{{title}}», o se respondió en otro lugar.",
+    "hide_page": "Ocultar detalles",
+    "in_front": "Al frente",
+    "later": "Más tarde",
+    "list_stale": "No se pudieron actualizar tus tarjetas de decisión. Recarga la página para volver a intentarlo.",
+    "list_unavailable": "No se pudieron cargar tus tarjetas de decisión. Recarga la página para volver a intentarlo.",
+    "minimize": "Minimizar decisiones",
+    "not_sent": "Tu respuesta no se envió. Comprueba la conexión o espera un momento y vuelve a pulsar «Enviar».",
+    "page_unavailable": "No se pudieron cargar los detalles de esta tarjeta. Pregunta al Bot en su chat si los necesitas.",
+    "recommended": "Recomendado",
+    "region_label": "Decisiones que te esperan",
+    "said_all_answered": "Todo respondido.",
+    "said_left": "Enviado a {{name}}. Quedan {{n}}.",
+    "said_sent": "Enviado a {{name}}.",
+    "send": "Enviar",
+    "sending": "Enviando…",
+    "sent_to": "Enviado a {{name}}",
+    "show_page": "Mostrar detalles",
+    "tray_failed": "No se pudieron mostrar las tarjetas de decisión. Recarga la página para volver a intentarlo."
   }
 }

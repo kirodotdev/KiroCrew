@@ -75,6 +75,11 @@ export default [
       // named-boundary idiom as `folderColorPaint.ts` above; copy added here
       // would not be reported. Its consumer `McpLoadingBar.tsx` stays covered.
       'src/pages/chat/mcpRingPaint.ts',
+      // The decision tray's paint: mask gradients, a clip polygon and a transition of
+      // lengths and theme-free colours, never read as words. Same named-boundary idiom
+      // as `folderColorPaint.ts` above; copy added here would not be reported. Its
+      // consumers `liftShadows.ts`, `rowFade.ts` and `trayHold.ts` stay covered.
+      'src/decisionCards/tray/trayPaint.ts',
       // The MCP App (SEP-1865) host theme token map: every string is a CSS custom
       // property name (`--bg`), a protocol variable key (`--color-text-primary`), a
       // CSS value (`400`, `9999px`) or the `color-mix()` wash template that derives

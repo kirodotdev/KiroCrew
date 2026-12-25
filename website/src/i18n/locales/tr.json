@@ -8569,6 +8569,36 @@
     "without_write_fallback_effect": "Bu botun onay modu sormayı atlamadığı sürece, izin verilen klasörlerinin dışındaki yazma işlemleri önce sorar.",
     "write_fallback_edit_file": "Ya da ajanın dosyasında {{field}} değerini deny olarak ayarlayın (dosyanın yeri Özelleştir > Özel ajanlar altında gösterilir), ardından yeniden deneyin."
   },
+  "decisionCards": {
+    "all_answered": "Hepsi cevaplandı",
+    "answered_elsewhere": "Bu kart zaten cevaplandı. Cevabı Bot'un sohbetinde bulabilirsiniz.",
+    "answering_elsewhere": "Bu kart başka bir yerde cevaplanıyor. O cevap gitmezse kart buraya geri gelir.",
+    "ask_in_chat": "Sohbette sor",
+    "count_label": "Bekleyen kararlar",
+    "expand": "Kararları göster ({{n}} bekliyor)",
+    "expired_said": "{{name}} adlı Bot'un “{{title}}” kartının süresi doldu.",
+    "from_bot": "Gönderen: {{name}}",
+    "gone": "Bot bu kartı geri çekti veya kartın süresi doldu. Hâlâ gerekiyorsa Bot'a kendi sohbetinde sorun.",
+    "gone_said": "{{name}} “{{title}}” kartını geri çekti veya kart başka bir yerde cevaplandı.",
+    "hide_page": "Ayrıntıları gizle",
+    "in_front": "Önde",
+    "later": "Sonra",
+    "list_stale": "Karar kartlarınız yenilenemedi. Yeniden denemek için sayfayı yeniden yükleyin.",
+    "list_unavailable": "Karar kartlarınız yüklenemedi. Yeniden denemek için sayfayı yeniden yükleyin.",
+    "minimize": "Kararları küçült",
+    "not_sent": "Cevabınız gönderilmedi. Bağlantıyı kontrol edin veya biraz bekleyin, ardından Gönder'e yeniden basın.",
+    "page_unavailable": "Bu kartın ayrıntıları yüklenemedi. Gerekiyorsa Bot'a kendi sohbetinde sorun.",
+    "recommended": "Önerilen",
+    "region_label": "Sizi bekleyen kararlar",
+    "said_all_answered": "Hepsi cevaplandı.",
+    "said_left": "{{name}} adlı Bot'a gönderildi. {{n}} karar hâlâ bekliyor.",
+    "said_sent": "{{name}} adlı Bot'a gönderildi.",
+    "send": "Gönder",
+    "sending": "Gönderiliyor…",
+    "sent_to": "{{name}} adlı Bot'a gönderildi",
+    "show_page": "Ayrıntıları göster",
+    "tray_failed": "Karar kartları gösterilemedi. Yeniden denemek için sayfayı yeniden yükleyin."
+  },
   "hooks": {
     "frameLinkBridge": {
       "openChat": "Sohbeti aç",
@@ -11466,7 +11496,8 @@
         "workflow_no_reply": "Kiro Agent bu sohbette iş akışına yanıt vermedi.",
         "terminal_output_not_queued_full": "Ajanın ihtiyacı varsa komutun çıktısını mesajına yapıştır.",
         "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu.",
-        "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın."
+        "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın.",
+        "decision_card_not_back": "Son cevabınız bu bota ulaşmadı ve bu sohbet kaydedilemedi, bu yüzden kartı henüz geri gelmedi. Botun bilgisayarında boş disk alanı olup olmadığını kontrol edin. Kart kendiliğinden geri gelir."
       },
       "initialPrompt": {
         "copied": "Kopyalandı",
@@ -13779,6 +13810,8 @@
         "first_run_cards_desc": "Bir karta tıklamak metnini hemen gönderir. Ayrıca bir sayfanın ne işe yaradığını söyleyen sayfa kılavuzlarını gösterir.",
         "crew_api_data": "Crew API üzerinden yapıtlar",
         "crew_api_data_desc": "Kapsam: yapıt listesi, bir yapıtın sürüm listesi ve yorumları. Bu sayfalardan biri yüklenmezse bunu kapat.",
+        "decision_cards": "Karar kartları",
+        "decision_cards_desc": "Bir Bot sizden en fazla dört cevaptan birini seçmenizi isteyebilir. Kart, siz cevaplayana kadar panonun altındaki tepside bekler.",
         "decisions": "Kararlar",
         "decisions_admin_disabled": "Yöneticinizin ilkesi bu pano için karar modellerini kapatıyor, bu nedenle ayarları burada gösterilmiyor.",
         "decisions_all_models_blocked": "Yöneticiniz listelenen karar modellerinin hiçbirine izin vermiyor.",

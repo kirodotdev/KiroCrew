@@ -151,6 +151,13 @@ export function queueEntrySendId(meta: unknown): { sendId?: string } {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? { sendId: id } : {}
 }
 
+/** The decision card a queue entry answers, so the row it drains into is still known as the
+ *  gateway's words (`answersDecisionCard`) before any reload. */
+export function queueEntryDecisionCard(meta: unknown): { decisionCardId?: string } {
+  const id = meta && typeof meta === 'object' ? (meta as Record<string, unknown>).decisionCardId : undefined
+  return typeof id === 'string' && id ? { decisionCardId: id } : {}
+}
+
 /** The paste blocks behind a queue entry's text, when THIS browser sent it.
  *  The entry holds the wire text, in which every `[ Paste #N ]` token is
  *  already expanded, and the gateway carries no blocks on it (it stores
@@ -191,7 +198,7 @@ export function queueEntryAttachments(meta: unknown): QueueEntryAttachments {
 
 /** One queued-message entry as normalized by `fetchSlotDetail` from the backend
  *  slot-detail `queue` field. */
-export type SlotQueueItem = { sendId?: string; content: string; queueId: string; ts: string; kind?: string; appLabel?: string; webhookLabel?: string; automationSteer?: true; quote?: MessageQuote; banner?: string; restored?: boolean; held?: boolean; written?: boolean; withdrawable?: boolean; durable?: false; knowledgeEnvelope?: KnowledgeEnvelopeMark; author?: PublicPrincipal; editRev?: number } & QueueEntryAttachments
+export type SlotQueueItem = { sendId?: string; content: string; queueId: string; ts: string; kind?: string; appLabel?: string; webhookLabel?: string; decisionCardId?: string; automationSteer?: true; quote?: MessageQuote; banner?: string; restored?: boolean; held?: boolean; written?: boolean; withdrawable?: boolean; durable?: false; knowledgeEnvelope?: KnowledgeEnvelopeMark; author?: PublicPrincipal; editRev?: number } & QueueEntryAttachments
 
 /** Coerce one workflow wire field to the string `WorkflowRunProgress` declares.
  *
@@ -250,5 +257,5 @@ export function normalizeSlotDetail(key: string, d: Awaited<ReturnType<Response[
  *  payload without the store, so both surfaces see one entry shape. */
 export function normalizeQueueEntries(raw: unknown): SlotQueueItem[] {
   type QueueItem = string | { content: string; id: string; meta?: unknown; editRev?: unknown }
-  return ((Array.isArray(raw) ? raw : []) as QueueItem[]).map((q: QueueItem) => typeof q === 'string' ? { content: q, queueId: secureRandomId(), ts: new Date().toISOString() } : { content: q.content, queueId: q.id, ts: new Date().toISOString(), ...(typeof (q.meta as Record<string, unknown> | undefined)?.kind === 'string' ? { kind: (q.meta as Record<string, unknown>).kind as string } : {}), ...(typeof (q.meta as Record<string, unknown> | undefined)?.appLabel === 'string' ? { appLabel: (q.meta as Record<string, unknown>).appLabel as string } : {}), ...(typeof (q.meta as Record<string, unknown> | undefined)?.webhookLabel === 'string' ? { webhookLabel: (q.meta as Record<string, unknown>).webhookLabel as string } : {}), ...((q.meta as Record<string, unknown> | undefined)?.automationSteer === true ? { automationSteer: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.restored === true ? { restored: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.held === true ? { held: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.written === true ? { written: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.withdrawable === true ? { withdrawable: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.durable === false ? { durable: false as const } : {}), ...queueEntryAttachments(q.meta), ...queueEntryQuote(q.meta), ...queueEntryBanner(q.meta), ...queueEntrySendId(q.meta), ...queueEntryKnowledgeEnvelope(q.meta), ...queueEntryAuthor(q.meta), ...(Number.isInteger(q.editRev) ? { editRev: q.editRev as number } : {}) })
+  return ((Array.isArray(raw) ? raw : []) as QueueItem[]).map((q: QueueItem) => typeof q === 'string' ? { content: q, queueId: secureRandomId(), ts: new Date().toISOString() } : { content: q.content, queueId: q.id, ts: new Date().toISOString(), ...(typeof (q.meta as Record<string, unknown> | undefined)?.kind === 'string' ? { kind: (q.meta as Record<string, unknown>).kind as string } : {}), ...(typeof (q.meta as Record<string, unknown> | undefined)?.appLabel === 'string' ? { appLabel: (q.meta as Record<string, unknown>).appLabel as string } : {}), ...(typeof (q.meta as Record<string, unknown> | undefined)?.webhookLabel === 'string' ? { webhookLabel: (q.meta as Record<string, unknown>).webhookLabel as string } : {}), ...(typeof (q.meta as Record<string, unknown> | undefined)?.decisionCardId === 'string' ? { decisionCardId: (q.meta as Record<string, unknown>).decisionCardId as string } : {}), ...((q.meta as Record<string, unknown> | undefined)?.automationSteer === true ? { automationSteer: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.restored === true ? { restored: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.held === true ? { held: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.written === true ? { written: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.withdrawable === true ? { withdrawable: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.durable === false ? { durable: false as const } : {}), ...queueEntryAttachments(q.meta), ...queueEntryQuote(q.meta), ...queueEntryBanner(q.meta), ...queueEntrySendId(q.meta), ...queueEntryKnowledgeEnvelope(q.meta), ...queueEntryAuthor(q.meta), ...(Number.isInteger(q.editRev) ? { editRev: q.editRev as number } : {}) })
 }

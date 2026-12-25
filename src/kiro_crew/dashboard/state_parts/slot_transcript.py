@@ -122,6 +122,17 @@ def _on_event_loop() -> bool:
 _QUESTION_RETIRING_ROLES = frozenset({"user"})
 
 
+def answers_decision_card(meta: dict | None) -> bool:
+    """Whether a row with *meta* is a decision card's answer, which retires no question.
+
+    Mirrors the frontend's ``answersDecisionCard`` (``utils/decisionCardAnswer.ts``).
+    """
+    # circular import: chat_utils_injected_rows imports through state.
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+
+    return bool((meta or {}).get(DECISION_CARD_ID_META_KEY))
+
+
 #: Roles that carry an inbound PROMPT -- the rows that ask this session to do
 #: something, as opposed to the rows produced while it works. ``user`` is a human
 #: send from any surface; ``inject`` is automation delivering a cron notification
@@ -429,7 +440,15 @@ def append(
     # working while its tool call is still stuck on the answer. Those are
     # owned by the round-trip in request_question, which retires its own entry
     # on every exit.
-    if role in _QUESTION_RETIRING_ROLES and broadcast and self._question_pending:
+    #
+    # A decision card's answer is not that next message either: it answers its own
+    # card, so the question stays open for the person (``answers_decision_card``).
+    if (
+        role in _QUESTION_RETIRING_ROLES
+        and broadcast
+        and self._question_pending
+        and not answers_decision_card(meta)
+    ):
         retired = [cid for cid, rec in self._question_pending.items() if not rec.get("blocking")]
         self._question_pending = {
             cid: rec for cid, rec in self._question_pending.items() if rec.get("blocking")

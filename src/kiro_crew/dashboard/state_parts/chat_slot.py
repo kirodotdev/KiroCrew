@@ -448,6 +448,7 @@ class _ChatSlot:
         "_steer_audience_fences",
         "_steer_audience_fence_holders",
         "_deferred_steers",
+        "_answers_saving",
         "_deferred_steer_receipts",
         "_deferred_steer_delivered",
         "_deferred_steer_injected",
@@ -923,6 +924,9 @@ class _ChatSlot:
     #: Steers held for the next tool boundary and the receipts of settled ones
     #: (``dashboard.deferred_steer``).
     _deferred_steers: list[Any]
+    #: Decision-card answers being saved before the turn or the queue takes them
+    #: (``dashboard.decision_cards_busy.save_answer``).
+    _answers_saving: list[dict[str, Any]]
     _deferred_steer_receipts: dict[str, dict[str, Any]]
     #: Ids of held steers marked delivered before their injection; the teardown
     #: requeue skips them, so none runs a second time.
@@ -1358,14 +1362,23 @@ class _ChatSlot:
 
     def durable_source(self) -> list[dict[str, Any]]:
         """The list the durable queue writer persists from: the held peer steers
-        (``deferred_steer.saved_queue_entries``), then ``_queue``.
+        (``deferred_steer.saved_queue_entries``), then ``_queue``. A decision card's
+        answer steered but not read yet goes before ``_queue``, and one being saved
+        goes last (``decision_cards_busy``).
 
         Every check that judges whether a queued prompt is kept
         (``warn_if_not_durable``, ``refused_durable_ids``) reads this rather than
         ``_queue`` alone, so a prompt the held steers push past the count cap or
         the byte budget is reported and marked as one the queue pushes out is.
         """
-        return deferred_steer.saved_queue_entries(self) + self._queue
+        held = deferred_steer.saved_queue_entries(self)
+        if not (self._pending_steers or self._answers_saving):
+            return held + self._queue
+        # circular import: decision_cards_busy reaches the slot's own module.
+        from kiro_crew.dashboard import decision_cards_busy
+
+        source = held + decision_cards_busy.saved_ahead(self) + self._queue
+        return source + decision_cards_busy.saved_behind(self, source)
 
     def durable_queue_entries(self) -> list[dict[str, Any]]:
         """The queued user prompts a metadata writer may persist right now.

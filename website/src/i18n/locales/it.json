@@ -10976,7 +10976,8 @@
         "resource_wake_budget_paused": "L’abbonamento alla risorsa {{subscription}} su {{server}} ha raggiunto i suoi {{limit}} risvegli per il {{day}} (UTC) ed è in pausa fino al prossimo giorno UTC. Gli aggiornamenti nel frattempo vengono riuniti in un unico risveglio dopo la pausa.",
         "terminal_output_not_queued_full": "Incolla l'output del comando nel tuo messaggio se l'agente ne ha bisogno.",
         "terminal_output_not_queued_secret": "Incolla tu l'output se l'agente ne ha bisogno. Sembrava una password o una chiave.",
-        "program_wake_failed": "Questo bot non è riuscito a completare la richiesta del tuo programma (ref: {{ref}}) e non riproverà. Controlla cosa ha già fatto, poi fai inviare di nuovo la richiesta dal tuo programma."
+        "program_wake_failed": "Questo bot non è riuscito a completare la richiesta del tuo programma (ref: {{ref}}) e non riproverà. Controlla cosa ha già fatto, poi fai inviare di nuovo la richiesta dal tuo programma.",
+        "decision_card_not_back": "La tua ultima risposta non è arrivata a questo bot e non è stato possibile salvare questa chat, quindi la sua scheda non è ancora tornata. Controlla che il computer del bot abbia spazio libero su disco. La scheda torna da sola."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} passaggi precedenti",
@@ -13556,7 +13557,9 @@
         "ask_kiro_crew_desc": "Apre un piccolo pannello sopra l’app che stai usando, dove dici a {{productName}} cosa farci.",
         "ask_kiro_crew_mac_app": "Solo nell’app desktop per Mac",
         "ask_kiro_crew_mac_app_on": "Attivo nell’app desktop per Mac",
-        "ask_kiro_crew_setup": "Apri Computer Use"
+        "ask_kiro_crew_setup": "Apri Computer Use",
+        "decision_cards": "Schede di decisione",
+        "decision_cards_desc": "Un Bot può chiederti di scegliere tra un massimo di quattro risposte. La scheda resta in una barra in fondo alla dashboard finché non rispondi."
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",
@@ -24155,5 +24158,35 @@
       "turn_on_or_drag_screen_recording": "Attiva il suo interruttore qui sopra. Non c’è? Trascinalo.",
       "tile_failed": "Impossibile caricare l’icona da trascinare"
     }
+  },
+  "decisionCards": {
+    "all_answered": "Tutto risposto",
+    "answered_elsewhere": "Questa scheda ha già una risposta. La trovi nella chat del Bot.",
+    "answering_elsewhere": "A questa scheda si sta rispondendo altrove. Se quella risposta non parte, la scheda torna qui.",
+    "ask_in_chat": "Chiedi in chat",
+    "count_label": "Decisioni da prendere",
+    "expand": "Mostra le decisioni ({{n}} in attesa)",
+    "expired_said": "«{{title}}» di {{name}} è scaduta.",
+    "from_bot": "Da {{name}}",
+    "gone": "Il Bot ha ritirato questa scheda, oppure è scaduta. Chiedi al Bot nella sua chat se ti serve ancora.",
+    "gone_said": "{{name}} ha ritirato «{{title}}», oppure ha avuto risposta altrove.",
+    "hide_page": "Nascondi dettagli",
+    "in_front": "In primo piano",
+    "later": "Più tardi",
+    "list_stale": "Non è stato possibile aggiornare le tue schede di decisione. Ricarica la pagina per riprovare.",
+    "list_unavailable": "Non è stato possibile caricare le tue schede di decisione. Ricarica la pagina per riprovare.",
+    "minimize": "Riduci le decisioni",
+    "not_sent": "La tua risposta non è stata inviata. Controlla la connessione o aspetta un momento, poi premi di nuovo «Invia».",
+    "page_unavailable": "Non è stato possibile caricare i dettagli di questa scheda. Chiedi al Bot nella sua chat se ti servono.",
+    "recommended": "Consigliato",
+    "region_label": "Decisioni in attesa",
+    "said_all_answered": "Tutto risposto.",
+    "said_left": "Inviato a {{name}}. Ne restano {{n}}.",
+    "said_sent": "Inviato a {{name}}.",
+    "send": "Invia",
+    "sending": "Invio…",
+    "sent_to": "Inviato a {{name}}",
+    "show_page": "Mostra dettagli",
+    "tray_failed": "Non è stato possibile mostrare le schede di decisione. Ricarica la pagina per riprovare."
   }
 }

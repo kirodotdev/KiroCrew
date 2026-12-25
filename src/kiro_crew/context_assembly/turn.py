@@ -1264,6 +1264,7 @@ def interactive_guidance(
     producer_is_user_facing: bool = False,
     conductor_thread: bool = False,
     project: str | None = None,
+    provider_type: str | None = None,
 ) -> list[str]:
     """The ``[OPTIONS:]`` and dashboard-tool guidance paragraphs of a turn.
 
@@ -1282,6 +1283,10 @@ def interactive_guidance(
 
     *project* is the session's workspace root, where a conductor's project worker
     guidance files are read from (``worker_guidance.conductor_note``).
+
+    *provider_type* names the harness serving the session: a Bot's own chat with the
+    decision card preview on is told how that harness loads the card tools
+    (``decision_cards_note``).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1356,6 +1361,14 @@ def interactive_guidance(
                 "merely because a choice exists. Do not end your turn after calling "
                 "unless the result says so.)"
             )
+            # A Bot's own chat with the decision card preview on: when to hand the
+            # owner a card instead of [OPTIONS:] or ask_question.
+            if not minimal_context:
+                from kiro_crew.decision_cards_note import note_for
+
+                _cards = note_for(session_key, agent, current_config, provider_type)
+                if _cards:
+                    _interactive_guidance.append(_cards)
             # A follow-up card is distinct from both: it offers concrete NEXT
             # tasks after work is done, optionally handing one to a worktree.
             # The applier also asks WHO sent the turn: a cron, a loop's wake, a

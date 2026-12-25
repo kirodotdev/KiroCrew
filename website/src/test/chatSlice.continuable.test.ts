@@ -353,6 +353,13 @@ describe('selectTurnInterrupted', () => {
     expect(selectTurnInterrupted(s)).toBe(false)
   })
 
+  it("reads past a decision card's news to how the turn itself ended", () => {
+    const news = msg('error', 'its card is not back yet', { notice: 'decision_card_not_back' })
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('assistant', 'done'), news] }))).toBe(false)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('error', 'boom'), news] }))).toBe(true)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('assistant', 'x'), msg('error', 'boom'), news] }))).toBe(true)
+  })
+
   it('is false after a force-quit that left no error row', () => {
     // Honest, and the reason `selectContinuable` cannot key on this: the turn
     // WAS killed mid-flight, but nothing recorded it, so the copy stays neutral

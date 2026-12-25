@@ -10504,7 +10504,8 @@
         "resource_wake_budget_paused": "{{server}} 上的资源订阅 {{subscription}} 已达到 {{day}}（UTC）的 {{limit}} 次唤醒上限，将暂停到下一个 UTC 日。期间的更新会在暂停结束后合并为一次唤醒。",
         "terminal_output_not_queued_full": "如果智能体需要，请把命令输出粘贴到你的消息里。",
         "terminal_output_not_queued_secret": "如果智能体需要，请自己粘贴输出。它看起来像密码或密钥。",
-        "program_wake_failed": "此 Bot 未能完成你的程序发来的请求（ref: {{ref}}），且不会重试。请先检查它已经做了什么，再让你的程序重新发送。"
+        "program_wake_failed": "此 Bot 未能完成你的程序发来的请求（ref: {{ref}}），且不会重试。请先检查它已经做了什么，再让你的程序重新发送。",
+        "decision_card_not_back": "你上次的回答没有送到此 Bot，这个聊天也没能保存，所以它的卡片还没回来。请确认 Bot 所在的电脑还有磁盘空间。卡片会自己回来。"
       },
       "turnBlock": {
         "earlier_step_other": "之前的 {{count}} 个步骤",
@@ -12896,7 +12897,9 @@
         "ask_kiro_crew_desc": "在你正在使用的应用上方打开一个小面板，在其中告诉 {{productName}} 要在该应用里做什么。",
         "ask_kiro_crew_mac_app": "仅限 Mac 桌面应用",
         "ask_kiro_crew_mac_app_on": "已在 Mac 桌面应用中开启",
-        "ask_kiro_crew_setup": "打开 Computer Use"
+        "ask_kiro_crew_setup": "打开 Computer Use",
+        "decision_cards": "决定卡片",
+        "decision_cards_desc": "Bot 可以请你在最多四个答案中选一个。你回答之前，卡片会一直停在仪表板底部的托盘里。"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -23101,5 +23104,35 @@
       "turn_on_or_drag_screen_recording": "开启上方它的开关。不在列表中？把它拖进去。",
       "tile_failed": "无法加载要拖动的图标"
     }
+  },
+  "decisionCards": {
+    "all_answered": "都答完了",
+    "answered_elsewhere": "这张卡片已经回答过了。答案在 Bot 的聊天里。",
+    "answering_elsewhere": "这张卡片正在别处回答。如果那个回答没发出去，卡片会回到这里。",
+    "ask_in_chat": "去聊天里问",
+    "count_label": "等你决定",
+    "expand": "展开决定（{{n}} 件等你）",
+    "expired_said": "{{name}} 的“{{title}}”已过期。",
+    "from_bot": "来自 {{name}}",
+    "gone": "Bot 已撤回这张卡片，或者它已过期。如果还需要，请在 Bot 的聊天里问它。",
+    "gone_said": "{{name}} 收回了“{{title}}”，或者它已在别处回答。",
+    "hide_page": "隐藏详情",
+    "in_front": "正在看",
+    "later": "稍后",
+    "list_stale": "你的决定卡片没有刷新成功。请刷新页面再试一次。",
+    "list_unavailable": "无法加载你的决定卡片。请刷新页面再试一次。",
+    "minimize": "收起决定",
+    "not_sent": "你的回答没有发出去。请检查连接或稍等片刻，然后再按一次“发送”。",
+    "page_unavailable": "无法加载这张卡片的详情。如果需要，请在 Bot 的聊天里问它。",
+    "recommended": "推荐",
+    "region_label": "等你决定的事",
+    "said_all_answered": "都答完了。",
+    "said_left": "已发给 {{name}}，还有 {{n}} 件等你决定。",
+    "said_sent": "已发给 {{name}}。",
+    "send": "发送",
+    "sending": "发送中…",
+    "sent_to": "已发给 {{name}}",
+    "show_page": "显示详情",
+    "tray_failed": "无法显示决定卡片。请刷新页面再试一次。"
   }
 }

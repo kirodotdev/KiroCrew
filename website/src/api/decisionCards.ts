@@ -1,0 +1,192 @@
+/**
+ * Decision cards: a Bot's question with one to four answers, kept by the gateway.
+ *
+ * The gateway is the authority. `GET /api/decision-cards` lists every open card and
+ * the owner socket's `decision_cards_changed` frame carries the same list whenever it
+ * changes; both land in one React Query cache. An answer is the ordinary chat send
+ * with `origin: "decision_card"`: the gateway takes the words from the card.
+ * Everything here runs only while the `decision_cards` Feature Preview is on.
+ */
+import type { QueryClient } from '@tanstack/react-query'
+import { apiTransport } from './apiTransport'
+import { mintSendId } from '../utils/sendDelivery'
+
+/** The id of the answer that sends the card's `later_send` text. */
+export const LATER_ANSWER_ID = 'later'
+
+/** The owner socket frame that carries the whole open list. */
+export const DECISION_CARDS_WS_EVENT = 'decision_cards_changed'
+
+export const DECISION_CARDS_QUERY_KEY = ['decision-cards'] as const
+/** One open of a card: the Bot can withdraw a card and open another under its id. */
+export const decisionCardPageKey = (cardId: string, openId = '') => ['decision-card-page', cardId, openId] as const
+
+export interface DecisionAnswer {
+  id: string
+  label: string
+  send: string
+  recommended?: boolean
+}
+
+export interface DecisionCard {
+  card_id: string
+  /** Which open of the card this is: a card opened again under its id is another question. */
+  open_id?: string
+  /** The chat slot the card answers into: the Bot's own DM thread. */
+  slot: string
+  owner_kind: string
+  owner_name: string
+  kind: string
+  title: string
+  subtitle?: string
+  answers: DecisionAnswer[]
+  later_send?: string
+  has_later?: boolean
+  has_body?: boolean
+  created_at?: string
+  expires_at?: string
+}
+
+function isAnswer(v: unknown): v is DecisionAnswer {
+  const a = v as Partial<DecisionAnswer> | null
+  return !!a && typeof a.id === 'string' && typeof a.label === 'string' && typeof a.send === 'string'
+}
+
+export function isDecisionCard(v: unknown): v is DecisionCard {
+  const c = v as Partial<DecisionCard> | null
+  return !!c && typeof c.card_id === 'string' && typeof c.slot === 'string'
+    && typeof c.title === 'string' && Array.isArray(c.answers) && c.answers.every(isAnswer)
+}
+
+/** The open cards and the version the gateway gave them (`decision_cards.listing`). */
+export interface DecisionCardList {
+  /** The gateway run that counted `seq`; a restarted gateway has a higher one. */
+  epoch: number
+  seq: number
+  cards: DecisionCard[]
+}
+
+/** A list body or frame as a versioned list, or null when it is not one. Bad cards are dropped. */
+export function parseList(body: unknown): DecisionCardList | null {
+  const b = body as { epoch?: unknown; seq?: unknown; cards?: unknown } | null
+  if (!b || typeof b.epoch !== 'number' || typeof b.seq !== 'number' || !Array.isArray(b.cards)) return null
+  return { epoch: b.epoch, seq: b.seq, cards: b.cards.filter(isDecisionCard) }
+}
+
+/**
+ * One update of the held list: a list from the gateway (a read or a frame), or an
+ * answered card leaving it (`take`).
+ */
+export type DecisionCardsUpdate =
+  | DecisionCardList
+  | { take: Pick<DecisionCard, 'card_id' | 'open_id'> }
+
+/** Whether *a* and *b* are the same open of the same card. */
+export function sameOpen(a: Pick<DecisionCard, 'card_id' | 'open_id'>, b: Pick<DecisionCard, 'card_id' | 'open_id'>): boolean {
+  return a.card_id === b.card_id && a.open_id === b.open_id
+}
+
+/**
+ * Whether *a* and *b* ask the same question. The gateway gives a card another `open_id`
+ * when its answer did not go through; only a card the Bot opened anew has another
+ * `created_at`.
+ */
+export function sameQuestion(
+  a: Pick<DecisionCard, 'card_id' | 'open_id' | 'created_at'>,
+  b: Pick<DecisionCard, 'card_id' | 'open_id' | 'created_at'>,
+): boolean {
+  return sameOpen(a, b) || (a.card_id === b.card_id && a.created_at !== undefined && a.created_at === b.created_at)
+}
+
+/**
+ * The one function every update of the list goes through, with one rule: the gateway's
+ * newest list wins. A list from the gateway replaces the held one when it comes from
+ * another gateway run (another `epoch`) or names a higher `seq` in the same run, so a
+ * read that answers after a newer frame, or a frame older than a read, changes nothing.
+ * A take keeps the held version, so a read of that same version cannot undo it.
+ */
+export function applyDecisionCards(
+  held: DecisionCardList | undefined,
+  update: DecisionCardsUpdate,
+): DecisionCardList | undefined {
+  // The exact open that was answered: a replacement under the same card id stays.
+  if ('take' in update) return held && { ...held, cards: held.cards.filter(c => !sameOpen(c, update.take)) }
+  if (!held) return update
+  // Another epoch is another gateway run: the one this tab reaches now (the old run's
+  // reads and frames end with it), whatever its wall clock says, so it replaces the list.
+  const newer = update.epoch !== held.epoch || update.seq > held.seq
+  return newer ? update : held
+}
+
+export const decisionCardsApi = {
+  /** *signal* aborts the read: a reconnect cancels one the old gateway run was answering. */
+  list: async (signal?: AbortSignal): Promise<DecisionCardList> => {
+    const { get, getWithSignal, j } = apiTransport
+    const read = signal ? getWithSignal('/api/decision-cards', signal) : get('/api/decision-cards')
+    const list = parseList(await read.then(j))
+    if (!list) throw new Error('decision cards: the list has no version')
+    return list
+  },
+  /** The card's own page as its Bot wrote it (redacted when it opened). */
+  page: async (cardId: string, openId = ''): Promise<string> => {
+    const { get, j } = apiTransport
+    const open = openId ? `?open=${encodeURIComponent(openId)}` : ''
+    const body = await get(`/api/decision-cards/${encodeURIComponent(cardId)}/frame${open}`).then(j) as { html?: unknown }
+    return typeof body?.html === 'string' ? body.html : ''
+  },
+  /** Answer *card* with *answerId*: one chat send into the card's own thread. *steer* is
+   *  what the composer's default Send would do there now (`slotBusySteer`): with it a
+   *  busy Bot's turn takes the answer as a steer, without it the answer queues. */
+  answer: async (card: Pick<DecisionCard, 'card_id' | 'slot' | 'open_id'>, answerId: string, steer?: true | 'auto'): Promise<void> => {
+    const { post, j } = apiTransport
+    await post('/api/chat?ws=1', {
+      slot: card.slot,
+      message: '',
+      origin: 'decision_card',
+      // The open the person saw: an answer to a card replaced since is refused.
+      decision: { card_id: card.card_id, answer_id: answerId, open_id: card.open_id },
+      ...(steer ? { steer } : {}),
+      // Echoed back by the gateway: the answer's row has no bubble of its own, so the
+      // echo is the one way an open tab draws it (as `sendCardReply` does).
+      meta: { sendId: mintSendId() },
+    }).then(j)
+  },
+}
+
+/** Apply *update* to the cached list through `applyDecisionCards`. */
+export function writeDecisionCards(queryClient: QueryClient, update: DecisionCardsUpdate): void {
+  queryClient.setQueryData<DecisionCardList | undefined>(DECISION_CARDS_QUERY_KEY, held => applyDecisionCards(held, update))
+}
+
+/** Read the list again. A read still out is cancelled first, never joined: it may be an
+ *  older socket's, and after a restart its list would win over the new run's frames. A
+ *  disabled query (the preview off) is not fetched. */
+export function refreshDecisionCards(queryClient: QueryClient): void {
+  void queryClient.cancelQueries({ queryKey: DECISION_CARDS_QUERY_KEY })
+    .then(() => queryClient.invalidateQueries({ queryKey: DECISION_CARDS_QUERY_KEY }))
+}
+
+/**
+ * One socket's part in keeping the list current; call it when the socket opens and call
+ * what it returns on each of the socket's frames. The rule: the list is read only after
+ * the gateway has registered this socket, so a card opened before that is in the read and
+ * one opened after it is pushed to this socket. The open proves nothing (the gateway
+ * registers the socket after the handshake); a frame does, since the gateway sends none
+ * before registering, the connect snapshot first. So the open only cancels a read still
+ * out, and the socket's first frame, whatever its type, starts the one read.
+ */
+export function decisionCardsSocket(queryClient: QueryClient): () => void {
+  void queryClient.cancelQueries({ queryKey: DECISION_CARDS_QUERY_KEY })
+  let due = true
+  return () => {
+    if (!due) return
+    due = false
+    refreshDecisionCards(queryClient)
+  }
+}
+
+/** Fold one `decision_cards_changed` frame into the cache: it holds the whole list. */
+export function applyDecisionCardsFrame(queryClient: QueryClient, data: unknown): void {
+  const list = parseList(data)
+  if (list) writeDecisionCards(queryClient, list)
+}

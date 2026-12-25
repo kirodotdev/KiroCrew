@@ -10504,7 +10504,8 @@
         "resource_wake_budget_paused": "{{server}}의 리소스 구독 {{subscription}}이(가) {{day}}(UTC) 깨우기 한도 {{limit}}회에 도달해 다음 UTC 날짜까지 일시 중지되었습니다. 그동안의 업데이트는 일시 중지가 끝난 뒤 한 번의 깨우기로 합쳐집니다.",
         "terminal_output_not_queued_full": "에이전트에게 필요하면 명령 출력을 메시지에 붙여 넣으세요.",
         "terminal_output_not_queued_secret": "에이전트에게 필요하면 출력을 직접 붙여 넣으세요. 비밀번호나 키처럼 보였습니다.",
-        "program_wake_failed": "이 봇이 프로그램의 요청(ref: {{ref}})을 처리하지 못했으며 다시 시도하지 않습니다. 이미 수행한 작업을 확인한 다음 프로그램에서 요청을 다시 보내세요."
+        "program_wake_failed": "이 봇이 프로그램의 요청(ref: {{ref}})을 처리하지 못했으며 다시 시도하지 않습니다. 이미 수행한 작업을 확인한 다음 프로그램에서 요청을 다시 보내세요.",
+        "decision_card_not_back": "마지막 답이 이 봇에게 전달되지 않았고 이 채팅을 저장하지 못해서 카드가 아직 돌아오지 않았습니다. 봇이 실행되는 컴퓨터의 디스크에 여유 공간이 있는지 확인하세요. 카드는 저절로 돌아옵니다."
       },
       "turnBlock": {
         "earlier_step_other": "이전 단계 {{count}}개",
@@ -12896,7 +12897,9 @@
         "ask_kiro_crew_desc": "사용 중인 앱 위에 작은 패널을 열고, 그 앱에서 할 일을 {{productName}}에게 알려 줍니다.",
         "ask_kiro_crew_mac_app": "Mac 데스크톱 앱 전용",
         "ask_kiro_crew_mac_app_on": "Mac 데스크톱 앱에서 켜짐",
-        "ask_kiro_crew_setup": "컴퓨터 사용 열기"
+        "ask_kiro_crew_setup": "컴퓨터 사용 열기",
+        "decision_cards": "결정 카드",
+        "decision_cards_desc": "Bot은 최대 네 가지 답 중 하나를 고르도록 요청할 수 있습니다. 답할 때까지 카드는 대시보드 아래쪽 트레이에 남습니다."
       },
       "kasBundleCard": {
         "installed": "내장 엔진 {{version}}",
@@ -23101,5 +23104,35 @@
       "turn_on_or_drag_screen_recording": "위에서 스위치를 켜세요. 목록에 없으면 이것을 드래그하세요.",
       "tile_failed": "드래그할 아이콘을 불러올 수 없습니다"
     }
+  },
+  "decisionCards": {
+    "all_answered": "모두 답함",
+    "answered_elsewhere": "이 카드에는 이미 답했습니다. 답은 Bot의 채팅에 있습니다.",
+    "answering_elsewhere": "이 카드는 다른 곳에서 답하는 중입니다. 그 답이 보내지지 않으면 카드가 여기로 돌아옵니다.",
+    "ask_in_chat": "채팅에서 묻기",
+    "count_label": "결정 대기",
+    "expand": "결정 보기 ({{n}}개 대기)",
+    "expired_said": "{{name}}의 ‘{{title}}’ 카드는 기한이 지났습니다.",
+    "from_bot": "{{name}}에게서",
+    "gone": "Bot이 이 카드를 거두었거나 기한이 지났습니다. 아직 필요하면 Bot의 채팅에서 물어보세요.",
+    "gone_said": "{{name}}이(가) ‘{{title}}’ 카드를 거두었거나 다른 곳에서 답했습니다.",
+    "hide_page": "자세히 숨기기",
+    "in_front": "앞에 있는 카드",
+    "later": "나중에",
+    "list_stale": "결정 카드를 새로 고치지 못했습니다. 페이지를 새로 고쳐 다시 시도하세요.",
+    "list_unavailable": "결정 카드를 불러오지 못했습니다. 페이지를 새로 고쳐 다시 시도하세요.",
+    "minimize": "결정 최소화",
+    "not_sent": "답이 전송되지 않았습니다. 연결을 확인하거나 잠시 기다린 뒤 '보내기'를 다시 누르세요.",
+    "page_unavailable": "이 카드의 자세한 내용을 불러오지 못했습니다. 필요하면 Bot의 채팅에서 물어보세요.",
+    "recommended": "추천",
+    "region_label": "답을 기다리는 결정",
+    "said_all_answered": "모두 답했습니다.",
+    "said_left": "{{name}}에게 보냈습니다. {{n}}개 남았습니다.",
+    "said_sent": "{{name}}에게 보냈습니다.",
+    "send": "보내기",
+    "sending": "보내는 중…",
+    "sent_to": "{{name}}에게 보냄",
+    "show_page": "자세히 보기",
+    "tray_failed": "결정 카드를 표시하지 못했습니다. 페이지를 새로 고쳐 다시 시도하세요."
   }
 }

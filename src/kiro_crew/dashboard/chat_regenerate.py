@@ -35,6 +35,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     variant_from_row,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import card_answer_rewrite_refusal
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
 from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
 from kiro_crew.dashboard.deny_override import is_teammate_session
@@ -960,6 +961,9 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         not_author = refuse_unless_author(request, msgs[index])
         if not_author is not None:
             return not_author
+        card_answer = card_answer_rewrite_refusal(msgs[index])
+        if card_answer is not None:
+            return card_answer
 
         # A hold a restart restored into this idle slot is owed to this turn, above
         # its user row. Flushed on the LIVE slot, not the scratch copy below: the

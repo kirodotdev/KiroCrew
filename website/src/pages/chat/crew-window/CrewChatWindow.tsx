@@ -76,6 +76,7 @@ import { clearDictated, isDictated, markDictated, noteComposerEdit, takeDictated
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement, type AnnouncementTail } from '../../../hooks/useTranscriptAnnouncement'
 import { useUserRowSpeaker } from '../shared-crew/MessageByline'
 import { TranscriptLiveRegion } from '../TranscriptLiveRegion'
+import { answersDecisionCard } from '../../../utils/decisionCardAnswer'
 
 interface PeerApproval { origin?: string; request_id?: string; request_mid?: string; request_instance?: string; tool?: string; tool_purpose?: string }
 interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
@@ -680,7 +681,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     // hub redacted (its text is not the peer's, so resending it would rewrite
     // the session with the redaction).
     // The editor also restores the row's pastes, which the proxy redacts too.
-    canRewind: m => connected && !running && !actionPending && !!m.ts && !hasRedaction(m.content) && !hasRedaction(JSON.stringify(m.meta?.pastes ?? null)),
+    // A decision card's answer is the gateway's words (a peer too old to mark one shows Edit as before).
+    canRewind: m => connected && !running && !actionPending && !!m.ts && !answersDecisionCard(m.meta) && !hasRedaction(m.content) && !hasRedaction(JSON.stringify(m.meta?.pastes ?? null)),
     // Edit & Resend posts the rewind at once; a refusal lands the edit in the
     // composer's rewind mode (see `onError`), so Send retries it. An earlier
     // refused rewind is cleared first, as `send()` does, so a second refusal

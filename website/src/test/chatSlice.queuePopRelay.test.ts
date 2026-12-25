@@ -41,3 +41,24 @@ describe('removeQueuedMessage — a peer send keeps its sender through the queue
     expect(row?.meta?.relay).toEqual({ senderKey: 'chat-1', via: 'session_broadcast' })
   })
 })
+
+describe('removeQueuedMessage — a card answer keeps its card, so no Edit, recall or pin takes it for typed words', () => {
+  const pop = (held: object, frame: object) => {
+    const from = withQueued('chat-2')
+    from.messages[0].meta = { queueId: 'q-1', ...held }
+    const state = reducer(from, removeQueuedMessage({ slot: 'chat-2', content: WIRE, queue_id: 'q-1', meta: frame }))
+    return state.messages.find(m => m.role === 'user')?.meta?.decisionCardId
+  }
+
+  it.each([
+    ['the queue card', { decisionCardId: 'card-1' }, {}],
+    ['the frame', {}, { decisionCardId: 'card-1' }],
+  ])('from %s', (_from, held, frame) => {
+    expect(pop(held, frame)).toBe('card-1')
+  })
+
+  it('puts none on a typed message, nor one that is no id', () => {
+    expect(pop({}, {})).toBeUndefined()
+    expect(pop({}, { decisionCardId: 7 })).toBeUndefined()
+  })
+})
