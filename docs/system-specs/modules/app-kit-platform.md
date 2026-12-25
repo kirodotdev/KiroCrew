@@ -174,7 +174,14 @@ The trust prompt's host-path box and the app page's box of held-back paths add o
 sentence saying what such a `*` stands for (`hasOneSegmentWildcard`), and
 `scripts/adoption_pin.py` records such an entry at level 23. Blank declarations
 match nothing; declaration whitespace is stripped. No implicit feature grants are
-added. A trailing slash without `*` follows the backend's literal rule.
+added. `AppManifest.validate` refuses a `permissions.api` entry that names fewer than
+two non-empty path segments before its first `*` (`manifest.api_entry_errors`), because
+`_api_pattern_matches` reads `*`, `/*`, `/api`, `/api/*`, `/api*`, `/a*` and `/*/*` as
+every route; the error suggests `/api/apps/<app>/*`. An `=` entry, an inner one-segment
+`*` after two literal segments (`/api/crons/*/enable`) and the proxy namespace
+`/apps/<app>/api/` still validate. The check runs on install, update, builtin discovery,
+plugin import and self-managed registration (on entries the sealed approval record does not hold yet; every entry while it awaits a first manifest), not when an installed app loads (`test_app_manifest_api_entries.py`).
+A trailing slash without `*` follows the backend's literal rule.
 `test_token_auth_credential_scope.py` and
 `appSdkScopedApi.test.tsx` pin the exact entry and the one-segment `*` on each side,
 and `TrustAppModalHostApi.test.tsx` and `AppDetailPageCoverage.test.tsx` the sentence.
@@ -3122,19 +3129,56 @@ declares into one of three buckets, and the bucket alone decides what happens:
 
 | Bucket | Condition | On uninstall |
 |---|---|---|
-| `removable` | in the ledger, this app is its only recorded owner | cleaned, unless the request names it in `keep_specific` |
+| `removable` | in the ledger, this app is its only recorded owner, and an app installed it | cleaned, unless the request names it in `keep_specific` |
 | `shared` | in the ledger with other owners | kept; this app drops out of `installedBy` |
-| `userInstalled` | absent from the ledger | never touched; the user installed it |
+| `userInstalled` | absent from the ledger, not recorded for this app, or this app is the only owner of something that may have been there first | never uninstalled; this app's ownership is dropped |
 
 Classify-and-update is ONE operation under a single exclusive ledger lock. Doing
 it as a read, then a decision, then a write would let two apps sharing a
 dependency be uninstalled concurrently and both conclude they were the sole
 owner.
 
+**What was there first is a field on the row.** Before each install,
+`resolve_dependencies` reads the manager's `list_mcp` or `list_skills`
+and passes the answer to `record_install`, which writes it as `preexisting` in the
+same locked write as the owner. A dependency counts as already there when any id of
+a listed row (`server_id`, `key`, `name` or `package`) matches it, ignoring case and
+outer spaces, or when the listing fails, is not a list or holds a row with no text id. A listed
+dependency still goes to the install op and is still recorded. One that was not listed is
+looked for again after its install. If the manager still does not list it by its id (a skill
+`acme/tools` may be listed as name `tools`, package `acme`), the first listing proved
+nothing, so it counts as already there and stays installed when the app goes.
+
+| `preexisting` | Written when | Last owner's uninstall |
+|---|---|---|
+| `false` | the dependency was listed only after the install; replaces any earlier value, unless it was kept during the install | removes it |
+| `true` | it counted as already there and the row is new, or a person kept it at an uninstall or installed it from the dashboard | removes nothing |
+| missing | the row is from a build that does not write the field | removes it, unless its id holds a "/" |
+
+A listed dependency never changes an owned row's `preexisting`, because that owner may
+be why it is listed. An app that spells the id in another case shares the row, because a
+manager that ignores case has one dependency for both spellings. It only joins the owners:
+`preexisting` does not change, and its uninstall removes nothing, because a manager that
+tells the spellings apart may have the person's own under this one. So the dependency stays
+while either app uses it, and also after both are gone if the app that installed it went
+first. A dependency the person picks to keep is kept in every case of its id. An older
+build keeps the field when it edits a row. It passes the manager
+only the last segment of an id that holds a "/", so it never removes such a
+dependency, and its row may name one the person installed: this build only releases
+it. Uninstall passes the whole id (`capability_dep_id`), and reads the row again
+just before each manager call, so a dependency another app installed since the
+ledger was updated stays, and so does one whose row cannot be read then. Installing one
+dependency (listing, manager call, ledger write) and uninstalling it (that reading,
+manager call, ledger write) hold one lock per dependency, whichever apps ask. A manager
+call that led back to the same dependency is refused at once: that inner install is
+reported failed, or that inner uninstall leaves the dependency.
+
 A ledger that exists but cannot be read is never rewritten, so every app's
 entries survive a transient read error: the install (or enable) records nothing
 and reports that dependency as failed until a later install or enable records
-it, and the uninstall removes no dependency and goes on. Each logs a warning. One
+it, and the uninstall removes no dependency and goes on. A dependency that is not
+listed is not installed either, since unrecorded it would pass for the person's own
+at the next install. Each logs a warning. One
 that does not decode, or is not an object, still reads as empty and the next
 install rewrites it as an object.
 
@@ -3147,6 +3191,41 @@ Client-supplied `keep_specific` ids are normalized to canonical keys before the
 membership test, because a dashboard session that loaded its uninstall preview
 from an older build echoes pre-rename ids back, and an unnormalized comparison
 would silently delete a dependency the user explicitly chose to keep.
+
+Once the app is gone, every uninstall drops it from each row it still owns
+(`release_dependencies`), so nothing that stays installed is the app's again after a
+reinstall. That covers a dependency only an earlier version of the app declared, which is
+released and never uninstalled. `keep_dependencies: true` uninstalls nothing and releases
+every row this way. `kirocrew app uninstall` with no gateway to ask does the same,
+because only the gateway uninstalls dependencies: what the app had installed then stays
+for good. A ledger that cannot be updated then does not stop an uninstall: it is a
+warning.
+
+**A dependency a person kept is not removed by a later uninstall of any app.** Keeping one
+the app owned, by name or with all the others, leaves its row, with no owner if this app
+was the last, sets `preexisting: true` and writes a new unique value to `kept` (not for
+`capability.agents`, which nothing uninstalls). An install
+reads those marks before it lists what is installed. If the row's mark is another one
+when the install is recorded, the person kept the dependency while the install ran, so
+`preexisting` stays `true`. If it is the same one and the dependency was not listed, the
+person had removed it since, so the app's install is the app's and the mark is cleared.
+An uninstall that finds such an ownerless row just before its manager call leaves the
+dependency installed.
+
+**What a person installs from the dashboard is theirs.** The three routes that install an
+MCP server or a skill through the manager (`POST /api/capability/mcp/install`,
+`/api/capability/skills/install`, and `/api/mcp/discover/install` for the `capability`
+provider) go through `install_for_person`. It holds the dependency's lock and marks the row
+as a keep does, so an app that installed the same dependency earlier no longer removes it.
+With no row it writes one with no owner, because an uninstall may have let go of the row and
+still be about to call the manager, and that uninstall looks for the mark in any case of the
+id. If the ledger cannot be updated, the route answers with an error that says the
+dependency is installed but not recorded and asks the person to try again; trying again
+records it. An install made outside the dashboard, with the package manager itself,
+leaves no such mark. The four routes that remove a server or a skill through the manager
+(`/api/capability/mcp/uninstall`, `/api/capability/skills/uninstall`, and the MCP page's
+remove and apply routes in `dashboard/handlers/mcp.py`) go through `uninstall_for_person`,
+which holds the same lock and drops the row again unless an app is on it.
 
 `GET /api/apps/{name}/uninstall/preview` is the read-only classification that
 feeds the confirm dialog, and it is **additive**: a client that skips it and
@@ -3166,7 +3245,9 @@ response as warnings. Missing REQUIRED `commands` and missing `optionalCommands`
 are reported in separate lists precisely so "absent" stays distinguishable from
 "broken".
 
-Writers: `apps/dependency_ledger.py`, `apps/dependencies.py`;
+Writers: `apps/dependency_ledger.py`, `apps/dependencies.py`, called also from
+`dashboard/agent_admin/capabilities.py`, `dashboard/handlers/mcp_discover.py` and
+`dashboard/handlers/mcp.py`;
 `apps/routes_uninstall.py::handle_uninstall_preview`.
 
 ### 11.1 Python runtime dependency installation is serialized
@@ -6174,18 +6255,30 @@ provider reads that hold itself (`keptAppReloadHold.ts`), a routed page and a ch
 side-panel tab alike; `appHostRenderSites.test.ts` lists each render site. A hidden kept host is released
 instead of reloading. The automatic updater's idle check runs on the gateway and
 cannot see a kept page, so its frame carries `unattended: true`, and for that frame
-neither step runs: a mounted host on screen neither reloads nor shows the notice,
-and a hidden kept host is not released. The page keeps the module it loaded until
-it is released or the window reloads, because a reload nobody asked for would end
-what the page is doing. A document that
+neither step runs: a mounted host on screen neither reloads nor replaces the app
+with the notice, and a hidden kept host is not released. The page keeps the module
+it loaded until it is released or the window reloads, because a reload nobody asked
+for would end what the page is doing. Instead the host shows a dismissible warning
+`StatusNotice` above the running app, with the existing `app_updated_reload_to_open`
+text ("This app was updated. Reload the page to open the new version.") and a
+Reload page button; it never reloads by itself. A hidden kept host runs with
+`suppressReload` and does not hear the frame, so when it is on screen again it reads
+`appBundleReplacementCount` and shows the same warning; a startup mount never leaves
+`suppressReload` and shows nothing
+([2026-12-09 decision](../../decisions/2026-12-09-an-app-page-open-during-an-automatic-update-shows-an-updated-warning.md)).
+A desktop window (a host with `onFailure`) keeps running and shows nothing either: an
+overlay is click-through outside the hit regions its app reports, so the notice's
+buttons could not be clicked there.
+A document that
 imported the app's bundle earlier and hears the announcement while no host shows
 the app records it, and the next host that mounts that app reloads the window
 instead of importing, because the import would return the module the page already
 holds. In the app's place it shows a "reload to open the new version" notice with a
 Reload page button, so a reload that a page's unsaved-changes prompt cancels leaves
-a way to retry rather than an empty host. A host reads that record once per bundle
-it loads, never on a later render, so a host already showing the app keeps showing
-it when the user cancels the reload its own handler started. A view that says the
+a way to retry rather than an empty host. A host reads that record, and
+picks the entry it imports, once per mount or retry, never on a later render, so a
+host already showing the app keeps showing it when the user cancels the reload its own
+handler started, or when an updated app record names another entry. A view that says the
 app is not installed (`AppPage` after a 404, `BuiltinAppRoute`'s released state) has
 no host to reload, so it listens too, through `useAppInstalledElsewhere`: an
 announcement naming its app fires `mc:apps-changed`, so the shell re-reads the
@@ -7755,7 +7848,7 @@ change lands in its owner.
 | Module under `src/kiro_crew/apps/` | Owns |
 |---|---|
 | `registry.py` | The facade: the only import path and patch surface, plus the build step (`_run_app_build`, with `_gateway_dependency_ranges` and `_write_gateway_ranges`, which write the pip constraints file it passes from the ranges the gateway's own dependencies declare) and the two index-entry name gates (`_admit_cached_index_entries`, `_admit_fetched_index_entries`) |
-| `registry_pipeline/subprocess_env.py` | The environments registry children start with: `minimal_env`, the credential-free `anonymous_git_env`, the `detectInstalled` probe env, and `_git_network_env`, which adds the operator's proxy and CA-bundle variables (`_GIT_NETWORK_ENV_KEYS`) to the git clone/fetch/pull spawn only, never to an install, build or app child, because a proxy URL can carry credentials. `_git_network_step_env` builds that environment for one network step from the ssh-agent forward the step's own `wrap_argv` applied (`forward_ssh_auth_sock_out`), not the one it asked for. Kept, it repairs a stale `SSH_AUTH_SOCK` off the event loop (`resolve_ssh_auth_sock`, the agent-session spawn's repair): the gateway's own value names the agent socket of the login session it was started in. A socket the repair finds is used only when it is the operator's own (`_found_agent_socket`, through `agent_socket_refusal`). Not kept, it runs no repair and removes `SSH_AUTH_SOCK` and `SSH_AGENT_PID`. A fetch, pull or clone that cannot reach the remote appends the fixed `_GIT_NETWORK_FAILURE_HINT` (`git_targets.py`), which names the variables and never their values. The `_SAFE_ENV_KEYS` allowlist that `minimal_env` and `anonymous_git_env` share carries `ProgramData`, a path rather than a credential, because Win32-OpenSSH exits 255 with no output when it is unset and every ssh:// clone on Windows then fails. It also carries `HOMEDRIVE` and `HOMEPATH`: with `HOME` unset, Git for Windows takes its home (global config, `~/.ssh`) from them before `USERPROFILE`, so an owner clone reads the same home as the operator's own git. Masking system and global git config drops a user's `core.longpaths=true`, so on Windows `_with_windows_longpaths` appends it as a command-scope `GIT_CONFIG_*` entry to `anonymous_git_env` (index installs, manifest and blob-proxy clones) and to the store-art prewarm's `mask_local_git_config` steps in `checkout.py`; the key names no program, so the masking keeps its purpose, and a checkout of a path past 260 characters works (the env is pinned by `test_registry_git_hooks_neutralized.py`) |
+| `registry_pipeline/subprocess_env.py` | The environments registry children start with: `minimal_env`, the credential-free `anonymous_git_env`, the `detectInstalled` probe env, and `_git_network_env`, which adds the operator's proxy and CA-bundle variables (`_GIT_NETWORK_ENV_KEYS`) to the git clone/fetch/pull spawn only, never to an install, build or app child, because a proxy URL can carry credentials. `_git_network_step_env` builds that environment for one network step from the ssh-agent forward the step's own `wrap_argv` applied (`forward_ssh_auth_sock_out`), not the one it asked for. Kept, it repairs a stale `SSH_AUTH_SOCK` off the event loop (`resolve_ssh_auth_sock`, the agent-session spawn's repair): the gateway's own value names the agent socket of the login session it was started in. A socket the repair finds is used only when it is the operator's own (`_found_agent_socket`, through `agent_socket_refusal`). Not kept, it runs no repair and removes `SSH_AUTH_SOCK` and `SSH_AGENT_PID`. A fetch, pull or clone that cannot reach the remote appends the fixed `_GIT_NETWORK_FAILURE_HINT` (`git_targets.py`), which names the variables and never their values. The `_SAFE_ENV_KEYS` allowlist that `minimal_env` and `anonymous_git_env` share carries `ProgramData`, a path rather than a credential, because Win32-OpenSSH exits 255 with no output when it is unset and every ssh:// clone on Windows then fails. It also carries `HOMEDRIVE` and `HOMEPATH`: with `HOME` unset, Git for Windows takes its home (global config, `~/.ssh`) from them before `USERPROFILE`, so an owner clone reads the same home as the operator's own git. Masking system and global git config drops a user's `core.longpaths=true`, so on Windows `_with_windows_longpaths` appends it as a command-scope `GIT_CONFIG_*` entry to `anonymous_git_env` (index installs, manifest and blob-proxy clones) and to the store-art prewarm's `mask_local_git_config` steps in `checkout.py`; the key names no program, so the masking keeps its purpose, and a checkout of a path past 260 characters works (the env is pinned by `test_registry_git_hooks_neutralized.py`). The same masking drops Git for Windows' system `http.sslBackend=schannel`, which turns schannel's revocation check strict and fails a fetch behind a TLS-inspecting CA with `CRYPT_E_NO_REVOCATION_CHECK`, so on Windows `_transfer_env` (`checkout.py`) puts it back for an index-originated HTTP(S) transfer through `_index_tls_config`, only when the git that runs the transfer says exactly `schannel` in its own system config (`_system_tls_backend`, a `git config --system --includes --get http.sslBackend` in the strict sandbox): a git built with OpenSSL alone refuses the value. `http.schannelUseSSLCAInfo=true` goes with it when the operator sets `GIT_SSL_CAINFO`, so that bundle stays the trust root. On any other answer, or none, neither key is added, nor when the operator sets `GIT_SSL_CAPATH`: schannel does not read a CA directory. The `gh` sign-in fetch follows the same rule, for the git `_resolve_gh_git` validated |
 | `registry_pipeline/git_targets.py` | Clone-target text: the target an entry names, host and SSH parsing, the unsupported query, fragment and ambiguous SSH/SCP forms, userinfo stripping, normalization and comparison, the one-shot credential environment, the fixed classes credentialed git output is reduced to, and the fixed cause a failed registry index fetch is classified into (`_classify_registry_fetch_failure`). ssh's `Permission denied (<methods>)` is matched by `kiro_crew/ssh_auth_refusal.py`, which the remote crew token mint shares. This owner binds its names (`_is_ssh_auth_refusal`, `_ssh_method_list_closes`, `_SSH_REFUSAL_PREFIX`, `_SSH_METHOD_CHARS`) for the facade and `manifests.py` |
 | `registry_pipeline/gh_credential.py` | The second attempt at a private `https://github.com/<owner>/<repo>` source: the URL check that is the only repository text reaching a `gh` argv (`_github_https_repo`), the output shape that reads like a private repository (`_private_github_shaped`), the argv-only access check through the hardened `github_runner` (`_gh_access`, causes `gh_missing`, `gh_signed_out`, `gh_no_access`, and `gh_strict_mode` when strict provider-binary mode is on), the network-step env that makes `gh` git's only credential helper (`_gh_credential_env`), and the install banner sentence. Kiro Crew never reads the token; an index-originated fetch never reaches it. Store art retries through it too: the blob proxy (`routes_art._fetch_git_blob`) for an owner-designated, credential-free URL, and the owner-tier prewarm (`store_art._fetch_owner_tier_store_assets`) for a row whose clone URL is the configured registry repo itself |
 | `registry_pipeline/caches.py` | Everything under `cache/app-manifests`: manifest-cache and index-cache identity, paths, TTLs, reads and writes, expiry, garbage collection, and the legacy-filename migration |
@@ -10639,20 +10732,27 @@ answers `queued` and gets them at the end of the next turn that starts in it,
 [crew-mode](crew-mode.md)), all of one thread's refs in one turn, after an owed upgrade
 notice and after any waiting worker reports, so a steady run of wakes cannot hold a
 report back
-(`test_a_waiting_worker_report_goes_before_the_app_wakes`). Before a held ref is
-delivered the flush reads the grant again (`app_bot_wake.still_granted`): an app that
+(`test_a_waiting_worker_report_goes_before_the_app_wakes`). A wake that waits behind one of
+these, or behind the refs of the owner's own program, answers `queued`, and so does one
+that arrives while the flush already prepares the next turn (`mate_thread_wakes.flush_reads`),
+since its ref can go in the turn after. Before a held ref is
+delivered the flush reads the Bot's chat and the grant (`app_bot_wake.still_granted`)
+together, in one call off the loop, the chat first and the grant last before the turn: an app that
 no longer holds `wake` or the Bot (the owner unticked it, took `wake` back, or disabled
 or uninstalled the app) has its refs dropped
-(`test_a_held_wake_is_dropped_once_the_app_loses_the_bot`). That read runs on a copy, so
+(`test_a_held_wake_is_dropped_once_the_app_loses_the_bot`), and so has every app when the
+Bot has another chat now, after a memory-store change (`app_bot_wake.left_chat`,
+`test_an_apps_ref_that_waits_never_runs_in_the_chat_the_bot_left`). That read runs on a copy, so
 a wake that arrives meanwhile stays held and is checked on the next pass
-(`test_a_wake_that_arrives_during_the_grant_check_is_kept_and_delivered`). After the read
+(`test_a_wake_that_arrives_during_the_grant_check_is_kept_and_delivered`). When a
+turn starts meanwhile, the refs of an app that keeps its grant keep their place. After the read
 the flush checks the thread with the same fence the report turn uses: a thread closed or
 replaced meanwhile gets no turn and keeps its refs
 (`test_a_thread_that_starts_closing_during_the_grant_check_gets_no_wake`). At most
 `MAX_PENDING_REFS` refs from one app wait on a busy Bot; a new ref past that is
 refused with 429 `wake_queue_full`, never dropped once accepted. A dashboard session gets 403 `app_token_required`; a closed thread is loaded from its transcript first, as a goal
 check-in does, but only after a read-only budget check, so a wake the limit refuses
-reopens nothing (`test_a_wake_past_the_budget_never_reopens_a_closed_thread`); a Bot whose thread was never opened answers 409 `bot_unavailable`. The
+reopens nothing (`test_a_wake_past_the_budget_never_reopens_a_closed_thread`); a Bot whose thread was never opened answers 409 `bot_unavailable`, and so does one whose memory store changed, which gives it another thread, until that thread is opened (`test_an_apps_wake_never_goes_to_the_chat_the_bot_left`). The
 rate limit is the `create_rate_limit.APP_BOT_WAKE` budget row, keyed per app and Bot
 (`MAX_APP_BOT_WAKES_PER_WINDOW` in `WINDOW_SECS`: 20 per 300 s, a proposal), past
 which the route answers 429 with `Retry-After`. Held refs and the budget live in
@@ -11352,7 +11452,7 @@ the swap judges them, so STAGE's re-check and the swap give one answer; and
 `hiddenSessions`, which grants nothing (§ 23a). The held-back check of E9 and the one of
 the swap carry the same families, `builtin_adoption_checks.ADOPTION_CARRIED_FAMILIES`:
 `agentTools` and `workflows`, each held to the copy's own declaration, and `members`,
-`unattended`, `slack`, `pods` and `pullRequests`, each flag held to the copy's and its
+`unattended`, `slack`, `pods`, `pullRequests`, `hosts` and `webhookConnections`, each flag held to the copy's and its
 approval read where it is used. E9 runs on the same verified tree just before the swap, so a tree E9 passes is
 one the swap adopts. The swap stores only what the baseline's approval already covers
 (`_approved_grants_after_manifest_change`), so a carried entry stays unapproved until the
@@ -13185,6 +13285,9 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.cli_required()` and `await ctx.pods.cli(args, *, timeout, expected_checkout=None)` (level 107, detached-pod hosts only; `apps/pods_cli.py`), `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.METHODS` (`READ_METHODS` `"GET"`, `"HEAD"` and `WRITE_METHODS` `"POST"`, `"PUT"`, `"PATCH"`, `"DELETE"`) refused as `write_not_allowed`, then `api_path`, a read's body or a write's non-text body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one call on the seam's own pool (`mc-pods`), `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped), or a write as named with its write switch on and its body (every answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `pod.link.browser_origin`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
 | In-process context (level 97) | `await ctx.source.pull_request(url, *, refresh=False)`, `await ctx.source.pull_request_checks(url)`, `ctx.source.Refused`, `ctx.source.Failed` | `apps.source_sdk.AppSourceSDK`, gated by `pull_requests_grant.PULL_REQUESTS.refusal` (`permissions.pullRequests`) on every call, in a worker thread, after a *url* that is not a `str` or a *refresh* that is not a `bool` is refused; then `dashboard.source_providers.cache.fetch_pull_request` or `fetch_pull_request_checks`, looked up on the module at each call, whose `links.parse_source_url` and `_require_change_ref` refuse any URL that is not a pull request on an accepted host; the answer through `app_redaction.redacted_value_for_app`, a new structure; one `source.pull_request.read` or `source.pull_request.checks` row as `app:<name>` per call, with no URL |
 | In-process context (level 105) | `await ctx.hosts.overview()`, `providers()`, `limits()`, `list()`, `launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True)`, `status(job_id)`, `remove(job_id)`, `ctx.hosts.Refused`, `ctx.hosts.Failed` | `apps.hosts_sdk.AppHostsSDK`, gated by `hosts_grant.HOSTS.refusal` (`permissions.hosts`) on every call; the owner's `app_hosts` limits; `dashboard.cloud_launch_start.start_launch` (the limit read again in its `admit` hook, inside the launch lock), `cancel_launch` and `destroy_crew` on the gateway's `DashboardState`; one `hosts.*` row as `app:<name>` per call |
+| In-process context (level 109) | `await ctx.hosts.pod(job_id, verb, name, *, checkout="", commit="", lines=50, fetch_bases=False)`, `pod_api(job_id, name, method, path, body=None)`, `pod_open(job_id, name, *, request)`, `pod_close(job_id, name)` | `apps.host_pods_sdk`, behind `hosts_grant.HOSTS.refusal`; the job's own host and `LaunchJob.app_pods`; `cloud.host_pod_bundle.build`, `cloud.host_pod_transport.run_verb` (`cloud.ssm.run_command`), `send_bundle` and `open_forward` (`cloud.ssm.open_port_forward`); `pods_sdk.host_owner_refusal` for `pod_open`; one `hosts.pod.*` row as `app:<name>` per call |
+| In-process context (level 111) | `launch(..., sign_in=None)` on `ctx.hosts` (`"skip"`, `"device_code"` or `"api_key"`: `sign_in="api_key"` signs the host in with this computer's saved Kiro API key, refused `no_saved_key` without one and `api_key_sign_in_unsupported` on a lane that cannot take it; [cloud](cloud.md#sign-in-with-this-computers-kiro-api-key)); `providers()` rows carry `api_key_sign_in`, `limits()` carries `has_saved_key` and `has_saved_pod_key`, `status()` carries `sign_in`, `signed_in`, `awaiting_owner_signin`, `signin_waiting_since` and `pod_key_sent` (the host saved the pods' key and set `pods.sign_in` to `api_key`, not that a pod is signed in) | `apps.hosts_sdk.AppHostsSDK.launch` through `cloud.launch_api_key.sign_in_choice`; `dashboard.cloud_launch_start.lane_takes_api_key` for the lane check; `cloud.launch_api_key.has_saved_key` and `cloud.pod_key_seam.has_pod_key_to_send` (presence only) |
+| In-process context (level 112) | `await ctx.webhook_connections.create(label, *, chat=None, bot=None, instruction="", expires_in_hours=None, require_signature=False)`, `list()`, `rotate(connection_id, *, overlap_seconds=0)`, `remove(connection_id)`, `ctx.webhook_connections.Refused` | `apps.webhook_connections_sdk.AppWebhookConnectionsSDK`, gated by `webhook_connections_grant.WEBHOOK_CONNECTIONS.refusal` (`permissions.webhookConnections`) on every call; `webhooks.WebhookTokenStore` rows whose `created_by` is `app:<name>`; the target proven the app's own (`ChatSlotSDK.owns`, `app_members_sdk._owned_record`), then `dashboard.webhook_delivery.describe_target`; one `webhook_connection*` row as `app:<name>` per call |
 | In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
@@ -14666,7 +14769,7 @@ the fail-open `read_env_file` never stands in for it; no checkout, or any probe 
 always printed. The text form of `pod status` is unchanged and reads no pin. Orphaned pod homes
 reach JSON through `pod ls --json --orphans` (level 73) and `pod prune --dry-run --json`, and
 every lifecycle verb (`up`, `down`, `restart`, `token`, `api`, `provision`) keeps its own
-checks.
+checks. `restart`, `logs`, `api`, `token` and `url` also take `--expect-checkout PATH` (`pod/cli.py` `_expected_checkout`): the pin is compared by `read_json.pin_refusal` under `pod_name_mutex`, the verb's action runs in that same hold, and a refusal prints one `{name, outcome, pin, checkout, refused, error}` object (`refused` `expect_checkout`) and exits 1 with nothing done; `url` with it also says whether that pod is up. Without the option each verb runs as before.
 
 Level 56 adds the compare-and-act form an app needs to stop a pod only when it is the one
 it means: `pod down <name> --expect-checkout <path>`. Inside `pod down`'s own hold of
@@ -15332,6 +15435,141 @@ Pinned by `test/test_app_hosts_sdk.py`, `test/test_app_hosts_failed_launch.py`,
 check), `website/src/test/appSdkScopedApi.test.tsx` (the page's) and
 `website/src/test/TrustAppModalHosts.test.tsx`.
 
+**Pods on an app's hosts** (level 109). An agent verifies an unfinished change on a real
+remote machine by running a pod of it there. `ctx.hosts.pod`, `pod_api`, `pod_open` and
+`pod_close` (`apps/host_pods_sdk.py`) do that behind the same grant, on a host the app
+launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's host").
+
+* *Only the app's.* The job id resolves through `AppHostsSDK._own_job`; the instance id,
+  profile and region come from that job, and the host must be a finished, standing one
+  whose lane's descriptor declares a `pod_transport` (`host_not_ready`,
+  `pods_unsupported`; `host_pods_sdk.lane_pod_parts` reads it from
+  `offered_provisioners()`, never a lane id). A host asked to go (`removal_requested_at`
+  set, the view's `removing`) is `host_not_ready` too, both at the ready check and again
+  under the launch lock when `up` records the pod. A lane that declares `run` alone refuses an
+  `up` that needs a bundle (`pod_send_unsupported`, after the bundle is built and before
+  anything runs), the reads `status`, `logs` and `pod_api` (`pod_send_unsupported`, before
+  any script runs: each answer can hold the pod's own text, which a script's output would
+  carry), and `pod_open` (`pod_open_unsupported`, before anything runs). Since level
+  109, `providers()` rows carry `pods` and each host view `pods_offered`
+  (`host_pods_sdk.pods_offered`: `False`, or `{"send", "open"}`). A row is
+  `hosts_sdk.lane_row`: plain descriptor data an app draws a one-step launch dialog from,
+  `{"id", "kind", "label", "short_label", "pods", "carries_pods", "bills", "sizes",
+  "default_size", "attach", "removal"}`, from `RemoteProvisioner.short_label`,
+  `pod_transport`, `billed_to_owner` (`False` when a lane does not say) and `attaches`, and
+  the owner's `app_hosts.sizes` (the first is the default; none on a lane that attaches).
+  Since level 110, `attach` is `False` or `{"notice": attach_engine.ATTACH_NOTICE}` and
+  `removal` is `"detach"` on a lane that attaches, else `"delete"`; each host view carries
+  `removal` too and `attach` (`False`, or `{port, remote_user, hostname, host_key_checked,
+  via_proxy, attached_at, preflight}`, `hosts_sdk._attach_view`); `remove` on an attached
+  host answers the host view plus the detach's `DETACH_FACTS` (`left_behind`,
+  `pods_stopped`, `pods_left`, `cleaned`) through `hosts_sdk.remove_host_facts`. Each key is one the lanes in this repository fill; a key
+  only a downstream lane would fill is not added. No call reads these to decide anything. The pods an app started are
+  `LaunchJob.app_pods`, written under the launch lock through `LaunchJobStore.update`; every
+  verb but `up` refuses another name (`unknown_pod`). A new name an `up` added goes back
+  only when nothing can run under it: that `up` failed before it sent `start`, or the host
+  answered `start` with one of `host_pods_sdk._NOTHING_STARTED`. After a lost answer, a
+  bundle that did not arrive or any other failure the name stays, so `down` and a detach
+  reach a pod that may have started. On a lane with forwards, `status`, `logs` and `pod_api` send their arguments and read their answer over a forward (`_answer`, the host job's `answer`), never in a script or its output the lane may keep; on a lane with no forwards a `pod_api` path with a query is refused `pod_send_unsupported`. Calls into a host's lane, and an `up`'s local bundle build (`host_pod_bundle.build`), run on a pool of their own (`MAX_HOST_POD_WORKERS`, 4, threads `kc-host-pods`), so a host that stops answering or a slow checkout never holds the gateway's shared pool. A token handout or a read's `answer` and the forward exchange that collects from it run on one worker call (`_listen_then_take`), so the listener's 90 seconds never run out while the second half waits behind other calls. Every forward `pod_open` opened is closed by one pre-exec stop (`app-host-pod-forwards`, `close_every_forward`) when the gateway restarts in place or ends in `os._exit`, as well as at `atexit`. Every `remove_host` pass on a host that may still run (the app's `remove`
+  and each sweep retry) closes the host's forwards before its teardown, and the pass that
+  records the host removed empties `app_pods`. A failed launch that left nothing, which an
+  app can still read for a day, is `host_not_ready` to every pod call, counts against no
+  limit, and is recorded removed with no forward closed and no teardown run. At most `host_pods_sdk.MAX_PODS_PER_HOST` (3) a host.
+* *Closed verbs, fixed argv.* `pod(job_id, verb, name, *, checkout, commit, lines)` takes a
+  verb of `VERBS` (`up`, `status`, `restart`, `down`, `logs`; `unknown_verb` otherwise,
+  before anything is read) and a pod name of `[a-z0-9][a-z0-9-]{0,39}` that
+  `pod.runtime.validate_new_name` accepts. `up` takes an absolute *checkout* whose `HEAD`
+  is *commit* (40 hex). The host runs `cloud/host_pod_job.py` through a script
+  `cloud/host_pod_scripts.script` builds, every argument matched to a fixed pattern and
+  `shlex.quote`d.
+* *Reads.* `pod_api` takes `GET` or `HEAD` only (`write_not_allowed`) and asks the pod with `GET` for either (every failure of a pod call shows `<profile>` for the owner's profile name; the gateway tells the host job the method, the host job asks the pod for `GET` either way, as `ctx.pods.api` does, and drops a `HEAD`'s body before the Run Command size limit), refuses a body, a
+  path off `host_pod_scripts.API_PATH` and the routes `is_credential_route` or
+  `is_owner_only_read` names (`credential_route`), all before anything is sent, then runs
+  the host's own `kirocrew pod api` and passes the answer through `redacted_for_app`.
+  Logs pass the same pass. No pod credential reaches the gateway for a read.
+* *Opening.* `pod_open(job_id, name, *, request)` applies `pods_sdk.host_owner_refusal`
+  (the rule `ctx.pods.mint_token` applies: `no_request`, `app_token`, `not_owner`), then
+  refuses `pod_open_not_local` unless the browser is on the gateway machine
+  (`host_pods_sdk.browser_here`: `dashboard.origin.is_direct_local_request`, or a request on
+  the dashboard's own unix socket with no forwarding header; the link is the
+  gateway's loopback, so from another computer it would hand the token to that computer's
+  own port; a relay set up on the gateway itself reads as local), then opens a
+  forward to the pod's port on the host behind a link relay that listens at the pod's own
+  port on `127.0.0.1` and `[::1]` here for the forward's life
+  (`host_pod_transport.open_browser_forward`, `host_pod_link_relay.LinkRelay`; a port
+  either family has taken here, or a listener that fails on a host that has IPv6, refuses
+  the open). The relay passes a connection on to the lane's forward, on a free
+  `127.0.0.1` port, only when its first request head carries exactly one `Host` and it is
+  this link's name, and closes any other before a byte of it goes upstream: a pod of one
+  name has the same port on every host, so a tab still open on another host's link, with
+  that host's pod cookie, reaches no pod through it. `pod_open` then
+  takes the pod's token over a second,
+  short forward from the host's handout (started with the SHA-256 of a one-time secret, so
+  no script or output holds the token), and returns the URL for that
+  response only, at the pod's own browser origin tagged with the host's job id
+  (`dashboard.urls.pod_link_origin(port, job_id)`,
+  `http://kc-pod-<port>-<job_id>.localhost:<port>`), never the dashboard's host, so the
+  browser sends the pod no dashboard cookie, the pod's cookies stay in a jar of its own,
+  and a pod of the same name (and so the same port) on another host gets another jar. A
+  pod gateway admits every tag of its own link on its own port, on the `Host` and `Origin`
+  checks (`urls.untagged_pod_link_origin`): each tag is a `*.localhost` name on that same
+  port, so whatever serves one serves them all. The dashboard's own page reads only the
+  untagged name as a pod served from this computer
+  (`website/src/lib/loopbackHost.ts` `isUntaggedPodLinkHost`; `isPodLinkHost` reads both):
+  a page on a tagged link is a forward from another host, so it takes the device sign-in
+  and offers no app web origin (`remote-front-door`), since neither a loopback sign-in
+  callback nor an app origin framed here reaches that host. Forwards live on
+  `DashboardState.app_host_pod_forwards`, at most `MAX_FORWARDS_PER_APP` (4) an app, and
+  close after `FORWARD_SECS` (2 hours), on `pod_close`, on `down`, on `hosts_sdk.remove_host`
+  (the lifetime sweep included) and at exit.
+* *Audited.* One row per call: `hosts.pod.up`, `.status`, `.restart`, `.down`, `.logs`,
+  `hosts.pod.api`, `hosts.pod.open`, `hosts.pod.close`, naming the job, the pod and the
+  commit's first 12 digits, never a token.
+
+Pinned by `test/test_app_host_pods_sdk.py`.
+
+**Webhook connections in the gateway** (level 112). An app with a Bot or a chat of its
+own needs an outside program to reach it, and the two makers of a webhook connection are
+the owner (Settings > Webhooks) and a session, for itself. `ctx.webhook_connections`
+(`apps/webhook_connections_sdk.py`) makes one for an app that declares
+`permissions.webhookConnections`:
+
+* *Declared.* The literal `true`, a staged flag grant
+  (`apps/webhook_connections_grant.py`, family `webhookConnections`, entry `ownTargets`,
+  row key `webhookConnectionsGrant`), registered explicit-only. Shown at install
+  (`trust-webhook-connections`, the summary's `Webhook connections:` line,
+  `_DISCLOSED_PERMISSIONS`), on the app's page (`WebhookConnectionsBox`), held on an update
+  that adds it (`grants_reconsent_webhook_connections`, approved by
+  `grantsConsent.webhookConnections`), and a widening for an adopted copy. It is not
+  `permissions.webhookSource` (section 42), which is a route the app serves.
+* *Its own places only.* A chat must be spelled as one of the app's slot keys and carry
+  its name, live or on the saved transcript, checked again after the transcript is
+  loaded. A Bot must be one `ctx.members` answers for, so `permissions.members` is needed
+  too. Anything else, an id that names nothing included, is `not_owned`. "A new chat per
+  message" is not offered.
+* *Its own connections only.* Rows are stamped `created_by` `app:<name>`; another id is
+  `unknown_connection`, and a rotate of one past its expiry is `expired`. At most `webhook_connections.MAX_PER_SESSION` at once, counted in
+  the store's lock. An expiry is optional, at most `SESSION_TTL_MAX_SECONDS`.
+* *Ended with the app.* `manager_uninstall.uninstall_app` calls `forget_app`
+  (`WebhookTokenStore.delete_by_creator`) once the uninstall commits, whether or not the
+  data is kept. A create that lands after it reads the grant again and removes its own
+  row. A disable or a dropped permission removes none: the app then manages none of them,
+  and the owner removes them in Settings. Until the grant is back each message is refused
+  (`403 app_not_allowed`) and what is queued is dropped: `deliver_message` and the queue
+  drain read `grant_refusal` again.
+* *No Trust or YOLO.* Delivery is every connection's (`dashboard/webhook_delivery.py`),
+  with one difference: `created_by` is an app's, so the turn is marked untrusted
+  (`session_deliver.webhook(untrusted=True)`) and takes neither the chat's Trust nor its
+  YOLO. The frame names the app as the author of
+  the instruction.
+* *Audited.* `webhook_connection_create`, `webhook_connections`,
+  `webhook_connection_rotate` and `webhook_connection_remove`, caller `app:<name>`,
+  source `app_context`, naming the connection id and never the token.
+* *Gateway-only.* No route, no MCP tool, no backend SDK name.
+
+Pinned by `test/test_app_webhook_connections.py` and
+`website/src/test/TrustAppModalWebhookConnections.test.tsx`.
+
 **Not in it yet.** The names the apps reach that this package does not cover stay
 private and keep their `_host.py` gap: chat slot and auto-nudge internals (they belong
 to the app-owned chat slot seam of ruling item 4),
@@ -15660,7 +15898,7 @@ back puts it back (`chat_api/slot_model.py`), the runtime's respelling of a pin 
 and the gateway's own model write stamps `_model_runtime_pick_gen` with the generation it
 produced. A writer added later keeps that rule;
 `test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it.
-Level 109 lets an app set a chat's sandbox floor **once, at creation**, before
+Level 113 lets an app set a chat's sandbox floor **once, at creation**, before
 publishing its slot (`chat_sandbox_floor`). `open(sandbox=...)` accepts `auto`,
 `standard`, `cc`, `strict` or `off`, ordered by governance's sandbox scale
 (`off < standard < cc < strict`, `auto` read as `standard`). Unknown requests raise
@@ -15690,7 +15928,7 @@ record or a transcript is there: only "not found" means no, and any other error 
 may not be searched, a file or a dangling link in the folder's place) keeps the chat closed or
 the record kept. Transcript edits,
 compaction and vouch withdrawal leave floors intact. An open that asks for no
-floor on a live slot reads no record and takes no lock: it answers as before level 109.
+floor on a live slot reads no record and takes no lock: it answers as before level 113.
 
 SDK opens of one chat serialize disk judgment and slot publication (`open_lock`),
 and a start reads the chat's floor, and a delete retires it, under the same lock,
@@ -17514,9 +17752,9 @@ the check the cutover acts on, asked with the cutover's own `gateway_cutover.ser
 |---|---|
 | `manager` | `"systemd"`, `"launchd"` or `"foreground"`, the `kind` of the backend a restart from the gateway runs through while one is automatic; `null` otherwise |
 | `active` | Whether a restart from the gateway is automatic, by `restart_check`: the live service's status (`service._live_user_unit_status`) is `ok`, or else that status allows the foreground last resort (`service._foreground_eligible`) and the foreground backend's `status()` is `ok`. A running agent or unit is not enough: a launchd agent whose definition lacks the restart contract runs, and still answers `false` with that remedy. The liveness probe the built-in copy's Restart reads (`service._gateway_service_active`) answers whether the gateway runs as a service, a different question |
-| `start_id` | The identity that changes when a replacement gateway starts (`service._cached_gateway_start_id`: systemd's `ExecMainStartTimestampMonotonic`, or the launchd or foreground pid), or `null`. Reported whether or not the restart is automatic, so a page can watch a manual one land |
+| `start_id` | The identity that changes when a replacement gateway starts (`service._cached_gateway_start_id`: systemd's `ExecMainStartTimestampMonotonic`, or the launchd or foreground pid), or `null`, also when the live service runs another gateway. Reported whether or not the restart is automatic, so a page can watch a manual one land |
 | `reason` | Why a restart is manual: the cutover's own remedy text for the status the check found (`plan._make_live_status_error`); while the desktop app supervises the gateway, to quit the app first, as the cutover's staged notice says, because the CLI's restart refuses that gateway; or a generic sentence when the service manager could not be asked. `null` while a restart is automatic |
-| `manual_restart_command` | `"kirocrew restart"` (`plan._manual_restart_command`), the generic command, which names no file |
+| `manual_restart_command` | `"kirocrew restart"` (`plan._manual_restart_command`), the generic command, which names no file; `null` when it would restart another gateway: the status is `not_live_gateway`, or a unit the command reaches, a system-wide one included, is not shown to run this process, a unit with no readable main pid too (`gateway_identity.restart_hits_another_gateway`). A systemd scope this process cannot reach counts the same, whatever the other scope shows, unless no manager runs there (no `/run/systemd/system`, or no `/run/user/<uid>/systemd` for the user scope) |
 
 The cutover asks the check uncached, right before it acts. Each check spawns the service
 manager and a page polls the pointer, so `facts` reuses one verdict for
@@ -17764,6 +18002,7 @@ object describes the mechanism:
 | `pod` | called from inside a pod: a throwaway test instance must never repoint the live gateway |
 | `pod_indeterminate` | pod status could not be resolved (config home unresolvable): **fail-closed**, never treated as "not a pod" |
 | `already_live` | the target is already the live gateway |
+| `not_live_gateway` | the live service runs, but it does not run this gateway: this one is a second gateway with its own data home (Dev Mode, a crew started by hand), or the unit starts it through a hand-written wrapper that stays its parent. Also when no automatic restart is possible, or the foreground one could not be started (the pointer is then rolled back), and `kirocrew restart` would restart another gateway, a system-wide service's included (`service._manual_restart_hits_another_gateway`). Nothing is written and nothing restarts; make a checkout live from the live gateway's dashboard. A cancel of this gateway's own staged pointer is still accepted |
 | `undo_changed` | the requested undo path no longer equals the pointer's validated previous checkout (a stale page or a newer cutover); refresh before retrying |
 | `undo_not_ready` | the requested inverse is still the running checkout, so the original cutover is only staged; cancel the staged cutover instead |
 | `missing_venv` | the checkout has no venv entry point (`live_target.target_bin`); provision it first |
@@ -17786,7 +18025,14 @@ restored on disk.
 pointer on every platform. What differs is whether the gateway can also bounce itself:
 
 - **Automatic restart** (`can_restart = True`): the gateway runs as an active systemd
-  `--user` unit or a current macOS LaunchAgent it can drive. After writing the pointer, the
+  `--user` unit or a current macOS LaunchAgent it can drive. The unit or agent must run
+  THIS gateway: its main pid (systemd's `MainPID`, the launchd pid) is this process, or
+  the Toolbox launcher (`toolbox-exec`) that runs it as its child with no other Python
+  process between. No other ancestor counts: one wrapper can start two gateways. Else
+  (`service/gateway_identity.py:is_this_gateway`) the status is `not_live_gateway` and the
+  cutover is refused. Any running unit or agent is asked this first, one that needs a
+  repair (`agent_restart_contract_outdated`, say) or whose unit file was removed included,
+  and its remedy is given only to the gateway it runs. After writing the pointer, the
   cutover asks the manager to restart it (`systemd-run` on Linux, bounded graceful
   `launchctl stop` on macOS), sets the `_MAKE_LIVE_COMMITTED` latch, and returns
   `start_id` for the restart handshake. The next gateway process reads the pointer and
@@ -17845,7 +18091,7 @@ pointer on every platform. What differs is whether the gateway can also bounce i
   an automatic cutover (`start_id` = pre-restart marker pid, latch set). **Fail safe:**
   the backend never signals any process itself; if any requirement above fails or the
   detached spawn cannot be established, nothing has been killed and the request degrades
-  to the staged-only outcome below, pointer intact.
+  to the staged-only outcome below, pointer intact, or to `not_live_gateway`.
 - **Staged only** (`can_restart = False`, no usable foreground gateway): no drivable
   service manager is available (a system unit via `kirocrew service install`, macOS
   without a launchd agent or with a legacy restart contract, or another unsupported
@@ -17910,7 +18156,7 @@ sides. A restart tree-kills app backends, which is why it must not land mid-remo
 
 **Validation order.** Every check runs for `dry_run` too, in this order (first failure
 wins): the target check, the **pod guard** (fail-closed on indeterminate), `already_live`,
-`missing_venv`, `venv_not_executable`, `missing_dist`, then `_make_live_plan` (runs
+`not_live_gateway`, `missing_venv`, `venv_not_executable`, `missing_dist`, then `_make_live_plan` (runs
 `live_target.validate`, catching `InvalidTarget` as `unsafe_path`). The pod guard precedes
 the venv and dist checks so an operator inside a pod gets an actionable refusal before any
 per-checkout state matters. The plan step validates the target path the same way the real
@@ -18366,7 +18612,13 @@ turns failed review:
   sensitive or a broad root), with the app named on the record (`app`), bound under the key without
   vouching (`_bind_turn_session`, listed in `test_every_binder_declares_whether_it_vouches`)
   and marked as the Bot's worker so it takes the worker's backend route
-  (`note_worker_session`). Once the session is held it must still carry that record and
+  (`note_worker_session`). It starts on the model and reasoning effort a hand-off to that
+  worker takes (`worker_start_pair`: `worker_session_defaults`, with a pin the hand-off's
+  checks refuse dropped before the open, and the Bot's own effort with it), with no retry
+  and no refusal of its own: a pin the harness refuses is left out at session start and
+  the turn runs on the default (`test_a_turn_whose_model_the_harness_refuses_still_answers`).
+  An Auto pin moves a KAS start onto `auto` before the first prompt when the session lists
+  it, as a hand-off's slot does. Once the session is held it must still carry that record and
   the Bot must still be the app's own, or the session is ended unused
   (`session_not_member`, `not_owned`).
 - *Nothing that starts other work, withheld at the spec.* The worker's spec is built per
@@ -18378,7 +18630,7 @@ turns failed review:
   start, resume, steer or wake other work switched off with their pre-approvals and
   `autoApprove` dropped (`APP_TURN_SWITCHED_OFF_CORE_TOOLS`: the sub-agent tools the
   conductor already excludes, `task_run`, `workflow_run`, `workflow_rerun_subtree`, the
-  monitor tools that wake the session later, `register_hook`). The session is no
+  monitor tools that wake the session later, `register_hook`, `webhook_connection`). The session is no
   conducting worker (only the Bot's thread opens one), so session control and its
   pre-approved dispatch verbs are never mounted, and KAS's own sub-agent tool is not
   mounted on it (`kas_engine_subagents.engine_subagents_on`). No tool call is refused by
@@ -18549,7 +18801,24 @@ folder. Four more `hostData` entries give it: `export.snapshot` is `snapshot()`,
 snapshot `kirocrew snapshot` builds with every default component but `app-data`, then always redacted by the snapshot format's own egress
 pass (`snapshot.redacted_bundle_copy`: credentials and exfiltration URLs through the
 tool-output redactor's shared pair and then the active credential policy (`snapshot_redact.for_app_policy`,
-`apps.app_redaction.redacted_for_app`), the signing key and salt dropped, and a file that cannot
+`apps.app_redaction.redacted_for_app`), the signing key and salt dropped. A file that cannot
+be shown clean, such as a picture, is left out of this copy and never sent unchecked: the
+answer counts the paths in `leftOut` (a folder that could not be read is one, for everything
+in it) and lists the first 200 in `leftOutNames` (an app's backup runs
+with nobody there to choose, and one picture would stop it for good, where the upload path
+refuses). A file past the pass's read limit is left out the same way,
+and so is one that the snapshot's build could not read (`lost_in_staging`). The archive's manifest names
+every one (`left_out_names`), and the copy is refused when it cannot. When the copy
+is left with no file of the memory component, the manifest does not declare `memory`, so a restore
+brings the rest; a Replace still stops when it would clear memory of this home
+(`without_memory`). A Replace from it would
+remove the live file at such a path and put nothing there, so it is refused before anything
+moves while the home still has one in a folder it replaces (`snapshot_left_out.why_not_replace`),
+with the `-wal` and `-journal` beside it, naming the first 12 (not a file that this Replace leaves alone or puts back); on a new computer there is none and it runs as from any bundle. A dry run gives the same answer. The dashboard's import takes no such copy
+(it is a tar archive). A file manager's own
+file (`.DS_Store`) stops nothing. Merge removes nothing, so it is never refused for this. A file or folder whose path holds
+a credential is not left out: it refuses the whole export as `redaction_failed`, the message giving each path with the credential masked
+(`snapshot_redact.CredentialInPath`). A database the snapshot exists to carry that cannot
 be shown clean refuses the whole export as `redaction_failed`, its message naming the files
 and no remedy: the upload's advice, `--components` and the backup directory's switch, is
 added only on the upload path, `_redacted_upload_copy`), whatever the operator's upload
@@ -19058,7 +19327,8 @@ the running scheduler's crons, the backend start and the new version's
 for its failure note) follow. A local-source app is
 taken down before its copy. After an update it applied, the loop sends the
 `app_reload` frame the Update route sends (§18) with `unattended: true`, so a tab
-leaves a page of the app it has mounted running and loads the new files the next
+leaves a page of the app it has mounted running, with a warning that it was
+updated, and loads the new files the next
 time it mounts the app, and calls `bot_chat_app_tools.after_app_change` as every update route does,
 so a Bot chat whose app tools the new version moved catches up on its next turn.
 Once it holds the lock,

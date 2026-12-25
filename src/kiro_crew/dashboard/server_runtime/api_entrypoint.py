@@ -38,12 +38,14 @@ if TYPE_CHECKING:
         _kick_config_watch,
         _kick_connections_warm_scavenge,
         _kick_display_verdicts,
+        _kick_driver_removal,
         _kick_kiro_cli_carry_over,
         _kick_local_decision_model,
         _kick_owner_only_sweep,
         _kick_pinned_order_load,
         _kick_session_search_index,
         _kick_workflow_initialization,
+        _load_notifications,
         _make_csrf_middleware,
         _make_deny_audit_middleware,
         _make_host_validation_middleware,
@@ -137,6 +139,8 @@ async def start_api_server(
         # position and every click on it was honoured, however stale.
         conversation_log=conversation_log,
         context_builder=context_builder,
+        # Off-loop: a file no trim has reached can be far past its cap.
+        notifications=await asyncio.to_thread(_load_notifications),
     )
     # Before the runner serves a request: a workflow start the model asks for reads it.
     state.gateway_approval_mode = gateway_approval_mode
@@ -542,6 +546,7 @@ async def start_api_server(
     _kick_local_decision_model(state)
     _kick_owner_only_sweep(state)
     _kick_display_verdicts(state)
+    _kick_driver_removal(state)
     _kick_kiro_cli_carry_over(state)
     # Parity with start_dashboard: a start with no engine for this pin installs it.
     from kiro_crew.agent_sdk import kas_bundle as _kas_bundle

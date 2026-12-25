@@ -384,6 +384,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A responsive steer needs a turn executing now; a reserved
                 # slot keeps the queue path.
                 ("responsive_chat.py", "_steer_ready"),
+                # A choice is open only while no turn runs: the send that asks has the
+                # slot reserved itself, so the reservation says nothing here.
+                ("chat_api/send_gates.py", "_wait_over_refusal"),
                 # A restored note hold is flushed only while no turn executes:
                 # the caller's own reservation must not hold the note back.
                 ("slot_buffers.py", "flush_restored_hold"),

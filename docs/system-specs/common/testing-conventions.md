@@ -3251,6 +3251,15 @@ tests; the classes below are what the rest was made of.
   tmux attach redirect test input into a developer's live pane. Tests whose subject IS login
   profile behavior replace `HOME` with their own temporary profile; the fixture detects that
   explicit handoff and preserves the real `bash -l` path for those tests only.
+  That path still reads the host's own `/etc/profile` first, so a test that asserts
+  nothing else runs or prints at the prompt drops, before its own lines run, the array
+  elements the host appended to `PROMPT_COMMAND`, and `PS0`, keeping element zero
+  (`HOST_PROMPT_OFF` in `test/test_terminal_bash_end_mark.py`). Recent systemd ships
+  `/etc/profile.d/80-systemd-osc-context.sh` (Ubuntu 26.04, the image of the
+  `kirocrew-linux-4-core` runners fork PRs run on): it turns `PROMPT_COMMAND` into an
+  array with a function that runs `$(...)` and prints OSC 3008, and it sets `PS0`. Nine
+  tests that assert "nothing else runs or prints" failed on every fork PR and passed on
+  the CodeBuild runners main runs on, whose image has no such hook.
 - **A PTY close that deadlocks on macOS: a hang is a lost run.** `_kill_session` closed
   the PTY's controller descriptor first, to unblock the reader's `os.read()`. True on Linux
   (the read returns EIO), false on macOS/BSD, where `close()` WAITS for the outstanding
@@ -6428,6 +6437,7 @@ and it refuses to run while a file under proof carries uncommitted edits.
 ```bash
 python3 src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/prove.py
 # 0 PROVEN · 20 NOT_PROVEN · 21 INCONCLUSIVE · 10 nothing to prove · 11 frontend tests · 30 baseline red
+# 2 environment: no pytest in this interpreter (use the checkout's .venv one), no git, a timeout
 # it also prints the `Proof:` line a fix PR pastes under `## Tests`
 # add --per-hunk to name the hunks no test catches
 ```

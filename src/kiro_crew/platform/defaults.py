@@ -404,6 +404,11 @@ class DefaultMcpToolingProvider:
     def launch_token_normalizer(self, token: str) -> str:
         return token
 
+    def mcp_call_meta(
+        self, server: str, session_key: str, command_args_hash: str, env_hash: str
+    ) -> Dict[str, Optional[str]]:
+        return {}
+
     def folder_free_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 
@@ -778,6 +783,10 @@ BUILTIN_REMOTE_PROVISIONER = RemoteProvisioner(
     kind=BUILTIN_PROVISIONER_ID,
     label="AWS EC2 in your own account",
     posix_only=True,
+    # Run Command and Session Manager port forwards (``cloud/ec2_pod_transport.py``).
+    pod_transport=("run", "forward"),
+    billed_to_owner=True,
+    short_label="EC2",
 )
 
 #: The id a launch request names as ``provider_id`` for the Fargate lane.
@@ -791,6 +800,8 @@ FARGATE_REMOTE_PROVISIONER = RemoteProvisioner(
     kind=FARGATE_PROVISIONER_ID,
     label="AWS Fargate in your own account",
     posix_only=True,
+    billed_to_owner=True,
+    short_label="Fargate",
 )
 
 #: The id a launch request names as ``provider_id`` for the Lambda MicroVM lane.
@@ -823,6 +834,8 @@ MICROVM_REMOTE_PROVISIONER = RemoteProvisioner(
     kind=MICROVM_PROVISIONER_ID,
     label="AWS Lambda MicroVM in your own account",
     posix_only=True,
+    billed_to_owner=True,
+    short_label="MicroVM",
     step_labels=(
         ("preflight", "Check the region and this lane's configuration"),
         ("provision", "Run the MicroVM and wait for the crew to enroll"),

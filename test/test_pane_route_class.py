@@ -68,6 +68,8 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/computer-use/desktop-agent/panel-input"),
         ("POST", "/api/computer-use/desktop-agent/addressed"),
         ("POST", "/api/computer-use/desktop-agent/opened"),
+        ("GET", "/api/computer-use/desktop-agent/voice-provider"),
+        ("PUT", "/api/computer-use/desktop-agent/voice-provider"),
         # A Bot's chat app token is set on the machine running the gateway only, as
         # every channel settings save is (handlers/bot_channels.py).
         ("PUT", "/api/members/{slug}/channels/{kind}"),
@@ -301,6 +303,7 @@ def test_the_deny_credential_set_names_the_minting_routes() -> None:
         ("GET", "/api/secrets"),
         ("POST", "/api/secrets"),
         ("POST", "/api/webhooks/tokens"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
         ("POST", "/api/shared-crew/ssm/invites"),
         ("POST", "/api/shared-crew/tailscale/credential"),
         ("POST", "/api/shared-crew/tailscale/invites"),

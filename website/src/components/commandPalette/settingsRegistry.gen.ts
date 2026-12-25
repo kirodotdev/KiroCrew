@@ -3286,18 +3286,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.webhooks",
-    "label": "Webhooks",
-    "labelKey": "pages.developer.featurePreviewsTab.webhooks",
-    "hint": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.which-judge-answers",
     "label": "Who decides whether to wake",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_judge_provider",
@@ -4130,6 +4118,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "New skill candidates awaiting your approval"
   },
   {
+    "id": "notifications.smart-notification",
+    "label": "Smart notification",
+    "labelKey": "pages.settings.notificationsPanel.smart_notification",
+    "description": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
+    "hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sources"
+    },
+    "configKey": "dashboard.smart_notification"
+  },
+  {
     "id": "notifications.sources",
     "params": {
       "sub": "sources"
@@ -4819,5 +4821,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "voice",
     "type": "select",
     "occurrence": 2
+  },
+  {
+    "id": "webhooks.accept-webhooks",
+    "label": "Accept webhooks",
+    "labelKey": "pages.settings.webhooksPanel.accept_webhooks",
+    "hint": "When off, every webhook is refused. Connections and tokens are kept.",
+    "tab": "webhooks",
+    "type": "toggle",
+    "occurrence": 1
   }
 ]

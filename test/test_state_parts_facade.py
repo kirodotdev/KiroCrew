@@ -234,8 +234,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, prompt: 'str', run_chat_coro: 'Callable[[DashboardState, "
-        "_ChatSlot, str], Coroutine[Any, Any, None]]', state: "
+        "(self, prompt: 'str', run_chat_coro: 'Callable[..., "
+        "Coroutine[Any, Any, None]]', state: "
         "'DashboardState', *, extra_meta: 'dict[str, Any] | None' = None, "
         "relay_meta: 'dict[str, Any] | None' = None, author: 'dict[str, Any] | None' = None, "
         "gateway_prompt_kind: 'str' = '', at_head: 'bool' = False, "
@@ -658,6 +658,8 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_refusal_recovery_depth": ("value", "0"),
     "_regenerate_target": ("value", "None"),
     "_rejection_reasons": ("value", "{}"),
+    "_deferred_approvals": ("value", "{}"),
+    "_late_answers": ("value", "{}"),
     "_responsive": ("value", "None"),
     "_resumed_count": ("value", "0"),
     "_revived_by": ("value", "''"),
@@ -761,7 +763,9 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_session_approvals": ("value", "set()"),
     "_turn_admission_reserved": ("value", "False"),
     "_turn_channel_narrowed": ("value", "False"),
+    "_turn_out_of_memory": ("value", "False"),
     "_turn_foreign_steered": ("value", "False"),
+    "_turn_steered": ("value", "False"),
     "_turn_mode_opener": ("value", "False"),
     "_others_wrote": ("value", "False"),
     "_wake_foreign_wrote": ("value", "False"),

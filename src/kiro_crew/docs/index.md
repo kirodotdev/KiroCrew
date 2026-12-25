@@ -70,7 +70,7 @@ around it.
 | [Backup & Restore](snapshot-and-restore.md) | Portable snapshot and restore of Kiro Crew state, for upgrades and machine migration |
 | [Knowledge Library](knowledge-library-how-it-works.md) | Semantic search over your own documents, folders, and generated artifacts |
 | [Web Deploy](deploy-web.md) | Publish artifacts to a public HTTPS URL on your own AWS (private S3 + CloudFront + OAC) |
-| [Inbound Webhooks](inbound-webhooks.md) | Let an external system trigger an agent turn over HTTP — named tokens, HMAC request signing, a reversible off switch, ephemeral sessions, `register_hook` resume context |
+| [Inbound Webhooks](inbound-webhooks.md) | Let a script, a job, a userscript or an app on this computer send a message to a chat or a Bot: recipes, error codes, limits, token rotation, and the older one-off runs |
 | [Feature Tips](feature-tips.md) | Occasional personalized tips above the composer pointing at features you have not used yet |
 | [Feature Videos](feature-videos.md) | Short recorded intro clips for features this install has not used yet, picked by a deterministic rule set |
 | [Follow-up Suggestions](followup-suggestions.md) | Agent-proposed next steps above the composer: start in a new chat (in a new git worktree when the project is a git repository), add to this session, or skip |
@@ -101,7 +101,7 @@ documented by their own in-panel help.
 | Messaging Channels | Per-channel setup and access control | [Channel capabilities](channel-capabilities.md) |
 | Browser | Which browser Kiro drives, how it connects, and the live view in chat | [Browser control](browser-control.md) |
 | Computer Use | Driving native desktop apps; off by default | [Computer use](computer-use.md) |
-| Webhooks | Inbound tokens and request signing — hidden unless you enable it under Feature Previews | [Inbound webhooks](inbound-webhooks.md) |
+| Webhooks | Connections: let a program on this computer send messages to a chat or a Bot | [Inbound webhooks](inbound-webhooks.md) |
 | Remote Crew | Additional gateways this dashboard can reach, and phone access | [Remote crew](remote-crew.md) |
 | Privacy | What leaves the host | [Snapshot and restore](snapshot-and-restore.md) |
 | Security | The sandbox, denied commands, and the audit log | [Blocked commands](blocked-commands.md) |

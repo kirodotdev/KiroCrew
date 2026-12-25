@@ -303,6 +303,34 @@ async def test_make_live_foreground_spawn_failure_keeps_advisory(monkeypatch, tm
 
 
 @pytest.mark.asyncio
+@_POSIX_ONLY
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("launcher", ["none", "works", "spawn fails"])
+async def test_make_live_beside_a_system_wide_gateway_never_names_its_restart(
+    monkeypatch, tmp_path, launcher, dry_run
+):
+    """``kirocrew restart`` would restart the system-wide service, so a second gateway
+    finishes the cutover through its own port or is refused with nothing staged."""
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    _stub_make_live(monkeypatch, wt, unit_status="no_user_unit", pointer_dir=tmp_path / "ptr")
+    identity = cutover_mod.gateway_identity
+    monkeypatch.setattr(identity, "restart_hits_another_gateway", lambda: True)
+    spawn = MagicMock(side_effect=OSError("refused") if launcher == "spawn fails" else None)
+    kc = None if launcher == "none" else str(_mk_kcbin(tmp_path))
+    fg, _ = _fg(tmp_path, launcher=kc, spawn=spawn)
+    monkeypatch.setattr(cutover_mod, "_foreground_backend", lambda: fg)
+
+    res = await cutover_mod.make_live(str(wt), dry_run=dry_run)
+
+    refused = launcher == "none" or (launcher == "spawn fails" and not dry_run)
+    assert (res["ok"], res.get("code")) == (not refused, "not_live_gateway" if refused else None)
+    assert "manual_restart" not in json.dumps(res)
+    staged = cutover_mod.live_target.read_target()
+    assert (staged is not None) is (launcher == "works" and not dry_run)
+    assert spawn.called is (launcher != "none" and not dry_run)
+
+
+@pytest.mark.asyncio
 async def test_make_live_foreground_unavailable_keeps_advisory(monkeypatch, tmp_path):
     """Eligible codes without a usable foreground gateway (no/ambiguous marker,
     unresolvable binary, confined backend, a service-launched gateway) keep the

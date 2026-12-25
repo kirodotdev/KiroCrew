@@ -41,8 +41,8 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_synthesis_recheck``, ``_synthesis_rechecks``,
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
 ``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
-``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_row``,
-``_turn_run_from_channel``,
+``_turn_channel_origin``, ``_turn_out_of_memory``, ``_turn_owner_sent``, ``_turn_retries``,
+``_turn_row``, ``_turn_run_from_channel``, ``_turn_steered``,
 ``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_queue_seen``, ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
@@ -463,12 +463,19 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the turn, a declined or requeued steer included (narrowing is the direction
     # that cannot be wrong); the turn resets it at its end and at the next start.
     self._turn_channel_narrowed = False
+    # Whether a webhook message opened the running turn, so nothing of it may reach
+    # memory (`external_turns`). Set at the turn's start, reset beside
+    # `_turn_channel_narrowed`.
+    self._turn_out_of_memory = False
     # Whether an app's text, or under the Shared Crew preview a teammate's, was
     # steered into the turn this slot runs (`steer_into_running_turn`): it then stops
     # following the chat's mode (`deny_override.turn_follows_chat_mode`). So does one
     # that reads the end of a Kiro Workflows run no mode answers for. Reset beside
     # `_turn_channel_narrowed`.
     self._turn_foreign_steered = False
+    # Whether any text at all was steered into it, the owner's included: a card's late
+    # answer then has no one asker (`approval_opener.opener_of`). Reset with it too.
+    self._turn_steered = False
     # Whether the running turn's opener lets it follow the chat's mode: its own YOLO,
     # and its deny-rule refusals (`deny_override.turn_opens_in_chat_mode`); set at the
     # turn's start, cleared with `_turn_owner_sent` at every exit.

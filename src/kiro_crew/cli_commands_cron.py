@@ -1297,7 +1297,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             sys.exit(1)
 
     elif action == "resume":
-        if svc.enable_job(args.job_id, enabled=True):
+        from kiro_crew.cron import CronTurnOnRefused
+
+        try:
+            resumed = svc.enable_job(args.job_id, enabled=True)
+        except CronTurnOnRefused as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+        if resumed:
             print(f"Resumed job: {args.job_id}")
         else:
             print(f"Job not found: {args.job_id}", file=sys.stderr)
@@ -1356,20 +1363,27 @@ def _cron_preview(args: argparse.Namespace) -> None:
     )
     from kiro_crew.sandbox import SandboxUnavailableError
 
-    # Resolve and validate script path (same validation as production cron runner:
-    # format, existence, sensitive path, containment under ~/.kiro/crew/crons/)
-    try:
-        script_path, func_name = resolve_script_path(args.script)
-    except (ValueError, FileNotFoundError, PermissionError, OSError, RuntimeError) as e:
+    def _refuse(message: str, resources: str) -> NoReturn:
         sel().log_api_access(
             caller="cli",
             operation="cron.preview",
             outcome="denied",
             source="cli",
-            resources=f"script={args.script} reason={type(e).__name__}",
+            resources=resources,
         )
-        print(f"Error: {e}", file=sys.stderr)
+        print(message, file=sys.stderr)
         sys.exit(1)
+
+    # Resolve and validate script path (same validation as production cron runner:
+    # format, existence, sensitive path, containment under ~/.kiro/crew/crons/)
+    try:
+        script_path, func_name = resolve_script_path(args.script)
+    except (ValueError, FileNotFoundError, PermissionError, OSError, RuntimeError) as e:
+        _refuse(f"Error: {e}", f"script={args.script} reason={type(e).__name__}")
+
+    # The script check every scheduled run makes, before any of the script runs.
+    if refusal := _vet_script_file(script_path):
+        _refuse(refusal, f"script={script_path}:{func_name} reason=script_check")
 
     # Set env vars before loading module so top-level code can see them
     for kv in args.env or []:

@@ -11,9 +11,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew.dashboard.agent_folders import announce_moved as announce_moved_agent_folders
 from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN, TURN_END_WIRE_CLS
+from kiro_crew.dashboard.external_turns import after_unsaved_turn
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
 from kiro_crew.dashboard.turn_end_event import announce_turn_end
+from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
@@ -59,6 +61,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _notify_turn_limit,
         _turn_full_reply_text,
         _turn_reply_segments,
     )
@@ -157,11 +160,14 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
         # resurfaced attributed to the USER. `inject` is the role every other
         # runner-authored continuation already uses, which is exactly what
         # SUBAGENT_SYNTHESIS_PREFIX's own docstring promises.
-        slot.append(
+        # It sums up what the batch reported, so it is kept out of memory when that was.
+        meta: dict[str, Any] = {"injectKind": "synthesis"}
+        unsaved = after_unsaved_turn(slot.messages)
+        row = slot.append(
             "inject",
             SUBAGENT_SYNTHESIS_PROMPT,
             "msg msg-inject",
-            meta={"injectKind": "synthesis"},
+            meta=with_out_of_memory(meta) if unsaved else meta,
         )
         state.push_slots_update()
         synthesis_task = spawn_guarded_turn(
@@ -180,6 +186,7 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
                 SUBAGENT_SYNTHESIS_PROMPT,
                 _synthetic_payload=True,
                 _turn_actor="subagent",
+                _current_message=row if unsaved else None,
             ),
         )
         try:
@@ -771,6 +778,7 @@ class _TurnExit:
 
     __slots__ = (
         "actor",
+        "bell_settled",
         "depth",
         "ended",
         "failed",
@@ -783,6 +791,7 @@ class _TurnExit:
         "reached_provider",
         "responsive_owner",
         "runner",
+        "session_key",
         "stop_reason",
         "turn_id",
         "turn_no",
@@ -793,6 +802,9 @@ class _TurnExit:
         # this turn's own recovery from a new turn (``_start_next_queued_turn``).
         self.actor = ""
         self.turn_id = ""
+        # The turn rang its own dead-turn note, or a person stopped it: its time
+        # limit rings none (``_notify_turn_limit``).
+        self.bell_settled = False
         self.depth = 0
         # How the turn ended (``turn_end_event.RESULTS``), for its
         # ``chat.turn.completed`` frame; None while it recorded none.
@@ -812,6 +824,8 @@ class _TurnExit:
         self.outcome: _TurnOutcome | None = None
         self.reached_provider = False
         self.responsive_owner: Any = None
+        # The slot's session as the turn started; a channel rebind moves the slot's own.
+        self.session_key = ""
         # The terminal event's stop reason; None while the turn reached none.
         self.stop_reason: str | None = None
         # The turn's crew-log turn number, set as its crew-log turn opens: the
@@ -954,8 +968,10 @@ async def _end_turn_tail(
         # with the turn; the next turn's provenance is its own opener's.
         # Outermost frame only: the depth-1 re-entry's exit is not the turn's end.
         slot._turn_channel_narrowed = False
+        slot._turn_out_of_memory = False
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
+        slot._turn_steered = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
         slot._turn_row = None
@@ -1076,6 +1092,7 @@ async def _end_turn_tail(
             result,
             replied=bool((_mate_report_text(turn_exit.outcome) or "").strip()),
         )
+    generation = getattr(slot, "_turn_generation", None)
     await _hand_off_queue(
         state,
         slot,
@@ -1084,6 +1101,9 @@ async def _end_turn_tail(
         predecessor_actor=turn_exit.actor,
         predecessor_turn_id=turn_exit.turn_id,
     )
+    # After the hand-off: a chat whose next turn started has not stopped.
+    if getattr(slot, "_turn_generation", None) == generation:
+        _notify_turn_limit(state, slot, turn_exit)
 
 
 def _hand_off_unstarted_turn(

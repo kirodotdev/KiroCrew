@@ -4094,7 +4094,7 @@ answer is not permission: a raised evaluation and a `Decision` without
 - **Transport shutdown is quiescent**: a client that fast-acks inbound work in background tasks cancels and awaits those tasks before closing their shared network session or returning from shutdown. `TeamsClient.close()` owns this ordering for Teams, `WeComClient.close()` for its turn tasks (which borrow the client's `aiohttp` session for the `response_url` fallback), `DiscordClient.close()` cancels and gathers `_handler_tasks` before closing its `ClientSession`, `LarkClient.close()` (Feishu) cancels its delivered turns and waits up to `_CLOSE_DRAIN_GRACE_S` for them before it shuts the executors replies are sent through (a reply already being sent is not cut by the cancel, since it is the turn's only one, and finishes if it completes within that grace), and `WhatsAppClient.close()` (the handle `registry.shutdown_tasks` closes on a gateway stop or a channel reload) cancels its `_handler_tasks` and waits up to `_DISCONNECT_DRAIN_GRACE_S` for them before it stops the SDK client (a reply already being sent is not cut by the cancel and finishes if it completes within that grace), then ends in `STATE_STOPPED`, which Settings reads as not connected and not failed, so a gateway teardown cannot leave a turn unwinding against an already-closed session, which surfaces to the user as a reply that silently stops mid-stream rather than as a shutdown.
 - **An at-least-once inbound callback is deduped before it drives a turn**: a protocol that documents redelivery (WeCom's `msgid`) needs a bounded suppression window, because a repeat costs a second provider round-trip and repeats every tool side effect. The window is consulted AFTER authorization so unauthorized traffic cannot evict genuine entries, and a frame with no id is never suppressed — no id is no evidence of a duplicate, and dropping it would lose a real message.
 - **A dropped outbound send is loud, never a return value**: `TeamsClient._post_activity` raises `TeamsSendError`. Every caller treats a return as proof of delivery — the renderer records the answer as sent, a proactive leg reports it delivered — so swallowing the failure is what makes the gateway claim a message the user never saw. Callers that genuinely tolerate failure (typing, an in-place edit, a command acknowledgement) catch it explicitly at their own call site, which is where the tolerance is a decision rather than a default.
-- **A self-authenticating external webhook is exempt from CSRF, method-scoped, and from nothing else**: the Bot Framework Connector sends no `Origin` and no `Referer`, and `check_origin` has no configuration that admits a no-Origin non-loopback POST, so without the exemption the route 403s before its own JWT gate can run. The exemption covers `POST` only, leaves `host_validation_middleware` untouched, and is sound precisely because the handler ignores cookies — the threat CSRF addresses does not exist on it. **The set holds exactly one path.** `/api/hooks/agent` shares the shape and has the separate token-auth bypass, but is NOT Origin-exempt: skipping the cookie gate and skipping the Origin check are two different grants, no reported failure named the second for that route, and a perimeter exemption is far harder to withdraw once a caller depends on it than to add later with its own cause. Adding a path to that set is a security review, not a copied line.
+- **A self-authenticating external webhook is exempt from CSRF, method-scoped, and from nothing else**: the Bot Framework Connector sends no `Origin` and no `Referer`, and `check_origin` has no configuration that admits a no-Origin non-loopback POST, so without the exemption the route 403s before its own JWT gate can run. The exemption covers `POST` only, leaves `host_validation_middleware` untouched, and is sound precisely because the handler ignores cookies — the threat CSRF addresses does not exist on it. **The set holds exactly one path.** `/api/hooks/agent` and `/api/hooks/send` share the shape and have the separate token-auth bypass, but are NOT Origin-exempt: skipping the cookie gate and skipping the Origin check are two different grants, no reported failure named the second for those routes, and a perimeter exemption is far harder to withdraw once a caller depends on it than to add later with its own cause. Adding a path to that set is a security review, not a copied line.
 - **Inbound token validation is never reordered behind body USE**: `on_activity` verifies the bearer token before the activity is acted on, and the replay-dedupe check runs AFTER the `serviceUrl` attestation so an unattested activity cannot consume a dedupe slot. The body IS read and JSON-parsed first, under a byte cap — that is what bounds it — so the guarantee is about dispatch, not about reading. A hardening step added ahead of the token check would make the perimeter the trust boundary instead of the signature.
 - **Channel identity is asserted POSITIVELY**: `activity.channelId` must equal `msteams`, never "not some other channel". An Azure Bot resource serves Web Chat (enabled by default) and can serve Direct Line off the SAME endpoint with the SAME credential, and on Direct Line the client composes the `from` object — so a negative test would hand a sender-chosen identity to `allowed_emails`, and would fail open on the next channel Microsoft adds.
 - **An approval widget carries a per-prompt nonce, minted from one place**: ACP request ids restart at 1 in every provider process, so a control left in a chat from a previous run names an id that is live again for a DIFFERENT tool. Slack, Discord, Telegram and Teams all mint through `messaging.renderer.new_approval_nonce`, compare through `messaging.renderer.nonce_eq` (the same module's bytes-safe constant-time compare, so a press carrying a non-ASCII character is a mismatch rather than a `TypeError` escaping before the caller's audit line), retire the nonce with the prompt, and fail CLOSED when none was armed. Three independent copies of that is how one ends up with a weaker token or none at all — which is the state Telegram shipped in. The session picker's nonce (`PickerRegistry.mint`) comes from the same function: a press on a stale list of sessions is the same hazard, so it is not a reason for a second generator.
@@ -6042,8 +6042,25 @@ buckets, as on WhatsApp. `is_guest` reads membership alone, never the open
 toggle, so a reload that closes admission while a guest's message is still
 being ingested cannot hand that message the operator posture. The guest's transcript rows carry `TOOLLESS_TURN_AGENT` as their agent, so
 the dashboard slot surfaced from them after a restart binds the guest key to the
-tool-less agent too. Two further gates run in `receive`, both before a turn
-is dispatched:
+tool-less agent too. So do WhatsApp's, whose operator chats name the agent the channel
+answers with. A transcript line with no agent leaves the slot the one its session key
+was built under (`link.session_key_agent`), whether the key is known when the slot is
+surfaced or a later pass finds it.
+
+Focusing a guest's tab starts no session. Any other start from the tab, such as a message the
+owner sends there, starts the session as the channel does (`guest_allocation_kwargs`: the
+tool-less agent, no crew, the session's own work directory), because the guest's next message
+runs on it and is refused on a session that runs another agent. The guest's next reply is also
+written from what that session holds, so the owner's message goes in on the minimal build,
+without what the owner keeps beside the chat: project, folder, board, persona, queued context,
+change-card results, checklist, hook output and what a declarative message hook adds
+(`turn_locals._guest_session`). The channel starts a guest's session with the text of the
+agent it answers with, which a start from the tab does not have, so the guest's next message
+then carries it (`mark_needs_reinjection`). A tab the owner moved to another agent runs that
+agent, and the channel refuses the guest on the live session. The owner's message goes in the
+same way there, because the guest's next turn can resume that session.
+
+Two further gates run in `receive`, both before a turn is dispatched:
 
 - **1:1 chats only.** Group traffic (`chattype` other than `single`) is refused
   and SEL-audited (`denied_group_chat`). A WeCom group is a shared disclosure
@@ -7794,8 +7811,9 @@ also passes an explicit `cwd`, the session's own work directory under the
 workspace root (`_toolless_turn_work_dir`), so the acquisition is a cold start
 there and never a warm-pool claim: a pooled process was spawned in the operator's
 project cwd, where a project-local spec of the same name would shadow the
-generated one. The spec is the enforcement, so it holds only where the spec is
-what the harness mounts:
+generated one. Both come from `_toolless_allocation_kwargs`, which a start from the
+session's dashboard tab passes too. The spec is the enforcement, so it holds only
+where the spec is what the harness mounts:
 `drive_turn` reads the provider's backend and refuses the turn unless
 `routing_for(backend)` is `Routing.AGENT_SPEC` (kiro, kas). A harness that reads
 no agent spec keeps its own native tools, and one a project has pre-approved

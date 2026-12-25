@@ -65,12 +65,18 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "list_chats", id: "listChats", spec_id: "get_v1_crew_chats", method: "GET", path: "/v1/crew/chats", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_chat", id: "createChat", spec_id: "post_v1_crew_chats", method: "POST", path: "/v1/crew/chats", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_chat", id: "updateChat", spec_id: "patch_v1_crew_chats_chat_id", method: "PATCH", path: "/v1/crew/chats/{chat_id}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "close_chat", id: "closeChat", spec_id: "post_v1_crew_chats_chat_id_close", method: "POST", path: "/v1/crew/chats/{chat_id}/close", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_chat_items", id: "listChatItems", spec_id: "get_v1_crew_chats_chat_id_items", method: "GET", path: "/v1/crew/chats/{chat_id}/items", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_chat_message", id: "createChatMessage", spec_id: "post_v1_crew_chats_chat_id_messages", method: "POST", path: "/v1/crew/chats/{chat_id}/messages", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "reopen_chat", id: "reopenChat", spec_id: "post_v1_crew_chats_chat_id_reopen", method: "POST", path: "/v1/crew/chats/{chat_id}/reopen", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "get_chat_stream", id: "getChatStream", spec_id: "get_v1_crew_chats_chat_id_stream", method: "GET", path: "/v1/crew/chats/{chat_id}/stream", tier: "public", phase: "1b", status: "available", stream_event: Some("ResponseStreamEvent") },
     Operation { name: "list_events", id: "listEvents", spec_id: "get_v1_crew_events", method: "GET", path: "/v1/crew/events", tier: "public", phase: "1a", status: "available", stream_event: Some("Event") },
     Operation { name: "run_github_command", id: "runGithubCommand", spec_id: "post_v1_crew_github_commands_command_id", method: "POST", path: "/v1/crew/github/commands/{command_id}", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "get_grant", id: "getGrant", spec_id: "get_v1_crew_grant", method: "GET", path: "/v1/crew/grant", tier: "public", phase: "1a", status: "available", stream_event: None },
+    Operation { name: "list_inbound_webhooks", id: "listInboundWebhooks", spec_id: "get_v1_crew_inbound_webhooks", method: "GET", path: "/v1/crew/inbound-webhooks", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_inbound_webhook", id: "createInboundWebhook", spec_id: "post_v1_crew_inbound_webhooks", method: "POST", path: "/v1/crew/inbound-webhooks", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "delete_inbound_webhook", id: "deleteInboundWebhook", spec_id: "delete_v1_crew_inbound_webhooks_webhook_id", method: "DELETE", path: "/v1/crew/inbound-webhooks/{webhook_id}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "rotate_inbound_webhook", id: "rotateInboundWebhook", spec_id: "post_v1_crew_inbound_webhooks_webhook_id_rotate", method: "POST", path: "/v1/crew/inbound-webhooks/{webhook_id}/rotate", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "get_info", id: "getInfo", spec_id: "get_v1_crew_info", method: "GET", path: "/v1/crew/info", tier: "public", phase: "1a", status: "available", stream_event: None },
     Operation { name: "search_knowledge", id: "searchKnowledge", spec_id: "post_v1_crew_knowledge_search", method: "POST", path: "/v1/crew/knowledge/search", tier: "public", phase: "2", status: "available", stream_event: None },
     Operation { name: "search_memory", id: "searchMemory", spec_id: "post_v1_crew_memory_recall", method: "POST", path: "/v1/crew/memory/recall", tier: "public", phase: "2", status: "available", stream_event: None },
@@ -942,6 +948,25 @@ pub async fn update_chat(crew: &Crew, chat_id: &str, body: &types::UpdateChatReq
     crew.send(call, expect).await?.json().await
 }
 
+/// The optional parameters of [`close_chat`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CloseChatParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Close one of the user's chats
+///
+/// `POST /v1/crew/chats/{chat_id}/close`.
+///
+/// Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner closes an open chat the way the dashboard's close button does. The conversation moves to the chat history. Nothing is deleted, and this API has no route that deletes a chat. (2) A turn that runs in the chat is cancelled, and its stream ends with response.incomplete and status cancelled. A cron job's run in the job's chat belongs to the scheduler and goes on: its stream ends with response.incomplete and status incomplete. (3) Closing a chat that manages workers, a Crew Mode conductor or a Bot's own chat, also closes the workers it still manages: closed_workers names them, and failed_workers those that stayed open. (4) Closing a closed chat is 200 with already_closed true. (5) The chat id stays the same for a reopen, also after a gateway restart: keep it, since no route lists the closed chats. (6) A chat that was never saved, such as one opened in the dashboard and never used, leaves no history: once closed, its id is 404 not_found. (7) 503 instance_unavailable: the close did not finish, and the message says whether the chat is still open; or the id was not found while not every saved chat could be read, and nothing changed. The request has no body.
+pub async fn close_chat(crew: &Crew, chat_id: &str, params: &CloseChatParams) -> Result<types::ChatClosed, Error> {
+    let mut call = Call::new("POST", "/v1/crew/chats/{chat_id}/close", vec![("chat_id", chat_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
 /// The optional parameters of [`list_chat_items`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListChatItemsParams {
@@ -990,6 +1015,25 @@ pub async fn create_chat_message(crew: &Crew, chat_id: &str, body: &types::ChatM
     if let Some(one) = &params.idempotency_key { call.headers.push(("Idempotency-Key", one.to_string())); }
     call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
     let expect = Expect::Json(&[202]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`reopen_chat`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReopenChatParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Open one of the user's closed chats again
+///
+/// `POST /v1/crew/chats/{chat_id}/reopen`.
+///
+/// Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner opens a closed chat again with its history, as the dashboard does from its older sessions. (2) The chat id is the one it had before the close. (3) Reopening an open chat is 200 with already_open true. (4) When the history is gone, the id is 404 not_found, the same answer as an id nobody made; no empty chat is made. (5) Workers that closed with a chat stay closed: each is reopened by its own id. (6) 503 instance_unavailable: the saved chat could not be read or opened, or the id was not found while not every saved chat could be read. A closed chat stays closed. The request has no body.
+pub async fn reopen_chat(crew: &Crew, chat_id: &str, params: &ReopenChatParams) -> Result<types::ChatReopened, Error> {
+    let mut call = Call::new("POST", "/v1/crew/chats/{chat_id}/reopen", vec![("chat_id", chat_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }
 
@@ -1091,6 +1135,90 @@ pub struct GetGrantParams {
 pub async fn get_grant(crew: &Crew, params: &GetGrantParams) -> Result<types::GrantSelf, Error> {
     let mut call = Call::new("GET", "/v1/crew/grant", vec![], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`list_inbound_webhooks`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListInboundWebhooksParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// List the owner's inbound webhooks
+///
+/// `GET /v1/crew/inbound-webhooks`.
+///
+/// Amendment, 2026-12-25, proposed: Lists the inbound webhooks of this Kiro Crew: each is a token that a program sends text with, and the one place the text goes to. For the machine owner only; no scope reaches it. The list holds the ones the owner made here or in the dashboard, the ones a chat made for itself and the ones an app made for its own chats and Bots (created_by). One whose expires_at has passed can still be in the list: its token is refused. It never holds a token or a signing secret. A webhook token that starts a run of its own instead of a message to one place is not listed. There are at most 100, so the answer is one page and has_more is false.
+pub async fn list_inbound_webhooks(crew: &Crew, params: &ListInboundWebhooksParams) -> Result<types::InboundWebhookList, Error> {
+    let mut call = Call::new("GET", "/v1/crew/inbound-webhooks", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_inbound_webhook`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateInboundWebhookParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+    pub idempotency_key: Option<String>,
+}
+
+/// Create an inbound webhook
+///
+/// `POST /v1/crew/inbound-webhooks`.
+///
+/// Amendment, 2026-12-25, proposed: Makes a token that sends text to one place: a chat, a Bot's own chat, or a new chat for each message. For the machine owner only; no scope reaches it. (1) The answer is the only one that holds the token and, with require_signature, the signing secret. Nothing returns them again; a lost token is replaced with the rotate. (2) A program sends with POST to the answer's url, the header Authorization: Bearer and the token, and a body that is the text itself or {"message": "..."}. That address is outside /v1 and takes no Crew API credential. Its caller can choose no agent, chat or model. (3) A message is one turn of the target chat, under the approval mode that chat has. While the chat runs a turn, the message waits for it to end; a message still waiting when the webhook is deleted, paused or expired is dropped. (4) The url is the address this request reached Kiro Crew at. A program on another computer can use it only when that address already reaches this Kiro Crew: this operation opens no port. (5) With an Idempotency-Key, a retry within 24 hours never makes a second webhook, but it does not return the secrets: it is 404 idempotency_result_gone. Find the webhook in the list and rotate it. When the gateway stops before the first request ends, a webhook can exist whose token nobody has, and a retry makes another; delete the first one.
+pub async fn create_inbound_webhook(crew: &Crew, body: &types::CreateInboundWebhookRequest, params: &CreateInboundWebhookParams) -> Result<types::InboundWebhookSecrets, Error> {
+    let mut call = Call::new("POST", "/v1/crew/inbound-webhooks", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.idempotency_key { call.headers.push(("Idempotency-Key", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[201]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`delete_inbound_webhook`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteInboundWebhookParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Delete an inbound webhook
+///
+/// `DELETE /v1/crew/inbound-webhooks/{webhook_id}`.
+///
+/// Amendment, 2026-12-25, proposed: Ends an inbound webhook: its token is refused from now on. The chats it sent to, and what it sent, stay. A second delete is 404 not_found. For the machine owner only; no scope reaches it.
+pub async fn delete_inbound_webhook(crew: &Crew, webhook_id: &str, params: &DeleteInboundWebhookParams) -> Result<types::Deleted, Error> {
+    let mut call = Call::new("DELETE", "/v1/crew/inbound-webhooks/{webhook_id}", vec![("webhook_id", webhook_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`rotate_inbound_webhook`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RotateInboundWebhookParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key.
+    pub idempotency_key: Option<String>,
+}
+
+/// Give an inbound webhook a new token
+///
+/// `POST /v1/crew/inbound-webhooks/{webhook_id}/rotate`.
+///
+/// Amendment, 2026-12-25, proposed: Replaces the token and, when the webhook has one, the signing secret. The id, the target and the settings stay. With overlap_seconds the previous token works beside the new one for that long, so a program can be moved without a refused message; without it the previous token is refused at once. One that has expired cannot be given a new token: that is 409 inbound_webhook_expired. The answer is the only one that holds the new secrets. With an Idempotency-Key, a retry within 24 hours changes nothing and is 404 idempotency_result_gone; rotate again with a new key when the answer was lost. For the machine owner only; no scope reaches it.
+pub async fn rotate_inbound_webhook(crew: &Crew, webhook_id: &str, body: &types::RotateInboundWebhookRequest, params: &RotateInboundWebhookParams) -> Result<types::InboundWebhookSecrets, Error> {
+    let mut call = Call::new("POST", "/v1/crew/inbound-webhooks/{webhook_id}/rotate", vec![("webhook_id", webhook_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.idempotency_key { call.headers.push(("Idempotency-Key", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
     let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }

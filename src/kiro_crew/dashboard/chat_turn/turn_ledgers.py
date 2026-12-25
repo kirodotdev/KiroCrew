@@ -7,6 +7,8 @@ import inspect
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import deferred_approvals
+from kiro_crew.dashboard.approval_opener import opener_it_had, opener_of_retry
 from kiro_crew.dashboard.chat_delivery import (
     EXPANSIONS_OFF_META_KEY,
     MIRROR_REPLY_ONLY_META_KEY,
@@ -30,6 +32,7 @@ from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_T
 from kiro_crew.dashboard.slot_queue_repository import (
     PROMPT_HOOKS_RAN_META,
     RECOVERY_SENDER_KEY,
+    stamp_approval_opener,
     stamp_live_sender,
     stamp_source_channels,
 )
@@ -292,6 +295,15 @@ def _queue_recovery(
         from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 
         _recovery_meta[CARD_ORIGIN_META_KEY] = True
+    # And it is the same person's: charged to them, and its cards name them. An author read
+    # back from disk is nobody's word, so a restored turn's retry names none.
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
+
+    _asked_by = ((_current_replay_message or {}).get("meta") or {}).get(MESSAGE_AUTHOR_META_KEY)
+    if turn._turn_provenance_restored:
+        _recovery_meta.pop(MESSAGE_AUTHOR_META_KEY, None)
+    elif isinstance(_asked_by, dict):
+        _recovery_meta[MESSAGE_AUTHOR_META_KEY] = dict(_asked_by)
     # A retry follows no mode when the turn it repeats followed none. Said either way:
     # a crew's steer takes the owner mark off this entry, and its text is still the crew's.
     _recovery_meta[OUTSIDE_TEXT_META_KEY] = not turn_follows_chat_mode(slot)
@@ -366,6 +378,8 @@ def _queue_recovery(
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
     # And a retry of the creator's send is still the creator's.
     stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
+    # And a late approval of this turn's call is its retry's to use.
+    stamp_approval_opener(slot, _recovery_qid, opener_of_retry(slot, turn))
     if _restamp:
         for _entry in slot._queue:
             if _entry.get("id") == _recovery_qid:
@@ -524,7 +538,11 @@ def _wt_maybe_cadence(turn) -> None:
 
 
 def _wt_note_approved(turn, event) -> None:  # noqa: ANN001 -- ACP event union
-    """Count one approved coding call without retaining its id."""
+    """Count one approved coding call without retaining its id, and spend the answer a
+    person gave this call after an earlier turn went on without it."""
+    slot = turn.slot
+    if getattr(slot, "_deferred_approvals", None) or getattr(slot, "_late_answers", None):
+        deferred_approvals.note_call_approved(slot, event, opener_it_had(slot, turn))
     if turn._wt_deciding_coding:
         turn._wt_coded_this_turn = True
         _wt_maybe_cadence(turn)

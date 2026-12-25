@@ -3,7 +3,6 @@ import { Activity, Goal, Radar, RotateCw, Square, Trash2, X } from 'lucide-react
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError, type MonitorWrite } from '../api/client'
 import {
-  activeMonitorKinds,
   deriveAutomationStatus,
   isBuiltInPullRequestMonitorKind,
   MONITOR_STATUS_KEYS,
@@ -58,7 +57,10 @@ type EditorState = {
   sourceId: string | null
 }
 
-type FormErrors = Partial<Record<keyof Draft | 'request', string>>
+/** `targetRequest` is the backend's refusal of the link itself, kept apart from
+ * `target` (the browser's own check) so a failed submission is announced as a
+ * blocking ErrorNotice beside the field rather than as a polite field hint. */
+type FormErrors = Partial<Record<keyof Draft | 'request' | 'targetRequest', string>>
 
 type Mutation = ({ captured: AutomationRecord | null; slotKey: string; editorKey: string } & (
   | { action: 'create'; payload: Parameters<typeof api.monitorCreate>[0] }
@@ -68,10 +70,11 @@ type Mutation = ({ captured: AutomationRecord | null; slotKey: string; editorKey
   | { action: 'restart'; id: string }
 ))
 
-function monitorRequestError(failure: unknown): string {
-  if (!(failure instanceof ApiError) || failure.status !== 400) {
-    return i18nT('components.sessionAutomationPopover.request_failed')
-  }
+/** A backend refusal of the link itself on a create or update is shown under
+ * the link field; any other failure is shown at the bottom of the form. */
+function monitorRequestError(failure: unknown, action: Mutation['action']): FormErrors {
+  const requestFailed = { request: i18nT('components.sessionAutomationPopover.request_failed') }
+  if (!(failure instanceof ApiError) || failure.status !== 400) return requestFailed
   let code = ''
   try {
     const body = JSON.parse(failure.body) as unknown
@@ -80,15 +83,18 @@ function monitorRequestError(failure: unknown): string {
       code = typeof rawCode === 'string' ? rawCode : ''
     }
   } catch {
-    return i18nT('components.sessionAutomationPopover.request_failed')
+    return requestFailed
   }
   if (code === 'gitlab_host_not_allowed') {
-    return i18nT('components.sessionAutomationPopover.gitlab_host_not_allowed')
+    return { request: i18nT('components.sessionAutomationPopover.gitlab_host_not_allowed') }
   }
   if (code === 'invalid_pull_request_url') {
-    return i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
+    const message = i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
+    // Only a create or update sends a link; the link field is not shown for
+    // the other actions, so their refusal stays at the bottom.
+    return action === 'create' || action === 'update' ? { targetRequest: message } : { request: message }
   }
-  return i18nT('components.sessionAutomationPopover.request_failed')
+  return requestFailed
 }
 
 const defaults = (): Draft => ({
@@ -165,6 +171,18 @@ function armedNow(current: AutomationRecord | null, pressed: AutoNudgeLoop, nowT
   if (!current.active) return null
   if (current.lastFireAt > (pressed.last_fire_ts || 0)) return null
   return { ...current, nextDueAt: nowTs }
+}
+
+/** An https URL with a host and no credentials: the only shape the backend lets
+ * any monitored kind, built-in or contributed, claim. Anything else is refused
+ * here without a request. */
+function isHttpsUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password
+  } catch {
+    return false
+  }
 }
 
 function boundedInteger(
@@ -285,9 +303,13 @@ export default function SessionAutomationPopover({
   }
   /* Both read-failure notices sit behind the request error: a failed save is
      what the reader must act on first, and stacking a read alert under it puts
-     two unrelated errors in front of them at once. */
-  const ceilingFailed = !errors.request && liveCeiling.isError
-  const snapshotNoticeDue = !errors.request && snapshotFailed
+     two unrelated errors in front of them at once. A refused link counts only
+     while its field is shown: a monitor that stops keeps its id, so the editor
+     keeps the refusal, but the terminal view has no field to show or clear it. */
+  const targetRequestShown = !!errors.targetRequest && !monitor?.terminal
+  const requestFailed = !!errors.request || targetRequestShown
+  const ceilingFailed = !requestFailed && liveCeiling.isError
+  const snapshotNoticeDue = !requestFailed && snapshotFailed
 
   useEffect(() => {
     if (!open) return
@@ -369,9 +391,7 @@ export default function SessionAutomationPopover({
     onError: (failure, request) => {
       setErrorsByEditor(current => ({
         ...current,
-        [request.editorKey]: {
-          request: monitorRequestError(failure),
-        },
+        [request.editorKey]: monitorRequestError(failure, request.action),
       }))
     },
   })
@@ -409,10 +429,12 @@ export default function SessionAutomationPopover({
     }))
     setErrorsByEditor(current => {
       const slotErrors = current[editorKey] ?? {}
-      if (!slotErrors[field] && !slotErrors.request) return current
+      const clearsTargetRequest = field === 'target' && !!slotErrors.targetRequest
+      if (!slotErrors[field] && !slotErrors.request && !clearsTargetRequest) return current
       const next = { ...slotErrors }
       delete next[field]
       delete next.request
+      if (field === 'target') delete next.targetRequest
       return { ...current, [editorKey]: next }
     })
   }
@@ -438,9 +460,11 @@ export default function SessionAutomationPopover({
     // Only the built-in kinds have a client-side parser. A contributed kind's
     // target is sent trimmed for the backend's kind-specific validation and a
     // refusal is surfaced through the mutation's error path: when editing a
-    // contributed-kind monitor (`api_monitor_update`), and when creating from a
-    // URL no built-in parser accepts while an edition contributed a kind, which
-    // goes out with no `kind` for `api_monitor_create` to infer.
+    // contributed-kind monitor (`api_monitor_update`), and when creating from an
+    // https URL no built-in parser accepts, which goes out with no `kind` for
+    // `api_monitor_create` to infer. That create path does not wait for the
+    // runtime kind list: the backend tries every registered parser and refuses
+    // a URL none accepts, so a missing or late contract cannot block it.
     const editingContributedKind = !!editedMonitor
       && !isBuiltInPullRequestMonitorKind(editedMonitor.monitorKind)
     if (validates('target') && !draft.target.trim()) {
@@ -450,7 +474,7 @@ export default function SessionAutomationPopover({
       ? null
       : normalizePullRequestMonitorTarget(draft.target.trim())
     const creatingContributedKind = !editedMonitor && !normalizedTarget
-      && [...activeMonitorKinds()].some(kind => !isBuiltInPullRequestMonitorKind(kind))
+      && isHttpsUrl(draft.target.trim())
     if (!editingContributedKind && !creatingContributedKind) {
       if (validates('target') && draft.target.trim() && !normalizedTarget) {
         nextErrors.target = i18nT('components.sessionAutomationPopover.invalid_pull_request_url')
@@ -742,13 +766,23 @@ export default function SessionAutomationPopover({
                 onChange={event => updateDraft('target', event.target.value)}
                 placeholder={i18nT('components.sessionAutomationPopover.pull_request_url_placeholder')}
                 aria-labelledby={`${id}-target-label`}
-                aria-invalid={!!errors.target}
-                aria-describedby={`${id}-target-help${errors.target ? ` ${id}-target-error` : ''}`}
+                aria-invalid={!!errors.target || !!errors.targetRequest}
+                aria-describedby={[
+                  `${id}-target-help`,
+                  errors.target ? `${id}-target-error` : '',
+                  errors.targetRequest ? `${id}-target-request-error` : '',
+                ].filter(Boolean).join(' ')}
               />
               <p id={`${id}-target-help`} className="text-[11px] text-muted">
                 {i18nT('components.sessionAutomationPopover.supported_source_providers')}
               </p>
               <FieldError id={`${id}-target-error`} message={errors.target} />
+              {/* No hand-off: navigating away would discard the unsaved monitor draft. */}
+              <ErrorNotice
+                id={`${id}-target-request-error`}
+                message={errors.targetRequest}
+                testId="monitor-target-request-error"
+              />
             </div>
             <div className="grid grid-cols-1 min-[390px]:grid-cols-2 gap-3">
               <div className={fieldClass}>
@@ -876,7 +910,7 @@ export default function SessionAutomationPopover({
         ) : null}
 
         {/* No hand-off: navigating away would discard the unsaved monitor draft. */}
-        <ErrorNotice message={errors.request} className="mt-3" />
+        <ErrorNotice message={errors.request} className="mt-3" testId="monitor-request-error" />
         {ceilingFailed || snapshotNoticeDue ? (
           <div className="mt-3 space-y-2">
             {/* ONE notice for the two reads that can fail together. The snapshot

@@ -385,6 +385,8 @@ class DashboardState:
         task_runner: TaskRunner | None = None,
         slack_client: Any = None,
         owner_id: str = "",
+        # The stored notes, loaded off the loop by a caller on one; None reads them here.
+        notifications: list[dict[str, Any]] | None = None,
     ):
         self.sessions = sessions
         # ``/api/session-keepalive`` looks a session up in this registry, so the
@@ -664,7 +666,9 @@ class DashboardState:
         # Per-instance (see the class-level frozenset baseline for why).
         self.unrestored_slot_keys: set[str] = set()
         self.deferred_member_slot_keys: set[str] = set()
-        self._notification_log: list[dict[str, Any]] = _load_notifications()
+        self._notification_log: list[dict[str, Any]] = (
+            _load_notifications() if notifications is None else notifications
+        )
         self._notification_coordinator = _new_notification_coordinator(
             web_push_fanout=lambda note: self._fan_out_web_push(note)
         )
@@ -744,6 +748,7 @@ class DashboardState:
                 "Reset it from the dashboard to continue.",
                 meta={"session_key": session_key, "surface": surface},
                 i18n={"id": "turn_limit", "params": {"surface": surface}},
+                waits_on_person=True,
             )
         )
         # A pinned-memory send runs on a prompt-build thread; its notices go through
@@ -1122,6 +1127,7 @@ class DashboardState:
         except Exception:
             logger.debug("eventlog attach_broadcast failed", exc_info=True)
         # Runtime services share the gateway's policy, never a model-supplied mode.
+        from kiro_crew.dashboard.external_turns import spawned_memory_mode
         from kiro_crew.dashboard.handlers._shared import (
             live_session_memory_mode,
             require_live_session_memory_mode,
@@ -1129,8 +1135,8 @@ class DashboardState:
         )
 
         if self.subagents is not None:
-            self.subagents._memory_mode_for_session = lambda key: require_live_session_memory_mode(
-                self, key
+            self.subagents._memory_mode_for_session = lambda key: spawned_memory_mode(
+                self, key, require_live_session_memory_mode(self, key)
             )
             # The spawn gate resolves a parent's project-scope agent spec in the
             # directory that parent's kiro-cli runs in.
@@ -1155,6 +1161,9 @@ class DashboardState:
         if self.context_builder is not None:
             self.context_builder.live_memory_mode_for_session = (
                 lambda key: live_session_memory_mode(self, key)
+            )
+            self.context_builder.child_memory_mode_for_session = lambda key: spawned_memory_mode(
+                self, key, live_session_memory_mode(self, key)
             )
             self.context_builder.memory_mode_for_session = lambda key: resolve_session_memory_mode(
                 self, key
@@ -1264,6 +1273,7 @@ class DashboardState:
                     warning,
                     url="/knowledge",
                     i18n={"id": "knowledge_reset", "params": {"file": kept_as}},
+                    waits_on_person=True,  # it stays empty until they add the sources again
                 )
         return self._knowledge_store
 
@@ -1380,6 +1390,7 @@ class DashboardState:
     resolve_approval = _dashboard_services.resolve_approval
     resolve_slot_approval = _dashboard_services.resolve_slot_approval
     _redact_questions = _dashboard_services._redact_questions
+    _redact_brief = _dashboard_services._redact_brief
     post_question_card = _dashboard_services.post_question_card
     mark_question_pending = _dashboard_services.mark_question_pending
     clear_question_pending = _dashboard_services.clear_question_pending

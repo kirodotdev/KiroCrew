@@ -205,7 +205,6 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
     "visual_refresh",
-    "webhooks",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
     # dashboard_save (schema, tool and save route) and the guide agents read.
     "widgets",
@@ -1365,6 +1364,16 @@ class DashboardConfig:
             "Minutes a crewmate thread or Crew Mode chat must be off screen before "
             'coming back to it posts a "Since you left" brief (30-1440). Takes '
             "effect on the next return; no restart.",
+        ),
+    )
+    smart_notification: bool = field(
+        default=False,
+        metadata=_meta(
+            "Smart notification",
+            "When it is on, notifications that need nothing from you are no longer "
+            "shown, make no sound, banner or push and are not forwarded to a chat app; "
+            "the bell lists what waits on you and you answer it there. They are still stored, so "
+            "turning it off shows them again. Read at each delivery; no restart.",
         ),
     )
     show_unread_dot: bool = field(

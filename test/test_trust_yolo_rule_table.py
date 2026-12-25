@@ -53,6 +53,7 @@ from kiro_crew.aws_vend import access
 from kiro_crew.aws_vend import state as aws_state
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import session_approvals
+from kiro_crew.dashboard.approval_opener import OpenerMarks
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_runner import AGENT_STARTED_ACTOR
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
@@ -160,6 +161,18 @@ OWNER_CHAT = Kind("owner_chat", _TYPED)
 TERMINAL_RUN = Kind(
     "terminal_run", {"_turn_actor": "gateway", "_synthetic_payload": True, "_text_injected": True}
 )
+#: A late answer to an approval card (``chat_turn/approval_defer._pass_on_answer``).
+APPROVAL_ANSWERED = Kind("approval_answered", {"_synthetic_payload": True, "_text_injected": True})
+#: A program's message on a webhook connection (``session_deliver.webhook``, drained by
+#: ``chat_turn/queue_drain.py``).
+WEBHOOK_MESSAGE = Kind("webhook_message", {"_turn_actor": "resource", "_synthetic_payload": True})
+
+
+def answered(**marks: Any) -> dict[str, Any]:
+    """The same, for the card of a turn that is not the chat's own: its marks go on."""
+    return {**APPROVAL_ANSWERED.opener, **OpenerMarks("made-up", **marks).run_kwargs()}
+
+
 KINDS = (
     OWNER_CHAT,
     Kind("owner_chat_mirrored_to_slack", _TYPED, slack_mirrored=True),
@@ -178,6 +191,9 @@ KINDS = (
     Kind("cron_delivery", {"_turn_actor": "cron"}),
     TERMINAL_RUN,
     Kind("owner_program_wake", _PROGRAM_WAKE, key="member-alice"),
+    APPROVAL_ANSWERED,
+    Kind("approval_answered_of_the_owners_marked_turn", answered(user=True, owner=True)),
+    WEBHOOK_MESSAGE,
 )
 
 #: The mode of a chat on neither.
@@ -396,6 +412,16 @@ async def test_an_ordinary_call_and_a_browser_script_ask_nobody(chat_of, kind, m
     assert browser and all(browser)
     # The gateway read the turn as a job's wake exactly where the kind is one.
     assert wakes == [kind.job_wake]
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_message_on_an_apps_connection_takes_neither_mode(chat_of, mode):
+    """The card mark its queue entry carries (``session_deliver.webhook(untrusted=True)``)."""
+    chat = chat_of(WEBHOOK_MESSAGE, mode)
+    await chat.turn(_edit(1), _card_origin=True)
+    assert list(chat.cards) == ["req-1"]
+    assert chat.approved == []
 
 
 @pytest.mark.asyncio

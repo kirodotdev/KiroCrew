@@ -33,8 +33,11 @@ class _State:
         self.crons = None
         self.notes: list[tuple[str, str, dict]] = []
 
-    def notify(self, kind, title, body, *, meta=None, url=None, actions=None, channel=None):
-        self.notes.append((title, channel, {"body": body, "meta": meta, "actions": actions}))
+    def notify(
+        self, kind, title, body, *, meta=None, url=None, actions=None, channel=None, waits_on_person
+    ):
+        extra = {"body": body, "meta": meta, "actions": actions, "waits": waits_on_person}
+        self.notes.append((title, channel, extra))
 
 
 @pytest.fixture()

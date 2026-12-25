@@ -3866,32 +3866,28 @@
       "id": "settings-webhooks",
       "feature": "webhooks",
       "title": "Settings › Webhooks",
-      "user_story": "As an integrator, I want inbound webhook tokens and contexts, so that external systems can wake an agent.",
+      "user_story": "As an integrator, I want to connect another program to a chat, a Bot or a new chat, so that its messages reach my agent.",
       "start_url": "/settings/webhooks",
-      "entry_path": "Settings → Webhooks (preview flag + hiddenFromNav)",
+      "entry_path": "Settings → Webhooks (hiddenFromNav)",
       "preconditions": {
         "seed": "minimal",
         "members": [],
-        "feature_flags": [
-          "mc-preview-webhooks"
-        ],
-        "notes": "Surface has previewFlag PREVIEW_WEBHOOKS and hiddenFromNav; SettingsPage filters the tab; WebhooksPanel.tsx is the tab body. | Tab hidden unless PREVIEW_WEBHOOKS flag is on; badges on/no-tokens/switched-off/unknown."
+        "feature_flags": [],
+        "notes": "WebhooksPanel.tsx is the tab body: one switch, the connections with New connection, Rotate, Pause and Delete, and recent calls. Tokens without a target show only on /webhooks (Advanced)."
       },
       "runnable": "nightly",
       "estimated_steps": 4,
-      "rationale": "Token create and test POST are local; preview flag must be set in localStorage first.",
+      "rationale": "Connection create and test POST are local.",
       "source": [
         "docs/feature-map/README.md",
         "website/src/surfaces/builtins.tsx",
-        "website/src/utils/previewFlags.ts",
         "website/src/pages/SettingsPage.tsx",
         "website/src/pages/settings/WebhooksPanel.tsx",
-        "website/src/pages/settings/FeaturePreviewsSection.tsx"
+        "website/src/pages/webhooks/ConnectionDialogs.tsx"
       ],
       "priority": "P2",
       "merged_from": [
         "settings-webhooks",
-        "settings-webhooks-tab-preview-gated",
         "settings-webhooks-panel-summary"
       ],
       "component": "website/src/pages/settings/WebhooksPanel.tsx"
@@ -3902,21 +3898,18 @@
       "title": "Webhooks (full page)",
       "user_story": "As an integrator, I want inbound webhook tokens, contexts and run history on one page, so that I can debug callbacks.",
       "start_url": "/webhooks",
-      "entry_path": "Type /webhooks (preview-gated)",
+      "entry_path": "Settings > Webhooks > Advanced, or type /webhooks",
       "preconditions": {
         "seed": "minimal",
         "members": [],
-        "feature_flags": [
-          "mc-preview-webhooks"
-        ],
+        "feature_flags": [],
         "notes": "Route always registered; full-height shell (needsFixedHeight); tab keys 'sources' and 'activity'."
       },
       "runnable": "nightly",
       "estimated_steps": 4,
-      "rationale": "Local token lifecycle and a test POST; preview flag set via localStorage.",
+      "rationale": "Local token lifecycle and a test POST.",
       "source": [
         "docs/feature-map/README.md",
-        "website/src/utils/previewFlags.ts",
         "website/src/App.tsx",
         "website/src/pages/WebhooksPage.tsx",
         "website/src/pages/webhooks/requestExamples.ts"
@@ -5548,7 +5541,7 @@
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "Webhooks tab only with mc-preview-webhooks=1; Remote Crew tab hidden in embedded pane; About gets a dot when an update is available."
+        "notes": "Remote Crew tab hidden in embedded pane; About gets a dot when an update is available."
       },
       "runnable": "smoke",
       "estimated_steps": 3,
@@ -5841,15 +5834,15 @@
     {
       "id": "settings-developer-feature-previews",
       "feature": "settings",
-      "title": "Toggle feature previews (Crew Members, Chat on a crew, Webhooks)",
+      "title": "Toggle feature previews (Chat on a crew, Session environments)",
       "user_story": "As an early adopter, I want to turn on a feature preview in Settings > Developer, so that unfinished surfaces appear in the dashboard.",
       "start_url": "/settings/developer",
-      "entry_path": "Settings > Developer > Feature Previews > toggle Crew Members / Chat on a crew / Webhooks",
+      "entry_path": "Settings > Developer > Feature Previews > toggle Chat on a crew / Session environments",
       "preconditions": {
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "Per-device flags; Webhooks flag reveals the Settings > Webhooks tab without reload."
+        "notes": "Per-device flags; the Session environments flag reveals its Settings tab without reload."
       },
       "runnable": "nightly",
       "estimated_steps": 4,

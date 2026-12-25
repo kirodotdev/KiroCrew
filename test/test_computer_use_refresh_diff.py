@@ -179,7 +179,7 @@ class TestAWholeTreeSaysItReplacesTheLastOne:
     def test_a_backend_that_does_not_declare_it_sends_the_whole_tree_with_no_such_line(
         self, rd: ModuleType, notes: FakeComputerUseBackend
     ):
-        """The Linux drivers and the downloaded driver, whatever the key says."""
+        """The Linux driver, whatever the key says."""
         notes.diffs_refresh = False
         _whole(rd, _refreshed(_type("hello")))
         assert (

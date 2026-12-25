@@ -1211,6 +1211,8 @@ custom-rules:
       - "src/kiro_crew/dashboard/chat_turn/grant_override.py"
       - "src/kiro_crew/dashboard/chat_turn/override_card.py"
       - "src/kiro_crew/dashboard/chat_turn/permission_prompt.py"
+      - "src/kiro_crew/dashboard/chat_turn/approval_defer.py"
+      - "src/kiro_crew/dashboard/deferred_approvals.py"
       - "src/kiro_crew/dashboard/chat_turn/elicitation_prompt.py"
       - "src/kiro_crew/dashboard/chat_turn/tool_approval.py"
       - "src/kiro_crew/dashboard/deny_override.py"
@@ -1288,7 +1290,12 @@ custom-rules:
 
       Still findings (flag these as usual; they are defects, not limits):
       - A grant that reaches a caller the decision does not name: a Shared
-        Crew teammate's turn, a turn a Dashboard card's reply, an app or an
+        Crew teammate's turn (except that, while Shared Crew roles are off, an
+        admitted Shared Crew teammate's turn in a session counts as the
+        owner's turn; a session is a plain dashboard chat or a conductor chat,
+        never a Bot's chat), by
+        docs/decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md,
+        a turn a Dashboard card's reply, an app or an
         untrusted channel sender opened (`_card_origin`), a sub-agent such a
         turn started, or an app-bound slot. One exception, by
         docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md:

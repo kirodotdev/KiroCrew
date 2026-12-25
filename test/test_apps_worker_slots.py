@@ -515,14 +515,20 @@ def _real_state(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("key", ["chat-1", "dashboard:chat-1", "dashboard_chat-1"])
+@pytest.mark.parametrize(
+    ("key", "origin"),
+    [
+        ("chat-1", "user"),
+        ("dashboard:chat-1", "user"),
+        ("dashboard_chat-1", "user"),
+        ("chat-1", "webhook"),
+    ],
+)
 async def test_a_person_slot_is_not_adopted_under_any_spelling_of_its_key(
-    _env, monkeypatch, tmp_path, key
+    _env, monkeypatch, tmp_path, key, origin
 ):
-    from kiro_crew.dashboard.state import SlotOrigin
-
     state = _real_state(monkeypatch, tmp_path)
-    slot = state.get_or_create_slot(name="chat-1", origin=SlotOrigin.USER)
+    slot = state.get_or_create_slot(name="chat-1", origin=origin)
     slot.project = "/home/me/repo"
     with pytest.raises(ValueError, match="an app may only adopt slots it created"):
         await acquire_worker_slot(state, "demo", key, project="/tmp/x", trust=True)

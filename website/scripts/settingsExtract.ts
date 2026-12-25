@@ -160,6 +160,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // a Linux gateway with no desktop session; a search for it opens the Computer Use tab.
   'ComputerUseSetupStatus.tsx': 'computer-use',
   'InstancesPanel.tsx': 'instances',
+  'WebhooksPanel.tsx': 'webhooks',
   'SecurityPanel.tsx': 'security',
   // SecurityPanel.tsx's section owners, mapped with it to the Security tab.
   'SecurityPanelPosture.tsx': 'security',
@@ -381,6 +382,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'NotificationsPushSection.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
   // The Do not disturb select NotificationsPanel's Desktop alerts page mounts.
   'NotificationsDndRow.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
+  // The Smart notification switch at the top of NotificationsPanel's Sources page.
+  'SmartNotificationSetting.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The per-channel "Deliver to" route NotificationsPanel's Sources page mounts on
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.

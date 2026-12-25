@@ -35,6 +35,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk import held_job_notices
 from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,10 @@ SETTING_KEY = "universalBackgroundTool"
 
 #: ``agentInitiatedReason`` values KAS puts on the chunks of a turn it started.
 REASON_JOB_END_WAKE = "job-end-wake"
+#: A check-in's row names its job only in its id, ``notify-job-<job id>-check-in-<n>``
+#: (KAS 0.66.179 sends it no ``jobId``).
+_NOTE_PREFIX = "notify-job-"
+_CHECK_IN_INFIX = "-check-in-"
 #: Kiro Crew's own names for the reason (the wake row's ``meta.origin.reason``).
 ORIGIN_JOB_END = "job_end"
 ORIGIN_CHECK_IN = "check_in"
@@ -318,11 +323,18 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             if reason is not None:
                 bt.STORE.note_wake_reason(session_id, reason)
             return False
+        read = _read_notice(update)
+        if read is not None:
+            held_job_notices.note_read(session_id, read)
+            return False
         if is_turn_end(msg):
             bt.STORE.note_turn_end(session_id, msg)
             bt.STORE.note_wake_running(session_id, False)
+            held_job_notices.note_turn_boundary(session_id)
             return False
         start = _turn_start_of(msg)
+        if start is not None:
+            held_job_notices.note_turn_boundary(session_id)
         if start == "wake":
             if bt.STORE.note_wake_start(session_id, msg):
                 # From here the engine runs a turn no message opened, whoever reads
@@ -343,16 +355,56 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
 
 
 def _notification_row(session_id: str, update: dict[str, Any]) -> bool:
-    """A job's end notification row (``_meta.kiro.notification.jobId``); its text unread."""
+    """A job's notification row; its text unread.
+
+    Its end names the job in ``_meta.kiro.notification.jobId``. A row KAS holds for the
+    running turn (``bufferOnly``) is kept in ``agent_sdk.held_job_notices`` until that
+    turn reads it (:func:`_read_notice`). A check-in on a silent job names it only in
+    its ``notifyId`` (:func:`_check_in_job`), and KAS starts a turn for it all the same:
+    missed, that turn runs with no reader, so the first ask in it waits for an answer
+    nobody gives, and every job end after it lands in that turn.
+    """
     from kiro_crew.acp import kas_wire
 
     kiro = kas_wire.kiro_meta(update) or {}
     note = kiro.get("notification")
-    job_id = bt.plain_id(note.get("jobId")) if isinstance(note, dict) else None
-    if job_id is None:
+    if not isinstance(note, dict):
         return False
+    job_id = bt.plain_id(note.get("jobId"))
+    if job_id is None:
+        job_id = _check_in_job(note.get("notifyId"))
+        if job_id is None:
+            return False
+        bt.STORE.note_wake_notification(session_id, job_id, check_in=True)
+        return True
     bt.STORE.note_wake_notification(session_id, job_id)
+    if note.get("bufferOnly") is True:
+        # Held for the running turn, which reads it at its next model call. The record
+        # keeps only an id the job store would, and counts one it does not.
+        held_job_notices.note_held(session_id, note.get("notifyId"))
     return True
+
+
+def _check_in_job(notify_id: Any) -> str | None:
+    """The job a check-in row's *notify_id* names (:data:`_NOTE_PREFIX`), else None."""
+    if not isinstance(notify_id, str) or not notify_id.startswith(_NOTE_PREFIX):
+        return None
+    job, infix, count = notify_id[len(_NOTE_PREFIX) :].rpartition(_CHECK_IN_INFIX)
+    if not infix or not (count.isascii() and count.isdigit()):
+        return None
+    return bt.plain_id(job)
+
+
+def _read_notice(update: dict[str, Any]) -> str | None:
+    """The id a ``steering_injected`` frame says the running turn read, else None."""
+    from kiro_crew.acp import kas_wire
+
+    if update.get("sessionUpdate") != "session_info_update":
+        return None
+    kiro = kas_wire.kiro_meta(update) or {}
+    if kiro.get(kas_wire.FIELD_KIND) != kas_wire.KIND_STEERING_INJECTED:
+        return None
+    return bt.plain_id(kiro.get("messageId"))
 
 
 def _job_update(session_id: str, params: dict[str, Any], runtime_tag: str) -> None:

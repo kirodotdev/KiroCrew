@@ -12,7 +12,6 @@ import { i18nT } from '../../i18n/t'
 import { useComputerUseSetupAction, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
 import {
   GRANT_ANSWER_KEY,
-  blockedKey,
   canAskForGrant,
   canRequestGrant,
   checkFailedKey,
@@ -30,6 +29,7 @@ import {
   readinessFor,
   requestGrant,
   retriesCheck,
+  namesRetiredDriver,
   runsDesktopCheck,
   sessionKindKey,
   STEP_ACTION_LABEL,
@@ -190,11 +190,10 @@ function permVariant(value: string): 'ok' | 'warn' | 'muted' {
   return value === 'missing' ? 'warn' : 'muted'
 }
 
+/** The built-in driver, or none for a document that names no driver (a status read
+ *  that failed). */
 function driverLabel(doc: ComputerUseSetupDoc): string {
-  if (doc.driver.kind === 'native') return i18nT('pages.settings.computerUseSetup.driver_builtin')
-  if (!doc.driver.installed) return i18nT('pages.settings.computerUseSetup.driver_not_installed')
-  if (!doc.driver.healthy) return i18nT('pages.settings.computerUseSetup.driver_not_responding')
-  return i18nT('pages.settings.computerUseSetup.driver_installed', { version: doc.driver.version || '?' })
+  return i18nT(doc.driver.kind === 'native' ? 'pages.settings.computerUseSetup.driver_builtin' : 'pages.settings.computerUseSetup.driver_not_installed')
 }
 
 function Row({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
@@ -298,7 +297,7 @@ export function ComputerUseSetupStatus({
   /** The page is locked by policy: no setup step can help, so no primary button. */
   locked?: boolean
   /** `summary`: the status row, the problem and the one primary button, for
-   *  the panel's main card. `details`: the rows, Restart driver / Run check and
+   *  the panel's main card. `details`: the rows, Run check and
    *  the diagnostics, for More. `all` (default): both, in their own section. */
   part?: 'all' | 'summary' | 'details'
   /** No hand-off by default: the full panel mounts this card beside its unsaved
@@ -347,10 +346,8 @@ export function ComputerUseSetupStatus({
   const details = part !== 'summary'
 
   const readiness = readinessFor(doc, permissions)
-  const blockedTextKey = blockedKey(doc)
-  const blocked = blockedTextKey ? i18nT(blockedTextKey, { how: doc.blocked ?? '' }) : null
   const checkFailedTextKey = checkFailedKey(doc)
-  const problem = problemText(doc, blocked, checkFailedTextKey ? i18nT(checkFailedTextKey) : null)
+  const problem = problemText(doc, checkFailedTextKey ? i18nT(checkFailedTextKey) : null)
   const macos = doc.platform === 'macos'
   // A passed check is Ready whatever the probe reads, so the card shows no grant row
   // then: Ready is the one status.
@@ -369,7 +366,6 @@ export function ComputerUseSetupStatus({
       : readiness === 'needs_setup' || readiness === 'attention' || readiness === 'needs_permission'
         ? 'pages.settings.computerUseSetup.continue_setup'
         : null
-  const canRestart = doc.driver.installed && doc.driver.kind === 'upstream' && doc.state !== 'disabled'
   // Run check exercises the driver's desktop check, where that driver has one: once
   // setup is ready, or after a check that did not pass. Read from the document alone,
   // so no grant reading, advisory as it is, can hide it.
@@ -446,13 +442,11 @@ export function ComputerUseSetupStatus({
             </p>
           )}
           <PrivateDesktopRow doc={doc} locked={locked} handoff={handoff} onOpenSetup={onOpenSetup} />
-          {problem ? (
+          {problem && (
             <div className="pt-1" data-testid="cu-status-problem">
               <ErrorNotice variant="inline" askAgent={handoff} message={problem} />
             </div>
-          ) : blocked ? (
-            <ErrorNotice variant="inline" impact="minor" askAgent={handoff} className="pt-1" testId="cu-status-blocked" message={blocked} />
-          ) : null}
+          )}
               <div className="flex flex-wrap items-center gap-2 pt-2">
             {primaryKey && (
               <Btn primary onClick={onOpenSetup} data-testid="cu-open-setup">
@@ -467,9 +461,11 @@ export function ComputerUseSetupStatus({
           <Row label={i18nT('pages.settings.computerUseSetup.row_os')}>
             {i18nT(readiness === 'unavailable' ? 'pages.settings.computerUseSetup.os_unsupported' : 'pages.settings.computerUseSetup.os_supported')}
           </Row>
-          <Row label={i18nT('pages.settings.computerUseSetup.row_driver')} testId="cu-status-driver">
-            {driverLabel(doc)}
-          </Row>
+          {!namesRetiredDriver(doc) && (
+            <Row label={i18nT('pages.settings.computerUseSetup.row_driver')} testId="cu-status-driver">
+              {driverLabel(doc)}
+            </Row>
+          )}
           {grantRows && (
             <>
               <Row label={i18nT('pages.settings.computerUseSetup.row_accessibility')} testId="cu-status-accessibility">
@@ -492,18 +488,13 @@ export function ComputerUseSetupStatus({
             </Row>
           )}
               <div className="flex flex-wrap items-center gap-2 pt-2">
-            {canRestart && (
-              <Btn onClick={() => actionMut.mutate('restart_driver')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'restart_driver'}>
-                {i18nT('pages.settings.computerUseSetup.restart_action')}
-              </Btn>
-            )}
             {canVerify && (
               <Btn onClick={() => actionMut.mutate('verify')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'verify'}>
                 {i18nT('pages.settings.computerUseSetup.verify_action')}
               </Btn>
             )}
               </div>
-              {/* Restart driver and Run check are this instance's mutation, so its failure shows here. */}
+              {/* Run check is this instance's mutation, so its failure shows here. */}
               <ErrorNotice variant="inline" askAgent={handoff} message={actionMut.isError ? i18nT('pages.settings.computerUseSetup.action_failed') : null} />
           <details className="pt-2 text-[12px] text-muted" data-testid="cu-status-diagnostics">
             <summary className="cursor-pointer select-none text-[13px] text-text">{i18nT('pages.settings.computerUseSetup.diagnostics_title')}</summary>
@@ -514,7 +505,7 @@ export function ComputerUseSetupStatus({
               <dt>{i18nT('pages.settings.computerUseSetup.diag_platform')}</dt>
               <dd className="m-0 font-mono" translate="no">{doc.platform}</dd>
               <dt>{i18nT('pages.settings.computerUseSetup.row_driver')}</dt>
-              <dd className="m-0 font-mono" translate="no">{[doc.driver.kind, doc.driver.version].filter(Boolean).join(' ')}</dd>
+              <dd className="m-0 font-mono" translate="no">{doc.driver.kind}</dd>
               <dt>{i18nT('pages.settings.computerUseSetup.row_session')}</dt>
               <dd className="m-0 font-mono" translate="no">{[doc.session.kind, doc.session.detail].filter(Boolean).join(': ')}</dd>
               {/* The backend's own reason, as the agent and the CLI read it, where a notice says the step instead. */}

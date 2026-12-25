@@ -290,6 +290,8 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         ),
         "agent.completion_keep",
         "agent.completion_keep_chars",
+        # Which notifications announce themselves: display only, never what a chat can reach.
+        "dashboard.smart_notification",
         # Whether a long call moves to a background job on its own: when a call
         # runs, never what a chat can reach.
         "agent.kas_auto_background",

@@ -72,20 +72,28 @@ function parse(raw: string | null): Slots {
   } catch { return {} }
 }
 
+// Storage seeds what this tab has not yet written; the snapshot's slots win
+// over it and its tombstones remove from it.
+function loadSlots(key: string): Slots {
+  let fromSession: Slots = {}
+  try { fromSession = parse(window.sessionStorage.getItem(key)) } catch { /* unavailable */ }
+  const mem = composerDraftMemory.get(key)
+  if (!mem) return fromSession
+  const out: Slots = {}
+  for (const [k, v] of Object.entries(fromSession)) if (!mem.gone.has(k)) out[k] = v
+  return { ...out, ...mem.slots }
+}
+
+/** Whether the store under `key` holds typed text for any passage, held or
+ *  not: what closing this tab would lose. Read-only. */
+export function hasComposerDraft(key: string): boolean {
+  return Object.values(loadSlots(key)).some(text => text.trim() !== '')
+}
+
 export function composerDraftStoreFor(key: string): ComposerDraftStore {
   // A relayed pane mirrors this draft to its host (paneDraftMirror).
   registerDraftKey('session', key)
-  // Storage seeds what this tab has not yet written; the snapshot's slots win
-  // over it and its tombstones remove from it.
-  const load = (): Slots => {
-    let fromSession: Slots = {}
-    try { fromSession = parse(window.sessionStorage.getItem(key)) } catch { /* unavailable */ }
-    const mem = composerDraftMemory.get(key)
-    if (!mem) return fromSession
-    const out: Slots = {}
-    for (const [k, v] of Object.entries(fromSession)) if (!mem.gone.has(k)) out[k] = v
-    return { ...out, ...mem.slots }
-  }
+  const load = (): Slots => loadSlots(key)
   const save = (slots: Slots, gone: Set<string>) => {
     composerDraftMemory.set(key, { slots, gone })
     if (Object.keys(slots).length === 0) {

@@ -203,6 +203,22 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/resource-subscriptions/operator",
         _deferred("resource_subscriptions", "api_resource_subscriptions_operator"),
     )
+    # A session's webhook connections to itself (the ``webhook_connection`` tool).
+    app.router.add_get(
+        "/api/webhook-connections", _deferred("webhook_connections", "api_webhook_connections_list")
+    )
+    app.router.add_post(
+        "/api/webhook-connections",
+        _deferred("webhook_connections", "api_webhook_connection_create"),
+    )
+    app.router.add_post(
+        "/api/webhook-connections/rotate",
+        _deferred("webhook_connections", "api_webhook_connection_rotate"),
+    )
+    app.router.add_post(
+        "/api/webhook-connections/remove",
+        _deferred("webhook_connections", "api_webhook_connection_remove"),
+    )
     app.router.add_get("/api/session-ledger", handlers.api_session_ledger_get)
     app.router.add_post("/api/session-ledger/record", handlers.api_session_ledger_record)
     app.router.add_get("/api/work-ledger", _deferred_work_ledger("api_work_ledger_get"))
@@ -403,6 +419,16 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/members/{slug}/dashboard/preview/apply",
         _deferred("member_dashboard", "api_member_dashboard_preview_apply"),
+    )
+    # The Refresh button: its state (GET) and the person's press (POST), which runs
+    # the page's refresh scripts now with no model turn.
+    app.router.add_get(
+        "/api/members/{slug}/dashboard/refresh",
+        _deferred("member_dashboard_refresh", "api_member_dashboard_refresh_read"),
+    )
+    app.router.add_post(
+        "/api/members/{slug}/dashboard/refresh",
+        _deferred("member_dashboard_refresh", "api_member_dashboard_refresh"),
     )
     app.router.add_post(
         "/api/members/{slug}/dashboard/preview/discard",

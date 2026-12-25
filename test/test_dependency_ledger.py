@@ -7,6 +7,7 @@ from hypothesis import strategies as st
 
 from kiro_crew.apps.dependency_ledger import (
     LedgerEntry,
+    canonical_dep_key,
     classify_and_clean_for_uninstall,
     classify_for_uninstall,
     get_entry,
@@ -66,6 +67,12 @@ class TestLedgerCRUD:
         # The ledger is left exactly as it was.
         assert get_entry("capability/mcp/nonexistent") is None
         assert [k for k, _ in list_by_app("app-a")] == ["capability/mcp/x"]
+
+    def test_uninstall_leaves_a_kept_row(self):
+        row = {"installedBy": [], "installedAt": "2026-01-01", "type": "capability.mcp"}
+        _write_raw_ledger({"capability/mcp/x": {**row, "kept": "mark"}})
+        record_uninstall("capability/mcp/x", "app-a")
+        assert "capability/mcp/x" in _read_raw_ledger()
 
     def test_get_nonexistent(self):
         assert get_entry("capability/mcp/nonexistent") is None
@@ -398,8 +405,11 @@ class TestClassifyAndCleanForUninstall:
         classify_and_clean_for_uninstall(
             "app-a", ["capability/mcp/keepme"], keep_specific=["capability/mcp/keepme"],
         )
-        # Shared row: app-a's reference removed, app-b retained.
-        assert _read_raw_ledger()["aim/mcp/keepme"]["installedBy"] == ["app-b"]
+        # Shared row: app-a's reference removed, app-b retained, and app-b going keeps it too.
+        # The row stays under the legacy key, where an older build looks for it.
+        [(key, row)] = _read_raw_ledger().items()
+        assert key != canonical_dep_key(key) == "capability/mcp/keepme"
+        assert (row["installedBy"], row["preexisting"]) == (["app-b"], True)
 
     def test_untracked_dep_is_left_alone(self):
         _write_raw_ledger({
@@ -482,6 +492,19 @@ class TestUncleanableTypesArePreserved:
         raw = _read_raw_ledger()
         assert "capability/agents/Pkg" in raw, "agents row was orphaned"
         assert raw["capability/agents/Pkg"]["installedBy"] == []
+
+    def test_keeping_every_dependency_retains_an_agents_row_ownerless(self):
+        """A row that is not in the expected shape does not stop the others' release."""
+        from kiro_crew.apps.dependency_ledger import release_dependencies
+
+        agent = {"installedBy": ["app-a"], "installedAt": "2026-01-01", "type": "capability.agents"}
+        mcp = {**agent, "type": "capability.mcp"}
+        bad = {"bad": None, "worse": {"installedBy": None}}
+        _write_raw_ledger({**bad, "capability/agents/Pkg": agent, "capability/mcp/x": mcp})
+        assert release_dependencies("app-a") is None
+        ledger = _read_raw_ledger()
+        assert ledger.pop("capability/mcp/x").pop("kept")
+        assert ledger == {**bad, "capability/agents/Pkg": {**agent, "installedBy": []}}
 
     def test_retained_row_reclassifies_as_user_installed(self):
         """The ownerless row must not re-appear as removable for the same app."""

@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.pods_sdk import AppPodsSDK
     from kiro_crew.apps.slack_sdk import AppSlackSDK
     from kiro_crew.apps.source_sdk import AppSourceSDK
+    from kiro_crew.apps.webhook_connections_sdk import AppWebhookConnectionsSDK
     from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
 
@@ -244,6 +245,11 @@ class AppContext:
     # the manifest declares ``permissions.hosts``; every call re-reads that declaration,
     # the owner's approval and the owner's enable.
     hosts: AppHostsSDK | None = None
+    # Webhook connections to this app's own Bots and chats, only the ones it made (seam
+    # level 112, ``webhook_connections_sdk``). None unless the manifest declares
+    # ``permissions.webhookConnections``; every call re-reads that declaration, the
+    # owner's approval and the owner's enable.
+    webhook_connections: AppWebhookConnectionsSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -794,6 +800,13 @@ def build_app_context(
 
         hosts = AppHostsSDK(app_name, http_app=turn_host or http_app)
 
+    webhook_connections = None
+    if perms.get("webhookConnections") is True:
+        # Deferred: only an app that declares the grant imports the connections seam.
+        from kiro_crew.apps.webhook_connections_sdk import AppWebhookConnectionsSDK
+
+        webhook_connections = AppWebhookConnectionsSDK(app_name, http_app=turn_host or http_app)
+
     return AppContext(
         name=app_name,
         data_dir=data_dir,
@@ -828,4 +841,5 @@ def build_app_context(
         pods=pods,
         source=source,
         hosts=hosts,
+        webhook_connections=webhook_connections,
     )

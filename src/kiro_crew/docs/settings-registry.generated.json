@@ -2208,14 +2208,6 @@
       "guidable": true
     },
     {
-      "id": "developer.webhooks",
-      "label": "Webhooks",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.webhooks",
-      "hint": "Inbound webhook tokens, registered contexts, and run history. The API works; the page is not finished.",
-      "guidable": true
-    },
-    {
       "id": "developer.which-judge-answers",
       "label": "Who decides whether to wake",
       "tab": "developer",
@@ -2807,6 +2799,16 @@
       "guidable": true
     },
     {
+      "id": "notifications.smart-notification",
+      "label": "Smart notification",
+      "tab": "notifications",
+      "route": "/settings/notifications/sources?highlight=key%3Adashboard.smart_notification",
+      "description": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
+      "hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
+      "configKey": "dashboard.smart_notification",
+      "guidable": true
+    },
+    {
       "id": "notifications.sources",
       "label": "Sources",
       "tab": "notifications",
@@ -3372,6 +3374,14 @@
       "tab": "voice",
       "route": "/settings/voice?highlight=voice.voice-2",
       "hint": "Amazon Polly voice for TTS",
+      "guidable": true
+    },
+    {
+      "id": "webhooks.accept-webhooks",
+      "label": "Accept webhooks",
+      "tab": "webhooks",
+      "route": "/settings/webhooks?highlight=webhooks.accept-webhooks",
+      "hint": "When off, every webhook is refused. Connections and tokens are kept.",
       "guidable": true
     }
   ]

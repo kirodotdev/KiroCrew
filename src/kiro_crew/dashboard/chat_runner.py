@@ -126,6 +126,7 @@ from kiro_crew.cron_turn_agents import report_turn_note
 from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
 from kiro_crew.dashboard import chat_tool_data
 from kiro_crew.dashboard import chat_turn as _chat_turn
+from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard import deferred_steer as _deferred_steer
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard import engine_fallback as _engine_fallback
@@ -170,6 +171,7 @@ from kiro_crew.dashboard.chat_turn.app_agent_binding import (
     _on_app_agent_not_loaded,
     _recover_app_agent_binding,
 )
+from kiro_crew.dashboard.chat_turn.approval_defer import _leave_open_cards
 from kiro_crew.dashboard.chat_turn.background_compaction import (  # noqa: F401
     _bg_compact_launch_hold,
 )
@@ -504,6 +506,7 @@ from kiro_crew.dashboard.steer_settle import (
     settle_consumed_steers,
 )
 from kiro_crew.dashboard.turn_dispatch import (
+    claim_turn_limit,
     spawn_guarded_turn,
     tool_approval_timeout_secs,
 )
@@ -876,6 +879,7 @@ def _hands_off_queue_on_exit(
         state: DashboardState, slot: _ChatSlot, /, *args: _P.args, **kwargs: _P.kwargs
     ) -> None:
         turn_exit = _TurnExit()
+        turn_exit.session_key = effective_session_key(slot)
         closing = False
         setup_failed = False
         # A Dashboard card's turn is registered for its whole length, so the spawn gate
@@ -900,6 +904,7 @@ def _hands_off_queue_on_exit(
         # agent-started turn is left out: its cycle already runs natively, and
         # only its own stream can cancel it.
         turn_exit.runner = asyncio.current_task()
+        claim_turn_limit(turn_exit.runner)
         turn_exit.live_turn = _track_live_turn(effective_session_key(slot))
         if kwargs.get("_agent_started") is not True:
             slot._preparing_turn = turn_exit
@@ -1169,6 +1174,9 @@ async def _run_chat(
     # (``slot_queue_repository.LIVE_SENDER_KEY``). In memory only: a restored turn never
     # carries it. Read once at the turn's start (``background_tasks.creator_vouches``).
     _live_sender_key: str = "",
+    # The turn whose card's late answer this turn passes on (``approval_opener``): that
+    # answer is this turn's to use. Empty for every other turn.
+    _approval_opener: str = "",
     # The owner's crew did not write the text: the turn takes no chat mode
     # (``deny_override.opener_is_outside``).
     _outside_text: bool = False,
@@ -1235,6 +1243,7 @@ async def _run_chat(
         _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
         _sound_automation=_sound_automation,
         _live_sender_key=_live_sender_key,
+        _approval_opener=_approval_opener,
         _outside_text=_outside_text,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
@@ -1525,6 +1534,8 @@ async def _run_chat(
             # over: end the batch-rejection suppression instead of letting it run
             # to the end of the turn and swallow a revised call the user never
             # saw. See _BATCH_REJECT_CLEARED_BY.
+            if event.kind in _BATCH_REJECT_CLEARED_BY:
+                turn._tool_group = object()
             if event.kind in _BATCH_REJECT_CLEARED_BY and getattr(slot, "_batch_rejected", False):
                 slot._batch_rejected = False
                 slot._batch_rejected_cause = ""
@@ -1771,6 +1782,7 @@ async def _run_chat(
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
         _turn_notes.close()  # never raises
+        _leave_open_cards(turn)  # never raises
         if _recorded:
             # A turn with no visible output (error, stop, tool-only, cancel)
             # still reports where its time went; emit is once per record.
@@ -1802,10 +1814,15 @@ async def _run_chat(
         # than by remembering a scattered call. The producer is best-effort (it
         # swallows its own errors), and skips app-owned chats and muted
         # sessions; a retry arm leaves `died_notice` None, so an auto-recovering
-        # turn is silent. The step-limit arm runs before the Stop hook, so its note
-        # rings unless the person took the chat back after it (_step_limit_still_owed).
+        # turn is silent. The time limit's note is the tail's (``_notify_turn_limit``),
+        # which this turn's own note, or a person's Stop, settles here.
+        turn_exit.bell_settled = bool(turn.died_notice) or _stop_pressed(turn)
+        # The step-limit arm runs before the Stop hook, so its note rings unless the
+        # person took the chat back after it (_step_limit_still_owed). A Stop or a close
+        # while a give-up arm or the cleanup above awaits settles the error note too.
         if turn.died_notice and (
-            turn.died_notice != "chat_stopped_step_limit" or _step_limit_still_owed(turn)
+            turn.died_notice not in ("chat_stopped_step_limit", "chat_stopped_error")
+            or _step_limit_still_owed(turn)
         ):
             _notify_turn_died(turn, turn.died_notice)
         await _turn_release_handles(turn)
