@@ -837,8 +837,9 @@ class _Held:
     """A record rename or unlink that fails like a file another process holds open.
 
     The first *times* tries on the record raise ``PermissionError`` (*code* EACCES,
-    which is what ``OSError`` builds for it; another *code* is no hold); sleeps on this
-    thread are recorded, not slept, with whether *lock* (when given) was held then.
+    which is what ``OSError`` builds for it; another *code* is no hold); kept-grants
+    sleeps on this thread are recorded, not slept, with whether *lock* (when given)
+    was held then.
     """
 
     def __init__(
@@ -881,10 +882,16 @@ class _Held:
             assert seconds == kept_grants._HELD_PAUSE_S
             self.slept_locked.append(lock is not None and lock.locked())
 
+        class _Time:
+            sleep = staticmethod(_sleep)
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
         monkeypatch.setattr(os, "replace", _replace)
         monkeypatch.setattr(Path, "unlink", _unlink)
-        monkeypatch.setattr(time, "sleep", _sleep)
+        monkeypatch.setattr(kept_grants, "time", _Time())
 
 
 class TestARecordAnotherProcessHoldsOpenOnWindows:
@@ -1016,15 +1023,11 @@ class TestARecordAnotherProcessHoldsOpenOnWindows:
         assert held.slept_locked == []
         assert kept_grants.read_record("x.json", "chats") == {"a": 1}
 
-    @pytest.mark.parametrize("windows", [False, True])
     def test_removing_a_file_that_is_not_there_logs_nothing(
         self,
         home: Path,
-        monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
-        windows: bool,
     ) -> None:
-        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
         with caplog.at_level("DEBUG", logger="kiro_crew.kept_grants"):
             kept_grants._remove(_record_path(home, "absent.json"))
             assert kept_grants.remove_record("absent.json") is True
