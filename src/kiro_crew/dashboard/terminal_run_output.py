@@ -57,6 +57,9 @@ from kiro_crew.dashboard.handlers.terminal_session import (
     PASTE_ON,
 )
 from kiro_crew.dashboard.handlers.terminal_session import run_editor_open as _run_editor_open
+from kiro_crew.dashboard.handlers.terminal_session import (
+    run_part_done,
+)
 from kiro_crew.dashboard.handlers.terminal_session import shell_in_front as _shell_in_front
 
 logger = logging.getLogger(__name__)
@@ -605,8 +608,7 @@ async def collect(
         reading, raw = shown
         if to_end:
             # After Ctrl-Z the prompt is back and the command is only suspended.
-            # What was read when a slow browser held the reader up may show an old prompt.
-            if sess.run_suspended or sess.run_typed_behind:
+            if sess.run_suspended:
                 return False
             # A shell with no line editor (`dash`) shows only its prompt again.
             plain = child is not None and not (bash or marked or sess.run_output_accepted)
@@ -623,9 +625,12 @@ async def collect(
         now = loop.time()
         if sess.output_bytes != last_bytes:
             last_bytes, last_change = sess.output_bytes, now
-        # A slow browser holds the reader up: what it has not read yet is not quiet.
-        quiet = not sess.output_busy
-        quiet = quiet and now - max(last_change, sess.output_done_at) >= _QUIET_SECONDS
+        quiet = now - last_change >= _QUIET_SECONDS
+        if run_part_done(sess):
+            # A slow browser holds the reader up, and the next line may have begun: what
+            # was not read yet is not quiet.
+            quiet = quiet and not sess.output_busy
+            quiet = quiet and now - sess.output_done_at >= _QUIET_SECONDS
         if ended(None, quiet=quiet):
             done = True
             break

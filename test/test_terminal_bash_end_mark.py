@@ -536,7 +536,7 @@ async def test_the_mark_changes_nothing_the_user_has(real_tab, profile):
         'echo "PIPE=${PIPESTATUS[@]}"\n'
         "echo word >/dev/null\n"
         'echo "LAST=$_"\n'
-        'echo "ENV=$(env | grep -cE "^(BASH_FUNC_)?_(kirocrew|KIROCREW)")"\n'
+        'echo "ENV=$(env | grep -cE "^(BASH_FUNC_)?_(kirocrew|KIROCREW_PROMPT)")"\n'
         'echo "PROC=$(tr "\\0" "\\n" 2>/dev/null </proc/$$/environ | grep -c "$_kirocrew_id")"\n'
         "bash --norc -ic 'echo \"IN=[${_KIROCREW_PROMPT-}]\"' 2>/dev/null\n"
         'echo "HIST=$(history | grep -c "[_]kirocrew_end \\"")"\n'
@@ -866,7 +866,7 @@ async def test_a_slow_browser_does_not_end_a_block_half_way(real_tab, monkeypatc
 @pytest.mark.asyncio
 @pytest.mark.parametrize("busy,done", [(True, False), (False, True)])
 async def test_a_key_typed_while_the_browser_is_slow_ends_nothing(instant, monkeypatch, busy, done):
-    """The prompt known then is the one after the first line; the second may ask by now."""
+    """The prompt known then is the one after the first line; the second asks by now."""
     monkeypatch.setattr(terminal, "line_editor_reading", lambda _: True)
     sess = await _tab("echo early\nask\n")
     first = _shown("echo early\n{off}early\n{0}{on}" + P)
@@ -874,7 +874,46 @@ async def test_a_key_typed_while_the_browser_is_slow_ends_nothing(instant, monke
     sess.output_busy = busy
     await _send(sess, "x")
     sess.output_busy = False
+    if busy:
+        await terminal._record_and_forward_terminal_output(sess, _shown("ask\n{off}{on}Name: x"))
     assert (await _run(sess, "echo early\nask", monkeypatch)).done is done
+
+
+@pytest.mark.asyncio
+async def test_an_answer_sent_while_the_browser_is_slow_ends_nothing(instant, monkeypatch):
+    monkeypatch.setattr(terminal, "line_editor_reading", lambda _: True)
+    sess = await _tab("echo early\nask\n")
+    first = _shown("echo early\n{off}early\n{0}{on}" + P)
+    await terminal._record_and_forward_terminal_output(sess, first)
+    sess.output_busy = True
+    await _send(sess, "me\n")
+    out = await tro.collect(sess, command="echo early\nask", wait=0, still_running=lambda _: True)
+    assert out and not out.done
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("still_busy", [False, True], ids=["read again", "wedged"])
+@pytest.mark.parametrize(
+    "shell,command",
+    [("/bin/zsh", "ls"), ("/bin/bash", "ls"), ("/bin/bash", "ls 'a&b'")],
+    ids=["zsh", "hook lost", "mark not used"],
+)
+async def test_a_slow_browser_changes_nothing_where_the_prompt_decides(
+    instant, monkeypatch, shell, command, still_busy
+):
+    """No mark of ours decides, so the run ends once its prompt is back, whatever the
+    reader was doing when a key was typed or is doing now."""
+    monkeypatch.setattr(terminal, "line_editor_reading", lambda s: s.scrollback.endswith(b"$ "))
+    sess = await _tab(command + "\n")
+    sess.shell = shell
+    await terminal._record_and_forward_terminal_output(sess, _shown("ls\n{off}a\n"))
+    sess.output_busy = True
+    await _send(sess, "\x03")
+    mark = "{0}" if "&" in command else ""
+    await terminal._record_and_forward_terminal_output(sess, _shown("^C\n" + mark + "{on}" + P))
+    sess.output_busy = still_busy
+    out = await tro.collect(sess, command=command, wait=0, still_running=lambda _: True)
+    assert out and out.done
 
 
 @real_bash

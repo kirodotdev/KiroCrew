@@ -60,7 +60,7 @@ class _Sess:
         self.run_editor_reading = False
         self.run_editor_reading_at_next = False
         self.run_editor_reading_at_close = False
-        self.run_suspended = self.run_typed_behind = False
+        self.run_suspended = False
         self.run_output_typed_at = b""
         self.shell = "/bin/bash"
         self.run: Any = terminal_run_wake.Run(None, f"dashboard:{chat_slot}", int)

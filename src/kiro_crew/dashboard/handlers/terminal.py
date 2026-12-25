@@ -1550,6 +1550,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_terminal_config,
         line_editor_reading,
         run_editor_open,
+        run_part_done,
         shell_in_front,
     )
     from kiro_crew.dashboard.handlers.terminal_shell import (  # noqa: F401

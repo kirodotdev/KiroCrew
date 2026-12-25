@@ -6965,10 +6965,11 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   lines writes at most N. The run is over (`run_marked_end`) once there is a mark for
   each line sent, or, with fewer, once the line editor has taken every line sent
   (`run_lines_taken`), reads a new one after the last mark, has taken none since, and the
-  output is quiet (its paste marks say so, Bash 5.1+). Output is not quiet, for this rule
-  and the prompt's, while the PTY reader waits for a slow browser (`output_busy`), and the
-  quiet time starts again after it. A key typed in that time ends nothing by the prompt
-  (`run_typed_behind`): the prompt known then may be an old one. Typing settles a run that has fewer (`_settle_run_end`): a key while the
+  output is quiet (its paste marks say so, Bash 5.1+). Part way
+  through a block (`run_part_done`), output is not quiet while the PTY reader waits for a
+  slow browser (`output_busy`), the quiet time starts again after it, and a key typed or a
+  tab closed in that time ends nothing by the prompt: the one known then may be between two
+  lines. A run with no mark of ours never meets this. Typing settles a run that has fewer (`_settle_run_end`): a key while the
   shell's editor reads, or a line sent under a run of several lines, and no later mark
   completes it, since that may be a later command's. An answer typed into a running
   command of one line changes nothing: the next mark is its own. The output ends at the mark, so no

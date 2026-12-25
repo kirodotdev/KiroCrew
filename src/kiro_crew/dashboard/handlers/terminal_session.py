@@ -174,8 +174,6 @@ class _TerminalSession:
     run_editor_reading: bool = False
     #: Whether the shell read at its prompt when ``run_output_next`` was recorded.
     run_editor_reading_at_next: bool = False
-    #: A slow browser held the reader up then: more was printed than was read.
-    run_typed_behind: bool = False
     #: Ctrl-Z was typed after the command, or its end mark says it was stopped: a prompt
     #: then may leave it suspended.
     run_suspended: bool = False
@@ -249,14 +247,21 @@ def line_editor_reading(sess: _TerminalSession) -> bool:
     return os.path.basename(sess.shell) == "zsh" or not mode[0] & termios.ICRNL
 
 
+def run_part_done(sess: _TerminalSession) -> bool:
+    """Whether this tab's own end marks came for some lines of the run, but not for all:
+    also once typing has ended their count (``run_lines`` is 0 then)."""
+    return 0 < sess.run_marks != sess.run_lines
+
+
 def run_editor_open(sess: _TerminalSession) -> bool:
     """Whether the tab's shell took the command and reads a line again now.
 
     A shell that writes bracketed-paste marks says so with them, too: a command it has
-    not taken yet waits at a prompt that is reading. Not known while a slow browser holds
-    the reader up: those marks may be old.
+    not taken yet waits at a prompt that is reading. Not known part way through a block
+    while a slow browser holds the reader up: those marks may be of the prompt between
+    two of its lines.
     """
-    if sess.output_busy:
+    if sess.output_busy and run_part_done(sess):
         return False
     said = sess.run_editor_reading if sess.run_output_accepted else sess.run_line_ended
     return said and line_editor_reading(sess)
