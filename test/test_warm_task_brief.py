@@ -1525,6 +1525,79 @@ def _quiet_snapshot():
     )
 
 
+@pytest.mark.asyncio
+async def test_digest_includes_a_changed_question_beyond_the_display_cap():
+    state = _State()
+    slot = _Slot()
+    common = tuple(
+        {"kind": "question", "text": f"Question {n}", "options": [], "asked_at": ""}
+        for n in range(1, 4)
+    )
+    first = replace(_quiet_snapshot(), waiting=common + ({"kind": "question", "text": "First"},))
+    second = replace(_quiet_snapshot(), waiting=common + ({"kind": "question", "text": "Second"},))
+
+    first_post = await warm_task_brief._compose(state, slot, first, (), "en", 0.0)
+    second_post = await warm_task_brief._compose(state, slot, second, (), "en", 0.0)
+    assert first_post == second_post
+
+    first_digest = await warm_task_brief._facts_digest(state, slot, first, (), "en")
+    second_digest = await warm_task_brief._facts_digest(state, slot, second, (), "en")
+    assert first_digest != second_digest
+
+
+def test_the_welcome_reads_the_whole_waiting_list_past_the_feed_cap():
+    from kiro_crew.dashboard import member_waiting
+
+    total = member_waiting.MAX_ITEMS + 1
+    pending = {
+        n: {"ts": 1_800_000_000 + n, "questions": [{"question": f"Q{n}?"}]} for n in range(total)
+    }
+    slot = SimpleNamespace(key="thread-x", _question_pending=pending, sidebar_messages=lambda: [])
+    state = SimpleNamespace(get_slot=lambda key: slot, _pending_questions={})
+    assert len(warm_task_brief._waiting(state, "thread-x", cards=False)) == total
+    assert len(member_waiting.waiting_items(state, "thread-x", cards=False)) == total - 1
+
+
+_DIGEST_ASK = {
+    "what": "Merge PR 7?",
+    "why": "Only you can merge.",
+    "options": [{"label": "Merge", "outcome": "ships today"}, {"label": "Hold", "outcome": ""}],
+    "pick": "Merge",
+    "pick_why": "all checks pass",
+    "written_at": "2026-11-09T05:30:00+00:00",
+}
+
+
+@pytest.mark.asyncio
+async def test_a_changed_recommendation_changes_the_digest_and_a_rewrite_does_not(monkeypatch):
+    """The advice waiting on the owner is a fact the "nothing new" check compares;
+    the time it was written is not. The posted welcome shows neither."""
+    from kiro_crew.dashboard.handlers import work_ledger_board as board
+
+    monkeypatch.setattr(board, "item_running", lambda _state, _item: False)
+    monkeypatch.setattr(board, "item_person_state", lambda *_a, **_k: "waits")
+    monkeypatch.setattr(board, "item_ask_is_current", lambda *_a: True)
+    state = _State()
+    slot = _Slot()
+
+    def with_ask(**ask):
+        item = {"item_id": "it_1", "title": "t", "state": "open", "status": "question"}
+        return replace(_quiet_snapshot(), work_items=({**item, "ask": {**_DIGEST_ASK, **ask}},))
+
+    base, hold, rewritten = (
+        with_ask(),
+        with_ask(pick="Hold", pick_why="wait for QA"),
+        with_ask(written_at="2026-11-10T05:30:00+00:00"),
+    )
+    posts = {await warm_task_brief._compose(state, slot, s, (), "en", 0.0) for s in (base, hold)}
+    assert len(posts) == 1
+    digest = [
+        await warm_task_brief._facts_digest(state, slot, s, (), "en")
+        for s in (base, hold, rewritten)
+    ]
+    assert digest[0] != digest[1] and digest[0] == digest[2]
+
+
 @pytest.mark.parametrize(
     ("result_meta", "quiet"),
     [

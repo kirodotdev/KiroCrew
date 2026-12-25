@@ -1,7 +1,7 @@
 """The gateway-written warm welcome (RFC ``rfc-delayed-task-brief.md`` 3.11).
 
-Pins the four parts and their order, the ask record shown as written and the plain
-line when none was, PR state only from this welcome's read, "checked HH:MM", the
+Pins the four parts and their order, the capped one-line-per-question "Needs you"
+list, PR state only from this welcome's read, "checked HH:MM", the
 cleaning every ledger string gets, the ``objects`` fold and its ``warm_brief``
 producer, and the Board's ``pr_facts`` reader.
 """
@@ -86,32 +86,98 @@ def test_nothing_waiting_is_one_plain_line_and_the_parts_keep_their_order():
     ]
 
 
-def test_a_waiting_item_shows_its_record_with_every_option_and_the_pick():
+def test_a_waiting_item_is_one_line_and_its_why_and_options_stay_on_the_question():
     item = _item(1, status="question", pr=7, ask=RECORD)
     text = _render([item], awaits={item["item_id"]}, live=[_live(7, state="open")])
     assert (
-        "- Merge PR 7? (waiting on you, acme/widgets#7: open, GitHub 06:00, checked 06:01)" in text
-    )
-    assert "  - Why: Only you can merge\\." in text
-    assert "  - Merge: ships today" in text and "  - Hold\n" in text
-    assert "  - Recommended: Merge — all checks pass" in text
+        "**Needs you** (1)\n- Merge PR 7? (waiting on you, "
+        "acme/widgets#7: open, GitHub 06:00, checked 06:01)"
+    ) in text
+    for detail in ("Why", "Only you can merge", "ships today", "Recommended", "all checks pass"):
+        assert detail not in text
     assert "Nothing needs you" not in text
 
 
-@pytest.fixture
-def same_day(monkeypatch):
-    """A frozen "now" in UTC on the stamps' own day, so HH:MM never gains a date."""
-    now = datetime(2026, 11, 14, 19, 0, tzinfo=timezone.utc)
+def test_exactly_the_cap_lists_every_question_with_no_more_line():
+    items = [_item(n, status="question", ask={**RECORD, "what": f"Q{n}"}) for n in range(1, 4)]
+    card = {"kind": "question", "text": "Which name?", "options": ["Ada"]}
+    at_cap = _render(items, awaits={i["item_id"] for i in items})
+    assert "**Needs you** (3)" in at_cap and "more" not in at_cap
+    over = _render(items, awaits={i["item_id"] for i in items}, waiting=[card])
+    assert "**Needs you** (4)" in over and "Which name?" not in over
+    assert over.endswith("- and 1 more")
 
-    class _Frozen(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
 
-    monkeypatch.setattr(inputs, "datetime", _Frozen)
-    monkeypatch.setattr(
-        "kiro_crew.cron_service.schedule.get_local_tz", lambda: ("UTC", timezone.utc)
-    )
+def test_the_render_reads_no_clock_so_a_later_day_renders_the_same_text(monkeypatch):
+    """The digest render compares texts across days: a time the render read from
+    "now" would gain its date tomorrow and re-send an unchanged welcome."""
+    item = {**_item(1, status="question", ask=RECORD), "last_report_at": RECORD["written_at"]}
+
+    def render_on(day):
+        now = datetime(2026, 11, day, 19, 0, tzinfo=timezone.utc)
+
+        class _Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+        monkeypatch.setattr(inputs, "datetime", _Frozen)
+        return _render([item], awaits={item["item_id"]}, waiting=[REPLY])
+
+    assert render_on(9) == render_on(15)
+
+
+def test_many_waiting_questions_show_a_count_and_the_first_few_titles():
+    items = [
+        _item(n, status="question", ask={**RECORD, "what": f"Question {n}"}) for n in range(1, 6)
+    ]
+    text = _render(items, awaits={i["item_id"] for i in items})
+    needs = text.split("**Needs you**")[1].split("\n\n")[0].split("\n")
+    assert needs[0] == " (5)"
+    assert [line.split(" (")[0] for line in needs[1:]] == [
+        *(f"- Question {n}" for n in range(1, welcome.MAX_NEEDS + 1)),
+        f"- and {5 - welcome.MAX_NEEDS} more",
+    ]
+
+
+def test_the_question_the_reply_buttons_answer_stays_visible_past_the_cap():
+    """The chip row is copied under the welcome, so its question is never cut."""
+    items = [
+        _item(
+            n, status="question", ask={**RECORD, "what": f"Q{n}", "options": [{"label": f"L{n}"}]}
+        )
+        for n in range(1, 5)
+    ]
+    awaits = {i["item_id"] for i in items}
+    own = _render(items, awaits=awaits, waiting=[REPLY])
+    assert "**Needs you** (5)" in own
+    assert "- Q1 (" in own and "- Q2 (" in own and "- Merge or hold?" in own
+    assert "- Q3 (" not in own and own.endswith("- and 2 more")
+    same = {**REPLY, "text": "Q4", "options": ["L4"]}
+    folded = _render(items, awaits=awaits, waiting=[same])
+    assert "**Needs you** (4)" in folded
+    assert "- Q4 (" in folded and "- Q3 (" not in folded and folded.endswith("- and 1 more")
+
+
+def test_asks_sharing_the_reply_labels_are_told_apart_by_the_reply_text():
+    """Asks 1 and 4 both offer Yes and No: the reply's text picks the one its
+    buttons answer, and with no text match the reply keeps its own line."""
+    yes_no = [{"label": "Yes"}, {"label": "No"}]
+    options = {1: yes_no, 2: [{"label": "L2"}], 3: [{"label": "L3"}], 4: yes_no}
+    items = [
+        _item(n, status="question", ask={**RECORD, "what": f"Q{n}", "options": options[n]})
+        for n in range(1, 5)
+    ]
+    awaits = {i["item_id"] for i in items}
+    reply = {**REPLY, "text": "Q4", "options": ["Yes", "No"]}
+    fourth = _render(items, awaits=awaits, waiting=[reply])
+    assert "**Needs you** (4)" in fourth
+    assert "- Q1 (" in fourth and "- Q2 (" in fourth and "- Q4 (" in fourth
+    assert "- Q3 (" not in fourth and fourth.endswith("- and 1 more")
+    unknown = _render(items, awaits=awaits, waiting=[{**REPLY, "options": ["Yes", "No"]}])
+    assert "**Needs you** (5)" in unknown
+    assert "- Q1 (" in unknown and "- Q2 (" in unknown and "- Merge or hold?" in unknown
+    assert "- Q3 (" not in unknown and unknown.endswith("- and 2 more")
 
 
 REPLY_AT = "2026-11-14T18:40:00+00:00"
@@ -127,34 +193,6 @@ def _waiting_item(n, **extra):
     return {**_item(n, status="question"), "last_report_at": "2026-11-14T18:30:00+00:00", **extra}
 
 
-WHAT_ONLY = {"what": "Pick a region", "written_at": "2026-11-14T18:35:00+00:00"}
-
-
-def test_a_record_with_only_its_what_points_at_its_question_by_time(same_day):
-    item = {
-        **_item(1, status="question", ask=WHAT_ONLY),
-        "last_report_at": "2026-11-14T18:30:00+00:00",
-    }
-    text = _render([item], awaits={item["item_id"]})
-    assert "- Pick a region (waiting on you, checked 06:01)\n  - See the question at 18:35." in text
-    assert "not written" not in text
-    untimed = _render(
-        [_item(1, status="question", ask={"what": "Pick a region"})], awaits={"it_00000001"}
-    )
-    assert "  - See the question in this chat." in untimed
-
-
-def test_the_question_pointer_uses_the_records_time_not_the_last_report(same_day):
-    """A progress report at 10:00 and a question recorded at 10:20 point at 10:20."""
-    item = _waiting_item(
-        1, last_report_at="2026-11-14T10:00:00+00:00",
-        ask={"what": "Pick a region", "written_at": "2026-11-14T10:20:00+00:00"},
-    )  # fmt: skip
-    text = _render([item], awaits={item["item_id"]})
-    assert "  - See the question at 10:20." in text
-    assert "10:00" not in text
-
-
 def test_an_item_the_main_chat_is_still_checking_never_needs_you():
     """A worker named a person but the question was not relayed with a record: it
     reads under Being done now, and an open reply's choices stay their own entry."""
@@ -162,53 +200,9 @@ def test_an_item_the_main_chat_is_still_checking_never_needs_you():
     text = _render([item], checking={item["item_id"]}, waiting=[REPLY])
     assert "- Item 1 (main chat is on it, checked 06:01)" in text
     assert "waiting on you" not in text
-    assert "**Needs you**\n- Merge or hold?\n  - The choices are in the buttons below." in text
+    assert "**Needs you** (1)\n- Merge or hold?\n\n" in text
     quiet = _render([item], checking={item["item_id"]})
     assert "**Needs you**\nNothing needs you right now." in quiet
-
-
-def test_the_digest_render_of_a_question_time_does_not_change_with_the_date(monkeypatch):
-    """The digest render's times read neither "now" nor the zone, so an unchanged
-    welcome stays the quiet line on a later day."""
-    item = _waiting_item(1, ask=WHAT_ONLY)
-
-    def render_on(day, clock):
-        now = datetime(2026, 11, day, 19, 0, tzinfo=timezone.utc)
-
-        class _Frozen(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return now.astimezone(tz) if tz else now.replace(tzinfo=None)
-
-        monkeypatch.setattr(inputs, "datetime", _Frozen)
-        return welcome.render(
-            language="en", goal="g", items=[item], awaits={item["item_id"]: True},
-            waiting=[REPLY], live=[], checked_at="", clean=warm_task_brief._clean,
-            terminal=work_item_is_terminal, clock=clock,
-        )  # fmt: skip
-
-    assert render_on(14, inputs.clock) != render_on(15, inputs.clock)
-    digest = warm_task_brief._digest_clock
-    assert render_on(14, digest) == render_on(15, digest)
-
-
-@pytest.mark.asyncio
-async def test_only_the_digest_render_uses_the_digest_clock(monkeypatch):
-    seen = []
-    monkeypatch.setattr(welcome, "render", lambda **kw: seen.append(kw["clock"]) or "x")
-    snap = SimpleNamespace(
-        work_items=(), waiting=(), conductor={"goal": "g"}, session_state={}, turns=(),
-        original_request="",
-    )  # fmt: skip
-    slot = SimpleNamespace(key="crew-a")
-    for epoch in (warm_task_brief._DIGEST_EPOCH, 1_794_682_000.0):
-        await warm_task_brief._compose(None, slot, snap, (), "en", epoch)
-    assert seen == [warm_task_brief._digest_clock, inputs.clock]
-
-
-def test_a_pick_that_is_not_one_of_the_labels_is_not_shown():
-    item = _item(1, status="question", ask={**RECORD, "pick": "Revert"})
-    assert "Recommended" not in _render([item], awaits={item["item_id"]})
 
 
 def test_a_pr_is_named_only_when_this_welcome_read_it_and_a_failed_read_says_since_when():
@@ -226,17 +220,99 @@ def test_value_words_are_case_folded_and_bad_facts_come_first():
 
 def test_a_reply_whose_choices_an_item_record_explains_is_not_listed_twice():
     item = _item(1, status="question", ask=RECORD)
-    same = {"kind": "options", "text": "Merge or hold?", "options": ["Merge", "Hold"]}
+    same = {"kind": "options", "text": "Merge PR 7?", "options": ["Merge", "Hold"]}
     other = {"kind": "options", "text": "Grid or list?", "options": ["Grid", "List"]}
     text = _render([item], awaits={item["item_id"]}, waiting=[same, other])
-    assert "Merge or hold?" not in text
-    assert "- Grid or list?\n  - The choices are in the buttons below." in text
+    assert text.count("Merge PR 7?") == 1
+    assert "**Needs you** (2)\n- Merge PR 7?" in text and text.endswith("- Grid or list?")
 
 
-def test_a_question_card_lists_its_options_and_says_why_was_not_written():
+def test_a_reply_asking_another_question_with_the_same_labels_keeps_its_own_line():
+    ask = {**RECORD, "options": [{"label": "Yes"}, {"label": "No"}]}
+    item = _item(1, status="question", ask=ask)
+    reply = {"kind": "options", "text": "Restart staging?", "options": ["Yes", "No"]}
+    text = _render([item], awaits={item["item_id"]}, waiting=[reply])
+    assert "**Needs you** (2)" in text
+    assert "- Merge PR 7? (" in text
+    assert text.endswith("- Restart staging?")
+
+
+def test_an_ask_recorded_after_the_reply_does_not_take_its_buttons():
+    """The ask is newer than the reply and offers its labels, but asks another
+    question: the buttons still answer the reply, so the reply keeps its line."""
+    ask = {
+        **RECORD,
+        "options": [{"label": "Merge"}, {"label": "Hold"}],
+        "written_at": "2026-11-14T18:41:00+00:00",
+    }
+    item = _item(1, status="question", ask=ask)
+    text = _render([item], awaits={item["item_id"]}, waiting=[REPLY])
+    assert "**Needs you** (2)" in text
+    assert "- Merge PR 7? (" in text and text.endswith("- Merge or hold?")
+
+
+def test_a_second_same_turn_ask_does_not_stop_an_exact_match():
+    yes_no = [{"label": "Yes"}, {"label": "No"}]
+    items = [
+        _item(
+            n,
+            status="question",
+            ask={
+                **RECORD,
+                "what": f"Q{n}",
+                "options": yes_no,
+                "written_at": "2026-11-14T18:39:01+00:00",
+            },
+        )
+        for n in (1, 2)
+    ]
+    reply = {"kind": "options", "text": "Q2", "options": ["Yes", "No"]}
+    text = _render(items, awaits={i["item_id"] for i in items}, waiting=[reply])
+    assert "**Needs you** (2)" in text
+    assert "- Q1 (" in text and "- Q2 (" in text
+
+
+def test_asks_sharing_labels_fold_only_into_the_one_whose_question_is_the_reply():
+    yes_no = [{"label": "Yes"}, {"label": "No"}]
+    items = [
+        _item(n, status="question", ask={**RECORD, "what": f"Q{n}", "options": yes_no})
+        for n in (1, 2)
+    ]
+    awaits = {i["item_id"] for i in items}
+    neither = _render(items, awaits=awaits, waiting=[{**REPLY, "options": ["Yes", "No"]}])
+    assert "**Needs you** (3)" in neither and neither.endswith("- Merge or hold?")
+    second = _render(
+        items, awaits=awaits, waiting=[{**REPLY, "text": "Q2", "options": ["Yes", "No"]}]
+    )
+    assert "**Needs you** (2)" in second and "- Q2 (" in second
+
+
+def test_seven_question_cards_count_seven_and_list_the_rest_as_more():
+    cards = [{"kind": "question", "text": f"Card {n}?", "options": []} for n in range(1, 8)]
+    text = _render([], waiting=cards)
+    assert "**Needs you** (7)" in text and text.endswith("- and 4 more")
+
+
+def test_a_reply_s_already_stripped_text_is_not_stripped_again():
+    """``member_waiting`` strips a reply's markdown once; a second pass would read
+    ``__init__`` as bold, drop it, and stop the reply matching the ask it relays."""
+    reply = {**REPLY, "text": "Rename __init__ now?", "options": ["Yes", "No"]}
+    alone = _render([], waiting=[reply])
+    assert "- Rename \\_\\_init\\_\\_ now?" in alone
+    yes_no = [{"label": "Yes"}, {"label": "No"}]
+    whats = {1: "Rename `__init__` now?", 2: "Q2"}
+    items = [
+        _item(n, status="question", ask={**RECORD, "what": whats[n], "options": yes_no})
+        for n in (1, 2)
+    ]
+    text = _render(items, awaits={i["item_id"] for i in items}, waiting=[reply])
+    assert "**Needs you** (2)" in text
+
+
+def test_a_question_card_is_its_text_and_kind_and_its_options_stay_on_the_card():
     card = {"kind": "question", "text": "Which name?", "options": ["Ada", "Bea"]}
     text = _render([], waiting=[card])
-    assert "- Which name? (question card)\n  - Ada\n  - Bea\n  - Why it needs you" in text
+    assert text.endswith("**Needs you** (1)\n- Which name? (question card)")
 
 
 def test_a_closed_item_is_left_out():
@@ -540,7 +616,7 @@ def test_a_cap_inside_an_address_never_leaves_it_live():
 def test_a_reply_that_was_only_its_choices_is_one_list_item_never_a_bare_dash():
     text = _render([], waiting=[{"kind": "options", "text": "", "options": ["Grid", "List"]}])
     assert "\n-\n" not in text and not text.endswith("\n-")
-    assert "**Needs you**\n- The choices are in the buttons below." in text
+    assert "**Needs you** (1)\n- The choices are in the buttons below." in text
 
 
 def test_a_worker_reply_reads_as_an_answer_not_as_no_report_yet():
@@ -566,11 +642,7 @@ def test_the_route_tool_and_welcome_caps_are_the_stores_own():
     assert props["options"]["maxItems"] == work_vocab.WORK_ASK_MAX_OPTIONS
     assert props["what"]["maxLength"] == work_vocab.WORK_ASK_WHAT_CHARS
     assert props["pick_why"]["maxLength"] == work_vocab.WORK_ASK_OUTCOME_CHARS
-    assert (welcome._MAX_WHY, welcome._MAX_LABEL, welcome._MAX_OUTCOME) == (
-        work_vocab.WORK_ASK_WHY_CHARS,
-        work_vocab.WORK_ASK_LABEL_CHARS,
-        work_vocab.WORK_ASK_OUTCOME_CHARS,
-    )
+    assert welcome._MAX_LABEL == work_vocab.WORK_ASK_LABEL_CHARS
 
 
 def test_a_cached_pr_read_shows_its_own_read_time_not_the_ledger_check():
@@ -710,7 +782,7 @@ async def test_a_worker_turn_ending_during_the_reads_renders_the_question_it_lef
     _arm_model(monkeypatch, slot, [base, _claimed(base), _claimed(base)])
     await warm_task_brief._prepare_warm_task_brief(state, slot)
     posted = [row["content"] for row in slot.rows if row["role"] == "assistant"]
-    assert len(posted) == 1 and "**Needs you**\n- Merge PR 7? (waiting on you" in posted[0]
+    assert len(posted) == 1 and "**Needs you** (1)\n- Merge PR 7? (waiting on you" in posted[0]
     assert "Nothing needs you right now." not in posted[0]
 
 

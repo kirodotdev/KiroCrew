@@ -296,9 +296,11 @@ def _stamp(ts: Any) -> str:
     return ts if isinstance(ts, str) else ""
 
 
-def waiting_items(state: Any, slot_key: str, *, cards: bool = True) -> list[dict[str, Any]]:
+def waiting_items(
+    state: Any, slot_key: str, *, cards: bool = True, limit: int | None = MAX_ITEMS
+) -> list[dict[str, Any]]:
     """:func:`waiting_list`'s items alone."""
-    return waiting_list(state, slot_key, cards=cards)[0]
+    return waiting_list(state, slot_key, cards=cards, limit=limit)[0]
 
 
 def waiting_list(
@@ -307,9 +309,11 @@ def waiting_list(
     *,
     cards: bool = True,
     read: "list[list[dict[str, Any]]] | None" = None,
+    limit: int | None = MAX_ITEMS,
 ) -> tuple[list[dict[str, Any]], int]:
     """The thread *slot_key*'s open questions to the user, newest first, at most
-    :data:`MAX_ITEMS`, and how many there are in all.
+    *limit* (:data:`MAX_ITEMS`; ``None`` keeps every one), and how many there are
+    in all.
 
     Each ``{kind, text, options, asked_at}``: ``kind`` is ``options`` (a message
     ending in an ``[OPTIONS:]`` line), ``question`` (an ``ask_question`` card) or
@@ -341,4 +345,4 @@ def waiting_list(
         return (0, seconds) if item["asked_at"] and bucket == 0 else (-1, 0.0)
 
     items.sort(key=order, reverse=True)
-    return items[:MAX_ITEMS], len(items)
+    return (items if limit is None else items[:limit]), len(items)
