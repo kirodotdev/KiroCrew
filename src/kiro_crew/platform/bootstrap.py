@@ -77,6 +77,7 @@ from kiro_crew.platform.security_authority import PolicyAuthority, assert_securi
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.platform.interfaces import (
+        DuplexProvider,
         McpToolingProvider,
         TelemetryProvider,
         TunnelProvider,
@@ -207,7 +208,7 @@ def _compose_unbooted() -> PlatformContext:
     from kiro_crew.config.loader import KiroCrewConfig
 
     cfg = KiroCrewConfig.load()
-    return _policy_only(_composed_and_checked(cfg), cfg)
+    return _policy_only(_composed_and_checked(cfg)[0], cfg)
 
 
 def _installed_or_none() -> Optional[PlatformContext]:
@@ -361,7 +362,7 @@ def compose_policy_context_unbooted() -> Optional[PlatformContext]:
         from kiro_crew.config.loader import KiroCrewConfig
 
         cfg = KiroCrewConfig.load()
-        return _policy_only(_composed_and_checked(cfg), cfg)
+        return _policy_only(_composed_and_checked(cfg)[0], cfg)
 
 
 def compose_mcp_tooling_provider(cfg: "KiroCrewConfig") -> "McpToolingProvider":
@@ -744,8 +745,11 @@ def _refresh_stt_for_edition(cfg: "KiroCrewConfig") -> None:
         )
 
 
-def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
-    """The context boot installs, built and validated, with nothing installed yet.
+def _composed_and_checked(
+    cfg: "KiroCrewConfig",
+) -> "tuple[PlatformContext, tuple[DuplexProvider, ...]]":
+    """The context boot installs, built and validated, with nothing installed yet, and the
+    duplex voice providers the validation read.
 
     Standalone: the all-defaults context.  LTS build with no companion: the
     all-defaults context under the enterprise profile.  Otherwise non-standalone:
@@ -794,7 +798,7 @@ def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
     # passes trivially.
     from kiro_crew.speech_providers import validate_speech_registry
 
-    validate_speech_registry(ctx.speech)
+    duplex = validate_speech_registry(ctx.speech)
 
     # Decision models are ADD-only as well: an entry whose id is a built-in
     # model's, a duplicate, or one that names no destination aborts boot here,
@@ -805,7 +809,7 @@ def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
         from kiro_crew.decision_models import validate_registry
 
         validate_registry(ctx.decision_models)
-    return ctx
+    return ctx, duplex
 
 
 def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
@@ -815,7 +819,11 @@ def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
     the registrations a booted process runs once (edition ACP backends, the
     ``agent_backend`` narrowing, publish providers) and the edition's STT re-read.
     """
-    ctx = _composed_and_checked(cfg)
+    ctx, duplex = _composed_and_checked(cfg)
+    # Here alone: a composition for its policy gives its process no provider.
+    from kiro_crew.speech_providers import keep_duplex_providers
+
+    keep_duplex_providers(duplex)
     set_context(ctx)
 
     from kiro_crew.config.sections_stt import warn_deferred_stt_providers

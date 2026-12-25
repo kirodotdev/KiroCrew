@@ -768,9 +768,6 @@ async def _flush(state: Any, key: str) -> bool:
     )
 
     while True:
-        # First, so a held thread's owner refs end too when their Bot is gone. With none
-        # waiting this returns without a wait.
-        runnable = await owner_wake.settle(state, key)
         # Every turn below but the app wake carries the language sentence of
         # wake.preamble and the notice texts, which names the configured tag once
         # one is set (mate_welcome.with_language). A config read, so it runs off the loop,
@@ -778,28 +775,25 @@ async def _flush(state: Any, key: str) -> bool:
         # below read the thread again.
         language, language_read = "", False
         current = state.get_slot(key)
-        if (
-            current is not None
-            and _idle(current)
-            and (
-                _pending(state).get(key)
-                or _user_actions(state).get(key)
-                or key in _notices(state)
-                or key in _kept_notices(state)
-                or key in _rebind_notices(state)
-            )
-        ):
+        if current is not None and _idle(current) and goes_before_wakes(state, key):
             language, language_read = (
                 await asyncio.to_thread(
                     hidden_turn_language, "", getattr(current, "reply_language", "")
                 ),
                 True,
             )
+        # The last read before the owner's turn below, and before any return, so a held
+        # thread's owner refs end too when their Bot is gone. With none waiting this
+        # returns without a wait.
+        runnable = await owner_wake.settle(state, key)
         slot = state.get_slot(key)
         if language_read and (slot is not current or getattr(slot, "is_closing", False)):
-            # The same fence as after the report reads below: the thread was closed
-            # or replaced during the read, so nothing starts and what is pending stays.
+            # The same fence as after the report reads below: the thread the language was
+            # read for was closed or replaced during these two reads, so nothing starts
+            # and what is pending stays.
             return _fenced(state, key, current)
+        if not language_read and slot and _idle(slot) and goes_before_wakes(state, key):
+            continue  # owed such a turn only since `settle`: the next pass reads the tag
         reports = _pending(state).get(key)
         held = app_wakes(state).get(key) or {}
         apps = {app: refs for app, refs in held.items() if not owner_wake.is_owner_entry(app)}
@@ -884,15 +878,21 @@ async def _flush(state: Any, key: str) -> bool:
         if _idle(slot) and apps and not reports:
             # Waiting reports go first (below), so a steady run of app wakes
             # cannot hold a worker's report back.
-            from kiro_crew.dashboard.app_bot_wake import still_granted, wake_prompt
+            from kiro_crew.dashboard.app_bot_wake import left_chat, still_granted, wake_prompt
 
             # A ref held while the Bot was busy goes only to an app that still holds
-            # `wake` and this Bot now: the grant files are read off the loop.
-            # The read runs on a copy: a wake that arrives meanwhile is added to the
+            # `wake` and this Bot now: the files are read off the loop, in one call, the
+            # grant last. The read runs on a copy: a wake that arrives meanwhile is added to the
             # live entry, stays there, and is checked on the next pass.
             slug = members_mod.slug_from_dm_slot_key(key) or ""
             snapshot = {app: list(refs) for app, refs in apps.items()}
-            granted = await asyncio.to_thread(still_granted, slug, snapshot)
+
+            def _read() -> tuple[bool, dict[str, list[str]]]:
+                # In a chat the Bot has left nothing runs.
+                moved = left_chat(slug, key)
+                return moved, {} if moved else still_granted(slug, snapshot)
+
+            moved, granted = await asyncio.to_thread(_read)
             if (
                 state.get_slot(key) is not slot
                 or not is_crewmate_thread(slot)
@@ -906,10 +906,15 @@ async def _flush(state: Any, key: str) -> bool:
             if dropped:
                 _take_app_refs(state, key, dropped)
                 logger.info(
-                    "app wake on %s dropped for %s: no longer granted", key, sorted(dropped)
+                    "app wake on %s dropped for %s: %s",
+                    key,
+                    sorted(dropped),
+                    "the Bot has another chat now" if moved else "no longer granted",
                 )
-            if not granted or not _idle(slot):
-                continue  # a turn started during the read: the refs keep their place
+            if not granted or not _idle(slot) or goes_before_wakes(state, key):
+                # A turn started, or one that goes first came due, during the read: the
+                # refs keep their place.
+                continue
             _take_app_refs(state, key, granted)
             apps = granted
             # The app's Bot wake is its own automation: quiet, though app turns chime.
@@ -1025,6 +1030,12 @@ async def _flush(state: Any, key: str) -> bool:
 def _turn_waits(state: Any) -> dict[str, Any]:
     """The keys whose flush waits on a turn's end, and the thread it waits on."""
     return vars(state).setdefault("_crewmate_flush_turn_waits", {})
+
+
+def flush_reads(state: Any, key: str) -> bool:
+    """Whether *key*'s flush runs and waits on no turn: it may have taken what the next turn
+    gets already, so a ref that arrives now can go in the one after."""
+    return key in _tasks(state) and key not in _turn_waits(state)
 
 
 def _keep(state: Any, task: asyncio.Task[Any]) -> None:

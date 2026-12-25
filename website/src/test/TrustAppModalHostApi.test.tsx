@@ -19,7 +19,7 @@ vi.mock('../i18n/t', () => ({
     vars && Object.keys(vars).length ? `${key} ${Object.values(vars).join(' ')}` : key,
 }))
 
-import TrustAppModal, { callsChat, hasOneSegmentWildcard, hostApiPaths, listedGrantsConsent, type TrustAppTarget } from '../components/appstore/TrustAppModal'
+import TrustAppModal, { callsChat, callsHostsAttach, hasOneSegmentWildcard, hostApiPaths, listedGrantsConsent, type TrustAppTarget } from '../components/appstore/TrustAppModal'
 import { trustGrants } from '../components/appstore/trustGrants'
 import { useAppActions } from '../pages/apps/useAppActions'
 
@@ -90,6 +90,28 @@ describe('callsChat', () => {
   })
 })
 
+describe('callsHostsAttach', () => {
+  it('reads an entry that admits the attach route, plain or exact, as attach', () => {
+    expect(callsHostsAttach(['=/api/hosts/attached'])).toBe(true)
+    expect(callsHostsAttach(['/api/hosts/attached'])).toBe(true)
+  })
+
+  it('reads a check-only or detach-only grant as not attach, as the gateway refuses attach to it', () => {
+    expect(callsHostsAttach(['/api/hosts/attached/*/check', '/api/hosts/attached/*/detach'])).toBe(false)
+  })
+
+  it('reads an entry above the attached-host paths as attach, as the gateway admits it', () => {
+    for (const entry of ['/api/hosts', '/api/hosts/*', '/api/*', '/api', '/api/host*', '/api/*/attached', '/api/*/att*', '/*']) {
+      expect(callsHostsAttach([entry])).toBe(true)
+    }
+  })
+
+  it('reads a look-alike or another path as not attach', () => {
+    expect(callsHostsAttach(['/api/hosts/attachedx', '=/api/hosts', '/api/chat', '/api/hosts/launch', '/api/hostsx'])).toBe(false)
+    expect(callsHostsAttach([])).toBe(false)
+  })
+})
+
 describe('hasOneSegmentWildcard', () => {
   it('reads a `*` part before the last one as one segment', () => {
     expect(hasOneSegmentWildcard(['/api/crons/*/enable'])).toBe(true)
@@ -121,6 +143,19 @@ describe('TrustAppModal host endpoint disclosure', () => {
     const box = within(dialog.getByTestId('trust-app-host-api'))
     expect(box.getByText('/api/source/pull-request')).toBeTruthy()
     expect(box.queryByText(`${K}.host_api_chat`)).toBeNull()
+  })
+
+  it('says in plain words that the app may attach a machine, only for the attach entries', () => {
+    const entries = ['=/api/hosts/attached', '/api/hosts/attached/*/check', '/api/hosts/attached/*/detach']
+    const box = within(renderModal({ ...BASE, api: entries }).getByTestId('trust-app-host-api'))
+    expect(box.getByText(`${K}.host_api_hosts_attach`)).toBeTruthy()
+    expect(box.getByText('=/api/hosts/attached')).toBeTruthy()
+    expect(box.queryByText(`${K}.host_api_chat`)).toBeNull()
+  })
+
+  it('leaves the attach sentence out when no listed path is an attach path', () => {
+    const box = within(renderModal({ ...BASE, api: ['/api/chat'] }).getByTestId('trust-app-host-api'))
+    expect(box.queryByText(`${K}.host_api_hosts_attach`)).toBeNull()
   })
 
   it('says in plain words what an inner `*` stands for, only when a path has one', () => {

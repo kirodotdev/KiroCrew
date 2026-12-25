@@ -100,6 +100,14 @@ def app_home(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
+@pytest.fixture(autouse=True)
+def _no_other_gateway_on_host(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """It asks the host's own service manager, which can run a system-wide kirocrew unit."""
+    _floor_monkeypatch.setattr(
+        service.gateway_identity, "restart_hits_another_gateway", lambda: False
+    )
+
+
 @pytest.fixture
 def audit(monkeypatch: pytest.MonkeyPatch) -> _RecordingSel:
     recorder = _RecordingSel()
