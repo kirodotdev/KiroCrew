@@ -29,6 +29,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: How often, and after how long, the running turn's open calls are looked at: 1 s in all.
+_OPEN_CALL_LOOKS = 20
+_OPEN_CALL_LOOK_SECS = 0.05
 _OFF = "Wakes are off on this Kiro Crew."
 _NO_CHAT = "wake_me works only from the running turn of an open chat."
 #: The call may have worked: a wake may be gone from the list because it was cancelled or came.
@@ -37,7 +40,8 @@ _UNCLEAR = (
     "the wakes, and call again only if it is still needed."
 )
 _WHY = {
-    "too_many": "This chat already has 20 wakes. Cancel one first.",
+    "too_many": "20 wakes of this chat wait already, those that are due too. Cancel one first, or "
+    "set this one after some have come.",
     "too_many_chats": "Wakes wait in 1,000 chats already. Try again when some have come.",
     "full": "The store for wakes is full. Nothing was set.",
 }
@@ -75,7 +79,9 @@ def _line(wake: dict[str, Any]) -> str:
     return f"- {wake['wake_id']} at {_utc(wake['due'])}: {_framed(said[:200])}"
 
 
-async def _answer(wakes: Wakes, chat: str, follows: bool, body: dict[str, Any]) -> str:
+async def _answer(
+    wakes: Wakes, chat: str, follows: bool, history: str, body: dict[str, Any]
+) -> str:
     from kiro_crew.channel_host.wakes import TEXT_MAX, _utc
 
     action = body.get("action")
@@ -88,7 +94,7 @@ async def _answer(wakes: Wakes, chat: str, follows: bool, body: dict[str, Any]) 
         due = _when(body, time.time())
         if isinstance(due, str):
             return due
-        wake = await wakes.set(chat, text, due, follows=follows)
+        wake = await wakes.set(chat, text, due, follows=follows, history=history)
         return f"Set. This chat wakes at {_utc(due)}. wake_id: {wake['wake_id']}"
     if action == "list":
         waiting = await wakes.list(chat)
@@ -113,10 +119,25 @@ def _calling_slot(state: Any, session_key: str) -> Any:
     return running[0] if len(running) == 1 else None
 
 
+async def _is_its_call(state: Any, session_key: str, body: dict[str, Any]) -> bool:
+    """Whether the running turn itself made this call: a late one of the turn before it
+    comes with the same session. The harness's frame of the call may be read a moment
+    after the call is here."""
+    from kiro_crew.agent_sdk.open_calls import take_open_call
+    from kiro_crew.mcp_tools.catalog.wakes import TOOL_NAME
+
+    for _ in range(_OPEN_CALL_LOOKS):
+        if take_open_call(state.sessions.get_provider(session_key), TOOL_NAME, body):
+            return True
+        await asyncio.sleep(_OPEN_CALL_LOOK_SECS)
+    logger.info("wakes: no open call of the running turn matches, so the wake will ask")
+    return False
+
+
 async def api_wakes(request: web.Request) -> web.Response:
     """Answer one ``wake_me`` call for the caller's own, attested chat."""
     from kiro_crew.channel_host import wake_rights
-    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
 
     session_key = request.headers.get("X-Session-Key", "").strip()
     state = request.app["state"]
@@ -124,6 +145,7 @@ async def api_wakes(request: web.Request) -> web.Response:
     # rights, may run by the time the caller is proven.
     slot = _calling_slot(state, session_key)
     turn = slot.task if slot is not None else None
+    history = slot_history_key(slot) if slot is not None else ""
     follows = slot is not None and wake_rights.setter_follows(slot)
     attested = (
         request.get("internal_auth") is True
@@ -139,6 +161,8 @@ async def api_wakes(request: web.Request) -> web.Response:
     if error is not None:
         return error
     wakes = getattr(state, "_wakes", None)
+    if follows and wakes is not None and body and body.get("action") == "set":
+        follows = await _is_its_call(state, session_key, body)
     if wakes is None:
         text = _OFF
     elif (
@@ -155,7 +179,11 @@ async def api_wakes(request: web.Request) -> web.Response:
 
         try:
             text = await _answer(
-                wakes, session_key, follows and wake_rights.setter_follows(slot), body or {}
+                wakes,
+                session_key,
+                follows and wake_rights.setter_follows(slot),
+                history,
+                body or {},
             )
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__

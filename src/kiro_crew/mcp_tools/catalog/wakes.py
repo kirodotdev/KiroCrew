@@ -69,11 +69,17 @@ def schemas() -> list[dict[str, Any]]:
 
 
 def _store_is_set() -> bool:
-    """Whether ``channel_servers.wakes`` names a store. Anything unreadable is a no."""
+    """Whether ``channel_servers.wakes`` names a store the gateway can use, by the check it
+    makes at its start. Anything unreadable is a no."""
     try:
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return bool(KiroCrewConfig.load().channel_servers.wakes)
+        entry = KiroCrewConfig.load().channel_servers.wakes
+        if not entry:
+            return False
+        from kiro_crew.channel_host.wakes import entry_error
+
+        return not entry_error(entry)
     except Exception:
         logger.debug("channel_servers.wakes unreadable; the wake tool is not listed")
         return False

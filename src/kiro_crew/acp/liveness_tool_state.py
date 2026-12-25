@@ -418,7 +418,7 @@ class InFlightToolTracker:
     classification, or ``None``).
     """
 
-    __slots__ = ("_calls", "_current_id", "_evicted_count", "_idless", "_max_calls")
+    __slots__ = ("taken", "_calls", "_current_id", "_evicted_count", "_idless", "_max_calls")
 
     def __init__(self, max_calls: int | None = None) -> None:
         # Insertion order IS dispatch order, so the newest remaining call is
@@ -426,6 +426,10 @@ class InFlightToolTracker:
         # any order and the judged call must fall back to the most recent one
         # still open, not the oldest.
         self._calls: dict[str, tuple[ToolCallState, object]] = {}
+        #: The calls a request of the tool took as its own
+        #: (``agent_sdk.open_calls.take_open_call``): one vouches for one request, also when
+        #: the harness repeats its frame.
+        self.taken: set[str] = set()
         self._current_id: str = ""
         # An id-less dispatch (a backend that omits a toolCallId, or a sub-agent
         # native-child call that will never get a terminal frame here) is the
@@ -610,6 +614,7 @@ class InFlightToolTracker:
         """Drop every call (prompt start). Returns whether a judged call existed."""
         had = bool(self._current_id) or bool(self._calls) or self._idless is not None
         self._calls.clear()
+        self.taken.clear()
         self._current_id = ""
         self._idless = None
         self._evicted_count = 0

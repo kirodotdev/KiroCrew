@@ -61,6 +61,8 @@ def test_a_signed_wake_follows() -> None:
         {"mac": "0" * 64},
         {"mac": "雪"},
         {"follows": "yes"},
+        {"history": "dashboard:other"},
+        {"history": None},
     ],
 )
 def test_a_changed_wake_does_not_follow(changed: dict[str, Any]) -> None:
@@ -88,7 +90,7 @@ def test_with_no_key_on_disk_nothing_follows(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(wake_rights, "_key", lambda: None)
     assert wake_rights.wake_follows(CHAT, signed, DUE) is None
     made = wake_rights.wake_event(CHAT, "w1", DUE, "text", follows=True)
-    assert made["data"] == {"text": "text", "follows": False}
+    assert made["data"] == {"text": "text", "follows": False, "history": ""}
 
 
 # -- a real chat turn for each row ------------------------------------------

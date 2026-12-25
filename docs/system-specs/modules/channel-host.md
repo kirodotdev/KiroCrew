@@ -1308,8 +1308,9 @@ plain reminder and for work that needs no chat.
 
 - **Set, list, cancel.** `wake_me` calls `POST /api/wakes` (`handlers/wakes.py`) for the
   attested calling session, and only during a turn of an open chat. The chat is never an
-  argument. A chat has at most 20 waiting wakes of 2,000 characters each, 10 seconds to
-  365 days ahead.
+  argument. A chat has at most 20 wakes of 2,000 characters each, 10 seconds to 365 days
+  ahead. One that is due and not taken yet counts too. Credentials and links that carry
+  data out are redacted from the text before it is signed and stored.
 - **Wait.** `channel_host/wakes.py` gives each chat an inbox named `wakes:<session key>` and
   sends the wake to it with its time. One task reads a chat's inbox while something in it
   waits: it sleeps until the next time, at most 30 s, as the store may be on a machine with
@@ -1320,13 +1321,20 @@ plain reminder and for work that needs no chat.
   chats can have a waiting wake at the same time.
 - **Come.** As an inbox message does (above): once, by the signed id of the wake, after the running
   turn, never steered. The line says when it was due and how late it is. A closed chat
-  keeps its wake until it opens, with one bell note. A chat with no transcript a
-  day after the wake was due is a deleted one, and the wake is dropped.
+  keeps its wake until it opens, with one bell note. The wake names the transcript its chat
+  had when it was set. When that is gone a day after the wake was due, the chat was deleted
+  and the wake is dropped. Any doubt keeps the wake: no transcript named, no signature, a
+  folder with no other transcript or one that cannot be read. The store's clock counts, so a
+  remote one that is ahead brings a wake early by that much.
 
 **Rights.** What comes out of the store proves nothing by itself. When a turn sets a wake,
 the gateway signs the chat, the id, the time, the text and one answer: whether that turn
 itself followed the chat's mode (`setter_follows` in `channel_host/wake_rights.py`). It is
-read from the turn, however the tool call was approved. The key is derived from the
+read from the turn, however the tool call was approved. The call names its session and not
+its turn, so the answer is yes only while the running turn itself has a `wake_me` call with
+these arguments open (`agent_sdk/open_calls.py`, looked at for up to 1 s). One open call
+vouches for one request. A late call of the turn before it gets a no, and so does any call on
+a harness that does not name the server and the tool in its frame. The key is derived from the
 token-signing key, which agents cannot read.
 
 | When the wake comes | Its turn |

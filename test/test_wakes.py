@@ -13,17 +13,23 @@ from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
+from acp_tool_silence_helpers import _tool_call, _Turn, _update, install_tick_clock
 from test_inbox_worker import ID_META, KEY, Crew
 from test_trust_yolo_rule_table import Kind, _complete_event, chat_of
 from test_wake_rights import DELIVERED
 
+from kiro_crew.acp.liveness_tool_state import InFlightToolTracker, ToolCallState
+from kiro_crew.acp.types import JsonRpcMessage
+from kiro_crew.agent_sdk.open_calls import take_open_call
 from kiro_crew.channel_host import inbox_worker, wake_rights, wakes
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_persistence, chat_runner
 from kiro_crew.dashboard.handlers import wakes as route
 from kiro_crew.portable_events.api import Fault
 from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import Message
 from kiro_crew.safety_override import SafetyOverride
+from kiro_crew.testing import synthetic_credentials
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 __all__ = ["chat_of"]
@@ -391,21 +397,84 @@ async def test_a_wake_of_a_deleted_chat_is_dropped(night: Night) -> None:
     async def gone(*args: Any) -> None:
         return None
 
-    await night.wakes.set(KEY, "go on", night.now + 10, follows=True)
+    log = night.state.conversation_log
+    for key in ("channel_file", "another"):
+        log.append(key, "user", "hello")
+    # A channel's tab keeps its transcript under another key than its session's.
+    await night.wakes.set(KEY, "go on", night.now + 10, follows=True, history="channel_file")
     night.patch.setattr("kiro_crew.channel_host.deliver._resolve_slot", gone)
-    event = wake_rights.wake_event(KEY, "e", night.now, "go on", follows=True)
+    event = wake_rights.wake_event(
+        KEY, "e", night.now, "go on", follows=True, history="channel_file"
+    )
     message = Message("d1", "crew", event, night.now)
+    unknown = wake_rights.wake_event(KEY, "e", night.now, "go on", follows=True)
+    unsigned = {**event, "data": {**event["data"], "mac": "0"}}
+
+    async def kept(left: Message = message) -> bool:
+        answer = await night.wakes._receive(KEY, left, audited={})
+        return answer is not None and answer.reason == inbox_worker.NOT_OPEN
+
+    with night.patch.context() as patch:
+        patch.setattr(night, "now", night.now + 2 * 86400)
+        assert await kept()  # Closed for two days, and its transcript is there.
+    path = log._path("channel_file")
+    path.unlink()
     # It may be one that is just being saved, or whose disk is not back yet.
     assert (await night.wakes._receive(KEY, message, audited={})).reason == inbox_worker.NOT_OPEN
     with night.patch.context() as patch:
         patch.setenv(chat_persistence.ENV_AUTHORITY_RESTORED, "1")
         night.now += 2 * 86400
-        left = await night.wakes._receive(KEY, message, audited={})
-        assert left.reason == inbox_worker.NOT_OPEN
-        night.notes.clear()
+        assert await kept()
+    # Each of these leaves a doubt, so the wake stays: no name of a transcript, no
+    # signature under it, a disk that cannot be read, a folder with no transcript at all.
+    assert await kept(Message("d1", "crew", unknown, message.due))
+    assert await kept(Message("d1", "crew", unsigned, message.due))
+    folder = path.parent
+    with night.patch.context() as patch:
+        patch.setattr(log, "_path", lambda key: folder / ("x" * 5000))
+        assert await kept()
+        empty = folder / "empty"
+        empty.mkdir()
+        (empty / "gone.jsonl.lock").touch()
+        (empty / "folder.jsonl").mkdir()
+        patch.setattr(log, "_path", lambda key: empty / "gone.jsonl")
+        assert await kept()
+        patch.setattr(log, "_path", MagicMock(side_effect=PermissionError))
+        assert await kept()
+    night.notes.clear()
     night.later(0)
     await night.idle()
     assert (night.turns, night.notes, night.left()) == ([], [], [])
+
+
+@pytest.mark.asyncio
+async def test_wakes_that_are_due_and_not_taken_count_towards_the_limit(night: Night) -> None:
+    night.patch.setattr(wakes, "WAKES_MAX", 2)
+    slot = night.open()
+    done = asyncio.Event()
+    slot.task = asyncio.create_task(done.wait())
+    for text in ("one", "two"):
+        await night.wakes.set(KEY, text, night.now + 10, follows=True)
+    night.later(10)
+    await async_wait_until(lambda: night.left()[0]["waiting"] == 2)
+    with pytest.raises(Fault, match="too_many"):
+        await night.wakes.set(KEY, "three", night.now + 10, follows=True)
+    done.set()
+    await night.came(2)
+    await night.wakes.set(KEY, "three", night.now + 10, follows=True)
+
+
+@pytest.mark.asyncio
+async def test_no_secret_in_a_wakes_text_reaches_the_store(night: Night) -> None:
+    secret = synthetic_credentials.github_classic()
+    night.open()
+    await night.wakes.set(KEY, f"push with {secret} now", night.now + 10, follows=True)
+    stored = (await night.wakes.list(KEY))[0]["text"]
+    assert secret not in stored and stored.startswith("push with ") and stored.endswith(" now")
+    night.later(10)
+    await night.came(1)
+    # What was signed is what was stored.
+    assert secret not in night.turns[0] and night.opened == [DELIVERED[True]]
 
 
 @pytest.mark.asyncio
@@ -583,7 +652,16 @@ def test_a_bad_setting_starts_nothing(entry: dict[str, Any]) -> None:
 # -- the tool's route, called from inside a real turn -----------------------
 
 
-async def _call(chat: Any, body: dict[str, Any], session: str = "", meanwhile: Any = None) -> str:
+async def _call(
+    chat: Any,
+    body: dict[str, Any],
+    session: str = "",
+    meanwhile: Any = None,
+    open_calls: list[dict[str, Any]] | None = None,
+) -> str:
+    """*open_calls* are the arguments of the calls the running turn has open: this one,
+    unless a test says otherwise."""
+    calls = [body] if open_calls is None else open_calls
     request = MagicMock()
     request.headers = {"X-Session-Key": session or f"dashboard:{chat.slot.key}"}
     request.get = {"internal_auth": True}.get
@@ -596,9 +674,28 @@ async def _call(chat: Any, body: dict[str, Any], session: str = "", meanwhile: A
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(route, "session_key_is_attested", lambda *_: True)
+        patch.setattr(route, "_OPEN_CALL_LOOK_SECS", 0)
+        patch.setattr(chat.state.sessions, "get_provider", lambda _key: _provider(calls))
         patch.setattr(route, "read_bounded_json", read)
         answer = await route.api_wakes(request)
     return json.loads(answer.body)["text"]
+
+
+def _provider(calls: list[dict[str, Any]]) -> Any:
+    """A session whose running turn has these ``wake_me`` calls open."""
+    tracker = InFlightToolTracker(max_calls=9)
+    for number, _ in enumerate(calls):
+        tracker.dispatch(
+            str(number), ToolCallState(tool_name="wake_me", mcp_server_name="kirocrew-core"), None
+        )
+    params = {f"sA|{number}": args for number, args in enumerate(calls)}
+    handle = SimpleNamespace(
+        _session_id="sA",
+        _tool_tracker=tracker,
+        _tool_call_raw_params=params,
+        _counted_tool_call_ids={str(number) for number in range(len(calls))},
+    )
+    return SimpleNamespace(_client=SimpleNamespace(_handle=handle))
 
 
 async def _turn_that_calls(chat: Any, *bodies: dict[str, Any], **opener: Any) -> list[str]:
@@ -625,7 +722,10 @@ class Kept:
     def __init__(self) -> None:
         self.set_with: list[tuple[str, str, bool]] = []
 
-    async def set(self, chat: str, text: str, at: float, *, follows: bool) -> dict[str, Any]:
+    async def set(
+        self, chat: str, text: str, at: float, *, follows: bool, history: str
+    ) -> dict[str, Any]:
+        assert history == chat
         self.set_with.append((chat, text, follows))
         return {"wake_id": "w1", "due": at}
 
@@ -719,6 +819,162 @@ async def test_a_turn_that_starts_while_the_call_is_checked_lends_it_no_right(
     assert said == [route._NO_CHAT] and kept.set_with == []
 
 
+@pytest.mark.parametrize(
+    "owners_calls,follows",
+    [
+        ([], False),
+        ([{"action": "set", "text": "mine", "in_seconds": 60}], False),
+        ([{"action": "set", "text": "go", "in_seconds": 61}], False),
+        ([{"action": "set", "text": "go", "in_seconds": 60}], True),
+    ],
+    ids=["none open", "another text", "another time", "its own call"],
+)
+@pytest.mark.asyncio
+async def test_the_late_call_of_a_cancelled_outside_turn_gets_no_right_of_the_owners_turn(
+    chat_of: Any, owners_calls: list[dict[str, Any]], follows: bool  # noqa: F811
+) -> None:
+    chat = chat_of(Kind("chat", {}), "trust")
+    chat.state._wakes = kept = Kept()
+    late = {"action": "set", "text": "go", "in_seconds": 60}
+    called = asyncio.Event()
+
+    async def outside(*_: Any, **__: Any) -> AsyncIterator[Any]:
+        called.set()  # Its call is on the way when the turn is cancelled.
+        await asyncio.Event().wait()
+        yield _complete_event()
+
+    async def owners(*_: Any, **__: Any) -> AsyncIterator[Any]:
+        await _call(chat, late, open_calls=owners_calls)
+        yield _complete_event()
+
+    chat.client.stream = MagicMock(side_effect=outside)
+    chat.slot.task = asyncio.ensure_future(
+        chat_runner._run_chat(chat.state, chat.slot, "hello", _card_origin=True)
+    )
+    await asyncio.wait_for(called.wait(), default_timeout())
+    chat.slot.task.cancel()
+    await asyncio.wait({chat.slot.task})
+    chat.client.stream = MagicMock(side_effect=owners)
+    chat.slot.task = asyncio.ensure_future(
+        chat_runner._run_chat(
+            chat.state,
+            chat.slot,
+            "hello",
+            _directive_user_origin=True,
+            _directive_owner_origin=True,
+        )
+    )
+    await chat.slot.task
+    assert kept.set_with[0] == (f"dashboard:{chat.slot.key}", "go", follows)
+
+
+@pytest.mark.asyncio
+async def test_a_call_whose_frame_is_read_a_moment_later_keeps_its_right(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = {"action": "set", "text": "go", "in_seconds": 60}
+    looks = iter([_provider([]), _provider([]), _provider([body])])
+    state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _key: next(looks)))
+    monkeypatch.setattr(route, "_OPEN_CALL_LOOK_SECS", 0)
+    assert await route._is_its_call(state, KEY, body)
+
+
+@pytest.mark.asyncio
+async def test_one_call_of_the_turn_vouches_for_one_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancelled turn and the owner's next one asked for the same wake."""
+    body = {"action": "set", "text": "go", "in_seconds": 60}
+    provider = _provider([body])
+    state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _key: provider))
+    monkeypatch.setattr(route, "_OPEN_CALL_LOOK_SECS", 0)
+    assert [await route._is_its_call(state, KEY, body) for _ in range(2)] == [True, False]
+
+
+_ARGS = {"action": "set", "text": "go", "in_seconds": 60}
+
+
+@pytest.mark.parametrize(
+    "title,kiro,raw,is_open",
+    [
+        ("@kirocrew-core/wake_me", {"serverName": "kirocrew-core"}, _ARGS, True),
+        (
+            "tool_call",
+            {"serverName": "kirocrew-core"},
+            {"tool_id": "kirocrew-core::wake_me", "arguments": _ARGS},
+            True,
+        ),
+        ("x", {"toolName": "wake_me", "mcpServerName": "kirocrew-core"}, _ARGS, True),
+        ("x", {"toolName": "wait", "mcpServerName": "kirocrew-core"}, _ARGS, False),
+        ("x", {"toolName": "wake_me", "mcpServerName": "other"}, _ARGS, False),
+        ("x", {}, _ARGS, False),
+    ],
+    ids=[
+        "KAS",
+        "KAS, found by search",
+        "a harness that names the tool",
+        "another tool",
+        "another server",
+        "no name",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_turns_open_call_is_known_by_the_harness_frames(
+    monkeypatch: pytest.MonkeyPatch, title: str, kiro: dict, raw: dict, is_open: bool
+) -> None:
+    """A real session handle reads the frames of a turn. The result closes the call."""
+    clock = install_tick_clock(monkeypatch)
+    seen: list[bool] = []
+
+    def look(handle: Any) -> None:
+        provider = SimpleNamespace(_client=SimpleNamespace(_handle=handle))
+        seen.append(take_open_call(provider, "wake_me", _ARGS))
+
+    def script(tick: int, handle: Any) -> list[Any]:
+        frame = _update({**_tool_call("c1", kind="other", kiro=kiro, raw=raw), "title": title})
+        if tick == 1:
+            return [frame]
+        if tick == 2:
+            look(handle)
+            return [frame]
+        if tick == 3:
+            look(handle)
+            done = {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}
+            text = {"type": "content", "content": {"type": "text", "text": "Set."}}
+            return [_update({**done, "content": [text]})]
+        if tick == 5:
+            look(handle)
+            return [JsonRpcMessage(id=1, result={"stopReason": "end_turn"})]
+        return []
+
+    await _Turn(clock, script, backend="kas").run()
+    # Taken once, though the harness repeated the frame, and closed by its result.
+    assert seen == [is_open, False, False]
+
+
+@pytest.mark.asyncio
+async def test_a_frame_with_no_owner_vouches_for_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runtime hands it to every session on it, so it may be another session's call."""
+    clock = install_tick_clock(monkeypatch)
+    seen: list[tuple[bool, bool]] = []
+    kiro = {"toolName": "wake_me", "mcpServerName": "kirocrew-core"}
+    frame = _update(_tool_call("c1", kind="other", kiro=kiro, raw=_ARGS))
+    frame.fanout_no_owner = True
+
+    def script(tick: int, handle: Any) -> list[Any]:
+        if tick == 1:
+            return [frame]
+        if tick == 2:
+            provider = SimpleNamespace(_client=SimpleNamespace(_handle=handle))
+            tracked = bool(handle._tool_tracker.states())
+            seen.append((tracked, take_open_call(provider, "wake_me", _ARGS)))
+            return [JsonRpcMessage(id=1, result={"stopReason": "end_turn"})]
+        return []
+
+    await _Turn(clock, script, backend="kas").run()
+    assert seen == [(True, False)]
+
+
 @pytest.mark.asyncio
 async def test_a_right_the_turn_loses_while_the_call_is_read_is_not_signed(
     chat_of: Any,  # noqa: F811
@@ -794,3 +1050,31 @@ def test_the_tool_is_listed_only_with_a_store(monkeypatch: pytest.MonkeyPatch) -
     for on in (False, True):
         monkeypatch.setattr(tool, "_store_is_set", lambda: on)
         assert [entry["name"] for entry in catalog.advertised()] == (["wake_me"] if on else [])
+
+
+@pytest.mark.parametrize(
+    "entry,lts,on",
+    [
+        ({"path": "w.db", "account": "crew"}, False, True),
+        ({"path": "w.db", "account": "crew"}, True, False),
+        ({"path": "w.db"}, False, False),
+        ({}, False, False),
+    ],
+    ids=["good", "an LTS build", "a bad setting", "none"],
+)
+@pytest.mark.asyncio
+async def test_the_tool_is_listed_exactly_when_the_start_takes_the_setting(
+    night: Night, entry: dict[str, Any], lts: bool, on: bool
+) -> None:
+    from kiro_crew.mcp_tools.catalog import wakes as catalog
+
+    config = SimpleNamespace(channel_servers=SimpleNamespace(wakes=entry))
+    night.patch.setattr(KiroCrewConfig, "load", lambda *_a, **_k: config)
+    night.patch.setattr("kiro_crew.edition_locks.locked_off", lambda: lts)
+    assert catalog._store_is_set() is on
+    await night.wakes.stop()
+    orch = SimpleNamespace(dashboard_state=SimpleNamespace())
+    wakes.start_wakes(orch, entry)
+    assert hasattr(orch, "_wakes") is on
+    if on:
+        await orch._wakes.stop()

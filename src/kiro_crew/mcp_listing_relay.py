@@ -118,6 +118,7 @@ _LISTING_IMPORTS = (
     "browser_harness/ops.py",
     "browser_harness/quick_ask.py",
     "change_card_memory.py",
+    "channel_host/wakes.py",
     "conductor_patrol.py",
     "config/__init__.py",
     "config/loader.py",

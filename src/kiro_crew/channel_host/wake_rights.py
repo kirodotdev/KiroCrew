@@ -40,8 +40,9 @@ def _key() -> bytes | None:
     return hmac.new(secret, _MAC_LABEL, hashlib.sha256).digest()
 
 
-def _mac(key: bytes, chat: str, event_id: str, due: float, text: str, follows: bool) -> str:
-    signed = json.dumps([chat, event_id, float(due), text, follows], separators=(",", ":"))
+def _mac(key: bytes, chat: str, event_id: str, due: float, data: dict[str, Any]) -> str:
+    said = [chat, event_id, float(due), data["text"], data["follows"], data["history"]]
+    signed = json.dumps(said, separators=(",", ":"))
     return hmac.new(key, signed.encode(), hashlib.sha256).hexdigest()
 
 
@@ -53,13 +54,16 @@ def setter_follows(slot: Any) -> bool:
     return bool(getattr(slot, "running", False)) and turn_follows_chat_mode(slot) is True
 
 
-def wake_event(chat: str, event_id: str, due: float, text: str, *, follows: bool) -> dict[str, Any]:
-    """The event of a wake for the session *chat*. Blocking: the key may be read from disk."""
+def wake_event(
+    chat: str, event_id: str, due: float, text: str, *, follows: bool, history: str = ""
+) -> dict[str, Any]:
+    """The event of a wake for the session *chat*, whose saved transcript is *history* if
+    it has one. Blocking: the key may be read from disk."""
     key = _key()
     follows = follows is True and key is not None
-    data = {"text": text, "follows": follows}
+    data: dict[str, Any] = {"text": text, "follows": follows, "history": history}
     if key is not None:
-        data["mac"] = _mac(key, chat, event_id, due, text, follows)
+        data["mac"] = _mac(key, chat, event_id, due, data)
     return {"id": event_id, "type": WAKE_TYPE, "data": data}
 
 
@@ -68,11 +72,12 @@ def wake_follows(chat: str, event: dict[str, Any], due: object) -> bool | None:
     the time *due*. None, which gives no right, when it signed no such wake: anything
     missing, changed or moved. Blocking."""
     data = event["data"]
-    text, given, follows = data.get("text"), data.get("mac"), data.get("follows")
+    given, follows = data.get("mac"), data.get("follows")
     if (
         event["type"] != WAKE_TYPE
         or not isinstance(follows, bool)
-        or not isinstance(text, str)
+        or not isinstance(data.get("text"), str)
+        or not isinstance(data.get("history"), str)
         or not isinstance(given, str)
         or type(due) not in (int, float)
     ):
@@ -80,5 +85,5 @@ def wake_follows(chat: str, event: dict[str, Any], due: object) -> bool | None:
     key = _key()
     if key is None:
         return None
-    mac = _mac(key, chat, event["id"], due, text, follows)  # type: ignore[arg-type]
+    mac = _mac(key, chat, event["id"], due, data)  # type: ignore[arg-type]
     return follows if hmac.compare_digest(mac.encode(), given.encode("utf-8", "replace")) else None

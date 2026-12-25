@@ -195,9 +195,9 @@ class Wakes:
         )
         if left is None or left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
-        if not await asyncio.to_thread(_chat_exists, state, chat):
-            if time.time() - (message.due or 0.0) < _GONE_SECS:
-                return left
+        history = message.event["data"]["history"] if signed is not None else ""
+        late = time.time() - (message.due or time.time())
+        if late >= _GONE_SECS and await asyncio.to_thread(_was_deleted, state, history):
             logger.info(
                 "wakes: %s was deleted, so its wake %s is dropped", chat, message.delivery_id
             )
@@ -212,22 +212,36 @@ class Wakes:
             )
         return left
 
-    async def set(self, chat: str, text: str, at: float, *, follows: bool) -> dict[str, Any]:
+    async def set(
+        self, chat: str, text: str, at: float, *, follows: bool, history: str = ""
+    ) -> dict[str, Any]:
         """Store a wake for *chat*: ``{wake_id, due}``. *follows* is ``wake_rights.setter_follows``
-        of the turn that asks, read before anything was awaited."""
+        of the turn that asks, read before anything was awaited, and *history* names the
+        transcript of its chat."""
         # A task of its own: when the call is cut off, what it stored still gets a reader.
-        work = asyncio.create_task(self._set(chat, text, at, follows), name=f"wakes-set-{chat}")
+        work = asyncio.create_task(
+            self._set(chat, text, at, follows, history), name=f"wakes-set-{chat}"
+        )
         self._sets.add(work)
         work.add_done_callback(self._sets.discard)
         return await asyncio.shield(work)
 
-    async def _set(self, chat: str, text: str, at: float, follows: bool) -> dict[str, Any]:
+    async def _set(
+        self, chat: str, text: str, at: float, follows: bool, history: str
+    ) -> dict[str, Any]:
+        from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
         event_id = secrets.token_hex(16)
 
         def store(port: Port, address: str) -> str:
-            if len(port.timers(address=address)["timers"]) >= WAKES_MAX:
+            boxes = port.backlog(address=address)["inboxes"]
+            if sum(b["scheduled"] + b["waiting"] + b["parked"] for b in boxes) >= WAKES_MAX:
                 raise Fault("too_many")
-            event = wake_rights.wake_event(chat, event_id, at, text, follows=follows)
+            # The store may be a service of somebody else.
+            safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
+            log = self._orch.dashboard_state.conversation_log
+            saved = history if history and log is not None and log.has_log(history) else ""
+            event = wake_rights.wake_event(chat, event_id, at, safe, follows=follows, history=saved)
             try:
                 sent = port.send(address=address, event=event, at=at)
             except Fault as exc:
@@ -299,17 +313,33 @@ def _slot_key(chat: str) -> str:
     return slot_key_for(chat)
 
 
-def _chat_exists(state: Any, chat: str) -> bool:
-    """Whether *chat* has a saved transcript, here or on a disk that is not back yet.
-    One that is deleted has none. Blocking."""
+def _was_deleted(state: Any, history: str) -> bool:
+    """Whether the transcript *history*, which was there when the wake was set, is gone for
+    good. Any doubt is a no: a wake that is kept costs one row. Blocking."""
     from kiro_crew.dashboard import chat_persistence
 
     log = state.conversation_log
-    return log is None or log.has_log(chat) or chat_persistence._transcripts_may_be_remote_only()
+    if not history or log is None or chat_persistence._transcripts_may_be_remote_only():
+        return False
+    try:
+        path = log._path(history)
+        try:
+            path.stat()
+            return False
+        except FileNotFoundError:
+            # With no other transcript beside it, the disk may be the one that is gone.
+            return any(other.is_file() for other in path.parent.glob("*.jsonl"))
+    except OSError:
+        return False
 
 
 def entry_error(entry: dict[str, Any]) -> str:
-    """What is wrong with ``channel_servers.wakes``, naming no value."""
+    """Why this build cannot use ``channel_servers.wakes``, naming no value. "" when it can:
+    then the gateway starts the wakes, and the tool is listed."""
+    from kiro_crew.edition_locks import locked_off
+
+    if locked_off():
+        return "ignored in this build"
     if set(entry) not in (_LOCAL, _REMOTE):
         return "needs path and account, or url and token"
     if not all(isinstance(value, str) and value.strip() for value in entry.values()):
@@ -321,9 +351,7 @@ def entry_error(entry: dict[str, Any]) -> str:
 
 def start_wakes(orch: Any, entry: dict[str, Any]) -> None:
     """Read the wakes of *orch*'s chats, and let its chats set them. Not in an LTS build."""
-    from kiro_crew.edition_locks import locked_off
-
-    problem = "ignored in this build" if locked_off() else entry_error(entry)
+    problem = entry_error(entry)
     if problem:
         logger.warning("channel_servers.wakes: %s", problem)
         return
