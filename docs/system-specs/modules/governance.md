@@ -5195,9 +5195,16 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   an empty `credential.helper` reset; the isolated default env forwards none, also on
   Windows, where it still reads the system config. A killed fetch keeps none of its
   download, so the check's deadline (`updates_check._GIT_FETCH_TIMEOUT_S`, 300s) must
-  cover the whole transfer of a far-behind checkout; after every fetch, timed-out ones
-  included, it reaps stale `tmp_pack_*` from the checkout's object store through
-  `git_tmp_packs`. The
+  cover the whole transfer of a far-behind checkout. In a partial clone the fetch asks
+  for the clone's own filter (`blob:none` or `tree:0`, read from any of its remotes):
+  without it the server sends new files as changes to files the clone lacks, and the fetch
+  fails. The clone then holds the commit without its files, so a caller names the files it
+  reads next (`paths=`; the check names the version file and `CHANGELOG.md`) and the
+  missing ones (first the folders above them, in a treeless clone) are fetched by id from
+  the same URL, with no commit offered as already present, since the server leaves out the
+  files of an offered commit; a failure there leaves the commit as the answer. After every
+  fetch, timed-out ones included, it reaps stale `tmp_pack_*` from the checkout's object
+  store through `git_tmp_packs`. The
   throwaway dir carries no scratch owner record and no allocator name, so the scratch sweep
   leaves it:
   it is removed on every path, including an error while it is built and a cancel that
