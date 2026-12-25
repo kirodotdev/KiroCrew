@@ -69,6 +69,7 @@ from kiro_crew.security.redaction_structured.checks import (
     reads_as_words,
 )
 from kiro_crew.security.redaction_structured.table import TABLE
+from kiro_crew.security.redaction_switch import always_scan
 
 logger = logging.getLogger(__name__)
 
@@ -775,7 +776,18 @@ def body_field_match_refusal(
     without a row, which has no credential or link check, so any match there is
     logged and allowed. The warning and the refusal name the server, tool, field
     and check, never the body or the match.
+
+    The credential passes run in full (:func:`always_scan`): the approval runs inside
+    the chat turn's output seam, where a pass stands down when the owner turned
+    redaction off, and a refusal must not follow what the owner chose to read.
     """
+    with always_scan():
+        return _body_field_match_refusal(bodies, server, tool, command_limit)
+
+
+def _body_field_match_refusal(
+    bodies: Mapping[str, str], server: str, tool: str, command_limit: int
+) -> str | None:
     bare = _bare_tool(tool, server)
     for field, s in bodies.items():
         has_credential = _has_credential(s)

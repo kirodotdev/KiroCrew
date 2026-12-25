@@ -322,6 +322,11 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "outbox name, a file name in a header, an elicitation value) runs its credential "
             "pass in full, beside the exfiltration URL scan: safety decisions"
         ),
+        "security/mcp_body_fields.py": (
+            "body_field_match_refusal refuses a listed message body over the command-scan "
+            "limit that holds a credential; the tool approval runs inside the chat turn's "
+            "seam: a refusal gate"
+        ),
         "sel.py": (
             "_redact_text: every security event log row is redacted in full whatever the "
             "setting, inside a seam too"

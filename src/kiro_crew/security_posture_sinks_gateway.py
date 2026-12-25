@@ -1404,4 +1404,12 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Each text passes the chat display redactors (`_redact_for_display`) before "
         "it is cut to its cap.",
     ),
+    (
+        "The KAS engine install and status lines",
+        "cli_kas.py",
+        "The engine mirror URL `kirocrew kas install` and `kirocrew kas status` "
+        "print to the terminal. Only the URL cut runs: scheme and host (`redact_url`) before "
+        "it is printed, as the installer's error paths already do, because a "
+        "private mirror can carry a token in its userinfo, path or query.",
+    ),
 )
