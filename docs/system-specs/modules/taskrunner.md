@@ -75,7 +75,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 ├── task_planner.py  (LLM decomposition + task parsing + parallel grouping)
 ├── task_executor.py (task execution + retries + tests + self-review)
 ├── task_review_verdict.py (how a self-review reply's verdict is read)
-├── task_test_program.py (how the test command's program is found)
+├── task_test_program.py (the test command's pre-spawn check)
 └── task_reporter.py (status + notifications + progress checkpoints + resume context)
 ```
 
@@ -87,8 +87,9 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 | `task_planner.py` | `decompose()`, `parse_tasks()`, `normalize_cross_group_deps()`, `group_parallel_tasks()`, `plan_to_chat_context()`, `update_plan_tasks()`, `auto_name()` | LLM spec decomposition, task parsing, dependency normalization, parallel grouping, plan-to-chat formatting |
 | `task_executor.py` | `execute_task()`, `build_task_prompt()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
 | `task_review_verdict.py` | `read_review_verdict()` | Reads the verdict of a self-review reply (see Self-Review) |
-| `task_test_program.py` | `_test_command_start_problem()`, `windows_batch_argv()` | The test command's pre-spawn check (the work directory; on POSIX also the program) and its Windows batch-file lookup (see Test verification) |
-| `task_reporter.py` | `NotifyCallback`, `notify()`, `build_status()`, `save_progress()`, `load_checkpoint()`, `build_resume_context()`, `format_completion_summary()` | Notification contract, status reporting, TASK_PROGRESS.md checkpointing, resume context |
+| `task_test_program.py` | `_test_command_start_problem()` | The test command's pre-spawn check (the work directory; on POSIX also the program) |
+| `windows_programs.py` | `windows_batch_argv()` | The test command's Windows batch-file lookup (see Test verification), shared with `kirocrew config edit`'s editor |
+| `task_reporter.py` | `NotifyCallback`, `notify()`, `build_status()`, `save_progress()`, `load_checkpoint()`, `load_checkpoint_steps()`, `build_resume_context()`, `format_completion_summary()` | Notification contract, status reporting, TASK_PROGRESS.md checkpointing, resume context |
 | `taskrunner.py` | `TaskRunner` | Orchestrator — the class, its constructor and properties; its run lifecycle, `_try_replan`, watchdog and run persistence (`_persist_runs`/`_load_runs`) are bound from the `taskrunner_parts/` owners below; delegates decomposition/execution/reporting to the helper modules |
 
 ### TaskRunner owner modules
@@ -370,7 +371,7 @@ visible_sources = {"text", "spec", "file", "chat", "dashboard", "mcp", "yaml"}
 | MCP `task_run` tool | `"mcp"` | ✅ |
 | CLI `kirocrew run` | `""` (`runner.run` without `source`, in a process-local runner) | ❌ (not the gateway's runner) |
 | `plan()` API | `"text"`, `"spec"`, `"file"` | ✅ |
-| Cron job | must pass `source="cron"` | ❌ (filtered out) |
+| Cron job | must pass `source="cron"` | ❌ (filtered out, unless Smart notification is on and a stored note says the run was paused, or said so when the page last listed it: `task_run_notices.runs_the_bell_leads_to`) |
 
 The status response derives its top-level `running` flag from the runs that remain
 visible after the source filter. Hidden cron work cannot make an otherwise idle
@@ -423,6 +424,12 @@ reader.
 A YAML plan with no workflow name, no `# ` line and no path is named after its first
 step's title (`auto_name`'s `first_step`), not after its first line, a YAML key such as
 `agents:`.
+Credentials are taken out of the spec and the step title before a line is chosen
+(`credential_cut.without_credentials`), and the name is cut by `credential_cut.cut_head`
+at 60 characters. A long run with no space (a file name, a link), which that cut drops
+whole, keeps its first 60 characters instead: it was already cleaned with the whole
+text. A spec with no usable line gives an empty name, and a run is then shown by its task
+id or spec file name.
 
 ### Data Types
 
@@ -504,6 +511,7 @@ one that ended on a tool result: each prompt of the step streams through
 - `_start_lock` serializes concurrency admission, completed-run pruning, ID allocation, durable planning-placeholder persistence, and `_tasks` registration
 - Step, review and decompose sessions are opened through `sessions.open_task_session(..., agent=...)` so the task runs with the run's explicit `run.agent`, or, when there is none, the template its own captured carrier names, resolved per run as each session opens (`inherited_step_agent`, § Module Architecture); `get_or_create()` is only the lesson-extraction fallback when there is no runtime key
 - A fresh Codex session on the run's shared runtime applies Crew's model and reasoning settings before it is registered for a turn. When Crew's model resolution yields no pin, the adapter selects the model. Crew applies the configured effort if that model offers it and leaves the adapter's effort in place otherwise. If Codex refuses a model pin or an offered effort, startup closes the session and reports the setting that failed before sending a prompt.
+- A fresh KAS session on the run's shared runtime (planner, step, review, lesson) starts on the model and effort a chat on the same agent gets, applied before the session is registered. A pin the account is not served, or an effort KAS refuses, is logged as a warning and the run goes on with the model the session has.
 - Each step gets its own session: `taskrunner:{task_id}:task{N}` (fresh per step, reset after)
 - Each task gets its own work dir: `{work_dir}/{spec_stem}/`
 - `cancel(task_id)` cancels specific task; `cancel()` cancels all. A cancel sent while a pause is still in progress (`pausing`) wins: the run ends `cancelled` with its unfinished steps cancelled, as a cancel on a running run does. A stop-frozen run whose pause `_settle_stopped_run` is already writing keeps that pause
@@ -730,6 +738,7 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 `task_executor.execute_single_task()` evaluates task-level approval before agent execution.
 
 - With an `on_approval` callback, either `requires_approval` or `force_approval` prompts the owning surface; a denial pauses the project for editing, and `_try_replan` plans nothing for a `paused` run.
+- A plan reply, a plan edit and a pending-task edit read both flags with `task_planner.approval_flag`: the texts `true` and `false`, in any case, are the booleans, and any other value keeps its truthiness, so an unclear flag asks for the approval.
 - `on_approval` is called as `on_approval(task)`. Before the call the executor sets `task.run_task_id` to its run's `task_id`, so a gate can name which run it holds: up to three runs execute at once and their task indexes overlap.
 - Without that callback, `requires_approval` logs a warning and continues, while `force_approval` fails closed and prevents replanning around the gate: it fails the run, and `_try_replan` plans nothing for a run that is already `failed`.
 - `cli_server.py` constructs the standalone `kirocrew run TASK.md` runner without an approval callback. Use `force_approval`, not `requires_approval`, for an action that must not execute unattended.
@@ -895,7 +904,7 @@ The `/api/projects` alias (list, get, rename, delete) answers only the owner and
 | GET | `/api/taskrunner` | Status with all runs, each with its `task_details` |
 | POST | `/api/taskrunner` | Start from file path or inline (`__inline__:` prefix) |
 | POST | `/api/taskrunner/cancel` | Cancel specific (`{task_id}` in body) or all |
-| POST | `/api/taskrunner/plan` | Decompose input into a planned project |
+| POST | `/api/taskrunner/plan` | Decompose input into a planned project. `"include_memory": false` plans and later runs every step without the memory group |
 | POST | `/api/taskrunner/plan/cancel` | Cancel planning |
 | POST | `/api/taskrunner/from-chat` | Create or update a plan from chat-provided steps |
 | DELETE | `/api/taskrunner/{task_id}` | Delete finished run from memory + disk |
@@ -924,7 +933,26 @@ screens it through `_validate_spec_path` (`hooks.validate_file_path`, off the ev
 loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
-Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
+Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
+literal `true` turns it on), so a new install shows no Task Runner. An upgraded
+install keeps the state it had: the gateway, off the event loop once the dashboard
+socket is bound (after `KIROCREW_READY`, in `gateway_runtime/service_boot.py`), so the
+boot never waits on it, stores `taskrunner.enabled` once in `config.json` when the file
+holds no bool (`taskrunner_switch.settle_task_runner_default`). That load writes the
+marker below only on a home that has none, so it never changes an earlier build's. The proof
+of an earlier build is a `connections_ui_migrated.json` marker without the
+`taskrunner_new_home` field this build adds when it writes that marker; the marker
+is read only as a regular file, at most 4 KiB, and one it cannot read decides
+nothing. An upgrade stores the old `projects` record's state while the install
+holds it, else `true` (those builds read any value but a literal `false` as on); a
+new home stores `false`; a missing `config.json` is left to the default document the
+start writes, which holds `false`. No config load and no CLI command writes it, a
+stored bool, a malformed section and an unreadable file are never touched (the load reports the file), and a contended lock is tried again,
+single-shot each time, about every 0.5 s for up to 10 tries off the loop (past that
+the next start settles it). The write leaves the `meta` stamp as it is, since pending migrations
+read the old version. A non-bool `taskrunner.enabled` in `config.local.json` is read
+as unset, so `config.json`'s value shows through: only a literal `true` turns Task
+Runner on, and the overlay file is not rewritten. Shortcut: a home no 0.7+ build loaded cleanly reads as new. Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
 Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
 ("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the
@@ -936,7 +964,9 @@ retired, and while neither `config.json` nor `config.local.json` holds
 the check reads it as well (the `builtin`-origin record only, never an app a user
 installed under the same name), so an off record (the owner's protected
 disable included) refuses the start on a gateway started without the dashboard,
-which never runs the cleanup, and after a cleanup whose write failed. `POST /api/taskrunner/plan`, `/from-chat`, `/refine`,
+which never runs the cleanup, and after a cleanup whose write failed. An on record
+never turns it on, and the cleanup carries only an off record, since the record sits
+in a tree in-sandbox code can write. `POST /api/taskrunner/plan`, `/from-chat`, `/refine`,
 `/{task_id}/execute` and `/{task_id}/retry` answer the same before a plan is
 made, a refine session started or a run admitted (`_task_runner_disabled`).
 The `task_run` MCP tool relays the start refusal, and
@@ -1046,7 +1076,9 @@ result right after the declared status file, before verification, so a test comm
 never runs for it, and this covers the review-rejected retry too: the step returns to
 `PENDING` with `task.error` = `Waiting on input: <question>` (the reply's last paragraph
 and its choices) plus "Edit this step with your answer, then Resume.", which the Task
-Runner page shows on the step; a `running` run turns `paused` with the question in
+Runner page shows on the step (with Smart notification on, "To answer, add your answer to
+the task description, save it, then press Resume.", since the bell's card leads to that
+editor); a `running` run turns `paused` with the question in
 `run.error` (`kirocrew run` prints it and exits 1); and a `Task N needs input` notice
 names the question. No failure notice or lesson follows, and, as for a denied approval,
 the workflow run gets no finish for the step: Resume runs it again under the same agent
@@ -1091,7 +1123,8 @@ a different command; a list with an empty-string element is malformed too, and
 loads as empty without a warning.
 
 The exit status alone is the verdict. `run_tests` keeps only the tail of a
-failing log, so output text never decides it. A runner that exits 0 without
+failing log (2,000 characters, cut by `credential_cut.cut_tail` in a worker thread, so
+the kept end holds no part of a credential), so output text never decides it. A runner that exits 0 without
 running a test (pytest with every test skipped, for example) therefore reads
 `passed`; choose a command that fails on zero tests. A `failed` verdict takes the
 existing bounded retry path (`MAX_RETRIES`, loop detection).
@@ -1105,7 +1138,7 @@ program is exec'd in the child, by the spawn shim or by a sandbox wrapper, so a
 missing one would otherwise be only an exit status (the shim's 127) and read
 `failed`. On Windows the parent's `CreateProcess` resolves the program and raises
 `FileNotFoundError`, which maps to `None` too. It appends only `.exe` to a bare
-name, so after that error `task_test_program.windows_batch_argv` looks the name
+name, so after that error `windows_programs.windows_batch_argv` looks the name
 up with PATHEXT on the gateway's `PATH` and, when it finds an absolute `.cmd` or
 `.bat` file (npm's `npm.cmd`, for example), `run_tests` runs again with that
 path in place of the name, through the same sandboxed spawn. Windows runs a
@@ -1133,7 +1166,7 @@ returns it in `task_details`, and `format_completion_summary` counts only
 
 ## Notifications
 
-Notifications with a run are prefixed with `[run.name]`, falling back to the spec path stem, via `_notify(title, body, run=run)`. The table lists the main events; it is not exhaustive (approval, denial and context-compression notices also exist).
+Notifications with a run are prefixed with `[run.name]`, falling back to the spec path stem, via `_notify(title, body, run=run)`. The table lists the main events; it is not exhaustive (approval, denial and context-compression notices also exist). `kirocrew run` (`cli_server._run_task`) prints each line of a notice's title and body, and of a failed or paused run's error, through `terminal_safe.safe_terminal_line`, so text a model wrote there (a step title, question or error) cannot drive the terminal.
 
 | Event | Title | Body |
 |-------|-------|------|
@@ -1141,7 +1174,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Plan ready | Plan ready | Step list |
 | Task passed | Done: Task N/M | Title + bounded result preview |
 | Task failed | Error: Task N/M failed | Title + error |
-| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." |
+| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." (Smart notification on: "In Task Runner, add your answer to the task description, save it, then press Resume.") |
 | Task completed | Task completed | Steps passed/failed, elapsed, tokens, folder (for a git run, the repository its branch is in: the run's worktree is removed as it ends; a worktree `finalize` keeps for uncommitted work (§ Git Coordination, Finalize) is named instead, with a `Not committed:` line and the branch marked as checked out there), full step list |
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |
@@ -1227,6 +1260,7 @@ A task rooted in an existing git repository runs on an isolated branch via
 
 - **Existing repo**: `git worktree add` creates an isolated working directory; the user's checkout stays untouched.
 - **Long paths on Windows**: the run's git runner (`git_coord._git`: worktree add and remove, a step's add, commit and reset) passes `-c core.longpaths=true`, so a worktree holding a tracked path past 260 characters is added, committed in and removed whatever the user's git config says.
+- **Hooks that leave a job running**: the run's git runner (`git_coord._git`, and the repository probe `_is_git_repo`) reads git's stdout and stderr while git runs, then for `git_coord_output.EXIT_DRAIN_SECS` (5 s) after it exits, and then returns what it read (`git_coord_output.read_until_exit`). A hook whose background job keeps git's output open (`job &` with no redirect, or `nohup job &`, since `nohup` redirects only a terminal) therefore holds a step commit (`post-commit`) or a worktree add (`post-checkout`) at most that long after git exits, and one warning names the command and the work dir. The pipes stay open: their readers go on reading and dropping what the job writes until it closes them, so the job keeps running and never writes to a closed pipe (which would end it with `SIGPIPE`). Such a held read keeps none of the output (it is handed back and the buffers emptied at the deadline), only two descriptors and two reader tasks; it ends with the job, or when the event loop closes. At most `git_coord_output.MAX_HELD_READS` (16) reads are held at once: a read that reaches the deadline while that many are held has its pipes closed instead, so its job's next write to them fails, and the warning says so. The reads already held are left alone. A hook git waits for, such as a `pre-commit` that runs a test suite, is not cut short: no time bound applies while git runs. Each pipe keeps at most `git_coord_output.MAX_KEPT_BYTES` (64 MiB) for the caller: past it the pipe is still read, so git never stops on a full pipe, and what arrives is dropped, counted and named in one warning. A call that runs git for what it does (the step's add and commit, a reset, a revert, a worktree add or remove, `merge-base --is-ancestor`: `git_coord._git_effect`) is decided by git's exit status alone, and its stdout is neither required whole nor decoded strictly: the commit or reset is made by the time git exits, so a step commit that prints more than the cap is still recorded in the run's commit list. A read whose head is enough (the step diff and the state summary, which only feed a prompt, and the worktree's `git status --porcelain`, where only whether it lists anything counts: `_git(..., partial=True)`) gets the head of a longer output; any other read raises rather than act on part of a value. A failed git's error decodes stderr with replacement and says how many bytes of it were dropped, so a hook's non-UTF-8 output or a character cut at the cap or the drain does not hide what git said.
 - **Branch and worktree name**: `git_coord._safe_task_name` keeps a task id that is already a valid ref and path component; any other id is rewritten to `[A-Za-z0-9._-]`, cut and given an 8-character hash of the id. The cut is 200 characters. On Windows the cut is 32, and a valid id past 41 characters is rewritten too, so every name stays within 41: Git for Windows refuses a `$GIT_DIR` past 220 characters even with `core.longpaths`, and a worktree's is `<repo>/.git/worktrees/<name>`, which leaves about 160 characters for the repo path.
 - **Non-git folder**: `git_enabled` becomes false; no repository, branch, commit, revert, or git-diff review is created.
 - **Per-step commits (git runs)**: `git add -A && git commit` after each passed step.
@@ -1353,11 +1387,13 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - Step set to `REVIEWING` status before review starts (visible in UI as 🔍)
 - Only set to `PASSED` after review succeeds
 - Reads the step's actual diff (`git_coord.get_step_diff`, first 8000 characters), not the LLM's self-report
-- Reads the reviewer's verdict, not JSON its reply quotes from the diff: in a reply with prose around its JSON the first object with a falsy `ok` and an `issue` decides wherever it stands; with none, the first object shaped like the asked-for answer (a boolean `ok`, at most an `issue`); a reply with neither, and a pure-JSON reply, read their first object as before. So in a reply that carries a verdict, a quoted config line or API response like `{"ok": false, "error": ...}` does not decide the step, and a quoted `{"ok": true}` does not outrank a rejection that names its issue; a quoted bare `{"ok": false}` before an approval, or a quoted `{"ok": false, "issue": ...}` anywhere, rejects the step (one re-run)
+- Reads the reviewer's verdict, not JSON its reply quotes from the diff: in a reply with prose around its JSON the first object with a falsy `ok` and an `issue` decides wherever it stands; with none, the first object shaped like the asked-for answer (a boolean `ok`, at most an `issue`); with none, and no boolean `ok` in the reply's first object, the first object whose `ok` cannot be read (below); a reply with none of these, and a pure-JSON reply, read their first object as before. So in a reply that carries a verdict, a quoted config line or API response like `{"ok": false, "error": ...}` does not decide the step, and a quoted `{"ok": true}` does not outrank a rejection that names its issue; a quoted bare `{"ok": false}` before an approval, or a quoted `{"ok": false, "issue": ...}` anywhere, rejects the step (one re-run)
+- Reads an `ok` sent as the text `true` or `false`, in any case and trimmed, as exactly that boolean, before the rules above apply (`llm_helpers.read_llm_flag`), so a reply decides the same way in either form. A null, zero or empty `ok` is a rejection. Any other `ok` is no verdict: the step fails as unverified (below), with the reply's `issue` in the error
+- Redacts the reviewer's `issue` (`platform.redact_via_context`, so a companion's credential policy applies) before it reaches `task.error`, the log or the run's blockers, because it can quote a secret from the diff
 - Separate session = no bias from having written the code
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
-- **Fails closed.** A review that raises, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
+- **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
+- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval
@@ -1507,7 +1543,8 @@ reading, no clarifying questions — just a fast spec rewrite.
 only job is to produce a better-written spec from the user's input.
 
 **WS events**: `refine` type with `{status, text, error}` fields. A refine whose turn the
-backend never finished (stop reason `timeout` or `stale_recover`) ends with status `error`
+backend never finished (stop reason `timeout` or `stale_recover`) or cut at a limit
+(`max_tokens` or `max_turn_requests`) ends with status `error`
 and an error that names the stop reason, with the partial text still sent beside it, so it
 cannot pass for a finished spec. However the turn ends, the final `refine` event and the GET
 status carry the text without kiro-cli's complete `[STEERING steer-…]` acks
@@ -1596,6 +1633,11 @@ resets interrupted task states and withdraws active runs' auto-approve grants.
 with a spec path. Ad-hoc saved plans have no spec file and create no project-visible
 progress file. Progress writes are best-effort; `load_checkpoint` returns no
 checkpoint when it cannot read one and otherwise recognizes completed task titles.
+A resume reads the same lines through `load_checkpoint_steps`, which names each
+completed task by the number and the title on its line, and `run` skips a step only
+when both match. Two steps of one plan can share a title, and a title alone would
+also skip the one that did not pass. A completed step the new plan gives another
+number therefore runs again.
 A save rewrites the file in place, so it keeps its owner, group, mode and ACL, and
 it claims the room the file grows into before it changes a byte: on a local
 filesystem that overwrites in place (not a copy-on-write one such as btrfs or ZFS,

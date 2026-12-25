@@ -314,9 +314,11 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         return _still_starting(sk, operation)
     from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
-    # A surfaced tab is not enough: wake delivery and every closure check key
-    # on a ``dashboard:`` session, so any other key would never be delivered
-    # to or retired once its tab went away.
+    # Subscriptions are accepted only for ``dashboard:`` sessions. A Task Runner
+    # result chat's close does not retire its ``taskrunner:`` records yet
+    # (``session_closure_recorded`` accepts ``dashboard:`` keys only), so
+    # admitting it would leave a persisted holder behind; a channel or cron key
+    # has no wake tab and is refused too.
     if not sk.startswith("dashboard:") or not dashboard_slot_key(sk):
         _audit(sk, operation, "denied", f"server={server} refused={REFUSED_NO_DASHBOARD_SLOT}")
         return _refused(

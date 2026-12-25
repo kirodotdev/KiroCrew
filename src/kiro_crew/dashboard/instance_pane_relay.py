@@ -25,17 +25,18 @@ import asyncio
 import hashlib
 import logging
 import secrets
-import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.handlers_instances_gate import (
     _audit,
     _guard,
     _manager_unavailable_response,
 )
+from kiro_crew.dashboard.instance_pane_bounds import CapabilityBounds
 from kiro_crew.dashboard.instance_pane_doc_capability import DocCapabilityStore
 from kiro_crew.dashboard.instance_pane_store_slot import PANE_STORE_SLOT_KEY
 from kiro_crew.dashboard.origin import is_entry_request
@@ -63,8 +64,9 @@ PANE_SLOT_MAX_CHARS = 512
 
 def _hash_capability(capability: str) -> str:
     """The store key for a capability: its SHA-256, so the plaintext is never a
-    key and a store dump never reveals a live capability."""
-    return hashlib.sha256(capability.encode("utf-8")).hexdigest()
+    key and a store dump never reveals a live capability. ``surrogatepass`` because
+    the renew body's JSON can hold a lone surrogate, which must miss, not raise."""
+    return hashlib.sha256(capability.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 @dataclass
@@ -87,6 +89,9 @@ class PaneCapability:
     minted_at: float
     expires_at: float
     hard_expires_at: float
+    #: The request rate and open-socket count this capability may spend, kept for
+    #: its whole life: a renewal extends the entry in place and keeps them.
+    bounds: CapabilityBounds = field(default_factory=CapabilityBounds)
 
     def is_live(self, now: float) -> bool:
         """Whether the capability has neither lapsed nor hit its hard cap."""
@@ -110,7 +115,7 @@ class PaneCapabilityStore:
     def is_live_digest(self, digest: str, *, now: float | None = None) -> bool:
         """Whether the pane capability with this hash is still live. A doc
         capability holds its pane capability only by hash, and dies with it."""
-        now = time.monotonic() if now is None else now
+        now = platform_compat.deadline_now() if now is None else now
         entry = self._by_hash.get(digest)
         return entry is not None and entry.is_live(now)
 
@@ -133,7 +138,7 @@ class PaneCapabilityStore:
         """Mint a capability for one pane and return its secret. The secret is
         the only time the plaintext exists outside the caller; the store keeps
         only its hash."""
-        now = time.monotonic() if now is None else now
+        now = platform_compat.deadline_now() if now is None else now
         self._prune(now)
         while len(self._by_hash) >= CAPABILITY_MAX_LIVE:
             # Insertion order is mint order, so the first key is the oldest.
@@ -171,7 +176,7 @@ class PaneCapabilityStore:
         ``mint`` starts a new hour, so re-minting each tick would hold authority
         forever). The binding (instance, forward generation, port, peer) is
         untouched, so the capability is no broader after renewal than before."""
-        now = time.monotonic() if now is None else now
+        now = platform_compat.deadline_now() if now is None else now
         digest = _hash_capability(capability)
         entry = self._by_hash.get(digest)
         if entry is None or not entry.is_live(now):
@@ -188,7 +193,7 @@ class PaneCapabilityStore:
         gets, so a caller cannot tell the two apart by the reply. (The 256-bit
         random secret, not a constant-time path, is what makes the capability
         unguessable; this does not claim timing indistinguishability.)"""
-        now = time.monotonic() if now is None else now
+        now = platform_compat.deadline_now() if now is None else now
         digest = _hash_capability(capability)
         entry = self._by_hash.get(digest)
         if entry is None:
@@ -199,6 +204,14 @@ class PaneCapabilityStore:
             self._by_hash.pop(digest, None)
             return None
         return entry
+
+    def bounds_for_digest(self, digest: str) -> CapabilityBounds | None:
+        """The bounds of the pane capability with this hash, or ``None`` when no
+        entry has it. A doc capability spends from its pane capability's bounds.
+        No clock is read: liveness is the caller's check (:meth:`is_live_digest`),
+        and this only finds the bucket to spend from."""
+        entry = self._by_hash.get(digest)
+        return entry.bounds if entry is not None else None
 
     def __len__(self) -> int:
         return len(self._by_hash)

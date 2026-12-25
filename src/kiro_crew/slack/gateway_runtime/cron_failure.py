@@ -55,7 +55,12 @@ if TYPE_CHECKING:
 
 
 def _failure_alert_due(
-    job: CronJob, streak: int, *, denied: bool = False, auth_expiry: bool = False
+    job: CronJob,
+    streak: int,
+    *,
+    denied: bool = False,
+    auth_expiry: bool = False,
+    uncounted: bool = False,
 ) -> bool:
     """Whether this failure leaves the dashboard bell for the channel or DM.
 
@@ -72,14 +77,15 @@ def _failure_alert_due(
     either way and keeps its own path; the one silent run that is told, a run
     waiting for the host sign-in, comes here as *denied*, since it does not
     clear on retry either. An *auth_expiry* failure never pauses the
-    job (``record_failure``), so the run at the pause limit is not its last one
-    and only ``alert_after_failures`` decides.
+    job (``record_failure``), and neither does an *uncounted* run (one its
+    caller counted no failure for), so the run at the pause limit is not its
+    last one and only ``alert_after_failures`` decides.
     """
     if denied or job.silent or job.delete_after_run or job.schedule.kind == "at":
         return True
     streak = max(streak, 1)
     pause_limit = job.auto_pause_limit()
-    if not auth_expiry and pause_limit is not None and streak >= pause_limit:
+    if not (auth_expiry or uncounted) and pause_limit is not None and streak >= pause_limit:
         return True
     return streak >= job.alert_after_limit()
 
@@ -109,7 +115,9 @@ def _log_held_alert(job: CronJob) -> None:
         logger.debug("SEL logging failed in cron failure hold path", exc_info=True)
 
 
-def _no_sound_bell(state: Any, title: str, body: str, meta: dict[str, Any]) -> None:
+def _no_sound_bell(
+    state: Any, title: str, body: str, meta: dict[str, Any], *, waits: bool = False
+) -> None:
     """Record a failure in the bell without a sound.
 
     For a failure the user does not need to hear about now: a repeat of one
@@ -117,9 +125,16 @@ def _no_sound_bell(state: Any, title: str, body: str, meta: dict[str, Any]) -> N
     ``system.cron`` priority, so it still counts on the badge and shows its
     banner; only the sound is dropped. The first alert keeps its sound. The flag
     is set on the payload, the way every legacy producer sets a schema field.
+    With *waits* only the person can end the failure, by a sign-in or a restart, so the
+    bell lists it from the first one, without a sound all the same.
     """
+    from kiro_crew.dashboard.inbox_settle import JOB_WAITS_FIELD, JOB_WAITS_RUN
+
+    if waits:
+        meta = {**meta, JOB_WAITS_FIELD: JOB_WAITS_RUN}
     payload = payload_from_legacy("cron", title, body, meta)
     payload.no_sound = True
+    payload.waits_on_person = waits
     state.notification_bus.push(payload)
 
 
@@ -170,7 +185,7 @@ def _scrubbed(text: str, cap: int | None = None) -> str:
     is entangled with the fallback-story append) and is deliberately not a
     caller.
     """
-    out = redact(text or "")
+    out = redact(text or "", escaped_quotes=True)
     out, _ = redact_exfiltration_urls(out)
     out, _ = redact_credentials(out)
     out = out.strip()
@@ -300,6 +315,8 @@ async def _alert_cron_failure(
     awaiting_sign_in: bool = False,
     exit_code: int | None = None,
     pin: tuple[str, str] | None = None,
+    uncounted: bool = False,
+    changed_script: bool = False,
 ) -> bool:
     """Tell the user WHY a script/command cron run failed or was denied.
 
@@ -338,6 +355,14 @@ async def _alert_cron_failure(
     *pin* is a script run's launch ``(channel_type, target_id)``: its reason
     carries that run's output, so it goes where the run's grant bound it.
 
+    *changed_script* is a denial of a script whose bytes differ from the ones the
+    owner approved (a page refresh script changed or gone on disk): a sign someone else
+    wrote it, so it is told whatever ``silent`` says, once per reminder window.
+
+    *uncounted* is a run its caller counted no failure for, such as a Crew API
+    schedule refused before dispatch: only ``alert_after_failures`` holds it,
+    and its texts say no failure was counted.
+
     *awaiting_sign_in* is a run that was not started because the host's sign-in
     expired (the reason says how to sign in again). Nothing of the job runs
     until the person acts, so this is not run noise: it is sent whatever
@@ -360,47 +385,83 @@ async def _alert_cron_failure(
     recorded run, as a told one is.
     """
     try:
-        if job.silent and not awaiting_sign_in:
+        text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
+        if denied:
+            # A fire-time denial stops the run before it starts: logged at
+            # WARNING, the gateway's default level, silent job or not.
+            logger.warning("Cron '%s' (%s): blocked by policy: %s", job.name, job.id, text)
+        if job.silent and not awaiting_sign_in and not changed_script:
             # Silent jobs still execute and still count toward auto-pause;
             # only the user-facing surfaces are suppressed.
             return False
-        text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
         # job.name is user-controlled and the reason can carry subprocess
         # output, so both are scrubbed once, ahead of either surface and
         # of either branch below.
         label = _scrubbed(job.name)
         if awaiting_sign_in:
             headline, kind = "Not run", "sign-in"
+            # Names the job's own switch, so an agent asked why the job did not
+            # run can turn the wait off for a job that needs no such sign-in.
+            text = (
+                f"{text}\nThis job waits for the sign-in (wait_for_host_sign_in: true). If "
+                "it calls no tool that needs it, set wait_for_host_sign_in to false with "
+                "cron_update, or turn off the wait on the job's row on the Schedule page."
+            )
+        elif denied and changed_script:
+            headline, kind = "Blocked: its script changed after you approved it", "denied"
         elif denied:
             headline, kind = "Blocked by policy", "denied"
+        elif uncounted:
+            headline, kind = "Not run, no failure counted", "uncounted"
         else:
             headline, kind = "Run failed", "failed"
         if exit_code is not None and not denied:
             # Said once, here, so the fenced body is only what the command wrote.
             headline = f"Run failed with exit code {exit_code}"
-        # Denials and failures hash apart so a policy denial does not read
-        # as a dup of a same-worded crash (and vice versa); so do exit codes.
+        # Each kind hashes apart, so a policy denial or an uncounted refusal does
+        # not read as a dup of a same-worded crash (and vice versa); so do exit codes.
         reason = text if exit_code is None else f"{exit_code}:{text}"
         fh = _result_hash(f"{kind}:{reason}")
         # The streak is the counter, floored at 1 as _failure_alert_due floors it:
         # a run its call site did not count (a policy denial, a run that never
-        # started) is still one failure, never "failure 0 of N".
+        # started) is still one failure toward the threshold, never "failure 0 of N".
         streak = max(job.consecutive_failures, 1)
-        if not _failure_alert_due(job, streak, denied=denied or awaiting_sign_in):
+        # A held run waits for the person's sign-in, a removed install for their
+        # restart, and a refused run stays refused until they change what refuses
+        # it: a policy, or a one-time job itself, which is not tried again.
+        waits = (
+            awaiting_sign_in
+            or denied
+            or (job.failure_auth_expiry and not uncounted)
+            or (job.refusal_cannot_clear and job.schedule.kind == "at")
+        )
+        if not _failure_alert_due(
+            job, streak, denied=denied or awaiting_sign_in, uncounted=uncounted
+        ):
             limit = job.alert_after_limit()
-            logger.info(
-                "Cron '%s': failure %d of %d held below alert_after_failures",
-                job.name,
-                streak,
-                limit,
-            )
+            if uncounted:
+                logger.info(
+                    "Cron '%s': not run, no failure counted, held below alert_after_failures",
+                    job.name,
+                )
+            else:
+                logger.info(
+                    "Cron '%s': failure %d of %d held below alert_after_failures",
+                    job.name,
+                    streak,
+                    limit,
+                )
             try:
                 if self.dashboard_state:
+                    count = "no failure counted" if uncounted else f"failure {streak} of {limit}"
+                    # An uncounted run brings the threshold no closer, so it names none.
+                    held = "" if uncounted else f" (alert held until failure {limit})"
                     _no_sound_bell(
                         self.dashboard_state,
-                        f"Cron: {label} (failure {streak} of {limit})",
-                        f"{headline} (alert held until failure {limit}):\n{text}",
+                        f"Cron: {label} ({count})",
+                        f"{headline}{held}:\n{text}",
                         {"job_id": job.id, "failure_hash": fh},
+                        waits=waits,
                     )
             except Exception:
                 logger.debug(
@@ -416,21 +477,18 @@ async def _alert_cron_failure(
                 job.last_failure_at = time.time()
                 logger.info("Cron '%s': still waiting for the host sign-in; told already", job.name)
                 return False
-            logger.info(
-                "Cron '%s': duplicate failure alert suppressed (%s)",
-                job.name,
-                "denied" if denied else "failed",
-            )
+            logger.info("Cron '%s': duplicate failure alert suppressed (%s)", job.name, kind)
             # Same split the message path draws: the LOCAL bell still
             # records it (marked suppressed, so a user watching the feed
             # sees the job is still down), without a sound, and only the
             # Slack DM is withheld.
             try:
                 if self.dashboard_state:
+                    still = "Still not run" if uncounted else "Still failing"
                     _no_sound_bell(
                         self.dashboard_state,
                         f"Cron: {label} (repeat)",
-                        f"Still failing (suppressed — same reason):\n{text}",
+                        f"{still} (suppressed — same reason):\n{text}",
                         {"job_id": job.id, "failure_hash": fh},
                     )
             except Exception:
@@ -446,11 +504,20 @@ async def _alert_cron_failure(
             return True
         try:
             if self.dashboard_state:
+                from kiro_crew.dashboard.inbox_settle import JOB_WAITS_FIELD, JOB_WAITS_RUN
+
+                note = "" if uncounted else _threshold_reached_note(job, streak)
                 self.dashboard_state.notify(
                     "cron",
-                    f"Cron: {label}{_threshold_reached_note(job, streak)}",
+                    f"Cron: {label}{note}",
                     f"{headline}:\n{text}",
-                    meta={"job_id": job.id, "failure_hash": fh},
+                    # A run that succeeds then ends the wait.
+                    meta={
+                        "job_id": job.id,
+                        "failure_hash": fh,
+                        **({JOB_WAITS_FIELD: JOB_WAITS_RUN} if waits else {}),
+                    },
+                    waits_on_person=waits,
                 )
         except Exception:
             logger.debug("Dashboard notify failed in cron run-failure alert path", exc_info=True)
@@ -553,6 +620,8 @@ async def _alert_cron_auto_paused(
             text += f"\nLast error: {detail}"
         try:
             if self.dashboard_state:
+                from kiro_crew.dashboard.inbox_settle import JOB_WAITS_FIELD, JOB_WAITS_RESUME
+
                 self.dashboard_state.notify(
                     "cron",
                     f"Cron: {label} paused itself",
@@ -560,7 +629,8 @@ async def _alert_cron_auto_paused(
                     # UI shows them, and the notification card does not map
                     # this one; the Slack and channel twins keep theirs.
                     text,
-                    meta={"job_id": job.id},
+                    meta={"job_id": job.id, JOB_WAITS_FIELD: JOB_WAITS_RESUME},
+                    waits_on_person=True,
                 )
                 # Awaited to disk, as the interrupted-run notice is: a pause
                 # landed by stop()'s held-record flush is composed while the
@@ -764,10 +834,13 @@ async def _cron_single_failure(
     if teardown == "cancelled":
         return
     # A spent usage limit that names its reset holds the job until then, uncharged,
-    # with one bell per window (the usage_limit_pause rule; None with it off).
+    # with one bell per window (the usage_limit_pause rule).
     from kiro_crew.usage_limit_cron_hold import hold_for_usage_limit
+    from kiro_crew.usage_limit_pause import resolve_reset
 
     _limit_exc = _rerun_exc if _rerun_exc is not None else exc
+    if not teardown:
+        await resolve_reset(_limit_exc)  # a Kiro 402 names no reset: read usage first
     if not teardown and hold_for_usage_limit(job, _limit_exc, self.dashboard_state) is not None:
         return
     if self.dashboard_state is not None:
@@ -812,6 +885,7 @@ async def _cron_single_failure(
                     title,
                     f"Error: Job failed (alert held until failure {limit}):\n{exc_detail}",
                     {"job_id": job.id, "failure_hash": fh},
+                    waits=_auth_expiry,
                 )
         except Exception:
             logger.debug("Dashboard notify failed in cron failure hold path", exc_info=True)
@@ -877,13 +951,21 @@ async def _cron_single_failure(
             alert_title = f"Cron: {job.name}{_threshold_reached_note(job, streak)}"
             alert_title, _ = redact_exfiltration_urls(alert_title)
             alert_title, _ = redact_credentials(alert_title)
+            from kiro_crew.dashboard.inbox_settle import JOB_WAITS_FIELD, JOB_WAITS_RUN
+
             # Carry the reason, as the suppressed-duplicate body above
             # does: the FIRST alert is the one the user actually reads.
             self.dashboard_state.notify(
                 "cron",
                 alert_title,
                 f"Error: Job failed:\n{exc_detail}",
-                meta={"job_id": job.id, "failure_hash": fh},
+                meta={
+                    "job_id": job.id,
+                    "failure_hash": fh,
+                    **({JOB_WAITS_FIELD: JOB_WAITS_RUN} if _auth_expiry else {}),
+                },
+                # Every run fails the same way until the person signs in again.
+                waits_on_person=_auth_expiry,
             )
     except Exception:
         logger.debug("Dashboard notify failed in cron failure alert path", exc_info=True)

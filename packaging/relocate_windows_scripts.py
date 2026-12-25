@@ -9,10 +9,15 @@ cannot start its interpreter and exits 1 with nothing on stdout or stderr.
 an agent running ``httpx`` or ``pwcpp`` by name lands on such a launcher.
 
 For each launcher whose ``#!`` names an absolute path, this helper writes the
-zip's ``__main__.py`` out as ``<name>-script.py`` and a relocatable
-``<name>.cmd`` that runs it under ``%~dp0..\\python.exe`` (``Scripts\\`` sits
-one level below the bundle root, as ``bin\\`` does), then deletes the ``.exe``.
-The ``.cmd`` carries the same environment scrub as ``bin\\kirocrew.cmd``.
+zip's ``__main__.py`` out as ``<name>-script.py`` and rewrites ``<name>.exe``
+with the same stub, a ``#!`` naming ``<launcher_dir>\\..\\python.exe`` (the stub
+resolves ``<launcher_dir>`` to its own folder; ``Scripts\\`` sits one level
+below the bundle root, as ``bin\\`` does) and a zip holding :data:`_BOOTSTRAP`,
+which runs ``<name>-script.py`` with the caller's arguments.  The stub hands
+its command line to the interpreter unparsed, so no shell reads an argument:
+a ``.cmd`` here would make cmd.exe split one at ``&`` or ``|`` and expand
+``%NAME%`` before the script ran.  The script runs with the same environment
+scrub and flags as ``bin\\kirocrew.cmd``.
 Native executables such as ``uv.exe`` carry no launcher zip and are left alone.
 A launcher with a frozen ``#!`` but no ``__main__.py`` fails the build rather
 than shipping a command that cannot start.
@@ -25,16 +30,39 @@ installer job in ``.github/workflows/build.yml``.
 from __future__ import annotations
 
 import argparse
+import io
 import ntpath
 import sys
 import zipfile
 from pathlib import Path
 
-_SHIM_HEAD = ("@echo off", "setlocal", 'set "PYTHONPATH="', 'set "PYTHONHOME="')
+#: The relocated launcher's interpreter line.  ``-I -S``: nothing in the
+#: caller's environment or on ``PATH`` reaches the bootstrap; ``-B``: it
+#: never writes bytecode into the install.
+_SHEBANG = b'#!"<launcher_dir>\\..\\python.exe" -I -S -B\n'
+
+#: The relocated launcher's ``__main__.py``: ``bin\\kirocrew.cmd``'s rule (drop
+#: ``PYTHONPATH``/``PYTHONHOME``, keep every other variable, so never ``-E``/``-I``
+#: on the script's interpreter), the arguments as a list, Ctrl+C left to the
+#: child and its exit code returned (Windows codes are unsigned 32-bit;
+#: ``sys.exit`` takes a C long).  ``sys.argv[0]`` is the launcher's own path,
+#: which the stub passes.
+_BOOTSTRAP = """\
+import os, signal, subprocess, sys
+os.environ.pop("PYTHONPATH", None)
+os.environ.pop("PYTHONHOME", None)
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+script = os.path.splitext(sys.argv[0])[0] + "-script.py"
+code = subprocess.call([sys.executable, "-s", "-P", script] + sys.argv[1:])
+sys.exit(code - (1 << 32) if code >= 1 << 31 else code)
+"""
+
+#: A fixed zip timestamp, so the same build always yields the same bytes.
+_ZIP_DATE_TIME = (2020, 1, 1, 0, 0, 0)
 
 
-def frozen_interpreter(launcher: Path) -> str | None:
-    """The absolute interpreter a pip launcher's ``#!`` names, else ``None``."""
+def _shebang_offset(launcher: Path) -> tuple[bytes, int] | None:
+    """The bytes before *launcher*'s zip and where its last ``#!`` starts in them."""
     try:
         with zipfile.ZipFile(launcher) as zf:
             infos = zf.infolist()
@@ -47,8 +75,15 @@ def frozen_interpreter(launcher: Path) -> str | None:
     prefix = launcher.read_bytes()[: min(info.header_offset for info in infos)]
     # distlib's stub reads the shebang the same way: the last "#!" before the zip.
     at = prefix.rfind(b"#!")
-    if at < 0:
+    return None if at < 0 else (prefix, at)
+
+
+def frozen_interpreter(launcher: Path) -> str | None:
+    """The absolute interpreter a pip launcher's ``#!`` names, else ``None``."""
+    found = _shebang_offset(launcher)
+    if found is None:
         return None
+    prefix, at = found
     line = prefix[at + 2 :].split(b"\n", 1)[0].strip().decode("utf-8", "replace")
     interpreter = line[1:].split('"', 1)[0] if line.startswith('"') else line.split(" ", 1)[0]
     return interpreter if ntpath.isabs(interpreter) else None
@@ -57,6 +92,14 @@ def frozen_interpreter(launcher: Path) -> str | None:
 def frozen_launchers(scripts: Path) -> list[Path]:
     """Every ``*.exe`` under ``scripts`` whose ``#!`` names an absolute path."""
     return [p for p in sorted(scripts.glob("*.exe")) if frozen_interpreter(p) is not None]
+
+
+def relocated_launcher(stub: bytes) -> bytes:
+    """A launcher with *stub* that runs the ``-script.py`` beside it."""
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("__main__.py", date_time=_ZIP_DATE_TIME), _BOOTSTRAP)
+    return stub + _SHEBANG + stream.getvalue()
 
 
 def relocate_scripts(root: Path) -> list[str]:
@@ -74,12 +117,11 @@ def relocate_scripts(root: Path) -> list[str]:
                     "but holds no __main__.py to relocate"
                 )
             payload = zf.read("__main__.py")
+        found = _shebang_offset(launcher)
+        assert found is not None  # frozen_launchers kept it for its shebang
+        prefix, at = found
         (scripts / f"{name}-script.py").write_bytes(payload)
-        run = f'"%~dp0..\\python.exe" -s -P "%~dp0{name}-script.py" %*'
-        (scripts / f"{name}.cmd").write_bytes(
-            "".join(f"{line}\r\n" for line in (*_SHIM_HEAD, run)).encode("ascii")
-        )
-        launcher.unlink()
+        launcher.write_bytes(relocated_launcher(prefix[:at]))
         replaced.append(name)
     return replaced
 

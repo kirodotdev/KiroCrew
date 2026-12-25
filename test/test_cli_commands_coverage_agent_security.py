@@ -959,6 +959,43 @@ class TestSecurityCli:
         assert "1 suspicious entries found" in out and "s.jsonl" in out
         assert "1 suspicious memory entries" in out and "[semantic] k" in out
 
+    def test_audit_prints_a_memory_finding_without_its_control_codes(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        memory = [
+            {
+                "type": "semantic",
+                "key": "k\x1b]0;pwned\x07ey",
+                "warning": "odd",
+                "value": "keep\x1b[2J this",
+            }
+        ]
+        with (
+            patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
+            patch("kiro_crew.cli_commands.scan_history", return_value=([], 3)),
+            patch("kiro_crew.cli_commands.scan_memory", return_value=memory),
+            pytest.raises(SystemExit),
+        ):
+            cc._security(_ns(sec_action="audit"))
+        out = capsys.readouterr().out
+        assert "\x1b" not in out and "\x07" not in out
+        assert "keep" in out and "this" in out
+
+    def test_audit_preview_keeps_a_phrase_after_many_newlines(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # The 120-character cut counts the stored text, not its escaped newlines.
+        value = "Step: ok\n" * 11 + "you are now"
+        memory = [{"type": "lesson", "key": "k", "warning": "odd", "value": value}]
+        with (
+            patch("kiro_crew.cli_commands.config_dir", return_value=tmp_path),
+            patch("kiro_crew.cli_commands.scan_history", return_value=([], 3)),
+            patch("kiro_crew.cli_commands.scan_memory", return_value=memory),
+            pytest.raises(SystemExit),
+        ):
+            cc._security(_ns(sec_action="audit"))
+        assert "you are now" in capsys.readouterr().out
+
     def test_audit_memory_findings_only_exits_nonzero(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -1269,14 +1306,9 @@ class TestSecurityCli:
                 "Audit history UNVERIFIABLE: segment directory refused to pin",
                 1,
             ),
-            (0, 0, False, "Audit history UNVERIFIABLE", 1),
-            (
-                5,
-                3,
-                False,
-                "the live log shows tampered entries: 3/5 entries valid",
-                1,
-            ),
+            (0, 0, False, "rotated history could not be verified — no entries were counted.", 1),
+            (5, 3, False, "the entries counted show tampered entries: 3/5 entries valid", 1),
+            (5, 5, False, "the entries counted verified intact: 5/5 entries", 1),
         ],
     )
     def test_verify_reports_chain_state(
@@ -1288,11 +1320,12 @@ class TestSecurityCli:
         exit_code: int,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
+        osc = "\x1b]0;x\x07"  # sets the terminal title when printed raw
         outcome = sel_mod.SelVerification(
             total=total,
             valid=valid,
             history_verifiable=verifiable,
-            reason="" if verifiable else "segment directory refused to pin (planted link?)",
+            reason="" if verifiable else f"segment directory refused to pin (planted link?){osc}",
         )
         with patch("kiro_crew.cli_commands.sel") as sel:
             sel.return_value.verify_integrity.return_value = outcome
@@ -1302,7 +1335,8 @@ class TestSecurityCli:
                 assert exc.value.code == exit_code
             else:
                 cc._security(_ns(sec_action="verify"))
-        assert expected in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert expected in out and "\x1b" not in out and "\x07" not in out
 
     def test_unknown_action_prints_usage(self, capsys: pytest.CaptureFixture[str]) -> None:
         cc._security(_ns(sec_action="nope"))

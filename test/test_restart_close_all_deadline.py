@@ -84,7 +84,7 @@ def _dashboard_restart(close: _HeldClose, monkeypatch) -> Awaitable[object]:
 def _slack_restart(close: _HeldClose, monkeypatch) -> Awaitable[object]:
     monkeypatch.setattr(events, "is_owner", lambda _caller: True)
     monkeypatch.setattr(events, "sel", lambda: MagicMock())
-    monkeypatch.setenv("INVOCATION_ID", "restart-test")
+    monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
     monkeypatch.setattr("kiro_crew.cli.drain_log_queue_before_hard_exit", AsyncMock())
     monkeypatch.setattr(platform_compat, "hard_exit", close.end("exit"))
     state = close.state()
@@ -149,6 +149,7 @@ async def test_the_dashboard_restart_logs_each_step_as_it_starts(
         _gateway_restart_in_progress=False,
         push_update_progress=Mock(),
         sessions=SimpleNamespace(close_all=AsyncMock()),
+        subagents=SimpleNamespace(cancel_all=AsyncMock()),
         _mcp_gateway_stop=AsyncMock(),
     )
     monkeypatch.setattr(updates, "resolve_restart_launcher", lambda: None)
@@ -173,9 +174,11 @@ async def test_the_dashboard_restart_logs_each_step_as_it_starts(
         "recording running chats",
         "closing sessions",
         "waiting for cut turns",
+        "stopping sub-agent runs",
         "stopping the MCP broker",
         "running pre-exec stops",
         "draining queued writes",
         "flushing safety-override records",
+        "draining the audit queue",
         "exec",
     ]

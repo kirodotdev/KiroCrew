@@ -127,7 +127,10 @@ async def api_session_ledger_get(request: web.Request) -> web.Response:
 
     One fold: the event tail is part of the record the ledger's crew log entries
     fold to, so state and events always come from the same read of the same
-    entries and can never be a torn pairing.
+    entries and can never be a torn pairing. The route does not size the reply:
+    the MCP tool that carries it to a model fits it (``mcp_tools.ledger._fit_read``).
+    For a caller on KAS the answer carries ``read_budget``, a bound under that
+    engine's cut.
     """
     key, refusal = await _resolve_ledger_key(request, "session_ledger_read")
     if refusal is not None:
@@ -148,7 +151,15 @@ async def api_session_ledger_get(request: web.Request) -> web.Response:
     # more than double what every resumed cycle reads.
     record = {field: value for field, value in state_record.items() if field != "events"}
     events = state_record.get("events", [])[-session_ledger._MAX_EVENT_TAIL :]
-    return web.json_response({"state": record, "events": events})
+    # KAS saves a tool result at or past its cut to a file and shows the model only
+    # its first and last 500 characters, so a caller on KAS is told that engine's
+    # smaller bound, and the MCP tool fits the reply to it.
+    from kiro_crew.skills_body_reads import kas_read_budget
+
+    budget = kas_read_budget(
+        getattr(state, "sessions", None), request.headers.get("X-Session-Key", "")
+    )
+    return web.json_response({"state": record, "events": events, **budget})
 
 
 async def api_session_ledger_record(request: web.Request) -> web.Response:

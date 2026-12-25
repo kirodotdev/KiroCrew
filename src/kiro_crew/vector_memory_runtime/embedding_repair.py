@@ -10,11 +10,11 @@ space generation under the store lock before it publishes.
 
 from __future__ import annotations
 
-import json
 import logging
 import struct
 from typing import TYPE_CHECKING, Callable, cast
 
+from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.memory_item_identity import unit_vector
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import lesson_candidates as _lesson_candidates
@@ -667,15 +667,15 @@ def backfill_lesson_embeddings(
     if progress is not None:
         progress(0, total)
     for row in rows:
-        try:
-            # Canonical embedding input: the mapping's rule field (matching
-            # write_lesson, which embeds the bare rule), the stored text for
-            # a legacy string row. Embedding a mapping row's str() would
-            # vectorize its Python repr.
-            text = _lessons._lesson_embed_text(json.loads(row["value_json"]))
-        except (ValueError, TypeError):
+        # Canonical embedding input: the mapping's rule field (matching
+        # write_lesson, which embeds the bare rule), the stored text for
+        # a legacy string row. Embedding a mapping row's str() would
+        # vectorize its Python repr.
+        decoded = decode_lesson_value(row["value_json"])
+        if decoded is UNREADABLE:
             logger.debug("Skipping lesson %s with unparseable value", row["key"])
             continue
+        text = _lessons._lesson_embed_text(decoded)
         if not text:
             logger.debug("Skipping lesson %s with no renderable text", row["key"])
             continue

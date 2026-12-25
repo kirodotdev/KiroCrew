@@ -22,6 +22,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_TOOL_STALL,
     STOP_RECOVERY_MAX_RETRIES,
     TurnUsage,
+    merge_request_ids,
 )
 from kiro_crew.timed_out_call import (
     build_timed_out_continuation,
@@ -54,12 +55,16 @@ def _add_usage(left: TurnUsage | None, right: object) -> TurnUsage | None:
         return left
     if left is None:
         return right
-    return TurnUsage(
-        **{
-            f.name: getattr(left, f.name) + getattr(right, f.name)
-            for f in dataclasses.fields(TurnUsage)
-        }
-    )
+    summed = {
+        f.name: getattr(left, f.name) + getattr(right, f.name)
+        for f in dataclasses.fields(TurnUsage)
+        if f.name != "request_ids"
+    }
+    # Request ids are a set of names, not a count: union them, deduped and capped,
+    # and count what the cap cut with what each side had already dropped.
+    request_ids, cut = merge_request_ids(left.request_ids, right.request_ids)
+    summed["request_ids_dropped"] += cut
+    return TurnUsage(**summed, request_ids=request_ids)
 
 
 def _with_usage(event: Any, usage: TurnUsage) -> Any:

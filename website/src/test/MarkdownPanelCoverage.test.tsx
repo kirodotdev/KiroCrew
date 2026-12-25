@@ -25,6 +25,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PierreEditorHandle } from '../pierre'
 import { evictDocumentBodies } from '../hooks/usePanelTabs'
 import { LocalOverlayRoot } from '../components/overlayRoot'
+import { documentKeyDown } from './documentKeyDown'
 
 // ── CSS Custom Highlight API stub (must precede the dynamic import) ──────────
 const highlightRegistry = new Map<string, Range[]>()
@@ -438,6 +439,12 @@ describe('MarkdownPanel — save and cancel', () => {
     return mountPanel({ content: 'edited body', savedBaseline: 'disk body', ...opts })
   }
 
+  const pressSave = (key = 's', claimed = false) => documentKeyDown({ key, metaKey: true }, { claimed })
+  /** Every read the panel started (mount, a save's diff refresh) has answered. */
+  const readsSettled = () => waitFor(() => expect(qc.isFetching()).toBe(0))
+  /** A started save has landed: the buffer reads clean and its diff refresh answered. */
+  const saveLanded = async () => { await waitFor(() => expect(bannerShown()).toBe(false)); await readsSettled() }
+
   it('marks the buffer dirty from a restored draft that differs from disk', () => {
     mountDirty()
     expect(bannerShown()).toBe(true)
@@ -616,8 +623,8 @@ describe('MarkdownPanel — save and cancel', () => {
   it('ignores Cmd+S from the rendered preview, which has nothing to save', async () => {
     const onSave = vi.fn(async () => {})
     mountDirty({ onSave })
-    fireEvent.keyDown(document, { key: 's', metaKey: true })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    pressSave()
+    await readsSettled()
     expect(onSave).not.toHaveBeenCalled()
   })
 
@@ -632,10 +639,8 @@ describe('MarkdownPanel — save and cancel', () => {
     // A code file opens straight into the editor (editing=true) and is clean
     // (no savedBaseline mismatch), so this is the fall-through case.
     mountPanel({ filePath: '/tmp/module.ts', content: 'export const a = 1\n', onSave })
-    const evt = new KeyboardEvent('keydown', { key: 's', metaKey: true, cancelable: true, bubbles: true })
-    document.dispatchEvent(evt)
-    expect(evt.defaultPrevented).toBe(true)
-    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(pressSave().defaultPrevented).toBe(true)
+    await readsSettled()
     expect(onSave).not.toHaveBeenCalled()
   })
 
@@ -643,10 +648,9 @@ describe('MarkdownPanel — save and cancel', () => {
     const onSave = vi.fn(async () => {})
     mountDirty({ onSave })
     fireEvent.click(screen.getByText('Edit'))
-    const evt = new KeyboardEvent('keydown', { key: 's', metaKey: true, cancelable: true, bubbles: true })
-    document.dispatchEvent(evt)
-    expect(evt.defaultPrevented).toBe(true)
-    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(pressSave().defaultPrevented).toBe(true)
+    await saveLanded()
+    expect(onSave).toHaveBeenCalledOnce()
   })
 
   // Caps Lock / Shift makes the browser report `e.key` as 'S'; the old exact
@@ -655,10 +659,9 @@ describe('MarkdownPanel — save and cancel', () => {
     const onSave = vi.fn(async () => {})
     mountDirty({ onSave })
     fireEvent.click(screen.getByText('Edit'))
-    const evt = new KeyboardEvent('keydown', { key: 'S', metaKey: true, cancelable: true, bubbles: true })
-    document.dispatchEvent(evt)
-    expect(evt.defaultPrevented).toBe(true)
-    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(pressSave('S').defaultPrevented).toBe(true)
+    await saveLanded()
+    expect(onSave).toHaveBeenCalledOnce()
   })
 
   // A background (inactive) tab is mounted but hidden; its handler must not
@@ -670,10 +673,8 @@ describe('MarkdownPanel — save and cancel', () => {
         onContentChange={vi.fn()} onSave={onSave} onClose={vi.fn()} />,
       { wrapper },
     )
-    const evt = new KeyboardEvent('keydown', { key: 's', metaKey: true, cancelable: true, bubbles: true })
-    document.dispatchEvent(evt)
-    expect(evt.defaultPrevented).toBe(false)
-    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(pressSave().defaultPrevented).toBe(false)
+    await readsSettled()
     expect(onSave).not.toHaveBeenCalled()
   })
 
@@ -684,10 +685,8 @@ describe('MarkdownPanel — save and cancel', () => {
     const onSave = vi.fn(async () => {})
     mountDirty({ onSave })
     fireEvent.click(screen.getByText('Edit'))
-    const evt = new KeyboardEvent('keydown', { key: 's', metaKey: true, cancelable: true, bubbles: true })
-    evt.preventDefault()
-    document.dispatchEvent(evt)
-    await new Promise(resolve => setTimeout(resolve, 20))
+    pressSave('s', true)
+    await readsSettled()
     expect(onSave).not.toHaveBeenCalled()
   })
 })
@@ -789,7 +788,8 @@ describe('MarkdownPanel — diff chrome', () => {
     expect(screen.queryByRole('menuitemcheckbox', { name: /Split view/ })).toBeNull()
     openPanelMenu() // the trigger toggles, so this closes it again
 
-    fireEvent.click(screen.getAllByLabelText('Toggle diff view')[0])
+    // Async act: the outline rail re-reads the new body in a MutationObserver microtask.
+    await act(async () => { fireEvent.click(screen.getAllByLabelText('Toggle diff view')[0]) })
     openPanelMenu()
     const split = screen.getByRole('menuitemcheckbox', { name: /Split view/ })
     expect(split).toHaveAttribute('aria-checked', 'true')

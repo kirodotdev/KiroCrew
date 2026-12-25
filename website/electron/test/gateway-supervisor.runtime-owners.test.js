@@ -55,7 +55,7 @@ test("fetchRemoteToken runs one bounded ssh against the port's crew and parses i
   );
   assert.strictEqual(calls[0].args.length, 9);
   assert.match(calls[0].args[8], /KIROCREW_PORT=7000/, "the crew's own port, not the local end");
-  assert.deepStrictEqual(calls[0].options, { timeout: 5000 }, "the SSH budget never drops below 5s");
+  assert.deepStrictEqual(calls[0].options, { timeout: 5000, windowsHide: true }, "the SSH budget never drops below 5s");
   assert.ok(logs.includes("SSH token fetch: /usr/bin/ssh myhost.example.com for port 7000"));
 });
 
@@ -76,7 +76,7 @@ test("fetchRemoteToken defaults the SSH budget and the remote port to the tab's 
   });
 
   assert.deepStrictEqual(await supervisor.fetchRemoteToken(7778), { token: "", error: null });
-  assert.deepStrictEqual(calls[0].options, { timeout: 20000 });
+  assert.deepStrictEqual(calls[0].options, { timeout: 20000, windowsHide: true });
   assert.ok(calls[0].args.includes("ConnectTimeout=18"));
   assert.match(calls[0].args[8], /KIROCREW_PORT=7778/);
 });
@@ -224,6 +224,15 @@ test("the spawned gateway's project dir is the Electron app's parent off Windows
   assert.strictEqual(options.detached, false);
   assert.strictEqual(options.windowsHide, true);
   assert.strictEqual(options.env.KIROCREW_DESKTOP_STDIO_LOG, undefined);
+  assert.strictEqual(options.env.KIROCREW_OVERNIGHT_NOT_INSTALLED, undefined);
+});
+
+test("the gateway spawned after an overnight restart that did not come in carries that version, and takes it", async () => {
+  const store = fakeStore({ overnightUpdateNotice: "2.0.0" });
+  const { supervisor, spawnCalls } = harness({ store });
+  assert.strictEqual(await supervisor.start(), true);
+  assert.strictEqual(spawnCalls[0][2].env.KIROCREW_OVERNIGHT_NOT_INSTALLED, "2.0.0");
+  assert.strictEqual(store.data.overnightUpdateNotice, "", "a later spawn carries nothing");
 });
 
 test("a Windows gateway inherits no descriptor, so Node adds CREATE_NO_WINDOW, and its early stderr reaches the log", async () => {
@@ -1221,12 +1230,32 @@ test("a client-only launch whose crew opted in opens the managed tunnel before a
       manageTunnel: true,
     }, { runLocalGateway: false }),
     port: 5477,
+    processRef: {
+      platform: "test",
+      arch: "x64",
+      env: {
+        KIROCREW_HOME: "/virtual/kirocrew-home",
+        KIROCREW_PORT: "5477",
+        APPIMAGE: "/virtual/KiroCrew.AppImage",
+        APPDIR: "/virtual/mount",
+        PATH: "/virtual/mount:/usr/bin",
+        LD_LIBRARY_PATH: "/virtual/mount/usr/lib",
+      },
+      resourcesPath: "/virtual/resources",
+      kill() { throw new Error("process kill must not run in this harness"); },
+    },
   });
 
   const started = supervisor.start();
   await flush();
   assert.strictEqual(tunnelCalls.length, 1, "the keeper is spawned first");
-  const [, args] = tunnelCalls[0];
+  const [, args, { env }] = tunnelCalls[0];
+  assert.deepStrictEqual(env, {
+    KIROCREW_HOME: "/virtual/kirocrew-home",
+    APPIMAGE: "/virtual/KiroCrew.AppImage",
+    APPDIR: "/virtual/mount",
+    PATH: "/usr/bin",
+  }, "ssh runs the user's programs without the AppImage's search paths");
   assert.deepStrictEqual(args.slice(0, 2), ["desktop", "tunnel"]);
   assert.deepStrictEqual(
     args.slice(2),

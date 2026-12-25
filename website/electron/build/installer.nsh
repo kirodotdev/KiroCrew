@@ -43,6 +43,8 @@
 !define KIRO_AW_BLEND 0x00080000
 !define KIRO_FADE_IN_MS 180
 !define KIRO_FADE_OUT_MS 120
+; RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+!define KIRO_RDW_REPAINT 0x185
 ; The longest path the previous version's uninstaller can move a file to (MAX_PATH
 ; less its terminating NUL), and the longest directory it can create there
 ; (CreateDirectoryW also reserves 12 characters for an 8.3 file name). Without the
@@ -53,32 +55,32 @@
 
 ; electron-builder ships these 26 installer languages by default. Keep the
 ; update-only progress contract in the same language as the native MUI chrome.
-LangString KiroUpdateProgress 1033 "This can take several minutes. ${PRODUCT_NAME} will reopen automatically."
-LangString KiroUpdateProgress 1031 "Dies kann mehrere Minuten dauern. ${PRODUCT_NAME} wird automatisch wieder geöffnet."
-LangString KiroUpdateProgress 1036 "Cela peut prendre plusieurs minutes. ${PRODUCT_NAME} se rouvrira automatiquement."
-LangString KiroUpdateProgress 3082 "Esto puede tardar varios minutos. ${PRODUCT_NAME} se volverá a abrir automáticamente."
-LangString KiroUpdateProgress 2052 "这可能需要几分钟。${PRODUCT_NAME} 将自动重新打开。"
-LangString KiroUpdateProgress 1028 "這可能需要幾分鐘。${PRODUCT_NAME} 將自動重新開啟。"
-LangString KiroUpdateProgress 1041 "数分かかる場合があります。${PRODUCT_NAME} は自動的に再び開きます。"
-LangString KiroUpdateProgress 1042 "몇 분이 걸릴 수 있습니다. ${PRODUCT_NAME}이(가) 자동으로 다시 열립니다."
-LangString KiroUpdateProgress 1040 "L'operazione può richiedere alcuni minuti. ${PRODUCT_NAME} si riaprirà automaticamente."
-LangString KiroUpdateProgress 1043 "Dit kan enkele minuten duren. ${PRODUCT_NAME} wordt automatisch opnieuw geopend."
-LangString KiroUpdateProgress 1030 "Dette kan tage flere minutter. ${PRODUCT_NAME} åbner automatisk igen."
-LangString KiroUpdateProgress 1053 "Det här kan ta flera minuter. ${PRODUCT_NAME} öppnas automatiskt igen."
-LangString KiroUpdateProgress 1044 "Dette kan ta flere minutter. ${PRODUCT_NAME} åpnes automatisk igjen."
-LangString KiroUpdateProgress 1035 "Tämä voi kestää useita minuutteja. ${PRODUCT_NAME} avautuu automaattisesti uudelleen."
-LangString KiroUpdateProgress 1049 "Это может занять несколько минут. ${PRODUCT_NAME} откроется снова автоматически."
-LangString KiroUpdateProgress 2070 "Isto pode demorar vários minutos. ${PRODUCT_NAME} será reaberto automaticamente."
-LangString KiroUpdateProgress 1046 "Isto pode demorar vários minutos. ${PRODUCT_NAME} será reaberto automaticamente."
-LangString KiroUpdateProgress 1045 "Może to potrwać kilka minut. ${PRODUCT_NAME} otworzy się ponownie automatycznie."
-LangString KiroUpdateProgress 1058 "Це може тривати кілька хвилин. ${PRODUCT_NAME} автоматично відкриється знову."
-LangString KiroUpdateProgress 1029 "Může to trvat několik minut. ${PRODUCT_NAME} se automaticky znovu otevře."
-LangString KiroUpdateProgress 1051 "Môže to trvať niekoľko minút. ${PRODUCT_NAME} sa automaticky znova otvorí."
-LangString KiroUpdateProgress 1038 "Ez több percet is igénybe vehet. A(z) ${PRODUCT_NAME} automatikusan újra megnyílik."
-LangString KiroUpdateProgress 1025 "قد يستغرق هذا عدة دقائق. سيُعاد فتح ${PRODUCT_NAME} تلقائيًا."
-LangString KiroUpdateProgress 1055 "Bu işlem birkaç dakika sürebilir. ${PRODUCT_NAME} otomatik olarak yeniden açılacaktır."
-LangString KiroUpdateProgress 1054 "อาจใช้เวลาหลายนาที ${PRODUCT_NAME} จะเปิดขึ้นอีกครั้งโดยอัตโนมัติ"
-LangString KiroUpdateProgress 1066 "Quá trình này có thể mất vài phút. ${PRODUCT_NAME} sẽ tự động mở lại."
+LangString KiroUpdateProgress 1033 "This can take several minutes."
+LangString KiroUpdateProgress 1031 "Dies kann mehrere Minuten dauern."
+LangString KiroUpdateProgress 1036 "Cela peut prendre plusieurs minutes."
+LangString KiroUpdateProgress 3082 "Esto puede tardar varios minutos."
+LangString KiroUpdateProgress 2052 "这可能需要几分钟。"
+LangString KiroUpdateProgress 1028 "這可能需要幾分鐘。"
+LangString KiroUpdateProgress 1041 "数分かかる場合があります。"
+LangString KiroUpdateProgress 1042 "몇 분이 걸릴 수 있습니다."
+LangString KiroUpdateProgress 1040 "L'operazione può richiedere alcuni minuti."
+LangString KiroUpdateProgress 1043 "Dit kan enkele minuten duren."
+LangString KiroUpdateProgress 1030 "Dette kan tage flere minutter."
+LangString KiroUpdateProgress 1053 "Det här kan ta flera minuter."
+LangString KiroUpdateProgress 1044 "Dette kan ta flere minutter."
+LangString KiroUpdateProgress 1035 "Tämä voi kestää useita minuutteja."
+LangString KiroUpdateProgress 1049 "Это может занять несколько минут."
+LangString KiroUpdateProgress 2070 "Isto pode demorar vários minutos."
+LangString KiroUpdateProgress 1046 "Isto pode demorar vários minutos."
+LangString KiroUpdateProgress 1045 "Może to potrwać kilka minut."
+LangString KiroUpdateProgress 1058 "Це може тривати кілька хвилин."
+LangString KiroUpdateProgress 1029 "Může to trvat několik minut."
+LangString KiroUpdateProgress 1051 "Môže to trvať niekoľko minút."
+LangString KiroUpdateProgress 1038 "Ez több percet is igénybe vehet."
+LangString KiroUpdateProgress 1025 "قد يستغرق هذا عدة دقائق."
+LangString KiroUpdateProgress 1055 "Bu işlem birkaç dakika sürebilir."
+LangString KiroUpdateProgress 1054 "อาจใช้เวลาหลายนาที"
+LangString KiroUpdateProgress 1066 "Quá trình này có thể mất vài phút."
 
 ; Shown when an installed file is too deep for the previous version's
 ; uninstaller to move (see KiroClearUnmovableFiles); the file's path follows.
@@ -112,63 +114,6 @@ LangString KiroUnmovableFile 1025 "لم يتم تحديث ${PRODUCT_NAME}، ول
 LangString KiroUnmovableFile 1055 "${PRODUCT_NAME} güncellenmedi ve yüklü sürüm çalışmaya devam ediyor. Güncellemek için ${PRODUCT_NAME} uygulamasını kaldırın, ardından bu yükleyiciyi yeniden çalıştırın. Oturumlarınız ve ayarlarınız korunur.$\r$\n$\r$\nYüklü bu dosyanın yolu, güncellemenin onu taşıyabilmesi için çok uzun:"
 LangString KiroUnmovableFile 1054 "ไม่ได้อัปเดต ${PRODUCT_NAME} และเวอร์ชันที่ติดตั้งยังใช้งานได้ หากต้องการอัปเดต ให้ถอนการติดตั้ง ${PRODUCT_NAME} แล้วเรียกใช้ตัวติดตั้งนี้อีกครั้ง เซสชันและการตั้งค่าของคุณจะยังคงอยู่$\r$\n$\r$\nเส้นทางของไฟล์ที่ติดตั้งนี้ยาวเกินกว่าที่การอัปเดตจะย้ายได้:"
 LangString KiroUnmovableFile 1066 "${PRODUCT_NAME} chưa được cập nhật và phiên bản đã cài đặt vẫn hoạt động. Để cập nhật, hãy gỡ cài đặt ${PRODUCT_NAME}, rồi chạy lại trình cài đặt này. Phiên làm việc và cài đặt của bạn được giữ lại.$\r$\n$\r$\nĐường dẫn của tệp đã cài đặt này quá dài nên bản cập nhật không thể di chuyển tệp:"
-
-; A fresh install can finish before the default agent is usable. Keep this
-; handoff on the native Finish page: the shell must never download Kiro CLI or
-; start its login flow, but users should learn about both before first launch.
-LangString KiroCliPrerequisiteText 1033 "${PRODUCT_NAME} is installed. The default Kiro agent requires Kiro CLI, installed separately, and the command kiro-cli login. Use the official setup guide below."
-LangString KiroCliPrerequisiteText 1031 "${PRODUCT_NAME} ist installiert. Der standardmäßige Kiro-Agent benötigt die separat installierte Kiro CLI und den Befehl kiro-cli login. Verwenden Sie die offizielle Anleitung unten."
-LangString KiroCliPrerequisiteText 1036 "${PRODUCT_NAME} est installé. L'agent Kiro par défaut nécessite Kiro CLI, installé séparément, puis la commande kiro-cli login. Consultez le guide officiel ci-dessous."
-LangString KiroCliPrerequisiteText 3082 "${PRODUCT_NAME} está instalado. El agente Kiro predeterminado requiere instalar Kiro CLI por separado y ejecutar kiro-cli login. Consulta la guía oficial de abajo."
-LangString KiroCliPrerequisiteText 2052 "${PRODUCT_NAME} 已安装。默认 Kiro 代理需要单独安装 Kiro CLI，并运行 kiro-cli login。请使用下方的官方设置指南。"
-LangString KiroCliPrerequisiteText 1028 "${PRODUCT_NAME} 已安裝。預設 Kiro 代理需要另外安裝 Kiro CLI，並執行 kiro-cli login。請使用下方的官方設定指南。"
-LangString KiroCliPrerequisiteText 1041 "${PRODUCT_NAME} がインストールされました。既定の Kiro エージェントには、Kiro CLI の別途インストールと kiro-cli login の実行が必要です。以下の公式ガイドをご覧ください。"
-LangString KiroCliPrerequisiteText 1042 "${PRODUCT_NAME}이(가) 설치되었습니다. 기본 Kiro 에이전트를 사용하려면 Kiro CLI를 별도로 설치하고 kiro-cli login을 실행해야 합니다. 아래 공식 설정 가이드를 이용하세요."
-LangString KiroCliPrerequisiteText 1040 "${PRODUCT_NAME} è installato. L'agente Kiro predefinito richiede Kiro CLI, installato separatamente, e il comando kiro-cli login. Consulta la guida ufficiale qui sotto."
-LangString KiroCliPrerequisiteText 1043 "${PRODUCT_NAME} is geïnstalleerd. De standaard Kiro-agent vereist een apart geïnstalleerde Kiro CLI en de opdracht kiro-cli login. Gebruik de officiële handleiding hieronder."
-LangString KiroCliPrerequisiteText 1030 "${PRODUCT_NAME} er installeret. Standardagenten Kiro kræver, at Kiro CLI installeres separat, og at kiro-cli login køres. Brug den officielle vejledning nedenfor."
-LangString KiroCliPrerequisiteText 1053 "${PRODUCT_NAME} är installerat. Kiro-standardagenten kräver att Kiro CLI installeras separat och att kiro-cli login körs. Använd den officiella guiden nedan."
-LangString KiroCliPrerequisiteText 1044 "${PRODUCT_NAME} er installert. Standardagenten Kiro krever at Kiro CLI installeres separat, og at kiro-cli login kjøres. Bruk den offisielle veiledningen nedenfor."
-LangString KiroCliPrerequisiteText 1035 "${PRODUCT_NAME} on asennettu. Kiro-oletusagentti edellyttää, että Kiro CLI asennetaan erikseen ja komento kiro-cli login suoritetaan. Käytä alla olevaa virallista opasta."
-LangString KiroCliPrerequisiteText 1049 "${PRODUCT_NAME} установлено. Для агента Kiro по умолчанию нужно отдельно установить Kiro CLI и выполнить kiro-cli login. Используйте официальное руководство ниже."
-LangString KiroCliPrerequisiteText 2070 "O ${PRODUCT_NAME} está instalado. O agente Kiro padrão requer a instalação separada do Kiro CLI e o comando kiro-cli login. Use o guia oficial abaixo."
-LangString KiroCliPrerequisiteText 1046 "O ${PRODUCT_NAME} está instalado. O agente Kiro predefinido requer a instalação separada do Kiro CLI e o comando kiro-cli login. Use o guia oficial abaixo."
-LangString KiroCliPrerequisiteText 1045 "${PRODUCT_NAME} jest zainstalowany. Domyślny agent Kiro wymaga osobnej instalacji Kiro CLI i uruchomienia kiro-cli login. Skorzystaj z oficjalnego przewodnika poniżej."
-LangString KiroCliPrerequisiteText 1058 "${PRODUCT_NAME} установлено. Для стандартного агента Kiro потрібно окремо встановити Kiro CLI та виконати kiro-cli login. Скористайтеся офіційним посібником нижче."
-LangString KiroCliPrerequisiteText 1029 "${PRODUCT_NAME} je nainstalován. Výchozí agent Kiro vyžaduje samostatnou instalaci Kiro CLI a spuštění kiro-cli login. Použijte oficiální návod níže."
-LangString KiroCliPrerequisiteText 1051 "${PRODUCT_NAME} je nainštalovaný. Predvolený agent Kiro vyžaduje samostatnú inštaláciu Kiro CLI a spustenie kiro-cli login. Použite oficiálny návod nižšie."
-LangString KiroCliPrerequisiteText 1038 "A(z) ${PRODUCT_NAME} telepítve van. Az alapértelmezett Kiro-ügynökhöz külön kell telepíteni a Kiro CLI-t, majd futtatni a kiro-cli login parancsot. Használja az alábbi hivatalos útmutatót."
-LangString KiroCliPrerequisiteText 1025 "تم تثبيت ${PRODUCT_NAME}. يتطلب وكيل Kiro الافتراضي تثبيت Kiro CLI بشكل منفصل وتشغيل الأمر kiro-cli login. استخدم دليل الإعداد الرسمي أدناه."
-LangString KiroCliPrerequisiteText 1055 "${PRODUCT_NAME} yüklendi. Varsayılan Kiro aracısı için Kiro CLI'ın ayrıca yüklenmesi ve kiro-cli login komutunun çalıştırılması gerekir. Aşağıdaki resmi kılavuzu kullanın."
-LangString KiroCliPrerequisiteText 1054 "ติดตั้ง ${PRODUCT_NAME} แล้ว เอเจนต์ Kiro เริ่มต้นต้องติดตั้ง Kiro CLI แยกต่างหากและเรียกใช้ kiro-cli login โปรดใช้คู่มืออย่างเป็นทางการด้านล่าง"
-LangString KiroCliPrerequisiteText 1066 "Đã cài đặt ${PRODUCT_NAME}. Tác nhân Kiro mặc định yêu cầu cài riêng Kiro CLI và chạy kiro-cli login. Hãy dùng hướng dẫn chính thức bên dưới."
-
-LangString KiroCliPrerequisiteLink 1033 "Open the Kiro CLI setup guide"
-LangString KiroCliPrerequisiteLink 1031 "Kiro CLI-Einrichtungsanleitung öffnen"
-LangString KiroCliPrerequisiteLink 1036 "Ouvrir le guide de configuration de Kiro CLI"
-LangString KiroCliPrerequisiteLink 3082 "Abrir la guía de configuración de Kiro CLI"
-LangString KiroCliPrerequisiteLink 2052 "打开 Kiro CLI 设置指南"
-LangString KiroCliPrerequisiteLink 1028 "開啟 Kiro CLI 設定指南"
-LangString KiroCliPrerequisiteLink 1041 "Kiro CLI セットアップガイドを開く"
-LangString KiroCliPrerequisiteLink 1042 "Kiro CLI 설정 가이드 열기"
-LangString KiroCliPrerequisiteLink 1040 "Apri la guida di configurazione di Kiro CLI"
-LangString KiroCliPrerequisiteLink 1043 "Installatiehandleiding voor Kiro CLI openen"
-LangString KiroCliPrerequisiteLink 1030 "Åbn opsætningsvejledningen til Kiro CLI"
-LangString KiroCliPrerequisiteLink 1053 "Öppna installationsguiden för Kiro CLI"
-LangString KiroCliPrerequisiteLink 1044 "Åpne oppsettsveiledningen for Kiro CLI"
-LangString KiroCliPrerequisiteLink 1035 "Avaa Kiro CLI:n määritysopas"
-LangString KiroCliPrerequisiteLink 1049 "Открыть руководство по настройке Kiro CLI"
-LangString KiroCliPrerequisiteLink 2070 "Abrir o guia de configuração do Kiro CLI"
-LangString KiroCliPrerequisiteLink 1046 "Abrir o guia de configuração do Kiro CLI"
-LangString KiroCliPrerequisiteLink 1045 "Otwórz przewodnik konfiguracji Kiro CLI"
-LangString KiroCliPrerequisiteLink 1058 "Відкрити посібник із налаштування Kiro CLI"
-LangString KiroCliPrerequisiteLink 1029 "Otevřít návod k nastavení Kiro CLI"
-LangString KiroCliPrerequisiteLink 1051 "Otvoriť návod na nastavenie Kiro CLI"
-LangString KiroCliPrerequisiteLink 1038 "A Kiro CLI beállítási útmutatójának megnyitása"
-LangString KiroCliPrerequisiteLink 1025 "فتح دليل إعداد Kiro CLI"
-LangString KiroCliPrerequisiteLink 1055 "Kiro CLI kurulum kılavuzunu aç"
-LangString KiroCliPrerequisiteLink 1054 "เปิดคู่มือการตั้งค่า Kiro CLI"
-LangString KiroCliPrerequisiteLink 1066 "Mở hướng dẫn thiết lập Kiro CLI"
 
 !ifndef BUILD_UNINSTALLER
 
@@ -236,6 +181,9 @@ Function KiroFadeInPage
   ${If} $0 == 0
     ShowWindow $HWNDPARENT ${KIRO_SW_SHOW}
   ${EndIf}
+  ; The blend shows a WM_PRINT capture, which draws MUI's divider line through
+  ; the version text; end on the window's own paint so the text sits above it.
+  System::Call "user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i ${KIRO_RDW_REPAINT})"
   StrCpy $KiroWindowVisible 1
   Pop $0
 FunctionEnd
@@ -583,7 +531,7 @@ Function KiroInstFilesShow
   Call KiroFadeInPage
   ${If} $KiroVisibleUpdate == 1
     ; The native progress page is the only surface that is guaranteed to remain
-    ; visible throughout the handoff. Put the timing/relaunch contract on that
+    ; visible throughout the handoff. Put the timing contract on that
     ; page itself instead of relying on a toast that Focus Assist may suppress.
     GetDlgItem $0 $HWNDPARENT 1038
     SendMessage $0 ${KIRO_WM_SETTEXT} 0 "STR:$(KiroUpdateProgress)"
@@ -705,9 +653,6 @@ FunctionEnd
 
     !define MUI_FINISHPAGE_RUN
     !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"
-    !define MUI_FINISHPAGE_TEXT "$(KiroCliPrerequisiteText)"
-    !define MUI_FINISHPAGE_LINK "$(KiroCliPrerequisiteLink)"
-    !define MUI_FINISHPAGE_LINK_LOCATION "https://kiro.dev/cli/"
 
     ; The extraction page is the entire update UI. Once it reaches 100%, start
     ; the updated app through electron-builder's locked launch contract and

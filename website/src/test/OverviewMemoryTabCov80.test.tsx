@@ -57,6 +57,8 @@ vi.mock('react-router-dom', async () => {
 // report the vector/migration state this tab branches on.
 vi.mock('../pages/overview/EmbeddingModelCard', () => ({ default: () => <div data-testid="embed-card" /> }))
 vi.mock('../pages/overview/memoryPage/MemoryList', () => ({ default: () => <div data-testid="memory-list" /> }))
+// Its own config read and notices are covered in LessonSweepNoticeToggle.test.tsx.
+vi.mock('../pages/overview/LessonSweepNoticeToggle', () => ({ default: () => null }))
 vi.mock('../pages/overview/MemoryFailuresCard', () => ({
   default: ({ onLessonSaved }: { onLessonSaved?: () => unknown }) => <button type="button" aria-label="save a failure lesson" data-testid="failures-card" onClick={() => void onLessonSaved?.()} />,
 }))
@@ -376,7 +378,7 @@ describe('MemoryTab — the three text stores', () => {
     const save = saveIn(/^Preferences$/)
     await waitFor(() => expect(save).toBeEnabled())
     fireEvent.click(save)
-    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('', undefined))
+    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('', undefined, ''))
   })
 
   it('shows a redacted document read-only and never sends its masked body', async () => {
@@ -454,17 +456,17 @@ describe('MemoryTab — the three text stores', () => {
 
     fireEvent.change(prefs, { target: { value: 'zzq-prefs-edited' } })
     await userEvent.click(saveIn(/^Preferences$/))
-    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('zzq-prefs-edited', undefined))
+    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('zzq-prefs-edited', undefined, 'zzq-prefs-body'))
 
     const projects = screen.getByRole('textbox', { name: /projects/i }) as HTMLTextAreaElement
     fireEvent.change(projects, { target: { value: 'zzq-projects-edited' } })
     await userEvent.click(saveIn(/^Projects$/))
-    await waitFor(() => expect(api.saveMemoryProjects).toHaveBeenCalledWith('zzq-projects-edited', undefined))
+    await waitFor(() => expect(api.saveMemoryProjects).toHaveBeenCalledWith('zzq-projects-edited', undefined, 'zzq-projects-body'))
 
     const history = screen.getByRole('textbox', { name: /daily history/i }) as HTMLTextAreaElement
     fireEvent.change(history, { target: { value: 'zzq-history-edited' } })
     await userEvent.click(saveIn(/Daily History/i))
-    await waitFor(() => expect(api.saveMemoryHistory).toHaveBeenCalledWith('zzq-history-edited', undefined))
+    await waitFor(() => expect(api.saveMemoryHistory).toHaveBeenCalledWith('zzq-history-edited', undefined, 'zzq-history-body'))
   })
 
   it('re-reads every store when the parent bumps the refresh trigger', async () => {
@@ -562,6 +564,7 @@ describe('MemoryTab — lessons', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       /Lesson not saved.*blocked_not_clause.*Edit it and try again/i,
     )
+    expect(screen.getByText(/Could not add the lesson/i)).toBeInTheDocument()
     expect(input.value).toBe('zzq-refused-rule')
     expect(api.lessons).toHaveBeenCalledTimes(reads)
   })
@@ -582,6 +585,26 @@ describe('MemoryTab — lessons', () => {
     )
     expect(input.value).toBe('zzq-covered-rule')
     expect(api.lessons).toHaveBeenCalledTimes(reads)
+  })
+
+  it('names the kept lesson when its NOT part kept it', async () => {
+    api.createLesson.mockResolvedValue({
+      ok: false, outcome: 'deduped', reason: 'stored_clause_kept',
+      winner: 'zzq-rule-beta — NOT: zzq-clause',
+    })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await screen.findByText('zzq-rule-beta')
+    const input = screen.getByPlaceholderText(/Rule/) as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'zzq-bare-rule' } })
+    await userEvent.click(screen.getByRole('button', { name: /^Add$/ }))
+
+    const note = await screen.findByRole('status')
+    expect(note).toHaveTextContent(
+      /stored lesson “zzq-rule-beta — NOT: zzq-clause” overlaps it and was kept \(stored_clause_kept\)/,
+    )
+    expect(note).not.toHaveTextContent(/Edit|Forget/)
+    expect(note).not.toHaveTextContent(/Reword/)
+    expect(input.value).toBe('zzq-bare-rule')
   })
 
   it('clears an unchanged resubmission but says it was already stored', async () => {
@@ -1007,6 +1030,16 @@ describe('MemoryTab — lesson search and edit (#17982)', () => {
 })
 
 describe('MemoryTab — manual consolidation', () => {
+  it('releases the button when the session list has an unexpected shape', async () => {
+    api.sessions.mockResolvedValueOnce({ sessions: { key: 'zzq-s1' } })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    openTab('Settings')
+    const button = await screen.findByRole('button', { name: /Summarize now/i })
+    await userEvent.click(button)
+    await waitFor(() => expect(api.sessions).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('button', { name: /Summarize now/i })).toBeEnabled())
+  })
+
   it('consolidates every known session and reports the count', async () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     openTab('Settings')

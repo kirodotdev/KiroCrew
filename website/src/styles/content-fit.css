@@ -145,7 +145,19 @@ html[data-font-family="opendyslexic"] .nav-item {
   height: auto;
   aspect-ratio: var(--mc-img-w) / var(--mc-img-h);
 }
-.mc-img-reserve-compact { --mc-img-cap: 180px; }
+/* Compact (a sent image, video or play card): the 240 px limit is part of the
+   width itself, not only a max-width. A bubble sizes to its content, and a
+   percentage max-width (the pane cap) does not count there, so without it a
+   wide clip asked for its 180 px-tall width (353 px for 2972x1516) and the
+   bubble grew past the 240 px card. */
+.mc-img-reserve-compact {
+  --mc-img-cap: 180px;
+  width: min(
+    calc(var(--mc-img-w) * 1px),
+    calc(var(--mc-img-cap) * (var(--mc-img-w) / var(--mc-img-h))),
+    240px
+  );
+}
 
 /* Skeleton chat rows painted INSIDE the virtualizer's spacers. A spacer is the
  * reserved height of rows that are not mounted (yet): while a pagination walk

@@ -162,24 +162,25 @@ def _resolve_api_target() -> tuple[str, str]:
 
     ``_api_base`` and ``_api_unix_socket`` are correct for callers that want one
     of the two, but a request needs BOTH, and on a marker-discovered port
-    neither is cached — so asking each of them ran the discovery chain twice
-    for a single attempt. Two forks of ``lsof`` per gateway call is the cost;
-    the correctness half is that the two answers are independent, and the
+    neither is cached — so asking each of them would run the discovery chain
+    twice to find one attempt's target. One extra ownership proof per attempt is
+    the cost; the correctness half is that the two answers are independent, and the
     marker rule exists precisely because the answer can change between them. A
     gateway that exits and is replaced mid-attempt would leave the TCP base
     naming one gateway and the unix socket another — and ``loopback_urlopen``
     PREFERS the socket, so the component actually carrying the request is the
     one ``_send``'s replay guard never inspected.
 
-    Resolving once and deriving both halves from that single port restores the
+    Resolving once and deriving both halves from that single port keeps the
     "both transports derive from one resolution" invariant the cache comment
-    and :func:`_invalidate_api_base` already claim.
+    and :func:`_invalidate_api_base` state.
 
     This does NOT weaken the ownership proof. The proof is per ATTEMPT, not per
     process: a marker resolution is still never pinned, every attempt still
     re-runs the chain, and the replay in :func:`_send` resolves a FRESH pair
-    rather than reusing the refused one. What changes is that one attempt now
-    proves ownership once instead of twice.
+    rather than reusing the refused one. Finding an attempt's target proves
+    ownership once, not twice; the verb's ``_internal_secret`` read resolves the
+    port separately.
     """
     global _API, _API_UNIX_SOCKET
     if _API is not None and _API_UNIX_SOCKET is not None:
@@ -427,7 +428,6 @@ def _caller_header() -> dict[str, str]:
     authenticates on ``X-Internal-Secret`` and validates this name against a
     known set before trusting it into an audit line. Processes that never
     declared an identity (CLI, tests) send no header rather than a guess.
-
     """
     name = internal_caller()
     return {"X-Internal-Caller": name} if name else {}
@@ -682,9 +682,9 @@ def _send(
 
         The window this covers is a gateway restarting on its own port, which
         :func:`_replay_target` deliberately declines to chase — there is no
-        moved base to find, so before this the caller got the raw errno with no
-        retry at all. On exhaustion it gets the port and the restart hypothesis
-        instead, with the raw error appended.
+        moved base to find. On exhaustion the caller gets the dialled address and
+        the restart hypothesis rather than a bare errno, with the raw error
+        appended.
 
         Sleeping does NOT let the target go unproven. The ownership proof is per
         ATTEMPT, so every re-dial re-resolves through
@@ -773,6 +773,35 @@ def _send(
         return _transport_failure(str(e), mark_transport_error)
 
 
+def _verb_headers(
+    session_key: str | None, *, json_body: bool = False
+) -> tuple[dict[str, str], str | None]:
+    """The headers a verb sends, or the error that stops it before it dials.
+
+    The internal secret, this component's name and the session token, then
+    ``X-Session-Key`` for the session the request acts for: *session_key* when the
+    caller passes the key it verified, else :func:`_resolve_session_key`'s answer.
+    *json_body* puts ``Content-Type: application/json`` first.
+
+    The error is :func:`_session_key_header_error`'s text for a key that cannot
+    travel in a header; the verb returns it and sends nothing.
+    """
+    content_type: dict[str, str] = {"Content-Type": "application/json"} if json_body else {}
+    headers = {
+        **content_type,
+        "X-Internal-Secret": _internal_secret(),
+        **_caller_header(),
+        **_session_token_header(),
+    }
+    sk = _resolve_session_key() if session_key is None else session_key
+    sk_err = _session_key_header_error(sk)
+    if sk_err:
+        return {}, sk_err
+    if sk:
+        headers["X-Session-Key"] = sk
+    return headers, None
+
+
 def _post(
     path: str,
     body: dict | None = None,
@@ -792,18 +821,9 @@ def _post(
     verified. It is still validated by ``_session_key_header_error``.
     """
     data = json.dumps(body or {}).encode()
-    headers = {
-        "Content-Type": "application/json",
-        "X-Internal-Secret": _internal_secret(),
-        **_caller_header(),
-        **_session_token_header(),
-    }
-    sk = _resolve_session_key() if session_key is None else session_key
-    _sk_err = _session_key_header_error(sk)
-    if _sk_err:
-        return {"error": _sk_err}
-    if sk:
-        headers["X-Session-Key"] = sk
+    headers, sk_err = _verb_headers(session_key, json_body=True)
+    if sk_err:
+        return {"error": sk_err}
     # ``transport_error`` means acceptance is unknown. Callers that read it
     # (spawn_run's batch reconcile, the cron tool proxy, learn_add) must not
     # report a definite failure; other callers see a normal error.
@@ -835,17 +855,9 @@ def _get(path: str, session_key: str | None = None, *, timeout: float = 10) -> d
     ``python -m kiro_crew pod`` subprocess in the gateway, so they pay a cold
     interpreter start that 10s cannot cover on a loaded host.
     """
-    headers = {
-        "X-Internal-Secret": _internal_secret(),
-        **_caller_header(),
-        **_session_token_header(),
-    }
-    sk = _resolve_session_key() if session_key is None else session_key
-    _sk_err = _session_key_header_error(sk)
-    if _sk_err:
-        return {"error": _sk_err}
-    if sk:
-        headers["X-Session-Key"] = sk
+    headers, sk_err = _verb_headers(session_key)
+    if sk_err:
+        return {"error": sk_err}
     return _send(path, headers=headers, timeout=timeout)
 
 
@@ -858,18 +870,9 @@ def _patch(path: str, body: dict | None = None, *, session_key: str | None = Non
     different session's authority than the one the gate approved.
     """
     data = json.dumps(body or {}).encode()
-    headers = {
-        "Content-Type": "application/json",
-        "X-Internal-Secret": _internal_secret(),
-        **_caller_header(),
-        **_session_token_header(),
-    }
-    sk = _resolve_session_key() if session_key is None else session_key
-    _sk_err = _session_key_header_error(sk)
-    if _sk_err:
-        return {"error": _sk_err}
-    if sk:
-        headers["X-Session-Key"] = sk
+    headers, sk_err = _verb_headers(session_key, json_body=True)
+    if sk_err:
+        return {"error": sk_err}
     return _send(path, data=data, headers=headers, method="PATCH")
 
 
@@ -887,18 +890,9 @@ def _put(path: str, body: dict | None = None, session_key: str | None = None) ->
     this path means writing another crew's work item and public ledger.
     """
     data = json.dumps(body or {}).encode()
-    headers = {
-        "Content-Type": "application/json",
-        "X-Internal-Secret": _internal_secret(),
-        **_caller_header(),
-        **_session_token_header(),
-    }
-    sk = _resolve_session_key() if session_key is None else session_key
-    _sk_err = _session_key_header_error(sk)
-    if _sk_err:
-        return {"error": _sk_err}
-    if sk:
-        headers["X-Session-Key"] = sk
+    headers, sk_err = _verb_headers(session_key, json_body=True)
+    if sk_err:
+        return {"error": sk_err}
     return _send(path, data=data, headers=headers, method="PUT")
 
 
@@ -916,17 +910,9 @@ def _delete(
     ``mark_transport_error``: as in :func:`_post`, opt-in per verb.
     """
     data = json.dumps(body or {}).encode() if body else None
-    headers = {
-        "X-Internal-Secret": _internal_secret(),
-        **_caller_header(),
-        **_session_token_header(),
-    }
-    sk = _resolve_session_key() if session_key is None else session_key
-    _sk_err = _session_key_header_error(sk)
-    if _sk_err:
-        return {"error": _sk_err}
-    if sk:
-        headers["X-Session-Key"] = sk
+    headers, sk_err = _verb_headers(session_key)
+    if sk_err:
+        return {"error": sk_err}
     if data:
         headers["Content-Type"] = "application/json"
     return _send(

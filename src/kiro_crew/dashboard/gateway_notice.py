@@ -51,6 +51,9 @@ GATEWAY_NOTICE_EMPTY_TURN_AFTER_WORK = "empty_turn_after_work"
 GATEWAY_NOTICE_EMPTY_TURN_CONTINUING = "empty_turn_continuing"
 GATEWAY_NOTICE_EMPTY_TURN_CONTINUING_AFTER_WORK = "empty_turn_continuing_after_work"
 GATEWAY_NOTICE_COMPACTION_CONTINUING = "compaction_continuing"
+# A banner-only turn (a leaked provider token-budget status) whose one
+# continuation is unavailable or already spent.
+GATEWAY_NOTICE_PROVIDER_BUDGET_ARTIFACT_GIVE_UP = "provider_budget_artifact_give_up"
 
 # Model-fallback ``notice`` rows.
 GATEWAY_NOTICE_MODEL_ACCESS_FALLBACK = "model_access_fallback"
@@ -176,7 +179,9 @@ GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART = "turn_interrupted_restart"
 GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE = "turn_interrupted_close"
 
 # A capability a member's saved config needs but its backend cannot honour
-# (``turn_failures``). Fixed text; no args.
+# (``turn_failures``). ``notice_args``: ``setting`` (the harness it runs on),
+# ``picked`` (1 when the chat does not follow a bot's setting) and ``harnesses``
+# (a JSON list of the stored ids of the harnesses that can; absent on older rows).
 GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED = "capability_tool_limits_unsupported"
 
 # The KAS signed-out ``error`` row (``kind = auth_required``). Its English is
@@ -228,6 +233,11 @@ GATEWAY_NOTICE_HARNESS_TASK_STOPPED = "harness_task_stopped"
 # ``status``, the HTTP status (int), absent for a request that got no response.
 GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
 
+# A harness behind the Windows harness mask asks to run something that can write, once
+# per chat (``harness_notice_rows.note_write_limit``). ``notice_args["harness"]`` is
+# the harness's name.
+GATEWAY_NOTICE_HARNESS_WRITE_LIMIT = "harness_write_limit"
+
 # A turn whose stream sent no event for the first minute after the prompt went
 # out (``chat_turn/first_event_wait``). ``notice_args`` holds ``seconds`` (int).
 GATEWAY_NOTICE_FIRST_EVENT_WAIT = "first_event_wait"
@@ -238,6 +248,19 @@ GATEWAY_NOTICE_WORKFLOW_NO_REPLY = "workflow_no_reply"
 
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"
+
+# A Run in terminal's output the chat's next-turn queue refused
+# (``dashboard/terminal_run_output``): full, or still credential-shaped. No args.
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_FULL = "terminal_output_not_queued_full"
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_QUEUED_SECRET = "terminal_output_not_queued_secret"
+# The command was copied, did not run, or ran in a tab the gateway cannot read.
+GATEWAY_NOTICE_TERMINAL_OUTPUT_NOT_READ = "terminal_output_not_read"
+# The output is queued and no turn starts for it (``dashboard/terminal_run_wake``).
+GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING = "terminal_output_waiting"
+
+# A wake from the owner's own program (``dashboard/crew_api_owner_bot_wake``) whose retry or
+# continuation was dropped because its turn failed. Args: ``ref``, the program's own refs, shortened.
+GATEWAY_NOTICE_PROGRAM_WAKE_FAILED = "program_wake_failed"
 
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
@@ -253,6 +276,19 @@ GATEWAY_SESSION_STUCK_TEXT = "Session stuck — please start a new chat."
 GATEWAY_SHARED_RUNTIME_RESTARTING_TEXT = (
     "The agent process this chat shares kept restarting — please retry."
 )
+GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_FULL_TEXT = (
+    "Paste the command's output into your message if the agent needs it."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_QUEUED_SECRET_TEXT = (
+    "Paste the output yourself if the agent needs it. It looked like a password or key."
+)
+GATEWAY_TERMINAL_OUTPUT_NOT_READ_TEXT = (
+    "The agent can't see this command's output. Paste it into your message if the agent needs it."
+)
+GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
+    "The agent gets this command's output with your next message."
+)
+GATEWAY_PROGRAM_WAKE_FAILED_TEXT = "This bot failed your program's request (ref: {ref}) and won't retry. Check what it already did, then have your program send it again."
 
 
 def gateway_notice_meta(token: str, **args: str | int | float) -> dict[str, object]:

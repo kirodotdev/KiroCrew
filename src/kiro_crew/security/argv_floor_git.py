@@ -23,6 +23,7 @@ import re
 # onto the owning module's namespace, so a name bound into THIS namespace would
 # keep resolving the unpatched object and the instrument would count nothing.
 from . import shell_normalizer as _shell_normalizer
+from .call_views import once_per_call
 from .denied_rules import _GIT_PUBLISH_UNGATED
 from .shell_normalizer import (
     _AMBIGUOUS_EXPANSION_RE,
@@ -70,16 +71,19 @@ _GIT_PUBLISH_RE = re.compile(
     # ``(git push`` runs git exactly as ``; git push`` does -- without it the
     # glued subshell form ``(git push origin main)`` matched no branch and the
     # only enforcement for git-publish (this floor) never fired.
-    r"(?:^|[;&|`\n(]|\$\()\s*git\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*push(?=\s|[)`;&|]|$)"
+    # The skip after the opener is whitespace without ``\n`` (``[^\S\n]``): a
+    # newline is itself an opener, so a match across one starts at the last
+    # newline, the verdict is the same, and a newline run is scanned once.
+    r"(?:^|[;&|`\n(]|\$\()[^\S\n]*git\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*push(?=\s|[)`;&|]|$)"
 )
 
 
 # Glue-evasion guard: bash command-substitution / quoting tricks that evaluate
 # to ``git push`` but break the token sequence above, e.g.
 # ``git$(echo ' ')push``, ``git`echo`push``, ``git$()push``.  After stripping
-# empty substitutions/backticks the residue is ``gitpush``; we also match a
-# literal ``git_push``, a form kiro-cli denies too.
-_GIT_PUBLISH_GLUE_RE = re.compile(r"git(?:\$\([^)]*\)|`[^`]*`)+push|git_push")
+# empty substitutions/backticks the residue is ``gitpush``.  A program named
+# ``git_push`` (a form kiro-cli denies too) is read by ``_git_push_name_may_run``.
+_GIT_PUBLISH_GLUE_RE = re.compile(r"git(?:\$\([^)]*\)|`[^`]*`)+push")
 
 
 # Program NAME produced by an expansion the shell resolves to the git binary
@@ -92,9 +96,9 @@ _GIT_PUBLISH_GLUE_RE = re.compile(r"git(?:\$\([^)]*\)|`[^`]*`)+push|git_push")
 # program token is treated as a publish (FAIL CLOSED); ``_is_push_to_protected_branch``
 # then reads the push target and denies a protected / bare / ambiguous one while
 # still allowing an explicit feature-branch target.  Ported from the upstream
-# project.
+# project.  The skip after the opener leaves out ``\n``, as in ``_GIT_PUBLISH_RE``.
 _GIT_PUBLISH_SUBST_PROGRAM_RE = re.compile(
-    r"(?:^|[;&|`\n])\s*"
+    r"(?:^|[;&|`\n])[^\S\n]*"
     r"(?:\$\([^)]*\)|`[^`]*`|\$\{[^}]*\}|\$[A-Za-z_]\w*)"
     r"\s+push(?=\s|$|[)`;&|])"
 )
@@ -105,7 +109,7 @@ _GIT_PUBLISH_SUBST_PROGRAM_RE = re.compile(
 _GIT_PUBLISH_DENY_LABEL = "git push"
 
 
-def _is_git_publish(text_lower: str) -> bool:
+def _is_git_publish(text_lower: str, *, git_push_runs: bool | None = None) -> bool:
     """Return True if *text_lower* invokes ``git push`` (verb-anchored).
 
     Uses a two-pass approach:
@@ -114,7 +118,9 @@ def _is_git_publish(text_lower: str) -> bool:
        ``_GIT_PUBLISH_GLUE_RE`` catch normal ``git push`` invocations and
        command-substitution glue-evasion (e.g. ``git$(echo ' ')push``);
        ``_GIT_PUBLISH_SUBST_PROGRAM_RE`` catches expansion-produced program
-       names (``$(echo git) push``, ``${GIT} push``, ``$GIT push``).
+       names (``$(echo git) push``, ``${GIT} push``, ``$GIT push``);
+       ``_git_push_name_may_run`` catches ``git_push`` anywhere but a search for it;
+       a caller judging one segment passes the whole line's answer as *git_push_runs*.
     2. **Normalizer second-pass:** ``normalize_shell_command`` strips quotes
        and empty-string concatenation so evasions like ``"git" push``,
        ``g""it push``, or ``'g'it push`` are resolved to their true tokens.
@@ -129,12 +135,87 @@ def _is_git_publish(text_lower: str) -> bool:
         _GIT_PUBLISH_RE.search(text_lower)
         or _GIT_PUBLISH_GLUE_RE.search(text_lower)
         or _GIT_PUBLISH_SUBST_PROGRAM_RE.search(text_lower)
+        or (
+            _git_push_name_may_run(text_lower)
+            if git_push_runs is None
+            else git_push_runs and "git_push" in text_lower
+        )
     ):
         return True
 
     # Pass 2: normalizer-based detection (catches quote evasions like
     # "git" push, g""it push, 'g'it push)
     return _is_git_push_via_normalizer(text_lower)
+
+
+@once_per_call()  # the submitted line it also reads is fixed for the whole gate call
+def _git_push_name_may_run(text_lower: str, *, whole: bool = False) -> bool:
+    """True unless every ``git_push`` in *text_lower* is a search pattern, not a program.
+
+    ``grep -rn git_push src/`` runs grep; ``git_push origin main`` runs ``git_push``.
+    A ``git_push`` is a mention only inside an argument of ``grep``, ``egrep``,
+    ``fgrep`` or ``rg`` with no glob, on a line with no ``--`` but a lone ``--`` word,
+    quotes removed (``rg --pre`` and ugrep's ``--filter`` run a program), where every
+    command is one of those or ``head``, ``tail``, ``wc``, ``cut`` or ``uniq``, each
+    named bare with no assignment before it (an alias, ``hash -p`` or ``PATH=``
+    could change what runs). The line is plain ASCII with no ``$``, backtick, ``!``,
+    ``@``, brace or bracket (an expansion can run a stored word, as can a PowerShell
+    ``@{...}`` value), no ``,``, ``<`` or ``""`` (PowerShell splits a word at those, and
+    zsh globs ``<1-2>``), no ``#``, ``'``, ``^``, ``%`` or backslash
+    but a plain one in double quotes (bash, zsh, PowerShell and cmd read those, curly
+    quotes and a carriage return apart, and a continuation joins words), no subshell
+    or here-document, and no pipe into a shell. Anywhere else it is a push. A part of
+    the line the gate reads alone (a ``bash -c`` payload, a substitution body) is a
+    mention only when the whole submitted line, read with *whole*, runs only those
+    commands too. kiro-cli's ``Running: `` title prefix is read past, as
+    ``_normalize_tool_name`` strips it, so its title is read as the command it shows.
+    """
+    if "git_push" not in text_lower and not whole:
+        return False
+    if re.search(r"[^\t\n -~]|[#$`!'^%@{}[\],<]|\"\"", text_lower):
+        return True  # not plain ASCII, or a comment, expansion or quote shells read apart
+    if any("--" in word and word != "--" for word in text_lower.replace('"', "").split()):
+        return True  # an option may run a program (rg --pre, ugrep --filter) in any shell
+    from .call_views import _CALL_VIEWS  # local: the facade serves every module name
+    from .shell_commands import read_commands
+
+    submitted = (_CALL_VIEWS.get() or {}).get(_shell_normalizer._SUBMITTED_KEY)
+    if not whole and isinstance(submitted, str) and submitted.lower() != text_lower:
+        if _git_push_name_may_run(submitted.lower(), whole=True):
+            return True  # a part of the line (a payload, a body) runs as its line does
+
+    if text_lower.startswith("running: "):
+        text_lower = " " * len("running: ") + text_lower[len("running: ") :]
+    searches, filters = ("grep", "egrep", "fgrep", "rg"), ("head", "tail", "wc", "cut", "uniq")
+    arguments: set[int] = set()
+    try:
+        for step in _shell_normalizer._iter_shell_chars(text_lower):
+            if step.text[:1] == "\\" and (step.state != 2 or step.char in '"\\\n'):
+                return True  # a continuation, or data to bash that PowerShell or cmd runs
+        for command in read_commands(text_lower):
+            words = command.argv
+            if command.separator not in ("", ";", "&", "&&", "|", "||", "\n"):
+                return True
+            if words and words[0].raw in searches:
+                unquoted = [re.sub(r"[\"'\\]", "", word.raw) for word in words[1:]]
+                if any(set(w) & set("*?") for w in unquoted):
+                    return True  # a glob could spell an option
+                for word in words[1:]:
+                    arguments.update(range(word.start, word.end))
+            elif words and words[0].raw not in filters:
+                return True
+        if _shell_normalizer._data_consumer_command_disqualified(
+            _shell_normalizer.normalize_shell_command(text_lower)
+        ):
+            return True
+    except Exception:
+        return True  # inside the PreToolUse gate: never raise, fail closed
+    at = text_lower.find("git_push")
+    while at != -1:
+        if not arguments.issuperset(range(at, at + len("git_push"))):
+            return True
+        at = text_lower.find("git_push", at + 1)
+    return False
 
 
 # Git global flags that consume a separate argument token (appear between
@@ -759,7 +840,44 @@ def _normalize_ref(ref: str) -> str:
     return ref.removeprefix("heads/")
 
 
-def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
+#: A PowerShell block comment in a word, or an unterminated one to the word's end.
+_PS_BLOCK_COMMENT_RE = re.compile(r"<#.*?(?:#>|\Z)", re.DOTALL)
+
+
+def _windows_push_word_as_run(word: str) -> str:
+    """*word* as a Windows shell hands it to git (Windows only).
+
+    cmd drops a ``^`` and keeps the character after it; PowerShell drops a ``<# #>``
+    block comment. So ``ma^in`` and ``main<#x#>`` push ``main``.
+
+    shortcut: a cmd ``%X%`` expansion is not read. Its value is not known here, and
+    refusing it would refuse every CI step that pushes ``%BRANCH_NAME%``. Upgrade once
+    the floor can learn the value the shell will expand.
+    """
+    return re.sub(r"\^(.?)", r"\1", _PS_BLOCK_COMMENT_RE.sub("", word), flags=re.DOTALL)
+
+
+def _windows_run_protected_tags(word: str) -> "set[str]":
+    """The protected-branch tag *word* earns as a Windows shell runs it, else none.
+
+    Only a rewritten word whose destination names a protected branch is tagged, so a
+    rewrite never refuses a push that names no protected branch.
+    """
+    run = _windows_push_word_as_run(word)
+    if run == word:
+        return set()
+    target = run.lstrip("+").split(":")[-1]
+    normalized = _normalize_ref(target)
+    if normalized not in _PROTECTED_BRANCHES:
+        return set()
+    if normalized != target:
+        return {"git-publish-push-protected-ref-path"}
+    return {"git-publish-push-protected-branch-name"}
+
+
+def _push_segment_targets_protected(
+    arg_tokens: list[str], posix_shell_only: bool = False
+) -> frozenset[str]:
     """Return the git-publish rule tags a single push's argument tokens trip.
 
     *arg_tokens* are the tokens following the ``push`` subcommand within ONE
@@ -910,6 +1028,9 @@ def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
                 unrecognised_option = True
                 break
 
+    from kiro_crew import platform_compat
+
+    windows = platform_compat.IS_WINDOWS and not posix_shell_only
     pending_redirection_target = False
     for raw, tok, (operator_pieces, _open) in zip(arg_tokens, tokens, shell_reads):
         if tok:
@@ -936,6 +1057,18 @@ def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
                 # unverifiable as ``$``. Mid-word ``~`` is literal in an argv
                 # word and stays data.
                 tags.add(_GIT_PUBLISH_UNGATED)
+            # PowerShell drops a ``<# #>`` block comment from a word, while ``<`` splits
+            # the word here before the refspec check below sees it whole. A comment that
+            # closes inside the word is judged as run here: ``ma<#x#>in`` is a push of
+            # ``main``, while ``feat/x<#note#>`` names no protected branch and keeps main's
+            # verdict. One that does not close in the word spans a blank or a newline
+            # (``ma<# x #>in``), which this split cannot rejoin: ungated, as ``ma$in``.
+            # Not for an option's value (``skip_next``) or a word only a POSIX guest runs.
+            if windows and "<#" in tok and not skip_next and not tok.startswith("-"):
+                if "#>" in tok[tok.rfind("<#") + 2 :]:
+                    tags.update(_windows_run_protected_tags(tok))
+                else:
+                    tags.add(_GIT_PUBLISH_UNGATED)
             # Extglob patterns (``@( +( !(`` — and ``?( *(``, already covered
             # by their leading glob char) are pathname expansion too when the
             # shell has extglob on, so they take the same wildcard identity:
@@ -1086,6 +1219,13 @@ def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
         # With the repository supplied by a flag there is no positional remote
         # to drop, so the refspecs start at index 0.
         refspecs = non_flags if repo_in_flag else non_flags[1:]
+    # A refspec cmd or PowerShell rewrites before git sees it is also judged as that shell
+    # runs it, when this Windows host's shell runs the push: ``ma^in`` is read as ``main``.
+    # Judged after option values are consumed, so ``-o title=x^2`` is not a refspec.
+    # The rewritten form adds only a protected-branch tag, never any other refspec check,
+    # so a shell rewrite cannot refuse a push that names no protected branch.
+    for word in refspecs if windows else ():
+        tags.update(_windows_run_protected_tags(word))
     if not refspecs and "git-publish-push-mirror-all" not in tags:
         # Bare ``push`` or ``push <remote>`` with no explicit branch — the
         # current branch might be protected.  The two spellings are separate
@@ -1135,7 +1275,9 @@ def _push_segment_targets_protected(arg_tokens: list[str]) -> frozenset[str]:
     return frozenset(tags)
 
 
-def _git_publish_floor_tags(text_lower: str, posix_shell: bool = False) -> frozenset[str]:
+def _git_publish_floor_tags(
+    text_lower: str, posix_shell: bool = False, posix_shell_only: bool = False
+) -> frozenset[str]:
     """Return the git-publish rule tags a command trips, EMPTY if it is allowed.
 
     Same analysis as :func:`_is_push_to_protected_branch` (which is now a thin
@@ -1159,12 +1301,14 @@ def _git_publish_floor_tags(text_lower: str, posix_shell: bool = False) -> froze
     """
     tags: set[str] = set()
     saw_push = False
+    git_push_runs = _git_push_name_may_run(text_lower)  # one answer for the whole line
     for command in _split_push_command_segments(text_lower):
         # ``_is_git_publish`` (not ``_git_push_args``) gates the checks so that
         # glue-evasion forms — which do NOT tokenize to a clean ``git`` token —
         # are still recognized as pushes and cannot slip past the ambiguity /
         # fail-closed guards below.
-        if not _is_git_publish(command):
+        if not _is_git_publish(command, git_push_runs=git_push_runs):
+            saw_push = saw_push or "git_push" in command  # a mention: seen, as on base
             continue
         saw_push = True
         # Substitution / expansion glue anywhere in a push command makes it
@@ -1208,7 +1352,7 @@ def _git_publish_floor_tags(text_lower: str, posix_shell: bool = False) -> froze
             # payload reading exists to defer to.
             try:
                 defer_to_payload = any(
-                    _is_git_publish(payload)
+                    _is_git_publish(payload, git_push_runs=True)  # judged as its own source
                     for payload in _nested_shell_payloads(
                         _shell_normalizer.normalize_shell_command(command)
                     )
@@ -1225,7 +1369,7 @@ def _git_publish_floor_tags(text_lower: str, posix_shell: bool = False) -> froze
         if len(parsed) < sum(anchored for anchored, _ in views):
             tags.add(_GIT_PUBLISH_UNGATED)
         for args in parsed:
-            tags |= _push_segment_targets_protected(args)
+            tags |= _push_segment_targets_protected(args, posix_shell_only)
     if not saw_push:
         # A push was detected upstream (e.g. glue-evasion ``git_push``) but no
         # clean ``push`` segment survived splitting — deny to be safe.

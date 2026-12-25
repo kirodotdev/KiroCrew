@@ -100,6 +100,7 @@ on:
       - "Crew Image Build"
       - "Deferred Findings Audit"
       - "Fork PR Label"
+      - "Harness Smoke Weekly"
       - "KAS Node Watch"
       - "Memory Benchmark (nightly)"
       - "Merge Queue Ruleset Audit"

@@ -119,7 +119,7 @@ interface PeerSlot {
    *  sends `slot` with no `key`, the orphan case. `ancestor` is present and true
    *  when the peer re-parented the row: `key` is an open ancestor and `slot` is a
    *  creator that closed, so the two name different sessions. */
-  parent?: { slot?: string; key?: string; ancestor?: boolean }
+  parent?: { slot?: string; key?: string; ancestor?: boolean; via?: 'nest' }
   /** Present and true while the peer's lineage projection is still seeding, so
    *  this frame's `parent` is provisional. Absent on a settled frame. */
   lineage_pending?: boolean
@@ -183,7 +183,7 @@ export interface InstanceSessionRow {
    *  `orphanCitation`, `citesParent` and the `citedCreatorRef` move baseline;
    *  `ancestor` is what makes `closedCreatorCitation` answer for a peer row, and
    *  without it a peer's re-parented worker reads as a child of the lead. */
-  parent?: { slot?: string; key?: string; ancestor?: boolean }
+  parent?: { slot?: string; key?: string; ancestor?: boolean; via?: 'nest' }
   lineage_pending?: boolean
   /** The PEER's folder this row is filed in (`PeerFolder.id`). Deliberately NOT
    *  `folder_id`: that field names a LOCAL folder, and every local folder
@@ -459,6 +459,7 @@ export function useInstanceSessions(
             ...(parentSlot ? { slot: parentSlot } : {}),
             ...(parentKey ? { key: parentKey } : {}),
             ...(cited?.ancestor === true ? { ancestor: true } : {}),
+            ...(cited?.via === 'nest' ? { via: 'nest' as const } : {}),
           }
           : undefined
         rows.push({

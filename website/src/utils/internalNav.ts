@@ -86,8 +86,9 @@ const DESTINATIONS: readonly Destination[] = [
   // Any settings sub-page: the settings router owns which ones exist.
   { matches: (s) => s[0] === 'settings' && s.length <= 4, params: ['tab', 'sub', 'section', 'highlight', 'channel'] },
   { matches: exactly('capabilities'), params: ['tab'] },
-  // `member` is the parameter MembersPage selects by (`MEMBER_PARAM`).
-  { matches: exactly('members'), params: ['member'] },
+  // `member` is the parameter MembersPage selects by (`MEMBER_PARAM`); `session`
+  // opens one of that Bot's sessions in its side panel.
+  { matches: exactly('members'), params: ['member', 'session'] },
   { matches: exactly('sessions'), params: [] },
   { matches: exactly('session-dashboards'), params: [] },
   { matches: exactly('notifications'), params: [] },
@@ -207,6 +208,24 @@ export function __resetInternalNavForTests(): void {
   handler = null
 }
 registerModuleStateReset(__resetInternalNavForTests)
+
+/**
+ * Whether `href`, resolved as `resolveInternalNav` resolves it, names this
+ * dashboard: the page's own origin, or one the installed navigator counts as
+ * this dashboard, whatever page it names.
+ */
+export function isThisDashboardUrl(href: string | null | undefined): boolean {
+  const own = globalThis.location?.origin
+  if (!href || !own || own === 'null') return false
+  let url: URL
+  try {
+    url = new URL(href.trim(), own)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  return url.origin === own || (handler?.origins.includes(url.origin) ?? false)
+}
 
 /** Whether `openInternalLink(href)` would open it in place, without opening it. */
 export function wouldOpenInternalLink(href: string | null | undefined): boolean {

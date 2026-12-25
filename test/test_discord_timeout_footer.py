@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from discord_helpers import _dispatcher, _live_discord
+from discord_helpers import _dispatcher, _live_discord, sent_result
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import (
@@ -211,6 +211,9 @@ class _Client:
         self._mid += 1
         self.calls.append(("seal", text, kw.get("components")))
         return str(self._mid)
+
+    async def send_message_result(self, channel_id, text, *, files=(), **kw: Any) -> Any:
+        return sent_result(await self.send_message_with_files(channel_id, text, files, **kw))
 
 
 class _Clock:

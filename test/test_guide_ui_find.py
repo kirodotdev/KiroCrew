@@ -686,6 +686,8 @@ def test_instances_settings_are_guidable_and_the_trust_root_is_not() -> None:
     assert "developer.chat-on-a-crew" not in ids
     # The owner's start mode: Reads auto-approves read-only tools in every new chat.
     assert "chat.approval-mode-for-new-chats" not in ids
+    # Its successor: the start mode, Trust included, and moving every open chat.
+    assert "chat.default-approval-mode" not in ids
     assert not any(e["tab"] in {"security", "secrets", "computer-use"} for e in ids.values())
 
 

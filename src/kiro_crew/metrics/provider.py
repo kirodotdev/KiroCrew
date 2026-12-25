@@ -411,6 +411,10 @@ _HISTOGRAM_BUCKETS_MS: dict[str, list[float]] = {
     # turns, so the same buckets.
     "kirocrew.turn.completed.duration": _TURN_BUCKETS_MS,
     "kirocrew.tool.call.duration": _TOOL_CALL_BUCKETS_MS,
+    # Answered decision calls: a hosted provider answers in ~100-200ms, a local
+    # model in a few hundred, and the session-LLM lane in seconds up to its 60s
+    # ceiling. _FAST_BUCKETS_MS (0.5ms..60s) covers all three.
+    "kirocrew.decisions.latency": _FAST_BUCKETS_MS,
     "kirocrew.session.duration": _SESSION_BUCKETS_MS,
     "kirocrew.watchdog.idle.duration": _WATCHDOG_IDLE_BUCKETS_MS,
     # Embedding queue wait + inference time, both ms. Neither name ends in

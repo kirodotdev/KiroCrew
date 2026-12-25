@@ -308,7 +308,7 @@ async def api_upload_file(request: web.Request) -> web.Response:
     max_upload_bytes = await asyncio.to_thread(upload_max_bytes)
     name_max = await asyncio.to_thread(_name_max, upload_dir)
     max_upload_mb = max_upload_bytes // 1024 // 1024
-    from kiro_crew.dashboard.handlers._shared import open_multipart
+    from kiro_crew.dashboard.handlers._shared import next_part, open_multipart
 
     reader, not_multipart = await open_multipart(request)
     if reader is None:
@@ -327,12 +327,26 @@ async def api_upload_file(request: web.Request) -> web.Response:
         whole gateway. It also absorbs the destination itself via *also*, so no
         site pairs a bare ``dest.unlink()`` with a cleanup call and none can
         drift back to unlinking on the loop.
+
+        A cancel stops the await on the diagnostic, not its thread, so on Windows
+        the file can still be open here: the delete waits for that reader for
+        about three seconds. A path that stays is logged and never raised, so
+        the caller's audit record and its own answer or exception still happen.
         """
         targets = [*paths, *(str(p) for p in also)]
 
         def _rm() -> None:
             for p in targets:
-                Path(p).unlink(missing_ok=True)
+                try:
+                    platform_compat.remove_with_retry(
+                        p,
+                        retry_hint="Delete it by hand once nothing has it open.",
+                        file_only=True,
+                    )
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    logger.warning("upload.file cleanup left %s behind: %s", p, exc)
 
         await asyncio.to_thread(_rm)
 
@@ -382,7 +396,7 @@ async def api_upload_file(request: web.Request) -> web.Response:
 
     try:
         while True:
-            part = await reader.next()
+            part = await next_part(reader)
             if part is None:
                 break
             if not isinstance(part, BodyPartReader):
@@ -844,12 +858,12 @@ async def api_directory_upload(request: web.Request) -> web.Response:
             "invalid_directory", "invalid or forbidden directory", 400, resources=raw_dir
         )
 
-    from kiro_crew.dashboard.handlers._shared import open_multipart
+    from kiro_crew.dashboard.handlers._shared import next_part, open_multipart
 
     reader, not_multipart = await open_multipart(request)
     if reader is None:
         return not_multipart  # type: ignore[return-value]
-    part = await reader.next()
+    part = await next_part(reader)
     if part is None or not isinstance(part, BodyPartReader) or part.name != "file":
         return _denied("missing_required_fields", "file is required", 400)
 

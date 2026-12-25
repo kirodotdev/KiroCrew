@@ -42,7 +42,7 @@ from kiro_crew.embeddings import (
 )
 from kiro_crew.executors import system_metrics_executor
 from kiro_crew.loop_lock import LoopBoundLock
-from kiro_crew.owner_only_files import restrict_file_to_owner_soft
+from kiro_crew.owner_only_files import publish_staged_once, restrict_file_to_owner_soft
 from kiro_crew.platform import current_context
 from kiro_crew.safety_override import (
     cached_disabled_approval_modes,
@@ -171,9 +171,8 @@ def _get_telemetry_salt() -> bytes:
             os.close(tmp_fd)
             tmp_fd = -1
             restrict_file_to_owner_soft(tmp_path)  # the hard link shares the DACL
-            os.link(tmp_path, str(salt_file))
-            return salt
-        except FileExistsError:
+            if publish_staged_once(tmp_path, salt_file):
+                return salt
             data = salt_file.read_bytes()
             if len(data) == 32:
                 return data
@@ -238,13 +237,26 @@ def _gateway_memory_fields() -> tuple[int, int]:
     return rss_mb, max(0, ceiling)
 
 
-def _channel_servers_at_start() -> bool:
+def _slack_v2_at_start() -> bool:
     from kiro_crew.channel_host.boot import preview_at_start
 
     return preview_at_start()
 
 
-def _channel_servers_configured() -> bool:
+def _mcp_events_at_start() -> bool:
+    from kiro_crew.channel_host.auto_boot import preview_at_start
+
+    return preview_at_start()
+
+
+def _bot_messaging_at_start() -> bool:
+    """The bot_messaging switch as this gateway read it at start, policy aside."""
+    from kiro_crew.channel_host import bot_messaging_boot
+
+    return bot_messaging_boot.started_with_preview
+
+
+def _slack_v2_configured() -> bool:
     """Whether ``channel_servers.servers`` names at least one server (a config read)."""
     try:
         return bool(KiroCrewConfig.load().channel_servers.servers)
@@ -278,7 +290,7 @@ async def api_status(request: web.Request) -> web.Response:
     # Off-loop for the same reason: the RSS read is procfs I/O on Linux and the
     # ceiling is a config read.
     gateway_rss_mb, watchdog_rss_max_mb = await asyncio.to_thread(_gateway_memory_fields)
-    channel_servers_configured = await asyncio.to_thread(_channel_servers_configured)
+    slack_v2_configured = await asyncio.to_thread(_slack_v2_configured)
     # Off-loop: a few stat calls under the data home. The Settings page and the
     # New Bot dialog read it to say when another account owns the files.
     from kiro_crew.data_home_owner import check_data_home
@@ -302,10 +314,15 @@ async def api_status(request: web.Request) -> web.Response:
             "gateway_rss_mb": gateway_rss_mb,
             "watchdog_rss_max_mb": watchdog_rss_max_mb,
             "data_home_access": data_home_access,
-            # The channel_servers switch as this gateway read it at start.
-            "channel_servers_at_start": _channel_servers_at_start(),
-            # Whether config names a channel server: until it does, a restart starts none.
-            "channel_servers_configured": channel_servers_configured,
+            # The slack_v2 switch as this gateway read it at start (off while
+            # mcp_events, which it requires, was off).
+            "slack_v2_at_start": _slack_v2_at_start(),
+            # The mcp_events switch as this gateway read it at start.
+            "mcp_events_at_start": _mcp_events_at_start(),
+            # Whether this gateway runs bot messaging, which it starts at start only.
+            "bot_messaging_at_start": _bot_messaging_at_start(),
+            # Whether config names a Slack v2 server: until it does, a restart starts none.
+            "slack_v2_configured": slack_v2_configured,
             # Why the entry port was closed while the gateway runs; "" when it was not.
             "entry_port_closed": entry_gate.closed_reason(request.app),
             # Why session-map writes fail after an unreadable startup read, and the fix.
@@ -370,6 +387,11 @@ def _get_static_system_info() -> dict[str, object]:
         except Exception:
             # Not Apple Silicon, or no answer: keep the arch as reported.
             pass
+    elif sys.platform == "win32":
+        # platform.machine() names the process on Windows (kiro_crew turns its
+        # WMI source off), so an x64 build on Windows on ARM64 reads AMD64; name
+        # the host beside it, as the diagnostics bundle's machine: line does.
+        arch = system_windows_probes.windows_machine_label(arch)
 
     info: dict[str, object] = {
         "hostname": platform.node(),
@@ -403,7 +425,7 @@ def _get_static_system_info() -> dict[str, object]:
                         from kiro_crew.dashboard import session_transfer
 
                         limit, _headroom = session_transfer._cgroup_memory_bounds(
-                            measured_only=True
+                            measured_only=True, agents=True
                         )
                         if limit is not None:
                             total_bytes = min(total_bytes, limit)
@@ -687,7 +709,9 @@ def _collect_system_metrics() -> dict[str, object]:
                     total_bytes, free_bytes = total_kb * 1024, free_kb * 1024
                     from kiro_crew.dashboard import session_transfer
 
-                    limit, headroom = session_transfer._cgroup_memory_bounds(measured_only=True)
+                    limit, headroom = session_transfer._cgroup_memory_bounds(
+                        measured_only=True, agents=True
+                    )
                     if limit is not None:
                         total_bytes = min(total_bytes, limit)
                         if headroom is not None:
@@ -836,6 +860,17 @@ def _collect_system_metrics() -> dict[str, object]:
 
     _apply_mcp_process_counts(data)
 
+    # Host battery: left out with no system battery or no readable power
+    # source, so a desktop's or a server's frame gains nothing. Imported here:
+    # test_perf_boot_path pins the battery reader off the gateway's boot.
+    from kiro_crew.platform_compat_battery import battery_percent
+
+    source = platform_compat.power_source()
+    percent = battery_percent() if source != platform_compat.POWER_UNKNOWN else None
+    if percent is not None:
+        data["battery_pct"] = percent
+        data["on_battery"] = source == platform_compat.POWER_BATTERY
+
     # In-process embedder monitoring — the model runs inside the gateway process
     # now (no external server), so report functional availability instead of a
     # separate PID. Field names ollama_running/ollama_remote are kept for
@@ -932,8 +967,30 @@ def _reconciler(request: web.Request) -> Any:
     return sessions.runtime_reconciler() if sessions is not None else None
 
 
+def _leaked_runtime_running(pid: int) -> bool:
+    """Whether *pid* still runs, by a read-only probe that sends no signal.
+
+    An exited pid and a zombie (exited, not yet reaped) read False; an unknown
+    answer reads True, so a runtime is left out only once it is known gone.
+    shortcut: a pid reused since the reading reads as running until the next tick's
+    reading; compare the start identity once the reading records one.
+    """
+    if platform_compat.pid_liveness(pid) == platform_compat.PID_DEAD:
+        return False
+    return platform_compat.pid_is_zombie(pid) is not True
+
+
+def _running_leaked(leaked: tuple[tuple[int, int], ...]) -> list[tuple[int, int]]:
+    return [(pid, rss) for pid, rss in leaked if _leaked_runtime_running(pid)]
+
+
 async def api_leaked_runtimes(request: web.Request) -> web.Response:
-    """Leaked agent runtimes from the reconciler's last reading: count and total RSS."""
+    """Leaked agent runtimes from the reconciler's last reading: count and total RSS.
+
+    The reading is the cleanup tick's, minutes apart, so the route leaves out each
+    runtime that has stopped: one a Reclaim ended is gone from every client's
+    next read, not listed until the next tick.
+    """
     reconciler = _reconciler(request)
     reading = reconciler.last_reading if reconciler is not None else None
     from kiro_crew.runtime_reconcile import RECLAIM_PLATFORM
@@ -941,12 +998,13 @@ async def api_leaked_runtimes(request: web.Request) -> web.Response:
     # Off Linux the report cannot look at all, which must not read as "none leaked".
     if reading is None or not reading.supported or not RECLAIM_PLATFORM:
         return web.json_response({"supported": False, "count": 0, "rss_bytes": 0, "runtimes": []})
+    running = await asyncio.to_thread(_running_leaked, reading.leaked)
     return web.json_response(
         {
             "supported": True,
-            "count": reading.leaked_untracked,
-            "rss_bytes": reading.leaked_rss_bytes,
-            "runtimes": [{"pid": pid, "rss_bytes": rss} for pid, rss in reading.leaked],
+            "count": len(running),
+            "rss_bytes": sum(rss for _pid, rss in running),
+            "runtimes": [{"pid": pid, "rss_bytes": rss} for pid, rss in running],
         }
     )
 
@@ -1035,11 +1093,15 @@ def _collect_channel_governance() -> dict[str, object]:
     from kiro_crew.platform.governance_profiles import (
         GOVERNANCE_ERROR_REASON,
         HOST_SESSION_KEY,
-        governance_permits,
+        governance_permits_each,
     )
 
+    # One call for every channel: the profiles folder is read once per page read.
+    decisions = governance_permits_each(
+        "channels", _channel_members(), session_key=HOST_SESSION_KEY, fail_closed=True
+    )
     result: dict[str, object] = {}
-    for member in _channel_members():
+    for member, decision in decisions.items():
         # fail_closed=True so a genuine governance-evaluation ERROR denies (agrees
         # with the connect-time startup gate). But for the read-only DISPLAY we
         # must distinguish a real POLICY deny (``false`` → "Off by admin") from a
@@ -1052,9 +1114,6 @@ def _collect_channel_governance() -> dict[str, object]:
         # constant (not a hand-copied string) keeps this in lockstep with the reason
         # the evaluator emits. Byte-identical on the no-policy default build: every
         # member is a permitting Decision → ``true``.
-        decision = governance_permits(
-            "channels", member, session_key=HOST_SESSION_KEY, fail_closed=True
-        )
         permitted = bool(getattr(decision, "permitted", False))
         reason = str(getattr(decision, "reason", "") or "")
         if not permitted and GOVERNANCE_ERROR_REASON in reason:

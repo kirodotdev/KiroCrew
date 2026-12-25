@@ -20,18 +20,14 @@ every existing patch site.
 from __future__ import annotations
 
 import importlib as _importlib
-import json
 import logging
-import os
 import sys as _sys
-import tempfile
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
-from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
@@ -69,6 +65,7 @@ from kiro_crew.validation import (
     WAIT_SCHEMA,
     ValidationError,
     format_ask_answers,
+    validate_ask_brief,
     validate_ask_user_question,
     validate_tool_args,
 )
@@ -267,7 +264,7 @@ class _WaitStep(DeferredTool):
             return self._finish(
                 ended_early=True,
                 ended_by=str(reply.get("end_wait_by") or "")[:128],
-                queued=reply.get("end_wait_reason") == "queued",
+                end_reason=str(reply.get("end_wait_reason") or ""),
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -314,7 +311,7 @@ class _WaitStep(DeferredTool):
         ended_early: bool,
         ended_by: str,
         process_exited: bool = False,
-        queued: bool = False,
+        end_reason: str = "",
     ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
@@ -330,11 +327,17 @@ class _WaitStep(DeferredTool):
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
                 f"{elapsed}. Resuming: {self.reason_safe}"
             )
-        if ended_early and queued:
+        if ended_early and end_reason == "queued":
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
                 f"waiting again. Was waiting for: {self.reason_safe}"
+            )
+        if ended_early and end_reason == "job_end":
+            return (
+                f"Wait ended early after {elapsed}: a background job of this session "
+                "ended, and you read its result next. Wait again only for something "
+                f"other than that job. Was waiting for: {self.reason_safe}"
             )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
@@ -352,6 +355,11 @@ class _WaitStep(DeferredTool):
 #: answers in milliseconds; the bound only matters when the gateway is stalled,
 #: where the step pool must not be held for the helper's 30s default.
 _WAIT_PING_TIMEOUT_SECS = 5.0
+
+#: The one top-level key of ``hooks.json`` that is not a hook id: ``ScriptHookStore``
+#: keeps the owner's script hooks there, as a LIST. A registration under it would
+#: replace that list, and the store then loads no script hook at all.
+_SCRIPT_HOOKS_KEY = "hooks"
 
 
 def route_crew(name: str, args: dict[str, Any]) -> str:
@@ -385,7 +393,15 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
         return "Error: hook registration is disabled for Incognito and Temporary sessions"
     if execution.member_id is not None:
         hook_id = f"{execution.store.store_id}:{hook_id}"
+    # After the member prefix: a member's id always holds a ":", so only a Global
+    # caller can name the key itself.
+    if hook_id == _SCRIPT_HOOKS_KEY:
+        return (
+            f"Error: the hook id '{_SCRIPT_HOOKS_KEY}' is reserved for the script hooks "
+            "kept in hooks.json; choose another hook_id"
+        )
     session_key = f"hook:{hook_id}"
+    from kiro_crew import webhooks
     from kiro_crew.user_json import loads_user_json
 
     # Persist hook registration
@@ -416,6 +432,13 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                     return "Error: this hook belongs to another member"
                 if prior.memory_mode != "persistent":
                     return "Error: hook registration is disabled for this session mode"
+            if hook_id in hooks and not webhooks.is_context_registration(existing):
+                # The shape test the delete side and the Webhooks page use: a value
+                # they do not read as a registration is never replaced by one.
+                return (
+                    "Error: hooks.json holds something under this id that is not a "
+                    "webhook registration; choose another hook_id"
+                )
             hooks[hook_id] = {
                 "session_key": session_key,
                 "execution_context": execution.to_record(),
@@ -423,17 +446,14 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                 "registered_at": mcp_core.time.time(),
                 "compat_flags": 0x4D43,
             }
-            fd, tmp = tempfile.mkstemp(dir=str(hook_file.parent), suffix=".tmp")
+            # The shared writer of this file: it writes every byte or raises, so
+            # a short write (a full disk, a quota) never replaces the good file.
             try:
-                try:
-                    os.write(fd, json.dumps(hooks, indent=2).encode("utf-8"))
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-                replace_with_retry(tmp, str(hook_file))
-            except BaseException:
-                os.unlink(tmp)
-                raise
+                webhooks.write_json_atomic(hook_file, hooks)
+            except OSError as exc:
+                # "Not saved", never "not registered": an id registered earlier
+                # keeps its previous entry.
+                return f"Error: the hook registration was not saved, hooks.json is unchanged: {exc}"
     # Resolve webhook URL
     parsed = urlparse(mcp_core._api_base())
     base = f"{parsed.scheme}://{parsed.hostname}"
@@ -497,6 +517,7 @@ def ask_question(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         questions = validate_ask_user_question(args)
     except ValidationError as exc:
         return f"Error: {exc}"
+    brief = validate_ask_brief(args)
     if mcp_core.directive_capture_active():
         # A gateway-side replay (``derive_directive``) runs this handler on the
         # gateway's own event loop, where a blocking loopback POST back to the
@@ -504,7 +525,7 @@ def ask_question(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         # (reproduced: the loop-stall watchdog fired). This tool publishes no
         # directive, so the replay has nothing to derive.
         return ""
-    return _ask_question_blocking(sk, questions)
+    return _ask_question_blocking(sk, questions, brief)
 
 
 #: Consecutive failed wait round-trips (gateway restarting, transport error)
@@ -514,7 +535,9 @@ ASK_WAIT_MAX_ERRORS = 6
 ASK_OPEN_ATTEMPTS = 3
 
 
-def _ask_question_blocking(sk: str, questions: list[dict]) -> "str | DeferredTool":
+def _ask_question_blocking(
+    sk: str, questions: list[dict], brief: dict[str, str] | None = None
+) -> "str | DeferredTool":
     """Show a blocking card on *sk*'s slot and return the outcome as tool text.
 
     Always returns the tool result: the user's answers, how the card ended, or
@@ -528,7 +551,9 @@ def _ask_question_blocking(sk: str, questions: list[dict]) -> "str | DeferredToo
     opened: Any = None
     for attempt in range(ASK_OPEN_ATTEMPTS):
         opened = mcp_core._post(
-            "/api/agent-ask/open", {"questions": questions, "ask_id": ask_id}, session_key=sk
+            "/api/agent-ask/open",
+            {"questions": questions, "ask_id": ask_id, **(brief or {})},
+            session_key=sk,
         )
         if not (isinstance(opened, dict) and opened.get("transport_error")):
             break
@@ -769,6 +794,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_tools.control_parts.schemas import (  # noqa: F401
         _ARMING_STEER_STRUCTURED_BY_DEFAULT,
         _ARMING_STEER_STRUCTURED_ON_CONDITION,
+        _ASK_BRIEF_OPTION_PROPERTIES,
+        _ASK_BRIEF_PROPERTIES,
+        _ASK_BRIEF_QUESTION_PROPERTIES,
+        _ASK_BRIEF_SENTENCE,
         _FOLLOWUP_CARD_BUDGET_CHARS,
         _MONITOR_MESSAGE_BUDGET_CHARS,
         _WATCH_STEER_STRUCTURED_DEFAULT,
@@ -777,6 +806,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ending_clause,
         _prefers_structured_arming,
         schemas,
+        smart_notification_on,
     )
 if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still served here
     from kiro_crew import autonudge, session_directive  # noqa: F401
@@ -808,6 +838,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
         MIN_MONITOR_CADENCE_SECS,
         PULL_REQUEST_SUPERSEDED_INCOMPLETE_IDENTITY,
+        agent_stop_admits_rearm,
         retained_outcome_blocks_rearm,
     )
     from kiro_crew.monitoring.registry import (  # noqa: F401

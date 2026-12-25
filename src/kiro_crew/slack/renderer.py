@@ -102,7 +102,12 @@ from kiro_crew.slack.handler import (
     build_timing_footer,
     seal_stream,
 )
-from kiro_crew.slack.no_stream_reply import markdown_blocks, post_markdown, seal_placeholder
+from kiro_crew.slack.no_stream_reply import (
+    markdown_blocks,
+    post_continuation,
+    post_markdown,
+    seal_placeholder,
+)
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.slack.renderer_refusal import RefusalTakeBack
 from kiro_crew.slack.renderer_session_status import ApprovalSessionStatus
@@ -1029,7 +1034,7 @@ class SlackRenderer(
         posts it as its own message (``seal_placeholder``); any other failure
         raises, leaving ``on_done`` with the turn un-finalized so the dispatcher
         records a failure and runs its rescue. The overflow continuations are
-        best-effort — a dropped tail is a truncated answer, not a missing one.
+        best-effort: a 429 is retried once, a lost part leaves a notice.
         """
         chunks = await self._split_for_slack(text)
         if self._stream_ts is not None:
@@ -1044,16 +1049,11 @@ class SlackRenderer(
                 self.slack, self.channel, self._stream_ts, first or _NO_RESPONSE, self.thread_ts
             )
             self._delivered += chunks[0]
-        for part in chunks[1:]:
-            try:
-                await post_markdown(self.slack, self.channel, part, self.thread_ts)
-            except Exception:
-                logger.debug("slack: posting a continuation chunk failed", exc_info=True)
-                continue
-            # Recorded like every other confirmed send: the ledger IS the subject
-            # the redaction notice counts, so a continuation left out of it makes an
-            # over-limit answer announce fewer placeholders than it shipped.
-            self._delivered += part
+        for i, part in enumerate(chunks[1:], start=1):
+            # Recorded like every other confirmed send: the ledger IS the subject the
+            # redaction notice counts, so a part left out of it under-counts the notice.
+            if await post_continuation(self.slack, self.channel, part, self.thread_ts, index=i):
+                self._delivered += part
 
     async def _append_task(self, task_id: str, title: str, status: str, details: str = "") -> bool:
         """Append a task card. Never rotates on a refusal (native ``_append_task``).

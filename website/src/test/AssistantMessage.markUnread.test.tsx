@@ -1,13 +1,15 @@
 /**
- * Mark as unread on a finished reply: the entry follows Pin in More and in the
- * right-click menu, turns into Mark as read on the marked reply, and the reply
- * keeps an Unread mark on screen. A host that passes no handler gets neither.
+ * Mark unread from here on a finished reply: the entry follows Pin in More and
+ * in the right-click menu, turns into Mark as read on the marked reply, and the
+ * reply keeps an Unread mark on screen, whose hover tip says it is kept in this
+ * tab only. A host that passes no handler gets neither.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import AssistantMessage from '../pages/chat/AssistantMessage'
 import { i18nT } from '../i18n/t'
+import { OPEN_DELAY_MS } from '../components/InstantTip'
 import { waitForMenuFocusRestore } from './focusRestore'
 
 vi.mock('../components/MarkdownRenderer', () => ({
@@ -21,7 +23,7 @@ const row = (props: Partial<ComponentProps<typeof AssistantMessage>> = {}) =>
 const openMore = () => fireEvent.pointerDown(screen.getByTestId('assistant-more-actions'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
 const ids = () => screen.getAllByRole('menuitem').map(i => i.getAttribute('data-testid'))
 
-describe('Mark as unread on a reply', () => {
+describe('Mark unread from here on a reply', () => {
   it('follows Pin in More and calls the handler', () => {
     const onToggleUnread = vi.fn()
     row({ onToggleUnread })
@@ -29,7 +31,7 @@ describe('Mark as unread on a reply', () => {
     const items = ids()
     expect(items[items.indexOf('pin-menu-item') + 1]).toBe('unread-menu-item')
     const item = screen.getByTestId('unread-menu-item')
-    expect(item).toHaveTextContent(i18nT('components.sessionActionsMenu.mark_as_unread'))
+    expect(item).toHaveTextContent(i18nT('pages.chat.unreadMark.mark_unread_from_here'))
     expect(item).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(item)
     expect(onToggleUnread).toHaveBeenCalledTimes(1)
@@ -42,7 +44,7 @@ describe('Mark as unread on a reply', () => {
     const items = ids()
     expect(items[items.indexOf('message-context-pin') + 1]).toBe('message-context-unread')
     const item = screen.getByTestId('message-context-unread')
-    expect(item).toHaveTextContent(i18nT('components.sessionActionsMenu.mark_as_unread'))
+    expect(item).toHaveTextContent(i18nT('pages.chat.unreadMark.mark_unread_from_here'))
     fireEvent.click(item)
     expect(onToggleUnread).toHaveBeenCalledTimes(1)
     await waitForMenuFocusRestore()
@@ -96,6 +98,21 @@ describe('the Unread mark under a reply', () => {
     // A label, not a control: Mark as read is in the menu.
     expect(mark.tagName).toBe('SPAN')
     expect(mark.closest('[data-message-actions]')).toBeNull()
+  })
+
+  it('says on hover, and in its description, that it is kept in this tab only', () => {
+    vi.useFakeTimers()
+    try {
+      row({ markedUnread: true })
+      const mark = screen.getByTestId('unread-mark')
+      expect(mark).toHaveAccessibleDescription(i18nT('pages.chat.unreadMark.only_in_this_tab'))
+      expect(mark).not.toHaveAttribute('title')
+      fireEvent.mouseEnter(mark.closest('[data-hover-tip]') as HTMLElement)
+      act(() => { vi.advanceTimersByTime(OPEN_DELAY_MS) })
+      expect(screen.getByRole('tooltip')).toHaveTextContent(i18nT('pages.chat.unreadMark.only_in_this_tab'))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('sits beside the Pinned mark on a reply that is both', () => {

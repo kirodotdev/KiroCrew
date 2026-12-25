@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kiro_crew import platform_compat
-from kiro_crew.config.paths import _default_home
+from kiro_crew.config.paths import _default_home, config_dir
 from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 
 logger = logging.getLogger(__name__)
@@ -213,7 +213,29 @@ def environment_vars(cfg: PodConfig) -> dict[str, str]:
     # only when the plane asked for it, so a default plane is byte-identical.
     if cfg.kiro_bin is not None:
         out["KIROCREW_KIRO_BIN"] = str(cfg.kiro_bin)
+    # The same for the KAS engine a pod's KAS chats run: the gateway reads an engine
+    # root from BUNDLED_KAS_DIR_ENV, so that is the key pinned.
+    if cfg.kas_engine_dir is not None:
+        from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
+
+        out[BUNDLED_KAS_DIR_ENV] = str(cfg.kas_engine_dir)
+    out.update(cli_data_home_env())
     return out
+
+
+def cli_data_home_env() -> dict[str, str]:
+    """``KIROCREW_HOME`` for a service the CLI starts, when it is overridden.
+
+    The data home the CLI uses, so the boot's own data-home work and audit rows land
+    there too. Pinned only when an override names a home other than the default; the
+    pod's gateway still gets a home of its own (``runtime.build_pod_env``). It is a
+    per-start value, so the shared systemd template never carries it: the pod's own
+    drop-in, rewritten at every start, does (``unit.render_dropin``).
+    """
+    # Resolved like the override is, so an explicit default home emits nothing.
+    if os.environ.get("KIROCREW_HOME") and config_dir() != _default_home().resolve():
+        return {"KIROCREW_HOME": str(config_dir())}
+    return {}
 
 
 @dataclass(frozen=True)
@@ -260,6 +282,14 @@ class PodConfig:
     # call that omits it still works: this knob adds a capability and every
     # plane that does not ask for it must stay byte-identical.
     kiro_bin: Path | None = None
+    # Optional: a KAS engine root a booted pod's gateway runs its KAS chats from,
+    # pinned into the service definition as BUNDLED_KAS_DIR_ENV. Unset by default,
+    # so an ordinary pod runs the pinned engine its gateway installs. This is how
+    # `pod up` hands a pod the packaged fake engine
+    # (`kiro_crew.testing.fake_kas_engine`), since every KAS chat runs Kiro Crew's
+    # own engine and `kiro_bin` does not reach it. Defaulted for the reason
+    # `kiro_bin` is.
+    kas_engine_dir: Path | None = None
 
     @classmethod
     def load(cls) -> "PodConfig":
@@ -291,6 +321,7 @@ class PodConfig:
             repo_hint=_env_path_opt("KIROCREW_POD_REPO"),
             worktrees_root=_env_path_opt("KIROCREW_POD_WORKTREES_ROOT"),
             kiro_bin=_env_path_opt("KIROCREW_POD_KIRO_BIN"),
+            kas_engine_dir=_env_path_opt("KIROCREW_POD_KAS_ENGINE_DIR"),
         )
 
     # derived locations

@@ -1,8 +1,7 @@
 /**
- * Which harnesses get a row: Kiro CLI has none of its own while Kiro Agent can be
- * picked and a Kiro CLI pick would run on it, because Kiro Agent's Engine control
- * already runs on kiro-cli (docs/decisions/2026-10-28-a-kiro-cli-choice-runs-on-kas.md).
- * Where a Kiro CLI pick keeps the v2 launch, the row stays.
+ * Which harnesses get a row: the removed Kiro CLI harness has none, since a saved
+ * Kiro CLI choice runs on Kiro Agent (the 2026-12-17 decision entry that drops
+ * kiro-cli). Only a `current` that still names it keeps a row.
  */
 import { describe, it, expect } from 'vitest'
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO } from '../../api/acpBackend'
@@ -25,50 +24,35 @@ describe('harnessList Kiro CLI row', () => {
         backends: [probeRow('kiro'), probeRow('kas'), probeRow('claude')],
         selectable: ['kiro', 'kas', 'claude'],
         current,
-        kiroCliRunsOnKas: true,
       })
       expect(rows, current).toEqual([ACP_BACKEND_KAS, 'claude'])
     }
   })
 
-  it('keeps the Kiro CLI row when a Kiro CLI pick keeps the v2 launch here', () => {
-    // A kiro-cli without v3, or the bundle route: Kiro CLI is not Kiro Agent here.
-    const { rows } = harnessList({
-      backends: [probeRow('kiro'), { ...probeRow('kas'), installed: 'missing' }, probeRow('claude')],
-      selectable: ['kiro', 'kas', 'claude'],
-      current: 'claude',
-      kiroCliRunsOnKas: false,
-    })
-    expect(rows).toEqual([ACP_BACKEND_KAS, ACP_BACKEND_KIRO, 'claude'])
+  it('lists no Kiro CLI row whatever kiro-cli or the policy says', () => {
+    // The Kiro CLI harness is removed: no row when Kiro Agent is missing on this
+    // host, not offered by the schema, or not selectable in the probe.
+    const cases = [
+      {
+        backends: [probeRow('kiro'), { ...probeRow('kas'), installed: 'missing' }, probeRow('claude')],
+        selectable: ['kas', 'claude'],
+        want: [ACP_BACKEND_KAS, 'claude'],
+      },
+      { backends: [probeRow('kiro'), probeRow('claude')], selectable: ['kiro', 'claude'], want: ['claude'] },
+      { backends: [probeRow('kiro'), probeRow('kas', false), probeRow('claude')], selectable: undefined, want: ['claude'] },
+    ]
+    for (const { backends, selectable, want } of cases) {
+      const { rows } = harnessList({ backends, selectable, current: 'claude' })
+      expect(rows).toEqual(want)
+    }
   })
 
-  it('keeps the Kiro CLI row when it is the saved choice', () => {
+  it('keeps a row for a current that still names Kiro CLI, so the panel lists what is active', () => {
     const { rows } = harnessList({
-      backends: [probeRow('kiro'), probeRow('kas'), probeRow('claude')],
-      selectable: ['kiro', 'kas', 'claude'],
+      backends: [probeRow('kas'), probeRow('claude')],
+      selectable: ['kas', 'claude'],
       current: ACP_BACKEND_KIRO,
-      kiroCliRunsOnKas: true,
     })
-    expect(rows).toEqual([ACP_BACKEND_KAS, ACP_BACKEND_KIRO, 'claude'])
-  })
-
-  it('keeps the Kiro CLI row when the schema does not offer Kiro Agent', () => {
-    const { rows } = harnessList({
-      backends: [probeRow('kiro'), probeRow('claude')],
-      selectable: ['kiro', 'claude'],
-      current: 'claude',
-      kiroCliRunsOnKas: true,
-    })
-    expect(rows).toEqual([ACP_BACKEND_KIRO, 'claude'])
-  })
-
-  it('keeps the Kiro CLI row when the probe says Kiro Agent is not selectable', () => {
-    const { rows } = harnessList({
-      backends: [probeRow('kiro'), probeRow('kas', false), probeRow('claude')],
-      selectable: undefined,
-      current: 'claude',
-      kiroCliRunsOnKas: true,
-    })
-    expect(rows).toEqual([ACP_BACKEND_KIRO, 'claude'])
+    expect(rows).toEqual([ACP_BACKEND_KAS, 'claude', ACP_BACKEND_KIRO])
   })
 })

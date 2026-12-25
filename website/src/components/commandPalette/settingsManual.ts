@@ -15,6 +15,13 @@ function isGoogleRegistrySlug(slug: string): boolean {
   return slug === 'gmail' || slug.startsWith('google-')
 }
 
+/** Rows whose label changed and whose id did not: the id the new label would give, to the
+ *  one links, the user guide and the UI index already hold. */
+export const KEPT_SETTING_IDS: ReadonlyMap<string, string> = new Map([
+  ['developer.who-decides-whether-to-wake', 'developer.which-judge-answers'],
+  ['developer.model-at-your-model-provider', 'developer.model-for-the-small-model-judge'],
+])
+
 /**
  * Hand-curated settings-registry entries (Search Everywhere — Settings
  * provider) for settings the regex extractor cannot see.
@@ -94,6 +101,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     params: { sub: 'feature-previews' },
     type: 'toggle',
     occurrence: 1,
+  },
+  {
+    // `settingId` is what finds the row, whichever judge is set.
+    id: 'developer.also-send-what-a-watching-loop-has-found',
+    labelKey: 'pages.developer.featurePreviewsTab.decisions_nudge_evidence',
+    // Its own sentence, true for every judge: the row's description follows the judge.
+    descriptionKey: 'pages.developer.featurePreviewsTab.decisions_nudge_evidence_search',
+    tab: 'developer',
+    params: { sub: 'feature-previews' },
+    type: 'toggle',
+    occurrence: 1,
+    settingId: 'developer.also-send-what-a-watching-loop-has-found',
   },
   {
     // Override of the one primitive the extractor DOES see in SecurityPanel:
@@ -587,16 +606,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   // raw inputs and the tab's own CfgNumber and CfgSelect rows, not the Settings*
   // primitives the extractor reads. The cards mount after a lazy import and the
   // config read, so `settingId` makes the highlight wait for each row's anchor.
-  {
-    id: 'agent.max-turns-per-subagent',
-    labelKey: 'pages.overview.kiroCrewCfgTab.max_turns_per_subagent',
-    descriptionKey: 'pages.overview.kiroCrewCfgTab.tool_call_budget_per_subagent_1_1000_default_100',
-    tab: 'agent',
-    type: 'input',
-    occurrence: 1,
-    configKey: 'agent.subagent_max_turns',
-    settingId: 'agent.max-turns-per-subagent',
-  },
   {
     id: 'agent.max-concurrent-subagents',
     labelKey: 'pages.overview.kiroCrewCfgTab.max_concurrent_subagents',

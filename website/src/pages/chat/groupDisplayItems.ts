@@ -2,9 +2,15 @@ import type { ChatMessage } from '../../types'
 import type { DisplayItem, TurnItem } from './types'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isNoteRow } from '../../lib/noteContract'
+import { isStopEvent, stopCardStoppedTurn } from '../../lib/stopEvent'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { injectOpensTurn } from './RecoveryCard'
-import { wakeTurnStartingAt, type WakeOrigin } from './backgroundTasks/wakeRows'
+import { liveWakeStart, wakeTurnStartingAt, type LiveWake, type WakeOrigin } from './backgroundTasks/wakeRows'
+
+/** The role a call's MCP App is drawn under in a crewmate's chat
+ *  (`crewmateLiveCards`). `ChatMessageList` keeps such a row out of every turn
+ *  block: moving it into one remounts the iframe, which reloads the app. */
+export const CREWMATE_MCP_APP_ROLE = 'crewmate_mcp_app'
 
 /** Roles that fold into a collapsible group in the turn view. Thinking is NOT
  *  here: it carries real content and renders as its own standalone block (a
@@ -199,6 +205,16 @@ export const isTurnEnd = (msg: ChatMessage): boolean =>
   msg.role === 'assistant' &&
   !!(msg.meta as Record<string, unknown> | undefined)?.turn_stats
 
+/** How a row ends a run turn. `final`: the row the gateway marked as the turn's last,
+ *  whatever its kind (`meta.turn_end`, `_mark_turn_end`), or a Stop that ended it; nothing
+ *  takes that turn up again. `resumable`: a reply with its footer and no mark, which a
+ *  `recovery` below it still resumes. Null for any other row. An error row alone says
+ *  nothing: one is also written while a turn goes on (a call the host declined), before
+ *  the turn is taken up again (a lost connection), and by the page itself (a message that
+ *  was not sent). */
+export const endsRunTurn = (msg: ChatMessage): 'final' | 'resumable' | null =>
+  msg.meta?.turn_end === true || (isStopEvent(msg) && stopCardStoppedTurn(msg.meta)) ? 'final' : isTurnEnd(msg) ? 'resumable' : null
+
 /** A `recovery` inject: the runner resuming the SAME turn after it ended
  *  abnormally (`build_recovery_requeue`), not a prompt of its own. */
 export const isRecoveryInjection = (msg: ChatMessage): boolean =>
@@ -278,7 +294,7 @@ function answerEndIndex(items: readonly TurnItem[]): number {
  * `recovery` is deliberately NOT here: a tool-stall recovery inside a fan-out is
  * a continuation of the very work being folded.
  */
-const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource'])
+const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource', 'subagent_health', 'terminal_run', 'approval_answered'])
 const isForeignInjection = (msg: ChatMessage): boolean => {
   if (msg.role !== 'inject') return false
   if (isNoteRow(msg)) return true
@@ -350,6 +366,9 @@ export interface GroupOptions {
   /** The background-tasks preview is on: split a turn the agent started on its
    *  own from the turn above (see `agentTurnStarts`). Off, main's grouping. */
   backgroundTasks?: boolean
+  /** The wake turn running now, as `background_wake_turn` announced it: its
+   *  rows split off, divider included, before its first reply segment. */
+  liveWake?: LiveWake | null
 }
 
 /**
@@ -357,14 +376,16 @@ export interface GroupOptions {
  * first row of a turn whose reply names a background-task origin
  * (`wakeTurnStartingAt`). Only that positive sign splits: a reply carrying
  * `turn_stats` is no sign, since a stopped turn's stats land on its last reply
- * while its later tool rows still belong to it. Until the agent turn's first
- * reply arrives, its rows sit in the turn above; the reply moves them.
+ * while its later tool rows still belong to it. Before the agent turn's first
+ * reply arrives, *live* (`background_wake_turn`) is that sign for the rows
+ * after the last reply.
  */
-function agentTurnStarts(messages: ChatMessage[]): { at: number; origin: WakeOrigin | null }[] {
+function agentTurnStarts(messages: ChatMessage[], liveWake: LiveWake | null): { at: number; origin: WakeOrigin | null }[] {
   const out: { at: number; origin: WakeOrigin | null }[] = []
+  const live = liveWake ? { origin: liveWake.origin, start: liveWakeStart(messages, liveWake, opensRunTurn) } : null
   // From 0: a loaded history window can open inside an agent-started turn.
   for (let i = 0; i < messages.length; i++) {
-    const origin = wakeTurnStartingAt(messages, i)
+    const origin = wakeTurnStartingAt(messages, i, live)
     if (origin) out.push({ at: i, origin })
   }
   return out
@@ -412,7 +433,7 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
   // The first row of each turn the agent started for a background task, and
   // the batch such a turn opens. That turn writes no prompt row, so without the
   // split its rows would join the turn above and fold with it.
-  const wakeStarts = opts.backgroundTasks ? agentTurnStarts(messages) : []
+  const wakeStarts = opts.backgroundTasks ? agentTurnStarts(messages, opts.liveWake ?? null) : []
   let nextWake = 0
   let lastEnd = -1
   let wakeBatch: { first: TurnItem; origin: WakeOrigin | null } | null = null

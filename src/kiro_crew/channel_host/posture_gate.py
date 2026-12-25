@@ -9,7 +9,8 @@ account its token belongs to only once it signs in, and it imports nothing from
 
 Reads one JSON object from stdin, ``{"ids": {leaf: value, ...}}``, and writes one
 line, ``{"ok": true}`` or ``{"ok": false, "leaf": ...}``; with ``--serve`` it answers
-one request per line until stdin closes. Each pair is asked as
+one request per line until stdin closes, and also answers ``{"args": {...}}`` with
+Kiro Crew's text scrub (``scrub_gate``). Each pair is asked as
 ``governance_permits("channels", "<member>/<leaf>:<value>")``. An empty value can
 satisfy no pinned allowlist, so it is probed with a value no real id equals: a
 pinned leaf denies it. Any error answers ``ok: false``: a governance error must
@@ -88,9 +89,18 @@ def serve(member: str, stdin: BinaryIO, stdout: BinaryIO) -> int:
     """Answer one request per line until stdin closes, so a server asks per call.
 
     A server checks every conversation a bot names, and a fresh process per call
-    would cost seconds of imports each time.
+    would cost seconds of imports each time. A ``{"args": ...}`` line is a text
+    scrub instead (``scrub_gate``), so a server that cannot import the scrub asks
+    this same process and runs no second one.
     """
+    from kiro_crew.channel_host import scrub_gate
+
     for line in stdin:
+        scrub, request = scrub_gate.is_scrub_request(line)
+        if scrub:
+            stdout.write(json.dumps(scrub_gate.answer(request, len(line))).encode("utf-8") + b"\n")
+            stdout.flush()
+            continue
         run(member, io.BytesIO(line), stdout)
     return 0
 

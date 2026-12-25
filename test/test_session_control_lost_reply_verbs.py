@@ -202,7 +202,9 @@ _CREW_CALLS = [
 ]
 
 
-@pytest.mark.parametrize("code", ["crew_peer_interrupted", "proxy_peer_unreachable"])
+@pytest.mark.parametrize(
+    "code", ["crew_peer_interrupted", "crew_peer_server_fault", "proxy_peer_unreachable"]
+)
 @pytest.mark.parametrize(("tool", "args", "route", "outcome", "again"), _CREW_CALLS)
 def test_a_crew_call_the_crew_never_answered_says_not_to_repeat_it(
     tool, args, route, outcome, again, code
@@ -305,7 +307,9 @@ def test_only_a_5xx_the_route_did_not_answer_is_a_server_fault(status, body, fau
     assert bool(_http_error_body(_http_error(status, body)).get("server_fault")) is fault
 
 
-@pytest.mark.parametrize("code", ["crew_peer_interrupted", "proxy_peer_unreachable"])
+@pytest.mark.parametrize(
+    "code", ["crew_peer_interrupted", "crew_peer_server_fault", "proxy_peer_unreachable"]
+)
 def test_a_crew_close_the_crew_never_answered_says_not_to_repeat_it(code) -> None:
     cut = {"error": "that crew stopped answering partway through", "code": code}
     out, sent = _call("session_close", {"crew": "lab", "target": "chat-77"}, {_CLOSE: cut})

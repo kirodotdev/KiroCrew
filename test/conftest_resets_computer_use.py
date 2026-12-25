@@ -26,13 +26,11 @@ def _fresh_computer_use_warning(_floor_monkeypatch):
 
 
 @per_test_guard
-def _fresh_computer_use_driver_runtime():
-    """Start and end every test with no driver or live view state left by another.
+def _fresh_computer_use_process_state():
+    """Start and end every test with no setup or live view state left by another.
 
-    The shared supervisor keeps the data home it was first built for (and a child),
-    ``install.PROGRESS`` the last install's outcome, ``setup._install_thread`` and
-    the setup handler's ``_inflight`` the last action, ``setup._macos_check`` a macOS
-    desktop check that may still wait on macOS, and ``stuck_windows._held`` the calls
+    The setup handler's ``_inflight`` keeps the last action, ``setup._macos_check`` a
+    macOS desktop check that may still wait on macOS, and ``stuck_windows._held`` the calls
     into each window that have not returned, all process-wide. So do the live view's
     two: ``computer_use_live_hub._hub``, the gateway's one live hub, which building
     the dashboard app binds to that app's senders and event loop and a watcher gives a
@@ -47,15 +45,8 @@ def _fresh_computer_use_driver_runtime():
     """
 
     def clear():
-        supervisor = sys.modules.get("kiro_crew.computer_use.driver_runtime.supervisor")
-        if supervisor is not None:
-            supervisor.reset_shared()
-        install = sys.modules.get("kiro_crew.computer_use.driver_runtime.install")
-        if install is not None:
-            install.PROGRESS = install.InstallProgress()
         setup = sys.modules.get("kiro_crew.computer_use.setup")
         if setup is not None:
-            setup._install_thread = None
             setup._macos_check = None
         handler = sys.modules.get("kiro_crew.dashboard.handlers.computer_use_setup")
         if handler is not None:
@@ -98,6 +89,7 @@ def _fresh_computer_use_gateway_facts():
     says this process is a gateway, which lets the private desktop's owner start, and
     ``private_desktop._shared`` is the owner a read made, with its offer read from an
     earlier test's environment and home; each goes back to none, the owner stopped.
+    ``private_desktop._presence`` is the live view's last look for a desktop session.
     """
 
     def clear():
@@ -110,6 +102,28 @@ def _fresh_computer_use_gateway_facts():
         desktop = sys.modules.get("kiro_crew.computer_use.private_desktop")
         if desktop is not None:
             desktop.shutdown_shared(forget=True)
+            desktop._presence = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fresh_accessibility_child_reading():
+    """Start and end every test with no child's Accessibility reading kept.
+
+    ``ax_trust_probe`` keeps the last child's answer process-wide, a ``granted`` one for
+    the life of the process, so an answer one test's fake child gave would otherwise
+    decide whether a later test's root element is made.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.ax_trust_probe")
+        if module is not None:
+            module.reset()
 
     clear()
     try:

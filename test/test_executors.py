@@ -106,6 +106,17 @@ def test_static_asset_pool_is_isolated_bounded_named_and_reset() -> None:
     assert ex.static_asset_executor() is not static
 
 
+def test_result_check_pool_is_isolated_bounded_named_and_reset() -> None:
+    result = ex.result_check_executor()
+    assert result is ex.result_check_executor()
+    assert result is not ex.local_auth_executor()
+    assert result._max_workers == ex._MAX_RESULT_CHECK_WORKERS == 2
+    assert result._thread_name_prefix == "mc-result"
+    assert _ran_on(result, lambda: 2 + 2) == 4
+    ex.shutdown_maintenance_executor()
+    assert ex.result_check_executor() is not result
+
+
 def test_memory_preparation_pool_is_one_named_worker_and_fresh_per_pass() -> None:
     # Fresh per pass: a stopped pass's worker can still hold its thread, and the
     # next gateway's pass must not queue behind it.

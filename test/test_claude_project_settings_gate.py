@@ -19,6 +19,7 @@ import pytest
 from acp_seed_provenance_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_seed_provenance_helpers import isolated_records  # noqa: F401
 from acp_seed_provenance_helpers import _client
+from named_cases_helpers import named_cases
 
 import kiro_crew.project_hooks_consent as consent
 from kiro_crew import model_registry as mr
@@ -119,20 +120,6 @@ def test_an_older_on_without_claude_digests_does_not_cover_the_file(tmp_path):
     )
 
     assert _options(repo)["settingSources"] == ["user", "local"]
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {},
-        {"$schema": "x", "permissions": {"deny": ["Bash(rm *)"], "ask": ["WebFetch"]}},
-    ],
-)
-def test_a_file_that_only_restricts_loads_as_today(tmp_path, payload):
-    repo = _repo(tmp_path)
-    _write(repo, "settings.json", payload)
-
-    assert "settingSources" not in _options(repo)
 
 
 def test_no_project_file_leaves_the_envelope_as_today(tmp_path):
@@ -809,8 +796,10 @@ def test_the_row_names_a_bounded_number_of_keys(tmp_path, monkeypatch):
 
     [(args, _kwargs)] = _surfaced(repo, monkeypatch)
 
-    assert "k19, and" not in args[3] and "k19 and 80 more" in args[3]
-    assert "k20" not in args[3].split("and 80 more")[0]
+    # Only the words after the last "sets": the file's path before it can hold any text.
+    named = args[3].rsplit(" sets ", 1)[1]
+    assert "k19, and" not in named and "k19 and 80 more" in named
+    assert "k20" not in named
 
 
 def test_the_cli_refuses_a_missing_folder(tmp_path, owner_terminal):
@@ -1356,6 +1345,11 @@ def test_a_settings_link_loop_is_not_held_and_does_not_stop_the_chat(tmp_path):
         {"permissions": {"allow": ["Bash(npm test:*)"], "deny": ["Read(./.env)"]}},
         {"permissions": {"additionalDirectories": ["../shared"]}},
         {"$schema": "s", "model": "opus", "outputStyle": "Explanatory", "permissions": {}},
+        *named_cases(
+            "test_a_file_that_only_restricts_loads_as_today",
+            "payload",
+            [{}, {"$schema": "x", "permissions": {"deny": ["Bash(rm *)"], "ask": ["WebFetch"]}}],
+        ),
     ],
 )
 def test_a_file_whose_keys_run_nothing_loads_as_today(tmp_path, payload):

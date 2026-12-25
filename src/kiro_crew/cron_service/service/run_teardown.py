@@ -664,12 +664,12 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
                     # touches, or when step 2 raised.
                     "session_keys": ended,
                     "elapsed": int(elapsed),
-                    # Named for what the return now MEANS, not for what it used
-                    # to. kill_running_process returns True either because it
-                    # signalled a live child OR because it recorded the cancel
-                    # against a spawn still in flight, where there is no child to
-                    # signal yet. Auditing that second case as
-                    # "killed_subprocess" asserted a kill that never happened.
+                    # Named for what the return means: kill_running_process
+                    # returns True either because it signalled a live child OR
+                    # because it recorded the cancel against a spawn still in
+                    # flight, where there is no child to signal yet, so a
+                    # "killed_subprocess" key would assert a kill that never
+                    # happened.
                     "cancellation_accepted": killed_proc,
                     **(
                         {"kill_failed": kill_failed[:MAX_ERROR_DETAIL_LEN]}

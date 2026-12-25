@@ -23,8 +23,8 @@ import weakref
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.config import live
+from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery_turn_probes import (
     _engine_has_no_prompt,
     _native_turn_running,
@@ -41,10 +41,12 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     AUTOMATION_STEER_WIRE_KEY,
     TEXT_INJECTED_META_KEY,
+    WIRE_AUTOMATION_META_KEY,
 )
-from kiro_crew.dashboard.deny_override import note_steer
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons, note_steer
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
+    LIVE_SENDER_KEY,
     PUT_BACK_KEY,
     RESTORED_QUEUE_KEY,
     is_held_queue_entry,
@@ -52,8 +54,10 @@ from kiro_crew.dashboard.slot_queue_repository import (
     warn_if_not_durable,
 )
 from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_superseded_by_steer
+from kiro_crew.dashboard.steer_wire_origin import steer_origin_kwargs  # noqa: F401
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's import path
+    DELAYED_DELIVERY_META_KEY,
     STEER_STATE_RETRACTED,
     first_run_provenance_marks,
     is_retracted_steer_row,
@@ -318,9 +322,9 @@ def _queued_entry_id(slot: Any, delivery_id: str) -> str:
 
 
 def find_written_steer_row(
-    slot: Any, message: str, siblings: list[str] | None = None
+    slot: Any, message: str, siblings: list[str] | None = None, was: str = STEER_STATE_WRITTEN
 ) -> dict[str, Any] | None:
-    """Return the persisted row for *message* still in the WRITTEN state, or None.
+    """Return the persisted row for *message* still in the state *was*, or None.
 
     The lifecycle transitions need the row they are correcting, and the delivery
     id cannot supply it: the successful-steer path is terminal for that id and
@@ -377,7 +381,7 @@ def find_written_steer_row(
         m
         for m in slot.messages
         if isinstance(m.get("meta"), dict)
-        and m["meta"].get("steerState") == STEER_STATE_WRITTEN
+        and m["meta"].get("steerState") == was
         and m.get("content") in (target, message)
     ]
     # Newest wins: an older match is a row whose own steer already died without
@@ -394,18 +398,6 @@ def _log_stop_race(slot: Any, stop_gen: int, *, preserved: bool) -> None:
         int(getattr(slot, "_stop_generation", 0) or 0),
         "preserved" if preserved else "discarded",
     )
-
-
-def steer_origin_kwargs(slot: Any, message: str) -> dict[str, str]:
-    """The keywords that tell a client's ``steer`` who wrote *message*.
-
-    ``origin`` is automation while the slot holds *message* as an automation steer
-    (a work-ledger wake), so the agent is not told the user wrote it. A user's or a
-    peer's steer passes nothing, so its call is the one every client always took.
-    """
-    if message in getattr(slot, "_steer_automation", {}):
-        return {"origin": STEER_ORIGIN_AUTOMATION}
-    return {}
 
 
 def _steer_target(slot: Any) -> tuple[object, bool, int]:
@@ -443,8 +435,13 @@ async def steer_into_running_turn(
     held_key: str = "",
     held_entry: object = None,
     text_injected: bool = False,
+    sender_key: str = "",
+    wire_automation: bool = False,
 ) -> str:
     """Inject *message* into the slot's RUNNING turn; return a ``STEER_*`` outcome.
+
+    ``wire_automation`` tells the harness the host wrote the text (KAS's steer
+    ``origin``) and requeues it as a ``cron`` turn: a script cron's steer.
 
     ``held_peer`` marks a peer steer the gateway held for this tool boundary: on a
     harness that can drop an accepted steer it skips the ``peer_steer_loss_recovery``
@@ -585,6 +582,7 @@ async def steer_into_running_turn(
     # Only api_chat's owner/member gate grants this mode. Keep the wire prefix
     # out of pending identity, transcript rows, mirrors and send receipts.
     from kiro_crew.dashboard import responsive_chat
+    from kiro_crew.dashboard.crew_api_owner_bot_wake import kept_steers
 
     responsive = responsive and user_origin and not channel_origin
     send_id = normalize_send_id(send_id)
@@ -691,7 +689,7 @@ async def steer_into_running_turn(
         logger.info("identical steer already pending for slot %s; queueing instead", slot.key)
         return STEER_UNAVAILABLE
 
-    retained_steer_count = len(
+    retained_steer_count = kept_steers(state, slot, message) + len(
         set(slot._pending_steers).union(
             slot._steer_delivery_ids,
             slot._steer_send_ids,
@@ -768,8 +766,10 @@ async def steer_into_running_turn(
         getattr(slot, "_run_automation_started", True) and automation_origin
     )
     # Any text steered in, from anyone, ends "one shared user asked for this
-    # turn": its tool prompts go back to the owner alone. Before the RPC, as below.
+    # turn": its tool prompts go back to the owner alone. It also ends "this is
+    # the Bot's own check-in" (``slot._turn_goal_checkin``). Before the RPC, as below.
     forget_turn_requester(slot)
+    slot._turn_steered = True
     if channel_origin:
         # NARROW the running turn's directive provenance, at admission. The turn's
         # ``_directive_channel_origin`` is its opener's -- False for a
@@ -790,11 +790,13 @@ async def steer_into_running_turn(
         # (``update_self``), so the turn counts as one the user did not send.
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
+    vouched = not owner_origin and creator_vouches(state, slot, sender_key)
     if not owner_origin:
-        # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
-        # make a crew-scoped read, and may end the turn's deny-rule chat mode (``note_steer``).
+        # Not the owner's: no crew-scoped read; an app's or other dashboard user's ends the mode.
         slot._turn_owner_sent = False
-        note_steer(slot, loop_wake=nudge_meta is not None)
+        out = bool(app_actor) or another_persons(user_origin, owner_origin, channel_origin)
+        loop = nudge_meta is not None
+        note_steer(slot, loop_wake=loop, state=state, creator_sent=vouched, outside_text=out)
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (
@@ -808,6 +810,7 @@ async def steer_into_running_turn(
         or relay_meta
         or author
         or text_injected
+        or wire_automation
     ):
         # Retained for the REQUEUE with the attachment lists: a steer the turn
         # ended before consuming is drained as a queued row, and that row is
@@ -843,12 +846,15 @@ async def steer_into_running_turn(
             # on app_actor so a composer steer's requeue meta is unchanged.
             **({COMMANDS_OFF_META_KEY: True} if app_actor else {}),
             **({TEXT_INJECTED_META_KEY: True} if text_injected else {}),
+            **({WIRE_AUTOMATION_META_KEY: True} if wire_automation else {}),
         }
     if automation_origin and nudge_meta is None:
         # A peer's steer requeues with no actor for the drain to read, so the
         # server's mark rides the entry as the peer queue arm's does. A nudge's
         # requeue already names its actor (``AUTOMATION_STEER_META``).
         slot._steer_attachment_meta.setdefault(message, {})[SOUND_AUTOMATION_META_KEY] = True
+    if vouched:
+        slot._steer_attachment_meta.setdefault(message, {})[LIVE_SENDER_KEY] = sender_key
     if user_origin and not channel_origin:
         # The composer's own human asked this to act now. Held for the requeue
         # with the attachment lists rather than in the lockstep origin maps,
@@ -1183,13 +1189,8 @@ async def steer_into_running_turn(
     meta: dict[str, Any] = {
         "steer": True,
         "steerState": _state,
-        # The gateway-set cross-session sender, when a ``session_send`` peer was
-        # steered into the running turn: the receiver's consumed-steer row carries
-        # it so the transcript draws the incoming session-message card instead of
-        # the raw provenance prefix. Only on a peer relay (``relay_meta`` set). A
-        # steer the turn never takes is requeued with it from
-        # ``_steer_attachment_meta``, so the row that drain writes carries it too;
-        # the live ``steer_push`` below carries it for open tabs.
+        **({DELAYED_DELIVERY_META_KEY: True} if held_peer else {}),
+        # A peer steer keeps its sender so the transcript draws an incoming card.
         **({"relay": dict(relay_meta)} if relay_meta else {}),
         # The row names its delivery, as a drained row names the deliveries it
         # stands for (``steer_delivery_ids``): a caller reconciling after this
@@ -1212,6 +1213,8 @@ async def steer_into_running_turn(
         meta[HUMAN_TURN_META_KEY] = True
     # No turn opens on a steer, so its row records its own first run for a Regenerate.
     meta.update(first_run_provenance_marks(person_sent=user_origin, channel_origin=channel_origin))
+    if getattr(slot, "_turn_foreign_steered", False) is True:
+        meta[OUTSIDE_TEXT_META_KEY] = True  # nor does a Continue of this turn take the mode
     if decision_strip:
         # The same field the assistant row's strip rides on, read by the same
         # frontend reader. Stamped at APPEND time rather than written afterwards,
@@ -1481,11 +1484,10 @@ def queue_for_next_turn(
 
     *directive_owner_origin* marks the entry as the OWNER's words
     (``_directive_owner_origin``): the request that queued it passed
-    ``is_host_owner_dashboard_request``, which a dashboard token minted for a
-    channel user or a Shared Crew teammate does not. The drain reduces the consumed
-    entries' marks into the successor turn's ``_turn_owner_sent``, the one thing a
-    crew-scoped session read accepts. Only the composer and the responsive path
-    pass it, and only for the owner; every other producer leaves it False.
+    ``is_host_owner_dashboard_request``, which a channel user's dashboard token or a
+    Shared Crew teammate's does not. A crew-scoped session read needs it on every
+    entry the turn consumes, and an entry with the user mark and not this one takes
+    no chat mode (``deny_override.opener_is_outside``).
 
     *send_id* is the client-minted ``meta.sendId`` the plain send path persists
     on its user row, already passed through ``normalize_send_id`` by the caller.
@@ -1561,13 +1563,11 @@ def queue_for_next_turn(
     if composer_send:
         meta[COMPOSER_SEND_META] = True
     if author:
-        # *author* is the server-derived Shared Crew author of a person's send
-        # (``attribution.author_meta``). The drain unions it onto the row and
-        # charges the drained turn to that person.
+        # The server-derived author of a person's send (``attribution.author_meta``): the
+        # drain unions it onto the row and charges the turn to that person.
         meta["author"] = dict(author)
     if banner:
-        # Already bounded and redacted by the caller (``normalize_banner``).
-        meta[CHAT_BANNER_META_KEY] = banner
+        meta[CHAT_BANNER_META_KEY] = banner  # bounded and redacted by ``normalize_banner``
     if knowledge:
         meta.update(knowledge)
     if pastes:

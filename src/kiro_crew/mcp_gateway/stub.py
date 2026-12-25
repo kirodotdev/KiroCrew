@@ -316,9 +316,10 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     # The names the unsplit module imported from the rest of kiro_crew and that only
     # an owner reads now, from their home modules.
-    from kiro_crew import platform_compat  # noqa: F401
+    from kiro_crew import inherited_signal_ignores, platform_compat  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
     from kiro_crew.kas_env_shim import (  # noqa: F401
+        _child_exit_status,
         windows_bind_children_to_self,
         windows_child_resolution,
     )
@@ -327,7 +328,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _parent_pid,
     )
     from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS  # noqa: F401
-    from kiro_crew.mcp_gateway import transport  # noqa: F401
+    from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV, transport  # noqa: F401
     from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
     from kiro_crew.mcp_gateway.hashing import (  # noqa: F401
         decode_target_args,
@@ -357,7 +358,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _EXIT_UNRESOLVED_SECRET,
         _FALLBACK_COUNT_WINDOW_SECS,
         _FALLBACK_LOG_MAX_BYTES,
-        _child_exit_status,
         _fallback_filtered_child,
         _fallback_log_path,
         _fallback_spawn_child,
@@ -820,6 +820,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     # connection dies with the daemon and the stub does not.
     session = StubSession()
     session.granted_tools = StubSession.read_granted_tools(args.granted_tools, server=args.server)
+    session.drop_tool_annotations = StubSession.reads_drop_tool_annotations()
     peer_supports_ping = bool(
         isinstance(capabilities, list) and "bridge_ping" in capabilities
     )

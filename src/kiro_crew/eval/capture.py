@@ -87,7 +87,8 @@ def build_scenario(rows: list[dict], name: str) -> tuple[dict[str, Any], Omitted
     captured user row are counted in *omitted*, not given to the earlier turn. An
     ``inject`` row ends it only when its ``injectKind`` opens new work
     (``TURN_OPENING_INJECT_KINDS``); a refusal note or a recovery stays inside the turn,
-    as the dispatcher keeps working in it. The rows
+    as the dispatcher keeps working in it, and so does a wake steered into the running
+    turn (a ``nudge`` row with ``meta.steer``), which opened no turn. The rows
     one call leaves (its call, then its approval or refusal) count once. A tool is
     asserted only when its row recorded the tool's own name: the eval runner names a
     call from that field and never from a display title, so an assertion built from a
@@ -121,9 +122,10 @@ def build_scenario(rows: list[dict], name: str) -> tuple[dict[str, Any], Omitted
             role in ("user", "nudge")
             and isinstance(row_meta, dict)
             and row_meta.get("steer") is True
-            and row_meta.get("steerState") in not_taken
+            and (role == "nudge" or row_meta.get("steerState") in not_taken)
         ):
-            # It neither opens a turn nor closes the one it was sent into.
+            # It neither opens a turn nor closes the one it was sent into. A wake
+            # steered into the running turn (a ``nudge`` row) opened none either.
             continue
         if role == "user" and isinstance(content, str) and content.strip():
             if len(turns) >= MAX_TURNS:

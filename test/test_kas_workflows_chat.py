@@ -73,28 +73,39 @@ def test_only_update_workflow_is_a_plan_handoff():
     assert not chat.is_plan_handoff("")
 
 
-@pytest.mark.asyncio
-async def test_a_chat_start_records_whether_its_session_has_workflows(monkeypatch):
+def test_a_chat_start_records_whether_its_session_has_workflows(monkeypatch):
     monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
-    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
-    assert await chat.wants_workflows("dashboard:chat-1") is True
+    chat.record_session_workflows("dashboard:chat-1", True)
     # Both spellings of one chat are the same chat.
     assert chat.has_kas_workflows("chat-1") and chat.has_kas_workflows("dashboard:chat-1")
-    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: False)
-    assert await chat.wants_workflows("chat-1") is False
+    chat.record_session_workflows("chat-1", False)
     assert not chat.has_kas_workflows("chat-1")
-    # A worker or channel session never asks.
-    assert await chat.wants_workflows("worker:abc") is False
+    # A worker or channel session is never recorded.
+    chat.record_session_workflows("worker:abc", True)
+    assert not chat.has_kas_workflows("worker:abc")
     assert not chat.has_kas_workflows("")
 
 
 @pytest.mark.asyncio
-async def test_the_record_of_chats_with_workflows_is_bounded(monkeypatch):
+async def test_asking_whether_a_chat_wants_workflows_records_nothing(monkeypatch):
+    # Given: the switch on, and no chat recorded
+    monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+
+    # When: a chat's session start asks
+    wants = await chat.wants_workflows("dashboard:chat-1")
+
+    # Then: it wants them, and only the start's own record names the chat
+    assert wants is True
+    assert not chat.has_kas_workflows("chat-1")
+    assert await chat.wants_workflows("worker:abc") is False
+
+
+def test_the_record_of_chats_with_workflows_is_bounded(monkeypatch):
     monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
     monkeypatch.setattr(chat, "_MAX_ENABLED_CHATS", 2)
-    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
     for n in range(3):
-        assert await chat.wants_workflows(f"chat-{n}")
+        chat.record_session_workflows(f"chat-{n}", True)
     assert list(chat._ENABLED_CHATS) == ["chat-1", "chat-2"]
 
 

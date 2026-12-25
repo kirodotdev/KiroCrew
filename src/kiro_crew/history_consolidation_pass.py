@@ -356,21 +356,16 @@ async def _consolidate(
         # Retry-eligibility choke point: every entry point funnels through
         # this function, so a span inside its durable backoff is refused
         # here — before anything that can bill a provider turn — even if a
-        # caller carries no pre-check of its own (a future entry point, or
-        # a pre-check that raced the backoff being recorded). Callers keep
-        # their cheaper pre-checks as scheduling short-circuits and UX (the
-        # idle sweep's per-tick skip, maybe_consolidate's per-turn skip,
-        # the dashboard trigger's 429); this gate is the enforcement that
-        # holds when a new entry point forgets one. The count comes
-        # from the atomic snapshot above — the same consistent read the
-        # rest of this function uses — and retry_eligible costs one
-        # metadata-line read, so no second transcript read lands on the
-        # event loop. The refusal returns a sentinel rather than raising:
-        # the finally block still releases self._running and the callers'
-        # done-callbacks run normally (so the key is never stranded), while
-        # the sentinel lets those callbacks tell a refusal from a completed
-        # pass and leave their bookkeeping untouched.
-        if not self.retry_eligible(key, message_count=total):
+        # caller has no pre-check of its own (a future entry point, or one that
+        # raced the backoff being recorded). The callers' pre-checks are
+        # scheduling short-circuits and UX (the dashboard trigger's 429). The
+        # count comes from the atomic snapshot above, and retry_eligible costs
+        # one metadata-line read, in a worker thread. The refusal returns a
+        # sentinel rather than raising: the finally block still releases
+        # self._running and the callers' done-callbacks run normally (so the key
+        # is never stranded), while the sentinel lets those callbacks tell a
+        # refusal from a completed pass and leave their bookkeeping untouched.
+        if not await asyncio.to_thread(self.retry_eligible, key, message_count=total):
             self._logger.info("_consolidate refused for %s: consolidation retry backoff", key)
             return _CONSOLIDATION_REFUSED
         # Freeze the whole span identity from that one snapshot. The offset is
@@ -1011,7 +1006,7 @@ async def _consolidate(
         # absent from this consolidation prompt's keys.
 
         from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE, drop_unwritten_names
-        from kiro_crew.consolidation_semantic_shape import value_from_value_json
+        from kiro_crew.consolidation_semantic_shape import read_delete_flags, value_from_value_json
         from kiro_crew.memory_extraction_guidance import configured_guidance_block
 
         numbered = "\n\n".join(f"{i + 1}. {k}" for i, k in enumerate(keys))
@@ -1102,10 +1097,10 @@ async def _consolidate(
             return None
 
         # Once on the shared result, before it branches to the V1 and V2 (apply_consolidation)
-        # write paths: a fact sent as ``value_json`` is read as its ``value``; a misfiled
-        # ``lesson.*`` item moves to ``lessons`` for that path's dedup instead of a duplicate
-        # semantic row; a new name fact no user turn of the span holds is dropped.
-        result = value_from_value_json(result, self._logger)
+        # write paths: ``delete`` is read as the boolean it names, ``value_json`` as ``value``;
+        # a misfiled ``lesson.*`` item moves to ``lessons`` for that path's dedup, and a new
+        # name fact no user turn of the span holds is dropped.
+        result = value_from_value_json(read_delete_flags(result, self._logger), self._logger)
         result = _reroute_lesson_semantic_keys(result, self._logger)
         held = frozenset(semantic_snapshot) if has_vector else frozenset()
         result = drop_unwritten_names(result, _prompt_rows(chunk), self._logger, held)
@@ -1145,7 +1140,11 @@ async def _consolidate(
                     result = pref_routing.result
             except _kinds.KindLabelUnavailable as exc:
                 # Writing unlabelled items would store every status as a fact.
-                if include_history and not unsent and self._next_charge_abandons(key, attempted):
+                if (
+                    include_history
+                    and not unsent
+                    and await self._next_charge_abandons(key, attempted)
+                ):
                     # That charge would abandon the span and every other item with it.
                     self._logger.warning(
                         "Consolidation for %s writes the span without its routed items: %s",
@@ -1319,9 +1318,13 @@ async def _consolidate(
 
         # An empty or blank entry is the model's answer that nothing in the span
         # is worth a dated history line: write nothing, as the member store's
-        # ``apply_consolidation`` does. The marker still advances.
+        # ``apply_consolidation`` does. The marker still advances. An entry that
+        # is not UTF-8 encodable (a lone surrogate) is left out the same way:
+        # the history file is written as UTF-8, and the raise would fail the pass.
+        from kiro_crew.lesson_validation import utf8_encodable
+
         entry = result.get("history_entry")
-        if not member_memory and isinstance(entry, str) and entry.strip():
+        if not member_memory and isinstance(entry, str) and entry.strip() and utf8_encodable(entry):
             stage = "history entry"
 
             # Offloaded to a worker thread: append_history takes a blocking
@@ -1400,8 +1403,8 @@ async def _consolidate(
                 if not _is_plausible_memory_file(prefs, "# User Preferences"):
                     self._logger.warning(
                         "Discarding implausible preferences_update from "
-                        "consolidation (missing '# User Preferences' header "
-                        "or placeholder body; %d chars)",
+                        "consolidation (missing '# User Preferences' header, "
+                        "placeholder body or text that is not UTF-8; %d chars)",
                         len(prefs),
                     )
                 elif prefs.strip() != current_prefs.strip():
@@ -1432,8 +1435,8 @@ async def _consolidate(
                 if not _is_plausible_memory_file(projects, "# Active Projects"):
                     self._logger.warning(
                         "Discarding implausible projects_update from "
-                        "consolidation (missing '# Active Projects' header "
-                        "or placeholder body; %d chars)",
+                        "consolidation (missing '# Active Projects' header, "
+                        "placeholder body or text that is not UTF-8; %d chars)",
                         len(projects),
                     )
                 elif projects.strip() != current_projects.strip():
@@ -1587,11 +1590,10 @@ async def _consolidate(
             except Exception:
                 self._logger.warning("Auto-skill detection failed for %s", key, exc_info=True)
 
-        # Autonomous lifecycle: age-based archival must run even when this
-        # pass created/approved no skill, otherwise skills never age out on
-        # their own (create/approve were the only triggers). Consolidation is
-        # the existing idle/periodic path; throttle to at most once/hour
-        # across all sessions so frequent consolidations don't rescan the set.
+        # Autonomous lifecycle: age-based archival must run even when this pass
+        # created/approved no skill, or skills never age out on their own. At most
+        # once an hour across all sessions; after a pass a cold catalog skipped,
+        # 5 minutes or more later (see run_skill_lifecycle).
         if (
             not member_memory
             and self._skills_loader is not None
@@ -1599,24 +1601,23 @@ async def _consolidate(
         ):
             self._last_lifecycle = _time.time()
             try:
-                await asyncio.to_thread(
+                counts = await asyncio.to_thread(
                     self._skills_loader.run_skill_lifecycle,
                     max_auto_skills=self._max_auto_skills,
                     stale_after_days=self._stale_after_days,
                     archive_after_days=self._archive_after_days,
                 )
+                if isinstance(counts, dict) and counts.get("catalog_incomplete") is True:
+                    self._last_lifecycle -= 3600 - 300
             except Exception:
-                self._logger.debug("Periodic skill lifecycle pass failed", exc_info=True)
+                self._logger.warning("Periodic skill lifecycle pass failed", exc_info=True)
             # The pending queue's TTL needs the same autonomous step, or an expired
             # candidate leaves only when someone opens the review list. The TTL is
             # read from config at call time, on the worker thread with the prune.
-            from kiro_crew.config.loader import KiroCrewConfig
+            from kiro_crew.skills import prune_pending_by_ttl
 
-            loader = self._skills_loader
             try:
-                await asyncio.to_thread(
-                    lambda: loader.prune_pending(KiroCrewConfig.load().skills.pending_ttl_days)
-                )
+                await asyncio.to_thread(prune_pending_by_ttl, self._skills_loader)
             except Exception:
                 self._logger.debug("Periodic pending-skill prune failed", exc_info=True)
 
@@ -1918,7 +1919,7 @@ async def _call_llm(
                 getattr(exc, "usage_limit", None) is True or getattr(exc, "throttle", None) is True
             )
             if refused_for_quota and not reply:
-                _ulp.record_hold(exc)
+                await _ulp.record_hold(exc)
                 self._logger.warning(
                     "LLM consolidation turn refused by the provider's quota or rate "
                     "limit after %.1fs",

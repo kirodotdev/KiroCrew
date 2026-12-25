@@ -26,8 +26,7 @@ from kiro_crew.sel_filter import FIELD_KEYS
 if TYPE_CHECKING:
     _Commands = argparse._SubParsersAction[argparse.ArgumentParser]
 
-# Helper for commands with examples
-_fmt = argparse.RawDescriptionHelpFormatter
+_examples_formatter = argparse.RawDescriptionHelpFormatter
 
 
 def register_snapshot_parser(sub: _Commands) -> None:
@@ -118,6 +117,14 @@ def register_restore_parser(sub: _Commands) -> None:
     )
     rest_parser.add_argument(
         "--force", action="store_true", help="Restore even if gateway is running"
+    )
+    rest_parser.add_argument(
+        "--include-config",
+        action="store_true",
+        help=(
+            "With --mode replace, also overwrite this install's config.json, "
+            "config.local.json and hooks.json with the archive's (kept by default)"
+        ),
     )
     rest_parser.add_argument(
         "--allow-unpinned-staging",
@@ -240,7 +247,7 @@ Examples:
   kirocrew eval run --suite tasks --check   # each case fails on its base, passes on its reference
   kirocrew eval run --suite tasks --tier simple --harness crew-chat,claude-code --eval-home /srv/eval
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
         parents=[_jail_opts],
     )
     eval_parser.add_argument(
@@ -549,6 +556,22 @@ def _add_pod_limit_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_expect_checkout(parser: argparse.ArgumentParser, act: str) -> None:
+    """``--expect-checkout PATH`` on a verb that acts on a pod by name (``pod/cli.py``)."""
+    parser.add_argument(
+        "--expect-checkout",
+        dest="expect_checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            f"Only {act} if the pod's env file pins this checkout. The pin is compared "
+            "under the pod's lock and the action runs inside that lock; a pin that names "
+            "another checkout, none, or cannot be read prints one {name, outcome, pin, "
+            "checkout, refused, error} object and exits 1 with nothing done"
+        ),
+    )
+
+
 def register_pod_parser(sub: _Commands) -> None:
     # pod — isolated, throwaway, full-stack test instances per worktree (kubectl-style)
     #
@@ -653,6 +676,23 @@ def register_pod_parser(sub: _Commands) -> None:
         ),
     )
     pod_up.add_argument(
+        "--sign-in",
+        dest="sign_in",
+        # Literal mirrors kiro_crew.pod.sign_in.CLI_CHOICES; this parser imports no
+        # pod module at startup.
+        choices=["host", "api-key", "host-login", "none"],
+        default=None,
+        help=(
+            "How this pod signs in to Kiro, over the saved pods.sign_in. host: as "
+            "before. api-key: with the Kiro API key saved for pods (POST "
+            "/api/pods/sign-in); with none saved, as before. host-login: this "
+            "computer's Kiro Crew sign-in, once the owner allowed it; none from this "
+            "computer when it cannot be lent. none: no sign-in from this computer. "
+            "Persisted per pod until a later --sign-in changes it; applies at boot, "
+            "and every boot reads the saved key again."
+        ),
+    )
+    pod_up.add_argument(
         "--env",
         dest="env",
         action="append",
@@ -660,9 +700,11 @@ def register_pod_parser(sub: _Commands) -> None:
         default=None,
         help=(
             "Set an environment variable in the pod's gateway, to point it at a "
-            "test double. Repeatable. Only KIROCREW_KIRO_BIN is accepted (an "
-            "absolute path to an executable, such as a fake kiro-cli); other keys "
-            "are refused. Every `pod up` replaces the pod's overrides with the ones "
+            "test double. Repeatable. Accepted: KIROCREW_BUNDLED_KAS_DIR (a fake "
+            "KAS engine root, written by `python -m kiro_crew.testing.fake_kas_engine "
+            "DIR`), KIROCREW_FAKE_ACP_SCRIPT and KIROCREW_DEV_FAKE_USAGE_FILE (absolute "
+            "paths to files); other keys are refused. Every `pod up` replaces the "
+            "pod's overrides with the ones "
             "it names, so an up without --env clears them. Applies at boot."
         ),
     )
@@ -700,6 +742,7 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_restart = pod_sub.add_parser("restart", help=restart_help, description=restart_description)
     pod_restart.add_argument("name", help="Worktree name")
     pod_restart.add_argument("--json", action="store_true", help="Emit the handle as JSON")
+    _add_expect_checkout(pod_restart, "restart it")
     pod_restart.add_argument(
         "--wait-secs",
         dest="wait_secs",
@@ -799,9 +842,11 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_token = pod_sub.add_parser("token", help="(Re)mint a dashboard token for a running pod")
     pod_token.add_argument("name", help="Worktree name")
     pod_token.add_argument("--ttl", default="2h", help="Token TTL (default: 2h)")
+    _add_expect_checkout(pod_token, "mint its token")
     pod_url = pod_sub.add_parser("url", help="Print a pod's base URL")
     pod_url.add_argument("name", help="Worktree name")
     pod_url.add_argument("--json", action="store_true", help="Emit {name, port, base_url} as JSON")
+    _add_expect_checkout(pod_url, "print its URL (and, with this, its status)")
     pod_scenarios = pod_sub.add_parser(
         "scenarios",
         help="List the seed scenarios `pod up --seed <scenario>` accepts",
@@ -855,6 +900,7 @@ def register_pod_parser(sub: _Commands) -> None:
         action="store_true",
         help="Permit POST, PUT, PATCH, or DELETE (off by default)",
     )
+    _add_expect_checkout(pod_api, "make the request")
     pod_logs = pod_sub.add_parser(
         "logs",
         help=(
@@ -871,6 +917,7 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_logs.add_argument(
         "--json", action="store_true", help="Emit {name, lines, log} as one JSON object"
     )
+    _add_expect_checkout(pod_logs, "read its log")
     pod_exec = pod_sub.add_parser(
         "exec",
         help="Run a kirocrew command against a pod, using the pod's own binary and data",
@@ -937,11 +984,11 @@ Examples:
   kirocrew cloud list                    # list your cloud instances
   kirocrew cloud connect                 # reopen the dashboard over SSM
   kirocrew cloud stop | start            # pause / resume (save cost)
-  kirocrew cloud destroy                 # remove EVERYTHING from AWS
+  kirocrew cloud destroy                 # remove this crew from AWS
   kirocrew cloud iam-policy              # print the least-privilege IAM policy
   kirocrew cloud doctor                  # check prerequisites + AWS reachability
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
 
     # --profile/--region are universal; --tag only applies to verbs that address ONE

@@ -130,6 +130,14 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     monkeypatch.setenv("KIROCREW_HOME", str(pinned.crew))
     for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME"):
         monkeypatch.delenv(name, raising=False)
+    # The tool-store variables move a masked store off its default: none is set, and the
+    # config home is the pinned home's own.
+    # Imported on use: without that module this setup errors, not the file's collection.
+    from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+    for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(pinned.home / ".config"))
     monkeypatch.setattr(sandbox, "config_dir", lambda: pinned.crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: pinned.home / ".kiro" / "agents")
     # kiro-cli's MCP registry and the user's hooks dir ride the agents tree's field; their
@@ -411,6 +419,8 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/op/.kirocrew/mcp/resolved",
         "<ROOT>/op/.kiro/agents",
         "<ROOT>/op/.kiro/mates/migrated.json",
+        "<ROOT>/op/.kiro/mates/revoked-approvals.json",
+        "<ROOT>/op/.kiro/mates/revoked-approvals.next.json",
     ],
     "writable_dirs": ["<ROOT>/crew/run/mcp-tmp/probe-x"],
     "sensitive_files": [
@@ -507,10 +517,13 @@ _PROFILE_GOLDEN = """\
 (version 1)
 (allow default)
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
+(deny file-write-unlink (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
 (deny file-link (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
 (deny file-read* (subpath "<ROOT>/op/.gnupg"))
+(deny file-write-unlink (subpath "<ROOT>/op/.gnupg"))
 (deny file-link (subpath "<ROOT>/op/.gnupg"))
 (deny file-read* (subpath "<ROOT>/op/.config/gcloud"))
+(deny file-write-unlink (subpath "<ROOT>/op/.config/gcloud"))
 (deny file-link (subpath "<ROOT>/op/.config/gcloud"))
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew/.vault"))
 (deny file-write* (subpath "<ROOT>/op/.kiro/crew/.vault"))
@@ -624,6 +637,7 @@ _PROFILE_GOLDEN = """\
 (deny file-link (subpath "<ROOT>/op/.aws"))
 (allow file-read-metadata (literal "<ROOT>/op/.aws"))
 (deny file-read* (subpath "<ROOT>/op/.kube"))
+(deny file-write-unlink (subpath "<ROOT>/op/.kube"))
 (deny file-link (subpath "<ROOT>/op/.kube"))
 (deny file-read* (subpath "<ROOT>/crew/policy_cache"))
 (deny file-write* (subpath "<ROOT>/crew/policy_cache"))
@@ -758,13 +772,23 @@ _PROFILE_GOLDEN = """\
 (deny file-write* (literal "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-write* (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-link (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
+(deny file-write* (literal "<ROOT>/op/.kiro/mates/revoked-approvals.json"))
+(deny file-write* (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.json"))
+(deny file-link (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.json"))
+(deny file-write* (literal "<ROOT>/op/.kiro/mates/revoked-approvals.next.json"))
+(deny file-write* (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.next.json"))
+(deny file-link (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.next.json"))
 (deny file-read* (literal "<ROOT>/op/.npmrc"))
+(deny file-write-unlink (literal "<ROOT>/op/.npmrc"))
 (deny file-link (literal "<ROOT>/op/.npmrc"))
 (deny file-read* (literal "<ROOT>/op/.netrc"))
+(deny file-write-unlink (literal "<ROOT>/op/.netrc"))
 (deny file-link (literal "<ROOT>/op/.netrc"))
 (deny file-read* (literal "<ROOT>/op/.kiro/crew/.env"))
+(deny file-write-unlink (literal "<ROOT>/op/.kiro/crew/.env"))
 (deny file-link (literal "<ROOT>/op/.kiro/crew/.env"))
 (deny file-read* (literal "<ROOT>/op/.kirocrew/.env"))
+(deny file-write-unlink (literal "<ROOT>/op/.kirocrew/.env"))
 (deny file-link (literal "<ROOT>/op/.kirocrew/.env"))
 (deny file-read* (require-all (subpath "<ROOT>/crew/apps") (require-not (subpath "<ROOT>/crew/apps/alpha/data"))))
 (deny file-write* (require-all (subpath "<ROOT>/crew/apps") (require-not (subpath "<ROOT>/crew/apps/alpha/data"))))

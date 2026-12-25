@@ -1,27 +1,30 @@
 "use strict";
 
 // The desktop agent's seams in the rest of the shell: the tray menu's
-// owner-agnostic extra items, the microphone prompt the panel never raises,
-// the local-dashboard gate admitting the panel, the preload bridge, and the
-// main.js composition (after the registrar, before the first window, released
-// at quit).
+// owner-agnostic extra items, the menu bar item's face, the microphone prompt
+// the panel never raises, the local-dashboard gate admitting the panel, the
+// preload bridge, and the main.js composition (after the registrar, before
+// the first window, released at quit).
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const Module = require("node:module");
 
 const { trayMenuTemplate, createCloseHideWiring } = require("../close-hide-notice");
 const { createPermissionRequestHandler } = require("../permission-handler");
 const { desktopAgentTrayItems } = require("../runtime/desktop-agent/tray-items");
 const { harness: registrarHarness } = require("./ipc-registrar-test-helpers");
-const { BOUNDED } = require("./desktop-agent-test-helpers");
+const { BOUNDED, fakeTray, harness, loadPreload } = require("./desktop-agent-test-helpers");
+const { SUGGESTED_HOTKEY } = require("../runtime/desktop-agent/hotkey");
 
 const ROOT = path.join(__dirname, "..");
 // Line endings normalized: a checkout with core.autocrlf reads "\r\n".
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8").split("\r\n").join("\n");
-const OWNER_FILES = ["index.js", "hotkey.js", "panel-window.js", "tray-items.js", "ipc.js", "mic-owner.js", "run-stop.js"];
+const OWNER_FILES = [
+  "index.js", "hotkey.js", "panel-window.js", "tray-items.js", "tray-face.js", "ipc.js", "mic-owner.js", "run-stop.js",
+  "ask-app.js", "open-in-app.js",
+];
 
 // --- tray -------------------------------------------------------------------
 
@@ -119,6 +122,73 @@ test("the desktop agent's tray items: none while off, Ask with its chord, Stop d
   assert.equal(running[0].registerAccelerator, false);
 });
 
+// --- the menu bar face and the tray's Ask ------------------------------------
+
+/** The agent turned on, its panel shown by a press and loaded. */
+async function shownPanel() {
+  const h = harness();
+  await h.invoke("desktop-agent:set-config", h.dashboard(), { enabled: true, hotkey: SUGGESTED_HOTKEY });
+  h.globalShortcut.registered.get(SUGGESTED_HOTKEY)();
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  return { h, win, wc: win.webContents };
+}
+
+/** What the panel's document heard, its window's hide and show notices left out. */
+const channels = (wc) => wc.sent.map(([channel]) => channel).filter((channel) => !["desktop-agent:panel-hidden", "desktop-agent:panel-shown"].includes(channel));
+const focuses = (win) => win.calls.filter(([name]) => name === "focus").length;
+const report = async (h, wc, state) => assert.equal(await h.invoke("desktop-agent:state", wc, state), true);
+
+test("the tray's Ask with an unread ending summons, as the shortcut does", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel();
+  await report(h, wc, { live: true, listening: false, tray: "rest" });
+  await report(h, wc, { live: false, listening: false, tray: "done" });
+  win.hide();
+  const before = focuses(win);
+  h.agent.trayItems()[0].click();
+  assert.deepEqual(channels(wc), ["desktop-agent:shortcut", "desktop-agent:shortcut"]);
+  assert.equal(focuses(win), before + 1);
+  assert.deepEqual(h.trayFaces(), ["rest", "done"]);
+});
+
+test("the owner keeps the panel's last face and puts it on a tray made again", BOUNDED, async () => {
+  const { h, wc } = await shownPanel();
+  await report(h, wc, { live: false, listening: false, tray: "done" });
+  assert.equal(h.menuBar.tray.tips.at(-1), "Kiro Crew: Done");
+  // The person turns the icon off and on: the tray rebuilds its menu from
+  // the owner's items, and the new item takes the face.
+  h.menuBar.tray = null;
+  h.agent.trayItems();
+  h.menuBar.tray = fakeTray();
+  h.agent.trayItems();
+  assert.deepEqual(h.trayFaces(), ["done"]);
+  assert.deepEqual(h.menuBar.tray.tips, ["Kiro Crew: Done"]);
+  h.agent.trayItems();
+  assert.deepEqual(h.trayFaces(), ["done"], "the same face again changes nothing");
+});
+
+test("with the agent off and nothing live the face is rest; a lost panel's face goes with it", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel();
+  await report(h, wc, { live: false, listening: false, tray: "notdone" });
+  await h.invoke("desktop-agent:set-config", h.dashboard(), { enabled: false });
+  await h.invoke("desktop-agent:set-config", h.dashboard(), { enabled: true });
+  assert.deepEqual(h.trayFaces(), ["rest", "notdone", "rest", "notdone"], "off is rest, on again the panel's face");
+  // A document that kept a face the shell does not expect during a run (any
+  // face from the list is taken) loses it with the document.
+  await report(h, wc, { live: true, listening: false, tray: "done" });
+  h.gateway.hold();
+  const shown = h.trayFaces().length;
+  wc.emit("render-process-gone", {}, { reason: "crashed" });
+  assert.deepEqual(h.trayFaces().slice(shown), ["rest"], "the lost panel's face is gone while its run's stop is on its way");
+  h.agent.trayItems()[0].click();
+  const stop = await h.gateway.next();
+  stop.respond({ body: { run: { state: "stopped", reason: "person", target_app: "" } } });
+  await h.agent.whenStopSettled();
+  assert.equal(h.trayFaces().at(-1), "rest");
+  assert.notEqual(h.panel(), win, "Ask made a new panel for the one that died");
+});
+
 // --- the microphone prompt ----------------------------------------------------
 
 const APP = { getURL: () => "http://localhost:5476/desktop-agent" };
@@ -205,64 +275,39 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 
 // --- the preload bridge -------------------------------------------------------
 
-const PRELOAD = path.join(ROOT, "preload.js");
 const API_METHODS = [
-  "getConfig", "setConfig", "onShortcut", "reportState", "hidePanel",
-  "getMicStatus", "askMic", "onShellStop", "onStopOtherVoice", "claimMic", "setPanelSize",
+  "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel",
+  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onStopOtherVoice", "claimMic",
+  "setPanelSize", "openInApp",
 ];
-
-function loadPreload(options = {}) {
-  // `remote` is what the shell answers the preload's remote check; given as
-  // undefined, the check goes unanswered.
-  const remote = "remote" in options ? options.remote : false;
-  const platform = options.platform || "darwin";
-  const exposed = {};
-  const calls = [];
-  const on = new Map();
-  const fakeElectron = {
-    contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
-    ipcRenderer: {
-      send: (channel, ...args) => calls.push(["send", channel, ...args]),
-      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : undefined),
-      invoke: (channel, ...args) => {
-        calls.push(["invoke", channel, ...args]);
-        return Promise.resolve(`answer:${channel}`);
-      },
-      on: (channel, fn) => {
-        if (!on.has(channel)) on.set(channel, new Set());
-        on.get(channel).add(fn);
-      },
-      removeListener: (channel, fn) => on.get(channel)?.delete(fn),
-    },
-    webUtils: { getPathForFile: () => "" },
-  };
-  const emit = (channel) => {
-    for (const fn of [...(on.get(channel) || [])]) fn({ sender: "ipc" }, "payload");
-  };
-  const origLoad = Module._load;
-  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
-  Module._load = function (request, ...rest) {
-    if (request === "electron") return fakeElectron;
-    return origLoad.call(this, request, ...rest);
-  };
-  try {
-    delete require.cache[require.resolve(PRELOAD)];
-    require(PRELOAD);
-  } finally {
-    Module._load = origLoad;
-    Object.defineProperty(process, "platform", realPlatform);
-  }
-  return { api: exposed.desktopAgentAPI, calls, emit, listening: (channel) => (on.get(channel) || new Set()).size };
-}
 
 test("the preload exposes desktopAgentAPI with exactly the contract's methods, on macOS for a local gateway only", () => {
   const { api } = loadPreload();
-  assert.deepEqual(Object.keys(api).sort(), [...API_METHODS].sort());
+  assert.deepEqual(Object.keys(api).sort(), [...API_METHODS, "pinsPanelOrigin"].sort());
   assert.equal(loadPreload({ remote: true }).api, undefined);
   assert.equal(loadPreload({ remote: undefined }).api, undefined, "an unanswered check is remote");
   assert.equal(loadPreload({ platform: "linux" }).api, undefined);
   assert.equal(loadPreload({ platform: "win32" }).api, undefined);
+});
+
+test("the preload declares the pinned origin this shell keeps, as a literal true", () => {
+  // The two halves ship together: panel-window.js keeps the top-left corner
+  // (desktop-agent-island.test.js), and the page places its face at the left
+  // edge only when the preload says so. An older shell has no such line, so
+  // the page keeps the centered growth that shell's window has.
+  assert.strictEqual(loadPreload().api.pinsPanelOrigin, true);
+});
+
+test("the preload's open carries an id, a route and an end, and nothing else", BOUNDED, async () => {
+  const { api, calls } = loadPreload();
+  for (const bad of [null, "/chat", { id: "o", route: "/chat" }, { id: "o", route: 1, expiresAt: 5 }, { route: "/chat", expiresAt: 5 }]) {
+    assert.equal(await api.openInApp(bad), false, JSON.stringify(bad));
+  }
+  assert.equal(
+    await api.openInApp({ id: "o", route: "/chat", expiresAt: 5, extra: "x" }),
+    "answer:desktop-agent:open-in-app",
+  );
+  assert.deepEqual(calls, [["invoke", "desktop-agent:open-in-app", { id: "o", route: "/chat", expiresAt: 5 }]]);
 });
 
 test("the preload's calls carry only what the contract names", BOUNDED, async () => {
@@ -275,9 +320,13 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   // The state answers what the main process answers: true once it applied it.
   assert.equal(await api.reportState({ live: 1, listening: true, extra: "x" }), "answer:desktop-agent:state");
   await api.reportState(undefined);
+  // The face goes on as a string; the main process reads it from its closed list.
+  await api.reportState({ live: true, listening: false, tray: "done" });
+  await api.reportState({ live: true, tray: 3 });
   api.hidePanel("extra");
   await api.getMicStatus("extra");
   await api.askMic("extra");
+  assert.equal(await api.openAskApp("/Applications/Other.app"), "answer:desktop-agent:open-ask-app");
   api.claimMic("extra");
   const notSizes = [120, "120", NaN, null, undefined, [160, 56], { height: 120 }, { width: 160 },
     { width: "160", height: 56 }, { width: 160, height: NaN }, { width: Infinity, height: 56 }];
@@ -292,49 +341,91 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["invoke", "desktop-agent:set-config", null],
     ["invoke", "desktop-agent:state", { live: false, listening: true }],
     ["invoke", "desktop-agent:state", { live: false, listening: false }],
+    ["invoke", "desktop-agent:state", { live: true, listening: false, tray: "done" }],
+    ["invoke", "desktop-agent:state", { live: true, listening: false }],
     ["send", "desktop-agent:hide"],
     ["invoke", "desktop-agent:mic-status"],
     ["invoke", "desktop-agent:ask-mic"],
+    ["invoke", "desktop-agent:open-ask-app"],
     ["send", "desktop-agent:claim-mic"],
     ["invoke", "desktop-agent:panel-size", { width: 160.5, height: 140 }],
     ["invoke", "desktop-agent:panel-size", { width: 0, height: 0 }],
   ]);
 });
 
-test("a shortcut press before the page subscribes is kept once for its first subscriber", BOUNDED, async () => {
-  const { api, emit } = loadPreload();
-  emit("desktop-agent:shortcut");
-  emit("desktop-agent:shortcut");
-  const heard = [];
-  let delivered;
-  const first = new Promise((resolve) => { delivered = resolve; });
-  const off = api.onShortcut((...args) => {
-    heard.push(["a", ...args]);
-    delivered();
+for (const [method, channel] of [["onShortcut", "desktop-agent:shortcut"], ["onSummon", "desktop-agent:summon"]]) {
+  test(`${method}: an arrival before the page subscribes is kept once for its first subscriber`, BOUNDED, async () => {
+    const { api, emit } = loadPreload();
+    emit(channel);
+    emit(channel);
+    const heard = [];
+    let delivered;
+    const first = new Promise((resolve) => { delivered = resolve; });
+    const off = api[method]((...args) => {
+      heard.push(["a", ...args]);
+      delivered();
+    });
+    assert.deepEqual(heard, [], "delivered after subscribe returns");
+    await first;
+    assert.deepEqual(heard, [["a"]], "two early arrivals arrive as one, with no payload");
+    api[method](() => heard.push(["b"]));
+    emit(channel);
+    assert.deepEqual(heard, [["a"], ["a"], ["b"]], "once subscribed, every subscriber hears every arrival");
+    off();
+    emit(channel);
+    assert.deepEqual(heard, [["a"], ["a"], ["b"], ["b"]]);
   });
-  assert.deepEqual(heard, [], "delivered after subscribe returns");
-  await first;
-  assert.deepEqual(heard, [["a"]], "two early presses arrive as one, with no payload");
-  api.onShortcut(() => heard.push(["b"]));
+}
+
+test("a summon never reaches a shortcut subscriber, nor a shortcut a summon subscriber", BOUNDED, async () => {
+  const { api, emit } = loadPreload();
+  const heard = [];
+  api.onShortcut(() => heard.push("shortcut"));
+  api.onSummon(() => heard.push("summon"));
+  emit("desktop-agent:summon");
   emit("desktop-agent:shortcut");
-  assert.deepEqual(heard, [["a"], ["a"], ["b"]], "once subscribed, every subscriber hears every press");
-  off();
-  emit("desktop-agent:shortcut");
-  assert.deepEqual(heard, [["a"], ["a"], ["b"], ["b"]]);
+  assert.deepEqual(heard, ["summon", "shortcut"]);
 });
 
-test("shell stop and stop-other-voice subscribe, carry no payload, and unsubscribe", () => {
+test("shell stop, panel hidden, panel shown and stop-other-voice subscribe, carry no payload, and unsubscribe", () => {
   const { api, emit, listening } = loadPreload();
-  for (const [method, channel] of [["onShellStop", "desktop-agent:shell-stop"], ["onStopOtherVoice", "desktop-agent:stop-other-voice"]]) {
+  for (const [method, channel] of [
+    ["onShellStop", "desktop-agent:shell-stop"],
+    ["onPanelHidden", "desktop-agent:panel-hidden"],
+    ["onPanelShown", "desktop-agent:panel-shown"],
+    ["onStopOtherVoice", "desktop-agent:stop-other-voice"],
+  ]) {
     const heard = [];
+    // The preload's own listener (a hide drops a kept press) stays.
+    const before = listening(channel);
     const off = api[method]((...args) => heard.push(args));
     emit(channel);
     assert.deepEqual(heard, [[]], method);
     off();
     emit(channel);
     assert.deepEqual(heard, [[]], `${method} after unsubscribe`);
-    assert.equal(listening(channel), 0);
+    assert.equal(listening(channel), before);
   }
+});
+
+test("a press kept for the page is dropped when the panel hides or the screen locks first; a summon is not", BOUNDED, async () => {
+  const { api, emit } = loadPreload();
+  emit("desktop-agent:shortcut");
+  emit("desktop-agent:summon");
+  emit("desktop-agent:panel-hidden");
+  const heard = [];
+  let delivered;
+  const summoned = new Promise((resolve) => { delivered = resolve; });
+  api.onShortcut(() => heard.push("shortcut"));
+  api.onSummon(() => {
+    heard.push("summon");
+    delivered();
+  });
+  await summoned;
+  await Promise.resolve();
+  assert.deepEqual(heard, ["summon"]);
+  emit("desktop-agent:shortcut");
+  assert.deepEqual(heard, ["summon", "shortcut"], "a press after the page subscribed still arrives");
 });
 
 // --- composition and packaging --------------------------------------------------
@@ -347,7 +438,7 @@ test("main.js composes the owner after the registrar and before the first window
   const watch = main.indexOf("const realInput = watchRealInput({ app });");
   const grant = main.indexOf("registerComputerUseGrant({", watch);
   const init = main.indexOf("desktopAgent = initDesktopAgent({");
-  const firstWindow = main.indexOf("const mainWindow = windows.createMainWindow();");
+  const firstWindow = main.indexOf("const mainWindow = windows.createMainWindow(");
   const connect = main.indexOf("await gateway.connect(mainWindow, ");
   for (const [name, at] of Object.entries({ registrar, watch, grant, init, firstWindow, connect })) {
     assert.notEqual(at, -1, name);
@@ -365,6 +456,8 @@ test("main.js composes the owner after the registrar and before the first window
   assert.match(initCall, /getGatewayOwnership: \(\) => gateway\.getGatewayOwnership\(\),/);
   assert.match(initCall, /ownsLocalListener: \(\) => gateway\.ownsLocalListener\(\),/);
   assert.match(initCall, /reservations: shellShortcutReservations,/);
+  assert.match(main, /const \{ createTrayFace \} = require\("\.\/runtime\/desktop-agent\/tray-face"\);/);
+  assert.match(initCall, /trayFace: createTrayFace\(\{\s*getTray: \(\) => windows\.getTray\(\),\s*nativeImage: electron\.nativeImage,\s*dir: __dirname,\s*platform: process\.platform,\s*appName: app\.name,/);
   assert.match(main, /trayExtraItems: \(\) => desktopAgent\?\.trayItems\(\) \|\| \[\],/);
   const quit = main.slice(main.indexOf('app.on("will-quit"'));
   assert.match(quit.slice(0, quit.indexOf("});")), /desktopAgent\?\.dispose\(\);/);

@@ -186,6 +186,7 @@ function createManagedExec({ managed, managedPath, log }) {
         shell: managedShell(),
         cwd: "/",
         env: installedOnly ? { ...managedEnv(), KIROCREW_UPDATE_CHECK_SCOPE: "installed" } : managedEnv(),
+        windowsHide: true,
       });
     } catch (err) {
       log.error("[update] managed command spawn threw", err);

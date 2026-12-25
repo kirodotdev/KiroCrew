@@ -156,6 +156,11 @@ _GENERIC_ERROR_TEXT = "⚠️ Error — please try again"
 #: Sent in place of a part of a reply whose every send failed, so the later parts
 #: do not read as the whole reply.
 _LOST_PART_NOTICE = "Part of this reply may not have been delivered."
+#: The 429 wait a segment seal's edits and sends allow, against the client's 5 s
+#: default: a seal refused here loses that part of the answer, where a streaming
+#: edit only stutters. The Discord client holds a server-imposed wait to the same
+#: 30 s.
+_SEAL_MAX_RETRY_AFTER = 30.0
 
 
 def md_to_telegram_html_safe(text: str) -> str:
@@ -1155,6 +1160,7 @@ class TelegramRenderer(Renderer):
                         parse_mode="HTML",
                         reply_markup=keyboard,
                         retry_plain=False,
+                        max_retry_after=_SEAL_MAX_RETRY_AFTER,
                     )
                     if not ok:  # malformed HTML -> clean plaintext, never raw tags
                         ok = await self._client.edit_message(
@@ -1162,6 +1168,7 @@ class TelegramRenderer(Renderer):
                             self._stream_mid,
                             _strip_md(text),
                             reply_markup=keyboard,
+                            max_retry_after=_SEAL_MAX_RETRY_AFTER,
                         )
                     if ok:
                         self._tally_redactions(text)
@@ -1182,6 +1189,7 @@ class TelegramRenderer(Renderer):
                     retry_plain=False,
                     message_thread_id=self._thread_id,
                     reply_to_message_id=self._consume_reply_to(),
+                    max_retry_after=_SEAL_MAX_RETRY_AFTER,
                 )
                 if mid is None:
                     mid = await self._client.send_message(
@@ -1189,6 +1197,7 @@ class TelegramRenderer(Renderer):
                         _strip_md(text),
                         reply_markup=keyboard,
                         message_thread_id=self._thread_id,
+                        max_retry_after=_SEAL_MAX_RETRY_AFTER,
                     )
                 if mid is not None:
                     self._tally_redactions(text)
@@ -1415,12 +1424,19 @@ class TelegramRenderer(Renderer):
             mid = self._stream_mid
             self._stream_mid = None
             ok = await self._client.edit_message(
-                self._chat_id, mid, html_text, parse_mode="HTML", retry_plain=False
+                self._chat_id,
+                mid,
+                html_text,
+                parse_mode="HTML",
+                retry_plain=False,
+                max_retry_after=_SEAL_MAX_RETRY_AFTER,
             )
             if ok:
                 self._record_sent(chunk)
                 return True, None
-            if await self._client.edit_message(self._chat_id, mid, _strip_md(chunk)):
+            if await self._client.edit_message(
+                self._chat_id, mid, _strip_md(chunk), max_retry_after=_SEAL_MAX_RETRY_AFTER
+            ):
                 self._record_sent(chunk)
                 return True, None
             # The frame may still exist; the chunk goes out below it.
@@ -1431,10 +1447,14 @@ class TelegramRenderer(Renderer):
             parse_mode="HTML",
             retry_plain=False,
             message_thread_id=self._thread_id,
+            max_retry_after=_SEAL_MAX_RETRY_AFTER,
         )
         if mid2 is None:
             if await self._client.send_message(
-                self._chat_id, _strip_md(chunk), message_thread_id=self._thread_id
+                self._chat_id,
+                _strip_md(chunk),
+                message_thread_id=self._thread_id,
+                max_retry_after=_SEAL_MAX_RETRY_AFTER,
             ):
                 self._record_sent(chunk)
                 return True, stale_mid

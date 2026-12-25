@@ -19,6 +19,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -141,9 +142,8 @@ def acp_backend_stored_runs_kas() -> bool:
 
     Reads the documents (overlay winning) like :func:`acp_backend_stored_as_kiro`.
     Absent and ``""`` are no choice and take the product default; a stored JSON
-    ``null`` or any other value is not KAS. Read by ``ensure_kiro_cli_kas_verdict``,
-    so a process outside the gateway reads the data home's record of a kiro-cli
-    that refused its v3 engine before a config load that would run KAS.
+    ``null`` or any other value is not KAS. Nothing in
+    the selection reads it any more; kept for its callers.
     """
     from kiro_crew.acp_backends import ACP_BACKEND_KAS, DEFAULT_ACP_BACKEND
 
@@ -153,35 +153,17 @@ def acp_backend_stored_runs_kas() -> bool:
     return value == ACP_BACKEND_KAS
 
 
-def acp_backend_bundle_route() -> bool:
-    """Whether a SAVED ``agent.kas_bundle`` is ``true`` (the bundled KAS engine route).
-
-    Reads the documents (overlay winning) like :func:`acp_backend_stored_as_kiro`.
-    On the bundle route a Kiro CLI pick stays on kiro-cli: KAS there spawns Crew's
-    own bundled engine, which kiro-cli's own v3 support says nothing about, so the
-    gateway floor and the per-process probe both decline to promote the pick.
-    An absent key is ``False``, as the loader reads it: the build only
-    PREFERS the engine for an unset key (``acp.kas_build_default``), which leaves
-    a Kiro CLI pick where it was. A stored value that is not a bool reads ``False``
-    too, as the loader's ``_safe_bool`` does, so the two readers agree.
-    """
-    stored = _stored_agent_value("kas_bundle")
-    return stored if isinstance(stored, bool) else False
-
-
-def kas_bundle_declared() -> bool:
-    """Whether ``config.json`` or the overlay names ``agent.kas_bundle`` at all.
-
-    A saved value always wins over the build's preference
-    (``acp.kas_build_default``), so the route asks this before applying it.
-    """
-    return _agent_key_declared("kas_bundle")
-
-
-#: The ``agent`` keys whose absent value is resolved from the host or the build,
-#: not from the field default, so ``save()`` must leave them off disk while the
-#: operator has not declared them (see :func:`strip_undeclared_resolved_defaults`).
-_RESOLVED_DEFAULT_AGENT_KEYS = ("sandbox_allow_unsandboxed_exec", "kas_bundle")
+#: The ``agent`` keys ``save()`` must leave off disk while the operator has not
+#: declared them (see :func:`strip_undeclared_resolved_defaults`):
+#: ``sandbox_allow_unsandboxed_exec`` resolves from the host, the ignored
+#: ``agent.kas_bundle`` is never written by Kiro Crew, and an unset
+#: ``kas_api_key_sign_in`` is on by default (``auth.bridge.api_key_sign_in_setting``),
+#: which a written ``false`` would end.
+_RESOLVED_DEFAULT_AGENT_KEYS = (
+    "sandbox_allow_unsandboxed_exec",
+    "kas_bundle",
+    "kas_api_key_sign_in",
+)
 
 
 def strip_undeclared_resolved_defaults(document: dict) -> None:
@@ -261,6 +243,22 @@ def _stored_agent_value(key: str, section: str = "agent") -> object:
     return _ABSENT_AGENT_KEY
 
 
+def merged_raw_agent_section() -> dict:
+    """The raw ``agent`` section as the load merges it, before any field is canonicalized.
+
+    ``config.json``'s section with the ``config.local.json`` overlay deep-merged over it
+    by the load pipeline's own merge (``resolution._deep_merge``), so a partial overlay
+    keeps the base's nested keys exactly as the loaded config does. Values are as
+    written: a stored ``"kiro"`` is not yet mapped to KAS. An unreadable document
+    contributes nothing.
+    """
+    from kiro_crew.config.resolution import _deep_merge
+
+    base = _raw_agent_section(config_path()) or {}
+    overlay = _raw_agent_section(config_local_path()) or {}
+    return _deep_merge(base, overlay)
+
+
 def _agent_key_declared(key: str) -> bool:
     """Whether ``config.json`` or the ``config.local.json`` overlay names ``agent.<key>``."""
     return _stored_agent_value(key) is not _ABSENT_AGENT_KEY
@@ -276,7 +274,7 @@ def _lock_target(path: Path) -> Path:
     """
     try:
         return path.resolve() if path.is_symlink() else path
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: a link loop, before Python 3.13
         return path
 
 
@@ -302,10 +300,10 @@ class ConfigWriteRefused(ValueError):
 
     Raised by :func:`write_config_atomically` before any byte reaches disk, for
     content that must never be persisted: a provider key in plaintext under
-    ``agent.deepseek_env``, where the only admissible value is a
-    ``secret://<vault name>`` reference (``sections.deepseek_env_plaintext_keys``),
-    an ``aws.project_profiles`` entry the load would ignore, and an ``agent.env``
-    entry no agent process would receive (``sections.agent_env_write_refusals``).
+    ``agent.deepseek_env``, where only a ``secret://<vault name>`` reference is
+    admissible (``sections.deepseek_env_plaintext_keys``), an ``aws.project_profiles``
+    entry the load would ignore, an ``agent.env`` entry no agent process would receive
+    (``sections.agent_env_write_refusals``), and the loss of every Bot (``bot_loss``).
     The message names env-var KEYS only, never the value, so it is safe to print
     on a terminal and to log. A ``ValueError`` so the CLI's existing refusal shape
     applies, and so a caller cannot mistake it for the unreadable-file case
@@ -421,7 +419,7 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
         guidance=_sections.STRANDS_ENV_LITERAL_GUIDANCE,
     )
     _refuse_agent_env_entries(data, path)
-    # A plaintext key under ``agent.strands_providers[].key``: the rule of the env
+    # A plaintext key or header value under ``agent.strands_providers[]``: the rule of the env
     # maps above, on the list. Refused when this write introduces it or changes the
     # list while it stands; a list left exactly as found is named on the log only.
     # Inline: a new module-level name here would join the loader's frozen mirror.
@@ -435,16 +433,16 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
     names = ", ".join(repr(entry_id) for entry_id in ids)
     if _agent_key_on_disk(path, "strands_providers") == entries:
         logger.warning(
-            "config.json already holds a plain-text key in agent.strands_providers "
+            "config.json already holds a plain-text key or header value in agent.strands_providers "
             "entry %s; this write left the list as it found it, and a Strands session "
             "on that entry is refused while it stands.",
             names,
         )
         return
     raise ConfigWriteRefused(
-        f"agent.strands_providers entry {names} holds its key in plain text, so the "
-        "config write was refused. Save the key under Settings > Secrets, then set the "
-        "entry's key to 'secret://<vault name>'."
+        f"agent.strands_providers entry {names} holds its key or a header value in plain "
+        "text, so the config write was refused. Save the value under Settings > Secrets, "
+        "then set it to 'secret://<vault name>'."
     )
 
 
@@ -677,7 +675,13 @@ def _aws_project_profiles_on_disk(path: Path) -> object:
 
 
 def write_config_atomically(
-    path: Path, data: dict, *, fsync: bool = False, resolving_pending: bool = False
+    path: Path,
+    data: dict,
+    *,
+    fsync: bool = False,
+    resolving_pending: bool = False,
+    allow_bot_loss: bool = False,
+    prior: tuple[dict[str, str], set[str]] | None = None,  # ``bot_loss.Holdings``
 ) -> None:
     """Write a config dict to *path* atomically, PRESERVING its permissions.
 
@@ -730,6 +734,15 @@ def write_config_atomically(
     """
     _refuse_unpublishable(data, path)
     _refuse_aws_project_profiles(data, path)
+    is_config = loosening_provenance.leaf_for(path) == loosening_provenance.LEAF_CONFIG
+    if is_config and not (allow_bot_loss or resolving_pending):
+        from kiro_crew.config import bot_loss  # lazy: a process that only reads never loads it
+
+        # A direct write has no *prior*: it reads the file here, or is refused if it cannot.
+        before = prior or bot_loss.holdings(read_config_for_update(path))
+        if refusal := bot_loss.bot_loss_refusal(before, data):
+            loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
+            raise ConfigWriteRefused(refusal)
     # The name the caller asked for, before a symlinked config is resolved below: the
     # sandbox seals the NAME, so that is what the publication record is keyed by.
     name_as_given = path
@@ -968,14 +981,15 @@ def _held_lock_paths() -> dict[str, int]:
 
 
 @contextlib.contextmanager
-def try_config_write_lock(p: Path) -> Iterator[bool]:
+def try_config_write_lock(p: Path, *, follow_link: bool = True) -> Iterator[bool]:
     """Yield whether this thread may write *p*'s config now, never waiting.
 
     ``True`` inside a :func:`_config_write_lock` this thread already holds, or
     when the sidecar lock is free and taken for the block; ``False`` when another
     writer holds it (or it cannot be taken), and the caller skips its write.
+    *follow_link* is ``False`` for a file whose writer locks beside *p* itself.
     """
-    target = _lock_target(p)
+    target = _lock_target(p) if follow_link else p
     if str(target.parent / (target.name + ".lock")) in _held_lock_paths():
         yield True
         return
@@ -1001,6 +1015,7 @@ def update_config_locked(
     wait_for_lock: bool = True,
     after_write: Callable[[], None] | None = None,
     resolving_pending: bool = False,
+    allow_bot_loss: bool = False,
 ) -> dict:
     """Perform an atomic read-modify-write of a config file under an advisory lock.
 
@@ -1118,6 +1133,8 @@ def update_config_locked(
         True ONLY for the owner's Apply or Discard of a pending change
         (the Settings review routes). Every other caller leaves it
         False, and its save of a pending file raises :class:`PendingEditBlocksSave`.
+    allow_bot_loss : bool
+        True ONLY for ``config edit`` and the prune of uninstalled Bots (``config/bot_loss.py``).
 
     Returns
     -------
@@ -1130,9 +1147,8 @@ def update_config_locked(
         If the existing config is unreadable or malformed and
         ``on_corrupt="fail"``, or could not be read (an ``OSError``) under either.
     ConfigWriteRefused
-        If the mutated document carries content the publish floor never
-        persists (a plaintext value under ``agent.deepseek_env``). Raised
-        before any byte is written; the existing file is untouched.
+        If the mutated document holds a plaintext ``agent.deepseek_env`` value, or drops every
+        Bot or named store without *allow_bot_loss*. Raised before any byte is written.
         :class:`PendingEditBlocksSave`, a subclass, when *path* is a protected file
         with a change made outside Kiro Crew still pending: raised after *mutate*
         returns a document, before anything is written. A *mutate* that returns
@@ -1164,6 +1180,9 @@ def update_config_locked(
                 raise
             # on_corrupt="reset": treat as empty inside the same lock hold.
             unreadable, data = e, {}
+        from kiro_crew.config.bot_loss import holdings  # here, as in write_config_atomically
+
+        prior = None if allow_bot_loss else holdings(data)  # before *mutate* changes *data*
         result = mutate(data)
         if result is None:
             return data
@@ -1175,10 +1194,12 @@ def update_config_locked(
             _sections.drop_stale_shared_agents(result)
         if stamp_meta:
             result = stamp_config_meta(result)
+        write = partial(write_config_atomically, p, result, fsync=fsync, prior=prior)
+        write = partial(write, resolving_pending=resolving_pending, allow_bot_loss=allow_bot_loss)
         if unreadable is None:
-            write_config_atomically(p, result, fsync=fsync, resolving_pending=resolving_pending)
+            write()
         else:
-            _replace_keeping_unreadable(p, result, unreadable, fsync, resolving_pending)
+            _replace_keeping_unreadable(p, unreadable, write)
         # A same-size replacement can retain an indistinguishable fingerprint
         # on a coarse-timestamp filesystem. Clear eagerly before reporting the
         # write complete so the next load cannot serve the pre-write snapshot,
@@ -1191,10 +1212,8 @@ def update_config_locked(
         return result
 
 
-def _replace_keeping_unreadable(
-    p: Path, result: dict, error: ConfigReadError, fsync: bool, resolving_pending: bool
-) -> None:
-    """Write *result* over the unreadable *p*, keeping its bytes in ``<p>.unreadable``.
+def _replace_keeping_unreadable(p: Path, error: ConfigReadError, write: Callable) -> None:
+    """Call *write* to replace the unreadable *p*, keeping its bytes in ``<p>.unreadable``.
 
     ``.bak`` is the migration's copy of a valid file, so this copy takes its own
     name, and it is owner-only before any byte lands: the file can hold inline
@@ -1216,7 +1235,7 @@ def _replace_keeping_unreadable(
     except OSError as copy_error:
         raise error from copy_error
     try:
-        write_config_atomically(p, result, fsync=fsync, resolving_pending=resolving_pending)
+        write()
     except BaseException:
         with contextlib.suppress(OSError):
             staged.unlink()
@@ -1291,9 +1310,11 @@ def refresh_config_meta_stamp() -> bool:
     ``connections_ui`` launch strip is (``migration.connections_ui_strip_due``),
     whose proof is the same stamp. Nor while an
     auto-adopting superseded default is still due (``auto_adoptable``), for the
-    same reason: ``memory.index.mode``'s row reads the old stamp. A rewrite
-    logs one INFO line naming the version it replaced and the running one,
-    because the file keeps no record of the build it replaced.
+    same reason: ``memory.index.mode``'s row reads the old stamp. Nor while the
+    plain-session template carry is (``migration.star_default_template_due_on``),
+    which reads it too. A rewrite logs one INFO line naming the version it
+    replaced and the running one, because the file keeps no record of the build
+    it replaced.
 
     The read-modify-write goes through :func:`update_config_locked` — the
     required path for new ``config.json`` mutations — so the refresh holds
@@ -1350,6 +1371,10 @@ def refresh_config_meta_stamp() -> bool:
         # unreadable ledger counts as empty here, so the proof is kept.
         if auto_adoptable(data, adopted=adopted_superseded_if_readable() or {}):
             return None
+        # The same hold for the plain-session template carry, whose proof is the
+        # same stamp.
+        if _migration.star_default_template_due_on(data) is not None:
+            return None
         wrote, replaced = True, stored
         return data  # update_config_locked stamps the meta block itself
 
@@ -1384,6 +1409,7 @@ def _config_fingerprint() -> tuple:
     on a coarse-timestamp filesystem an Incognito→Temporary replacement can
     otherwise keep the same mtime and size, making another process's cache look
     current. A missing file contributes a sentinel so create/delete also busts.
+    A dangling symlink contributes its own identity so it differs from a missing file.
     """
     sig: list = []
     for p in (config_path(), config_local_path()):
@@ -1401,7 +1427,14 @@ def _config_fingerprint() -> tuple:
                 )
             )
         except OSError:
-            sig.append((str(p), None))
+            try:
+                lst = p.lstat()
+            except OSError:
+                sig.append((str(p), None))
+            else:
+                sig.append(
+                    (str(p), "link", lst.st_dev, lst.st_ino, lst.st_ctime_ns, lst.st_mtime_ns)
+                )
     return tuple(sig)
 
 
@@ -1521,6 +1554,9 @@ _SIDECAR_BASE_SHADOW = "base_shadow"
 #: unparseable. A cache hit carries it forward so :meth:`KiroCrewConfig.save` can
 #: refuse to publish a snapshot built without the base file.
 _SIDECAR_BASE_UNREADABLE = "base_unreadable"
+
+#: Whether that load read ``config.json`` at all, or only ``config.local.json``.
+_SIDECAR_BASE_READ = "base_read"
 
 #: Whether the load that filled this cache entry found ``config.local.json`` present
 #: but unparseable, carried forward the same way for ``_overlay_unreadable``.

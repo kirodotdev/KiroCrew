@@ -12,11 +12,12 @@ import { i18nT } from '../../i18n/t'
 import { useComputerUseSetupAction, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
 import {
   GRANT_ANSWER_KEY,
-  blockedKey,
   canAskForGrant,
   canRequestGrant,
   checkFailedKey,
   grantAnswerFailed,
+  grantStep,
+  holderName,
   isHolderKind,
   macosCheckPassed,
   openSystemSettings,
@@ -28,9 +29,11 @@ import {
   readinessFor,
   requestGrant,
   retriesCheck,
+  namesRetiredDriver,
   runsDesktopCheck,
   sessionKindKey,
   STEP_ACTION_LABEL,
+  type AskableGrant,
   type GrantAnswer,
   type HolderKind,
   type PermissionStep,
@@ -121,38 +124,52 @@ function ResponsibleLine({ responsible, step }: { responsible: ComputerUseRespon
  *  read per window, which the card and the dialog share. */
 const GRANT_ASKABLE_QK = ['computer-use-grant-askable']
 
-/** Ask macOS for Accessibility through the desktop app, for one button's click
- *  handler: the answer to show, whether the ask is still out, and whether the
- *  button is `offered`: only where a click can ask, so never on a gateway the
- *  desktop app did not start, and never before that is known. `onAsked` runs when
- *  the person is now in macOS's request or System Settings. */
-export function useAccessibilityAsk(onAsked?: () => void): { asking: boolean; answer: GrantAnswer | null; offered: boolean; ask: () => void } {
+/** Ask macOS for `grant` through the desktop app, for one button's click
+ *  handler: the answer to show and whether the ask is still out. `onAsked` runs
+ *  when the person is now in macOS's request or System Settings: after an ask,
+ *  now or earlier in the app's run, the app opens the grant's pane. */
+export function useGrantRequest(grant: AskableGrant, onAsked?: (answer: GrantAnswer) => void): { asking: boolean; answer: GrantAnswer | null; ask: () => void } {
   const [answer, setAnswer] = useState<GrantAnswer | null>(null)
   const [asking, setAsking] = useState(false)
-  const askable = useQuery({ queryKey: GRANT_ASKABLE_QK, queryFn: canAskForGrant, enabled: canRequestGrant(), retry: false })
   // Only from a click: the desktop app refuses a call no real click came just before.
   const ask = () => {
     setAsking(true)
-    void requestGrant('accessibility').then(next => {
+    void requestGrant(grant).then(next => {
       setAsking(false)
       setAnswer(next)
-      if (next === 'asked' || next === 'already_granted') onAsked?.()
+      if (next === 'asked' || next === 'already_asked' || next === 'already_granted') onAsked?.(next)
     })
   }
+  return { asking, answer, ask }
+}
+
+/** Ask macOS for Accessibility through the desktop app (`useGrantRequest`), and
+ *  whether the button is `offered`: only where a click can ask, so never on a
+ *  gateway the desktop app did not start, and never before that is known. */
+export function useAccessibilityAsk(onAsked?: () => void): { asking: boolean; answer: GrantAnswer | null; offered: boolean; ask: () => void } {
+  const { asking, answer, ask } = useGrantRequest('accessibility', onAsked && (() => onAsked()))
+  const askable = useQuery({ queryKey: GRANT_ASKABLE_QK, queryFn: canAskForGrant, enabled: canRequestGrant(), retry: false })
   // After any answer but no_click, no later click can have macOS ask: it asks once
   // per run, not for a grant already on, and never for an app that cannot ask.
   return { asking, answer, offered: askable.data === true && (answer === null || answer === 'no_click'), ask }
 }
 
-/** The desktop app's answer to Ask macOS for Accessibility, on the card and in the
- *  dialog: a refused or failed ask through `ErrorNotice`, any other answer as
- *  status. `handoff` is the host's decision, as for its other notices. */
-export function GrantAnswerLine({ answer, handoff, testId, className = '' }: { answer: GrantAnswer; handoff: boolean; testId: string; className?: string }) {
-  const text = i18nT(GRANT_ANSWER_KEY[answer], { button: i18nT('pages.settings.computerUseSetup.ask_accessibility') })
+/** The desktop app's answer to an ask, on the card and in the dialog: a refused
+ *  or failed ask through `ErrorNotice`, its hand-off in the neutral link colour
+ *  so it does not read as part of the error, any other answer as status.
+ *  `not_owner` names `holder`, the app macOS holds responsible (`holderName` of
+ *  the gateway's `permissions.responsible`), when the host has it, and says "the
+ *  app that started" Kiro Crew otherwise. `button` is the label of the button
+ *  that asked, which `no_click` names. `handoff` is the host's decision, as for
+ *  its other notices. */
+export function GrantAnswerLine({ answer, handoff, testId, className = '', button, holder = '' }: { answer: GrantAnswer; handoff: boolean; testId: string; className?: string; button?: string; holder?: string }) {
+  const text = answer === 'not_owner' && holder
+    ? i18nT('pages.settings.computerUseSetup.grant_not_owner_named', { app: holder })
+    : i18nT(GRANT_ANSWER_KEY[answer], { button: button ?? i18nT('pages.settings.computerUseSetup.ask_accessibility') })
   if (grantAnswerFailed(answer)) {
     return (
       <div className={className} data-testid={testId} data-answer={answer}>
-        <ErrorNotice variant="inline" askAgent={handoff} message={text} />
+        <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" message={text} />
       </div>
     )
   }
@@ -173,11 +190,10 @@ function permVariant(value: string): 'ok' | 'warn' | 'muted' {
   return value === 'missing' ? 'warn' : 'muted'
 }
 
+/** The built-in driver, or none for a document that names no driver (a status read
+ *  that failed). */
 function driverLabel(doc: ComputerUseSetupDoc): string {
-  if (doc.driver.kind === 'native') return i18nT('pages.settings.computerUseSetup.driver_builtin')
-  if (!doc.driver.installed) return i18nT('pages.settings.computerUseSetup.driver_not_installed')
-  if (!doc.driver.healthy) return i18nT('pages.settings.computerUseSetup.driver_not_responding')
-  return i18nT('pages.settings.computerUseSetup.driver_installed', { version: doc.driver.version || '?' })
+  return i18nT(doc.driver.kind === 'native' ? 'pages.settings.computerUseSetup.driver_builtin' : 'pages.settings.computerUseSetup.driver_not_installed')
 }
 
 function Row({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
@@ -281,7 +297,7 @@ export function ComputerUseSetupStatus({
   /** The page is locked by policy: no setup step can help, so no primary button. */
   locked?: boolean
   /** `summary`: the status row, the problem and the one primary button, for
-   *  the panel's main card. `details`: the rows, Restart driver / Run check and
+   *  the panel's main card. `details`: the rows, Run check and
    *  the diagnostics, for More. `all` (default): both, in their own section. */
   part?: 'all' | 'summary' | 'details'
   /** No hand-off by default: the full panel mounts this card beside its unsaved
@@ -330,10 +346,8 @@ export function ComputerUseSetupStatus({
   const details = part !== 'summary'
 
   const readiness = readinessFor(doc, permissions)
-  const blockedTextKey = blockedKey(doc)
-  const blocked = blockedTextKey ? i18nT(blockedTextKey, { how: doc.blocked ?? '' }) : null
   const checkFailedTextKey = checkFailedKey(doc)
-  const problem = problemText(doc, blocked, checkFailedTextKey ? i18nT(checkFailedTextKey) : null)
+  const problem = problemText(doc, checkFailedTextKey ? i18nT(checkFailedTextKey) : null)
   const macos = doc.platform === 'macos'
   // A passed check is Ready whatever the probe reads, so the card shows no grant row
   // then: Ready is the one status.
@@ -352,7 +366,6 @@ export function ComputerUseSetupStatus({
       : readiness === 'needs_setup' || readiness === 'attention' || readiness === 'needs_permission'
         ? 'pages.settings.computerUseSetup.continue_setup'
         : null
-  const canRestart = doc.driver.installed && doc.driver.kind === 'upstream' && doc.state !== 'disabled'
   // Run check exercises the driver's desktop check, where that driver has one: once
   // setup is ready, or after a check that did not pass. Read from the document alone,
   // so no grant reading, advisory as it is, can hide it.
@@ -374,6 +387,13 @@ export function ComputerUseSetupStatus({
   // Run check sits with the card's other actions, and a step that asks for a restart
   // offers Close alone, so it gets no grant button here.
   const grantStepHere = missingPane ? permissionStep(missingPane, permissions.responsible, askOffered) : null
+  // Under a Needs permission badge, the grant it waits on and the app to turn it on
+  // for: the dialog's heading for that step. Where the rows show too, that heading
+  // already sits under the grant's own row.
+  const badgeGrant = readiness === 'needs_permission' && !details ? grantStep(doc, permissions) : null
+  const badgeLine = badgeGrant === 'accessibility' || badgeGrant === 'screen_recording'
+    ? permissionStep(badgeGrant, permissions.responsible, false).title
+    : null
   const grantActions = grantStepHere ? [grantStepHere.primary, grantStepHere.secondary].filter(a => a === 'ask' || a === 'open_settings') : []
   const grantHelp = missingPane && grantStepHere ? (
     <motion.div layoutId={grantHelpLayoutId} data-testid="cu-status-grant-help" data-pane={missingPane} data-need={grantStepHere.need}>
@@ -403,7 +423,7 @@ export function ComputerUseSetupStatus({
       )}
       {/* No hand-off unless `handoff`: More, where this row shows, holds the limit drafts. */}
       {grantStepHere.line === 'grant_answer' && grantAnswer && (
-        <GrantAnswerLine answer={grantAnswer} handoff={handoff} testId="cu-status-grant-answer" className="pb-1 text-[12px]" />
+        <GrantAnswerLine answer={grantAnswer} handoff={handoff} holder={holderName(permissions.responsible)} testId="cu-status-grant-answer" className="pb-1 text-[12px]" />
       )}
     </motion.div>
   ) : null
@@ -416,14 +436,17 @@ export function ComputerUseSetupStatus({
           <Row label={i18nT('pages.settings.computerUseSetup.row_status')}>
             <Badge variant={READINESS_VARIANT[readiness]}>{i18nT(READINESS_KEY[readiness])}</Badge>
           </Row>
+          {badgeLine && (
+            <p className="m-0 pb-1 text-right text-[12px] text-muted" data-testid="cu-status-badge-grant">
+              {i18nT(badgeLine.key, badgeLine.vars)}
+            </p>
+          )}
           <PrivateDesktopRow doc={doc} locked={locked} handoff={handoff} onOpenSetup={onOpenSetup} />
-          {problem ? (
+          {problem && (
             <div className="pt-1" data-testid="cu-status-problem">
               <ErrorNotice variant="inline" askAgent={handoff} message={problem} />
             </div>
-          ) : blocked ? (
-            <ErrorNotice variant="inline" impact="minor" askAgent={handoff} className="pt-1" testId="cu-status-blocked" message={blocked} />
-          ) : null}
+          )}
               <div className="flex flex-wrap items-center gap-2 pt-2">
             {primaryKey && (
               <Btn primary onClick={onOpenSetup} data-testid="cu-open-setup">
@@ -438,9 +461,11 @@ export function ComputerUseSetupStatus({
           <Row label={i18nT('pages.settings.computerUseSetup.row_os')}>
             {i18nT(readiness === 'unavailable' ? 'pages.settings.computerUseSetup.os_unsupported' : 'pages.settings.computerUseSetup.os_supported')}
           </Row>
-          <Row label={i18nT('pages.settings.computerUseSetup.row_driver')} testId="cu-status-driver">
-            {driverLabel(doc)}
-          </Row>
+          {!namesRetiredDriver(doc) && (
+            <Row label={i18nT('pages.settings.computerUseSetup.row_driver')} testId="cu-status-driver">
+              {driverLabel(doc)}
+            </Row>
+          )}
           {grantRows && (
             <>
               <Row label={i18nT('pages.settings.computerUseSetup.row_accessibility')} testId="cu-status-accessibility">
@@ -463,18 +488,13 @@ export function ComputerUseSetupStatus({
             </Row>
           )}
               <div className="flex flex-wrap items-center gap-2 pt-2">
-            {canRestart && (
-              <Btn onClick={() => actionMut.mutate('restart_driver')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'restart_driver'}>
-                {i18nT('pages.settings.computerUseSetup.restart_action')}
-              </Btn>
-            )}
             {canVerify && (
               <Btn onClick={() => actionMut.mutate('verify')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'verify'}>
                 {i18nT('pages.settings.computerUseSetup.verify_action')}
               </Btn>
             )}
               </div>
-              {/* Restart driver and Run check are this instance's mutation, so its failure shows here. */}
+              {/* Run check is this instance's mutation, so its failure shows here. */}
               <ErrorNotice variant="inline" askAgent={handoff} message={actionMut.isError ? i18nT('pages.settings.computerUseSetup.action_failed') : null} />
           <details className="pt-2 text-[12px] text-muted" data-testid="cu-status-diagnostics">
             <summary className="cursor-pointer select-none text-[13px] text-text">{i18nT('pages.settings.computerUseSetup.diagnostics_title')}</summary>
@@ -485,7 +505,7 @@ export function ComputerUseSetupStatus({
               <dt>{i18nT('pages.settings.computerUseSetup.diag_platform')}</dt>
               <dd className="m-0 font-mono" translate="no">{doc.platform}</dd>
               <dt>{i18nT('pages.settings.computerUseSetup.row_driver')}</dt>
-              <dd className="m-0 font-mono" translate="no">{[doc.driver.kind, doc.driver.version].filter(Boolean).join(' ')}</dd>
+              <dd className="m-0 font-mono" translate="no">{doc.driver.kind}</dd>
               <dt>{i18nT('pages.settings.computerUseSetup.row_session')}</dt>
               <dd className="m-0 font-mono" translate="no">{[doc.session.kind, doc.session.detail].filter(Boolean).join(': ')}</dd>
               {/* The backend's own reason, as the agent and the CLI read it, where a notice says the step instead. */}

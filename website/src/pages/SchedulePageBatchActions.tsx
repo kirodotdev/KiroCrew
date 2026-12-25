@@ -52,10 +52,12 @@ export function useScheduleBatchActions({
       if (action === 'run') closeRunConfirm()
       return
     }
+    // A job gone from the store answers the enable route 200 `{ok: false}`: a failure with no reason.
+    const toggle = (id: string, on: boolean) => api.toggleCron(id, on).then(r => { if (r?.ok === false) throw new Error(); return r })
     const call = (id: string) => {
       switch (action) {
-        case 'pause': return api.toggleCron(id, false)
-        case 'resume': return api.toggleCron(id, true)
+        case 'pause': return toggle(id, false)
+        case 'resume': return toggle(id, true)
         case 'strict_on': return api.updateCron(id, { strict_schedule: true })
         case 'strict_off': return api.updateCron(id, { strict_schedule: false })
         case 'run': return api.runCron(id)

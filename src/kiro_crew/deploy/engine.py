@@ -33,7 +33,16 @@ from typing import Any, NamedTuple, Optional
 
 from kiro_crew.name_grant_tables import _COMSPEC_SCRIPT_EXTENSIONS
 from kiro_crew.platform_compat import IS_WINDOWS, trusted_system_bin
-from kiro_crew.sandbox import cgroup_scope_argv, run_limited, without_python_env, wrap_argv
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    launch_refused_pipe,
+    published_config_files,
+    refused_by_config_save,
+    run_limited,
+    scrub_agent_denied_env,
+    without_python_env,
+    wrap_argv,
+)
 from kiro_crew.shell_quoting import WindowsCommandLine, windows_batch_command_line
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -408,6 +417,23 @@ def aws_tool_left_off(name: str, path: str | None = None) -> AwsToolLeftOff | No
     return None
 
 
+def untrusted_aws_bin_dirs() -> frozenset[str]:
+    """The :func:`_aws_bin_dirs` a child's ``PATH`` must not carry, as ``normcase(normpath)``.
+
+    A dir is in it unless the last trust check approved it and no tool in it is refused:
+    the dirs :func:`tool_spawn_env` leaves off. A ``PATH`` built from another source (the
+    owner's login folders, ``cloud/owner_login_path.py``) drops these too, so it cannot put
+    back what the check refused. Touches no filesystem.
+    """
+    refused = {directory for _name, directory in _REFUSED_AWS_BIN_DIRS.copy()}
+    trusted = {original for original, _canonical in _TRUSTED_AWS_BIN_DIRS}
+    return frozenset(
+        os.path.normcase(os.path.normpath(d))
+        for d in _aws_bin_dirs()
+        if d and (d in refused or d not in trusted)
+    )
+
+
 def path_without_aws_bin_dirs() -> str:
     """This process's PATH without the :func:`_aws_bin_dirs` entries: the PATH of a
     gateway started without them."""
@@ -647,8 +673,36 @@ def run_aws(
     inherited -- so the CLI and any ``credential_process`` it spawns get no
     inherited handle, and the dedicated descriptor is the only way a body reaches
     the child.
+
+    On Linux a call whose launch another process's config save refused under the
+    sandbox pin (``kirocrew config set`` in a terminal) runs once more, with its own
+    pass and pin. Nothing ran in the refused one. A second refusal, or a launch a
+    signal ended, is the answer.
     """
     argv = _aws(args, profile)
+    proc, refused = _run_aws_once(argv, timeout, extra_visible_dirs, extra_private_dirs, stdin_fd)
+    if refused:
+        logger.info(
+            "aws call's launch was refused by a config save under its sandbox pin; "
+            "running it once more"
+        )
+        proc, _ = _run_aws_once(argv, timeout, extra_visible_dirs, extra_private_dirs, stdin_fd)
+    return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+
+def _run_aws_once(
+    argv: list[str],
+    timeout: int,
+    extra_visible_dirs: tuple[str, ...],
+    extra_private_dirs: tuple[str, ...],
+    stdin_fd: int | None,
+) -> tuple[subprocess.CompletedProcess[str], bool]:
+    """One sandboxed run of *argv* for :func:`run_aws`, and whether to run it again.
+
+    The flag is ``sandbox.refused_by_config_save``'s answer for a launch that exited
+    above 0: one a signal ended is never run again.
+    """
+    seen = published_config_files()
     sandboxed, cleanup = wrap_argv(
         argv,
         mode="standard",
@@ -664,7 +718,12 @@ def run_aws(
     # other call gets ``DEVNULL``, so no inherited handle is exposed to the CLI or to
     # anything it spawns.
     stdin_arg: Any = subprocess.DEVNULL if stdin_fd is None else stdin_fd
+    # The standard tier's launcher keeps the gateway-owned credentials: drop them here.
+    env = scrub_agent_denied_env(without_python_env(aws_spawn_env(argv[0])))
+    mark: int | None = None
+    fds: tuple[int, ...] = ()
     try:
+        mark, fds = launch_refused_pipe(env, cleanup)
         proc = run_limited(  # noqa: S603 — fixed argv, sandbox-wrapped (aws_spawn_command)
             aws_spawn_command(sandboxed),
             capture_output=True,
@@ -688,15 +747,21 @@ def run_aws(
             # ``AWS_SESSION*`` from this env in every mode. aws-cli v1 is Python:
             # the gateway's PYTHONPATH/PYTHONHOME would make it import the
             # gateway's packages instead.
-            env=without_python_env(aws_spawn_env(argv[0])),
+            env=env,
+            pass_fds=fds,
         )
+        refused = proc.returncode > 0 and refused_by_config_save(proc.stderr or "", seen, mark)
     finally:
+        for fd in fds:
+            os.close(fd)
+        if mark is not None:
+            os.close(mark)
         if cleanup:
             try:
                 os.unlink(cleanup)
             except OSError:
                 pass
-    return proc.returncode, proc.stdout or "", proc.stderr or ""
+    return proc, refused
 
 
 def map_access_denied(stderr: str) -> Optional[str]:

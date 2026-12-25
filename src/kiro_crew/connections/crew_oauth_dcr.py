@@ -12,8 +12,10 @@ operator's client and fixed endpoints. A DCR card has neither, so at sign-in:
   redirects, size-bounded (:mod:`kiro_crew.mcp_oauth_discovery`).
 * :func:`prepare` registers Crew's own client once per card and keeps it in the
   vault (``CONNECTIONS_<SLUG>_OAUTH_CLIENT``). It registers again when the stored
-  client's redirect or issuer differs, its secret has expired, or after the token
-  endpoint answered ``invalid_client`` (:func:`forget_client`).
+  client's redirect or issuer differs, its secret has expired, its entry does not
+  decrypt (a vault key that opens no entry raises instead), after the token
+  endpoint answered ``invalid_client`` (:func:`forget_client`), or when the last
+  sign-in opened with it never got an answer on its callback (:func:`sign_in_opened`).
 * every authorize, token and refresh call carries ``resource`` (RFC 8707); the
   client authenticates the way the AS metadata allows (``none`` first, else
   Basic, else form post); ``offline_access`` is asked for when the AS lists it;
@@ -93,6 +95,27 @@ def redirect_uri() -> str:
     return f"http://127.0.0.1:{DCR_CALLBACK_PORT}{CALLBACK_PATH}"
 
 
+#: Per key, the stored Crew-registered client whose sign-in got no answer on its
+#: callback yet. A server that refuses a client's redirect shows its own error
+#: page and never calls back, so from here such a client is one whose sign-in got
+#: no answer; the next sign-in registers a new one instead of reusing it. One id
+#: per key, so it is bounded by the servers that sign in.
+#: shortcut: kept in memory, so after a gateway restart the stored client is tried
+#: once more before it is replaced; persist it if that one extra try matters.
+_unanswered: dict[str, str] = {}
+
+
+def sign_in_opened(slug: str, client_id: str) -> None:
+    """Record that *slug*'s stored client *client_id* showed its sign-in link."""
+    _unanswered[slug] = client_id
+
+
+def sign_in_answered(slug: str, client_id: str) -> None:
+    """*slug*'s callback got an answer for *client_id*: the server takes its redirect."""
+    if _unanswered.get(slug) == client_id:
+        del _unanswered[slug]
+
+
 def client_entry_name(slug: str) -> str:
     """The vault entry holding *slug*'s registered client."""
     return f"CONNECTIONS_{slug.upper().replace('-', '_')}_OAUTH_CLIENT"
@@ -144,7 +167,20 @@ class ClientStore:
         self._vault = vault
 
     def read(self, slug: str) -> tuple[Client | None, str | None]:
-        held = self._vault.get_with_revision(client_entry_name(slug))
+        from cryptography.exceptions import InvalidTag
+
+        name = client_entry_name(slug)
+        try:
+            held = self._vault.get_with_revision(name)
+        except (InvalidTag, ValueError):
+            # This one entry does not open (another key's, or malformed): no client,
+            # and its own revision, so commit() replaces exactly that entry. A vault
+            # key that opens no entry at all raises here instead. The revision is
+            # taken before the check, so an entry another writer stored in between
+            # opens, gets no revision, and commit() leaves it alone.
+            revisions = {row["name"]: row["revision"] for row in self._vault.list_items()}
+            unreadable = self._vault.get_items_readable([name])[1]
+            return None, revisions.get(name) if name in unreadable else None
         if held is None:
             return None, None
         return Client.from_json(held[0].reveal()), held[1]
@@ -165,6 +201,9 @@ class Plan:
     # True when ``client`` is Crew's own DCR registration (stored or just made),
     # False for an owner-supplied ``clientId``.
     registered: bool = False
+    # True when ``client`` is a new registration that is not stored yet: it is
+    # written with the pair its code swap returns (:func:`keep_client`).
+    staged: bool = False
 
 
 # --- HTTP: every call vetted and pinned --------------------------------------
@@ -478,22 +517,48 @@ async def _reuse_or_register(
     *stage* (an owner-added server) stores nothing: the caller writes the client
     together with the pair its code swap returns (:func:`keep_client`), so a
     refused or abandoned sign-in leaves the working client and pair in place.
+    A client registered because the stored one went unanswered is staged the
+    same way for a card, so the pair that client issued keeps working until
+    the new sign-in succeeds.
     """
     async with _refresh_locks.setdefault(slug, asyncio.Lock()):
         held, revision = await asyncio.to_thread(store.read, slug)
-        if held is not None and held.usable(issuer, time.time(), redirect):
-            client = replace(held, **endpoints)
+        mark = _unanswered.get(slug)
+        if mark is not None and (held is None or held.client_id != mark):
+            # The marked client was replaced or removed since: the mark is spent.
+            del _unanswered[slug]
+        unanswered = held is not None and held.client_id == mark
+        if unanswered:
+            logger.info(
+                "Crew OAuth for %s: registering again: the last sign-in with the stored"
+                " client got no answer",
+                slug,
+            )
+        usable = held if held is not None and held.usable(issuer, time.time(), redirect) else None
+
+        async def _reuse(stored: Client) -> Plan:
+            client = replace(stored, **endpoints)
             if (
                 not stage
-                and client != held
+                and client != stored
                 and await asyncio.to_thread(store.commit, slug, client, revision) is None
             ):
                 raise CrewOAuthError("client_raced")
             return Plan(client, scope, registered=True)
-        client = Client(**await _register(provider, doc, scope, redirect), **endpoints)
-        if stage:
+
+        if usable is not None and not unanswered:
+            return await _reuse(usable)
+        try:
+            client = Client(**await _register(provider, doc, scope, redirect), **endpoints)
+        except CrewOAuthError:
+            if usable is None:
+                raise
+            # The server took no new registration: the stored client may still sign in.
+            logger.info("Crew OAuth for %s: registration refused, reusing the stored client", slug)
+            return await _reuse(usable)
+        if stage or unanswered:
             _audit("connections_crew_oauth_register", "staged", slug)
-            return Plan(client, scope, registered=True)
+            return Plan(client, scope, registered=True, staged=True)
         if await asyncio.to_thread(store.commit, slug, client, revision) is None:
             raise CrewOAuthError("client_raced")
         if held is not None or revision is not None:
@@ -624,6 +689,8 @@ def keep_client(key: str, client: Client, tokens: Any, vault: Any | None = None)
     vault.set_many_sync(
         {client_entry_name(key): client.to_json(), token_entry_name(key): tokens.to_json()}
     )
+    # The client that went unanswered is replaced: its mark is spent.
+    _unanswered.pop(key, None)
 
 
 def _secret_method(doc: dict[str, Any]) -> str:

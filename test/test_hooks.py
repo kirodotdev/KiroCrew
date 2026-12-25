@@ -653,6 +653,7 @@ class TestHookGateKwargs:
         "spec_write_allowlist": "spec_write_allowlist",
         "spec_write_cwd": "spec_write_cwd",
         "session_cwd": "session_cwd",
+        "scratch_binding": "scratch_binding",
         "spec_denied_grant": "spec_denied_grant",
         "spec_unjudged_denies": "spec_unjudged_denies",
         "spec_shell_readonly": "spec_shell_readonly",
@@ -703,6 +704,7 @@ class TestHookGateKwargs:
             spec_write_allowlist=("/w/out",),
             spec_write_cwd="/w",
             session_cwd="/w",
+            scratch_binding="/s/a1",
             spec_denied_grant=_denied_grant(),
             spec_unjudged_denies=("rm .*(a|b)",),
             spec_shell_readonly=True,
@@ -734,6 +736,7 @@ class TestHookGateKwargs:
             "spec_write_allowlist": ("/w/out",),
             "spec_write_cwd": "/w",
             "session_cwd": "/w",
+            "scratch_binding": "/s/a1",
             "spec_denied_grant": _denied_grant(),
             "spec_unjudged_denies": ("rm .*(a|b)",),
             "spec_shell_readonly": True,
@@ -781,6 +784,7 @@ class TestHookGateKwargs:
             "spec_write_allowlist": None,
             "spec_write_cwd": "",
             "session_cwd": "",
+            "scratch_binding": "",
             "spec_denied_grant": None,
             "spec_unjudged_denies": (),
             "spec_shell_readonly": False,
@@ -897,6 +901,7 @@ class TestHookGateKwargs:
         probe.spec_write_allowlist = ("<spec_write_allowlist>",)
         probe.spec_write_cwd = "<spec_write_cwd>"
         probe.session_cwd = "<session_cwd>"
+        probe.scratch_binding = "<scratch_binding>"
         probe.spec_denied_grant = _denied_grant()
         probe.spec_unjudged_denies = ("<spec_unjudged_denies>",)
         probe.spec_shell_readonly = True
@@ -1044,12 +1049,6 @@ class TestHookGateKwargs:
         ("tool_permission.py", "policy.gate"),
     }
     ALLOWED_OVERRIDES = {
-        # Provider-agnostic readings of a stream that may not be an AcpEvent.
-        "apps/builtins/auto_improvement/spine/agent_runner_gate.py": {
-            "tool_kind",
-            "command",
-            "is_shell",
-        },
         # The KAS executeHook path gates a STORED hook's command, not a tool-call
         # event: there is no event, and the command is the operator's own text.
         "acp/kas_wire.py": {
@@ -1144,7 +1143,7 @@ class TestHookGateKwargs:
     def test_a_typed_consultation_must_be_built_by_from_event(self):
         """The scan sees the typed form and holds it to the one extraction and to
         the pinned overrides, exactly as it holds an ``on_tool_call`` site."""
-        pinned = "apps/builtins/auto_improvement/spine/agent_runner_gate.py"
+        pinned = "acp/kas_wire.py"
         cases = [
             ("x.py", "a = self.hooks.judge(ToolCall.from_event(event), session_key=k)", None),
             ("x.py", "a = gate.judge(hooks.ToolCall.from_event(event, resolved_agent=r))", None),
@@ -1220,7 +1219,7 @@ class TestHookGateKwargs:
         outside that span spells none of the event-derived kwargs by hand — so
         the next enforcement field is threaded in the helper once, and a site
         cannot quietly drop a signal again. The informational Slack tool_call
-        site and the auto-improvement runner's three overrides are the pinned
+        site and the KAS executeHook path's three overrides are the pinned
         exceptions; anything else is an offender."""
         from pathlib import Path
 
@@ -1286,7 +1285,6 @@ class TestHookGateKwargs:
             "task_executor.py",
             "task_planner.py",
             "telegram/dispatch/turn_engine.py",
-            "apps/builtins/auto_improvement/spine/agent_runner_gate.py",
         }, sorted(helper_sites)
         # Every pinned exception still exists; a deleted site must leave the
         # table too, or the table drifts into fiction.

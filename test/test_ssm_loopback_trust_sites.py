@@ -101,7 +101,14 @@ PREDICATE_SITES = {
     # has marked what it admits, so the predicate refuses an SSM request here. The
     # router that serves the recorded port still refuses by listener first.
     "apps/pane_ports.py": 1,
+    # ``pod_open`` hands out a pod link on this machine's loopback only to a browser on
+    # it (``host_pods_sdk.browser_here``): it runs inside token auth, after the SSM gate
+    # has marked what it admits, so the predicate refuses an SSM request here.
+    "apps/host_pods_sdk.py": 1,
     "dashboard/file_api/desktop.py": 1,
+    # A Bot's chat app tokens are written from the gateway's own machine only, as
+    # every channel settings save is; runs inside token auth.
+    "dashboard/handlers/bot_channels.py": 1,
     "dashboard/handlers/core.py": 2,
     "dashboard/handlers/external_terminal.py": 1,
     "dashboard/handlers/knowledge_sources.py": 1,
@@ -113,6 +120,9 @@ PREDICATE_SITES = {
     # Local authorization's four routes: token auth admits an SSM request and sets
     # its mark before the method-scoped bypass these routes pass through.
     "dashboard/routes/local_authorization.py": 1,
+    # The embed page's routes: an SSM request reaches these handlers with the SSM
+    # gate's mark set, so the predicate refuses it here.
+    "dashboard/crew_api_embed.py": 1,
     "dashboard/crew_api_auth.py": 2,
     "dashboard/messaging_api/discord_settings.py": 2,
     "dashboard/messaging_api/feishu_settings.py": 3,

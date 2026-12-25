@@ -1,7 +1,8 @@
 """``/api/computer-use/desktop-agent``: the owner's desktop agent panel, on macOS.
 
 The desktop agent is a chat the owner starts from a small panel over the app they are
-using. The panel reads and moves its state through seven routes:
+using. The panel reads and moves its state through eight routes, and the macOS app's
+permission guide reads one more:
 
 * ``GET  /api/computer-use/desktop-agent`` (``desktop_agent.read``): the ``State``;
 * ``POST .../summon`` (``desktop_agent.summon``): read the frontmost app that is not
@@ -18,12 +19,30 @@ using. The panel reads and moves its state through seven routes:
   through the slot stop path;
 * ``POST .../panel-input`` (``desktop_agent.panel_input``): a click or key down on the
   panel, so the hold's takeover check does not read it as the person taking the
-  target app back. It takes no body and answers ``{"ok": true}``.
+  target app back. It takes no body and answers ``{"ok": true}``;
+* ``POST .../addressed`` (``desktop_agent.addressed``): whether an utterance the
+  hands-free voice session heard was meant for the agent, when the panel's own rules
+  leave it open. The body is ``{"text", "last_line", "spoke_recently"}`` and the
+  answer is ``{"answer": "act" | "reply" | "none"}``
+  (:mod:`kiro_crew.computer_use.desktop_agent.addressed`). Nothing of the text is
+  logged or audited, and every failure answers ``none``;
+* ``GET .../settings-window`` (``desktop_agent.settings_window``): System Settings'
+  window frame for the permission guide, in
+  :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`;
+* ``GET .../voice`` (a WebSocket) and ``GET``/``PUT .../voice-provider``: the duplex voice
+  session and the provider the owner picked for it, in
+  :mod:`kiro_crew.dashboard.handlers.desktop_agent_voice`.
 
 Every route answers only the machine owner's own dashboard session: the Computer Use
 shim's internal credential is refused, then an app token, then anyone the owner gate
 refuses (a Shared Crew teammate is refused by path in
 ``shared_crew.teammate_access``). Off macOS each answers 404.
+
+Ask Kiro Crew is a feature preview (:data:`PREVIEW_NAME`), off by default. While it is
+off or cannot be read, summon, ask and addressed answer 409 ``desktop_agent_off``, so
+no run starts, and no voice session opens. The other routes still answer: a run that was going keeps its Pause,
+Resume and Stop until it ends, and the State carries ``preview``, which the desktop app
+reads to decide whether it offers the panel at all.
 
 :func:`bind_desktop_agent` runs at gateway start. It installs the two lookups the
 Computer Use identity check reads (a slot's origin, a sub-agent's parent), so
@@ -37,6 +56,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
@@ -58,11 +78,21 @@ OP_STOP = "desktop_agent.stop"
 OP_PAUSE = "desktop_agent.pause"
 OP_RESUME = "desktop_agent.resume"
 OP_PANEL_INPUT = "desktop_agent.panel_input"
+OP_ADDRESSED = "desktop_agent.addressed"
+OP_VOICE = "desktop_agent.voice"
+OP_VOICE_PROVIDER = "desktop_agent.voice_provider"
+OP_VOICE_PROVIDER_READ = "desktop_agent.voice_provider.read"
+
+#: The feature preview's name under ``dashboard.feature_previews``.
+PREVIEW_NAME = "ask_kiro_crew"
+#: What starts or feeds a new request: refused while the preview is off.
+NEW_ASK_OPS = frozenset({OP_SUMMON, OP_ASK, OP_ADDRESSED})
 
 STATE_EVENT = "desktop_agent_state"
 REASON_NOT_MACOS = "not_macos"
 REASON_COMPUTER_USE_OFF = "computer_use_off"
 ERR_BUSY = "desktop_agent_busy"
+ERR_OFF = "desktop_agent_off"
 ERR_COMPUTER_USE_OFF = "computer_use_off"
 #: A stop landed while the ask was being answered: the run is not set going over it.
 ERR_STOPPED = "desktop_agent_stopped"
@@ -71,6 +101,16 @@ ERR_STOPPED = "desktop_agent_stopped"
 #: person had in front, its window title, and whether screenshots are on.
 #: Context for the person's next message, never a turn or a transcript row.
 DESKTOP_AGENT_REQUEST_PREFIX = "[Desktop agent request]"
+#: The request entry's routing line: Kiro Crew's own sessions and places are read and
+#: opened through the session tools (``mcp_tools.catalog.desktop_sessions``), never by
+#: driving the app's window, and told in the person's language. Said here alone: no tool
+#: description repeats it.
+DESKTOP_AGENT_SESSIONS_ROUTING = (
+    "For the person's Kiro Crew sessions or a place in Kiro Crew, use sessions_overview, "
+    "sessions_find and open_in_app, never the computer_* tools on the Kiro Crew window. "
+    "For a closed chat use search_chat_history. Those tools answer in English: tell the "
+    "person in their own language, with session titles unchanged."
+)
 #: The pending-context source the request entry is seated under.
 CONTEXT_SOURCE = "desktop agent"
 #: How long the request entry stays seatable: one ask, answered soon after.
@@ -82,6 +122,16 @@ SCREEN_SCREENSHOTS_ON = "screenshots on"
 
 #: The ask body is ``{"new": bool}`` at most.
 MAX_BODY_BYTES = 4 * 1024
+
+#: The panel clips the addressed body's ``text`` and ``last_line`` to this many
+#: characters each before it sends (``desktopAgentAddressed`` in the dashboard's
+#: client), so the two texts and the front app's name fit the gate's unclipped
+#: scan (``gate.MAX_UNCLIPPED_SCAN_CHARS``) whole.
+ADDRESSED_TEXT_MAX_CHARS = 2000
+#: The addressed body: both clipped texts at JSON's widest spelling of one
+#: character (``\u0000``, 6 bytes), and room for the keys and the flag. A longer
+#: body comes from no panel and is refused before it is parsed.
+ADDRESSED_MAX_BODY_BYTES = 2 * ADDRESSED_TEXT_MAX_CHARS * 6 + 1024
 
 SUBAGENT_PREFIX = "subagent:"
 DASHBOARD_PREFIX = "dashboard:"
@@ -102,11 +152,58 @@ class FrontApp:
 
 @dataclass(frozen=True)
 class Facts:
-    """What the ``State`` reads from disk: the keystone and ``computer_use.desktop_agent``."""
+    """What the ``State`` reads: the keystone, ``computer_use.desktop_agent``, the preview."""
 
     computer_use_on: bool = False
     screenshots: bool = False
     speak_replies: bool = False
+    preview: bool = False
+    #: The duplex voice provider the owner picked, by name, while this edition registers it.
+    duplex_voice: str = ""
+    #: Transcription is not switched off, and who may listen could be read.
+    voice_input: bool = False
+
+
+def preview_on(cfg: Any = None) -> bool:
+    """Whether the feature preview is on, in *cfg* or else in the live config. Never raises.
+
+    Off while a config layer or its dashboard section cannot be read, since that may hold
+    the owner's ``false`` (``FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG``).
+    """
+    from kiro_crew import edition_locks
+
+    cfg = cfg if cfg is not None else _live_config()
+    return cfg is not None and edition_locks.preview_on(PREVIEW_NAME, cfg)
+
+
+async def _preview_admits() -> bool:
+    """:func:`preview_on` for a request. The live snapshot answers with no wait, so two
+    summons keep their order; only before the first snapshot does a thread read the file."""
+    from kiro_crew.config import live as config_live
+
+    if config_live.snapshot() is not None:
+        return preview_on()
+    return await asyncio.to_thread(preview_on)
+
+
+def duplex_voice_picked() -> Any:
+    """BLOCKING. The registered duplex voice provider the owner picked, or ``None``. Raises
+    ``OSError`` when the choice can not be read."""
+    from kiro_crew import speech_providers
+    from kiro_crew.computer_use.desktop_agent import voice_choice
+
+    return speech_providers.duplex_provider(voice_choice.read().name)
+
+
+def voice_input(cfg: Any) -> bool:
+    """Whether *cfg* says that voice input is on. What could not be read may hold the owner's
+    off, so it is a no."""
+    from kiro_crew import edition_locks
+    from kiro_crew.config.sections_stt import voice_input_on
+
+    return (
+        cfg is not None and voice_input_on(cfg.stt) and not edition_locks.section_unread(cfg, "stt")
+    )
 
 
 def read_facts() -> Facts:
@@ -124,7 +221,20 @@ def read_facts() -> Facts:
         shots = enable_state.desktop_agent_screenshots(state)
     except Exception:
         logger.debug("desktop agent keystone read failed", exc_info=True)
-    return Facts(computer_use_on=on, screenshots=shots, speak_replies=_speak_replies())
+    heard = voice_input(_live_config())
+    try:
+        duplex = getattr(duplex_voice_picked(), "name", "")
+    except OSError:  # nobody knows who may listen, so nobody does
+        logger.debug("duplex voice choice read failed", exc_info=True)
+        duplex, heard = "", False
+    return Facts(
+        computer_use_on=on,
+        screenshots=shots,
+        speak_replies=_speak_replies(),
+        preview=preview_on(),
+        duplex_voice=duplex,
+        voice_input=heard,
+    )
 
 
 def _on_macos() -> bool:
@@ -155,6 +265,10 @@ class DesktopAgent:
         self.slot_name = ""
         self.loop: "asyncio.AbstractEventLoop | None" = None
         self._pushes: set[asyncio.Task[Any]] = set()
+        #: Presses of the duplex voice choice so far: one that waited for its provider's
+        #: status writes nothing once a later one came. One writes and ends sessions at a time.
+        self.voice_presses = 0
+        self.voice_commit = asyncio.Lock()
 
     # ── the current chat ──
 
@@ -189,6 +303,9 @@ class DesktopAgent:
             "reason": reason,
             "screenshots": facts.screenshots,
             "speak_replies": facts.speak_replies,
+            "preview": facts.preview,
+            "duplex_voice": facts.duplex_voice,
+            "voice_input": facts.voice_input,
             "slot": str(getattr(slot, "key", "") or "") if slot is not None else "",
             "session_key": _session_key(slot) if slot is not None else "",
             "run": self.hold.snapshot().as_payload(),
@@ -254,15 +371,35 @@ def _session_key(slot: Any) -> str:
         return ""
 
 
+def _live_config() -> Any:
+    """The live config snapshot, else the file on disk; ``None`` when neither reads."""
+    try:
+        from kiro_crew.config import live as config_live
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        return config_live.snapshot() or KiroCrewConfig.load()
+    except Exception:
+        logger.debug("desktop agent config read failed", exc_info=True)
+        return None
+
+
+def _text_limit() -> int:
+    """``computer_use.text_limit``, clamped as every render clamps it."""
+    from kiro_crew.computer_use.types_tools import DEFAULT_TEXT_LIMIT, MAX_TEXT_LIMIT
+
+    cfg = _live_config()
+    value = getattr(getattr(cfg, "computer_use", None), "text_limit", None)
+    if isinstance(value, bool) or not isinstance(value, int):
+        value = DEFAULT_TEXT_LIMIT
+    return max(1, min(MAX_TEXT_LIMIT, value))
+
+
 def _speak_replies() -> bool:
     """``computer_use.desktop_agent.speak_replies``, off when unreadable."""
     from kiro_crew.config.sections_computer_use import ComputerUseDesktopAgentConfig
 
     try:
-        from kiro_crew.config import live as config_live
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        cfg = config_live.snapshot() or KiroCrewConfig.load()
+        cfg = _live_config()
         section = getattr(getattr(cfg, "computer_use", None), "desktop_agent", None)
         if isinstance(section, ComputerUseDesktopAgentConfig):
             return section.speak_replies is True
@@ -350,13 +487,18 @@ def bind_desktop_agent(app: web.Application, *, is_macos: Callable[[], bool] = _
 
 
 def computer_use_turned_off() -> None:
-    """Computer Use was turned off: a running or paused run is stopped. Never raises."""
+    """On the loop. Computer Use was turned off: a running or paused run is stopped, and an
+    open voice session ends. Never raises."""
     try:
         from kiro_crew.computer_use.desktop_agent import hold
 
         hold.get_hold().computer_use_off()
     except Exception:
         logger.debug("desktop agent stop on Computer Use off failed", exc_info=True)
+    # Not loaded, no session is open.
+    voice = sys.modules.get("kiro_crew.dashboard.handlers.desktop_agent_voice")
+    if voice is not None:
+        voice.end_open_sessions(voice.CODE_OFF)
 
 
 # ── the gate ──
@@ -383,10 +525,21 @@ def _audit(request: web.Request, operation: str, outcome: str, error: str = "") 
         logger.debug("SEL audit for %s failed", operation, exc_info=True)
 
 
+async def _preview_refusal(request: web.Request, operation: str) -> web.Response | None:
+    """The refusal of a new ask while the feature preview is off, audited, else ``None``."""
+    if await _preview_admits():
+        return None
+    _audit(request, operation, "denied", "feature preview off")
+    return _error(ERR_OFF, 409)
+
+
 async def _gate(
     request: web.Request, operation: str
 ) -> "tuple[DesktopAgent | None, web.Response | None]":
-    """The owner's own dashboard session on macOS, or the refusal."""
+    """The owner's own dashboard session on macOS, or the refusal.
+
+    A new ask (:data:`NEW_ASK_OPS`) is also refused while the feature preview is off.
+    """
     if request.get("internal_auth") is True:
         _audit(request, operation, "denied", "internal secret refused")
         return None, _error("internal_secret_required", 403)
@@ -399,6 +552,11 @@ async def _gate(
     agent = request.app.get(_AGENT_KEY)
     if agent is None or not agent.is_macos():
         return None, _error("not_found", 404)
+    # ``is not None``, here and in each caller: a response is an empty mapping, which some
+    # aiohttp versions take as false.
+    off = await _preview_refusal(request, operation) if operation in NEW_ASK_OPS else None
+    if off is not None:
+        return None, off
     return agent, None
 
 
@@ -406,11 +564,17 @@ async def _gate(
 
 
 async def api_desktop_agent_read(request: web.Request) -> web.Response:
-    """GET /api/computer-use/desktop-agent: the ``State``."""
+    """GET /api/computer-use/desktop-agent: the ``State``. With ``?open=<id>`` the shell also
+    asks whether that ``open_in_app`` may show now (``open``)."""
     agent, refused = await _gate(request, OP_READ)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
-    return web.json_response(await agent.payload())
+        return refused if refused is not None else _error("not_found", 404)
+    payload = await agent.payload()
+    if open_id := request.query.get("open", ""):
+        from kiro_crew.dashboard.handlers.desktop_agent_sessions_routes import may_still_open
+
+        payload["open"] = await may_still_open(agent.state, open_id)
+    return web.json_response(payload)
 
 
 async def api_desktop_agent_summon(request: web.Request) -> web.Response:
@@ -422,7 +586,7 @@ async def api_desktop_agent_summon(request: web.Request) -> web.Response:
     """
     agent, refused = await _gate(request, OP_SUMMON)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     agent.summons += 1
     mine = agent.summons
     agent.front = None
@@ -443,7 +607,7 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     stops_seen = _stops_now(request)
     agent, refused = await _gate(request, OP_ASK)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     body, err = await read_bounded_json(request, max_bytes=MAX_BODY_BYTES, allow_absent=True)
     if err is not None or body is None:
         return err if err is not None else _error("invalid_json", 400)
@@ -453,6 +617,10 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     facts = await asyncio.to_thread(agent.read_facts)
     if not facts.computer_use_on:
         return _error(ERR_COMPUTER_USE_OFF, 409)
+    # Asked again of the live config once the last wait is over: what the worker read can
+    # be old by now. From here to the run's start nothing else runs.
+    if (off := await _preview_refusal(request, OP_ASK)) is not None:
+        return off
     current = agent.current_slot()
     if current is not None and bool(getattr(current, "turn_running", False)):
         return _error(ERR_BUSY, 409)
@@ -484,7 +652,7 @@ async def api_desktop_agent_stop(request: web.Request) -> web.Response:
     """POST .../stop: set the latch, then stop the chat's turn through the slot stop path."""
     agent, refused = await _gate(request, OP_STOP)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     from kiro_crew.computer_use.desktop_agent import hold
 
     agent.hold.stop(hold.REASON_PERSON)
@@ -501,7 +669,7 @@ async def api_desktop_agent_pause(request: web.Request) -> web.Response:
     """POST .../pause: pause a running run."""
     agent, refused = await _gate(request, OP_PAUSE)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     from kiro_crew.computer_use.desktop_agent import hold
 
     agent.hold.pause(hold.REASON_PERSON)
@@ -513,7 +681,7 @@ async def api_desktop_agent_resume(request: web.Request) -> web.Response:
     """POST .../resume: resume a paused run."""
     agent, refused = await _gate(request, OP_RESUME)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     agent.hold.resume()
     _audit(request, OP_RESUME, "ok")
     return web.json_response(await agent.payload())
@@ -527,9 +695,50 @@ async def api_desktop_agent_panel_input(request: web.Request) -> web.Response:
     """
     agent, refused = await _gate(request, OP_PANEL_INPUT)
     if refused is not None or agent is None:
-        return refused or _error("not_found", 404)
+        return refused if refused is not None else _error("not_found", 404)
     agent.hold.note_panel_input()
     return web.json_response({"ok": True})
+
+
+async def api_desktop_agent_addressed(request: web.Request) -> web.Response:
+    """POST .../addressed: was this utterance meant for the agent? ``{"answer": ...}``.
+
+    Not audited when it succeeds, and nothing of the text is logged: an utterance
+    judged none may be other people's talk, and leaves no trace. An empty ``text``
+    answers ``none``. A refusal is audited by the gate.
+    """
+    agent, refused = await _gate(request, OP_ADDRESSED)
+    if refused is not None or agent is None:
+        return refused if refused is not None else _error("not_found", 404)
+    body, err = await read_bounded_json(
+        request, max_bytes=ADDRESSED_MAX_BODY_BYTES, allow_absent=True
+    )
+    if err is not None or body is None:
+        return err if err is not None else _error("invalid_json", 400)
+    text = body.get("text", "")
+    last_line = body.get("last_line", "")
+    spoke_recently = body.get("spoke_recently", False)
+    if not isinstance(text, str):
+        return _error("invalid_text", 400)
+    if not isinstance(last_line, str):
+        return _error("invalid_last_line", 400)
+    if not isinstance(spoke_recently, bool):
+        return _error("invalid_spoke_recently", 400)
+    facts = await asyncio.to_thread(agent.read_facts)
+    if not facts.computer_use_on:
+        return _error(ERR_COMPUTER_USE_OFF, 409)
+    from kiro_crew.computer_use.desktop_agent import addressed
+
+    slot = agent.current_slot()
+    answer = await addressed.judge(
+        text,
+        last_line=last_line,
+        spoke_recently=spoke_recently,
+        front_app=agent.front.name if agent.front is not None else "",
+        session_key=_session_key(slot) if slot is not None else "",
+        text_limit=await asyncio.to_thread(_text_limit),
+    )
+    return web.json_response({"answer": answer})
 
 
 # ── helpers ──
@@ -570,7 +779,8 @@ def _push_slots(state: Any) -> None:
 
 
 def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
-    """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode."""
+    """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode,
+    and the routing line for Kiro Crew's own sessions and places."""
     from kiro_crew.computer_use import policy
 
     name = _one_line(front.name if front is not None else "") or "unknown"
@@ -584,6 +794,7 @@ def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
         f"Front app: {policy.redact_result(name)}",
         f"Front window: {policy.redact_result(title) if title else 'unknown'}",
         f"Screen: {SCREEN_SCREENSHOTS_ON if screenshots else SCREEN_TEXT_ONLY}",
+        DESKTOP_AGENT_SESSIONS_ROUTING,
     ]
     return "\n".join(lines)
 
@@ -647,9 +858,12 @@ def read_front_app() -> "FrontApp | None":
     """BLOCKING. The frontmost app that is not Kiro Crew, or ``None``. Never raises.
 
     The app the window list puts first among those whose frontmost probe answers
-    ``True``; when Kiro Crew is the frontmost one, the first other app in window order.
-    ``None`` while Computer Use is off, without a desktop session, when nothing is
-    listed, or when the target policy refuses the app found.
+    ``True``; when Kiro Crew is the frontmost one, or no probe answers, the first other
+    app in window order. Without the Accessibility grant the macOS probe answers
+    unknown and sends no accessibility request (``macos_ffi.AX_NOT_GRANTED``), so the
+    summon never makes macOS show its Accessibility alert and answers from the window
+    list alone. ``None`` while Computer Use is off, without a desktop session, when
+    nothing is listed, or when the target policy refuses the app found.
     """
     try:
         from kiro_crew.computer_use import enable_state, policy, service

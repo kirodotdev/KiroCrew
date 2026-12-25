@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from itertools import chain
 from typing import Any
 
 from kiro_crew.apps.hidden_sessions import listed_surface
 from kiro_crew.clear_command import CLEAR_COMMAND, is_clear_command_row  # noqa: F401 - re-exported
 from kiro_crew.dashboard.agent_welcome import welcome_preview
+from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.slot_preparing import is_preparing, preparing_caption
 from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
@@ -27,6 +29,50 @@ def _admission_queued(slot_key: str) -> bool:
     from kiro_crew.shared_crew.admission_entry import admission_pending
 
     return admission_pending(slot_key)
+
+
+#: What a deny-rule override card draws beside its tool: the rule, what it protects, the
+#: refused command, and how far a yes reaches.
+_OVERRIDE_CARD_FIELDS = (
+    "deny_override_rule",
+    "deny_override_family",
+    "deny_override_detail",
+    "deny_override_command",
+    "deny_override_irreversible",
+    "deny_override_session_only",
+    "deny_override_once_only",
+)
+
+
+def _card_marks(marks: Mapping[str, Any], redact: Callable[[str], str]) -> dict[str, str]:
+    """What a card that relays a waiting approval must say, beyond the tool and its input.
+
+    *marks* is the request's permission row meta or its coordinator record: both carry
+    the same fields.
+    """
+    out: dict[str, str] = {}
+    # A first-use AWS card (``person_ask.aws_card_mark``): a form that relays it shows
+    # its text beside the approving choice, or offers none.
+    if marks.get("aws_first_use") == "1":
+        out["aws_first_use"] = "1"
+    # A held irreversible cloud command (``security.soft_confirm``) and its reason.
+    if marks.get("soft_confirm"):
+        out["soft_confirm"] = redact(str(marks["soft_confirm"]))
+        out["soft_confirm_why"] = redact(str(marks.get("soft_confirm_why") or ""))
+    # The card stays open after its turn goes on (``deferred_approvals``).
+    if marks.get("outlives_turn") == "1":
+        out["outlives_turn"] = "1"
+    # A yes covers its kind for the session (``session_approvals``).
+    if marks.get("session_allow"):
+        out["session_allow"] = redact(str(marks["session_allow"]))
+    # A deny-rule override (``deny_override``): a plain approve never answers it, so a
+    # surface that cannot send its own decisions offers Reject alone.
+    if marks.get("deny_override_rule"):
+        out["deny_override"] = "1"
+        for field in _OVERRIDE_CARD_FIELDS:
+            if marks.get(field):
+                out[field] = redact(str(marks[field]))
+    return out
 
 
 def turn_in_flight(slot: Any) -> bool:
@@ -545,12 +591,15 @@ class SlotProjection:
         # The row then names the sign-in first, as the composer's hint does.
         interrupted_by_sign_in = interrupted and newest_error_is_sign_in(rows)
 
-        pending_approval_info: dict[str, str] | None = None
+        pending_approval_info: dict[str, Any] | None = None
         if slot_pending:
             # The transcript row is consulted only for a SLOT-registry future:
             # a coordinator approval writes no row, and a stale unresolved row
             # from an earlier turn must not describe it.
-            for message in reversed(rows):
+            from kiro_crew.dashboard.deferred_approvals import open_card_rows  # circular
+
+            # An open card's own row answers for one that has left the window.
+            for message in chain(reversed(rows), open_card_rows(slot)):
                 if message.get("role") != "permission":
                     continue
                 meta = parse_cls_meta(message.get("cls") or "") or {}
@@ -580,10 +629,15 @@ class SlotProjection:
                 # (the Crew Mode conductor's approval card) offers Trust only then.
                 if str(meta.get("trust_grantable") or "") == "1":
                     pending_approval_info["trust_grantable"] = "1"
-                # A first-use AWS card (``person_ask.aws_card_mark``): a form that
-                # relays it shows its text beside the approving choice, or offers none.
-                if meta.get("aws_first_use") == "1":
-                    pending_approval_info["aws_first_use"] = "1"
+                pending_approval_info.update(_card_marks(meta, redact))
+                if meta.get("outlives_turn") == "1":
+                    # Its row can be older than the page a client loads: the composer then
+                    # draws the card from here, so it needs every field the row has.
+                    pending_approval_info["card"] = {
+                        name: redact(value)
+                        for name, value in meta.items()
+                        if isinstance(value, str)
+                    }
                 break
         if pending_approval_info is None and coordinator_pending:
             # No unresolved permission row supplied the card: the pending
@@ -602,14 +656,7 @@ class SlotProjection:
                 # (the Crew Mode conductor's approval card) pins its decision.
                 "request_instance": str(record.get("instance") or ""),
             }
-            if record.get("aws_first_use") == "1":
-                pending_approval_info["aws_first_use"] = "1"
-            if record.get("soft_confirm"):
-                # A held irreversible cloud command (``security.soft_confirm``).
-                pending_approval_info["soft_confirm"] = str(record["soft_confirm"])
-                pending_approval_info["soft_confirm_why"] = str(
-                    record.get("soft_confirm_why") or ""
-                )
+            pending_approval_info.update(_card_marks(record, redact))
             if record.get("tool_purpose"):
                 # Import after state initialization: chat_utils itself imports state.
                 from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field
@@ -801,6 +848,9 @@ class SlotProjection:
             "trust": slot._trust,
             "trust_scope": live_trust_scope(slot),
             "trust_reads": slot._trust_reads,
+            # The chat's own YOLO (``chat_yolo``): -1 until shutdown, 0 when off.
+            "chat_yolo_remaining_secs": chat_yolo_remaining(slot),
+            "mode_own_pick": slot._mode_own_pick,
             "trusted_patterns_count": len(slot._trusted_patterns),
             "slack_linked": slot._slack_linked,
             "slack_channel": slot._slack_channel,
@@ -849,6 +899,11 @@ class SlotProjection:
             # a join that trusted the claim alone would nest a session under
             # whoever a transcript happened to name.
             "lineage_minted": bool(getattr(slot, "_lineage_minted", False)),
+            # The open tab the host owner named as this one's parent, only when THIS
+            # process set it at mint (``_nest_minted``); "" otherwise, including for a
+            # value read back from the metadata line. The lineage join nests the row
+            # there for display (``nest_parent``).
+            "nest_parent": witnessed_nest_parent(slot),
             # Shared Crew creator (``shared_crew.attribution``), public shape:
             # no issuer or subject. Legacy and unstamped slots read as Unknown.
             "attribution": public_attribution_of_slot(slot),
@@ -862,3 +917,17 @@ class SlotProjection:
             # or ``None`` for every other session. Counts and fixed words only.
             "work_aggregate": getattr(slot, "_work_aggregate", None),
         }
+
+
+def chat_yolo_remaining(slot: Any) -> int:
+    """Seconds left on *slot*'s own YOLO where it reaches the chat; 0 when it does not."""
+    from kiro_crew.dashboard import chat_yolo
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.deny_override import slot_takes_chat_mode
+
+    try:
+        if not slot_takes_chat_mode(slot):
+            return 0
+        return chat_yolo.remaining_secs(effective_session_key(slot))
+    except Exception:
+        return 0

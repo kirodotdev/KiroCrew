@@ -365,16 +365,27 @@ def foreground_slot_keys(state: "DashboardState") -> set[str]:
     return set(slots.values()) if isinstance(slots, dict) else set()
 
 
-def has_pending_approval(state: "DashboardState", slot: "_ChatSlot") -> bool:
+def has_pending_approval(
+    state: "DashboardState", slot: "_ChatSlot", *, count_deferred: bool = False
+) -> bool:
     """Whether *slot* waits on an approval, its own or a coordinator one routed to it.
+
+    A card whose turn went on without the answer does not count: no work waits on it, and
+    it has no deadline. *count_deferred* counts it, for a caller about to close the slot
+    and the card with it.
 
     A coordinator approval (a child's gateway approval routed to its parent)
     writes no transcript row and does not make the parent ``running``, so only
     ``pending_coordinator_approvals`` shows it. Closing the slot would reject it.
     A registry that cannot answer counts as pending.
     """
+    from kiro_crew.dashboard.deferred_approvals import is_deferred  # circular: state
+
     futures = getattr(slot, "_approval_futures", None) or {}
-    if any(not fut.done() for fut in futures.values()):
+    if any(
+        not fut.done() and (count_deferred or not is_deferred(slot, rid, fut))
+        for rid, fut in futures.items()
+    ):
         return True
     pending_for = getattr(state, "pending_coordinator_approvals", None)
     if not callable(pending_for):
@@ -422,8 +433,10 @@ def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
     The run lives in the chat's Kiro Agent process, which closing the slot stops,
     and nothing reconnects a run a teardown the gateway chose ended. The chats
     are the session manager's idle hold's (``idle_held_sessions``). Run rows
-    that cannot be read keep the slot.
+    that cannot be read keep the slot. A running background job holds the chat the
+    same way (``agent_sdk.background_tasks``, the ``background_jobs`` idle hold).
     """
+    from kiro_crew.agent_sdk.background_tasks import STORE as background_tasks
     from kiro_crew.dashboard.chat_utils import effective_session_key  # circular
     from kiro_crew.dashboard.kas_workflow_triggers import idle_held_sessions
     from kiro_crew.kas_workflows import router as router_mod
@@ -435,7 +448,8 @@ def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
     except Exception:  # noqa: BLE001 - an unanswerable probe keeps the slot
         logger.debug("KAS run rows unreadable for %s", slot.key, exc_info=True)
         return True
-    return effective_session_key(slot) in idle_held_sessions(state)
+    key = effective_session_key(slot)
+    return key in idle_held_sessions(state) or key in background_tasks.busy_session_keys()
 
 
 def select_idle_slot_keys(
@@ -495,7 +509,7 @@ def select_idle_slot_keys(
             continue
         if skip_busy and (
             name in foreground_slot_keys(state)
-            or has_pending_approval(state, slot)
+            or has_pending_approval(state, slot, count_deferred=True)
             or subagents_attached_now(state, slot)
             or kas_run_held(state, slot)
         ):
@@ -558,7 +572,7 @@ def _still_idle_check(
             or slot_last_activity(slot) >= held_to
             or (folder_id is not None and _slot_folder_id(slot) != folder_id)
             or name in foreground_slot_keys(state)
-            or has_pending_approval(state, slot)
+            or has_pending_approval(state, slot, count_deferred=True)
             or subagents_attached_now(state, slot)
             or kas_run_held(state, slot)
         ):

@@ -41,21 +41,20 @@ from kiro_crew.constants import md_link_destination, strip_control_comments
 from kiro_crew.deploy.engine import resolve_aws_bin
 from kiro_crew.emoji_list import STANDARD_EMOJIS
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
-from kiro_crew.platform.context import redact_log_via_context
+from kiro_crew.platform.context import redact_log_via_context, redact_via_context
 from kiro_crew.platform_compat import IS_MACOS, IS_WINDOWS, trusted_system_bin
 from kiro_crew.sandbox import (
     SandboxUnavailableError,
     cgroup_scope_argv,
     create_subprocess_limited,
     sandboxed_spawn_argv_async,
+    scrub_agent_denied_env,
     scrub_env,
     without_python_env,
     wrap_argv,
     wrap_argv_async,
 )
 from kiro_crew.security import (
-    redact_credentials,
-    redact_exfiltration_urls,
     redact_with_findings,
 )
 from kiro_crew.speech_providers import (  # noqa: F401
@@ -262,6 +261,8 @@ OUTPUT_FORMAT = "mp3"
 #: Polly's Ogg/Opus output format, written on request (``ogg_opus=True``).
 OGG_OPUS_FORMAT = "ogg_opus"
 MAX_CHARS = 2900  # Polly SSML limit ~3000 chars, leave margin
+#: Polly refuses a request over 6,000 characters, SSML tags included.
+POLLY_MAX_REQUEST_CHARS = 6000
 
 #: A Latin mark ends a sentence only before whitespace, so "3.5" stays whole.
 _LATIN_SENTENCE_ENDS = ".!?"
@@ -472,14 +473,15 @@ def strip_markdown(text: str) -> str:
     # HTML tag interposed inside a key id), so a credential scan that ran on
     # the raw text has not necessarily seen the string TTS will speak.
     # Idempotent on clean text; placeholders survive re-scanning.
-    t, _ = redact_exfiltration_urls(t)
-    t, _ = redact_credentials(t)
+    t = redact_via_context(t)
     # Identifier underscores become word breaks only after the re-scan, so
     # a token whose pattern includes "_" is matched whole.
     t = _space_identifier_underscores(t)
     # Collapse space runs
-    t = re.sub(r"  +", " ", t)
-    return t.strip()
+    t = re.sub(r"  +", " ", t).strip()
+    # The last two steps joined words with one space, so a phrase a pattern names may stand
+    # there only now.
+    return redact_via_context(t)
 
 
 @cache
@@ -611,7 +613,12 @@ def text_to_ssml(
     pitch: str = DEFAULT_PITCH,
     engine: str = DEFAULT_ENGINE,
 ) -> str:
-    """Wrap plain text in SSML with natural pauses and prosody controls."""
+    """Wrap plain text in SSML with natural pauses and prosody controls.
+
+    The result never exceeds :data:`POLLY_MAX_REQUEST_CHARS`: escapes and break
+    tags can grow a reply of short lines past one Polly request, and then the
+    longest earlier sentence cut that fits is spoken.
+    """
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
     text, _ = redact_exfiltration_urls(text)
@@ -619,11 +626,33 @@ def text_to_ssml(
     clean = strip_markdown(text)
     if not clean:
         return ""
-    if len(clean) > MAX_CHARS:
-        # Truncate at last sentence boundary before limit
-        head = clean[:MAX_CHARS]
-        end = max(head.rfind(mark) for mark in _LATIN_SENTENCE_ENDS + _SPACELESS_SENTENCE_ENDS)
-        clean = head[: end + 1] if end > 0 else head + "."
+    spoken = _cut_at_sentence_end(clean, MAX_CHARS) if len(clean) > MAX_CHARS else clean
+    ssml = _wrap_ssml(spoken, rate, pitch, engine)
+    if len(ssml) <= POLLY_MAX_REQUEST_CHARS:
+        return ssml
+    # The SSML grows with the cut, so search for the longest cut that fits. The
+    # cut at 0 speaks only "." and always fits.
+    fits = _wrap_ssml(".", rate, pitch, engine)
+    lo, hi = 0, len(spoken) - 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        candidate = _wrap_ssml(_cut_at_sentence_end(clean, mid), rate, pitch, engine)
+        if len(candidate) <= POLLY_MAX_REQUEST_CHARS:
+            fits, lo = candidate, mid
+        else:
+            hi = mid - 1
+    return fits
+
+
+def _cut_at_sentence_end(clean: str, limit: int) -> str:
+    """The text before ``limit``, cut after its last sentence end."""
+    head = clean[:limit]
+    end = max(head.rfind(mark) for mark in _LATIN_SENTENCE_ENDS + _SPACELESS_SENTENCE_ENDS)
+    return head[: end + 1] if end > 0 else head + "."
+
+
+def _wrap_ssml(clean: str, rate: str, pitch: str, engine: str) -> str:
+    """Escape ``clean``, mark its pauses and wrap it in ``<speak>``."""
     # Escape XML entities
     clean = clean.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     # Natural pauses
@@ -705,9 +734,9 @@ async def _run_tts_subprocess(
     """
     sandbox_cleanup: str | None = None
     try:
-        # Both preparation steps stat the filesystem — the sandbox probe walks
-        # PATH, and the cgroup wrap ensures the parent slice's limits — so
-        # neither may run inline on the event loop.
+        # The chokepoint stats the filesystem (the sandbox probe walks PATH, the
+        # cgroup wrap ensures the parent slice's limits), so it runs off the event
+        # loop. It already applies the cgroup scope; a second one nests and fails.
         cmd, child_env, sandbox_cleanup = await sandboxed_spawn_argv_async(
             cmd,
             mode="standard",
@@ -715,7 +744,6 @@ async def _run_tts_subprocess(
         )
         if IS_WINDOWS:  # the engine there is Windows PowerShell 5.1 (resolve_system_tts)
             child_env = platform_compat.windows_powershell_env(child_env)
-        cmd = await asyncio.to_thread(cgroup_scope_argv, cmd)  # cgroup DoS ceiling
         proc = await create_subprocess_limited(
             *cmd,
             env=child_env,
@@ -1294,8 +1322,9 @@ async def _synthesize_polly(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                # A Python AWS CLI must not load the gateway's packages.
-                env=without_python_env(),
+                # A Python AWS CLI must not load the gateway's packages, and the
+                # standard tier's launcher keeps the gateway-owned credentials.
+                env=scrub_agent_denied_env(without_python_env()),
             )
             try:
                 _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)

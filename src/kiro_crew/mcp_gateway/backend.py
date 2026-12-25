@@ -64,6 +64,7 @@ from kiro_crew.mcp_gateway import backend_liveness as _backend_liveness
 from kiro_crew.mcp_gateway import backend_mcp_apps as _backend_mcp_apps
 from kiro_crew.mcp_gateway import backend_routing as _backend_routing
 from kiro_crew.mcp_gateway import backend_stubs as _backend_stubs
+from kiro_crew.mcp_gateway import hashing as _hashing
 from kiro_crew.mcp_gateway import hazards, lifecycle_log  # noqa: F401
 from kiro_crew.mcp_gateway.apps import (  # noqa: F401
     WithheldTools,
@@ -141,6 +142,10 @@ class Backend:
     stdout: asyncio.StreamReader
     created_at: float
     last_used_at: float
+    # When a stub last attached; 0 until one does, so a prewarmed backend never
+    # outranks a build a chat reached. The idle sweep keeps only a kept-alive
+    # server's most recently attached build (``evict_idle``).
+    last_attached_at: float = 0.0
     supports_caller_identity: bool = False
     # The backend advertised ``mcp_shared.INFLIGHT_CAPABILITY_KEY``: it sends
     # ``notifications/kirocrew/inflight`` for its parked calls, so the wedge
@@ -164,6 +169,16 @@ class Backend:
     # announces a different port, the pool retires a backend whose value differs
     # and never hands it out again (``launch.bound_to_owner_port``).
     owner_port: int = 0
+    # ``hash_command`` of the command and args :func:`spawn_backend` ran, taken from
+    # the same resolved target that spawned the process: the stub's
+    # ``pool_key.command_args_hash`` names the launch it asked for, which a
+    # name-only target mapping may serve with another. Empty for a backend no
+    # spawn made (a test double).
+    launch_hash: str = ""
+    # ``launch_approval.env_fingerprint`` of the declared env that spawn applied:
+    # one command run with two declared envs is two launches. Set by gatewayd's
+    # spawn from the same read that supplied the env; empty for a test double.
+    launch_env_hash: str = ""
     _shutdown_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # --- Sharing boundary state (Milestone 2) -------------------------------
     # Each attached stub appears in ``_stub_inboxes`` keyed by stub_uuid; the
@@ -927,12 +942,17 @@ async def spawn_backend(
         initialize_timeout_secs=_effective_initialize_timeout_secs(initialize_timeout_secs),
         backend_generation_id=generation_id,
         attempt_id=attempt_id,
+        launch_hash=_hashing.hash_command(command, list(args)),
     )
     backend._last_ping_response_mono = now  # cold-start: not insta-stale
     backend._stderr_task = stderr_task
     backend._stderr_tail = stderr_tail
     backend.start_id = start_id
     backend.temp_dir = backend_tmp
+    # Imported here so the facade's star-import surface stays as it was.
+    from kiro_crew.mcp_gateway.backend_caller_scope import note_saved_profile
+
+    note_saved_profile(backend, [command, *args])
     if backend_tmp is not None:
         # Liveness anchor for the daemon-boot sweep: a SIGKILL'd daemon can
         # leave this backend running (start_new_session), and the next boot
@@ -1182,8 +1202,23 @@ async def _sandboxed_backend_argv(
 async def _spawn_backend_process(
     argv: list[str], *, sandboxed: bool, **kwargs: Any
 ) -> asyncio.subprocess.Process:
-    """Start *argv*: a sandboxed backend with the session-host resource limits."""
+    """Start *argv*: a sandboxed backend with the session-host resource limits.
+
+    An unsandboxed Windows ``.cmd`` or ``.bat`` head starts as the one ``cmd.exe``
+    line :func:`~kiro_crew.deploy.engine.aws_spawn_command` writes, so each argument
+    reaches the server as given.
+    """
     if not sandboxed:
+        # Imported here so the facade's star-import surface stays as it was.
+        from kiro_crew.deploy.engine import aws_spawn_command
+        from kiro_crew.shell_quoting import WindowsCommandLine
+
+        # Off the loop: finding the system cmd.exe can walk PATH.
+        command = await asyncio.to_thread(aws_spawn_command, argv)
+        if isinstance(command, WindowsCommandLine):
+            from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
+
+            return await create_subprocess_command_line(command, program=argv[0], **kwargs)
         return await asyncio.create_subprocess_exec(*argv, **kwargs)
     from kiro_crew.sandbox_rlimit import RLIMIT_PROFILE_SESSION_HOST, create_subprocess_limited
 
@@ -1326,6 +1361,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_success_response,
     )
     from kiro_crew.mcp_gateway.backend_liveness import (  # noqa: F401
+        _EXITED_TREE_RETRY_SECS,
         _LISTEN_METHOD,
         _RECYCLE_EXEMPT_METHODS,
         _STDERR_DRAIN_WAIT_SECS,
@@ -1355,16 +1391,24 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SUBSCRIPTION_ID_META_KEY,
         _emit_call_metric,
         _listen_stream_frame,
+        _progress_frame,
+        _routed_update,
+        _without_update_text,
         _write_metric_line,
     )
     from kiro_crew.mcp_gateway.backend_stubs import (  # noqa: F401
         _STUB_INBOX_MAXSIZE,
         _TOOL_SURFACE_PROBE_TIMEOUT_SECS,
         _relabel_stub,
+        _upstream_progress_token,
+        _with_progress_token,
     )
     from kiro_crew.mcp_gateway.backend_wire import (  # noqa: F401
+        _CALL_META_FAILED_SAID,
+        _CALL_META_PROVIDER,
         _JSONRPC_SERVER_ERROR,
         _MCP_IDENT_LOG_MAX,
+        _NO_LOOKUP,
         _PEM_END_PREFIX,
         _STDERR_PEM_WITHHELD,
         _STDERR_TAIL_LINE_MAX,
@@ -1376,14 +1420,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TOOL_SURFACE_STUB_PREFIX,
         BackendGone,
         ForwardWithdrawn,
+        _apply_edition_call_meta,
         _carry_tool_call_id,
         _collapse_nonprintable,
+        _compose_call_meta_provider,
+        _edition_call_meta,
         _inject_caller_meta,
         _inject_tenant_meta,
+        _is_namespaced,
         _log_safe_identifier,
         _mcp_result_error_text,
         _strip_caller_meta,
         _tool_call_error_text,
+        _without_namespaced_meta,
         _write_json_line,
         _write_json_lines,
     )

@@ -143,6 +143,13 @@ class TaskSnapshot:
     waiting: tuple[dict[str, Any], ...] = ()
     # The ``[OPTIONS:]`` line the owner was left with, copied onto the brief.
     pending_options: str = ""
+    # The owner's newest genuine message, from the same turns as
+    # ``last_user_at`` (with the archived head when the live rows may not hold
+    # the request); "" when not read, and ``_goal`` then reads ``turns``.
+    newest_request: str = ""
+    # A Bot thread's goals as the Bot's Goals tab holds them, "" when it has none;
+    # ``None`` for a thread that is not a Bot's.
+    bot_goal: str | None = None
 
     def away_anchor(self, seen_at: float | None = None) -> float | None:
         """When the owner was last known present: the latest of *seen_at*
@@ -694,13 +701,14 @@ def _snapshot_sync(
         return none("no_open_task")
     rows = log.derive_messages_chained(history_key)
     turns = _task_turns(rows)
-    # The live rows feed everything else: only the original request and the
-    # owner's last message time may sit in the archived head.
+    # The live rows feed everything else: only the original request, the
+    # owner's newest message and its time may sit in the archived head.
     task_start = _task_start(session_state, conductor, items)
     request_turns = _turns_with_archived_head(log, history_key, turns, task_start) or turns
     original = _original_request_for_task(request_turns, session_state, conductor, items)
     if not original:
         return none("no_request")
+    genuine = _requests_by(request_turns, None)
 
     task_rows: list[dict[str, str]] = []
     for turn in turns:
@@ -750,6 +758,8 @@ def _snapshot_sync(
         previous_facts=facts.previous_facts_digest(rows, _RESULT_KIND, _GROUNDING_MISS_KEY),
         last_claim_at=_claim_epoch(rows),
         user_fingerprint=user_fingerprint,
+        newest_request=genuine[-1].text if genuine else "",
+        bot_goal=_bot_goal(slot),
         last_user_at=max(
             (
                 epoch
@@ -905,12 +915,35 @@ async def _settled(
             return current
 
 
+def _bot_goal(slot: "_ChatSlot") -> str | None:
+    """*slot*'s Bot goals joined, "" when it has none, ``None`` off a Bot thread."""
+    if getattr(slot, "mode", "") != members_mod.DM_SLOT_MODE:
+        return None
+    from kiro_crew import member_goals
+
+    name = str(getattr(slot, "agent", "") or "")
+    try:
+        rec = member_goals.read_goals(members_mod.member_slug(name), name)
+    except Exception:
+        # A goal is not a safety layer: an unreadable record or config reads as no goal.
+        logger.debug("warm task brief: goal record unreadable for %r", name, exc_info=True)
+        return ""
+    return "; ".join(goal["text"] for goal in rec["goals"])
+
+
 def _goal(snapshot: TaskSnapshot) -> str:
-    """What the thread is for now: the conductor goal, the session ledger's
-    goal, else the owner's newest genuine message."""
+    """What the thread is for now: the conductor goal, the session ledger's goal,
+    then a Bot thread's own goals; "" for a Bot with none of them. Off a Bot thread
+    the owner's newest genuine message stands in. A Bot thread is long-lived, so its
+    newest message is a reply in passing, not what the thread is for."""
     for value in ((snapshot.conductor or {}).get("goal"), snapshot.session_state.get("goal")):
         if isinstance(value, str) and value.strip():
             return _bounded_request(redact_whole(value.strip()))
+    if snapshot.bot_goal is not None:
+        return _bounded_request(redact_whole(snapshot.bot_goal.strip()))
+    if snapshot.newest_request.strip():
+        # Redacted whole before the bound cuts it.
+        return _bounded_request(redact_whole(snapshot.newest_request))
     for turn in reversed(snapshot.turns):
         if turn.role == "user" and not turn.injected and turn.text.strip():
             # Redacted whole before the bound cuts it.

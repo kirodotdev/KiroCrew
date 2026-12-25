@@ -13,7 +13,8 @@ Storage: ``<config_dir>/security_events.jsonl`` (append-only JSONL); the HMAC
 signing key lives OUTSIDE the log directory in ``<config_dir>/trust/`` so an
 actor who can rewrite the log dir cannot also read the key and re-sign a
 clean-looking chain.
-Rotation: the live log is closed at ``_SEGMENT_MAX_BYTES`` and renamed into
+Rotation: the live log is closed at ``_SEGMENT_MAX_BYTES``, or by the daily prune
+once it holds a record past retention, and renamed into
 ``<config_dir>/security_events.d/``, keeping ``_SEGMENT_KEEP`` closed segments
 (an operator can raise that count with ``sel.keep`` in ``config.json``).
 Each segment is an INDEPENDENT HMAC chain (it starts from genesis), and the
@@ -53,12 +54,22 @@ from contextlib import contextmanager  # noqa: F401
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone  # noqa: F401
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn, overload  # noqa: F401
+from typing import (  # noqa: F401
+    IO,
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    NamedTuple,
+    NoReturn,
+    cast,
+    overload,
+)
 
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import sel_append as _sel_append
 from kiro_crew import sel_chain_lock as _sel_chain_lock
+from kiro_crew import sel_clean_text as _sel_clean_text
 from kiro_crew import sel_reader as _sel_reader
 from kiro_crew import sel_rotation as _sel_rotation
 from kiro_crew import sel_trust_root as _sel_trust_root
@@ -173,7 +184,15 @@ def _redact_text(text: str) -> str:
     Adds a case-insensitive AWS access-key pass on top of ``security.redact``:
     SEL callers may normalize case before logging (see ``_AWS_KEY_ANYCASE_RE``),
     which would slip a lowercased key past the shared case-sensitive pattern.
+
+    A short string the full pass already left unchanged is returned without a
+    second scan (:mod:`kiro_crew.sel_clean_text`): the same answer, once per string.
     """
+    return _sel_clean_text.redact(text, _redact_text_full)
+
+
+def _redact_text_full(text: str) -> str:
+    """The full pass :func:`_redact_text` runs on a string it has not seen clean."""
     # circular import: kiro_crew.security imports SecurityEvent/SecurityEventLog
     # from this module at top level, so the redactor can only be imported
     # lazily here (same pattern as _forward_event / log_governance_decision).
@@ -260,6 +279,19 @@ class SecurityEvent:
     metadata: dict = field(default_factory=dict)
 
 
+def _events_recorded(event: SecurityEvent) -> int:
+    """The events that *event* records, for ``dropped_events`` when it is lost.
+
+    A summary row of repeated app token refusals (``dashboard.app_token_denials``) holds
+    an integer ``metadata["repeated"]``: the refusals it records, which have no row of
+    their own. Every other row records itself.
+    """
+    repeated = event.metadata.get("repeated") if isinstance(event.metadata, dict) else None
+    if isinstance(repeated, int) and not isinstance(repeated, bool) and repeated > 1:
+        return repeated
+    return 1
+
+
 class SecurityEventLog:
     """Append-only, HMAC-chained security event log.
 
@@ -278,6 +310,11 @@ class SecurityEventLog:
     _hmac_key: bytes
     _hmac_key_file: Path
     _last_hash: str
+    #: A process in a spawned app backend's tree writes nothing: it never reads, creates,
+    #: rotates or signs with a key, whatever is on disk, and drops each row (see
+    #: ``_spawned_tree_key``).
+    _no_write = False
+    _no_write_warned = False
 
     def __new__(cls, base_dir: Path | None = None, sync: bool = False) -> SecurityEventLog:
         if cls._instance is None:
@@ -414,6 +451,7 @@ class SecurityEventLog:
             try:
                 self._flush_with_retry(batch)
             except Exception:
+                self._drop_streak = True
                 logger.warning("SEL writer batch failed for %d events", len(batch), exc_info=True)
             finally:
                 self._decr_pending(len(batch))
@@ -425,18 +463,18 @@ class SecurityEventLog:
         for attempt in range(_WRITE_RETRIES + 1):
             exc = self._flush_batch(batch)
             if exc is None:
-                self._drop_streak = False
                 return
             permanent = isinstance(exc, _MaybeWritten) or exc.errno in _PERMANENT_WRITE_ERRNOS
             if permanent or attempt == _WRITE_RETRIES:
                 break
             _backoff_wait(min(_WRITE_BACKOFF_SECS * 2**attempt, _WRITE_BACKOFF_CAP_SECS))
-        self.dropped_events += len(batch)
+        lost = sum(_events_recorded(event) for event in batch)
+        self.dropped_events += lost
         if not self._drop_streak:
             self._drop_streak = True
             logger.error(
                 "SEL dropped %d events after write failures (%s); total dropped %d",
-                len(batch),
+                lost,
                 exc,
                 self.dropped_events,
             )
@@ -447,6 +485,20 @@ class SecurityEventLog:
             self._pending = max(0, self._pending - n)
             if self._pending == 0:
                 self._pending_cond.notify_all()
+
+    def _drop_unsigned(self, critical: bool) -> None:
+        """Drop a row this process may not sign: one warning, then silence.
+
+        A critical write raises, so a fail-closed caller refuses the action it could
+        not audit, as it does when the log cannot be written.
+        """
+        if not self._no_write_warned:
+            self._no_write_warned = True
+            logger.warning(
+                "SEL: this app backend process may not sign audit rows; its rows are dropped"
+            )
+        if critical:
+            raise OSError("no SEL signing key in this process; the audit row was not written")
 
     def _flush_batch(
         self,
@@ -471,6 +523,10 @@ class SecurityEventLog:
         from the running thread means a future inline caller cannot reintroduce
         that stall by forgetting a flag.
         """
+        if self._no_write:
+            deny_exception = any(e.event_type == "deny_exception" for e in events)
+            self._drop_unsigned(raise_on_error or deny_exception)
+            return None
         # Redact caller-supplied text before the chain hash is computed, so the
         # persisted bytes and the HMAC signature agree on the redacted form.
         # This is the single convergence point for every CALLER-originated event
@@ -587,6 +643,8 @@ class SecurityEventLog:
                             if before is None or self._probe_live() != before:
                                 return _MaybeWritten(errno.EIO, str(exc))
                             return exc
+                    # Cleared here so that every route that lands an event ends the streak.
+                    self._drop_streak = False
                     callback = self._forward_callback
         except OSError as exc:
             # The chain lock itself was unavailable: held by another writer while
@@ -636,6 +694,7 @@ class SecurityEventLog:
     _load_or_create_hmac_key = _sel_trust_root._load_or_create_hmac_key
     _compute_hash = _sel_trust_root._compute_hash
     _record_signature_matches = _sel_trust_root._record_signature_matches
+    _spawned_tree_key = _sel_trust_root._spawned_tree_key
     # Size rotation, segment retention and the age prune: ``kiro_crew.sel_rotation``.
     _refresh_operator_keep = _sel_rotation._refresh_operator_keep
     _rotation_window = _sel_rotation._rotation_window
@@ -763,6 +822,11 @@ class SecurityEventLog:
         from the running thread rather than from a flag here, so the rule cannot be
         lost at a call site. The background writer rotates on its next batch.
         """
+        if self._no_write:
+            # A deny exception is always critical: the grant waits for its row, and the
+            # caller refuses the grant when the row is not written.
+            self._drop_unsigned(critical or event.event_type == "deny_exception")
+            return
         if self._sync:
             self._flush_batch([event], raise_on_error=critical)
             return
@@ -805,6 +869,7 @@ class SecurityEventLog:
             # losing one event is survivable, freezing every session's turn
             # and the liveness heartbeat is not (no-blocking-call-on-event-loop).
             # Critical writes never take this branch; they fail closed above.
+            self._drop_streak = True  # until an event lands, this one's direct write included
             if _on_event_loop():
                 logger.warning(
                     "SEL writer enqueue failed on the event loop; "
@@ -872,13 +937,16 @@ class SecurityEventLog:
         reason: str = "",
         critical: bool = False,
         redact: "Callable[[str], str] | None" = None,
+        app: str = "",
     ) -> None:
         """Convenience: log a governance (Level 1 ∩ Level 2) decision.
 
         ``outcome`` is the existing permit/deny vocabulary — ``"allowed"`` /
         ``"denied"`` (NOT "approved"; matches the dominant token used across the
         codebase).  ``scope``/``item``/``rule``/``layer`` go in ``metadata`` for
-        ``policy explain`` and forensic queries.
+        ``policy explain`` and forensic queries. ``app``, when the decision used an
+        app-owned chat's own profile, goes there too, as ``log_governance_degraded``
+        records it.
 
         The writer applies the baseline credential/exfiltration passes to
         ``operation``/``resources``/``error`` and metadata values before
@@ -927,6 +995,7 @@ class SecurityEventLog:
                     "rule": rule,
                     "layer": layer,
                     "reason": _redact_and_clip(safe_reason),
+                    **({"app": app} if app else {}),
                 },
             ),
             critical=critical,
@@ -996,6 +1065,7 @@ class SecurityEventLog:
         critical: bool = False,
         forwarded: bool | None = None,
         app: str = "",
+        metadata: dict | None = None,
     ) -> None:
         """Convenience: log a dashboard/API access event.
 
@@ -1007,9 +1077,10 @@ class SecurityEventLog:
         ``None`` takes the verdict the deny-audit boundary bound for the live request
         (``sel_request_provenance``); outside one no key is written, which means
         "not recorded", never "made directly". ``caller_identity`` stays as passed.
-
         ``app``, the request's app claim (``request["app"]``), lands as ``metadata["app"]``,
         redacted and clipped like ``resources``; an empty one writes no key.
+
+        ``metadata`` adds the caller's keys beside those two and cannot set either.
 
         ``outcome`` is redacted and clipped like ``resources`` and ``error``,
         even though it reads as a constrained vocabulary. It is not one at this
@@ -1025,9 +1096,11 @@ class SecurityEventLog:
         """
         if forwarded is None:
             forwarded = current_request_forwarded()
-        metadata: dict = {} if forwarded is None else {"forwarded": bool(forwarded)}
+        row: dict = {k: v for k, v in (metadata or {}).items() if k not in ("forwarded", "app")}
+        if forwarded is not None:
+            row["forwarded"] = bool(forwarded)
         if app:
-            metadata["app"] = _redact_and_clip(app)
+            row["app"] = _redact_and_clip(app)
         self.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
@@ -1040,7 +1113,7 @@ class SecurityEventLog:
                 outcome=_redact_and_clip(outcome) if outcome else "",
                 resources=_redact_and_clip(resources) if resources else "",
                 error=_redact_and_clip(error) if error else "",
-                metadata=metadata,
+                metadata=row,
             ),
             critical=critical,
         )
@@ -1186,8 +1259,8 @@ class _UnavailableSecurityEventLog(SecurityEventLog):
 
     A non-critical event is dropped with one warning, the same best-effort loss
     ``log`` accepts when its writer cannot take an event on the event loop, and
-    is counted into ``dropped_events`` once the log builds. A critical event, and
-    every read or maintenance call, raises the error that stopped construction,
+    is counted into ``dropped_events`` once the log builds. A critical event, a
+    ``deny_exception`` event, and every read or maintenance call, raises the error that stopped construction,
     so a fail-closed caller still refuses.
     """
 
@@ -1209,7 +1282,9 @@ class _UnavailableSecurityEventLog(SecurityEventLog):
 
     def log(self, event: SecurityEvent, *, critical: bool = False) -> None:
         global _unavailable_warned, _unavailable_dropped
-        if critical:
+        # A deny exception is always critical: the gate grants it only with its row, so a
+        # row that cannot be written refuses the grant, as the no-write path does.
+        if critical or event.event_type == "deny_exception":
             self._raise()
         with _unavailable_lock:
             _unavailable_dropped += 1
@@ -1289,12 +1364,25 @@ def sel_key_problem(log: SecurityEventLog) -> str:
 def sel() -> SecurityEventLog:
     """Module-level accessor for the singleton SEL instance.
 
+    Inside a spawned app backend it is the client for the gateway's ``_sel`` route
+    instead: a backend holds no MAC key, and the gateway signs the row. That client
+    has ``log_api_access``, ``log_tool_invocation`` and ``log`` only (all filed as
+    api_access rows), so the return type is a cast. Only an app backend holds the
+    per-app secret, so the client module is imported only when it is set: the gateway
+    and the MCP servers never load it.
+
     If this process cannot build the log (a sandbox that hides the trust
     directory), this returns :class:`_UnavailableSecurityEventLog` instead of
     raising, and the next call tries to build it again. A trust-root key too
     short to sign with returns :class:`_UnsignableSecurityEventLog` the same way.
     """
     global _unavailable_warned, _unavailable_dropped
+    if os.environ.get("KIROCREW_PROXY_SECRET"):
+        from kiro_crew.apps.sel_client import from_env
+
+        client = from_env()
+        if client is not None:
+            return cast("SecurityEventLog", client)
     try:
         inst = SecurityEventLog()
     except OSError as exc:

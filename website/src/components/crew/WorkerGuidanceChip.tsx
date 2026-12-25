@@ -1,16 +1,15 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Info, Settings2 } from 'lucide-react'
+import { ChevronRight, ExternalLink, Info, Settings2 } from 'lucide-react'
 
 import { api } from '../../api/client'
 import type { WorkerGuidanceFile, WorkerGuidanceRulesLayer, WorkItemGuidance } from '../../api/crewBoard'
-import { usePreviewFlag } from '../../hooks/usePreviewFlag'
+import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
-import { guidanceDirs } from '../../lib/workerGuidance'
-import { PREVIEW_CONDUCTOR_WORKER_GUIDANCE } from '../../utils/previewFlags'
+import { guidanceDirs, rulesDirs, WORKER_GUIDANCE_DOC } from '../../lib/workerGuidance'
 import ErrorNotice from '../ErrorNotice'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible'
+import { Btn } from '../ui'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 
 /** The query key of one conductor chat's worker guidance read. */
@@ -22,23 +21,23 @@ export function workerGuidanceQueryKey(conductor: string): readonly unknown[] {
  * The conductor Board's Status worker guidance chip (rfc-conductor-worker-profiles.md
  * v0): every guidance file this chat's conductor may hand a worker, with the
  * name and description its turn note shows (`worker_guidance.conductor_note`),
- * and how it picks. The list is read-only: the files are edited by hand. Renders nothing while the `conductor_worker_guidance`
- * preview is off. *onOpenSteering*, when given, opens this chat's own
+ * and how it picks. The list is read-only: the files are edited by hand. Renders nothing in a
+ * build without conductor mode (LTS). *onOpenSteering*, when given, opens this chat's own
  * "Steering in this chat" list (the side panel's Context breakdown tab).
  */
 export function WorkerGuidanceChip({ conductor, onOpenSteering }: { conductor: string; onOpenSteering?: () => void }) {
-  const on = usePreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
+  const on = useCrewMode()
   if (!on || !conductor) return null
   return <WorkerGuidanceChipOn conductor={conductor} onOpenSteering={onOpenSteering} />
 }
 
 /**
  * A Board item's guidance chip: the guidance file the item was dispatched with,
- * its path on hover. Nothing for an item that ran with none, or while the
- * preview is off.
+ * its path on hover. Nothing for an item that ran with none, or in a build
+ * without conductor mode (LTS).
  */
 export function ItemGuidanceChip({ guidance }: { guidance?: WorkItemGuidance | null }) {
-  const on = usePreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
+  const on = useCrewMode()
   if (!on || !guidance?.name) return null
   return (
     <span
@@ -106,20 +105,44 @@ function FoldChevron() {
   )
 }
 
-/** Long text folded behind a small toggle: a real button with aria-expanded and aria-controls (Radix Collapsible).
- *  Colour and type sit on plain wrappers; the primitives carry layout only. */
+/** One fold's open state and the props that tie its toggle to its content:
+ *  a native button with aria-expanded and aria-controls, and `data-state` for
+ *  the chevron. Plain state, not Radix Collapsible: that primitive would put
+ *  its whole package on the dashboard's first load for two toggles. */
+function useFold() {
+  const [open, setOpen] = useState(false)
+  const contentId = useId()
+  const state = open ? 'open' : 'closed'
+  return {
+    open,
+    contentId,
+    trigger: {
+      'aria-expanded': open,
+      'aria-controls': contentId,
+      'data-state': state,
+      onClick: () => setOpen(o => !o),
+    },
+  }
+}
+
+/** Btn's own surface switched off: a fold toggle reads as its text. */
+const FOLD_TOGGLE = 'p-0 gap-0 rounded-none border-0 bg-transparent hover:bg-transparent text-inherit text-[length:inherit] transition-none active:scale-100'
+
+/** Long text folded behind a small toggle.
+ *  Colour and type sit on plain wrappers; the toggle carries layout only. */
 function Fold({ label, testId, className, children }: { label: string; testId: string; className?: string; children: ReactNode }) {
+  const fold = useFold()
   return (
     <div className={`text-muted ${className ?? ''}`}>
-      <Collapsible>
-        <CollapsibleTrigger data-testid={testId} className="group inline-flex items-center cursor-pointer">
-          <FoldChevron />
-          <span className="group-hover:text-text group-focus-visible:underline">{label}</span>
-        </CollapsibleTrigger>
-        <CollapsibleContent>
+      <Btn type="button" {...fold.trigger} data-testid={testId} className={`${FOLD_TOGGLE} group inline-flex items-center cursor-pointer`}>
+        <FoldChevron />
+        <span className="group-hover:text-text group-focus-visible:underline">{label}</span>
+      </Btn>
+      {fold.open && (
+        <div id={fold.contentId}>
           <div className="mt-1 ml-[5px] pl-[11px] border-l border-border">{children}</div>
-        </CollapsibleContent>
-      </Collapsible>
+        </div>
+      )}
     </div>
   )
 }
@@ -129,34 +152,33 @@ function Fold({ label, testId, className, children }: { label: string; testId: s
  *  gateway cannot use) stays visible while folded. */
 function FileRow({ file }: { file: WorkerGuidanceFile }) {
   const hint = file.error && unusableText(file.error, file.name)
+  const fold = useFold()
   return (
     <li data-testid={`worker-guidance-file-${file.name}`} data-layer={file.layer}>
-      <Collapsible>
-        <CollapsibleTrigger data-testid={`worker-guidance-file-toggle-${file.name}`} className="group flex items-center max-w-full cursor-pointer">
-          <span className={`flex items-center ${file.error ? 'opacity-60' : ''}`}>
-            <FoldChevron />
-            <span className="break-all text-left font-medium text-text group-focus-visible:underline">{file.name}</span>
-          </span>
-        </CollapsibleTrigger>
-        <div className="ml-[17px]">
-          {file.hides && (
-            <span className="block text-muted" data-testid={`worker-guidance-hides-${file.name}`}>{i18nT('components.workerGuidance.hides_global')}</span>
+      <Btn type="button" {...fold.trigger} data-testid={`worker-guidance-file-toggle-${file.name}`} className={`${FOLD_TOGGLE} group flex items-center max-w-full cursor-pointer`}>
+        <span className={`flex items-center ${file.error ? 'opacity-60' : ''}`}>
+          <FoldChevron />
+          <span className="break-all text-left font-medium text-text group-focus-visible:underline">{file.name}</span>
+        </span>
+      </Btn>
+      <div className="ml-[17px]">
+        {file.hides && (
+          <span className="block text-muted" data-testid={`worker-guidance-hides-${file.name}`}>{i18nT('components.workerGuidance.hides_global')}</span>
+        )}
+        {file.error === 'unreadable'
+          ? <ErrorNotice variant="inline" message={hint} askAgent testId={`worker-guidance-file-error-${file.name}`} />
+          : hint && <span className="block text-danger-text">{hint}</span>}
+      </div>
+      {fold.open && <div id={fold.contentId} data-testid={`worker-guidance-file-details-${file.name}`}>
+        <div className="mt-0.5 ml-[5px] pl-[11px] border-l border-border flex flex-col text-[11.5px] leading-snug text-muted">
+          {/* The description exactly as the conductor's turn note carries it. */}
+          {file.description && <span className="text-text">{file.description}</span>}
+          <span className="break-all">{file.path}</span>
+          {file.ignored_keys.length > 0 && (
+            <span>{i18nT('components.workerGuidance.ignored', { keys: file.ignored_keys.join(', ') })}</span>
           )}
-          {file.error === 'unreadable'
-            ? <ErrorNotice variant="inline" message={hint} askAgent testId={`worker-guidance-file-error-${file.name}`} />
-            : hint && <span className="block text-danger-text">{hint}</span>}
         </div>
-        <CollapsibleContent data-testid={`worker-guidance-file-details-${file.name}`}>
-          <div className="mt-0.5 ml-[5px] pl-[11px] border-l border-border flex flex-col text-[11.5px] leading-snug text-muted">
-            {/* The description exactly as the conductor's turn note carries it. */}
-            {file.description && <span className="text-text">{file.description}</span>}
-            <span className="break-all">{file.path}</span>
-            {file.ignored_keys.length > 0 && (
-              <span>{i18nT('components.workerGuidance.ignored', { keys: file.ignored_keys.join(', ') })}</span>
-            )}
-          </div>
-        </CollapsibleContent>
-      </Collapsible>
+      </div>}
     </li>
   )
 }
@@ -228,8 +250,8 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
         data-testid="worker-guidance-popover"
         ref={contentRef}
         tabIndex={-1}
-        // Focus the panel itself, not its first control: the only controls are
-        // links near the bottom, and focus there would scroll the list away.
+        // Focus the panel itself, not its first control (the doc link): a focus
+        // ring there reads as the thing to do before the list is read.
         onOpenAutoFocus={e => { e.preventDefault(); contentRef.current?.focus({ preventScroll: true }) }}
         className="w-[380px] max-w-[90vw] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
       >
@@ -237,7 +259,13 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
         {/* Plain text, not an info tip: a tip opens over the rows below it,
             right where the options are. */}
         <p id={titleId} className="text-[12.5px] font-medium text-text-strong">{i18nT('components.workerGuidance.title')}</p>
-        <p className="mt-1 text-muted leading-snug">{i18nT('components.workerGuidance.intro_access')}</p>
+        {/* What conductor.md and the workers/ folder do, and the doc on both. The
+            copy keeps its Feature previews key, which the 2026-12-17 data-folder
+            copy decision pins; it moved here when the preview row was removed. */}
+        <p className="mt-1 mb-0 text-muted leading-snug">{i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance_desc', { ...guidanceDirs, ...rulesDirs })}</p>
+        <a href={WORKER_GUIDANCE_DOC} target="_blank" rel="noopener noreferrer" data-testid="worker-guidance-doc" className="mt-1 inline-flex items-center gap-1 text-accent hover:underline">
+          {i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance_doc')} <ExternalLink size={12} aria-hidden="true" />
+        </a>
         {read.isError && <ErrorNotice variant="inline" message={i18nT('components.workerGuidance.load_failed')} askAgent testId="worker-guidance-load-error" />}
         {data && data.files.length > 0 && (
           // How the conductor uses the list below; the board label is where its pick shows.

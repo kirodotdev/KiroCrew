@@ -23,6 +23,7 @@ import { join, relative } from 'node:path'
 import * as facade from '../pages/ChatSidebar'
 import * as collision from '../pages/chat-sidebar/dnd/collision'
 import * as board from '../pages/chat-sidebar/board'
+import * as interruptedRowLabel from '../pages/chat-sidebar/interruptedRowLabel'
 
 const PAGES = join(__dirname, '..', 'pages')
 const OWNER_DIR = join(PAGES, 'chat-sidebar')
@@ -123,7 +124,7 @@ describe('the facade composition', () => {
     'useFolderDropOps',
     'useFolderTree', 'useSidebarReveal', 'useSidebarMoveUndo', 'useRowStatusSelect', 'useSidebarDragHandlers',
     'useFolderChatCreate', 'useSessionCreate', 'usePinnedKeyboardReorder', 'useManualKeyboardReorder', 'useActiveRowAmong',
-    'useRootFolderLanes', 'useStableKeySet', 'useRowStatusStore',
+    'useRootFolderLanes', 'useStableKeySet', 'useStableKeySet', 'useRowStatusStore',
   ]
 
   it('calls every owner hook once, in the pinned order', () => {
@@ -139,6 +140,7 @@ describe('the facade composition', () => {
     expect(facade.sidebarCollision).toBe(collision.sidebarCollision)
     expect(facade.isFolderNestBand).toBe(collision.isFolderNestBand)
     expect(facade.boardSidebarWidth).toBe(board.boardSidebarWidth)
+    expect(facade.useInterruptedRowLabel).toBe(interruptedRowLabel.useInterruptedRowLabel)
   })
 })
 

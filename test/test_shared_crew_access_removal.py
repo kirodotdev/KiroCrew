@@ -240,6 +240,6 @@ def test_the_headless_server_publishes_the_set_before_and_reads_it_after_the_bin
 
     source = inspect.getsource(server.start_api_server)
     prepare = source.index("tailnet_direct_listener.prepare_access_set(_cfg)")
-    bind = source.index("await _start_site(site, port)")
+    bind = source.index("await site.start()")
     finish = source.index("await tailnet_direct_listener.finish_access_set()")
     assert source.index("_install_api_middlewares(") < prepare < bind < finish

@@ -108,11 +108,18 @@ def _refused(code: str) -> dict[str, Any]:
 
 
 async def run_ask(
-    hub: LiveHub, key: str, args: dict[str, Any], *, own_origins: tuple[str, ...] = ()
+    hub: LiveHub,
+    key: str,
+    args: dict[str, Any],
+    *,
+    own_origins: tuple[str, ...] = (),
+    asks_nobody: bool = False,
 ) -> dict[str, Any]:
     """The ``ask`` op's result: ``{ok, ask_id, expires_at}``, or ``{ok, outcome: refused, code}``.
 
     *own_origins* is the gateway's live ``allowed_origins``, for the page and frame gate.
+    *asks_nobody*: the caller's turn is a Bot's job wake (``browser_card_ask.asks_nobody``),
+    which puts nothing on a card.
     """
     from kiro_crew.dashboard.handlers.browser_ops import committed_url_allowed
 
@@ -120,6 +127,8 @@ async def run_ask(
         spec = qa.parse_ask(args)
     except qa.AskError as exc:
         return _refused(exc.code)
+    if asks_nobody:
+        return _refused("no_asker")
     sess = hub.get(key)
     if sess is not None and sess.ask is not None:
         # Pending, or answered but not yet read by its parked poll: replacing it
@@ -166,6 +175,26 @@ async def _finish(hub: LiveHub, key: str, ask: qa.QuickAsk, action: str, outcome
     _record(hub, key, ask, action, outcome)
     _audit("browser_ask_answer", outcome, f"{ask.spec.kind}:{action}")
     await hub.ask_changed(key)
+
+
+async def handed_back(hub: LiveHub, key: str) -> None:
+    """The person is handing the browser back (Esc or Hand back on the card).
+
+    A takeover the card made while an ask waited ends that ask, done or not: the
+    agent looks at the page to see which. Not a ``confirm``: its click needs
+    the person's own Confirm, which a hand-back does not say. A takeover the ask
+    itself made is :func:`_tick`'s, and an answer in flight settles the ask itself.
+    """
+    sess = hub.get(key)
+    ask = sess.ask if sess is not None else None
+    if ask is None or not hub.in_control(key) or ask.lock.locked():
+        return
+    if ask.phase != qa.PHASE_WAITING or ask.spec.kind == "confirm":
+        return
+    if asyncio.get_running_loop().time() >= ask.deadline:
+        await _finish(hub, key, ask, "timeout", qa.TIMED_OUT)
+    else:
+        await _finish(hub, key, ask, "hand_back", qa.PASSED)
 
 
 async def _tick(hub: LiveHub, key: str, ask: qa.QuickAsk) -> None:
@@ -477,4 +506,4 @@ async def _take_over(hub: LiveHub, key: str, ask: qa.QuickAsk, probe: qa.PagePro
     return _ok()
 
 
-__all__ = ["api_browser_ask_answer", "api_browser_ask_poll", "run_ask"]
+__all__ = ["api_browser_ask_answer", "api_browser_ask_poll", "handed_back", "run_ask"]

@@ -1082,6 +1082,36 @@ async def test_send_claim_noop_is_pending_at_info(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("updated", "level"),
+    [pytest.param(0, "DEBUG", id="changed-nothing"), pytest.param(2, "INFO", id="retargeted")],
+)
+async def test_send_claim_ack_logs_info_only_when_it_retargeted(
+    short_sock_dir, caplog: pytest.LogCaptureFixture, updated: int, level: str
+) -> None:
+    """The per-turn ``reclaim()`` re-sends the binding gatewayd already holds,
+    so its ``claimed`` ack usually carries ``updated: 0``. That ack still
+    returns True but logs at DEBUG: at INFO it wrote two lines per turn that
+    record no change. An ack that retargeted a connection stays at INFO."""
+    sock = short_sock_dir / "ack.sock"
+    reply = (
+        json.dumps({"type": "claimed", "updated": updated, "connections": 2, "skipped": 0}).encode()
+        + b"\n"
+    )
+    server = await _serve_one_reply(sock, reply)
+    try:
+        with caplog.at_level("DEBUG", logger="kiro_crew.mcp_gateway.claim"):
+            ok = await claim_mod.send_claim(str(sock), 7, "dashboard:x")
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert ok is True
+    records = [r for r in _sender_records(caplog) if "claim-push acknowledged" in r.message]
+    assert [r.levelname for r in records] == [level]
+    assert f"updated={updated}" in records[0].message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "reply",
     [
         pytest.param(

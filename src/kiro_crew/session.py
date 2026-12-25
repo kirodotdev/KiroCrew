@@ -175,6 +175,7 @@ from kiro_crew.session_parts.claims import (  # noqa: F401
 from kiro_crew.session_parts.policy import (  # noqa: F401
     _AGENT_MODEL_CACHE_TTL,
     _BG_BLIND_RECYCLE_PROMPTS,
+    _BG_NEW_CONVERSATION_PROMPTS,
     _BG_RECYCLE_PCT,
     _CIRCUIT_BREAKER_THRESHOLD,
     _CLOSE_ALL_CONCURRENCY,
@@ -678,6 +679,7 @@ class SessionManager:
     _configured_bg_backend_raw = _runtimes._configured_bg_backend_raw
     _bg_backend_override = _runtimes._bg_backend_override
     _configured_bg_backend = _runtimes._configured_bg_backend
+    peek_background_runtime = _runtimes.peek_background_runtime
     _bg_backend_supports_runtime = _runtimes._bg_backend_supports_runtime
     _reap_drained_bg_runtimes_locked = _runtimes._reap_drained_bg_runtimes_locked
     _detach_bg_runtime_locked = _runtimes._detach_bg_runtime_locked
@@ -718,6 +720,7 @@ class SessionManager:
     check_context_usage = _turn_context.check_context_usage
     effective_autocompact_pct = _turn_context.effective_autocompact_pct
     compaction_due_after_turn = _turn_context.compaction_due_after_turn
+    reaches_method_ladder = _turn_context.reaches_method_ladder
     agent_autocompact_default = _turn_context.agent_autocompact_default
     set_autocompact_pct = _turn_context.set_autocompact_pct
     compact_if_needed = _turn_context.compact_if_needed
@@ -727,6 +730,7 @@ class SessionManager:
     set_compacting_callback = _turn_context.set_compacting_callback
     is_compacting = _turn_context.is_compacting
     compaction_waits_for_turn = _turn_context.compaction_waits_for_turn
+    set_compaction_seed_probe = _turn_context.set_compaction_seed_probe
     mark_needs_reinjection = _turn_context.mark_needs_reinjection
     consume_needs_reinjection = _turn_context.consume_needs_reinjection
     note_reinjection_landed = _turn_context.note_reinjection_landed
@@ -741,6 +745,7 @@ class SessionManager:
     note_provider_switch_replay_delivered = _turn_context.note_provider_switch_replay_delivered
     consume_provider_switch_replay = _turn_context.consume_provider_switch_replay
     first_turn_history_owed_pending = _turn_context.first_turn_history_owed_pending
+    rotation_replay_owed = _turn_context.rotation_replay_owed
     unlanded_marker_pending = _turn_context.unlanded_marker_pending
     consume_first_turn_history_owed = _turn_context.consume_first_turn_history_owed
     note_session_head = _turn_context.note_session_head
@@ -857,6 +862,8 @@ class SessionManager:
     _has_pending_injection = _sweeps._has_pending_injection
     set_idle_hold = _sweeps.set_idle_hold
     _idle_held_keys = _sweeps._idle_held_keys
+    set_rss_job_relief = _sweeps.set_rss_job_relief
+    _rss_job_relief_for = _sweeps._rss_job_relief_for
     set_idle_compaction_probe = _sweeps.set_idle_compaction_probe
     _idle_compaction_blocker = _sweeps._idle_compaction_blocker
     _expire_idle_hook = _sweeps._expire_idle_hook
@@ -932,6 +939,10 @@ class SessionManager:
         # Installed by the dashboard (set_idle_hold); None means the idle clock
         # holds only the keys ``session.idle_exempt_keys`` lists.
         self._idle_hold: "Callable[[], Iterable[str]] | None" = None
+        # The named sources the idle hold unions (set_idle_hold).
+        self._idle_holds: "dict[str, Callable[[], Iterable[str]]]" = {}
+        # Installed by the dashboard (set_rss_job_relief); None recycles as before.
+        self._rss_job_relief: "Callable[[str, int, int, int], bool] | None" = None
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
         self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None
@@ -1059,6 +1070,7 @@ class SessionManager:
                 acp_backend_kiro=ACP_BACKEND_KIRO,
                 bg_recycle_pct=_BG_RECYCLE_PCT,
                 bg_blind_recycle_prompts=_BG_BLIND_RECYCLE_PROMPTS,
+                bg_new_conversation_prompts=_BG_NEW_CONVERSATION_PROMPTS,
                 rss_max_mb=lambda: self._rss_max_mb,
                 tree_rss_mb=lambda pid: get_session_rss_mb(pid),
                 runtime_backends=lambda: _bg_runtime_backends(),

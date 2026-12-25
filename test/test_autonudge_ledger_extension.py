@@ -55,7 +55,7 @@ def _nosleep(monkeypatch):
     The timer's cycle wait is ``subject_reads._nap``, the module's one sleep seam.
     """
 
-    async def _noop(_secs):
+    async def _noop(_secs, _due=0.0):
         return None
 
     monkeypatch.setattr(firing, "asyncio", asyncio_with_sleep(_noop))

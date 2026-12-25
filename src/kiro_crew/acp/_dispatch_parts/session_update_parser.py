@@ -36,8 +36,10 @@ from kiro_crew.acp._dispatch_parts.tool_result_events import (
     _build_tool_result_event,
     note_spawn_call_receipt,
     parse_todo_snapshot,
+    settles_on_arrival,
 )
 from kiro_crew.acp.harness_tool_names import start_event_tool_id
+from kiro_crew.acp.tool_call_facts import facts_event, read_tool_call_facts
 from kiro_crew.acp.types import (
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
@@ -383,6 +385,7 @@ def _build_tool_call_event(
         tool_input_redacted=input_redacted,
         tool_call_id=tool_call_id,
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
+        tool_facts=read_tool_call_facts(update),
         is_shell=is_shell,
         # Trusted identity from the adapter-authored markers (NOT the
         # LLM-authored title) -- see classify_tool_call for the sources.
@@ -572,6 +575,7 @@ def _build_tool_refinement_event(
         tool_input_redacted=input_redacted,
         tool_call_id=tool_use_id,
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
+        tool_facts=read_tool_call_facts(update),
         is_shell=is_shell,
         diff_old_text=_diff_old_text,
         diff_path=_diff_path,
@@ -600,8 +604,10 @@ def parse_session_update(
     """Parse one ``session/update`` inner ``update`` dict into ``AcpEvent``s.
 
     Single source of truth shared by ``AcpClient`` and ``AcpRuntime``. Returns a
-    list (0–2 events) so a ``tool_call_update`` can yield BOTH a result and a
-    refinement in the same order the legacy client emitted them (result first).
+    list (0–3 events) so a ``tool_call_update`` can yield a result, a refinement
+    and a todo snapshot in the same order the legacy client emitted them (result
+    first), and a settled ``tool_call`` (:func:`settles_on_arrival`) both its start
+    and its result.
     ``usage_update`` is NOT an event — use :func:`parse_usage_update`.
 
     ``tool_input_cache`` (caller-owned) is written with ``toolCallId -> redacted
@@ -652,6 +658,10 @@ def parse_session_update(
                 harness_backend=harness_backend,
             )
         )
+        if settles_on_arrival(update, harness_backend):
+            settled = _build_tool_result_event(update, cache_scope, duration_known=False)
+            if settled is not None:
+                events.append(settled)
         return events
     if kind == UPDATE_TOOL_CALL_UPDATE:
         result = _build_tool_result_event(update, cache_scope)
@@ -678,6 +688,10 @@ def parse_session_update(
         )
         if refine is not None:
             events.append(refine)
+        if not events:
+            alone = facts_event(update)
+            if alone is not None:
+                events.append(alone)
         # A todo_list result carries the agent's whole task list. Emit it as an
         # ADDITIONAL event rather than swallowing the update — the tool call
         # itself must still render in the transcript like any other. The name

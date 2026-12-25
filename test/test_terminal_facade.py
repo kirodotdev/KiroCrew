@@ -33,6 +33,7 @@ HANDLERS_DIR = Path(terminal.__file__).resolve().parent
 _OWNERS = (
     "kiro_crew.dashboard.handlers.terminal_session",
     "kiro_crew.dashboard.handlers.terminal_shell",
+    "kiro_crew.dashboard.handlers.terminal_bash_prompt",
     "kiro_crew.dashboard.handlers.terminal_transport",
     "kiro_crew.dashboard.handlers.terminal_lifecycle",
     "kiro_crew.dashboard.handlers.terminal_placement",

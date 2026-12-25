@@ -8,14 +8,10 @@
  * and `background_wake_state` sets when the gateway resumes starting turns for
  * finished tasks. Nothing is polled.
  *
- * The surface is gated twice, both fail closed. The read runs only while the
- * `kas_background_jobs` Feature Preview reads on in this browser (its cache is
- * filled from the gateway config), so a gateway that has no such route never
- * receives it. And every surface renders only when the list answers
- * `enabled: true`. With either off the chat is drawn as it is without the
- * feature.
+ * Every surface renders only when the list answers `enabled: true`; off, the
+ * chat is drawn as it is without the feature.
  */
-import { useCallback, useContext, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
 import { QueryClientContext, keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query'
 import { queryClient as appQueryClient } from '../../../api/queryClient'
 import { api } from '../../../api/client'
@@ -23,9 +19,9 @@ import { ApiError } from '../../../api/apiError'
 import type {
   BackgroundTask, BackgroundTaskActions, BackgroundTaskList, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskStopReason,
 } from '../../../api/client/backgroundTasks'
-import { useBackgroundTasksPreview } from './preview'
-
-export { BACKGROUND_TASKS_PREVIEW_KEY, useBackgroundTasksPreview } from './preview'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
+import type { ChatMessage } from '../../../types'
+import type { LiveWake, WakeOrigin } from './wakeRows'
 
 
 /** The most records kept per chat, as the gateway keeps. */
@@ -149,16 +145,78 @@ function rereadAfterInFlight(queryClient: QueryClient, key: readonly unknown[]):
 /** The lists that already have a re-read waiting for their read in flight. */
 const pendingRereads = new WeakMap<object, Set<string>>()
 
-const MESSAGE_TYPES: ReadonlySet<string> = new Set(['background_task_update', 'background_tasks_reset', 'background_wake_state'])
+const MESSAGE_TYPES: ReadonlySet<string> = new Set(['background_task_update', 'background_tasks_reset', 'background_wake_state', 'background_wake_turn', 'background_wake_turn_end'])
+
+/** The turn the agent started for a background task, per chat, while it runs:
+ *  `background_wake_turn` sets it before the turn's first row, and
+ *  `background_wake_turn_end` or the chat's `chat_done` clears it. The reply segments carry the same
+ *  origin once they exist; this is the sign before that. In memory, not in
+ *  the query cache, which drops an entry nothing reads after five minutes. */
+const wakeTurns = new Map<string, LiveWake>()
+const wakeTurnListeners = new Set<() => void>()
+
+function setWakeTurn(slot: string, wake: LiveWake | null): void {
+  if (wake) wakeTurns.set(slot, wake)
+  else if (!wakeTurns.delete(slot)) return
+  for (const l of wakeTurnListeners) l()
+}
+
+/** The chat's turn ended: it is no longer an agent-started turn that runs. */
+export function clearWakeTurn(slot: unknown): void {
+  if (typeof slot === 'string' && slot) setWakeTurn(slot, null)
+}
+
+function subscribeWakeTurns(l: () => void) {
+  wakeTurnListeners.add(l)
+  return () => { wakeTurnListeners.delete(l) }
+}
+
+/** The wake turn announced for *slot* and not yet ended. */
+export function useLiveWakeTurn(slot: string | null | undefined): LiveWake | null {
+  const wake = useSyncExternalStore(subscribeWakeTurns, () => (slot ? wakeTurns.get(slot) ?? null : null))
+  // The reason is read now, not when the message came: the chat's task list
+  // may load after it, and then says whether the task still runs.
+  const list = useCachedBackgroundTasks(slot)
+  const reason = liveWakeOrigin(list ?? undefined, wake?.origin.taskId ?? null).reason
+  return useMemo(
+    () => (wake ? (wake.origin.reason === reason ? wake : { ...wake, origin: { ...wake.origin, reason } }) : null),
+    [wake, reason],
+  )
+}
+
+registerModuleStateReset(() => { wakeTurns.clear(); for (const l of wakeTurnListeners) l() })
+
+/** The wake turn `background_wake_turn` announced. Its payload names the task
+ *  but not why the turn began: a task still running means a check-in, else
+ *  the task ended. The reply's own origin takes over once it arrives. */
+function liveWakeOrigin(list: BackgroundTaskList | undefined, taskId: string | null): WakeOrigin {
+  const task = taskId && list?.enabled ? list.tasks.find(t => t.id === taskId) : undefined
+  return { reason: task && task.status === 'running' ? 'check_in' : 'job_end', taskId, credits: null }
+}
 
 /** Fold one live WebSocket message into the cache. Returns whether *type* is one
  *  of this feature's messages. */
-export function applyBackgroundTaskMessage(queryClient: QueryClient, type: string, data: unknown): boolean {
+export function applyBackgroundTaskMessage(queryClient: QueryClient, type: string, data: unknown, rows: readonly ChatMessage[] = []): boolean {
   if (!MESSAGE_TYPES.has(type)) return false
   const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
   const slot = str(d.slot)
   if (!slot) return true
   const key = backgroundTasksKey(slot)
+  if (type === 'background_wake_turn_end') {
+    // The announced turn ended, on every path (also a queue hand-off that
+    // sends no `chat_done`): the next turn is not the agent's.
+    setWakeTurn(slot, null)
+    return true
+  }
+  if (type === 'background_wake_turn') {
+    // *rows*: the chat's transcript as the dashboard holds it now. The turn's
+    // rows are the ones that come after, so no earlier row's state decides it.
+    setWakeTurn(slot, {
+      origin: liveWakeOrigin(queryClient.getQueryData<BackgroundTaskList>(key), str(d.task_id)),
+      afterTs: rows.length ? rows[rows.length - 1].ts ?? null : null,
+    })
+    return true
+  }
   const state = queryClient.getQueryState<BackgroundTaskList>(key)
   // No list yet, or a read in flight: a patch would be lost or overwritten,
   // so read again once that read settles. The read brings the change.
@@ -184,6 +242,10 @@ export function applyBackgroundTaskMessage(queryClient: QueryClient, type: strin
 /** Refetch every open chat's list: live messages missed while the socket was
  *  down are not replayed. */
 export function refetchAllBackgroundTasks(queryClient: QueryClient): void {
+  // An announced wake turn may have ended while the socket was down, its
+  // `background_wake_turn_end` lost with it. Drop every announcement: a wake
+  // turn still running counts again once it replies, as on main.
+  if (wakeTurns.size) { wakeTurns.clear(); for (const l of wakeTurnListeners) l() }
   // Each list waits out a read already on its way: that read may predate the
   // gap, and a refresh merged into it would bring nothing newer.
   for (const q of queryClient.getQueryCache().findAll({ queryKey: ['backgroundTasks'] })) {
@@ -203,10 +265,9 @@ export function useBackgroundTasks(slot: string | null | undefined): BackgroundT
   return useBackgroundTasksRead(slot).list
 }
 
-/** The list, and whether its read failed while the preview is on: a failed
- *  read is not a feature that is off, and the side panel says which it is. */
+/** The list, and whether its read failed: a failed read is not a feature
+ *  that is off, and the side panel says which it is. */
 export function useBackgroundTasksRead(slot: string | null | undefined): { list: BackgroundTaskList | null; failed: boolean; refetch: () => void } {
-  const preview = useBackgroundTasksPreview()
   const client = useBgQueryClient()
   const { data, isError, refetch } = useQuery({
     queryKey: backgroundTasksKey(slot ?? ''),
@@ -220,13 +281,13 @@ export function useBackgroundTasksRead(slot: string | null | undefined): { list:
         throw e
       }
     },
-    enabled: preview && !!slot,
+    enabled: !!slot,
     staleTime: Infinity,
     retry: false,
   }, client)
   return {
-    list: preview && data?.enabled ? data : null,
-    failed: preview && !!slot && isError,
+    list: data?.enabled ? data : null,
+    failed: !!slot && isError,
     refetch: () => { void refetch() },
   }
 }
@@ -237,11 +298,10 @@ export function useBackgroundTasksRead(slot: string | null | undefined): { list:
  *  transcript, is what reads the list. */
 function useCachedBackgroundTasks(slot: string | null | undefined): BackgroundTaskList | null {
   const client = useBgQueryClient()
-  const preview = useBackgroundTasksPreview()
   const key = slot ?? ''
   const subscribe = useCallback((cb: () => void) => client.getQueryCache().subscribe(cb), [client])
   const data = useSyncExternalStore(subscribe, () => (key ? client.getQueryData<BackgroundTaskList>(backgroundTasksKey(key)) : undefined))
-  return preview && data?.enabled ? data : null
+  return data?.enabled ? data : null
 }
 
 /** The task a tool row started, when the feature is on for its chat. */

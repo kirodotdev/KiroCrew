@@ -14,6 +14,7 @@ Streamable HTTP on loopback. This package:
   message once the session is idle (:mod:`.shim`, :mod:`.deliver`). When harnesses speak MCP
   Events, the shim's poll is the one piece to replace.
 
-Off unless the ``channel_servers`` Feature Preview is on. Spec:
+Off unless the ``slack_v2`` Feature Preview (and ``mcp_events``, which it
+requires) is on. Spec:
 ``docs/system-specs/modules/channel-host.md``.
 """

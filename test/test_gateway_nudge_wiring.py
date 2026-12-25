@@ -129,6 +129,31 @@ async def test_the_observer_tells_the_user_a_loop_is_held() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event, active, stalled, settled",
+    [
+        ("resumed", True, False, True),
+        ("removed", False, False, True),
+        ("fired", True, True, False),
+        ("expired", False, False, False),
+    ],
+)
+async def test_a_loop_that_runs_or_is_gone_settles_its_note(
+    monkeypatch: pytest.MonkeyPatch, event: str, active: bool, stalled: bool, settled: bool
+) -> None:
+    settle = MagicMock()
+    monkeypatch.setattr("kiro_crew.dashboard.inbox_settle.settle_loop", settle)
+    orch = _orchestrator()
+    wired = await _wire(orch)
+    loop = _loop("slack:111.222")
+    loop.active, loop.approval_stalled = active, stalled
+
+    wired.observer(event, loop)
+
+    assert [call.args[1] for call in settle.call_args_list] == ([loop.slot_key] if settled else [])
+
+
+@pytest.mark.asyncio
 async def test_the_monitor_tick_reaches_the_controller() -> None:
     orch = _orchestrator()
     wired = await _wire(orch)
@@ -160,6 +185,36 @@ async def test_work_ledger_patrol_reads_session_owned_work() -> None:
     wired = await _wire(orch)
 
     assert wired.service_kwargs["worker_running"]("worker") is True
+
+
+@pytest.mark.asyncio
+async def test_the_reconciler_reads_the_slot_the_fire_path_refuses() -> None:
+    """``slot_running`` is the slot's own ``running``; a missing slot reads idle."""
+    orch = _orchestrator()
+    slots = {"busy": SimpleNamespace(running=True), "idle": SimpleNamespace(running=False)}
+    orch.dashboard_state = SimpleNamespace(get_slot=slots.get)
+    wired = await _wire(orch)
+    slot_running = wired.service_kwargs["slot_running"]
+
+    assert [slot_running(key) for key in ("busy", "idle", "gone")] == [True, False, False]
+    orch.dashboard_state = None
+    assert slot_running("busy") is False
+
+
+@pytest.mark.asyncio
+async def test_the_patrol_pull_answers_whether_the_board_needed_one() -> None:
+    """The service marks a remote patrol by this answer; no dashboard answers False."""
+    orch = _orchestrator()
+    orch.dashboard_state = SimpleNamespace()
+    wired = await _wire(orch)
+    pull = wired.service_kwargs["pull_remote_reports"]
+    from kiro_crew.dashboard.handlers import remote_puller
+
+    with patch.object(remote_puller, "on_patrol_tick", AsyncMock(return_value=True)) as tick:
+        assert await pull("chat-1") is True
+    tick.assert_awaited_once_with(orch.dashboard_state, "chat-1")
+    orch.dashboard_state = None
+    assert await pull("chat-1") is False
 
 
 # ── the wake judge's evidence collector ──────────────────────────────────────

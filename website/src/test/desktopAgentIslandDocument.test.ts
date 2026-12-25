@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { DESKTOP_AGENT_PANEL_PATH } from '../lib/framedWindow'
+import { DESKTOP_AGENT_PANEL_PATH, PERMISSION_GUIDE_PATH } from '../lib/framedWindow'
 import { ISLAND_DOCUMENT_ATTR } from '../pages/desktop-agent/useIslandWindow'
 
 // The desktop agent's panel window is transparent, so its document must paint
@@ -49,11 +49,13 @@ describe('the desktop agent panel document', () => {
     expect(script.hasAttribute('async')).toBe(false)
   })
 
-  it('is marked on the panel\'s own path only', () => {
-    runAt(DESKTOP_AGENT_PANEL_PATH)
-    expect(marked()).toBe(true)
-    document.documentElement.removeAttribute(ISLAND_DOCUMENT_ATTR)
-    for (const other of ['/', '/chat', `${DESKTOP_AGENT_PANEL_PATH}-x`, `/popout${DESKTOP_AGENT_PANEL_PATH}`]) {
+  it('is marked on the panel\'s and the permission guide\'s own paths only', () => {
+    for (const own of [DESKTOP_AGENT_PANEL_PATH, PERMISSION_GUIDE_PATH]) {
+      runAt(own)
+      expect(marked()).toBe(true)
+      document.documentElement.removeAttribute(ISLAND_DOCUMENT_ATTR)
+    }
+    for (const other of ['/', '/chat', `${DESKTOP_AGENT_PANEL_PATH}-x`, `/popout${DESKTOP_AGENT_PANEL_PATH}`, `${PERMISSION_GUIDE_PATH}/x`, `${DESKTOP_AGENT_PANEL_PATH}/other`]) {
       runAt(other)
       expect(marked()).toBe(false)
     }

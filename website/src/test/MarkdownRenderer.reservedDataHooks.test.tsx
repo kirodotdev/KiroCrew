@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import PinnedMark from '../pages/chat/PinnedMark'
+import { openModalDialog } from '../guide/openModalDialog'
+import { paneCovered } from '../hooks/paneVisibility'
+import { anotherEscapeOwnerIsOpen } from '../components/chat-input/escapeOwners'
 
 /**
  * `data-message-*` is the transcript's own namespace: UserMessage marks its
@@ -90,6 +93,29 @@ describe('MarkdownRenderer reserves the transcript data-message-* hooks', () => 
     const leaked = Array.from(container.querySelectorAll('*')).flatMap(el =>
       Array.from(el.attributes).map(a => a.name).filter(n => n.toLowerCase().replace(/-/g, '').startsWith('dataprintroot')))
     expect(leaked).toEqual([])
+  })
+
+  it('drops content-minted overlay markers, so a message never reads as an open dialog', () => {
+    // These checks read the whole document; a marker kept in a message held
+    // each of them true for as long as the message was mounted.
+    const md = [
+      '<span role="dialog" aria-modal="true" data-state="open">a</span>',
+      '<span role="alertdialog" data-state="open">b</span>',
+      '<span data-covers-pane>c</span>',
+      '<span data-Escape-Owner>d</span>',
+      '<span role="note" aria-label="kept" data-state="open">e</span>',
+    ].join(' ')
+    const { container } = render(<MarkdownRenderer content={md} />)
+    expect(container.textContent).toContain('a b c d e')
+    expect(openModalDialog()).toBeNull()
+    expect(paneCovered()).toBe(false)
+    expect(anotherEscapeOwnerIsOpen()).toBe(false)
+    // What the push-to-talk and open-failed-notice probes query.
+    expect(document.querySelector('[aria-modal], [role="dialog"], [role="alertdialog"], [data-covers-pane], [data-escape-owner]')).toBeNull()
+    // Every other role, aria-* and data-* is still admitted.
+    const kept = container.querySelector('[aria-label="kept"]')!
+    expect(kept.getAttribute('role')).toBe('note')
+    expect(kept.getAttribute('data-state')).toBe('open')
   })
 
   it('still admits an ordinary data-* attribute', () => {

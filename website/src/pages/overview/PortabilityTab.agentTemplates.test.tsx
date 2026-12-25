@@ -252,6 +252,17 @@ describe('PortabilityTab agent templates on import', () => {
     expect(text).toBe(JSON.stringify({ hooks: { agentSpawn: [{ command: 'echo safe%E2%80%AE%E2%81%A6%E2%80%8Bx' }] } }, null, 2))
   })
 
+  it('shows a line or paragraph separator in what a template declares as a visible escape', async () => {
+    const declares = { hooks: { agentSpawn: [{ command: 'echo safe\u2028    }\u2029  ]' }] } }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ok: true, manifest, agent_templates: [{ name: 'tricky', exists: false, declares }],
+    }), { status: 200 })))
+    const list = await chooseArchive()
+    const text = within(list).getByTestId('portability-preview-template-declares-tricky').querySelector('pre')?.textContent ?? ''
+    expect(text).not.toMatch(/[\u2028\u2029]/)
+    expect(text).toBe(JSON.stringify({ hooks: { agentSpawn: [{ command: 'echo safe%E2%80%A8    }%E2%80%A9  ]' }] } }, null, 2))
+  })
+
   it('names the file to read for a template whose settings it cannot show, and still ticks it', async () => {
     const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(
       url.includes('preview')

@@ -234,7 +234,12 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
       del(`/api/remote-artifacts/${encodeURIComponent(provider)}/${encodeURIComponent(externalId)}/comments/${encodeURIComponent(commentId)}`).then(j),
     updateArtifactSharing: (slug: string, body: { visibility: 'PRIVATE' | 'SHARED' | 'PUBLIC'; shared_with?: string[] }) =>
       patch(`/api/artifacts/${encodeURIComponent(slug)}/sharing`, body).then(j),
-    unpublishArtifact: (slug: string) => del(`/api/artifacts/${encodeURIComponent(slug)}/publish`).then(j),
+    /** Withdraw the published copy. `confirmed` names the publication the user agreed to
+     *  remove; the gateway refuses (409) when the slug now carries a different one. */
+    unpublishArtifact: (slug: string, confirmed?: { artifact_id: string; published_at: string }) =>
+      del(`/api/artifacts/${encodeURIComponent(slug)}/publish${confirmed
+        ? `?${new URLSearchParams({ publication_id: confirmed.artifact_id, published_at: confirmed.published_at })}`
+        : ''}`).then(j),
     /** Re-check a published artifact's destination and clear a notice that no longer holds.
      *
      *  A publish notice ("still rolling out", "delivery network disabled") is recorded once,

@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
-import { motion } from 'framer-motion'
 import { Check, ChevronLeft, ChevronRight, Share, Share2, X } from 'lucide-react'
 import { Btn } from '../../components/ui'
-import pose2 from '../../assets/ghost-poses/pose-2.svg'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { api } from '../../api/client'
 import { reportsCredits, type AcpBackendConfig } from '../../api/acpBackend'
@@ -13,12 +11,14 @@ import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import { isElectron } from '../../lib/electron'
 import { isAndroidWebView, saveBlob } from '../../utils/download'
 import { zipStore } from '../../utils/zipStore'
 import { buildIntentUrl, copyImageWithText, permittedShareSites, readShareSites, SHARE_REPO_URL, SHARE_SITES } from '../chat/share/shareSupport'
 import { STAT_IDS, WrappedCard, WrappedSummary, type StatId } from './WrappedCards'
+import { KwBtn } from './kwBtn'
 import {
-  bannerSeen, CARD_COUNT, markBannerSeen, OPEN_EVENT, openWrapped, wrappedQuery,
+  CARD_COUNT, markBannerSeen, OPEN_EVENT, openWrapped, wrappedQuery,
   type WrappedData, type WrappedOpen,
 } from './wrappedData'
 
@@ -28,16 +28,6 @@ const STAT_LABEL_KEYS: Record<StatId, string> = {
   solo: 'pages.wrapped.stat_solo',
   model: 'pages.wrapped.stat_model',
   busy: 'pages.wrapped.stat_busy',
-}
-
-/** Btn's own surface switched off, so each control keeps the kw-* look in
- *  wrapped.css. Its fill comes from `--kw-bg` in both states, so Btn's hover
- *  fill cannot paint over it (a hover utility outranks a single kw class). */
-const KW_BTN = 'inline-block gap-0 p-0 rounded-none border-0 text-inherit text-[length:inherit] font-[family-name:inherit] '
-  + 'bg-(--kw-bg) hover:bg-(--kw-bg) transition-none active:scale-100 disabled:opacity-100 disabled:cursor-default'
-
-function KwBtn({ className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement>) {
-  return <Btn type="button" {...rest} className={`${KW_BTN} ${className ?? ''}`} />
 }
 
 type Mode = 'one' | 'all'
@@ -104,6 +94,10 @@ function ReadError({ error, onRetry, onHandoff }: { error: Error | null; onRetry
   )
 }
 
+function sheetFor(open: Extract<WrappedOpen, { view: 'share' }>): SheetState {
+  return { mode: open.mode, pick: open.card != null ? 'card' : 'summary', card: open.card ?? 0 }
+}
+
 async function nodeToBlob(node: HTMLElement): Promise<Blob> {
   const { toBlob } = await import('html-to-image')
   const blob = await toBlob(node, { pixelRatio: 2, cacheBust: true })
@@ -112,23 +106,28 @@ async function nodeToBlob(node: HTMLElement): Promise<Blob> {
 }
 
 /** One mount point for the whole Wrapped flow: the story overlay and the share
- *  sheet, opened from anywhere through `openWrapped()`. */
-export default function WrappedHost() {
-  const totalsQuery = useQuery(wrappedQuery)
+ *  sheet, opened from anywhere through `openWrapped()`. *initial* is the open
+ *  that mounted it (`LazyWrappedHost` loads it on the first one). */
+export default function WrappedHost({ initial }: { initial?: WrappedOpen }) {
+  const [storyOn, setStoryOn] = useState(initial?.view === 'story')
+  const [sheet, setSheet] = useState<SheetState | null>(() => (initial?.view === 'share' ? sheetFor(initial) : null))
+  // The year's totals are read only while Wrapped is open: a closed overlay
+  // needs nothing.
+  const totalsQuery = useQuery({ ...wrappedQuery, enabled: storyOn || sheet != null })
   const data = totalsQuery.data
   // A failed refresh keeps the cached totals; the overlays say so instead of
   // showing and exporting them as current.
   const totals: ReadState = { error: totalsQuery.isError ? totalsQuery.error : null, retry: () => { void totalsQuery.refetch() } }
   const { state: shareState, error: shareError } = useSharePolicy()
   const shareEnabled = shareState === 'allowed'
-  const [storyOn, setStoryOn] = useState(false)
-  const [sheet, setSheet] = useState<SheetState | null>(null)
   const billing = useCreditsFlag(storyOn || sheet != null)
+  // The open that mounted the host is marked seen only now that the story can show.
+  useEffect(() => { if (initial?.view === 'story') markBannerSeen() }, [initial])
   useEffect(() => {
     const onOpen = (e: Event) => {
       const detail = (e as CustomEvent<WrappedOpen>).detail
       if (detail.view === 'story') { markBannerSeen(); setStoryOn(true) }
-      else setSheet({ mode: detail.mode, pick: detail.card != null ? 'card' : 'summary', card: detail.card ?? 0 })
+      else setSheet(sheetFor(detail))
     }
     window.addEventListener(OPEN_EVENT, onOpen)
     return () => window.removeEventListener(OPEN_EVENT, onOpen)
@@ -198,6 +197,16 @@ function Story({ d, billing, totals, onClose, onShare, sheetOpen, shareEnabled, 
   )
 }
 
+class SitesUnavailable extends Error {}
+
+/** The site-list line, or null. Hidden while a read is in flight: its result decides. Held, Share is off, so no step is named. */
+function siteListNoticeKey({ sitesFailed, reading, held, menuOpen }: { sitesFailed: boolean; reading: boolean; held: boolean; menuOpen: boolean }): string | null {
+  if (!sitesFailed || reading) return null
+  if (held) return 'pages.wrapped.share_sites_unavailable_held'
+  // On "All 5 cards" a failed read opens no menu (see menuOpen), so there is none to close.
+  return menuOpen ? 'pages.wrapped.share_sites_unavailable' : 'pages.wrapped.share_sites_unavailable_all'
+}
+
 function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: WrappedData; billing: Billing; totals: ReadState; init: SheetState; onClose: () => void; onHandoff: () => void }) {
   const { t } = useTranslation()
   const [mode, setMode] = useState<Mode>(init.mode)
@@ -207,6 +216,12 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   const [menu, setMenu] = useState(false)
   const [toast, setToast] = useState('')
   const [error, setError] = useState('')
+  // A failed site read is kept apart from `error`: its line depends on whether the menu is open.
+  const [sitesFailed, setSitesFailed] = useState(false)
+  // Closed by the person; every new read reopens the question, so the next failure shows the line again.
+  const [sitesDismissed, setSitesDismissed] = useState(false)
+  // A Share or site tap's own read is in flight.
+  const [tapReading, setTapReading] = useState(false)
   const [policy, setPolicy] = useState<Awaited<ReturnType<typeof readShareSites>> | null>(null)
   const livePolicy = useSharePolicy()
   const liveSites = livePolicy.sites?.join(',')
@@ -216,16 +231,28 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   useEffect(() => {
     let live = true
     setPolicy(null)
-    void readShareSites().then(read => { if (live) setPolicy(read) })
+    void readShareSites().then(read => {
+      if (!live) return
+      setPolicy(read)
+      // A failed read shows the line too; one that worked clears it, even when it allows no site.
+      setSitesFailed(read.failed)
+      setSitesDismissed(false)
+    })
     return () => { live = false }
   }, [mode, pick, liveSites])
   const currentPolicy = async () => {
-    const read = await readShareSites()
+    setTapReading(true)
+    let read: Awaited<ReturnType<typeof readShareSites>>
+    try { read = await readShareSites() } finally { setTapReading(false) }
     setPolicy(read)
+    setSitesDismissed(false)
     if (read.failed) {
+      setSitesFailed(true)
       setMenu(true)
-      throw new Error(i18nT('pages.chat.share.sites_unavailable'))
+      throw new SitesUnavailable()
     }
+    // A tap's good read also clears a line the effect's failed reread left.
+    setSitesFailed(false)
     return read.sites
   }
   const exportOne = useRef<HTMLDivElement>(null)
@@ -247,6 +274,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   // An export that carries the hours card waits for the credits answer, so a
   // pending or failed config read never ships a card that silently drops them.
   const held = credits === null && (mode === 'all' || (!isSum && init.card === 1))
+  const siteNotice = siteListNoticeKey({ sitesFailed: sitesFailed && !sitesDismissed, reading: policy === null || tapReading, held, menuOpen })
   const oneName = isSum ? `kiro-crew-wrapped-${d.year}.png` : `kiro-crew-wrapped-${d.year}-${init.card + 1}.png`
   const allName = (i: number) => `kiro-crew-wrapped-${d.year}-${i + 1}.png`
   const oneBlob = () => nodeToBlob(exportOne.current!.firstElementChild as HTMLElement)
@@ -258,8 +286,9 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   const run = async (f: () => Promise<string>) => {
     setBusy(true)
     setError('')
+    // Only a site-list read clears the site-list line: Download or Copy leaves it standing.
     setToast('')
-    try { setToast(await f()) } catch (e) { setError(i18nT('pages.wrapped.toast_failed', { reason: e instanceof Error ? e.message : String(e) })) } finally { setBusy(false) }
+    try { setToast(await f()) } catch (e) { if (e instanceof SitesUnavailable) setSitesFailed(true); else setError(i18nT('pages.wrapped.toast_failed', { reason: e instanceof Error ? e.message : String(e) })) } finally { setBusy(false) }
   }
   const rowName = `kiro-crew-wrapped-${d.year}-row.png`
   const zipName = `kiro-crew-wrapped-${d.year}.zip`
@@ -350,11 +379,17 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   // A web page cannot attach an image to another site's post box, so the image
   // goes onto the clipboard (one image) or to disk (all 5 cards the way "Save
   // all 5" saves them, or Instagram) first.
-  // The tab is reserved inside the tap, since a later window.open is blocked.
+  // In a browser the tab is reserved inside the tap, since a later window.open
+  // is blocked. The desktop shell reserves none: its main process denies a blank
+  // target (not same-origin, not http(s), not on its allowlist), so
+  // window.open('about:blank') returns null there although no pop-up blocker
+  // exists. The shell has no user-activation rule either, so the post box URL
+  // is handed to it once known; it opens that in the OS browser and denies the
+  // in-app window, so its null is the success shape.
   const toSite = ({ id: site, name }: (typeof SITES)[number]) => {
     setMenu(false)
-    const tab = window.open('about:blank', '_blank')
-    if (!tab) {
+    const tab = isElectron ? null : window.open('about:blank', '_blank')
+    if (!isElectron && !tab) {
       setToast('')
       setError(i18nT('components.relayCrews.refusal_popup_blocked'))
       return
@@ -371,11 +406,14 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
         const allowed = await currentPolicy()
         if (!allowed.includes(site)) throw new Error(i18nT('components.approvalModePicker.mode_disabled_by_policy'))
       } catch (e) {
-        tab.close()
+        tab?.close()
         throw e
       }
-      tab.opener = null
-      tab.location.href = site === 'instagram' ? 'https://www.instagram.com/' : buildIntentUrl(site, shareText)
+      const url = site === 'instagram' ? 'https://www.instagram.com/' : buildIntentUrl(site, shareText)
+      if (tab) {
+        tab.opener = null
+        tab.location.href = url
+      } else window.open(url, '_blank', 'noopener,noreferrer')
       return copied
         ? i18nT('pages.wrapped.toast_site_paste', { site: name })
         : i18nT('pages.wrapped.toast_site_saved', { site: name, count: mode === 'one' ? 1 : CARD_COUNT })
@@ -456,6 +494,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
           </>
         )}
         <ErrorNotice message={error} askAgent onHandoff={onHandoff} />
+        <ErrorNotice message={siteNotice && i18nT(siteNotice)} onDismiss={() => setSitesDismissed(true)} askAgent onHandoff={onHandoff} />
         {held && <ReadError error={billing.error} onRetry={billing.retry} onHandoff={onHandoff} />}
         <ReadError error={totals.error} onRetry={totals.retry} onHandoff={onHandoff} />
       </div>
@@ -467,35 +506,6 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
       </div>
       {toast && <div className="kw-toast" role="status"><Check size={16} className="kw-toast-icon" />{toast}</div>}
     </div>
-  )
-}
-
-/** The one-time banner. It shows until the person opens or closes it. */
-export function WrappedBanner() {
-  const { t } = useTranslation()
-  const { data } = useQuery(wrappedQuery)
-  const [hidden, setHidden] = useState(bannerSeen())
-  useEffect(() => {
-    const hide = () => setHidden(true)
-    window.addEventListener(OPEN_EVENT, hide)
-    return () => window.removeEventListener(OPEN_EVENT, hide)
-  }, [])
-  if (hidden || !data || data.turns === 0) return null
-  return (
-    <OverlayPortal>
-      <motion.div
-        className="kw-banner" role="region" aria-label={t('pages.wrapped.wordmark')}
-        initial={{ opacity: 0, x: '-50%', y: -10 }} animate={{ opacity: 1, x: '-50%', y: 0 }} transition={{ duration: 0.4, ease: 'easeOut' }}
-      >
-        <img className="kw-banner-ghost" src={pose2} alt="" />
-        <div>
-          <div className="kw-banner-title">{t('pages.wrapped.banner_title', { year: data.year })}</div>
-          <div className="kw-banner-body">{t('pages.wrapped.banner_body')}</div>
-        </div>
-        <KwBtn className="kw-banner-open" data-testid="wrapped-open" onClick={() => openWrapped({ view: 'story' })}>{t('pages.wrapped.banner_open')}</KwBtn>
-        <KwBtn className="kw-banner-x" aria-label={t('pages.wrapped.banner_dismiss')} onClick={() => { markBannerSeen(); setHidden(true) }}><X size={18} /></KwBtn>
-      </motion.div>
-    </OverlayPortal>
   )
 }
 

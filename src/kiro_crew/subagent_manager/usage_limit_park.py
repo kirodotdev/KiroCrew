@@ -3,9 +3,9 @@
 The rule is :mod:`kiro_crew.usage_limit_pause`; this is its sub-agent half, called
 from the turn loop (``run_turn``) for an error the retry ladder does not retry.
 The dependency adapter turns a spent limit that names its reset into a retryable
-``quota_exhausted`` signal on one scope (``taskq/adapters/acp_provider``) only
-while the ``usage_limit_pause`` preview is on; every other error, and that one
-with the preview off, is raised again here exactly as before.
+``quota_exhausted`` signal on one scope (``taskq/adapters/acp_provider``); every
+other error, and a limit whose reset is not known, is raised again here exactly
+as before.
 """
 
 from __future__ import annotations
@@ -45,10 +45,13 @@ def _execution_budget_paused(info: Any) -> Iterator[None]:
     owns_budget = isinstance(budget, int) and not isinstance(budget, bool) and budget > 0
     if owns_budget:
         info.timeout_secs = budget + _REAPER_HOLD_SECS
+    info._exec_pause_started_mono = started
     try:
         yield
     finally:
         waited = time.monotonic() - started
+        info._exec_paused_secs += waited
+        info._exec_pause_started_mono = None
         if owns_budget:
             info.timeout_secs = budget + math.ceil(waited)
         if remaining is not None:
@@ -68,7 +71,7 @@ async def resend_after_usage_limit(
     *run* is the turn loop's coordinator (``run._manager`` is the manager); *output*
     is truthy when the turn already streamed text or ran a turn. Raises *exc* when
     the run does not wait: no dependency coordinator, the error is no spent
-    limit with a reset (or the preview is off), the operator's ``agent.acp_failover``
+    limit with a known reset, the operator's ``agent.acp_failover``
     chain moves this run to another backend (failover wins over the wait), or the
     coordinator could not hold the run. After any output the woken run sends the
     continuation the turn loop sends after a transient error; with none it drops the refused prompt and sends *full_message*
@@ -78,16 +81,22 @@ async def resend_after_usage_limit(
     from kiro_crew.llm_helpers import _discard_failed_prompt
     from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
     from kiro_crew.taskq.dependency import KIND_QUOTA_EXHAUSTED, classify_exception
-    from kiro_crew.usage_limit_pause import note_hold
+    from kiro_crew.usage_limit_pause import note_hold, resolve_reset
 
     manager = run._manager
     coordinator = await manager.dependency_coordinator_async()
     if coordinator is None:
         raise exc
+    # Before the usage read: a run that moves to another backend needs no reset.
+    if runtime_hop_verdict(info, exc, shutting_down=manager._shutting_down) is not None:
+        raise exc
+    if getattr(exc, "kiro_usage_limit", False) is True:
+        # A Kiro 402 names no reset: read usage first. Outside the run's execution
+        # budget, so the read cannot end the run as a timeout in place of its limit.
+        with _execution_budget_paused(info):
+            await resolve_reset(exc)
     signal = classify_exception(exc)
     if signal is None or signal.kind != KIND_QUOTA_EXHAUSTED or signal.terminal:
-        raise exc
-    if runtime_hop_verdict(info, exc, shutting_down=manager._shutting_down) is not None:
         raise exc
     if signal.retry_at is not None:
         note_hold(signal.retry_at)
@@ -99,9 +108,9 @@ async def resend_after_usage_limit(
         info._usage_limit_wait = False
     if parked is not True:
         raise exc
-    # The wait was no silence of the run's own: idle time starts again at the wake.
-    info.last_activity = time.time()
-    info._last_activity_mono = time.monotonic()
+    # The wait was no silence of the run's own: idle time starts again at the wake, and a
+    # stall flagged before the wait ends with it, so a later silence is read afresh.
+    await manager._touch_activity(info)
     if output or info.tool_count > 0:
         return _TRANSIENT_CONTINUE_MSG
     await _discard_failed_prompt(client, f"Subagent {info.id}")

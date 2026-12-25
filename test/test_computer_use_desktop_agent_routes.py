@@ -1,4 +1,4 @@
-"""The desktop agent's seven routes: the machine owner alone, on macOS, then the panel's moves.
+"""The desktop agent's nine routes: the machine owner alone, on macOS, then the panel's moves.
 
 Every route refuses the Computer Use shim's internal credential, then an app token,
 then anyone the owner gate refuses (another dashboard session, a Shared Crew teammate
@@ -23,7 +23,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import enable_teammates, publish_teammate
 
-from kiro_crew.computer_use import desktop_agent
+from kiro_crew.computer_use import desktop_agent, policy
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
 from kiro_crew.computer_use.types import AppRef
@@ -32,6 +32,7 @@ from kiro_crew.config.section_builders import _build_computer_use_config
 from kiro_crew.config.sections_computer_use import ComputerUseDesktopAgentConfig
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
+from kiro_crew.dashboard.handlers import computer_use_settings_window as settings_window
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin, request_slot_origin
 from kiro_crew.shared_crew.teammate_access import (
@@ -51,14 +52,19 @@ ROUTES = (
     ("POST", f"{BASE}/pause"),
     ("POST", f"{BASE}/resume"),
     ("POST", f"{BASE}/panel-input"),
+    ("POST", f"{BASE}/addressed"),
+    ("GET", f"{BASE}/settings-window"),
 )
-ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True)
+ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True, preview=True)
 OFF = mod.Facts(computer_use_on=False)
 STATE_KEYS = {
     "available",
     "reason",
     "screenshots",
     "speak_replies",
+    "preview",
+    "duplex_voice",
+    "voice_input",
     "slot",
     "session_key",
     "run",
@@ -119,6 +125,12 @@ def _quiet_audit(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _preview(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The feature preview on, as every test but its own needs it."""
+    _floor_monkeypatch.setattr(mod, "preview_on", lambda: True)
+
+
 class _Facts:
     def __init__(self) -> None:
         self.facts = ON
@@ -173,6 +185,8 @@ def _app(who: _Who, state: _State, *, macos: bool = True) -> web.Application:
     app.router.add_post(f"{BASE}/pause", mod.api_desktop_agent_pause)
     app.router.add_post(f"{BASE}/resume", mod.api_desktop_agent_resume)
     app.router.add_post(f"{BASE}/panel-input", mod.api_desktop_agent_panel_input)
+    app.router.add_post(f"{BASE}/addressed", mod.api_desktop_agent_addressed)
+    app.router.add_get(f"{BASE}/settings-window", settings_window.api_desktop_agent_settings_window)
     mod.bind_desktop_agent(app, is_macos=lambda: macos)
     return app
 
@@ -600,6 +614,41 @@ async def test_an_ask_while_a_summon_reads_seats_no_app_from_before_it(
     assert panel.agent.front == NOTES_FRONT
 
 
+@pytest.mark.asyncio
+async def test_a_read_answers_for_an_open_only_when_it_is_asked(panel: _Panel) -> None:
+    _status, body = await panel.call("GET", BASE)
+    assert "open" not in body
+    _status, body = await panel.call("GET", f"{BASE}?open=gone")
+    assert body["open"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("front", [None, NOTES_FRONT, "a refused title"])
+async def test_every_ask_carries_the_routing_rule_once(panel: _Panel, monkeypatch, front) -> None:
+    """The first ask, the next one in the same chat and one in a new chat; also when the
+    window title is refused and the entry is seated without it."""
+    if front == "a refused title":
+        front = mod.FrontApp("Terminal", "com.apple.Terminal", window_title=SAMPLE_SLACK_BOT_TOKEN)
+    panel.agent.front = front
+    slots = []
+    for body in ({}, {}, {"new": True}):
+        _s, asked = await panel.call("POST", f"{BASE}/ask", body)
+        slot = panel.state._slots[asked["slot"]]
+        assert slot._origin == "desktop_agent", "the origin the three tools are listed for"
+        entries = [str(e["content"]) for e in slot._pending_context]
+        assert "\n".join(entries).count(mod.DESKTOP_AGENT_SESSIONS_ROUTING) == 1
+        slots.append(asked["slot"])
+        panel.agent.hold.stop("person")
+    assert slots[0] == slots[1] != slots[2]
+
+
+def test_the_routing_rule_asks_for_the_persons_language() -> None:
+    rule = mod.DESKTOP_AGENT_SESSIONS_ROUTING
+    assert "tell the person in their own language, with session titles unchanged" in rule
+    assert "never the computer_* tools on the Kiro Crew window" in rule
+    assert "For a closed chat use search_chat_history" in rule
+
+
 def test_the_request_entry_names_the_app_window_and_screen_mode() -> None:
     long_title = "w" * 300
     text = mod.request_entry_text(
@@ -613,7 +662,8 @@ def test_the_request_entry_names_the_app_window_and_screen_mode() -> None:
     assert window.startswith("a b ") and len(window) == mod.TITLE_MAX_CHARS
     assert window.endswith("…")
     assert lines[4] == f"Screen: {mod.SCREEN_SCREENSHOTS_ON}"
-    assert len(lines) == 5
+    assert lines[5] == mod.DESKTOP_AGENT_SESSIONS_ROUTING
+    assert len(lines) == 6
 
 
 def test_the_request_entry_with_no_app_says_unknown() -> None:
@@ -938,7 +988,7 @@ MAIL = AppRef(name="Mail", pid=13, bundle_id="com.apple.mail", window_title="Inb
 
 @pytest.fixture
 def desk(monkeypatch: pytest.MonkeyPatch) -> Any:
-    from kiro_crew.computer_use import enable_state, policy, service
+    from kiro_crew.computer_use import enable_state, service
 
     holder = SimpleNamespace(svc=_Svc([], {}), on=True, refused=False)
     monkeypatch.setattr(enable_state, "load_state", lambda: {})
@@ -959,6 +1009,27 @@ def test_the_front_app_skips_kiro_crew(desk) -> None:
     desk.svc = _Svc([CREW, NOTES, MAIL], {11: True, 12: False, 13: False})
     front = mod.read_front_app()
     assert front == mod.FrontApp("Notes", "com.apple.Notes", "Groceries", 12)
+
+
+# The Ask app's id is its containing app's plus ".ask", so one per prefix the
+# self rule refuses.
+_SELF_RULE = next(
+    rule
+    for rule in policy._DENIED_BUNDLE_PREFIXES
+    if rule.category == policy.CATEGORY_KIROCREW_SELF
+)
+
+
+@pytest.mark.parametrize("ask_id", [f"{prefix}.ask" for prefix in _SELF_RULE.bundle_prefixes])
+def test_the_front_app_passes_over_the_ask_app_while_it_is_still_front(desk, ask_id: str) -> None:
+    # The Ask app opens kirocrew://ask after a short fallback even when macOS
+    # leaves it the active app. It has no window, so the window list does not
+    # name it; were it ever listed, its id is a Kiro Crew one. Either way the
+    # summon names the app the person was in, first in window order.
+    ask = AppRef(name="Ask Kiro Crew", pid=14, bundle_id=ask_id, window_title="")
+    for listed in ([NOTES, MAIL], [ask, NOTES, MAIL]):
+        desk.svc = _Svc(listed, {14: True, 12: False, 13: False})
+        assert mod.read_front_app() == mod.FrontApp("Notes", "com.apple.Notes", "Groceries", 12)
 
 
 def test_the_front_app_is_the_frontmost_one(desk) -> None:

@@ -86,7 +86,11 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   whose name contains `filter` (case-insensitive) can take a glob as a name pattern:
   `--filter foo/*` and `--filter=foo/*` do not name a folder. Explicit relative
   roots and folder placeholders still win. Values with whitespace, positional
-  arguments, other flags' values and all env values keep the usual path rule.
+  arguments, other flags' values and env values keep the usual path rule. One
+  exception is an arg or env value, or the value after a flag's `=`, that is a
+  JSON array or object of at most `_JSON_VALUE_MAX_CHARS` characters: it is read
+  by the strings it holds, object keys included, each by the usual path rule.
+  Text that does not parse as JSON, or is longer, keeps the usual rule.
   One shell script is read as the launch it runs: `sh` or `dash` with exactly
   `-c` and a script that is `exec` and one path starting `/`, `~/`, `$HOME/` or
   `${HOME}/`, either the whole rest in double quotes (no `~/`, no space inside the
@@ -158,7 +162,10 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   and respawn, `hazards.retreat_codes` excludes `roots_requested`: roots alone
   follow the folder-use rule and its saved-answer, vault and edition exceptions.
   Any other observed hazard for the launch, including `unroutable_server_request`,
-  still forces a private backend. The batch share remains on `_stub_eligibility`
+  still forces a private backend. Prewarming reads the same answer:
+  `HotKeyStore.top_register_payloads` skips a hot key not registered `poolable`
+  or whose launch has a retreat code, and a connection served privately is not
+  recorded as a hot key. The batch share remains on `_stub_eligibility`
   and skips any server with the hazard.
   The fingerprint keeps `stub_servers` and the managed-launch signature based on
   the configured roster. `roots_excluded` holds the names the common check made
@@ -355,10 +362,15 @@ the tab calls made for it are governed by the producing agent's profile too. A c
 indices are its own, listings in replies show only its tabs renumbered from 0,
 and the sibling close tool closes only its tabs. The tab a caller was on is
 kept by index while another chat holds the page; after the caller closes an
-earlier tab of its own, that index moves down by one. A browser server with one page and no tab a caller could own (a
-`*navigate` tool taking `url`, and no tabs tool of that shape: puppeteer) is
-recorded as `single_page_browser` from its tool list, and the next chat gets its
-own copy through the hazard retreat. Tabs a departed chat left open
+earlier tab of its own, that index moves down by one. A browser server with one page and no tab a caller could own (no
+tabs tool of that shape, and either a `*navigate` tool taking `url`: puppeteer,
+or a `*navigate_page` taking `url` and no `pageId` beside a `*select_page`:
+chrome-devtools-mcp without page ids, whose tools act on the page selected last)
+is recorded as `single_page_browser` from its tool list, and the next chat gets its
+own copy through the hazard retreat. chrome-devtools-mcp started directly on its
+saved profile folder (its default, or `--userDataDir`) stays shared: Chrome
+refuses a second copy on that folder, so only the first chat would have a browser.
+`--isolated` in its arguments gives each chat its own copy. Tabs a departed chat left open
 stay until the backend goes (shortcut: closed on detach once a detach can queue
 work on the gate).
 
@@ -420,7 +432,7 @@ Path: `<records dir>/observed-hazards.json`, a sibling of `hot-keys.json`. Write
 Codes are a closed vocabulary; an unknown code is refused on write and dropped on read, because a typo that silently became a permanent hazard would disqualify a server for ever with no way to read why:
 
 - `unroutable_server_request` — a server-initiated request arrived with no `relatedRequestId` while more than one stub shared the backend. Unroutable without a cross-tenant leak, so no chat gets it: the gateway answers the server at once with `-32601` (`backend_routing._reply_to_server_request`), as a client without that capability would, and marks the backend `unshareable_reason`. The backend is not killed at once, so a co-tenant's call in flight keeps running; once the pool retires the marked backend to the draining list, a call still running after `DRAIN_DEADLINE_SECS` (60 s) is failed there, as on any drain. Each attached connection moves to a private backend on its next request once it has nothing in flight there (`daemon/connection._should_leave_unshareable`), and the request is sent to that replacement; `pool.get_or_create` hands the marked backend to no new connection. A request that arrives with no stub attached (during a respawn's handshake) is refused the same way and marks nothing.
-- `unattributable_notification` — a request-scoped notification could not be attributed to a pending call, so it was dropped rather than broadcast. A request-scoped frame on a 2026-07-28 `subscriptions/listen` stream (its acknowledgement, a list change) is attributed by the listen id its `_meta` carries (`io.modelcontextprotocol/subscriptionId`): the server saw the gateway's forward id, so the frame goes only to the stub whose pending listen that is, tagged back with the stub's own id (`backend_routing._listen_stream_frame`). A `notifications/resources/updated` on such a stream goes the same way, but only when its URI is one that listen named (`_PendingRequest.listen_uris`): the tag is the server's word, the URI list the stub's. Any other update is routed by URI through the `resources/subscribe` table, and dropped when no stub subscribed to it.
+- `unattributable_notification` — a request-scoped notification could not be attributed to a pending call, so it was dropped rather than broadcast. A request-scoped frame on a 2026-07-28 `subscriptions/listen` stream (its acknowledgement, a list change) is attributed by the listen id its `_meta` carries (`io.modelcontextprotocol/subscriptionId`): the server saw the gateway's forward id, so the frame goes only to the stub whose pending listen that is, tagged back with the stub's own id (`backend_routing._listen_stream_frame`). A `notifications/resources/updated` on such a stream goes the same way, but only when its URI is one that listen named (`_PendingRequest.listen_uris`): the tag is the server's word, the URI list the stub's. Any other update is routed by URI through the `resources/subscribe` table, and dropped when no stub subscribed to it. A `notifications/progress` is attributed by the token its request went upstream with: on a shared backend each request gets its own (`backend_stubs._upstream_progress_token`), so two chats that chose the same `progressToken` do not record this code.
 
 - `single_page_browser` — the tool list shows one browser page per process and no tab a caller could own, so another chat's call would move that page. Recorded with one client attached too; `hazards.retreat_codes` keeps it, so the next chat gets a private backend.
 - `roots_requested` — the server sent `roots/list`, asking its client for the chat's roots. It works on the project folder, so one copy for every chat would mix projects. The request is routed to the chat that owns it unless the gateway answers it itself (above), which also retracts the observation for that launch. `hazards.retreat_codes` leaves this code out: whether it keeps the server per chat is `folder_use.roots_keeps_per_chat`'s call (above).

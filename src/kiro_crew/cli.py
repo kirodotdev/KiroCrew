@@ -40,6 +40,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,7 +49,14 @@ from typing import TYPE_CHECKING
 # (other names on it may still be read here). The facade keeps binding them, so
 # ``kiro_crew.cli.<name>`` stays the object callers import, type checkers see and patches
 # replace (the mirror at the end of this file sends such a patch to every owner holding it).
-from kiro_crew import _facade_mirror, cli_help, platform_compat, sandbox_launch_mark, version_line
+from kiro_crew import (
+    _facade_mirror,
+    cli_help,
+    console_ascii,
+    platform_compat,
+    sandbox_launch_mark,
+    version_line,
+)
 from kiro_crew.apps import builtins as _builtins_pkg
 from kiro_crew.apps.builtins import BUILTIN_NAMES as _BUILTIN_NAMES
 from kiro_crew.cli_log_files import (  # noqa: F401 -- re-exported for existing callers
@@ -69,6 +77,7 @@ from kiro_crew.config.loader import (  # noqa: F401
 )
 from kiro_crew.config.paths import _default_home, _legacy_home  # noqa: F401
 from kiro_crew.config.superseded_defaults import hold_auto_adoption
+from kiro_crew.console_streams import move_console_off_loop, restore_console
 from kiro_crew.constants import (  # noqa: F401
     BANNER,
     MIN_NODE_VERSION,
@@ -222,8 +231,11 @@ def _project_dir_file() -> Path:
     return config_dir() / "project_dir"
 
 
-def _ensure_node(proj_dir: str = "") -> bool:
+def _ensure_node(proj_dir: str = "", *, stop: threading.Event | None = None) -> bool:
     """Run ensure-node.sh to guarantee a supported Node. Returns True if node is OK.
+
+    On POSIX a set *stop* ends the script's tree and answers False with no second
+    probe: the gateway start waiting on this thread was cancelled.
 
     Skipped on Windows: ``bash`` there resolves to WSL's launcher
     (``C:\\Windows\\System32\\bash.exe``), which installs nothing and prints a
@@ -244,31 +256,36 @@ def _ensure_node(proj_dir: str = "") -> bool:
             script = candidate
             break
     if not script:
-        return _node_ok()
+        return _node_ok(stop=stop)
     try:
-        result = subprocess.run(
+        # In the caller's process group, so a Ctrl-C or hang-up still reaches the
+        # script; a timeout or a set ``stop`` also ends what it started.
+        result = platform_compat.run_stopping_own_tree_on_timeout(
             ["bash", str(script)],
             timeout=120,
             capture_output=False,
+            stop=stop,
         )
         return result.returncode == 0
     except (subprocess.TimeoutExpired, OSError):
-        return _node_ok()
+        return False if stop is not None and stop.is_set() else _node_ok(stop=stop)
 
 
-def _node_ok() -> bool:
+def _node_ok(*, stop: threading.Event | None = None) -> bool:
     """Check that a node of the supported MAJOR is on PATH.
 
     The answer gates the ensure-node repair at gateway boot and stays major-only,
     so the full floor adds no boot-time install. A node of that major but below
     the full ``MIN_NODE_VERSION`` still passes and logs a warning naming the exact
-    required version and how to update.
+    required version and how to update. A set *stop* ends ``node -v`` as its
+    timeout does.
     """
     node = shutil.which("node")
     if not node:
         return False
     try:
-        node_ver = subprocess.run(
+        # A timeout or a set ``stop`` also ends what a shim started, not only the shim.
+        node_ver = platform_compat.run_stopping_own_tree_on_timeout(
             # The RESOLVED path, not the bare name: ``shutil.which`` can answer a
             # ``node.CMD`` shim on Windows (nvm-windows, volta, corepack), while
             # ``CreateProcess`` extends a bare name with ``.exe`` only and would
@@ -278,6 +295,7 @@ def _node_ok() -> bool:
             # node writes UTF-8 to a pipe on every OS, whatever the locale.
             **UTF8_TEXT,
             timeout=5,
+            stop=stop,
         )
         version = parse_node_version(node_ver.stdout)
         if version is None:
@@ -487,6 +505,11 @@ def main() -> None:
     sandbox_launch_mark.note()
     os.environ.pop("KIROCREW_SANDBOX_ACTIVE", None)
     os.environ.pop("KIROCREW_SANDBOX_LEVEL", None)
+    # This entrypoint is never the app backend that owns the audit client, so a CLI child
+    # of a backend must not claim it (``apps/sel_client.py``, ``_owns_client``): it keeps the
+    # real writer. An id that is no process id makes the claim someone else's; a claim a
+    # backend already made stays. Not imported from there: that module claims on import.
+    os.environ.setdefault("KIROCREW_SEL_CLIENT_PID", "0")
 
     # Validate KIROCREW_PORT early — fail fast before anything else loads.
     # Range as well as type: an in-range check that lives only in the binder
@@ -682,6 +705,10 @@ def main() -> None:
     cli_help.hide_internal_commands(sub)
 
     args = parser.parse_args()
+    # A PowerShell capture decodes with the OEM code page, so off a Windows terminal
+    # the symbols are spelled in ASCII instead (no-op on POSIX and on a console).
+    # After parsing, so an abbreviated ``--js`` counts as the ``--json`` it resolves to.
+    console_ascii.use_ascii_symbols_off_windows_terminal(args, sys.argv[1:])
 
     # Before anything can write into the data home, project detection included
     # (its saved-path lookup creates the home): a root run aimed at a person's
@@ -716,6 +743,21 @@ def main() -> None:
         from kiro_crew.executors import size_path_resolver_for_gateway
 
         size_path_resolver_for_gateway()
+
+    # A gateway restarted from inside an app backend (the Dev Fleet detached restart
+    # passes no environment) inherits that backend's identity. With the per-app secret
+    # set, ``sel()`` returns the backend's route client, so the gateway would post its
+    # own security rows to its own route. Only the gateway command drops them: an app
+    # backend runs other commands through this entry point and keeps its own.
+    if args.command == "gateway":
+        for _backend_var in (
+            "KIROCREW_SPAWNED",
+            "KIROCREW_APP_NAME",
+            "KIROCREW_GATEWAY_ORIGIN",
+            "KIROCREW_PROXY_SECRET",
+            "KIROCREW_SEL_ROUTE",
+        ):
+            os.environ.pop(_backend_var, None)
 
     # The mcp-* stdio servers run one per agent session, so a gateway hosts
     # dozens. If any import reaches numpy, OpenBLAS/OpenMP start one spinning
@@ -1063,12 +1105,17 @@ def main() -> None:
             _start_gateway_log_after_lock()
             if live_target_exec:
                 logger.info("live target in use; handed over by exec")
+            # From here a print() that waits on a paused terminal would stall the loop.
+            move_console_off_loop()
             # Windows: every spawn on this loop builds its child off-loop.
             asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())
         except SignInRefused as refused:
             sign_in_refused = refused
         finally:
-            _gw_lock.release()
+            try:
+                _gw_lock.release()
+            finally:
+                restore_console()
         # Once the lock is released: the sign-in screen takes its own.
         _sign_in_after_refusal(args, sign_in_refused)
     elif args.command == "setup":
@@ -1094,8 +1141,8 @@ def main() -> None:
         finally:  # doctor ends in sys.exit(1) when it found an issue
             print_doctor_held_back_line()
     elif args.command == "ledger-sweep":
-        # Lazy on purpose, through ``importlib`` like ``secrets`` above: the
-        # store modules behind the sweep are not part of the CLI's start-up cost.
+        # Lazy on purpose, through ``importlib``: the store modules behind the
+        # sweep are not part of the CLI's start-up cost.
         importlib.import_module("kiro_crew.ledger_sweep").run_command(
             purge=args.purge,
             older_than_days=args.older_than_days,
@@ -1112,7 +1159,7 @@ def main() -> None:
             url=getattr(args, "url", False),
         )
     elif args.command == "cron":
-        from kiro_crew.cli_commands import _cron
+        from kiro_crew.cli_commands_cron import _cron
 
         _cron(args)
     elif args.command == "resource-subs":
@@ -1120,7 +1167,7 @@ def main() -> None:
 
         resource_subs(args)
     elif args.command == "spawn":
-        from kiro_crew.cli_commands import _spawn
+        from kiro_crew.cli_commands_gateway_api import _spawn
 
         _spawn(args)
     elif args.command == "models":
@@ -1132,7 +1179,7 @@ def main() -> None:
 
         asyncio.run(_run_task(args))
     elif args.command == "learn":
-        from kiro_crew.cli_commands import _learn
+        from kiro_crew.cli_commands_learn import _learn
 
         _learn(args)
     elif args.command == "trace":
@@ -1149,11 +1196,11 @@ def main() -> None:
 
         _skills(args)
     elif args.command == "artifact":
-        from kiro_crew.cli_commands import _artifact
+        from kiro_crew.cli_commands_gateway_api import _artifact
 
         _artifact(args)
     elif args.command == "memory":
-        from kiro_crew.cli_commands import _memory_cmd
+        from kiro_crew.cli_commands_memory import _memory_cmd
 
         _memory_cmd(args)
     elif args.command == "mcp-cron":
@@ -1196,7 +1243,7 @@ def main() -> None:
         # _run_app_mcp_server is the same helper `kirocrew app mcp <name>` uses:
         # a clean stderr line + exit 1 on ImportError, never a raw traceback.
         from kiro_crew.apps.builtin_adoption import builtin_package_released
-        from kiro_crew.cli_commands import _run_app_mcp_server
+        from kiro_crew.cli_commands_app import _run_app_mcp_server
 
         if builtin_package_released(args.command[4:]):
             # The app now runs from its own repository; the wheel copy's server
@@ -1218,7 +1265,7 @@ def main() -> None:
     elif args.command == "eval":
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpError, AcpRuntimeError
         from kiro_crew.agent_sdk.host_auth import for_terminal
-        from kiro_crew.cli_commands import _eval_run_flag_refusal, _run_eval, _run_eval_tasks
+        from kiro_crew.cli_commands_eval import _eval_run_flag_refusal, _run_eval, _run_eval_tasks
         from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
         from kiro_crew.terminal_safe import safe_terminal_line
 
@@ -1244,11 +1291,11 @@ def main() -> None:
             print(f"Error: {safe_terminal_line(for_terminal(str(exc)))}", file=sys.stderr)
             sys.exit(1)
     elif args.command == "security":
-        from kiro_crew.cli_commands import _security
+        from kiro_crew.cli_commands_security import _security
 
         _security(args)
     elif args.command == "tailnet":
-        from kiro_crew.cli_commands import _tailnet
+        from kiro_crew.cli_commands_tailnet import _tailnet
 
         _tailnet(args)
     elif args.command == "project-settings":
@@ -1260,11 +1307,11 @@ def main() -> None:
 
         _remote_control(args)
     elif args.command == "telemetry":
-        from kiro_crew.cli_commands import _telemetry
+        from kiro_crew.cli_commands_telemetry import _telemetry
 
         _telemetry(args)
     elif args.command == "policy":
-        from kiro_crew.cli_commands import _policy
+        from kiro_crew.cli_commands_security import _policy
 
         _policy(args)
     elif args.command == "knowledge":
@@ -1272,24 +1319,20 @@ def main() -> None:
 
         sys.exit(knowledge_command(args))
     elif args.command == "secrets":
-        # Dispatch through the module-level `importlib` rather than a
-        # function-local `from kiro_crew.cli_commands import …`: the latter trips
-        # the `top-level-imports` lint, while a module-scope import of
-        # `cli_commands` is deliberately avoided (it costs ~556 ms
-        # on every CLI start). `importlib.import_module` keeps the load lazy AND
-        # satisfies the linter.
-        importlib.import_module("kiro_crew.cli_commands")._handle_secrets(args)
+        from kiro_crew.cli_commands_secrets import _handle_secrets
+
+        _handle_secrets(args)
     elif args.command == "pod":
-        from kiro_crew.cli_commands import _pod
+        from kiro_crew.cli_commands_pod import _pod
 
         _pod(args)
     elif args.command == "update":
         if getattr(args, "action", None) == "approve":
-            from kiro_crew.cli_server import _update_approve
+            from kiro_crew.cli_server_requests import _update_approve
 
             _update_approve()
         else:
-            from kiro_crew.cli_server import _update
+            from kiro_crew.cli_server_update import _update
 
             _update(force=args.force, release=args.release)
             # A manual update that finished is the fix for a failed boot apply.
@@ -1301,7 +1344,7 @@ def main() -> None:
                 pass  # the notice stays; the update itself succeeded
     elif args.command == "stop":
         from kiro_crew import kept_grants
-        from kiro_crew.cli_server import _stop
+        from kiro_crew.cli_server_stop import _stop
 
         if args.expect_pid is not None or getattr(args, "keeps_grants", False):
             # The desktop app's pid-pinned stop, which it runs before an update and to
@@ -1336,7 +1379,7 @@ def main() -> None:
 
             _restart_when_idle(args.port, max_wait_secs=args.max_wait)
         else:
-            from kiro_crew.cli_server import _restart
+            from kiro_crew.cli_server_restart import _restart
 
             _restart(args.port)
     elif args.command == "resume":
@@ -1344,7 +1387,7 @@ def main() -> None:
 
         resume_cmd(args)
     elif args.command == "gateway-pid":
-        from kiro_crew.cli_server import _gateway_pid
+        from kiro_crew.cli_server_stop import _gateway_pid
 
         _gateway_pid(args.port)
     elif args.command == "mcp":
@@ -1354,11 +1397,11 @@ def main() -> None:
         if rc:
             raise SystemExit(rc)
     elif args.command == "service":
-        from kiro_crew.cli_server import _service_cmd
+        from kiro_crew.cli_server_service import _service_cmd
 
         sys.exit(_service_cmd(args))
     elif args.command == "sandbox":
-        from kiro_crew.cli_server import _sandbox_cmd
+        from kiro_crew.cli_server_service import _sandbox_cmd
 
         sys.exit(_sandbox_cmd(args))
     elif args.command == "kas":
@@ -1375,7 +1418,7 @@ def main() -> None:
 
         sys.exit(crew_bundle_main(args.crew_bundle_args, prog="kirocrew crew-bundle"))
     elif args.command == "logs":
-        from kiro_crew.cli_server import _logs_cmd
+        from kiro_crew.cli_server_service import _logs_cmd
 
         _logs_cmd(args)
     elif args.command == "token":
@@ -1385,7 +1428,7 @@ def main() -> None:
 
         _token(args)
     elif args.command == "grants":
-        from kiro_crew.cli_server import _grants
+        from kiro_crew.cli_server_requests import _grants
 
         _grants(args)
     elif args.command == "connected-computer":
@@ -1397,7 +1440,7 @@ def main() -> None:
 
         sys.exit(cmd_open(args))
     elif args.command == "logout":
-        from kiro_crew.cli_server import _logout, resolve_client_port
+        from kiro_crew.cli_server_requests import _logout, resolve_client_port
 
         # An omitted --link (None) revokes everything and a given one, blank
         # included, is passed on for `_logout` to judge, so the two stay apart.
@@ -1413,7 +1456,7 @@ def main() -> None:
 
         _status(args)
     elif args.command == "usage":
-        from kiro_crew.cli_commands import _usage_report
+        from kiro_crew.cli_commands_usage import _usage_report
 
         _usage_report(args)
     elif args.command == "consolidate":
@@ -1447,15 +1490,15 @@ def main() -> None:
         if rc:
             raise SystemExit(rc)
     elif args.command == "agent":
-        from kiro_crew.cli_commands import _handle_agent
+        from kiro_crew.cli_commands_agent import _handle_agent
 
         _handle_agent(args)
     elif args.command == "workspace":
-        from kiro_crew.cli_commands import _handle_workspace
+        from kiro_crew.cli_commands_workspace import _handle_workspace
 
         _handle_workspace(args)
     elif args.command == "app":
-        from kiro_crew.cli_commands import _handle_app
+        from kiro_crew.cli_commands_app import _handle_app
 
         _handle_app(args)
     elif args.command == "acceptance-check":
@@ -1470,8 +1513,9 @@ def main() -> None:
 # ~549 ms (it pulls ``slack.gateway``), and the MCP stdio servers
 # (``kirocrew mcp-core`` / ``mcp-cron`` / ``mcp-computer``) — which dispatch
 # through this module and hold its imports RESIDENT for their whole lifetime —
-# need neither. Every name from those two modules is imported inside the one
-# ``main()`` dispatch branch that uses it. ``test_cli_lazy_imports.py`` ratchets
+# need neither. Every name from ``cli_server`` or a ``cli_commands_*`` owner is
+# imported inside the one ``main()`` dispatch branch that uses it, and no branch
+# imports the ``cli_commands`` facade. ``test_cli_lazy_imports.py`` ratchets
 # this: a new module-scope import that reaches them fails the suite.
 from kiro_crew import cli_parser_admin, cli_parser_agent, cli_parser_gateway  # noqa: E402
 from kiro_crew.cli_bench import bench_cmd, register_bench_parser  # noqa: E402
@@ -1576,6 +1620,7 @@ sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew import console_streams  # noqa: F401
     from kiro_crew.cli_jail import (  # noqa: F401
         _JAILED_ENV_MARKER,
         _already_jailed,
@@ -1590,6 +1635,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.cli_logging import (  # noqa: F401
         _CONSOLE_DRAIN_TIMEOUT,
+        _CONSOLE_FORMAT,
         _CONSOLE_OFF_LOOP_COMMANDS,
         _CONSOLE_QUEUE_LISTENER,
         _CONSOLE_QUEUE_MAX,
@@ -1612,6 +1658,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FileLogQueueListener,
         _flush_file_log_queue,
         _forget_at_shutdown,
+        _GatewayConsoleFormatter,
         _held_back_by,
         _kept_on_console,
         _move_console_echo_off_loop,
@@ -1630,6 +1677,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
+    from kiro_crew.config.resolution import NOT_UTF8_AT, NOT_UTF8_NOTICE  # noqa: F401
     from kiro_crew.history import ConversationLog, HistoryConsolidator  # noqa: F401
     from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401
     from kiro_crew.knowledge import store as knowledge_store  # noqa: F401

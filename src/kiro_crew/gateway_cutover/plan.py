@@ -66,6 +66,15 @@ def _make_live_status_error(code: str) -> str:
             "this gateway is not it — restarting that unit would leave the "
             "gateway you are talking to untouched"
         ),
+        backends.STATUS_NOT_LIVE_GATEWAY: (
+            "this gateway is not shown to be the live service's main process (it is most "
+            "likely a second gateway with its own data home, such as Dev Mode), and "
+            "restarting that service could interrupt another gateway and leave this "
+            "one on its old code. Use the live gateway's dashboard to make a worktree "
+            "live. If the service does start this gateway, through a wrapper that "
+            "stays its parent, make the service run the kirocrew program directly "
+            "(or the wrapper `exec` it) and restart the service"
+        ),
         "no_launchd": (
             "the gateway does not run as a launchd user agent, so it cannot be restarted for you"
         ),

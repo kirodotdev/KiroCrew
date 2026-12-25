@@ -1,7 +1,7 @@
 import type { PlanLimits } from '../api/planLimits'
 import type { ChatSlot } from '../types'
 
-// KiroCrew is KiroACP-only — kiro-cli over ACP is the sole provider. This is a
+// Kiro Crew is KiroACP-only — ACP is the sole provider. This is a
 // single-member union so the adapter interface below still type-checks for its
 // many consumers.
 export type ProviderId = 'acp'

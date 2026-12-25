@@ -4,7 +4,7 @@ status: accepted
 author: rnoack1
 created: 2026-12-07
 doc-pr: 48697
-implementation-prs: []
+implementation-prs: [54479]
 tracking-issues: [48348]
 supersedes: []
 superseded-by: []
@@ -14,8 +14,10 @@ superseded-by: []
 
 **Status:** accepted. Maintainer iamwhatever accepted this design on 2026-12-14 by approving and
 merging this document's pull request, [#48697](https://github.com/kirodotdev/KiroCrew/pull/48697).
-Nothing built. Measured against `main` at `7d9ab02898`; paths are under `src/kiro_crew/`. The open
-questions below are still open and are settled before the phase they affect is built.
+Phase 1 is built in [#54479](https://github.com/kirodotdev/KiroCrew/pull/54479); Phase 2 is not.
+The current state below was measured before Phase 1, against `main` at `7d9ab02898`; paths are
+under `src/kiro_crew/`. The open questions below are still open and are settled before the phase
+they affect is built.
 
 ## Summary
 

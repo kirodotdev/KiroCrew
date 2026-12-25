@@ -41,7 +41,6 @@ logger = logging.getLogger("kiro_crew.config.loader")
 # GET /api/config/kirocrew response (which serializes a freshly loaded config)
 # reports the clamped value rather than the tampered one.
 SUBAGENT_AUTO_MAX_CEILING = 64  # agent.subagent_auto_max — concurrent subagent ceiling
-SUBAGENT_MAX_TURNS_CEILING = 1000  # agent.subagent_max_turns — per-subagent turn budget
 POOL_SIZE_MAX = 10  # session.pool_size — pre-warmed process pool
 
 # agent.chat_turn_timeout_secs — wall-clock ceiling for one chat turn. The ACP
@@ -299,6 +298,10 @@ KAS_DELETE_DELAY_SECS_MAX = 86400
 # every search read a whole very large store.
 SEARCH_SCAN_WINDOW_MIN = 100
 SEARCH_SCAN_WINDOW_MAX = 100_000
+# The highest scan window a search may ask for past the newest one. It only rejects
+# nonsense input: 100 million sessions at the smallest window, so no store outgrows
+# the windows offered for it, and a window past the oldest session reads nothing.
+SEARCH_WINDOW_INDEX_MAX = 1_000_000
 # A hand-edited ``session.idle_exempt_keys`` can be any size, and every idle sweep copies it.
 # Each listed key can also keep a whole kiro-cli process and its MCP servers running, the
 # per-entry cost ``POOL_SIZE_MAX`` bounds for the warm pool, so the count shares that ceiling.
@@ -379,13 +382,25 @@ def read_warm_task_brief_away_minutes(section: "SectionReader") -> int:
     )
 
 
+# Upper bounds of ``max_processes`` and ``max_memory_mb``: the widths of the
+# Windows Job fields they fill. ``ActiveProcessLimit`` is a 32-bit DWORD and
+# ``JobMemoryLimit`` a 64-bit byte count (megabytes times 2**20), and ctypes
+# truncates a wider value without an error, so 2**32 + 3 processes ran as a
+# ceiling of 3 and 2**32 as none (kirodotdev/KiroCrew#58794). A larger value is
+# refused like any other out-of-range one, so the documented default applies on
+# every platform instead of a wrapped ceiling.
+MAX_PROCESSES_MAX = 0xFFFFFFFF
+MAX_MEMORY_MB_MAX = (1 << 44) - 1
+
 # Keys whose out-of-domain value has already been reported, so a knob read once
 # per spawn warns once per process instead of once per agent launch. Same shape
 # as ``_OBSERVED_DEGRADED_SECTIONS``; exposed for tests to reset.
 _WARNED_RESOURCE_LIMIT_KEYS: set[str] = set()
 
 
-def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> int | None:
+def _limit_int(
+    value: object, key: str, *, lo: int, hi: int | None = None, off: int | None = None
+) -> int | None:
     """Coerce one ``resource_limits`` value, or ``None`` when it is out of domain.
 
     ``None`` means "no usable value here" and is deliberately NOT a number: each
@@ -415,6 +430,8 @@ def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> in
       file; checking after truncation would let a value below the floor land back
       inside it (``int(-0.5) == 0`` passes a ``>= 0`` floor and then reads as
       "leave inherited", removing the ceiling entirely).
+    - ``off`` is the one value kept outside ``[lo, hi]``: a key whose off switch
+      lies below its range (``slice_reclaim_trigger_pct``: ``0``, then 50..99).
 
     Every refusal is logged once per key per process: the value is security
     relevant, so an operator must not have to infer it was dropped.
@@ -445,8 +462,11 @@ def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> in
     # ``int(-0.5) == 0`` satisfies a ``>= 0`` floor and then reads as this
     # block's "leave inherited" sentinel, REMOVING the ceiling the operator was
     # trying to set.
-    if value < lo or (hi is not None and value > hi):
-        _refuse(f"is outside the accepted range [{lo}, {hi if hi is not None else 'unbounded'}]")
+    if value != off and (value < lo or (hi is not None and value > hi)):
+        also = "" if off is None else f" or {off}"
+        _refuse(
+            f"is outside the accepted range [{lo}, {hi if hi is not None else 'unbounded'}]{also}"
+        )
         return None
     if isinstance(value, float) and not value.is_integer():
         # A fraction that truncates to zero is refused whatever its sign. Zero
@@ -508,8 +528,10 @@ class ResourceLimitsConfig:
             "TASKS (threads), and the Job object ActiveProcessLimit on Windows. "
             "0 is rejected by systemd, so 0 or unset means the module default. "
             "It sets no POSIX rlimit; the per-user process cap is the separate "
-            "max_user_processes.",
+            "max_user_processes. Accepted up to 4294967295 (the Windows "
+            "field's width); a larger value uses the module default.",
             nullable=True,
+            max=MAX_PROCESSES_MAX,
         ),
     )
     max_user_processes: int | None = field(
@@ -531,12 +553,18 @@ class ResourceLimitsConfig:
         default=None,
         metadata=_meta(
             "Max memory (MB)",
-            "Per-scope RESIDENT memory ceiling: the cgroup MemoryMax on Linux "
-            "and the Job object JobMemoryLimit on Windows. 0 is rejected by "
+            "Per-scope memory ceiling. On Linux it is the cgroup MemoryMax, "
+            "which counts resident memory. On Windows it is the Job object "
+            "JobMemoryLimit, which counts COMMITTED memory, so an allocation "
+            "is refused once commitments pass the limit even when little of "
+            "it is in RAM. 0 is rejected by "
             "systemd, so 0 or unset means the host-proportional module "
             "default. It sets no POSIX rlimit; the virtual address-space cap "
-            "is the separate max_address_space_mb.",
+            "is the separate max_address_space_mb. Accepted up to "
+            "17592186044415 (2^44 - 1, the Windows field's width in MB); a "
+            "larger value uses the module default.",
             nullable=True,
+            max=MAX_MEMORY_MB_MAX,
         ),
     )
     max_address_space_mb: int | None = field(
@@ -571,6 +599,8 @@ class ResourceLimitsConfig:
             "range uses the module default. Emitted only when the cpu "
             "controller is delegated to the user manager.",
             nullable=True,
+            min=1,
+            max=10000,
         ),
     )
     max_cpu_percent: int | None = field(
@@ -622,6 +652,7 @@ class ResourceLimitsConfig:
             "slice ceiling slows every runtime. Unset or out of range (1-100) "
             "uses the default (90); 0 emits no MemoryHigh at all. Linux only.",
             nullable=True,
+            max=100,
         ),
     )
     slice_reclaim_trigger_pct: int | None = field(
@@ -636,6 +667,9 @@ class ResourceLimitsConfig:
             "by every gateway of the user), 50-99 is accepted and anything else "
             "uses 95. Never runs inside a pod. Linux with cgroup v2 only.",
             nullable=True,
+            min=50,
+            max=99,
+            off_value=0,
         ),
     )
     xdist_auto_cap: int | None = field(
@@ -664,11 +698,15 @@ class ResourceLimitsConfig:
             return cls()
         return cls(
             max_open_files=_limit_int(section.get("max_open_files"), "max_open_files", lo=0),
-            max_processes=_limit_int(section.get("max_processes"), "max_processes", lo=0),
+            max_processes=_limit_int(
+                section.get("max_processes"), "max_processes", lo=0, hi=MAX_PROCESSES_MAX
+            ),
             max_user_processes=_limit_int(
                 section.get("max_user_processes"), "max_user_processes", lo=0
             ),
-            max_memory_mb=_limit_int(section.get("max_memory_mb"), "max_memory_mb", lo=0),
+            max_memory_mb=_limit_int(
+                section.get("max_memory_mb"), "max_memory_mb", lo=0, hi=MAX_MEMORY_MB_MAX
+            ),
             max_address_space_mb=_limit_int(
                 section.get("max_address_space_mb"), "max_address_space_mb", lo=0
             ),
@@ -685,7 +723,11 @@ class ResourceLimitsConfig:
                 section.get("scope_memory_high_pct"), "scope_memory_high_pct", lo=0, hi=100
             ),
             slice_reclaim_trigger_pct=_limit_int(
-                section.get("slice_reclaim_trigger_pct"), "slice_reclaim_trigger_pct", lo=0, hi=99
+                section.get("slice_reclaim_trigger_pct"),
+                "slice_reclaim_trigger_pct",
+                lo=50,
+                hi=99,
+                off=0,
             ),
             xdist_auto_cap=_limit_int(section.get("xdist_auto_cap"), "xdist_auto_cap", lo=-1),
         )

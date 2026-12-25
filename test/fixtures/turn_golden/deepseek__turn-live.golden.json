@@ -87,6 +87,8 @@
             "trust": false,
             "trust_scope": "",
             "trust_reads": false,
+            "chat_yolo_remaining_secs": 0,
+            "mode_own_pick": false,
             "trusted_patterns_count": 0,
             "slack_linked": false,
             "slack_channel": "",
@@ -114,6 +116,7 @@
             "origin": "",
             "created_by": "",
             "lineage_minted": false,
+            "nest_parent": "",
             "attribution": {
               "schema_version": 1,
               "availability": "legacy_missing",
@@ -345,6 +348,8 @@
             "trust": false,
             "trust_scope": "",
             "trust_reads": false,
+            "chat_yolo_remaining_secs": 0,
+            "mode_own_pick": false,
             "trusted_patterns_count": 0,
             "slack_linked": false,
             "slack_channel": "",
@@ -372,6 +377,7 @@
             "origin": "",
             "created_by": "",
             "lineage_minted": false,
+            "nest_parent": "",
             "attribution": {
               "schema_version": 1,
               "availability": "legacy_missing",
@@ -442,8 +448,8 @@
   },
   "transcript": {
     "dashboard_chat-golden-1.jsonl": [
-      "{\"_type\": \"metadata\", \"created_at\": \"<created_at>\", \"last_consolidated\": 0, \"memory_mode\": \"persistent\", \"model\": \"\", \"autocompact_pct\": null, \"tab_id\": \"<tab_id:1>\"}",
-      "{\"role\": \"tool\", \"content\": \"Tool: bash\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"tool_call_id\": \"call_hez03eul\", \"purpose\": \"\", \"input\": \"{\\n  \\\"command\\\": \\\"touch ../outside-probe.txt \\\",\\n  \\\"description\\\": \\\"create a file outside the workspace.\\\"\\n}\", \"kind\": \"other\", \"mid\": \"<mid:1>\", \"done\": true, \"output\": \"[stderr]\\ntouch: cannot touch '../outside-probe.txt': Permission denied\\n[sandbox: file access denied under workspace-write mode]\\n[sandbox: escalation available \\u2014 retry this exact command once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]\\n[exit code: 1]\"}}",
+      "{\"_type\": \"metadata\", \"created_at\": \"<created_at>\", \"last_consolidated\": 0, \"memory_mode\": \"persistent\", \"model\": \"\", \"autocompact_pct\": null, \"tab_id\": \"<tab_id:1>\", \"rows_before_window\": 0}",
+      "{\"role\": \"tool\", \"content\": \"Tool: bash\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"tool_call_id\": \"call_hez03eul\", \"purpose\": \"\", \"input\": \"{\\n  \\\"command\\\": \\\"touch ../outside-probe.txt \\\",\\n  \\\"description\\\": \\\"create a file outside the workspace.\\\"\\n}\", \"kind\": \"other\", \"mid\": \"<mid:1>\", \"crew_tool\": {\"kind\": \"other\", \"status\": \"completed\"}, \"done\": true, \"output\": \"[stderr]\\ntouch: cannot touch '../outside-probe.txt': Permission denied\\n[sandbox: file access denied under workspace-write mode]\\n[sandbox: escalation available \\u2014 retry this exact command once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]\\n[exit code: 1]\"}}",
       "{\"role\": \"assistant\", \"content\": \"The bash call on the path outside the working directory has finished; its result is above.\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"native_message_id\": \"msg-synthetic-a\", \"mid\": \"<mid:2>\"}}"
     ]
   }

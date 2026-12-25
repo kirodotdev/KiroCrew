@@ -97,8 +97,7 @@ def _is_bundled_skill_asset(path: Path) -> bool:
     Two shapes hold the same kind of thing:
 
     * ``builtin_skills/**`` -- the top-level bundled skills.
-    * ``apps/builtins/<app>/skills/**`` -- skills an app ships with itself
-      (Auto-Improvement's ``ai-discover`` and ``metric-design``).
+    * ``apps/builtins/<app>/skills/**`` -- skills an app ships with itself.
     * ``dashboard_templates/builtin/<id>/helpers/**`` -- a Dashboard template's upkeep
       helpers, which ``dashboard_upkeep`` copies into the crewmate's upkeep skill.
 
@@ -176,8 +175,11 @@ _SPAWN_NAMES = {
     # platform_compat's timeout-kills-the-tree run; its call sites must stay visible.
     "run_killing_tree_on_timeout",
     "stdlib_run_killing_tree_on_timeout",
+    "run_stopping_own_tree_on_timeout",
     # The backend SDK's own-interpreter start; a call site of it must stay visible.
     "spawn_python",
+    # The off-loop module's whole-command-line start; its call sites must stay visible.
+    "create_subprocess_command_line",
 }
 
 # Tokens whose presence anywhere in the enclosing function marks the spawn as

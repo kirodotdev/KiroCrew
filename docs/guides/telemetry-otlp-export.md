@@ -507,8 +507,9 @@ every attribute value on it comes from a closed set. Histograms,
 | Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.installed`, `app.updated`, `app.uninstalled`, `app.session_started`, `app.run_time`, `app.credits`, `app.present`, `app.opened`, `app.foreground_time`, `channel.message.received`, `approval_mode.turns`, `ui.control.clicked`, `onboarding.step`, `feature.used` |
 | Inventory (gauges) | `inventory.crons.active`, `inventory.monitor_loops.active`, `inventory.skills.installed`, `inventory.memory.migrated`, `inventory.knowledge.documents`, `inventory.lessons`, `inventory.mcp.servers`, `inventory.config.toggle`, `inventory.probe.failures`, `inventory.members`, `inventory.voice.provider` |
 | Voice | `voice.stt.started`, `voice.stt.ended`, `voice.stt.errors`, `voice.unavailable`, `voice.tts.replies` |
-| Recommendations | `tips.feedback`, `tips.context_pick`, `feature_video.status`, `milestone.panel_opened`, `milestone.starter_clicked`, `milestone.reached`, `milestone.skipped`, `milestone.mark_all_done`, `milestone.notice_shown`, `milestone.features_completed` |
+| Recommendations | `tips.feedback`, `tips.context_pick`, `tips.arm`, `feature_video.status`, `milestone.panel_opened`, `milestone.starter_clicked`, `milestone.reached`, `milestone.skipped`, `milestone.mark_all_done`, `milestone.notice_shown`, `milestone.features_completed` |
 | Chat runtime sharing | `chat_runtime_share.toggled`, `chat_runtime_share.placed`, `chat_runtime_share.processes`, `chat_runtime_share.tenants`, `chat_runtime_share.rss_sampled`, `chat_runtime_share.reclaimed`, `chat_runtime_share.process_died`, `chat_runtime_share.turn_started`, `chat_runtime_share.turn_ended`, `chat_runtime_share.kas_queued`, `kas.engine_install` |
+| Decision calls | `decisions.calls`, `decisions.burst` |
 
 `feature.used` counts days of use, not uses: at most one point per home, per
 feature, per local day, with `feature` (one of the counted features, `install`
@@ -525,14 +526,15 @@ in-product recommendations (feature tips, the Explore panel, feature videos):
 
 | Metric | Attributes |
 |---|---|
-| `kirocrew.tips.feedback` | `Feature` = `tips`, `Activity` (the action: `shown` / `ack` / `dismiss` / `snooze` / `helpful` / `optout` / `optin` / `other`), `Entity` (a shipped curated or exploratory tip id, an edition tip id the edition lists in `TipsPool.metric_tip_ids`, a shipped feature doc name, or `other`), `source` (`curated` / `catalog` / `generated` / `exploratory` / `other`), `pick` (`context` / `rotation` / `other`: how the tip was chosen; `other` while contextual tips are off, and for a tip offered before a gateway restart) |
+| `kirocrew.tips.feedback` | `Feature` = `tips`, `Activity` (the action: `shown` / `ack` / `dismiss` / `snooze` / `helpful` / `expanded` / `optout` / `optin` / `other`), `Entity` (a shipped curated or exploratory tip id, an exploratory tip id the edition pool serves, an edition tip id the edition lists in `TipsPool.metric_tip_ids`, a shipped feature doc name, or `other`), `source` (`curated` / `catalog` / `generated` / `exploratory` / `other`), `pick` (`context` / `rotation` / `holdout` / `other`: how the tip was chosen; `holdout` for a card tip picked on an install kept out of the tip rotation; `other` while contextual tips are off, and for a tip offered before a gateway restart), `arm` (`treatment` / `holdout` / `other`: the install's tip-rotation arm when the reaction is saved, `other` for the one-line tips and for an install with the rotation off or no install id) |
 | `kirocrew.tips.context_pick` | `placement` (`card` / `thinking` / `other`), `signal` (`first_use` / `not_used` / `rate_limited` / `turn_draft` / `none` / `other`), `result` (`matched` / `no_match` / `other`). One point per new pick made with `dashboard.tips_contextual` on; none while it is off |
+| `kirocrew.tips.arm` | `arm` (`treatment` / `holdout` / `other`). At least one point per install per UTC day (sent with the app rows of the daily app-presence pass), shown a tip or not: `holdout` is the 20% of installs, chosen by a fixed hash of the install id, that keep the weighted-random card pick; `treatment` rotates the card tips; `other` is `dashboard.tips_rotation` off or an install with no id. It is the count of installs per arm that the tip reactions are divided by |
 | `kirocrew.feature_video.status` | `Feature` = `feature_video`, `Activity` (the status: `seen` / `dismissed` / `other`), `Entity` (a shipped feature key or `other`) |
 | `kirocrew.milestone.starter_clicked`, `.skipped` | `Feature` = `milestone`, `Activity` = the last name segment, `Entity` (a catalog milestone id, `all` or `other`), `surface`, and `send` on `starter_clicked` |
 | `kirocrew.milestone.reached` | `Feature` = `milestone`, `Activity` = `reached`, `Entity` (a catalog milestone id), `group`, `via`, `recommended_by` (`tip` / `explore` / `video` / `several` / `none`) |
 | `kirocrew.milestone.panel_opened`, `.mark_all_done`, `.notice_shown`, `.features_completed` | `Feature` = `milestone`, `Activity` = the last name segment, plus `group` on `notice_shown` and `via` on `features_completed` |
 
-`kirocrew.tips.context_pick` is a plain counter on the `kiro_crew` scope, with its attributes as listed. The other nine are the behavioral metrics (`BEHAVIORAL_METRICS` in
+`kirocrew.tips.context_pick` and `kirocrew.tips.arm` are plain counters on the `kiro_crew` scope, with their attributes as listed. The other nine are the behavioral metrics (`BEHAVIORAL_METRICS` in
 `src/kiro_crew/metrics/behavioral_metrics.py`), with nine more from the features
 group, `kirocrew.app.installed`, `kirocrew.app.updated`,
 `kirocrew.app.uninstalled`, `kirocrew.app.session_started`, `kirocrew.app.run_time`,
@@ -624,6 +626,45 @@ computed on the machine from a 14-day local record and only the label is sent;
 the record itself stays in the owner-only milestones state file. The rules are
 in [`../system-specs/modules/metrics.md`](../system-specs/modules/metrics.md),
 "Recommendation attribution".
+
+The decision calls group (`src/kiro_crew/metrics/decision_calls.py`) gives a
+hosted decision provider what it needs to size per-user capacity: the sustained
+call rate, the peak one-second rate, and how calls end. `decisions.calls` counts
+every decision call that reaches the gate's log write, the row the local
+decision log records, counted before the append: a row the log drops (its daily
+size cap, a write error) still counts, and a refusal that returns before the
+write counts nothing. `decisions.burst` counts the seconds in which at least N calls started.
+Each point marks one threshold crossed: some one-second window reached N
+attempts. Take the increase of each `at_least` series over an interval (for a
+delta counter, the sample itself; for a cumulative counter, a reset-aware
+increase such as PromQL `increase()`, because a recorder rebuild, for example
+after a retention change, starts the counters again from zero). Prefer delta
+export for burst queries: a series is first exported at its first crossing, with
+no zero point before it, so a cumulative backend that does not ingest the
+series' start time as a zero (Prometheus without created-timestamp zero
+ingestion, for one) reads that first crossing as the baseline, and `increase()`
+reports no crossing until a second one arrives. The increase of a series counts thresholds crossed during the interval; the
+window that crossed one can include attempts that started just before the
+interval began, because a window does not split at a collection. So the highest
+`at_least` with a non-zero increase is a lower bound on the peak one-second attempt
+rate reached around that interval: twelve attempts in one second cross `ge_10`
+but not `ge_20`, and `ge_50` has no upper bound. It can also miss attempts: a
+burst that straddles a second boundary splits across two windows, attempts made
+while the recorder is being rebuilt, or before anything in the process has built
+it (the gateway builds it at boot), are skipped, and a retry a provider makes
+inside its own call is never counted. Read it as a lower bound on how bursty an
+install's decisions are, not as a quota: size a provider's limits from the
+provider's own request telemetry. Only attempts made while telemetry is on count
+toward a window. Call latency is the histogram
+`kirocrew.decisions.latency`, which is not in the preset.
+
+| Metric | Attributes |
+|---|---|
+| `kirocrew.decisions.calls` | `point` (a decision point this build ships, or `other`), `lane` (`endpoint` / `llm` / `other`), `provider_kind` (`hosted` / `local` / `session_llm` / `edition` / `other`), `outcome` (`ok` / `timeout` / `provider` / `refused` / `scrubbed` / `invalid` / `other`) |
+| `kirocrew.decisions.burst` | `provider_kind`, `at_least` (`ge_1` / `ge_2` / `ge_5` / `ge_10` / `ge_20` / `ge_50`) |
+
+Neither carries a session, a model id, an endpoint address, a provider's refusal
+reason or any decision text.
 
 ### Metric schema contract
 

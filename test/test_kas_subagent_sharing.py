@@ -77,7 +77,7 @@ def _runtime(
     runtime = AcpRuntime(work_dir=tmp_path, sandbox_mode=sandbox_mode, acp_backend=backend)
     runtime._process = object()  # type: ignore[assignment]
     runtime._agent_capabilities = dict(_CLOSE_CAPS if caps is None else caps)
-    runtime._harness.relay_engine_version = engine
+    runtime._harness.bundle_engine_version = engine
     return runtime
 
 
@@ -305,12 +305,12 @@ class TestPlacementReason:
                 id="no-close",
             ),
             pytest.param(
-                lambda p: setattr(p.runtime._harness, "relay_engine_version", "0.66.103"),
+                lambda p: setattr(p.runtime._harness, "bundle_engine_version", "0.66.103"),
                 "the parent's KAS engine is below the sharing floor",
                 id="old-engine",
             ),
             pytest.param(
-                lambda p: setattr(p.runtime._harness, "relay_engine_version", ""),
+                lambda p: setattr(p.runtime._harness, "bundle_engine_version", ""),
                 "the parent's KAS engine version is unknown",
                 id="unknown-engine",
             ),
@@ -374,7 +374,9 @@ class TestPlacementReason:
         caplog.set_level("INFO", logger=kss.__name__)
 
         self._plan(
-            tmp_path, cfg, lambda p: setattr(p.runtime._harness, "relay_engine_version", "0.66.103")
+            tmp_path,
+            cfg,
+            lambda p: setattr(p.runtime._harness, "bundle_engine_version", "0.66.103"),
         )
 
         said = [r.getMessage() for r in caplog.records if r.name == kss.__name__]

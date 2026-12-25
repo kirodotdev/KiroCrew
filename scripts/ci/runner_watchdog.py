@@ -29,7 +29,7 @@ Lists ``queued``, ``in_progress`` and ``pending`` runs REPO-WIDE -- one paginate
 workflow at once -- and keeps only those whose ``path`` names a workflow that
 routes jobs to the CodeBuild fleet (``WATCHED_WORKFLOWS`` -- the label
 ``codebuild-kirocrew-gha`` reaches ``ci.yml``, ``fast-gate.yml``,
-``main-ratchet-audit.yml``, ``build.yml`` and eleven others). One listing per
+``main-ratchet-audit.yml``, ``build.yml`` and others). One listing per
 status covers the whole watched set, and covers strictly more than a
 per-workflow loop would: a fleet-routed workflow nobody registered is still
 returned, and dropped only because it is not watched. It then reads each kept
@@ -237,11 +237,17 @@ CODEBUILD_LABEL_PREFIX = "codebuild-"
 # its own explanatory comment, and a watchdog must never cancel or re-run
 # itself out from under a tick.
 WATCHED_WORKFLOWS: tuple[str, ...] = (
+    "adoption-pin-verify.yml",
     "build-wheel.yml",
     "build.yml",
+    "channel-slack-rs.yml",
     "ci.yml",
+    "client-py.yml",
     "code-review.yml",
     "codeql.yml",
+    "crew-sdk.yml",
+    "crew-ui.yml",
+    "denial-differential.yml",
     "dependency-review.yml",
     "dependency-vulnerability.yml",
     "fast-gate.yml",
@@ -252,13 +258,16 @@ WATCHED_WORKFLOWS: tuple[str, ...] = (
     "internal-content-scan.yml",
     "macos-on-demand.yml",
     "main-ratchet-audit.yml",
+    "merged-readiness-audit.yml",
     "pages.yml",
     "pr-hygiene.yml",
     "pr-merge-conflict-label.yml",
     "pr-policy.yml",
     "pr-readiness.yml",
+    "python-next.yml",
     "release-lts.yml",
     "release.yml",
+    "security-scope-review.yml",
     "sensitive-change-review.yml",
     # Calls build-wheel.yml, whose fleet job runs in this caller's run.
     "verify-cli-publish.yml",
@@ -330,9 +339,22 @@ HEAL_SAFE_WORKFLOWS: frozenset[str] = frozenset(
 # None of these publish, deploy or sign; a test pins each one PR-keyed and
 # pull-request-only so a workflow that grows a `push` trigger falls back to exempt
 # until somebody moves it.
+#
+# A watched workflow in neither set is reported and left to a human to re-run. Some
+# stay out for a reason their file does not show at once:
+# - `internal-content-scan-gate.yml` is keyed on `pull_request.number || sha`, and
+#   `codeql.yml` on `pull_request.number || run_id`: neither key is a ref, and both
+#   workflows have triggers besides `pull_request`. The path-scoped suites that also
+#   run on a push, a schedule or a dispatch (`client-py.yml`, `python-next.yml` and
+#   the like) stay out the same way.
+# - `sensitive-change-review.yml` and `security-scope-review.yml` post a sticky
+#   comment, and a full re-run of the second pays for its model call again.
+# - `pr-readiness.yml` publishes the required status; its sweep republishes it.
+# - `verify-cli-publish.yml` is watched by the person who dispatched it.
 HEAL_SAFE_PULL_REQUEST_WORKFLOWS: frozenset[str] = frozenset(
     {
         "code-review.yml",
+        "denial-differential.yml",
         "dependency-review.yml",
         "pr-hygiene.yml",
         "pr-policy.yml",

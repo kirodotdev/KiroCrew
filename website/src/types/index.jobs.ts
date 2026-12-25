@@ -16,6 +16,16 @@ export interface CronJob {
    *  time, so any consumer attributing a job to a crew must read this first. */
   agent_sequence?: string[]
   strict_schedule?: boolean
+  /** Sent only by an edition with a host sign-in: whether a run waits while it has expired. */
+  wait_for_host_sign_in?: boolean
+  /** Sent only by such an edition: the last run was held for the sign-in, so it never reads as failed. */
+  host_sign_in_held?: boolean
+  /** Sent only by such an edition: held, the wait is on and the sign-in still reads expired. */
+  host_sign_in_waiting?: boolean
+  /** The last run met a spent usage limit and held the job for its reset: a wait, not a failure. */
+  usage_limit_held?: boolean
+  /** Epoch seconds of that reset while it is still ahead; null once it has passed. */
+  usage_limit_held_until?: number | null
   /** When true, this cron's runs do not appear as a chat session in the active
    * session list (results still go to Slack/notifications + History). Default false. */
   hide_in_chat?: boolean
@@ -43,6 +53,10 @@ export interface CronJob {
   /** True when the cron expression matches no calendar date (`0 0 31 2 *`), so
    *  the job never runs. Absent on an older gateway. */
   never_runs?: boolean
+  /** MCP servers and sign-ins the job needs that its agent lacks. The page
+   *  translates `code`, and shows `reason` (the backend's English line) when
+   *  `code` is absent (an older gateway) or unknown. */
+  mcp_missing?: { server: string; reason: string; code?: 'not_set_up' | 'switched_off' | 'not_signed_in' | 'program_not_found' }[] | null
   /** The zone the cron expression's hour/minute fields are read in: an IANA name,
    * or 'local' (the zone of the computer Kiro Crew runs on, wherever it is). Absent
    * / null when the job names none and takes the default zone. */
@@ -66,6 +80,9 @@ export interface CronJob {
    * supplies, so it cannot be used to claim another app's jobs. Absent on an
    * older gateway. */
   app?: string | null
+  /** A Crew API schedule: its run reads none of the chat, model, approval,
+   * minimal-context or channel settings. Absent on an older gateway. */
+  crew_api_schedule?: boolean
   /** True when the USER paused the job, and also on a one-shot its own run
    * parked (the store writes the same flags); `parked_after_run` tells them apart. */
   user_paused?: boolean
@@ -101,6 +118,9 @@ export interface CronJob {
   /** True when each run of this stateless agent job opens its own chat tab on
    *  its own session. Absent on an older gateway. */
   new_chat_per_run?: boolean
+  /** A reminder: its message is delivered as written, with no agent session.
+   *  Absent on an older gateway. */
+  notify_only?: boolean
   /** What the job's own tab shows when a run reopens it after the person closed
    *  it: its history (`resume`) or none of it (`fresh`). Absent on an older
    *  gateway. */

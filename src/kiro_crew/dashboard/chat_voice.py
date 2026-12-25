@@ -36,6 +36,7 @@ from kiro_crew.dashboard.handlers._shared import (
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.metrics import voice as voice_metrics
+from kiro_crew.platform.context import redact_via_context
 from kiro_crew.sandbox import SandboxUnavailableError, without_python_env
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.slack.handler import _vc
@@ -542,8 +543,7 @@ async def _synthesize_request(
     slot_key: str,
     request_id: str,
 ) -> web.Response:
-    text, _ = redact_exfiltration_urls(text)
-    text, _ = redact_credentials(text)
+    text = redact_via_context(text)
     identity = {"slot": slot_key, "request_id": request_id}
     # The speakable form of the reply, for the client-speech fallback a headless
     # gateway triggers (voice_unavailable): the dashboard speaks this on the
@@ -809,7 +809,7 @@ async def _synthesize_nonstreaming(
             {
                 **identity,
                 "index": 0,
-                "sentence": text,
+                "sentence": speakable,
                 "audio": audio_b64,
                 "audioMime": "audio/wav",
             },

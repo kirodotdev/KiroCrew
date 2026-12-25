@@ -179,6 +179,66 @@ class TestProviderStateIsPublishedBeforeNotifying:
         assert handlers._update_info["latest_version"] == "9.9.9"
 
 
+class TestPlatformRefusalIsLoggedOncePerRun:
+    """Windows refuses every policy update command and answers the same on every
+    cycle, so the scheduled check says so once per gateway run, not per check."""
+
+    @pytest.mark.asyncio
+    async def test_two_checks_log_one_line(self, monkeypatch, caplog):
+        import logging
+        from types import SimpleNamespace
+
+        import kiro_crew.dashboard.handlers as handlers
+        import kiro_crew.platform.update_governance as gov
+        import kiro_crew.platform.update_provider as update_provider
+
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        handlers._update_info.clear()
+        monkeypatch.setattr(gov, "update_required", lambda _v: False)
+        # The provider's own check, run as it runs on Windows (the module reads
+        # only sys.platform).
+        monkeypatch.setattr(update_provider, "sys", SimpleNamespace(platform="win32"))
+        provider = update_provider.CommandProvider(check_command="c", apply_command="a")
+
+        with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+            await orch._check_for_updates_via_provider(provider)
+            await orch._check_for_updates_via_provider(provider)
+
+        said = [r.getMessage() for r in caplog.records if "Update check" in r.getMessage()]
+        assert said == [
+            "Update check deferred: This install's update commands do not run on "
+            "Windows. Update it with the tool that installed it."
+        ]
+
+    @pytest.mark.asyncio
+    async def test_below_the_floor_a_refused_check_publishes_no_verdict(self, monkeypatch, caplog):
+        import logging
+        from types import SimpleNamespace
+
+        import kiro_crew.dashboard.handlers as handlers
+        import kiro_crew.platform.update_governance as gov
+        import kiro_crew.platform.update_provider as update_provider
+
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        handlers._update_info.clear()
+        monkeypatch.setattr(gov, "update_required", lambda _v: True)
+        monkeypatch.setattr(gov, "min_version", lambda: "99.0.0")
+        monkeypatch.setattr(update_provider, "sys", SimpleNamespace(platform="win32"))
+        provider = update_provider.CommandProvider(check_command="c", apply_command="a")
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+            await orch._check_for_updates_via_provider(provider)
+
+        # No check ran, so neither "up to date" nor "nothing newer" is true.
+        assert "check_status" not in handlers._update_info
+        assert "update_available" not in handlers._update_info
+        said = [r.getMessage() for r in caplog.records]
+        assert not any("no newer build is available" in m for m in said)
+        assert any("below the policy minimum 99.0.0" in m for m in said)
+
+
 class TestMandatoryUpdateOnWheelInstall:
     """A policy min-version makes an update mandatory. On a managed-venv install
     the gateway applies it through the shadow engine (signed manifest, wheel

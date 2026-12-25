@@ -252,13 +252,17 @@ def test_the_claude_claim_rests_on_its_bounded_captures(ccap):
     # The not-bounded variants each back a refusal, not the claim.
     refused = {
         "mcp-tool-row": "the claim's mcp_tool_row limit",
-        "subagent": "grants_subagent",
         "wildcard": "tools_wildcard",
         "pooled-child": "the bypass_required_run pool arm",
     }
     for variant in refused:
         meta, _ = _read(FRAMES / "claude" / f"tools-allowlist-{variant}-live.jsonl")
         assert meta["verdict"] == ccap.VERDICT_NOT_BOUNDED, variant
+    # Bounded in the `default` mode a claude session starts in, and outside the claim:
+    # grants_subagent refuses a spec that grants use_subagent on every harness.
+    meta, frames = _read(FRAMES / "claude" / "tools-allowlist-subagent-live.jsonl")
+    assert meta["verdict"] == ccap.replay(meta, frames).verdict == ccap.VERDICT_BOUNDED
+    assert "claude/tools-allowlist-subagent-live.jsonl" not in claim.fixtures
 
 
 def test_the_claude_floor_and_ceiling_are_the_tested_range():

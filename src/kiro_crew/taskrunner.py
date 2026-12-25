@@ -321,6 +321,8 @@ class TaskRunner:
         self._start_ids_in_flight: set[str] = set()
         self._plan_task: asyncio.Task | None = None  # type: ignore[type-arg]
         self._on_tool_approval: Callable[[LLMEvent], Awaitable[bool]] | None = None
+        # Told the id of a run the person deleted, or cancelled while it was paused.
+        self._on_run_dropped: Callable[[str], None] | None = None
         self._stall_cancelled_ids: set[str] = set()
         # Set once by ``begin_shutdown`` when the gateway starts to stop; a run
         # driver then leaves its run for the next gateway instead of ending it.
@@ -599,6 +601,12 @@ class TaskRunner:
             raise ValueError("Cannot retry a running task")
         if run.status in ("cancelling", "pausing"):
             raise ValueError("Cannot retry while cancel is in progress")
+        if (
+            not isinstance(from_task, int)
+            or isinstance(from_task, bool)
+            or (run.tasks and not any(t.index >= from_task and not t.superseded for t in run.tasks))
+        ):
+            raise ValueError(f"No runnable step at or after {from_task!r}")
         # The status flips terminal BEFORE the prior run's finally-block
         # finishes -- git finalize (which removes the worktree) runs after
         # the terminal status is persisted. A retry accepted in that window

@@ -24,7 +24,7 @@ const FENCE_CLOSE_RE = (() => {
   const cache = new Map<string, RegExp>()
   return (tick: string) => {
     let re = cache.get(tick)
-    if (!re) { re = new RegExp(`^${tick}\\s*$`); cache.set(tick, re) }
+    if (!re) { re = new RegExp(`^${tick}\`*\\s*$`); cache.set(tick, re) }
     return re
   }
 })()

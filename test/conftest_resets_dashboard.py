@@ -7,6 +7,7 @@ its own. Plain module, never collected.
 from __future__ import annotations
 
 import sys
+from collections import OrderedDict
 from typing import Any
 
 from conftest_guards import per_test_guard
@@ -202,17 +203,43 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     ``kas_workflow_triggers._UNSUBSCRIBE`` holds what an install undoes, so a later
     install would call into an earlier test's dashboard state. ``runtime_death._listeners``
     holds the crash listener that install subscribes, so a death a later test announces
-    would schedule a reconnect for an earlier test's chats. Each module is only reset when
-    it is loaded, so the floor imports nothing.
+    would schedule a reconnect for an earlier test's chats. The background-task hooks
+    are reset the same way: ``dashboard.background_tasks._UNINSTALL`` (what their install
+    undoes) and ``agent_sdk.background_tasks.STORE`` (the gateway's one record, which the
+    KAS and Claude adapters write), so no test inherits another's tasks or listeners, and
+    so are ``agent_sdk.held_job_notices._HELD`` (the notices KAS holds for a running turn)
+    and its drop counts.
+    Each module is only reset when it is loaded, so the floor imports nothing.
     """
     for name, attr in (
         ("kiro_crew.dashboard.handlers.kas_workflows", "_BOOT_RECOVERY"),
         ("kiro_crew.dashboard.kas_workflow_triggers", "_UNSUBSCRIBE"),
         ("kiro_crew.runtime_death", "_listeners"),
+        ("kiro_crew.dashboard.background_tasks", "_UNINSTALL"),
     ):
         module = sys.modules.get(name)
         if module is not None:
             _floor_monkeypatch.setattr(module, attr, [])
+    store = sys.modules.get("kiro_crew.agent_sdk.background_tasks")
+    if store is not None:
+        _floor_monkeypatch.setattr(store, "STORE", store.BackgroundTaskStore())
+        # What each session start stated, which the operating contract reads.
+        _floor_monkeypatch.setattr(store, "_STARTED_WITH_JOBS", {})
+    # The runs that read their own jobs.
+    settle = sys.modules.get("kiro_crew.agent_sdk.background_settle")
+    if settle is not None:
+        for attr in ("_ADMITTED", "_PROVIDERS", "_STARTED", "_EVENTS", "_SEEN", "_EARLIER"):
+            _floor_monkeypatch.setattr(settle, attr, {})
+        _floor_monkeypatch.setattr(settle, "_STOPPING", set())
+        _floor_monkeypatch.setattr(settle, "_LAST_STAMP", [0.0])
+    # The job-end notices KAS holds for a running turn.
+    held = sys.modules.get("kiro_crew.agent_sdk.held_job_notices")
+    if held is not None:
+        _floor_monkeypatch.setattr(held, "_HELD", OrderedDict())
+        _floor_monkeypatch.setattr(held, "_DROPPED", dict.fromkeys(held._DROPPED, 0))
+    dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
+    if dash is not None:
+        _floor_monkeypatch.setattr(dash, "_GRANT_ENDED_AT", [0.0])
 
 
 _DASH = "kiro_crew.dashboard."
@@ -224,9 +251,14 @@ _CLEARED_IN_PLACE = {
     _DASH + "handlers.usage_outcome": ("_memo",),
     _DASH + "handlers.artifacts_parts.remote_artifacts": ("_remote_comment_cache",),
     _DASH + "handlers.knowledge_sync": ("_LIVE_SYNC_CLAIMS",),
+    # Each loop's latest Sources estimate task, which holds that test's loop.
+    _DASH + "handlers.knowledge_sources": ("_running_estimates",),
     _DASH + "state_parts.status_payload": ("_BUNDLE_ID_CACHE",),
     _DASH + "terminal_commands": ("_cache",),
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
+    # The tool calls YOLO alone approved, which a timed grant's end stops, the calls put
+    # to a card, which a YOLO switched on may answer, and whose YOLO holds each noted job.
+    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS", "_NOTED_JOB_HOLDERS"),
     # Each test sees its own first scoped-hook miss logged.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
 }
@@ -242,10 +274,11 @@ _SYSTEM_MEMOS: dict[str, Any] = {
 }
 _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.usage": {"_CACHE": dict},
+    _DASH + "handlers.member_usage": {"_SHARD_ROWS": dict},
     _DASH + "handlers.usage_context": {"_CONTEXT_CACHE": None, "_CONTEXT_CACHE_KEY": None},
     _DASH + "handlers.usage_cost": {"_COST_CACHE": None, "_COST_CACHE_KEY": None},
     _DASH + "handlers.usage_history": {"_TOKEN_CACHE": dict, "_TOKEN_CACHE_KEY": None},
-    _DASH + "handlers.usage_series": {"_SCAN_CACHE": None, "_SCAN_CACHE_KEY": None},
+    "kiro_crew.usage_rows": {"_SCAN_CACHE": None, "_SCAN_CACHE_KEY": None},
     _DASH + "handlers.usage_sessions": {"_SESSIONS_CACHE": None},
     _DASH + "handlers.usage_spend": {"_SLOT_SPEND_CACHE": dict, "_SLOT_SPEND_CACHE_SIG": ()},
     _DASH + "handlers.telemetry": {"_CACHE": None, "_CACHE_KEY": None},
@@ -319,6 +352,40 @@ def _forget_app_event_declarations():
         module = sys.modules.get("kiro_crew.dashboard.ws_event_scope")
         if module is not None:
             module._declared_cache.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _forget_background_compaction():
+    """Start and end each test with no background compaction summary, seed, cooldown or fallback.
+
+    ``chat_turn/background_compaction`` keeps them per session key, process-wide, and
+    tests reuse keys, so a summary one test left would switch a later test's chat. Read
+    from ``sys.modules``, so it never loads the module for a test.
+    """
+    names = (
+        "_BG_COMPACT_SUMMARIES",
+        "_BG_COMPACT_SEEDS",
+        "_BG_COMPACT_LANDINGS",
+        "_BG_COMPACT_SWITCHED",
+        "_BG_COMPACT_NO_REPLAY",
+        "_BG_COMPACT_LAUNCHES",
+    )
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.chat_turn.background_compaction")
+        if module is not None:
+            for name in names:
+                getattr(module, name).clear()
+        scope = sys.modules.get("kiro_crew.background_compaction_scope")
+        if scope is not None:
+            scope._FALLBACK.clear()
+            scope._COVERED.clear()
 
     clear()
     try:

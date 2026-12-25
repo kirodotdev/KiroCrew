@@ -238,6 +238,8 @@ class InvalidExternalIdpInputError(Exception):
 _DOMAIN_LABEL_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 _DOMAIN_TLD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz")
 _MAX_START_URL_LEN = 2048
+# The only start URL that may be pasted without its scheme: Kiro's own.
+_KIRO_START_URL_PREFIX = "kiro.dev/start/"
 
 
 def _is_domain(name: str) -> bool:
@@ -279,12 +281,26 @@ def _clean_external_idp_domain(value: str) -> str:
 
 
 def _clean_external_idp_start_url(value: str) -> str:
-    """Require an absolute, credential-free HTTPS Kiro start URL, or refuse it."""
+    """Require an absolute, credential-free HTTPS Kiro start URL, or refuse it.
+
+    A ``kiro.dev/start/<slug>`` value with no scheme and no ``@``, the form
+    Kiro's profile page copies, gets its ``https://`` from the Identity Center
+    start-URL normaliser. Anything else must still be typed with ``https://``.
+    """
     cleaned = (value or "").strip()
     if not cleaned:
         return ""
     if len(cleaned) > _MAX_START_URL_LEN or any(c.isspace() for c in cleaned):
         raise InvalidExternalIdpInputError("not a Kiro start URL")
+    if "://" not in cleaned:
+        if "@" in cleaned or not cleaned.lower().startswith(_KIRO_START_URL_PREFIX):
+            raise InvalidExternalIdpInputError("not a Kiro start URL")
+        from kiro_crew.cloud.login_target import LoginTargetError, normalize_start_url
+
+        try:
+            cleaned = normalize_start_url(cleaned)
+        except LoginTargetError as err:
+            raise InvalidExternalIdpInputError("not a Kiro start URL") from err
     try:
         return _https_url(cleaned, "start URL")
     except ValueError as err:

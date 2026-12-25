@@ -108,6 +108,18 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
+#: Entry key: the agent a queued sub-agent completion, or a verbatim requeue of its
+#: turn, reports as (``queue_drain.reported_agent``). Gateway-written and
+#: process-local: a kinded entry is not durable, and an edit removes it.
+REPORT_AGENT_KEY = "_report_agent"
+#: Entry key: the chat whose live send queued the entry, set only for the slot's verified
+#: creator (``background_tasks.creator_vouches``, asked again when the turn opens). Never
+#: durable: the session file is agent-editable, so a stored sender would be forgeable.
+LIVE_SENDER_KEY = "_live_sender"
+#: Entry key: the opener of the turn whose card this entry passes the answer of on, or a
+#: retry of such a turn (``approval_opener``): the approval answers this entry's turn, and
+#: no other's. Gateway-written and never durable, as the sender above.
+APPROVAL_OPENER_KEY = "_approval_opener"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
 #: How many put-back entries share one row: it is theirs only when they drain together.
@@ -146,6 +158,37 @@ def stamp_source_channels(owner: Any, queue_id: str, channels: tuple[str, ...]) 
             return
 
 
+def stamp_live_sender(owner: Any, queue_id: str, sender_key: str) -> None:
+    """Record *sender_key* on the queued entry *queue_id* (:data:`LIVE_SENDER_KEY`)."""
+    if not sender_key:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[LIVE_SENDER_KEY] = sender_key
+            return
+
+
+def stamp_approval_opener(owner: Any, queue_id: str, opener: str) -> None:
+    """Record *opener* on the queued entry *queue_id* (:data:`APPROVAL_OPENER_KEY`)."""
+    if not opener:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[APPROVAL_OPENER_KEY] = opener
+            return
+
+
+def batch_live_sender(consumed: list[dict[str, Any]]) -> str:
+    """The one :data:`LIVE_SENDER_KEY` behind every entry of *consumed* the owner did not
+    write; empty when they name two, or one names none."""
+    senders = {
+        item.get(LIVE_SENDER_KEY, "")
+        for item in consumed
+        if item.get("_directive_owner_origin") is not True
+    }
+    return senders.pop() if len(senders) == 1 else ""
+
+
 def source_channels_of(item: Any) -> tuple[str, ...]:
     """The source channels stamped on a queue entry; empty when none are."""
     raw = item.get(SOURCE_CHANNELS_KEY) if isinstance(item, dict) else None
@@ -176,6 +219,12 @@ def is_held_queue_entry(item: dict[str, Any]) -> bool:
     return bool(item.get(RESTORED_QUEUE_KEY)) and not (
         item.get(RESTORED_SEND_CHOSEN_KEY) or item.get(RESTORED_BOOT_ACCEPTED_KEY)
     )
+
+
+def holds_sendable_entry(queue: Any) -> bool:
+    """Whether *queue* holds an entry a drain sends on its own: any entry that is
+    not held (:func:`is_held_queue_entry`). A queue of held cards alone is idle."""
+    return any(not is_held_queue_entry(item) for item in queue or ())
 
 
 #: Marks the entry a ``session_run_queued`` chose on a running target. The verb
@@ -529,7 +578,11 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     Stripping the key restores the fail-closed baseline: the entry is re-checked
     against the constraints that hold NOW, the only set this process can vouch
     for. The rest of ``meta`` rides along, because it carries the sender's own
-    plumbing (``sendId``, attachments) that decides nothing about audience.
+    plumbing (``sendId``, attachments) that decides nothing about audience. One
+    key of it decides what answers the entry: ``drains_alone`` makes a turn on a
+    chat off Kiro Agent the workflow router's to answer, with a row and no prompt,
+    unless ``edit_rev`` says a person edited it (``kas_workflow_turn._router_sent``),
+    so a hand-added one can only make that reply a refusal row.
 
     Capped at :data:`MAX_DURABLE_QUEUE_ENTRIES` entries, the SAME count cap the
     persist path admits, and :data:`MAX_RESTORED_QUEUE_BYTES` of serialized
@@ -1252,6 +1305,11 @@ class SlotQueueRepository:
                 # The sender line a retry's first attempt stamped names whose words
                 # those were; replacement text is the editor's, so the line goes.
                 item.pop(RECOVERY_SENDER_KEY, None)
+            # An edited card is the editor's to send, even with its words kept: its
+            # turn reports as no sub-agent run's agent, and no creator vouches for it.
+            item.pop(REPORT_AGENT_KEY, None)
+            item.pop(LIVE_SENDER_KEY, None)
+            item.pop(APPROVAL_OPENER_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.
@@ -1269,6 +1327,9 @@ class SlotQueueRepository:
                 item["meta"].pop(TEXT_INJECTED_META_KEY, None)
                 item["meta"].pop(MENTION_TYPED_WORDS_META_KEY, None)
                 item["meta"].pop(CARRIED_USER_SEGMENT_META_KEY, None)
+            # ``DRAINS_ALONE_META`` is kept, so the entry drains alone; the edit
+            # count below makes it the editor's message rather than the workflow
+            # router's (``kas_workflow_turn._router_sent``).
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

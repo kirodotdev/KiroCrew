@@ -381,6 +381,15 @@ def test_install_ps1_runs_exit_checked_native_calls_under_continue():
     assert preference == "Stop", "install.ps1 leaves its own preference lowered"
 
 
+def test_install_ps1_hints_name_the_resolved_python():
+    """pip puts ``kirocrew`` in a Scripts folder PATH may not hold; ``-m`` needs no PATH."""
+    printed = [line for line in _lines(INSTALL_PS1) if re.match(r"\s*Write-(Warn|Info)\b", line)]
+    hints = [line.strip() for line in printed if "cloud launch" in line]
+    assert hints, "install.ps1 prints no cloud launch hint"
+    offenders = [line for line in hints if "$PyExe -m kiro_crew cloud launch" not in line]
+    assert not offenders, "these hints name a launcher PATH may not hold:\n" + "\n".join(offenders)
+
+
 # dep_sync: the in-process editable reinstall also reuses the venv
 
 

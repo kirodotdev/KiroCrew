@@ -51,6 +51,7 @@ from kiro_crew.dashboard.handlers.members import (
     _teammate_admitted,
 )
 from kiro_crew.dashboard_templates import catalog, instance
+from kiro_crew.dashboard_templates.manifest import wire_manifest
 from kiro_crew.members import MemberSlugError
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.security import refuses
@@ -781,7 +782,9 @@ def _safe_body(body: dict[str, Any]) -> dict[str, Any]:
 
     ``html`` and ``manifest`` are the two keys carrying the stored template, and the
     body carries both RAW beside the composed page. Scrubbing only the composed one
-    would leave the same credential one key away in the same response.
+    would leave the same credential one key away in the same response. The manifest
+    is cut to its loaded fields first (:func:`wire_manifest`): a field past the
+    ceiling is sent by name only, as nothing in it was checked.
 
     Called through :func:`_run`: the scrub reads the whole page, which can be as large
     as :data:`kiro_crew.dashboard_frame.MAX_PAGE_BYTES`.
@@ -789,7 +792,7 @@ def _safe_body(body: dict[str, Any]) -> dict[str, Any]:
     if isinstance(body.get("html"), str):
         body["html"] = _template_text_safe(body["html"])
     if "manifest" in body:
-        body["manifest"] = _manifest_text_safe(body["manifest"])
+        body["manifest"] = _manifest_text_safe(wire_manifest(body["manifest"]))
     return body
 
 
@@ -1079,23 +1082,47 @@ async def api_member_dashboard_preview_apply(request: web.Request) -> web.Respon
     if isinstance(staged_ms, web.Response):
         return staged_ms
     session_id = await _run(lambda: _write_session(slug, member))
-    try:
-        record = await _run(
-            lambda: instance.apply_preview(
-                slug, session_id=session_id, expected_staged_ms=staged_ms
+    from kiro_crew.dashboard import page_refresh
+
+    # Commit and sync under one lock, so this reply counts this version's scripts.
+    async with page_refresh.transition(slug):
+        try:
+            record = await _run(
+                lambda: instance.apply_preview(
+                    slug, session_id=session_id, expected_staged_ms=staged_ms
+                )
             )
-        )
-    except instance.NothingStaged as exc:
-        return _bad("no_preview", str(exc), status=404)
-    except instance.PreviewChanged as exc:
-        return _bad("preview_changed", str(exc), status=409)
-    except Exception as exc:
-        return _refusal(exc)
-    state = request.app.get("state")
+        except instance.NothingStaged as exc:
+            return _bad("no_preview", str(exc), status=404)
+        except instance.PreviewChanged as exc:
+            return _bad("preview_changed", str(exc), status=409)
+        except Exception as exc:
+            return _refusal(exc)
+        state = request.app.get("state")
+        # The kept page replaces the one in force, so its refresh jobs follow it: a
+        # template carries none, and the released package's jobs go. Synced before the
+        # frame below, so a tab that refetches on it finds the new scripts written.
+        refresh: dict[str, Any] = {}
+        try:
+            refresh = await page_refresh.sync(
+                getattr(state, "crons", None), slug, member, member, held=True
+            )
+        except Exception as exc:
+            # The kept page stands; the cleanup failure is said apart from it, and the
+            # next sync (the scheduler's start, the next apply) finishes it.
+            logger.warning("dashboard: %s's refresh jobs could not be synced", slug, exc_info=True)
+            refresh = {
+                "error": f"the page is kept, but its old refresh scripts were not removed: {exc}"
+            }
     if state is not None:
         state.broadcast_ws("dashboard_instance_changed", {"slug": slug})
     return web.json_response(
-        {"ok": True, "instance_version": record.instance_version, "template_id": record.template_id}
+        {
+            "ok": True,
+            "instance_version": record.instance_version,
+            "template_id": record.template_id,
+            "refresh": refresh,
+        }
     )
 
 

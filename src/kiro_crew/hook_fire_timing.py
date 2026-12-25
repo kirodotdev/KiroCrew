@@ -52,7 +52,7 @@ _MAX_HOOK_HOP_WORKERS = 8
 #: sessions' prepares from queueing behind each other.
 _MAX_HOOK_PREPARE_WORKERS = 8
 
-#: The bundled audit hook's in-gateway append is one ``O_APPEND`` write, so two
+#: The bundled audit hook's in-gateway append is one append write, so two
 #: workers keep healthy appends from queueing. Its own pool because a write stalled
 #: on the data home's filesystem cannot be cancelled and keeps its worker: stalled
 #: appends then hold only these workers, never the hop pool every hook's governance

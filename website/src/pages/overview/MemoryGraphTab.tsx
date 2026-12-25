@@ -1,11 +1,12 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { GraphTabShown } from './memoryPage/graphTabShown'
-import { Network as NetworkIcon, RefreshCw } from 'lucide-react'
+import { Maximize, Minimize, Network as NetworkIcon, RefreshCw } from 'lucide-react'
 import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import { api } from '../../api/client'
 import type { GraphBbox, GraphKind, GraphNodeRow } from '../../api/client/memory'
 import { Btn, Card, CardTitle } from '../../components/ui'
+import { InstantTip, keyboardFocused, useInstantTip } from '../../components/InstantTip'
 import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { fmtNumber } from '../../i18n/format'
@@ -34,6 +35,7 @@ import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
 import { GraphAge } from './memoryGraph/GraphAge'
 import { GraphViewControls } from './memoryGraph/GraphViewControls'
+import { escapeOwnedElsewhere, imeKey, useGraphFullScreen } from './memoryGraph/useGraphFullScreen'
 import { atFloor, floorK, floored, restingView, stretchK } from './memoryGraph/zoomFloor'
 import { NO_DIM, SELECTION_DIM_SHARE, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
 import { CLICKED_LINK, REST_LINK_WIDTH, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, ownLinesFrom, searchKept, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
@@ -245,9 +247,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // Escape cancels a drag, a pending count or a selection through the shared stack.
   // Escape on a box being drawn also ends selection mode, whichever of the two layers
   // below was armed last, so the next drag pans.
-  useEscapeLayer(picked !== null || box !== null || selectPending, () => { if (box) setTouchSelect(false); clearSelection() })
+  useEscapeLayer(picked !== null || box !== null || selectPending, e => { if (escapeOwnedElsewhere(e, fullRef.current)) return 'yield'; if (box) setTouchSelect(false); clearSelection() })
   // Escape turns the switch off and drops a box still being drawn, so its lift cannot replace the selection.
-  useEscapeLayer(touchSelect, () => { cancelGesture.current?.(); setTouchSelect(false) })
+  useEscapeLayer(touchSelect, e => { if (escapeOwnedElsewhere(e, fullRef.current)) return 'yield'; cancelGesture.current?.(); setTouchSelect(false) })
   // Never "Counting selection…" for good: past SELECT_GIVE_UP_MS, the count it has.
   useEffect(() => {
     if (!selectPending) return
@@ -255,7 +257,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     return () => window.clearTimeout(timer)
   }, [selectPending])
   // Escape closes an opened memory first; the graph behind it keeps its view.
-  useEscapeLayer(opened !== null, () => setOpened(null))
+  useEscapeLayer(opened !== null, e => { if (escapeOwnedElsewhere(e, fullRef.current)) return 'yield'; setOpened(null) })
   /** The names on the canvas live in their own layer (GraphLabels): placing them
    *  re-renders only that layer, not the whole tab, which cost a settle 100+ ms. */
   const labelsRef = useRef<PlacedLabel[]>([])
@@ -396,6 +398,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** The canvas drew its first frame with dots: until then the card holds its
    *  wait (no age, Refresh or controls over an empty canvas). */
   const [drawn, setDrawn] = useState(false)
+  // Full screen: the card covers the page area (useGraphFullScreen); only over a drawn graph.
+  const fullRef = useRef<HTMLDivElement>(null)
+  // A focused memory on the canvas is dropped by the canvas's own Escape first.
+  const full = useGraphFullScreen(fullRef, ready, e => e.target === canvasRef.current && focusId !== null)
+  // The full-screen button stays mounted, so focus stays on it; its hint closes whenever the card
+  // moves (a press, Escape, a tab switch), so none is left where the button was.
+  const fullTip = useInstantTip({ placement: 'below' })
+  const hideFullTip = useRef(fullTip.hide)
+  hideFullTip.current = fullTip.hide
+  useEffect(() => { hideFullTip.current() }, [full.on])
+  const fullName = full.on ? i18nT('components.mcpAppFrame.exit_full_screen') : i18nT('components.mcpAppFrame.full_screen')
   const [outOff, setOutOff] = useState(true) // At the fit view: zoom out is off.
   const firstDrawRef = useRef(false)
   useEffect(() => { performance.mark('memory-graph:mount') }, [])
@@ -1409,7 +1422,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!el) return
     let page: HTMLElement | null = el.parentElement
     while (page && !/(auto|scroll)/.test(getComputedStyle(page).overflowY)) page = page.parentElement
+    // A hidden tab (Show in Memories) has no box to measure: it is fitted again when it shows.
+    let unfitted = false
     const fit = () => {
+      if (el.closest('[hidden]')) { unfitted = true; return }
+      unfitted = false
       const bottom = page ? page.getBoundingClientRect().bottom : window.innerHeight
       setHeight(Math.max(canvasFloor(page ? page.clientHeight : window.innerHeight), Math.floor(bottom - el.getBoundingClientRect().top - 32)))
     }
@@ -1417,12 +1434,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     window.addEventListener('resize', fit)
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
       const c = canvasRef.current
-      if (c && c.clientWidth > 0) sizeRef.current = { width: c.clientWidth, height: c.clientHeight }
+      if (c && c.clientWidth > 0) { sizeRef.current = { width: c.clientWidth, height: c.clientHeight }; if (unfitted) fit() }
       setTick(t => t + 1)
     })
     if (canvasRef.current) observer?.observe(canvasRef.current)
     return () => { window.removeEventListener('resize', fit); observer?.disconnect() }
-  }, [ready])
+    // Entering or leaving full screen, and the page area's new size in it, fit it again.
+  }, [ready, full.style?.top, full.style?.left, full.style?.width, full.style?.height])
   // A frame or a store that changed under a view at rest past the new fit view jumps to it; a move under way ends on its own floored target.
   useEffect(() => { const to = !handHeld.current && animRef.current === null && restingView(viewRef.current, boundsRef.current, sizeRef.current); if (to) viewRef.current = to; if (cosmosRef.current) viewChanged() }, [tick, viewChanged, overview?.bounds])
 
@@ -1527,6 +1545,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // ---- keyboard: arrows move between the nodes on screen, Enter opens one ----------
 
   const onKey = (e: React.KeyboardEvent) => {
+    // An IME's key (composing, or keyCode 229) is the IME's, not a move, an open or a zoom.
+    if (imeKey(e.nativeEvent)) return
     const dirs: Record<string, Dir> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }
     const shown = shownRef.current, view = viewRef.current, size = sizeRef.current
     const items = shown.items.filter(n => liveMark(picRef.current.answering, n)).map(n => ({ id: n.id, at: toScreen(view, size, n) }))
@@ -1790,6 +1810,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     {name}
     {/* Shown with the first frame of dots (never an age over an empty canvas), held unseen in its place until then. */}
     {overview && <span className={drawn || !ready || canvasError != null ? 'contents' : 'contents invisible'}><GraphAge savedAt={pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} due={pic.due} onRefresh={reload} /></span>}
+    {/* After Refresh, the same bordered button with an icon only, over a drawn graph only: four corners, drawn
+        inward while on. Its icons are sized, not `lucide-inline`: a grouped card's title hides those as
+        decoration, and here the icon is all the button shows. Its hint opens below and to the right, inside
+        the card (above, it would cross the card's top edge in full screen); a phone shows none. */}
+    {ready && drawn && canvasError == null && <Btn data-testid="memory-graph-full-screen" className="shrink-0 self-stretch px-1.5"
+      onClick={full.toggle} {...(phone || touch ? {} : { ...fullTip.tipHandlers, onFocus: (e: React.FocusEvent<HTMLElement>) => { if (keyboardFocused(e.currentTarget)) fullTip.tipHandlers.onFocus(e) } })} aria-label={fullName}>
+      {full.on ? <Minimize size={14} aria-hidden="true" /> : <Maximize size={14} aria-hidden="true" />}
+      {!(phone || touch) && <InstantTip tip={fullTip.tip} tipId={fullTip.tipId} className="w-max max-w-[min(20rem,calc(100vw-1rem))] break-words">{fullName}</InstantTip>}</Btn>}
   </CardTitle>
   // The opened detail, with its edit box and typed text, is mounted by its own state,
   // never by which state the page is in: one portal into one element (`detailHost`),
@@ -1830,7 +1858,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const besidePanel = !!opened && !phone && sizeRef.current.width >= 12 + NOTICES_MIN_PX + PANEL_PX + 24
   const abovePanel = !!opened && !phone && !besidePanel
   const keptFree = (size: { width: number; height: number }) => Math.max(CONTROLS_BOX(size, touch).height, touchSelect ? size.height - SELECT_HINT_BOX(size, touch).y : 0)
-  return withDetail(<Card className="mb-0 max-w-none">
+  // In full screen the card covers the page area (`full.style`); `full.hold` keeps its room in the page.
+  return withDetail(<div style={full.hold}><div ref={fullRef} style={full.style} data-testid="memory-graph-full"
+    {...(full.on ? { role: 'region', 'aria-label': i18nT('pages.overview.memoryGraphTab.memory_graph'), className: 'z-40 overflow-auto bg-bg px-3 pt-3 md:px-5' } : {})}><Card className="mb-0 max-w-none">
     {title}
     {/* Held in place unseen under a phone's small card: the typed search and the kind stay as they were. */}
     <div ref={setPeekHost} className="relative mb-3">{controls(counts, { hidden: held || peeking })}</div>
@@ -1871,5 +1901,5 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         {loadShown != null && <Over>{loadError}</Over>}
       </GraphNotices>
     </div>
-  </Card>)
+  </Card></div></div>)
 }

@@ -25,6 +25,7 @@ import pytest
 
 from kiro_crew import platform_compat as pc
 from kiro_crew import windows_acl
+from kiro_crew.testing.links import make_dir_link
 
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
 # back after, as every test of the test_platform_compat family does (see conftest.py).
@@ -509,6 +510,13 @@ class TestProcessTokenSid:
     def test_agrees_with_the_public_accessor(self) -> None:
         assert pc.current_user_sid() == pc._process_token_sid()
 
+    @pytest.mark.skipif(not pc.IS_WINDOWS, reason="Windows access tokens")
+    def test_reads_our_owner_and_integrity_level_by_pid_and_by_pseudo_handle(self) -> None:
+        found = pc.process_owner_sid_and_integrity(os.getpid())
+        assert found is not None
+        assert found[0] == pc.current_user_sid()
+        assert found == pc.process_owner_sid_and_integrity(None)
+
     @pytest.mark.skipif(pc.IS_WINDOWS, reason="the off-Windows guard")
     def test_returns_none_off_windows(self) -> None:
         assert pc._process_token_sid() is None
@@ -615,6 +623,67 @@ class TestMakeOwnerOnlyDir:
         target = tmp_path / "partial"
         pc.make_owner_only_dir(target)
         assert target.is_dir()
+
+
+class TestMkdirWithUserEntry:
+    def test_claims_a_fresh_name_like_os_mkdir(self, tmp_path) -> None:
+        taken = tmp_path / "taken"
+        taken.mkdir()
+        with pytest.raises(FileExistsError):
+            pc.mkdir_with_user_entry(taken)
+        with pytest.raises(FileNotFoundError):
+            pc.mkdir_with_user_entry(tmp_path / "absent" / "leaf")
+        target, link = tmp_path / "target", tmp_path / "link"
+        target.mkdir()
+        make_dir_link(link, target)
+        with pytest.raises(FileExistsError):
+            pc.mkdir_with_user_entry(link)
+        assert list(target.iterdir()) == []
+        fresh = tmp_path / "fresh"
+        pc.mkdir_with_user_entry(fresh)
+        assert fresh.is_dir()
+        if not pc.IS_WINDOWS:
+            assert stat.S_IMODE(fresh.stat().st_mode) == 0o700
+
+    def test_an_earlier_python_makes_the_folder_as_before(self, tmp_path, monkeypatch) -> None:
+        # Before 3.12.4, Windows ignores the mode and the folder inherits its parent's
+        # list, which the helper must leave alone. With no Windows calls to make,
+        # reaching the Windows create fails here on any platform.
+        from kiro_crew import platform_owner_compat
+
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "current_user_sid", lambda: "S-1-5-21-1-2-3-1001")
+        monkeypatch.setattr(pc, "ctypes", object())
+        monkeypatch.setattr(platform_owner_compat, "_MKDIR_MODE_SETS_A_LIST", False)
+        made = tmp_path / "made"
+        pc.mkdir_with_user_entry(made)
+        assert made.is_dir()
+
+    def test_the_mkdir_entries_gain_one_for_the_user_on_windows(self, tmp_path) -> None:
+        # Read back through PowerShell, not the ctypes code that wrote the list.
+        if not pc.IS_WINDOWS:
+            pytest.skip("Windows access list")
+        sid = pc.current_user_sid()
+        assert sid
+        plain, made = tmp_path / "plain", tmp_path / "made"
+        plain.mkdir(mode=0o700)
+        pc.mkdir_with_user_entry(made)
+
+        def rules(path):
+            script = (
+                f"$a = Get-Acl -LiteralPath '{path}'; $a.AreAccessRulesProtected; "
+                "$a.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | "
+                "ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.IdentityReference.Value, "
+                "$_.FileSystemRights, $_.InheritanceFlags, $_.IsInherited }"
+            )
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command", script], stderr=subprocess.DEVNULL
+            )
+            return out.decode("utf-8", "replace").splitlines()
+
+        user = f"{sid}|FullControl|ContainerInherit, ObjectInherit|False"
+        # A set: run as SYSTEM, the user's entry is the SYSTEM entry already there.
+        assert set(rules(made)) == {*rules(plain), user}
 
 
 class TestCurrentUserSidNeverSpawns:

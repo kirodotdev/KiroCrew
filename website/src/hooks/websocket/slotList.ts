@@ -4,13 +4,13 @@
 import { useMemo, useRef } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
-import { sseSlots, sseSlotsPartial, sseSlotListHolds, sseYolo, setChannelTrusted, sseSlotPatch, fetchSlots, readUnlistedMembers, omitsUnlistedMember, type SlotPatchFrame } from '../../store/dashboardSlice'
+import { sseSlots, sseSlotsPartial, sseSlotsRestoring, sseSlotListHolds, sseYolo, setChannelTrusted, sseSlotPatch, fetchSlots, readUnlistedMembers, omitsUnlistedMember, type SlotPatchFrame } from '../../store/dashboardSlice'
 import { reconcileSubagentQueuedFromSlots, refreshSlot, warmSlotCache, wireTurnIdentity } from '../../store/chatSlice'
 import type { ChatSlot, ChatFolder } from '../../types'
 import type { FrameData } from './frames'
 import type { StreamBuffers } from './streamBuffers'
-import { clearIdleRowRefreshes, recordIdleRowRefresh, settleIdleRowRefresh, type WireIdentity } from './idleRowRefresh'
-import { clearBehindReads, reReadPanesBehindServer, settleStatusOfIdleRows } from './paneResync'
+import { clearIdleRowRefreshes, idleRowReadTaken, recordIdleRowRefresh, settleIdleRowRefresh, type WireIdentity } from './idleRowRefresh'
+import { clearBehindReads, relayLandedRead, reReadPanesBehindServer, settleStatusOfIdleRows } from './paneResync'
 import { CHAT_FOLDERS_WRITE_KEY } from '../../api/chatFoldersWrite'
 import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import { autoBatched } from '../../lib/streamBatch'
@@ -75,6 +75,14 @@ function rowActivity(row: ChatSlot): string {
   return [row.messages ?? '', row.last_message ?? ''].join('\u0000')
 }
 
+/** The `[done, total]` a restoring gateway puts on its list (total 0: no count), or
+ *  null when the list names no restore. */
+export function restoringCount(raw: unknown): [number, number] | null {
+  if (!Array.isArray(raw)) return null
+  const [done, total] = raw as unknown[]
+  return typeof done === 'number' && typeof total === 'number' && done >= 0 && total >= 0 ? [done, total] : null
+}
+
 /** Tell AppHost apps (`useAppEvents('slots')`) the session list changed.
  *  No payload: an app re-reads through its own scoped API client, so the
  *  owner's full slot list never crosses into app code. */
@@ -116,11 +124,15 @@ export function useSlotListSync(
     // The same rule for the active slot's completion refresh: a failed read
     // drops the record, so a `_done` that follows refreshes as before, and a
     // `_done` that already skipped its refresh for this read gets one again.
+    // A read that lands with no `_done` taken for its turn relays the read
+    // that `_done` would have relayed.
     const refreshActiveForIdleRow = (slot: string, identity: WireIdentity | null): void => {
       void dispatch(refreshSlot(slot)).then((result) => {
         const failed = refreshSlot.rejected.match(result)
         if (!identity) { if (failed) recordIdleRowRefresh(slot, null); return }
+        const doneRelayed = idleRowReadTaken(slot, identity)
         if (settleIdleRowRefresh(slot, identity, failed)) void dispatch(refreshSlot(slot))
+        else if (!doneRelayed && refreshSlot.fulfilled.match(result) && result.payload !== null) relayLandedRead(slot)
       })
     }
     let stopConfigWait = (): void => {}
@@ -191,6 +203,7 @@ export function useSlotListSync(
         holdChannels: msg.slotsHoldChannels === true,
       })))
       dispatch(autoBatched(sseSlotsPartial(msg.slotsPartial === true)))
+      dispatch(autoBatched(sseSlotsRestoring(restoringCount(msg.slotsRestoring))))
       // An identical repeat carries identical values for every arm below, but
       // only while no other writer (fetchSlots) has since replaced the list.
       // Current history replies carry turn identity and cannot restore busy
@@ -319,7 +332,9 @@ export function useSlotListSync(
       // panes are warmed by the turn-end loop below, once per frame.
       const activeRow = Array.isArray(data) && activeKey ? data.find(s => s.key === activeKey) : undefined
       if (activeRow && !refreshedActive && (activeRow.queue_held_depth ?? 0) !== prevHeldDepth.get(activeKey!)) {
-        dispatch(refreshSlot(activeKey!))
+        void dispatch(refreshSlot(activeKey!)).then((result) => {
+          if (refreshSlot.fulfilled.match(result) && result.payload !== null) relayLandedRead(activeKey!)
+        })
       }
       // Seed the ['chat-folders'] query cache from the folder tree carried
       // on this frame so the sidebar groups sessions correctly on the FIRST

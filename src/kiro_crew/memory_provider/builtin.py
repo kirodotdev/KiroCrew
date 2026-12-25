@@ -4,10 +4,9 @@ A thin adapter over the functions every built-in path already calls: lessons are
 ``lesson.*`` rows (``write_lesson``; deleted by key with ``delete_semantic``), facts and preferences are
 the other semantic rows (``set_semantic`` / ``delete_semantic``), episodes are
 episodic rows (``write_episodic`` / ``delete_episodic``). The prompt builders and
-the recall route keep calling those functions directly when Crew's memory answers,
-so the default path is the one it always was; this adapter serves what needs one
-contract for every provider: the host item routes, migrations, export and import,
-and the conformance kit.
+the recall route call those functions directly when Crew's memory answers, not
+through this adapter; it serves what needs one contract for every provider: the
+host item routes, migrations, export and import, and the conformance kit.
 
 Item ids name the row they came from -- ``lesson:<key>``, ``fact:<key>``,
 ``episode:<id>``, ``lesson:jsonl.<row digest>[.<copy>]`` (Global V1's lessons file),
@@ -570,7 +569,7 @@ class BuiltinMemoryProvider(BlockingProvider):
         vectors = self._vectors(scope)
         if item_id.startswith((_JSONL_PREFIX, _DOCUMENT_PREFIX)):
             return self._file_item(scope, vectors, item_id)
-        if item_id.startswith(_LESSON_PREFIX) or item_id.startswith(_FACT_PREFIX):
+        if item_id.startswith((_LESSON_PREFIX, _FACT_PREFIX)):
             key = item_id.split(":", 1)[1]
             row = vectors.get_semantic(key)
             if row is None:

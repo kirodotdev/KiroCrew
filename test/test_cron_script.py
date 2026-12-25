@@ -605,6 +605,93 @@ class TestMcpToolClient:
         assert "rc=1" in msg
         assert "version 20 or higher is required" in msg
 
+    def test_rpc_initialize_sandbox_refusal_is_typed(self, tmp_path):
+        """rc 71 + a sandbox-init refusal on initialize is a SandboxUnavailableError."""
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text("sandbox-exec: sandbox_apply: Operation not permitted\n")
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._req_id = 0
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._proc = MagicMock()
+        client._proc.poll.return_value = 71
+        with (
+            patch.object(McpToolClient, "_recv", return_value=None),
+            patch("kiro_crew.sandbox._inside_macos_sandbox", return_value=True),
+        ):
+            with pytest.raises(SandboxUnavailableError) as excinfo:
+                client._rpc("initialize")
+        assert excinfo.value.kind == "foreign_sandbox"
+        assert "sandbox_apply" in excinfo.value.detail
+        assert "rc=71" in str(excinfo.value)
+
+    def test_rpc_sandbox_refusal_after_initialize_stays_runtime_error(self, tmp_path):
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text("sandbox-exec: sandbox_apply: Operation not permitted\n")
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._req_id = 0
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._proc = MagicMock()
+        client._proc.poll.return_value = 71
+        with patch.object(McpToolClient, "_recv", return_value=None):
+            with pytest.raises(RuntimeError) as excinfo:
+                client._rpc("tools/call")
+        assert not isinstance(excinfo.value, SandboxUnavailableError)
+
+    def test_rpc_initialize_missing_binary_stays_runtime_error(self, tmp_path):
+        """A sandbox-exec exec failure is not a sandbox refusal."""
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text(
+            "sandbox-exec: execvp() of '/opt/sandbox_apply/mcp' failed: No such file\n"
+        )
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._req_id = 0
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._proc = MagicMock()
+        client._proc.poll.return_value = 71
+        with patch.object(McpToolClient, "_recv", return_value=None):
+            with pytest.raises(RuntimeError) as excinfo:
+                client._rpc("initialize")
+        assert not isinstance(excinfo.value, SandboxUnavailableError)
+
+    def test_send_broken_pipe_with_sandbox_refusal_is_typed(self, tmp_path):
+        """The launcher can exit before initialize is written; stderr still names why."""
+        from kiro_crew.cron_script import McpToolClient
+        from kiro_crew.sandbox import SandboxUnavailableError
+        stderr_path = tmp_path / "stderr.log"
+        stderr_path.write_text("sandbox-exec: sandbox_apply: Operation not permitted\n")
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._bridge = None
+        client._stderr_file = SimpleNamespace(name=str(stderr_path))
+        client._capture_lock = threading.Lock()
+        client._proc = MagicMock()
+        client._proc.stdin.write.side_effect = BrokenPipeError()
+        with patch("kiro_crew.sandbox._inside_macos_sandbox", return_value=True):
+            with pytest.raises(SandboxUnavailableError) as excinfo:
+                client._send({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+        assert excinfo.value.kind == "foreign_sandbox"
+
+    def test_send_broken_pipe_without_refusal_keeps_the_original_error(self, tmp_path):
+        from kiro_crew.cron_script import McpToolClient
+        client = object.__new__(McpToolClient)
+        client._server_name = "srv"
+        client._bridge = None
+        client._stderr_file = SimpleNamespace(name=str(tmp_path / "missing.log"))
+        client._capture_lock = threading.Lock()
+        client._proc = MagicMock()
+        client._proc.stdin.write.side_effect = BrokenPipeError()
+        with pytest.raises(BrokenPipeError):
+            client._send({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+
     def test_rpc_disconnect_empty_stderr(self, tmp_path):
         from kiro_crew.cron_script import McpToolClient
         client = object.__new__(McpToolClient)

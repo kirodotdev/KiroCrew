@@ -72,7 +72,7 @@ class _CommandRuntime:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         self.marks.append((session_id, active))
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         self.requests.append((method, params))
         for frame in self._updates:
             self._queue.put_nowait(frame)
@@ -309,7 +309,7 @@ async def test_send_failure_keeps_handle_reusable():
     BaseException guard — so the handle is not wedged permanently active."""
     handle, rt = _make()
 
-    async def _boom(method: str, params: dict) -> int:
+    async def _boom(method: str, params: dict, **_kwargs: object) -> int:
         raise AcpRuntimeError("broken pipe")
 
     rt.send_request = _boom  # type: ignore[method-assign]

@@ -5,7 +5,7 @@
  * governance rows reuse. One of the sections `SecurityPanel.tsx` composes.
  */
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient, useIsMutating } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { Lock, AlertTriangle, ArrowDownAZ, ChevronRight, ChevronDown, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -23,6 +23,8 @@ import { i18nT } from '../../i18n/t'
 import { compareText, fmtNumber } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
 import { trustFailureMessage } from './SecurityPanelTrust'
+import { ScopeChip, ScopeSlider, SetAllRules, hasMovableStop } from './SecurityPanelDenyScope'
+import type { DenyScopeStop } from '../../api/client/security'
 
 /** Tooltip on every control an enterprise policy pins. A catalog KEY, resolved at each
  *  of its three render sites for the reason given on `FEATURE_LABEL_KEY`
@@ -51,10 +53,15 @@ function categoryLabel(category: string): string {
     .join(' ')
 }
 
+/** The mutation key of every write to a rule's stop or on/off state. */
+const RULE_STATE_WRITE = ['denied-commands', 'rule-state-write']
+
 /** A single built-in denied-command rule row (Card A). */
-function BuiltinDenyRow({ rule, dimmed, onToggle, error, errorHandoff }: { rule: DeniedCommandRule; dimmed: boolean; onToggle: (next: boolean) => void; error?: string; errorHandoff?: boolean }) {
+function BuiltinDenyRow({ rule, dimmed, onToggle, onScope, scopeBusy, error, errorHandoff }: { rule: DeniedCommandRule; dimmed: boolean; onToggle: (next: boolean) => void; onScope: (next: DenyScopeStop) => void; scopeBusy?: boolean; error?: string; errorHandoff?: boolean }) {
   const [open, setOpen] = useState(false)
   const Chevron = open ? ChevronDown : ChevronRight
+  // A rule with a stop shows it as a chip, and the slider when the row is open.
+  const scoped = hasMovableStop(rule) && !isRuleLocked(rule)
   return (
     <div className="py-2">
       <div className="flex items-center gap-2.5">
@@ -90,8 +97,11 @@ function BuiltinDenyRow({ rule, dimmed, onToggle, error, errorHandoff }: { rule:
             <InfoTip text={rule.lock_reason === 'floor' ? i18nT(FLOOR_TOOLTIP_KEY) : rule.lock_reason === 'profile' ? i18nT(PROFILE_TOOLTIP_KEY) : i18nT(PINNED_TOOLTIP_KEY)} />
             <Toggle checked disabled onChange={() => { /* locked — forced on */ }} label={rule.description} />
           </span>
+        ) : scoped && rule.scope ? (
+          <span className={dimmed ? 'opacity-50' : ''}><ScopeChip stop={rule.scope} /></span>
         ) : (
-          <span className={`shrink-0 ${dimmed ? 'opacity-50' : ''}`}>
+          <span className={`flex items-center gap-1.5 shrink-0 ${dimmed ? 'opacity-50' : ''}`}>
+            {rule.scope_held && rule.enabled && <ScopeChip stop="yolo" />}
             <Toggle checked={rule.enabled} onChange={onToggle} label={rule.description} />
           </span>
         )}
@@ -113,6 +123,11 @@ function BuiltinDenyRow({ rule, dimmed, onToggle, error, errorHandoff }: { rule:
               third control in the row), so the expand panel says why it is there. */}
           {rule.lock_reason === 'profile' && !rule.enabled && (
             <p className="mt-1.5 ml-6 text-[12px] text-muted">{i18nT(PROFILE_TOOLTIP_KEY)}</p>
+          )}
+          {scoped && rule.scope && (
+            <div className="mt-2 ml-6">
+              <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} minStop={rule.scope_min} maxStop={rule.scope_max} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.description })} />
+            </div>
           )}
           <pre className="mt-1.5 ml-6 overflow-x-auto rounded-md bg-bg-elevated border border-border px-2.5 py-1.5 text-[12px] font-mono text-muted whitespace-pre-wrap break-all">{rule.pattern}</pre>
         </>
@@ -138,6 +153,8 @@ function CategoryGroup({
   onToggleOpen,
   disableAll,
   onRuleToggle,
+  onRuleScope,
+  scopeBusy,
   collapsible = true,
   rowError,
   errorHandoff,
@@ -149,6 +166,9 @@ function CategoryGroup({
   onToggleOpen: () => void
   disableAll: boolean
   onRuleToggle: (rule: DeniedCommandRule, next: boolean) => void
+  onRuleScope: (rule: DeniedCommandRule, next: DenyScopeStop) => void
+  /** A stop write is in flight: every slider waits for it, so writes land in pick order. */
+  scopeBusy?: boolean
   /** False while a search filter is active: matches are force-open, so a
    *  chevron would be a control that visibly does nothing. Render a plain
    *  header instead of an inert button. */
@@ -207,6 +227,8 @@ function CategoryGroup({
               rule={rule}
               dimmed={disableAll && !isRuleLocked(rule)}
               onToggle={next => onRuleToggle(rule, next)}
+              onScope={next => onRuleScope(rule, next)}
+              scopeBusy={scopeBusy}
               error={rowError?.id === rule.id ? rowError.message : undefined}
               errorHandoff={errorHandoff}
             />
@@ -220,10 +242,13 @@ function CategoryGroup({
 /** A single user-authored denied-command row (Card B). Two controls, per
  *  `max-two-buttons-per-row`: the switch, and a menu holding Edit and Delete.
  *  `menu` is the section's one menu-to-dialog focus hand-off. */
-function CustomDenyRow({ rule, onToggle, onEdit, onDelete, menu, error, errorHandoff }: { rule: DeniedUserRule; onToggle: (next: boolean) => void; onEdit: () => void; onDelete: () => void; menu: ReturnType<typeof useMenuOpensDialog>; error?: string; errorHandoff?: boolean }) {
+function CustomDenyRow({ rule, onToggle, onScope, scopeBusy, onEdit, onDelete, menu, error, errorHandoff }: { rule: DeniedUserRule; onToggle: (next: boolean) => void; onScope: (next: DenyScopeStop) => void; scopeBusy?: boolean; onEdit: () => void; onDelete: () => void; menu: ReturnType<typeof useMenuOpensDialog>; error?: string; errorHandoff?: boolean }) {
   // `layout` so a row the A-Z sort moves is followed to its new place, not
   // teleported; `position` animates only the offset. Off under reduced motion.
   const reduceMotion = useReducedMotion()
+  // A rule with a stop shows it as a chip that opens its slider.
+  const [open, setOpen] = useState(false)
+  const scoped = hasMovableStop(rule)
   return (
     <motion.div layout={reduceMotion ? false : 'position'} className="py-2">
       <div className="flex items-center gap-2.5">
@@ -236,7 +261,22 @@ function CustomDenyRow({ rule, onToggle, onEdit, onDelete, menu, error, errorHan
               stays visible in the warn tone rather than muted or in a tip. */}
           {rule.capped === true ? <p className="mt-0.5 text-[11px] text-warn">{i18nT('pages.settings.securityPanel.custom_rule_capped')}</p> : null}
         </div>
-        <Toggle checked={rule.enabled} onChange={onToggle} label={rule.pattern} />
+        {scoped && rule.scope ? (
+          <Btn
+            type="button"
+            className="shrink-0 border-none p-0 hover:bg-transparent"
+            onClick={() => setOpen(o => !o)}
+            aria-expanded={open}
+            aria-label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.pattern })}
+          >
+            <ScopeChip stop={rule.scope} />
+          </Btn>
+        ) : (
+          <span className="flex items-center gap-1.5 shrink-0">
+            {rule.scope_held && rule.enabled && <ScopeChip stop="yolo" />}
+            <Toggle checked={rule.enabled} onChange={onToggle} label={rule.pattern} />
+          </span>
+        )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <IconButton
@@ -268,6 +308,11 @@ function CustomDenyRow({ rule, onToggle, onEdit, onDelete, menu, error, errorHan
           caused it. `errorHandoff` is the section's call on whether the
           add-pattern draft below is empty (No hand-off otherwise: that draft). */}
       <ErrorNotice variant="inline" className="mt-1" message={error} askAgent={!!errorHandoff} testId={error ? `denied-rule-error-${rule.id}` : undefined} />
+      {open && scoped && rule.scope && (
+        <div className="mt-2">
+          <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} minStop={rule.scope_min} maxStop={rule.scope_max} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.pattern })} />
+        </div>
+      )}
     </motion.div>
   )
 }
@@ -411,9 +456,7 @@ function AddDenyInput({ value, onChange, note, onNoteChange, onAdd, busy, submit
 }
 
 /* ── Confirm modal target ── */
-type ConfirmTarget =
-  | { kind: 'builtin'; id: string; description: string }
-  | { kind: 'disable-all' }
+type ConfirmTarget = { kind: 'builtin'; id: string; description: string }
 
 /* ── Denied Commands section ────────────────────────────────────────────────
  *
@@ -425,14 +468,13 @@ type ConfirmTarget =
 export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteDraftChange }: { draft: string; onDraftChange: (next: string) => void; noteDraft: string; onNoteDraftChange: (next: string) => void }) {
   const qc = useQueryClient()
   const { data: dc, isError: dcError } = useQuery<DeniedCommandsData>({ queryKey: ['denied-commands'], queryFn: api.deniedCommands })
-  // One surface for the four rule writes below, keyed to the row (or the
-  // disable-all switch) whose write was rejected so it renders BESIDE that
+  // One surface for the rule writes below, keyed to the row whose write was rejected so it renders BESIDE that
   // control — a long rule list puts a top-of-card banner off-screen from the
   // toggle that snapped back. Each used to fail silently (the 409 reason on a
   // pinned rule was invalidated away; the others had no onError at all).
   const [ruleError, setRuleError] = useState<{ id: string; message: string } | null>(null)
-  // The disable-all switch is not a row, so its rejection has its own slot
-  // rather than a sentinel id in `ruleError`.
+  // The disable-all clear and Set all rules are not rows, so their rejection
+  // has its own slot rather than a sentinel id in `ruleError`.
   const [disableAllError, setDisableAllError] = useState('')
 
   const [confirm, setConfirm] = useState<ConfirmTarget | null>(null)
@@ -450,12 +492,18 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
   // The acknowledgment checkbox resets whenever the modal opens or closes.
   useEffect(() => { setAck(false) }, [confirm])
 
+  // Any write that moves a rule's stop or on/off state, this pane's or one still out
+  // from before a remount (the mutation cache outlives the pane): every slider and
+  // Set all wait for it, so the writes land in pick order.
+  const stopWriteBusy = useIsMutating({ mutationKey: RULE_STATE_WRITE }) > 0
+
   const applySnapshot = (snap: DeniedCommandsData) => {
     qc.setQueryData(['denied-commands'], snap)
     qc.invalidateQueries({ queryKey: ['denied-commands'] })
   }
 
   const toggleBuiltin = useMutation({
+    mutationKey: RULE_STATE_WRITE,
     mutationFn: (v: { id: string; enabled: boolean }) => api.toggleBuiltinDeniedCommand(v.id, v.enabled),
     onMutate: () => setRuleError(null),
     onSuccess: applySnapshot,
@@ -468,7 +516,20 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
       qc.invalidateQueries({ queryKey: ['denied-commands'] })
     },
   })
+  // One write for a row's slider and for Set all rules (no ids: every rule with a stop).
+  const setScope = useMutation({
+    mutationKey: RULE_STATE_WRITE,
+    mutationFn: (v: { stop: DenyScopeStop; id?: string }) => api.setDeniedCommandScope(v.stop, v.id ? [v.id] : undefined),
+    onMutate: () => { setRuleError(null); setDisableAllError('') },
+    onSuccess: applySnapshot,
+    onError: (err: unknown, v) => {
+      if (v.id) setRuleError({ id: v.id, message: trustFailureMessage(err) })
+      else setDisableAllError(trustFailureMessage(err))
+      qc.invalidateQueries({ queryKey: ['denied-commands'] })
+    },
+  })
   const setDisableAll = useMutation({
+    mutationKey: RULE_STATE_WRITE,
     mutationFn: (value: boolean) => api.setDeniedCommandsDisableAll(value),
     onMutate: () => { setRuleError(null); setDisableAllError('') },
     onSuccess: applySnapshot,
@@ -499,6 +560,7 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
     },
   })
   const toggleUser = useMutation({
+    mutationKey: RULE_STATE_WRITE,
     mutationFn: (v: { id: string; enabled: boolean }) => api.toggleUserDeniedCommand(v.id, v.enabled),
     onMutate: () => setRuleError(null),
     onSuccess: applySnapshot,
@@ -569,28 +631,25 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
   const nothingMatches = filtering && matchedRules === 0 && visibleUserRules.length === 0
 
   const disableAll = dc?.disable_all ?? false
-  const governanceLocked = dc?.governance_locked ?? false
 
-  // Enabling a rule (or re-enabling all built-ins) is immediate; disabling
+  // Enabling a rule is immediate; disabling
   // opens a confirm modal. `next` is the toggle's new value.
   const onBuiltinToggle = (rule: DeniedCommandRule, next: boolean) => {
     if (next) toggleBuiltin.mutate({ id: rule.id, enabled: true })
     else setConfirm({ kind: 'builtin', id: rule.id, description: rule.description })
   }
-  const onDisableAllToggle = (next: boolean) => {
-    if (next) setConfirm({ kind: 'disable-all' })
-    else setDisableAll.mutate(false)
+  // Off from a slider asks first, like the switch it replaces.
+  const onBuiltinScope = (rule: DeniedCommandRule, next: DenyScopeStop) => {
+    if (next === 'off') setConfirm({ kind: 'builtin', id: rule.id, description: rule.description })
+    else setScope.mutate({ stop: next, id: rule.id })
   }
   const runConfirm = () => {
     if (!confirm) return
-    if (confirm.kind === 'builtin') toggleBuiltin.mutate({ id: confirm.id, enabled: false })
-    else setDisableAll.mutate(true)
+    toggleBuiltin.mutate({ id: confirm.id, enabled: false })
     setConfirm(null)
   }
 
-  const confirmBody = !confirm ? '' : confirm.kind === 'disable-all'
-    ? i18nT('pages.settings.securityPanel.disabling_all_built_in_denies_removes_kirocrew_s')
-    : i18nT('pages.settings.securityPanel.disabling_weakens_protection', { name: confirm.description })
+  const confirmBody = !confirm ? '' : i18nT('pages.settings.securityPanel.disabling_weakens_protection', { name: confirm.description })
 
   // The one askAgent decision for every notice in this section: the add-pattern
   // form's `draft` / `noteDraft` live in the panel shell and the hand-off
@@ -660,44 +719,40 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
         {i18nT('pages.settings.securityPanel.rules_read_the_command_line_not_the_program_body')}
       </div>
       {/* What a live YOLO does to these rules, in the same danger color as the
-        * YOLO mode text: a rule that offers an override card is allowed once with
-        * no card, sub-agent calls and background turns of the chat included;
-        * floors, the credential and self-protection families and governance
-        * pins get no card. */}
+        * YOLO mode text: it approves every rule not set to the YOLO stop, sub-agent
+        * calls and background turns of the chat included; floors, the credential
+        * and self-protection families and governance pins still refuse. */}
       <div className="text-[12px] text-danger mb-2 leading-relaxed" data-testid="denied-yolo-unlocked">
-        {i18nT('pages.settings.securityPanel.yolo_skips_unlocked_deny_rules')}
+        {i18nT('pages.settings.securityPanel.denyScope.yolo_true')}
+      </div>
+      {/* Where each rule applies: from Normal up to its stop. Set all rules moves
+        * every rule that has a stop. */}
+      <div className="flex items-start justify-between gap-3 mb-2">
+        <div className="text-[12px] text-muted leading-relaxed" data-testid="deny-scope-caption">
+          {i18nT('pages.settings.securityPanel.denyScope.caption')}
+        </div>
+        <div className="shrink-0">
+          <SetAllRules dc={dc} busy={stopWriteBusy} onApply={stop => setScope.mutate({ stop })} />
+        </div>
       </div>
 
       {/* Card A — Built-in denies */}
       <SettingsCard>
-        {/* data-setting-label: deep-link anchor for the manual registry entry
-            (settingsManual.ts) — the highlight hook queries the rendered label. */}
-        <div className="flex items-center justify-between py-1.5" data-setting-label={i18nT('pages.settings.securityPanel.denied_commands')}>
-          <div className="flex-1 min-w-0 mr-4">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.disable_all_built_in_denies')}</span>
-              {/* What stays enforced is in the tip; the confirm dialog states the
-                  cost again before anything turns off. */}
-              <InfoTip
-                text={governanceLocked
-                  ? i18nT('pages.settings.securityPanel.turn_off_every_rule_governance_locked')
-                  : i18nT('pages.settings.securityPanel.turn_off_every_rule')}
-                placement="top"
-              />
-              {governanceLocked && <Lock size={13} className="text-muted" />}
-            </div>
+        {/* An older setup can still carry "Disable all built-in denies": it keeps
+            every built-in rule off, so say so once and let the owner clear it.
+            There is no switch to set it any more; Set all rules is the one bulk
+            control. */}
+        {disableAll && (
+          <div className="flex items-center justify-between gap-3 py-1.5" data-testid="denied-disable-all-on">
+            <span className="text-[12px] text-warn leading-relaxed">
+              {i18nT('pages.settings.securityPanel.denyScope.disable_all_on')}
+            </span>
+            <Btn onClick={() => setDisableAll.mutate(false)} disabled={setDisableAll.isPending}>
+              {i18nT('pages.settings.securityPanel.denyScope.disable_all_clear')}
+            </Btn>
           </div>
-          {/* Disable-all stays available even when governance-locked: the
-              backend keeps policy-pinned rules enforced under disable_all
-              (compute_effective_denied), so a pin on one rule must not block
-              opting every OTHER (unpinned) rule out. When locked, show the
-              pinned-policy tooltip alongside the still-functional toggle. */}
-          <span className="flex items-center gap-1.5 shrink-0">
-            {governanceLocked && <InfoTip text={i18nT(PINNED_TOOLTIP_KEY)} />}
-            <Toggle checked={disableAll} onChange={onDisableAllToggle} disabled={!dc} label={i18nT('pages.settings.securityPanel.disable_all_built_in_denies')} />
-          </span>
-        </div>
-        {/* The rejected disable-all write, beside its own switch. */}
+        )}
+        {/* The rejected disable-all clear or Set all rules write. */}
         <ErrorNotice
           variant="inline"
           className="mb-1"
@@ -710,7 +765,9 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
         {/* Every built-in rule ships off (docs/decisions/2026-12-09-built-in-
             denied-command-rules-ship-off-and-owners-turn-them-on.md), so the card
             says so before the reader takes an off switch for a broken one. */}
-        <div className="text-[12px] text-muted mt-1 leading-relaxed" data-testid="denied-builtins-ship-off">
+        {/* data-setting-label: deep-link anchor for the manual registry entry
+            (settingsManual.ts) — the highlight hook queries the rendered label. */}
+        <div className="text-[12px] text-muted mt-1 leading-relaxed" data-testid="denied-builtins-ship-off" data-setting-label={i18nT('pages.settings.securityPanel.denied_commands')}>
           {i18nT('pages.settings.securityPanel.built_in_rules_ship_off')}
         </div>
         <div className="text-[12px] text-muted mt-1 mb-2 leading-relaxed">
@@ -786,6 +843,8 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
                   })}
                   disableAll={disableAll}
                   onRuleToggle={onBuiltinToggle}
+                  onRuleScope={onBuiltinScope}
+                  scopeBusy={stopWriteBusy}
                   collapsible={!filtering}
                   rowError={ruleError}
                   errorHandoff={errorHandoff}
@@ -826,6 +885,8 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
                 key={rule.id}
                 rule={rule}
                 onToggle={next => toggleUser.mutate({ id: rule.id, enabled: next })}
+                onScope={next => setScope.mutate({ stop: next, id: rule.id })}
+                scopeBusy={stopWriteBusy}
                 onEdit={() => openEdit(rule)}
                 onDelete={() => deleteUser.mutate(rule.id)}
                 menu={menu}
@@ -862,9 +923,7 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
         open={confirm !== null}
         onClose={() => setConfirm(null)}
         guideTrustRoot
-        title={confirm?.kind === 'disable-all'
-          ? i18nT('pages.settings.securityPanel.disable_all_built_in_denies_2')
-          : i18nT('pages.settings.securityPanel.disable_this_denied_command')}
+        title={i18nT('pages.settings.securityPanel.disable_this_denied_command')}
         maxWidth={480}
         footer={
           <>

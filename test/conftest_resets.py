@@ -571,6 +571,9 @@ def _reset_kept_grants() -> None:
     chat_trust_restart = sys.modules.get("kiro_crew.dashboard.chat_trust_restart")
     if chat_trust_restart is not None:
         chat_trust_restart._reset_for_tests()
+    for name in ("kiro_crew.dashboard.chat_yolo", "kiro_crew.dashboard.yolo_migration"):
+        if (module := sys.modules.get(name)) is not None:  # per-chat YOLO, _cached move
+            module._reset_for_tests()
 
 
 @per_test_guard
@@ -1118,14 +1121,6 @@ def _isolate_member_identity_cache(_floor_monkeypatch):
 
 
 @per_test_guard
-def _isolate_member_records_seal(_floor_monkeypatch):
-    member_records = sys.modules.get("kiro_crew.member_records")
-    if member_records is None:
-        return
-    _floor_monkeypatch.setattr(member_records, "_sealed_homes", set(), raising=False)
-
-
-@per_test_guard
 def _isolate_builtin_manifest_listing(_floor_monkeypatch):
     credential_masks = sys.modules.get("kiro_crew.apps.credential_masks")
     if credential_masks is None:
@@ -1230,6 +1225,9 @@ def _reset_live_execution_records():
             ("kiro_crew.subagent_persistence_layout", "_LIVE_CLEANUP_IDENTITIES"),
             ("kiro_crew.running_bot_turns", "_RUNNING"),
             ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_RUNNING"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_HELD"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_TURNS"),
         ):
             module = sys.modules.get(name)
             if module is not None:
@@ -1906,6 +1904,15 @@ def _forget_shared_crew_capability_sources():
 
     yield
     capabilities._reset_capability_sources_for_tests()
+
+
+@per_test_guard
+def _forget_crew_api_grant_request_counts():
+    """Drop the per-grant request counts app requests left (``crew_api_auth._requests``)."""
+    yield
+    auth = sys.modules.get("kiro_crew.dashboard.crew_api_auth")
+    if auth is not None:
+        auth._requests.clear()
 
 
 @per_test_guard

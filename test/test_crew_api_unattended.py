@@ -393,6 +393,17 @@ def test_a_call_only_a_person_may_approve_still_asks(store, app) -> None:
     assert _decide(f"local-grant:{grant_id}", _call(), held=True)[:2] == (False, [])
 
 
+def test_a_kas_plan_approval_on_a_listed_tool_is_left_to_the_owner(store, app) -> None:
+    """A Kiro Agent workflow plan approval is one only a person may approve
+    (``person_ask.PLAN_TERM``): the App's list does not answer it."""
+    # Given: an installed grant whose list holds the call's tool
+    grant_id = _grant(store)
+    plan = SimpleNamespace(**vars(_call()), harness_tool_id="update_workflow")
+    # When: the call is a plan approval
+    # Then: nothing approves it unasked, and no unattended row is written
+    assert _decide(f"local-grant:{grant_id}", plan)[:2] == (False, [])
+
+
 def test_a_call_that_cannot_be_undone_asks_even_under_the_owners_yolo(store, app) -> None:
     grant_id = _grant(store)
     claim = f"local-grant:{grant_id}"
@@ -510,6 +521,35 @@ def test_a_stop_after_the_last_read_still_stops_that_call(store, app, stop) -> N
     answer, rows = _direct(store, grant_id, late)
     assert (answer, late.sent) == ("", 0)
     assert rows[-1] == ("auto_approve_declined", True)
+
+
+def test_a_pause_still_being_written_stops_that_call_and_leaves_no_stop_when_it_fails(
+    store, app
+) -> None:
+    """A pause whose record is still replacing the file when the transport reads
+    ``withdraw_if`` withdraws the approval; that write then fails, so the grant stays
+    active and no stop is left in memory."""
+    grant_id = _grant(store)
+
+    class _Pausing(_Client):
+        async def approve_tool(self, request_id, *, withdraw_if=None, deny_waivers=frozenset()):
+            from kiro_crew.permission_floor import raise_if_withdrawn
+
+            def replace(path, serialized, **kwargs):
+                raise_if_withdrawn(withdraw_if)
+                raise OSError("disk")
+
+            with patch.object(la, "atomic_write", replace):
+                store.update(grant_id, pause=True, bots=None, caller="U_HOST_OWNER")
+            self.sent += 1
+            return True
+
+    client = _Pausing()
+    answer, rows = _direct(store, grant_id, client)
+    assert (answer, client.sent) == ("", 0)
+    assert rows[-1] == ("auto_approve_declined", True)
+    assert _record(store, grant_id)["status"] == la.ACTIVE
+    assert store.stopped_in_memory(grant_id) is False
 
 
 @pytest.mark.parametrize("when", ["before_the_reread", "before_the_write_lock"])

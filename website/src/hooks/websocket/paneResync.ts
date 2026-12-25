@@ -44,24 +44,29 @@ import { recordShown } from './attention'
  *  the silence watchdog would have missed. */
 export const RETURN_RESYNC_MIN_HIDDEN_MS = 5_000
 
+/** After a `refreshSlot(slot)` that applied a page: the rows it landed came
+ *  with no live frame to relay them as read, so relay the newest through
+ *  `recordShown`, as the reconnect catch-up does. Nothing once the slot is no
+ *  longer the open chat. */
+export function relayLandedRead(slot: string): void {
+  if (store.getState().chat.activeSlot !== slot) return
+  const shownTs = newestServerRowTs(store.getState().chat.messages)
+  if (shownTs) recordShown(slot, shownTs)
+}
+
 /** Re-read `slot`: the active slot's transcript or another pane's cache.
  *  Resolves true when the page was applied, false when the read failed or was
  *  declined (the slot switched, or a live frame raced a long walk). The
  *  active slot takes the plain refresh the reconnect catch-up takes: an
  *  `onlyIfUnchanged` read would also be dropped when older history pages in
- *  meanwhile, which says nothing about whether the socket delivers. The rows
- *  that refresh lands came with no live frame to relay them as read, so it
- *  relays the newest itself through `recordShown`, as the catch-up does. */
+ *  meanwhile, which says nothing about whether the socket delivers. */
 async function reRead(dispatch: AppDispatch, slot: string): Promise<boolean> {
   // Land chunks held while hidden before a finished page can replace them.
   drainPendingChunks()
   if (slot === store.getState().chat.activeSlot) {
     const result = await dispatch(refreshSlot(slot))
     const applied = refreshSlot.fulfilled.match(result) && result.payload !== null
-    if (applied && store.getState().chat.activeSlot === slot) {
-      const shownTs = newestServerRowTs(store.getState().chat.messages)
-      if (shownTs) recordShown(slot, shownTs)
-    }
+    if (applied) relayLandedRead(slot)
     return applied
   }
   const result = await dispatch(warmSlotCache(slot))

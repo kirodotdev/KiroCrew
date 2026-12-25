@@ -87,9 +87,12 @@ import { FACE_FLIGHT_EASE, FACE_FLIGHT_SECS, MembersPageProfileCard, useMembersP
 import { MembersPageRosterColumn, useMembersPageRosterView } from './MembersPageRoster'
 import { MembersPageSidePanel, useMembersPageSidePanel } from './MembersPageSidePanel'
 import { MembersPageThreadColumn, useMembersPageThread, useMembersPageThreadView } from './MembersPageThread'
-import { requestedMateProfileTab, wantsMateSessions } from '../../lib/crewMode'
+import { useBotHomeStream } from './botMessaging/BotHomeStream'
+import { HiddenWhileChannelOpen } from './botMessaging/BotMessagingColumn'
+import { requestedMateProfileTab, requestedMateSetting, wantsMateSessions } from '../../lib/crewMode'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import { MEMBER_PARAM, ROSTER_DRAWER_UNCOVERED_PX, type GoneNotice, type PostCreateFailure, type ProfileCardOpen } from './membersPageModel'
+import { useMembersPageAppPanel } from './useMembersPageAppPanel'
 import { useMembersPageCrewEditor } from './useMembersPageCrewEditor'
 import { useMembersPageDrawers, useMembersPageDrawerSwipes, useMembersPageTrackpadSwipe } from './useMembersPageDrawers'
 import { useMembersPageLayout } from './useMembersPageLayout'
@@ -498,14 +501,15 @@ export default function MembersPage() {
   const openMateSessions = wantsMateSessions(location.state)
   const requestedTab = requestedMateProfileTab(location.state)
   const mateTab = PROFILE_TABS.find(tab => tab === requestedTab) ?? 'sessions'
+  const mateSetting = requestedMateSetting(location.state)
   const mateLeaveGranted = (location.state as { leaveGranted?: boolean } | null)?.leaveGranted === true
   const { openProfile } = profileCard
   useEffect(() => {
     if (!openMateSessions || !urlMember || activeName !== urlMember) return
     navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null })
-    if (mateLeaveGranted || !schedAtStakeRef.current()) { openProfile(mateTab); return }
-    void schedGuardRef.current().then(ok => { if (ok) openProfile(mateTab) })
-  }, [openMateSessions, mateTab, mateLeaveGranted, urlMember, activeName, openProfile, navigate, location.pathname, location.search, schedAtStakeRef, schedGuardRef])
+    if (mateLeaveGranted || !schedAtStakeRef.current()) { openProfile(mateTab, mateSetting); return }
+    void schedGuardRef.current().then(ok => { if (ok) openProfile(mateTab, mateSetting) })
+  }, [openMateSessions, mateTab, mateSetting, mateLeaveGranted, urlMember, activeName, openProfile, navigate, location.pathname, location.search, schedAtStakeRef, schedGuardRef])
   const drawers = useMembersPageDrawers({
     teamsRead, layout, navigate, location, activeName, createOpen, navigationType, active,
   })
@@ -570,6 +574,10 @@ export default function MembersPage() {
     setSearchParams, profile, setProfile, liveSlots, slotsLoaded, active, activeMemberName,
   })
   const { runInTerminalScope } = sidePanel
+  const home = useBotHomeStream(active?.slug ?? '')
+  const appPanel = useMembersPageAppPanel({
+    slot: thread.confirmedSlot, hold: home.transcript || home.pending, openApp: sidePanel.tabsCtl.openApp, reveal: sidePanel.revealPanelAfterOpen,
+  })
   // Desktop: a two-finger trackpad swipe moves the same side panel the phone
   // drag above does -- left reveals the Dashboard tab, right hides the panel.
   useMembersPageTrackpadSwipe({ layout, profileCard, sidePanel, drawers, active, createOpen, membersRootRef })
@@ -868,7 +876,7 @@ export default function MembersPage() {
             // The full safe-area height, over the shell's bar, as the chat
             // page's drawer does: the rail is sized for that height, and its
             // brand mark then sits where the bar's logo was.
-            className="fixed top-safe bottom-safe left-safe z-50 bg-bg-elevated !py-0 rounded-r-xl shadow-lg"
+            className="fixed top-safe bottom-safe left-safe [--safe-area-rail-left:0px] z-50 bg-bg-elevated !py-0 rounded-r-xl shadow-lg"
           >
             <div className="flex h-full min-h-0 w-full" data-testid="roster-drawer">
               {mobileNavRail?.({ onActivate: () => closeRosterDrawer() })}
@@ -899,6 +907,7 @@ export default function MembersPage() {
         rosterView={rosterView} rosterSignals={rosterSignals} profileFlight={profileFlight}
         navigation={navigation} teamView={teamView} activeName={activeName}
         scrollActiveRowIntoView={scrollActiveRowIntoView} gone={gone} createOpen={createOpen}
+        threadFailed={thread.activeThreadFailed || !!thread.activeCollision}
         openAdvanced={openAdvanced} openQuick={openQuick} postCreateError={postCreateError}
         createHeld={createHeld} importHeld={importHeld} ownerCheckFailed={!!ownerCheck.error} slotKeyOf={slotKeyOf}
         faceOnStageFor={thread.entranceFaceHidden && active ? active.name : ''}
@@ -908,7 +917,7 @@ export default function MembersPage() {
       <MembersPageThreadColumn
         rosterRead={rosterRead} crewEditing={crewEditing} teamsRead={teamsRead} layout={layout}
         profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}
-        sidePanel={sidePanel} threadView={threadView} rosterSignals={rosterSignals}
+        sidePanel={sidePanel} appPanel={appPanel} threadView={threadView} rosterSignals={rosterSignals}
         profileFlight={profileFlight} navigation={navigation} teamView={teamView} navigate={navigate}
         location={location} activeName={activeName} setSearchParams={setSearchParams}
         editingCrew={editingCrew} profile={profile} gone={gone} openCreate={openCreate}
@@ -974,11 +983,13 @@ export default function MembersPage() {
           // The pause routes and their read are the owner's, as Import is.
           pauseOpen={!importHeld}
         />
-        <MembersPageSidePanel
-          layout={layout} profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}
-          sidePanel={sidePanel} profileFlight={profileFlight} navigation={navigation} activeName={activeName}
-          active={active} activeSlug={activeSlug} activeMemberName={activeMemberName}
-        />
+        <HiddenWhileChannelOpen>
+          <MembersPageSidePanel
+            layout={layout} profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}
+            sidePanel={sidePanel} profileFlight={profileFlight} navigation={navigation} activeName={activeName}
+            active={active} activeSlug={activeSlug} activeMemberName={activeMemberName} appStartSlot={appPanel.startSlot}
+          />
+        </HiddenWhileChannelOpen>
       </>)}
       </div>
       {/* Edit team (create is hidden for the phase). A saved team opens its

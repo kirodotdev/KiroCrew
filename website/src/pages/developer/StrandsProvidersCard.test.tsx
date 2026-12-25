@@ -5,14 +5,15 @@
  * vault first and only its `secret://` reference into the entry; each save or
  * remove sends one keyed patch; a removed entry's key is offered for deletion only
  * when nothing else uses it; a preset fills wire, base URL and models; Test
- * connection shows a remedy for each reason code.
+ * connection shows a remedy for each reason code; Fetch models adds the vendor's
+ * ids to the draft, only for the saved base URL and key.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { api } from '../../api/client'
-import { StrandsProvidersCard, strandsTestRemedy } from './StrandsProvidersCard'
+import { mergeFetchedModels, StrandsProvidersCard, strandsModelsRemedy, strandsTestRemedy } from './StrandsProvidersCard'
 import type { StrandsProviderEntry } from './strandsProviders'
 
 vi.mock('./strandsPresets', async importOriginal => {
@@ -59,6 +60,7 @@ const entry = (over: Partial<StrandsProviderEntry>): StrandsProviderEntry => ({
   key: 'secret://STRANDS_P_relay_KEY',
   models: ['m1'],
   region: '',
+  headers: {},
   ...over,
 })
 
@@ -341,5 +343,120 @@ describe('StrandsProvidersCard', () => {
     // Only another wire is pointed at Chat Completions.
     expect(strandsTestRemedy({ ok: false, code: 'field_rejected', field: 'include' }, 'openai-responses'))
       .toBe('The vendor refused the request field include. Try the OpenAI Chat Completions wire.')
+  })
+
+  it('Fetch models adds the vendor ids to the draft and saves nothing by itself', async () => {
+    config.agent.strands_providers = [entry({ models: ['m1'] })]
+    vault = ['STRANDS_P_relay_KEY']
+    const fetchModels = vi.spyOn(api, 'strandsProviderModels')
+      .mockResolvedValue({ ok: true, status: 200, models: ['m2', 'm1', 'm3'] })
+    renderCard()
+    await rowMenu(await screen.findByTestId('strands-provider-relay'), 'Edit')
+    const editor = screen.getByTestId('strands-provider-editor')
+    fireEvent.click(within(editor).getByRole('button', { name: 'Fetch models' }))
+    await within(editor).findByText("Added the vendor's models below. Save to keep them.")
+    expect(fetchModels).toHaveBeenCalledWith('relay')
+    expect((within(editor).getByLabelText('Models') as HTMLTextAreaElement).value).toBe('m1\nm2\nm3')
+    expect(calls).toEqual([])
+    fireEvent.click(within(editor).getByRole('button', { name: 'Fetch models' }))
+    await within(editor).findByText('The list already holds every model the vendor lists.')
+    // A hand edit clears the status: it no longer describes the list.
+    fireEvent.change(within(editor).getByLabelText('Models'), { target: { value: 'm1\nm2' } })
+    expect(within(editor).queryByText('The list already holds every model the vendor lists.')).toBeNull()
+    fireEvent.change(within(editor).getByLabelText('Models'), { target: { value: 'm1\nm2\nm3' } })
+    fireEvent.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(config.agent.strands_providers![0].models).toEqual(['m1', 'm2', 'm3']))
+  })
+
+  it('Fetch models waits for a save once the base URL or key is changed', async () => {
+    config.agent.strands_providers = [entry({})]
+    vault = ['STRANDS_P_relay_KEY']
+    const fetchModels = vi.spyOn(api, 'strandsProviderModels')
+    renderCard()
+    await rowMenu(await screen.findByTestId('strands-provider-relay'), 'Edit')
+    const editor = screen.getByTestId('strands-provider-editor')
+    const button = within(editor).getByRole('button', { name: 'Fetch models' }) as HTMLButtonElement
+    expect(button.disabled).toBe(false)
+    fireEvent.change(within(editor).getByLabelText('Base URL'), { target: { value: 'https://other.example/v1' } })
+    expect(button.disabled).toBe(true)
+    expect(within(editor).getByText('Fetch models reads the saved base URL and key. Save first.')).toBeTruthy()
+    fireEvent.click(button)
+    expect(fetchModels).not.toHaveBeenCalled()
+  })
+
+  it('Fetch models sends the saved headers, so a header edit waits for a save', async () => {
+    config.agent.strands_providers = [entry({ headers: { 'X-Tenant': 'secret://STRANDS_P_relay_HEADER_1' } })]
+    vault = ['STRANDS_P_relay_KEY', 'STRANDS_P_relay_HEADER_1']
+    renderCard()
+    await rowMenu(await screen.findByTestId('strands-provider-relay'), 'Edit')
+    const editor = screen.getByTestId('strands-provider-editor')
+    const button = within(editor).getByRole('button', { name: 'Fetch models' }) as HTMLButtonElement
+    expect(button.disabled).toBe(false)
+    fireEvent.click(within(editor).getByRole('button', { name: 'Add header' }))
+    expect(button.disabled).toBe(true)
+  })
+
+  it('the draft is locked while Fetch models runs, so its answer cannot land on another URL', async () => {
+    config.agent.strands_providers = [entry({})]
+    vault = ['STRANDS_P_relay_KEY']
+    let answer: (r: { ok: boolean; status: number; models: string[] }) => void = () => {}
+    vi.spyOn(api, 'strandsProviderModels').mockReturnValue(new Promise(r => { answer = r }) as never)
+    renderCard()
+    await rowMenu(await screen.findByTestId('strands-provider-relay'), 'Edit')
+    const editor = screen.getByTestId('strands-provider-editor')
+    fireEvent.click(within(editor).getByRole('button', { name: 'Fetch models' }))
+    const url = within(editor).getByLabelText('Base URL') as HTMLInputElement
+    await waitFor(() => expect(url.disabled).toBe(true))
+    expect((within(editor).getByLabelText('Models') as HTMLTextAreaElement).disabled).toBe(true)
+    answer({ ok: true, status: 200, models: ['m2'] })
+    await within(editor).findByText("Added the vendor's models below. Save to keep them.")
+    expect(url.disabled).toBe(false)
+  })
+
+  it('Fetch models is not offered on a new entry or a wire with no base URL', async () => {
+    const editor = await openAdd()
+    expect(within(editor).queryByRole('button', { name: 'Fetch models' })).toBeNull()
+    cleanup()
+    config.agent.strands_providers = [entry({ wire: 'bedrock', base_url: '', region: 'us-west-2' })]
+    renderCard()
+    await rowMenu(await screen.findByTestId('strands-provider-relay'), 'Edit')
+    expect(within(screen.getByTestId('strands-provider-editor')).queryByRole('button', { name: 'Fetch models' })).toBeNull()
+  })
+
+  it('Fetch models shows the remedy for a reason code and keeps the draft', async () => {
+    config.agent.strands_providers = [entry({ models: ['m1'] })]
+    vault = ['STRANDS_P_relay_KEY']
+    vi.spyOn(api, 'strandsProviderModels').mockResolvedValue({ ok: false, code: 'not_listed', status: 404 })
+    renderCard()
+    await rowMenu(await screen.findByTestId('strands-provider-relay'), 'Edit')
+    const editor = screen.getByTestId('strands-provider-editor')
+    fireEvent.click(within(editor).getByRole('button', { name: 'Fetch models' }))
+    await within(editor).findByText('This vendor does not list its models. Type the model ids in.')
+    expect((within(editor).getByLabelText('Models') as HTMLTextAreaElement).value).toBe('m1')
+  })
+
+  it('words every Fetch models code, and a status for an unknown one', () => {
+    for (const code of [
+      'unknown_entry', 'no_key', 'header_unusable', 'url_refused', 'redirect', 'auth', 'not_listed',
+      'bad_reply', 'no_models', 'timeout', 'unreachable',
+    ] as const) {
+      expect(strandsModelsRemedy({ ok: false, code }), code).not.toMatch(/HTTP status/)
+    }
+    expect(strandsModelsRemedy({ ok: false, code: 'vendor_error', status: 500 }))
+      .toBe('The vendor answered with HTTP status 500.')
+  })
+
+  it('merging fetched ids keeps the typed ones first and adds each new id once', () => {
+    expect(mergeFetchedModels(' a \n\nb', ['b', 'c', 'c'])).toEqual({ text: 'a\nb\nc', added: true, full: false })
+    expect(mergeFetchedModels('a', ['a'])).toEqual({ text: 'a', added: false, full: false })
+  })
+
+  it('merging stops at the most models a saved entry holds', () => {
+    const many = Array.from({ length: 60 }, (_, i) => `m${i}`)
+    const merged = mergeFetchedModels('typed', many)
+    expect(merged.text.split('\n')).toHaveLength(50)
+    expect(merged.text.split('\n')[0]).toBe('typed')
+    expect(merged).toMatchObject({ added: true, full: true })
+    expect(mergeFetchedModels(merged.text, ['x'])).toMatchObject({ added: false, full: true })
   })
 })

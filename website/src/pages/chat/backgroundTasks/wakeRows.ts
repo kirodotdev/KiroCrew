@@ -20,6 +20,66 @@ export interface WakeOrigin {
   credits: number | null
 }
 
+/** A wake turn `background_wake_turn` announced, and where the transcript
+ *  ended when it did: the turn's rows are the ones after that point. */
+export interface LiveWake {
+  origin: WakeOrigin
+  /** The `ts` of the chat's last row when the announcement came; null when
+   *  the chat had no rows yet (its history not loaded) or the row had none. */
+  afterTs: string | null
+}
+
+/** The first row of the announced wake turn, or -1 when a row a prompt, a
+ *  cron or another sender opened comes after that point (that turn is not
+ *  the agent's). The `ts` finds the point again after a reload rewrote the
+ *  rows. Without it (a chat announced before its history loaded), the turn
+ *  starts after the newest text row when that is a reply: the turn writes no
+ *  reply before its first segment, which carries the origin itself, and the
+ *  reply above it need not have its footer yet. */
+export function liveWakeStart(messages: readonly ChatMessage[], live: LiveWake, isOpener: (m: ChatMessage) => boolean): number {
+  let start = -1
+  if (live.afterTs) {
+    for (let k = messages.length - 1; k >= 0; k--) if (messages[k].ts === live.afterTs) { start = k + 1; break }
+  }
+  if (start < 0) {
+    // The newest reply that ended a turn is the announced turn's own (its
+    // origin names the same task): that turn is over. A send parked behind it
+    // took the slot with no `chat_done`, so the announcement was never cleared.
+    // shortcut: with no point recorded, an earlier wake turn for the same task
+    // and reason (a second check-in) that ended before this one began reads
+    // the same, and this one counts only once it replies (main's behaviour);
+    // record the point when the gateway sends the turn's first row id with
+    // the announcement.
+    for (let k = messages.length - 1; k >= 0; k--) {
+      const m = messages[k]
+      if (m.role !== 'assistant' || !m.meta?.turn_stats || isSystemNoticeRow(m)) continue
+      const o = wakeOrigin(m)
+      // Same task and same reason: a check-in and the task's end are two turns.
+      if (o && o.taskId === live.origin.taskId && o.reason === live.origin.reason) return -1
+      break
+    }
+    // Walk back over this turn's rows, its own origin-stamped reply segments
+    // and a steer sent into it included, to the text row before it.
+    const ownRow = (m: ChatMessage) => !isTextRow(m)
+      || (wakeOrigin(m) !== null && !m.meta?.turn_stats)
+      || (m.role === 'user' && !isOpener(m))
+    let k = messages.length - 1
+    while (k >= 0 && ownRow(messages[k])) k--
+    if (k >= 0 && messages[k].role !== 'assistant') return -1
+    start = k + 1
+  }
+  for (let k = start; k < messages.length; k++) {
+    // A new opener, or a reply that ended a turn: the announced turn is over
+    // (its own last segment carries the origin, which then speaks for it), or
+    // another turn runs now, such as a parked send drained with no `chat_done`.
+    if (isOpener(messages[k]) || (messages[k].role === 'assistant' && messages[k].meta?.turn_stats)) return -1
+  }
+  // A steer sent before the turn's first row stays above its divider: the
+  // divider goes on a row the turn wrote.
+  while (start < messages.length && messages[start].role === 'user') start++
+  return start
+}
+
 /** The origin of an assistant row a turn the agent started for a background
  *  task wrote, else null. A turn the agent started for anything else (a Claude
  *  Code task notification names no reason) is not one of these. */
@@ -73,12 +133,24 @@ function turnCredits(messages: readonly ChatMessage[], k: number, origin: WakeOr
  * segment, so the divider goes above the first of them: row `i` starts the
  * turn when the text row before it ended the previous turn and the first text
  * row at or after `i` is the agent's.
+ *
+ * *live* is the wake turn running now, as `background_wake_turn` announced it,
+ * with its first row (`liveWakeStart`): that row starts it, divider included,
+ * before the turn has a reply, and no row after it starts another.
  */
-export function wakeTurnStartingAt(messages: readonly ChatMessage[], i: number): WakeOrigin | null {
+export function wakeTurnStartingAt(messages: readonly ChatMessage[], i: number, live: { origin: WakeOrigin; start: number } | null = null): WakeOrigin | null {
   const m = messages[i]
   if (!m || m.role === 'user') return null
   let k = i
   while (k < messages.length && !isTextRow(messages[k])) k++
+  // Only the announced start claims the announced turn: a row before it whose
+  // next reply is that turn's (a notice between the replies) starts nothing.
+  if (live && live.start >= 0 && i < live.start && k >= live.start) return null
+  if (live && live.start >= 0 && i >= live.start) {
+    if (i !== live.start) return null
+    const own = wakeOrigin(messages[k])
+    return own ? { ...own, credits: turnCredits(messages, k, own) } : live.origin
+  }
   const origin = wakeOrigin(messages[k])
   if (!origin) return null
   let p = i - 1

@@ -689,6 +689,18 @@ def rotation_generation(meta: object) -> int:
         return 0
 
 
+def may_have_rotated_unseen(conv_log, history_key: str) -> bool:
+    """Whether a transcript pinned at generation 0 rotated after the edit read it.
+
+    Every rotation advances the generation, a file with no metadata line included,
+    so the pin catches it; the edit's own probe refused archived rows, so any now
+    also mean a rotation landed.
+    """
+    from kiro_crew.dashboard.chat_rewind import _rotated
+
+    return _rotated(conv_log, history_key)
+
+
 def prefix_rows_after_rotation(
     slot: _ChatSlot, path: Path, existing_meta: dict, generation: int, window: list[dict]
 ) -> int | None:

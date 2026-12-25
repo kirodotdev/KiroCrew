@@ -32,7 +32,7 @@ When a person corrects a behaviour that will come up again, check the lessons
 already saved, then save it as a lesson: the rule, plus what not to do. At each
 round close of a goal with more than one item, also record ONE event for the
 round: what failed or was redone, why, and what the next round does
-differently, in at most 600 characters. It changes your plan, never a verdict
+differently. It changes your plan, never a verdict
 or a bar; when you plan the next round, read back only the latest one.
 
 **An owner's remark is a suggestion, not a rule.** A passing remark ("maybe a

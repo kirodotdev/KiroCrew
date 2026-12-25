@@ -8,8 +8,9 @@ git, npm, or pip. All filesystem work happens under ``tmp_path`` with
 
 This module holds the build step: ``_run_app_build``'s command selection and execution.
 The other helpers are covered by its siblings ``test_apps_registry_coverage_gates.py``,
-``_manifests.py``, ``_provenance.py``, ``_install.py`` and ``_characterization.py``, and
-the desktop refusal for a root ``pyproject.toml`` or ``setup.py`` by ``_desktop_refusal.py``.
+``_manifests.py``, ``_provenance.py``, ``_install.py`` and ``_characterization.py``, the
+desktop refusal for a root ``pyproject.toml`` or ``setup.py`` by ``_desktop_refusal.py``,
+and the pip constraints the build passes by ``_build_ranges.py``.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 from apps_registry_coverage_helpers import _explicit_registry_execution_admission  # noqa: F401
@@ -150,7 +152,9 @@ class TestRunAppBuild:
         (tmp_path / "requirements.txt").write_text("pytest\n", encoding="utf-8")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
-        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-r", "requirements.txt"]]
+        assert spawned == [
+            [sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "-r", "requirements.txt"]
+        ]
 
     @pytest.mark.asyncio
     async def test_pyproject_installs_the_project(
@@ -160,7 +164,7 @@ class TestRunAppBuild:
         (tmp_path / "requirements.txt").write_text("pytest\n", encoding="utf-8")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
-        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "."]]
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "."]]
 
     @pytest.mark.asyncio
     async def test_setup_py_installs_the_project(
@@ -169,7 +173,7 @@ class TestRunAppBuild:
         (tmp_path / "setup.py").write_text("from setuptools import setup\n", encoding="utf-8")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
-        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "."]]
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "."]]
 
     @pytest.mark.asyncio
     async def test_missing_path_pip_does_not_skip_the_python_build(
@@ -181,7 +185,7 @@ class TestRunAppBuild:
         monkeypatch.setattr(registry.shutil, "which", lambda name: None)
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
-        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "."]]
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "."]]
 
     @pytest.mark.asyncio
     async def test_desktop_bundled_interpreter_never_runs_pip(self, tmp_path, monkeypatch):
@@ -1517,7 +1521,9 @@ class TestRunAppBuild:
             tmp_path, "demo", [], manifest=_asgi_backend(), self_managed=False
         )
         assert result == {"ok": True}
-        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-r", "requirements.txt"]]
+        assert spawned == [
+            [sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "-r", "requirements.txt"]
+        ]
 
     @pytest.mark.asyncio
     async def test_build_output_is_streamed_into_the_log(self, tmp_path, monkeypatch):

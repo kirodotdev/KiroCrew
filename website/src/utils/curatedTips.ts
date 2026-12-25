@@ -115,6 +115,15 @@ const CURATED_TIP_ACTION_KEY = {
   'hooks-automation': 'components.tipCard.curated.hooks_automation_action',
   'custom-agent': 'components.tipCard.curated.custom_agent_action',
   'shortcuts-help': 'components.tipCard.curated.shortcuts_help_action',
+  'steer-or-queue': 'components.tipCard.curated.steer_or_queue_action',
+  'delegate-independent-work': 'components.tipCard.curated.delegate_independent_work_action',
+  'local-telemetry': 'components.tipCard.curated.local_telemetry_action',
+  'monitor-change': 'components.tipCard.curated.monitor_change_action',
+  'remember-preference': 'components.tipCard.curated.remember_preference_action',
+  'reusable-skill': 'components.tipCard.curated.reusable_skill_action',
+  'interactive-widget': 'components.tipCard.curated.interactive_widget_action',
+  'interfaces': 'components.tipCard.curated.interfaces_action',
+  'approval-modes': 'components.tipCard.curated.approval_modes_action',
 } as const satisfies Partial<Record<CuratedTipId, string>>
 
 type CuratedActionId = keyof typeof CURATED_TIP_ACTION_KEY

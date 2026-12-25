@@ -85,7 +85,14 @@ def waiting_permissions(name: str) -> dict[str, list[str]] | None:
         return None
     if app_enabled_state(name) is not True:
         return {}
-    held = _widening_entries(name, _effective_approved_grants(name, record), grant_source(manifest))
+    from kiro_crew.apps.app_agent_tools import tool_approval  # noqa: PLC0415 - facade cycle
+
+    held = _widening_entries(
+        name,
+        _effective_approved_grants(name, record),
+        grant_source(manifest),
+        tools=tool_approval(name, manifest, live=True),
+    )
     # Only what the page's approval offers: it gives the watch yes on its own, and its
     # sites row stages no site the owner ruled on.
     held.pop(browser_recipes.WATCH_FAMILY, None)
@@ -201,6 +208,7 @@ async def _publish(state: Any, name: str, before: dict[str, list[str]] | None) -
             url=f"/apps/detail/{name}",
             key=_key(name),
             i18n={"id": I18N_ID, "params": {"name": name}},
+            waits_on_person=True,
         )
     )
     persisted = getattr(state, "last_notification_persist", None)

@@ -515,7 +515,7 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 if refused := await _resync_app_crons_after_update(
                     getattr(state, "crons", None) if state else None, result["name"], "dashboard"
                 ):
-                    result["warnings"] = refused
+                    result.setdefault("warnings", []).extend(refused)
             # Spawn the backend now so apps with a server are reachable immediately —
             # without this the backend only starts on the next gateway reboot (via
             # start_enabled_app_backends), leaving the app's UI with "no reachable
@@ -710,7 +710,7 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                             r["name"],
                             "dashboard",
                         ):
-                            r["warnings"] = refused
+                            r.setdefault("warnings", []).extend(refused)
                     # Spawn the backend immediately (see handle_registry_install) so
                     # the app is reachable without a gateway reboot. No-op for
                     # backend-less apps.

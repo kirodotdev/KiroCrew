@@ -30,6 +30,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 BOT_USER = "UBOT"
+#: The workspace ``auth.test`` reports.
+TEAM = "TFAKE"
 
 
 def fake_request(base: str, path: str, body: dict[str, Any] | None = None) -> Any:
@@ -69,6 +71,9 @@ class FakeSlack:
         self.files: dict[str, dict[str, Any]] = {}
         #: Each files.* call and each file fetch, for assertions (auth header kept as a bool).
         self.file_log: list[dict[str, Any]] = []
+        #: files.info answers without ``shares`` this many times after an upload, as
+        #: real Slack posts the message after files.completeUploadExternal answered.
+        self.share_lag = 1
         self.base = ""
         #: What auth.test reports in x-oauth-scopes, as real Slack does.
         self.scopes = "chat:write,reactions:write,channels:history,assistant:write"
@@ -92,7 +97,7 @@ class FakeSlack:
         return self.files[fid]
 
     def public(self, f: dict[str, Any]) -> dict[str, Any]:
-        out = {k: v for k, v in f.items() if k != "data"}
+        out = {k: v for k, v in f.items() if k not in ("data", "shares", "share_lag")}
         out["url_private_download"] = f"{self.base}/files/{f['id']}"
         return out
 
@@ -227,8 +232,13 @@ class FakeSlack:
                 if m["ts"] == a["ts"] and m["channel"] == a["channel"]:
                     if m["user"] != BOT_USER:
                         return {"ok": False, "error": "cant_update_message"}
-                    m["text"] = a["text"]
-                    m["blocks"] = a.get("blocks")
+                    # As real Slack: blocks sent replace the old ones; a text sent with
+                    # no blocks drops them; neither keeps them.
+                    if "blocks" in a:
+                        m["blocks"] = a["blocks"]
+                    elif "text" in a:
+                        m["blocks"] = None
+                    m["text"] = a.get("text", m["text"])
                     return {"ok": True, "ts": m["ts"]}
             return {"ok": False, "error": "message_not_found"}
         if method == "reactions.add":
@@ -259,7 +269,7 @@ class FakeSlack:
             self.ephemeral.append({"channel": a["channel"], "user": a["user"], "text": a["text"]})
             return {"ok": True}
         if method == "auth.test":
-            return {"ok": True, "user_id": BOT_USER}
+            return {"ok": True, "user_id": BOT_USER, "team_id": TEAM}
         if method in ("agents.sessions.setStatus", "agents.sessions.rename"):
             self.sessions.append({"method": method, **a})
             return {"ok": True}
@@ -291,9 +301,18 @@ class FakeSlack:
                 }
             )
             with self.cv:
+                ts, conv = self._ts(), str(a.get("channel_id"))
+                row = {"ts": ts}
+                if a.get("thread_ts"):
+                    row["thread_ts"] = a["thread_ts"]
+                kind = "public" if conv.startswith("C") else "private"
+                for d in done:
+                    self.files[d["id"]].update(
+                        shares={kind: {conv: [row]}}, share_lag=self.share_lag
+                    )
                 self.messages.append(
                     {
-                        "ts": self._ts(),
+                        "ts": ts,
                         "channel": a.get("channel_id"),
                         "user": BOT_USER,
                         "text": a.get("initial_comment") or "",
@@ -306,7 +325,12 @@ class FakeSlack:
             held = self.files.get(a.get("file", ""))
             if held is None:
                 return {"ok": False, "error": "file_not_found"}
-            return {"ok": True, "file": self.public(held)}
+            info = self.public(held)
+            if "shares" in held:
+                if held["share_lag"] <= 0:
+                    info["shares"] = held["shares"]
+                held["share_lag"] -= 1
+            return {"ok": True, "file": info}
         if method == "events.poll":
             return {
                 "ok": True,

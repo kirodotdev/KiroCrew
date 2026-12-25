@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -11,10 +12,16 @@ from trust_patterns_helpers import (
     _matches_trusted_pattern,
 )
 
-from kiro_crew import platform_compat
+from kiro_crew import browser_host_trust, platform_compat
 from kiro_crew.shell_grant_match import shell_grant_covers
 from kiro_crew.trust_patterns import (
+    approval_command,
+    approval_display_command,
     base_trust_patterns,
+    canonical_non_shell_trust_key,
+    exact_trust_pattern,
+    matches_trusted_pattern,
+    path_trust_key,
     redirect_outside_grant,
     split_command_segments,
 )
@@ -358,3 +365,96 @@ class TestSplitterPlaceholderForgery:
         assert _matches_trusted_pattern('Running: grep "a|b" f', {'grep "a|b" *'}) is not None
         assert _matches_trusted_pattern("Running: ls 2>&1", {"ls *"}) is not None
         assert _extract_base_command("Running: cat f | wc -l") == "cat,wc"
+
+
+# One real key of each family a call that is not a shell command is given.
+_RESERVED_KEYS = {
+    "site": browser_host_trust.trust_key("a.example", "act"),
+    "mcp_tool": canonical_non_shell_trust_key("records", "delete_record"),
+    "file": path_trust_key("fs_write", "/w/notes.txt"),
+}
+
+# How a shell command can spell a key: whole, or as one segment of a line.
+_KEY_SPELLINGS = {
+    "whole": "{key}",
+    "upper_case": "{KEY}",
+    "leading_blanks": " \t{key}",
+    "leading_no_break_space": "\u00a0{key}",
+    "with_arguments": "{key} --force",
+    "after_semicolon": "ls; {key}",
+    "after_and": "ls && {key}",
+    "after_or": "ls || {key}",
+    "after_pipe": "ls | {key}",
+    "after_background": "ls & {key}",
+    "after_line_break": "ls\n{key}",
+    "before_a_separator": "{key}; ls",
+    "upper_case_segment": "ls; {KEY}",
+    "with_a_substitution": "{key} $(date)",
+}
+
+
+def _shell_key(command: str) -> str:
+    return approval_command(json.dumps({"command": command}), is_shell=True)
+
+
+class TestShellCommandSpellingAReservedKey:
+    """A shell command that spells a site, MCP tool or file key is given no key.
+
+    With no key the card offers no command grant, so nothing is stored that the
+    real key would match, and the next-call match, which starts from the same
+    key, never reads a grant of the real key for the shell command.
+    """
+
+    @pytest.mark.parametrize("family", sorted(_RESERVED_KEYS))
+    @pytest.mark.parametrize("spelling", sorted(_KEY_SPELLINGS))
+    def test_gets_no_key(self, family, spelling):
+        key = _RESERVED_KEYS[family]
+        command = _KEY_SPELLINGS[spelling].format(key=key, KEY=key.upper())
+        tool_input = json.dumps({"command": command})
+        assert approval_command(tool_input, is_shell=True) == ""
+        assert approval_display_command(tool_input, is_shell=True) == ""
+        # The raw text form of the input is read the same way.
+        assert approval_command(command, is_shell=True) == ""
+
+    @pytest.mark.parametrize("family", sorted(_RESERVED_KEYS))
+    def test_on_windows_a_base_name_spelling_one_gets_no_key(self, family):
+        """The base grant's split can cut a line the key's own split leaves whole."""
+        key = _RESERVED_KEYS[family]
+        command = f'dir "a\\;b"; {key}'
+        with patch.object(platform_compat, "IS_WINDOWS", True):
+            assert split_command_segments(command) is None
+            assert _shell_key(command) == ""
+            ordinary = 'dir "a\\;b"; echo done'
+            assert _shell_key(ordinary) == ordinary
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ls",
+            "git status && ls -la",
+            # Naming a prefix in an argument is a search, not a key.
+            "rg -n 'mcp-trust:v1:' src",
+            "echo path-trust:v1:aa:bb",
+            "cat notes.txt | grep browser-trust:v1:",
+            # A separator inside quotes starts no segment.
+            'echo "done; path-trust:v1:aa:bb"',
+            # Quoted, it is not the text of a key, and it has no base name.
+            "'mcp-trust:v1:aa:bb'",
+            # Near a prefix, not one.
+            "mcp-trustee --version",
+        ],
+    )
+    def test_an_ordinary_command_keeps_its_key(self, command):
+        assert _shell_key(command) == command
+        assert approval_display_command(json.dumps({"command": command}), is_shell=True) == command
+
+    def test_a_call_that_is_not_a_shell_command_keeps_its_key_and_its_grant(self):
+        mcp_tool = approval_command(
+            "", is_shell=False, tool_name="delete_record", mcp_server_name="records"
+        )
+        assert mcp_tool == _RESERVED_KEYS["mcp_tool"]
+        assert mcp_tool == "mcp-trust:v1:" + b"records".hex() + ":" + b"delete_record".hex()
+        file = _RESERVED_KEYS["file"]
+        assert file == "path-trust:v1:" + b"fs_write".hex() + ":" + b"/w/notes.txt".hex()
+        for key in (mcp_tool, file):
+            assert matches_trusted_pattern(key, {exact_trust_pattern(key)}) is not None

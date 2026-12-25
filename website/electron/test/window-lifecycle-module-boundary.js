@@ -23,6 +23,7 @@ function register(deps) {
       "prompts.js",
       "relaunch-windows.js",
       "remote-host.js",
+      "resize-settle.js",
       "session-security.js",
     ]);
     for (const owner of owners) {

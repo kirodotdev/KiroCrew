@@ -296,7 +296,7 @@ def _coerce_whatsapp_groups(raw: object) -> list[dict]:
             mode = "mention"
         try:
             cooldown = int(entry.get("cooldown_s", _WHATSAPP_GROUP_COOLDOWN_DEFAULT))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             cooldown = _WHATSAPP_GROUP_COOLDOWN_DEFAULT
         if cooldown < 0:
             # Keyed by list position: a group id does not belong in a log line.
@@ -1064,10 +1064,11 @@ class ChannelServersConfig:
     The section names no chat app: each server is an operator-named entry, and its
     command, environment and bots are data. :mod:`kiro_crew.channel_host` reads it.
 
-    The on/off switch is ``dashboard.feature_previews.channel_servers`` (Settings >
-    Developer > Feature previews), read at gateway start by
-    :func:`kiro_crew.channel_host.boot.start_channel_host`; this section holds only
-    what to run.
+    The on/off switch is ``dashboard.feature_previews.slack_v2`` (Settings >
+    Developer > Feature previews), in force only while ``mcp_events`` is on too, read
+    at gateway start by :func:`kiro_crew.channel_host.boot.start_channel_host`; this
+    section holds only what to run. The section keeps its name: it predates the
+    preview's rename and live configs already carry it.
     """
 
     servers: dict[str, dict[str, Any]] = field(
@@ -1081,11 +1082,55 @@ class ChannelServersConfig:
             "list that starts the server. env is passed to that process only; a "
             "credential-shaped key (TOKEN, SECRET, PASSWORD, KEY) must be a "
             "secret://NAME reference to a Settings -> Secrets entry, never a "
-            "value. bots maps a bot name to {session, allow_senders}: "
-            "session is the session key new messages are delivered to, "
+            "value. bots maps a bot name to {session or bot, allow_senders}: "
+            "session is the session key new messages are delivered to; bot instead "
+            "names a Bot, whose own chat then hears the messages and gets the "
+            "server's tools (the Bots page writes these), "
             "allow_senders the chat user ids the bot may hear (none means it hears "
-            "no one). The dashboard answers the bot's tool approvals. A bad "
+            "no one). Optional allow_conversations lists the conversation ids the "
+            "bot listens in (none means every conversation; on Slack a one-to-one "
+            "direct message always passes; a group direct message must be listed). "
+            "Optional owner_id is the Crew owner's own member id on the bot's chat "
+            "app: on Slack it names the owner's messages in the workspace the "
+            "server's token proved, as words for the model only. "
+            "The dashboard answers the bot's tool approvals. A bad "
             "entry is skipped with a warning. Takes effect after a restart.",
+            restart=True,
+            sensitive=True,
+        ),
+    )
+    auto_event_subscriptions: dict[str, list[dict[str, Any]]] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Auto event subscriptions",
+            "Read only while the mcp_events Feature Preview is on. Kit server "
+            "name -> [{name, arguments}]: for a Bot whose harness has no MCP events, "
+            "each listed subscription of a server in the Bot's kit that offers MCP "
+            "events wakes the Bot. Takes effect after a restart.",
+            restart=True,
+        ),
+    )
+    auto_event_sessions: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Auto event sessions",
+            "Read only while the mcp_events Feature Preview is on. Session keys "
+            "the auto events shim serves beside the open Bot threads, while their "
+            "chat is open. Takes effect after a restart.",
+            restart=True,
+        ),
+    )
+    inboxes: dict[str, dict[str, Any]] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Inboxes",
+            "Inbox name -> {session, address, path, account} for a local file, or "
+            "{session, address, url, token} for an inbox service. session is the "
+            "session key each message starts an untrusted turn in; address is what "
+            "python -m kiro_crew.portable_events create printed; token is a "
+            "secret://NAME reference to a Settings -> Secrets entry, never a value. "
+            "Empty (the default) runs nothing. A bad entry is skipped with a warning. "
+            "Takes effect after a restart.",
             restart=True,
             sensitive=True,
         ),
@@ -1094,10 +1139,26 @@ class ChannelServersConfig:
 
 def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
     servers = data.get("servers")
+    subs = data.get("auto_event_subscriptions")
+    sessions = data.get("auto_event_sessions")
+    inboxes = data.get("inboxes")
     return ChannelServersConfig(
         servers=(
             {str(k): dict(v) for k, v in servers.items() if isinstance(v, dict)}
             if isinstance(servers, dict)
+            else {}
+        ),
+        auto_event_subscriptions=(
+            {str(k): list(v) for k, v in subs.items() if isinstance(v, list)}
+            if isinstance(subs, dict)
+            else {}
+        ),
+        auto_event_sessions=(
+            [str(k) for k in sessions if isinstance(k, str)] if isinstance(sessions, list) else []
+        ),
+        inboxes=(
+            {str(k): dict(v) for k, v in inboxes.items() if isinstance(v, dict)}
+            if isinstance(inboxes, dict)
             else {}
         ),
     )

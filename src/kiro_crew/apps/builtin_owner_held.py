@@ -1,4 +1,10 @@
-"""Which of a built-in's stored ``pods`` and held ``api`` entries are its owner's approval.
+"""Which of a built-in's stored ``pods``, held ``api`` and frozen ``agentTools`` entries
+are its owner's approval.
+
+The ``agentTools`` entries are those equal to a tool of the ceiling the wheel holds the
+app to: the set stores them by shipping, which an adopted record never needs (its
+ceiling lists with no grant), and a copy that is not adopted lists them only once
+the owner approved them.
 
 ``manager.builtin_approved_grants`` keeps a built-in's ``permissions.pods`` entry, and the
 ``api`` entries its host-grants row holds for its owner
@@ -35,6 +41,7 @@ from kiro_crew.apps import protected_app_state
 logger = logging.getLogger(__name__)
 
 API = "api"
+AGENT_TOOLS = "agentTools"
 
 
 def _built_in(name: str) -> bool:
@@ -59,7 +66,10 @@ def _built_in(name: str) -> bool:
 def _held(name: str, grants: Mapping[str, Sequence[str]]) -> dict[str, frozenset[str]]:
     """The entries of *grants* only app *name*'s owner approves, by family.
 
-    Every ``pods`` entry, and every ``api`` entry its live or frozen host-grants row
+    Every ``pods`` entry, every ``agentTools`` entry equal to a tool of the ceiling the
+    wheel holds the app to (``app_agent_tools.frozen_entries``: a built-in's set stores
+    those by shipping, so on a copy that is not adopted they count only once the
+    owner approves them), and every ``api`` entry its live or frozen host-grants row
     holds (``builtin_host_grants.held_api_entries``). While the pin rows cannot be read,
     a shipped row's entries, or with no shipped row every ``api`` entry of the app's own
     namespace, where a frozen row's entries are (``builtin_host_grants.in_own_namespace``).
@@ -74,12 +84,32 @@ def _held(name: str, grants: Mapping[str, Sequence[str]]) -> dict[str, frozenset
 
     pods = frozenset(grants.get(PODS, ()))
     own = frozenset(e for e in grants.get(API, ()) if in_own_namespace(name, e.removeprefix("=")))
-    if not (pods or own) or not _built_in(name):
+    tools = frozenset(grants.get(AGENT_TOOLS, ()))
+    if tools:
+        from kiro_crew.apps.app_agent_tools import frozen_entries  # noqa: PLC0415
+
+        frozen = frozen_entries(name)
+        if frozen is None:
+            # A ceiling that cannot be verified holds every entry back for the owner, the
+            # pin table that would say whether *name* is a built-in included.
+            return {AGENT_TOOLS: tools, **_held_without_tools(name, grants)}
+        tools &= frozen
+    if not (pods or own or tools) or not _built_in(name):
         return {}
     held_api = held_api_entries(name)
     if held_api is None:
         held_api = owner_held_api_entries(name) or own
-    return {PODS: pods, API: own & held_api}
+    held = {PODS: pods, API: own & held_api}
+    if tools:
+        held[AGENT_TOOLS] = tools
+    return held
+
+
+def _held_without_tools(
+    name: str, grants: Mapping[str, Sequence[str]]
+) -> dict[str, frozenset[str]]:
+    """:func:`_held` for every family but ``agentTools``."""
+    return {f: e for f, e in _held(name, {**grants, AGENT_TOOLS: []}).items() if f != AGENT_TOOLS}
 
 
 def without_unconsented(name: str, grants: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -112,6 +142,9 @@ def record_consent(
 ) -> None:
     """Name each held entry of *approved* the owner was *shown* as their approval.
 
+    Every ``agentTools`` entry the owner approved is named, held or not, so an approval
+    still counts when a later read cannot verify the ceiling (:func:`_held`).
+
     *approved* is the set the owner's approval on app *name*'s page, or its install,
     stores, *shown* the entries that page or the install's trust card put in front of
     them. ``replace`` (a fresh install) makes those the whole record, so an earlier
@@ -119,13 +152,18 @@ def record_consent(
     when the record cannot be written, so the approval is not saved.
     """
     added: dict[str, frozenset[str]] = {}
-    for family, entries in _held(name, approved).items():
+    held = {**_held(name, approved), AGENT_TOOLS: frozenset(approved.get(AGENT_TOOLS, ()))}
+    for family, entries in held.items():
         offered = shown.get(family)
         names = {e for e in offered if isinstance(e, str)} if isinstance(offered, list) else set()
         if entries & names:
             added[family] = entries & names
     if added or replace:
-        protected_app_state.add_owner_held_consent(name, added, replace=replace)
+        # Only the agent tools the set now stores keep their record: each approved
+        # revision of a tool is a new entry, so the record never outgrows the set.
+        protected_app_state.add_owner_held_consent(
+            name, added, replace=replace, keep={AGENT_TOOLS: held[AGENT_TOOLS]}
+        )
 
 
 def card_consent(name: str, row: Mapping[str, object], sent: object) -> dict[str, list[str]]:
@@ -133,11 +171,11 @@ def card_consent(name: str, row: Mapping[str, object], sent: object) -> dict[str
 
     *row* is the row the install resolved, whose ``manifest.permissions`` the card renders;
     *sent* is the request's ``grantsConsent``, which can only narrow what the card lists.
-    The card lists ``pods`` as its one entry when the flag is ``true`` (``trustGrants``),
+    The card lists both ``pods`` entries when the flag is ``true`` (``trustGrants``),
     and each ``api`` entry but one of the app's own namespace written plain
     (``hostApiPaths`` in ``TrustAppModal.tsx``), so an exact ``=`` entry of it is listed.
     """
-    from kiro_crew.apps.pods_grant import GRANT_ENTRY  # noqa: PLC0415
+    from kiro_crew.apps.pods_grant import GRANT_ENTRIES  # noqa: PLC0415
     from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS  # noqa: PLC0415
 
     manifest = row.get("manifest")
@@ -147,7 +185,7 @@ def card_consent(name: str, row: Mapping[str, object], sent: object) -> dict[str
     own = (f"/apps/{name}", f"/api/apps/{name}")
     api = permissions.get(API)
     listed = {
-        PODS: [GRANT_ENTRY] if permissions.get(PODS) is True else [],
+        PODS: list(GRANT_ENTRIES) if permissions.get(PODS) is True else [],
         API: [
             e.strip()
             for e in (api if isinstance(api, list) else [])

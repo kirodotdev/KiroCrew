@@ -282,6 +282,16 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Transcription partials and finals are redacted before they leave the process.",
     ),
     (
+        "Duplex voice session",
+        "dashboard/duplex_voice.py",
+        "What the person said, and each sentence a voice provider is given to read, are redacted.",
+    ),
+    (
+        "Voice provider's own description",
+        "dashboard/handlers/desktop_agent_voice.py",
+        "The sentence a duplex voice provider says about itself is redacted for Settings.",
+    ),
+    (
         "Dashboard live log stream",
         "dashboard/handlers/updates_streams.py",
         "The live log stream and its ring replay reach every dashboard-user socket and "
@@ -569,6 +579,21 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "governs any scope keeps it on unless the top policy tier allows off, it "
         "is stored on the keystone floor the agent cannot write, and every flip "
         "is audited.",
+    ),
+    (
+        "Paged file diffs for the owner",
+        "dashboard/file_diff/handlers.py",
+        "The hunk pages, context lines and media sides the paged file diff routes "
+        "(/api/file-diff/summary, /hunks, /lines and /blob) return. The engine "
+        "redacts both normalized sides before git diffs them, in overlapping "
+        "chunks so a credential that crosses a chunk edge is matched whole, for "
+        "every caller EXCEPT the dashboard owner with credential redaction turned "
+        "off: then no redaction pass runs, the same verdict as the file read and "
+        "diff on the row above. A cached diff is keyed by that verdict, so a page "
+        "computed raw is never served to a caller that needs it masked. The routes "
+        "are owner-only; a media side (image, svg, pdf, video, audio) is served as "
+        "the file's own bytes, as the owner-only raw and stream file routes serve "
+        "media, with nosniff and, for svg, a script-free CSP.",
     ),
     (
         "File watch frames",
@@ -925,5 +950,13 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "posts, edits or uploads with) passes the URL and credential redactors in the "
         "Bot's stdio facade before it reaches the server, the scrub the built-in "
         "channel posts get.",
+    ),
+    (
+        "Kiro bot messaging text a Bot reads",
+        "channel_host/bot_messaging.py",
+        "The text of every Kiro bot messaging message that reaches a Bot's channel "
+        "session passes the URL and credential redactors whoever sent it, since a Bot "
+        "can post with its own key past the facade's scrub, before it is folded and "
+        "indented into the turn.",
     ),
 )

@@ -31,6 +31,7 @@ import pytest
 
 from kiro_crew import platform_compat as pc
 from kiro_crew.platform_compat import IS_WINDOWS, SIGKILL, pid_exists, process_start_time
+from kiro_crew.pod import _windows_launch as launch
 from kiro_crew.pod import windows as win
 from kiro_crew.pod.config import PodConfig
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -479,22 +480,30 @@ def test_a_real_task_round_trips_through_create_run_and_delete(cfg):
     """End to end against the actual service manager, with a trivial action.
 
     Proves the four verbs the backend depends on, unelevated, in the pod plane's
-    own folder, from the same task definition ``start`` registers, and that its
-    action runs at NORMAL priority. No gateway boots; that is the boot test's job.
+    own folder, from the same task definition ``start`` registers, that its
+    action runs at NORMAL priority, and that the wrapper's console has no visible
+    window when the windowless launcher is the action. No gateway boots; that is
+    the boot test's job.
     """
     name = f"probe{uuid.uuid4().hex[:8]}"
     marker = cfg.pods_dir / f"{name}.touched"
     probe = cfg.pods_dir / f"{name}.py"
-    # The action records the priority class it ran at: the task definition is what
-    # keeps a pod off Task Scheduler's default BELOW_NORMAL.
+    # The action records the priority class it ran at (the task definition is what
+    # keeps a pod off Task Scheduler's default BELOW_NORMAL) and whether the console
+    # it inherited from the wrapper has a visible window.
     probe.write_text(
         "import ctypes, sys\n"
         "k = ctypes.WinDLL('kernel32')\n"
+        "u = ctypes.WinDLL('user32')\n"
         "k.GetCurrentProcess.restype = ctypes.c_void_p\n"
         "k.GetPriorityClass.argtypes = [ctypes.c_void_p]\n"
         "k.GetPriorityClass.restype = ctypes.c_uint32\n"
+        "k.GetConsoleWindow.restype = ctypes.c_void_p\n"
+        "u.IsWindowVisible.argtypes = [ctypes.c_void_p]\n"
         "cls = k.GetPriorityClass(k.GetCurrentProcess())\n"
-        "open(sys.argv[1] + '.tmp', 'w').write('0x%x' % cls)\n"
+        "hwnd = k.GetConsoleWindow()\n"
+        "shown = int(bool(hwnd) and bool(u.IsWindowVisible(hwnd)))\n"
+        "open(sys.argv[1] + '.tmp', 'w').write('0x%x %d' % (cls, shown))\n"
         "import os; os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n",
         encoding="utf-8",
     )
@@ -517,4 +526,7 @@ def test_a_real_task_round_trips_through_create_run_and_delete(cfg):
     finally:
         win.schtasks("/Delete", "/TN", tn, "/F")
     assert win.task_exists(cfg, name) is False
-    assert ran == f"0x{subprocess.NORMAL_PRIORITY_CLASS:x}"
+    priority, shown = ran.split()
+    assert priority == f"0x{subprocess.NORMAL_PRIORITY_CLASS:x}"
+    if launch.windowless_launcher() is not None:
+        assert shown == "0", "the task's wrapper ran in a visible console window"

@@ -267,6 +267,22 @@ class FileStore:
             self._remove(file_id)
         return None
 
+    def content(self, file_id: str, grant: str | None) -> tuple[dict[str, Any], bytes] | None:
+        """The record and the bytes of *file_id* when *grant* uploaded it and it is not
+        expired, or ``None``. Bytes that are missing or not the size the record names
+        read as absent: the record alone is no file."""
+        record = self.load(file_id, grant)
+        if record is None:
+            return None
+        try:
+            data = read_bytes_with_retry(self._data_path(file_id), max_bytes=record["bytes"] + 1)
+        except FileNotFoundError:
+            return None
+        if len(data) != record["bytes"]:
+            logger.warning("Crew API file %s does not hold the bytes its record names", file_id)
+            return None
+        return record, data
+
     def delete(self, file_id: str, grant: str | None) -> bool:
         """Remove *file_id* when *grant* uploaded it and it is not expired; whether it did."""
         with self._lock:

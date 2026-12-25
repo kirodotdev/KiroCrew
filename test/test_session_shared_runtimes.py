@@ -522,7 +522,7 @@ class TestGetBgSessionBackendSwitch:
         return rt
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("backend", [ACP_BACKEND_KIRO, ACP_BACKEND_KAS])
+    @pytest.mark.parametrize("backend", [ACP_BACKEND_KAS])
     async def test_runtime_spawns_under_the_configured_backend(self, cfg, backend):
         cfg.agent.acp_backend = backend
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())

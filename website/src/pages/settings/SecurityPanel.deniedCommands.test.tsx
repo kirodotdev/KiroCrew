@@ -208,11 +208,11 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('says in the danger color that YOLO allows unlocked rules and still refuses locked ones', async () => {
+  it('says in the danger color that YOLO approves every rule not at the YOLO stop', async () => {
     await renderPanel()
 
     const hint = screen.getByTestId('denied-yolo-unlocked')
-    expect(hint).toHaveTextContent(i18nT('pages.settings.securityPanel.yolo_skips_unlocked_deny_rules'))
+    expect(hint).toHaveTextContent(i18nT('pages.settings.securityPanel.denyScope.yolo_true'))
     expect(hint.className).toContain('text-danger')
   })
 
@@ -228,24 +228,20 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('disable-all stays available and functional when governance-locked', async () => {
-    // A policy pin on ONE rule sets governance_locked, but the backend keeps
-    // pinned rules enforced under disable_all — so the disable-all control must
-    // remain operable to opt every OTHER (unpinned) rule out.
-    await renderPanel(snapshot({ governance_locked: true }))
+  it('has no disable-all switch; a disable_all an older setup left on is named and can be cleared', async () => {
+    // Every built-in rule ships off, so a switch to turn them all off read as if
+    // they were on. Set all rules is the bulk control; an old disable_all still holds.
+    await renderPanel()
+    expect(screen.queryByRole('switch', { name: 'Disable all built-in denies' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('denied-disable-all-on')).not.toBeInTheDocument()
+  })
 
-    const disableAll = screen.getByRole('switch', { name: 'Disable all built-in denies' })
-    expect(disableAll).toBeEnabled()
-    expect(disableAll).toHaveAttribute('aria-checked', 'false')
-
-    // Turning it ON opens the confirm modal (same guarded flow as unlocked).
-    fireEvent.click(disableAll)
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(
-      screen.getByLabelText("I understand this weakens Kiro Crew's protection."),
-    )
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Disable' }))
-    await waitFor(() => expect(api.setDeniedCommandsDisableAll).toHaveBeenCalledWith(true))
+  it('clears a disable_all left on by an older setup with one click', async () => {
+    await renderPanel(snapshot({ disable_all: true }))
+    const notice = screen.getByTestId('denied-disable-all-on')
+    expect(notice).toHaveTextContent(i18nT('pages.settings.securityPanel.denyScope.disable_all_on'))
+    fireEvent.click(within(notice).getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.disable_all_clear') }))
+    await waitFor(() => expect(api.setDeniedCommandsDisableAll).toHaveBeenCalledWith(false))
   })
 
   it('add-pattern sends a plain regex straight to the API', async () => {

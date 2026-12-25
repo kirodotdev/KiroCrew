@@ -1104,9 +1104,9 @@ class TestResume:
     async def test_a_record_line_the_platform_would_not_delete_is_tried_again(
         self, tmp_path, monkeypatch, resumable
     ):
-        from kiro_crew.dashboard import app_chat_launch_resume
+        from kiro_crew import session_line_delete
 
-        monkeypatch.setattr(app_chat_launch_resume, "_DELETE_RETRY_SECS", 0.0)
+        monkeypatch.setattr(session_line_delete, "_DELETE_RETRY_SECS", 0.0)
         state = _make_state(tmp_path)
         sessions = _Sessions(state, tmp_path)
         log = state.conversation_log

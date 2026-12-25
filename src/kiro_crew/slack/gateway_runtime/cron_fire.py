@@ -47,13 +47,16 @@ if TYPE_CHECKING:
         effective_job_approval_mode,
         effective_wake_budget,
         inject_cron_run_ending_to_dashboard,
+        job_session_approval_policy,
         live,
         logger,
         provider_model_pin_refused,
+        reads_job_holds,
         redact,
         redact_credentials,
         redact_exfiltration_urls,
         sel,
+        settle_job_session_policy,
         work_holders,
     )
 
@@ -82,6 +85,10 @@ class _CronCapture(NamedTuple):
     # (``cron_deny_allow.run_view``): an edit while the run awaits cannot lend
     # it another version's waivers. None: no waiver applies.
     deny_view: Any = None
+    # Whether the job's own Reads held when the prompt was taken. A turn may only
+    # lose it later (``reads_job_holds`` per request), never gain it, so an edit
+    # while the run awaits cannot lend the old prompt a new grant.
+    reads_at_capture: bool = False
 
 
 def _cron_extra_env(job: CronJob) -> dict[str, str] | None:
@@ -125,6 +132,39 @@ def _annotate_model_downgrade(job: CronJob, text: str) -> str:
 
 async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     """Initialize the cron service, optionally arming it immediately."""
+    # The cron claim of the run that was to write the history row of each one-shot's
+    # wait for the host sign-in, by job id, until the wait ends (_awaits_host_sign_in).
+    # Memory only: after a restart the wait stays quiet behind the row it last wrote.
+    sign_in_wait_rows: dict[str, Any] = {}
+
+    async def _check_in_stops(job: CronJob) -> bool:
+        # A check-in or stale wake still starts an agent turn, so it passes the
+        # same fire-time governance gate as a message job: a `capabilities.cron`
+        # ceiling tightened after the switch was turned on must stop it.
+        gate_reason, gate_starved = await _await_cron_fire_time_gate(
+            job, tool_name="cron_goal_checkin", tool_kind="cron_message"
+        )
+        if gate_starved:
+            return True
+        if gate_reason:
+            # No record_failure(), as for the message-job deny below.
+            job.last_status = "error"
+            job.last_error = redact(gate_reason)
+            job.fire_time_denied = True
+            try:
+                sel().log_tool_invocation(
+                    session_key=f"cron:{job.id}",
+                    tool_name="cron_goal_checkin",
+                    tool_kind="cron_message",
+                    outcome="denied",
+                )
+            except Exception:
+                logger.debug(
+                    "SEL logging failed in goal check-in fire-time deny path",
+                    exc_info=True,
+                )
+            await self._alert_cron_failure(job, gate_reason, denied=True)
+        return bool(gate_reason)
 
     async def _cron_callback(job: CronJob) -> str | None:
         # A crewmate's Daily Goal Reminder is not an ordinary cron turn: it
@@ -132,41 +172,18 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # its current goal record (dashboard.goal_reminder).
         from kiro_crew.dashboard import goal_reminder, stale_wake
 
-        # The stale-wake job (preview dashboard_stale_wake) takes the same path: it
+        # The stale-wake job (dashboard/stale_wake.py) takes the same path: it
         # starts hidden turns in Bots' own threads, so it passes the same gate.
         is_stale_wake = stale_wake.is_stale_wake_job(job)
         if is_stale_wake or goal_reminder.is_reminder_job(job):
-            # It still starts an agent turn, so it passes the same fire-time
-            # governance gate as a message job first: a `capabilities.cron`
-            # ceiling tightened after the switch was turned on must stop it.
-            gate_reason, gate_starved = await _await_cron_fire_time_gate(
-                job, tool_name="cron_goal_checkin", tool_kind="cron_message"
-            )
-            if gate_starved:
+            if await _check_in_stops(job):
                 return None
-            if gate_reason:
-                # No record_failure(), as for the message-job deny below.
-                job.last_status = "error"
-                job.last_error = redact(gate_reason)
-                job.fire_time_denied = True
-                try:
-                    sel().log_tool_invocation(
-                        session_key=f"cron:{job.id}",
-                        tool_name="cron_goal_checkin",
-                        tool_kind="cron_message",
-                        outcome="denied",
-                    )
-                except Exception:
-                    logger.debug(
-                        "SEL logging failed in goal check-in fire-time deny path",
-                        exc_info=True,
-                    )
-                await self._alert_cron_failure(job, gate_reason, denied=True)
-                return None
-            if await _awaits_host_sign_in(job):
+            if await _awaits_host_sign_in(job, quiet=True):
                 # A tick that woke no one writes no row, and a waiting tick woke
-                # no one. Its owner hears it from the notice.
-                job.quiet_run = True
+                # no one. Its owner hears it from the notice. A Heartbeat's page
+                # refresh needs no model and no sign-in, so it still runs.
+                if not is_stale_wake:
+                    await goal_reminder.refresh_without_wake(self.dashboard_state, job)
                 return None
             if is_stale_wake:
                 outcome = await stale_wake.fire(self.dashboard_state, self.cron_svc)
@@ -174,12 +191,73 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                 # shared run history, so it writes no row.
                 job.quiet_run = stale_wake.quiet_outcome(outcome)
             else:
-                outcome = await goal_reminder.fire(self.dashboard_state, job)
+                outcome = await goal_reminder.fire(self.dashboard_state, job, stops=_check_in_stops)
+            if not outcome:
+                return None  # the gate stopped a check-in after its wait, and recorded it
             # The run's summary in the job's history: a check-in delivers
             # nothing itself, so without it a skip ("the mate is busy") would
             # read as a success that said nothing, silent job or not.
             job.set_run_result(redact(outcome))
             return outcome
+
+        # A Crew API schedule runs as that API's own turn, for the caller it was made
+        # for (``dashboard.crew_api_schedule_runs``), after the same gates as above.
+        from kiro_crew.dashboard import crew_api_schedule_runs
+
+        if crew_api_schedule_runs.is_schedule_job(job):
+            handed_over = False
+            try:
+                gate_reason, gate_starved = await _await_cron_fire_time_gate(
+                    job, tool_name="cron_message_dispatch", tool_kind="cron_message"
+                )
+                if gate_starved:
+                    return None
+                if gate_reason:
+                    # No response: fire() never took a manual run's promised id, and the
+                    # route's settle keeps the failed Response under that id later.
+                    crew_api_schedule_runs.set_outcome(job, "", ok=False)
+                    job.last_status = "error"
+                    job.last_error = redact(gate_reason)
+                    job.fire_time_denied = True
+                    try:
+                        sel().log_tool_invocation(
+                            session_key=f"cron:{job.id}",
+                            tool_name="cron_message_dispatch",
+                            tool_kind="cron_message",
+                            outcome="denied",
+                        )
+                    except Exception:
+                        logger.debug(
+                            "SEL logging failed in Crew API schedule fire-time deny path",
+                            exc_info=True,
+                        )
+                    await self._alert_cron_failure(job, gate_reason, denied=True)
+                    return None
+                if await _awaits_host_sign_in(job):
+                    return None
+                from kiro_crew import bot_pause
+
+                if await _skips_for_paused_bot(job, live.snapshot() or getattr(self, "_cfg", None)):
+                    job.fire_time_denied = True
+                    job.run_skipped = True
+                    job.set_run_result(bot_pause.PAUSED_SKIP)
+                    return bot_pause.PAUSED_SKIP
+                handed_over = True
+            finally:
+                # Every exit before fire() judges the grant: a stop's return, an error, a deadline.
+                if not handed_over:
+                    crew_api_schedule_runs.remove_if_ended(self.dashboard_state, job)
+            ran = await crew_api_schedule_runs.fire(self.dashboard_state, job, self.cron_svc)
+            if ran is None and (job.failure_recorded or job.refusal_cannot_clear):
+                # A run that counted a failure tells its owner, as every other job's does,
+                # and so does a run refused before dispatch that counted none, for anything
+                # but a busy 409 or 429 (``refusal_cannot_clear``), held only by
+                # ``alert_after_failures``. A skip, a stop, a busy refusal or a grant or
+                # policy denial tells nothing.
+                await self._alert_cron_failure(
+                    job, job.last_error or "", uncounted=not job.failure_recorded
+                )
+            return None if ran is None else redact(ran)
 
         cap = await self._cron_capture(job)
 
@@ -275,11 +353,21 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             finally:
                 if admitted is not None:
                     admitted.pop(script_key, None)
-            if job.last_status == "error" and not getattr(job, "run_never_started", False):
+            from kiro_crew.dashboard import page_refresh as _refresh
+
+            if (
+                job.last_status == "error"
+                and not getattr(job, "run_never_started", False)
+                and not getattr(job, "run_skipped", False)
+                and not (getattr(job, "fire_time_denied", False) and _refresh.under_prefix(job))
+            ):
                 # A failed run writes no record, so the crewmate's page would keep the
                 # last good one as current: the gateway records the failure there. A
                 # run that never started (overlap guard, admission closed, pool
                 # starved) is not a failure of the job, as the scheduler counts it.
+                # Nor is a page refresh run refused before it ran (off, retired, a
+                # changed file): Schedule's row says why, and a failure record on the
+                # page would read as a broken script.
                 await self._record_bound_script_failure(job)
             return result
 
@@ -294,29 +382,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # pool allowance on either deadline, so gating it on the cron pool
         # would charge a saturated pool's queue directly to its execution
         # budget.
-        gate_reason, gate_starved = await _await_cron_fire_time_gate(
-            job, tool_name="cron_message_dispatch", tool_kind="cron_message"
-        )
-        if gate_starved:
-            return None
-        if gate_reason:
-            # No record_failure() — see the command-path deny above: a
-            # policy denial must not feed the auto-pause counter.
-            job.last_status = "error"
-            job.last_error = redact(gate_reason)
-            job.fire_time_denied = True
-            try:
-                sel().log_tool_invocation(
-                    session_key=f"cron:{job.id}",
-                    tool_name="cron_message_dispatch",
-                    tool_kind="cron_message",
-                    outcome="denied",
-                )
-            except Exception:
-                logger.debug(
-                    "SEL logging failed in cron message fire-time deny path", exc_info=True
-                )
-            await self._alert_cron_failure(job, gate_reason, denied=True)
+        if not await _message_gate_allows(job):
             return None
         # ── Reminder: the message reaches the user as written, no agent turn ──
         if job.notify_only is True:
@@ -355,9 +421,39 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             dispatch = self._cron_run_single(job, cap, retry=_cron_callback)
         from kiro_crew.shared_crew.admission_entry import admitted_cron_dispatch
 
-        return await admitted_cron_dispatch(job, _held(dispatch))
+        return await admitted_cron_dispatch(
+            job, _held(dispatch), still_allowed=lambda: _message_gate_allows(job)
+        )
 
-    async def _awaits_host_sign_in(job: CronJob) -> bool:
+    async def _message_gate_allows(job: CronJob) -> bool:
+        # False: the run must not start, and the gate recorded why (starved or denied).
+        gate_reason, gate_starved = await _await_cron_fire_time_gate(
+            job, tool_name="cron_message_dispatch", tool_kind="cron_message"
+        )
+        if gate_starved:
+            return False
+        if gate_reason:
+            # No record_failure() — see the command-path deny above: a
+            # policy denial must not feed the auto-pause counter.
+            job.last_status = "error"
+            job.last_error = redact(gate_reason)
+            job.fire_time_denied = True
+            try:
+                sel().log_tool_invocation(
+                    session_key=f"cron:{job.id}",
+                    tool_name="cron_message_dispatch",
+                    tool_kind="cron_message",
+                    outcome="denied",
+                )
+            except Exception:
+                logger.debug(
+                    "SEL logging failed in cron message fire-time deny path", exc_info=True
+                )
+            await self._alert_cron_failure(job, gate_reason, denied=True)
+            return False
+        return True
+
+    async def _awaits_host_sign_in(job: CronJob, *, quiet: bool = False) -> bool:
         # ── The host's own sign-in ──
         # An edition whose tools sign in with the host's own credential says when
         # it has expired (IdentityProvider.credential_freshness). A scheduled
@@ -369,6 +465,10 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         from kiro_crew.preflight import expired_host_credential
 
         if self.cron_svc is not None and self.cron_svc.run_trigger(job.id) == "manual":
+            return False
+        # The job's own choice (CronJob.wait_for_host_sign_in): one that calls no
+        # tool needing the sign-in starts, as before the hold.
+        if job.wait_for_host_sign_in is False:
             return False
         # Retained for the whole await, as at the fire-time gate: a wake deadline
         # that cancels it must not consume a one-shot that never dispatched. A
@@ -382,16 +482,37 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             job.run_never_started = False
             raise
         job.run_never_started = False
+        # Taken off now: a run that does not wait again ends the wait.
+        wait_row = sign_in_wait_rows.pop(job.id, None)
         if expired is None:
             return False
-        logger.info("Cron '%s': the host sign-in expired; not starting this run", job.name)
         _defer_cron_before_dispatch(job, expired.remedy)
+        job.last_error_kind = "host_sign_in_held"
         told = await self._alert_cron_failure(job, expired.remedy, awaiting_sign_in=True)
         # A one-shot is retried on every timer pass while it waits, so only the
         # pass that opened the wait writes a history row (it told its owner, or
-        # told nobody because the owner turned the notice off). A recurring job writes
-        # one for each slot it was held at, as a run at that slot would.
-        job.quiet_run = job.schedule.kind == "at" and not told
+        # told nobody because the owner turned the notice off), and a pass after one
+        # whose row was not written writes it instead. A recurring job writes one for
+        # each slot it was held at, as a run at that slot would.
+        one_shot = job.schedule.kind == "at"
+        job.quiet_run = quiet or (
+            one_shot and not told and (wait_row is None or wait_row.history_written)
+        )
+        if one_shot:
+            from kiro_crew.cron_service.claims import RUN_CLAIM
+
+            run = RUN_CLAIM.get()
+            claim = run[1] if run is not None and run[0] == job.id else None
+            # Bounded by the live jobs: a job removed while it waits never probes
+            # again to clear its own entry.
+            svc = self.cron_svc
+            if svc is not None:
+                for gone in [key for key in sign_in_wait_rows if svc.get_job(key) is None]:
+                    del sign_in_wait_rows[gone]
+            sign_in_wait_rows[job.id] = wait_row if job.quiet_run else claim
+        # A held run with a history row also shows at the gateway's default log level.
+        log = logger.info if job.quiet_run else logger.warning
+        log("Cron '%s' (%s): the host sign-in expired; not starting this run", job.name, job.id)
         return True
 
     async def _held(dispatch: Any) -> Any:
@@ -439,6 +560,10 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     # A run its deadline ends never returns to _cron_callback, whose failure
     # paths are the only ones that alert; the service hands it back here.
     self.cron_svc.set_timeout_alert(self._alert_cron_timeout)
+    # A changed page refresh script a sync or a Heartbeat found: the fire-time alert.
+    self.cron_svc.set_changed_script_alert(
+        lambda job, reason: self._alert_cron_failure(job, reason, denied=True, changed_script=True)
+    )
     # A run the service's stop cuts short is filed cancelled and not retried,
     # so the owner is told here rather than left with only the history row.
     self.cron_svc.set_interrupt_alert(self._alert_cron_interrupted)
@@ -542,6 +667,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
 
     # Taken with the prompt, before any await, so the waivers match what runs.
     deny_view = run_view(job)
+    reads_at_capture = reads_job_holds(job)
     # A single-agent retry runs on the key of the run it retries (``_cron_run_single``).
     retry_key = getattr(job, "_cron_retry_session_key", None)
     if isinstance(retry_key, str) and retry_key:
@@ -765,6 +891,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
     # The capture awaited above: a job edited meanwhile runs with no waiver.
     if not same_work(deny_view, job):
         deny_view = None
+        reads_at_capture = False
     return _CronCapture(
         session_key,
         msg,
@@ -777,6 +904,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
         _gate_alias or cron_agent,
         _bot_member_id,
         deny_view,
+        reads_at_capture,
     )
 
 
@@ -1152,11 +1280,13 @@ async def _acquire_with_model_fallback(
             agent=agent_id,
             crew_agent=crew_agent,
             channel_id=job.channel,
-            approval_policy=effective_job_approval_mode(job.approval_mode),
+            approval_policy=job_session_approval_policy(job.approval_mode),
             model=job.model or None,
             extra_env=_cron_extra_env(job),
             cwd=cwd,
         )
+        # A retained session keeps an earlier fire's Trust otherwise.
+        settle_job_session_policy(self.sessions, key, job.approval_mode)
         # Minted the instant the claim returns, BEFORE the rebind await below: a
         # hard Stop and a successor claim during that await cannot make the token
         # name the successor. See spec_hooks re-projection.
@@ -1194,10 +1324,11 @@ async def _acquire_with_model_fallback(
             agent=agent_id,
             crew_agent=crew_agent,
             channel_id=job.channel,
-            approval_policy=effective_job_approval_mode(job.approval_mode),
+            approval_policy=job_session_approval_policy(job.approval_mode),
             extra_env=_cron_extra_env(job),
             cwd=cwd,
         )
+        settle_job_session_policy(self.sessions, key, job.approval_mode)
         # Minted before the rebind await, as on the primary arm.
         _token = _claim_token(self.sessions, key)
         await asyncio.to_thread(note_stateless_run_session, key, client)
@@ -1268,7 +1399,9 @@ async def _cron_batch_kind_defers(
         return False
     if not reprojected and not await self._cron_key_work_pending(key):
         return False
-    logger.info("Cron '%s': %s runs a person's batch; deferring this fire", job.name, key)
+    logger.warning(
+        "Cron '%s' (%s): %s runs a person's batch; deferring this fire", job.name, job.id, key
+    )
     _defer_cron_before_dispatch(
         job, "the session runs a batch a person's turn projected and cannot be re-projected yet"
     )
@@ -1288,6 +1421,7 @@ def _announce_cron_quarantine(self: GatewayOrchestrator) -> None:
         "tasks. Nothing was deleted. To restore: fix that copy, stop Kiro Crew, "
         f"move it back to {data_home() / 'cron-store' / 'crons.json'}, and start again. "
         "`kirocrew doctor` shows the same steps.",
+        waits_on_person=True,
     )
 
 
@@ -1302,12 +1436,15 @@ async def _start_cron_after_memory_ready(self: GatewayOrchestrator) -> None:
         raise RuntimeError("Cron scheduler cannot start before memory preparation completes")
     await self.cron_svc.start()
     self._cron_armed = True
-    # The stale-wake job follows its preview switch, which the config watcher only
-    # reports when it moves: a switch already on (or off) at start is matched once
-    # here, off the boot path.
+    # The stale-wake job exists in every build but LTS, so it is matched once here,
+    # off the boot path.
     from kiro_crew.dashboard import stale_wake
 
     stale_wake.schedule_sync(self.cron_svc)
+    # Each Bot page's refresh jobs follow the version in force; matched once here.
+    from kiro_crew.dashboard import page_refresh
+
+    page_refresh.schedule_sync_all(self.cron_svc)
     if self.sessions:
         self.cron_svc.start_reaper(self.sessions)
     else:

@@ -36,6 +36,7 @@ import logging
 from typing import Any
 
 from aiohttp import BodyPartReader, web
+from aiohttp.http_exceptions import BadHttpMessage
 
 from kiro_crew.appearance_packs import DEFAULT_PACK
 from kiro_crew.appearance_packs.transfer import MAX_BUNDLE_BYTES, fetch_petdex_pet
@@ -344,7 +345,7 @@ async def _bundle_from_request(request: web.Request) -> tuple[Any, web.Response 
                         return None, _bad_request("that bundle is too large", "bundle_too_large")
                     chunks.append(chunk)
                 break
-        except (ValueError, AssertionError):
+        except (ValueError, AssertionError, BadHttpMessage, RuntimeError):
             # A malformed body raises from the PART ITERATION, not from
             # `request.multipart()` — a declared boundary that never appears is
             # only discovered while looking for it. Guarding only the opening

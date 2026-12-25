@@ -41,10 +41,15 @@ vi.mock('../components/sessionEnvironmentHooks', () => ({
 // that fire its `onFileOpen` with the diff flag off (plain open) and on (the
 // Changed segment's Diff icon).
 vi.mock('../pages/chat/FilesHomePanel', () => ({
-  default: ({ onFileOpen }: { onFileOpen: (abs: string, diff: boolean, opts?: { line?: number }) => void }) => (
+  default: ({ onFileOpen, onOpenSnapshotDiff }: {
+    onFileOpen: (abs: string, diff: boolean, opts?: { line?: number }) => void
+    onOpenSnapshotDiff?: (abs: string, slot: string, change: string) => void
+  }) => (
     <div>
       <button onClick={() => onFileOpen('/repo/a.ts', false)}>open-plain</button>
       <button onClick={() => onFileOpen('/repo/a.ts', true)}>open-diff</button>
+      {/* An Edited row's Show changes on a change held as stored sides. */}
+      <button onClick={() => onOpenSnapshotDiff?.('/repo/big.ts', 'slot-a', 'c1')}>open-snapshot-diff</button>
     </div>
   ),
 }))
@@ -96,6 +101,34 @@ describe('#9695 Files-tab diff open routes to the coexisting working-tree-diff t
     fireEvent.click(screen.getByText('open-diff'))
     expect(onOpenWorkingTreeDiff).toHaveBeenCalledWith('/repo/a.ts')
     expect(onFileOpen).not.toHaveBeenCalled()
+  })
+
+  it("an Edited row's change held as stored sides opens a diff tab against the chat's snapshot", () => {
+    const onFileOpen = vi.fn()
+    const onOpenWorkingTreeDiff = vi.fn()
+    let ctl: ReturnType<typeof usePanelTabs> | null = null
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    function SnapshotHarness() {
+      const tabsCtl = usePanelTabs('slot-a')
+      ctl = tabsCtl
+      const openView = tabsCtl.openView
+      useEffect(() => { openView('files') }, [openView])
+      return (
+        <SidePanel tabsCtl={tabsCtl} slot="slot-a" projectDir="/repo" onFileOpen={onFileOpen as never}
+          onOpenWorkingTreeDiff={onOpenWorkingTreeDiff} onFileSave={async () => {}} onClose={() => {}} />
+      )
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Provider store={createTestStore()}>
+          <SnapshotHarness />
+        </Provider>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByText('open-snapshot-diff'))
+    expect(ctl!.activeTab).toMatchObject({ id: 'diff:/repo/big.ts', kind: 'diff', path: '/repo/big.ts', snapshotSlot: 'slot-a', snapshotChange: 'c1' })
+    expect(onFileOpen).not.toHaveBeenCalled()
+    expect(onOpenWorkingTreeDiff).not.toHaveBeenCalled()
   })
 
   it('a plain open still goes through onFileOpen (file view), not the diff opener', () => {

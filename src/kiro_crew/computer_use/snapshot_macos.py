@@ -1329,6 +1329,16 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
             "Call computer_list_apps again"
         )
     if err == AX_SELF_REFERENCE_ONLY:
+        if session_macos.screen_locked():
+            # Measured on macOS 26.7.5: an app started while the screen is locked
+            # answers ``AXWindows`` this way, so the lock is the cause and restarting
+            # the app would not help. The sentinel is not an AX code, so the sentence
+            # carries what was listed in its place.
+            return ComputerUseError(
+                f"'{app.name}' (pid {app.pid}) exposed no accessible window "
+                "(macOS listed the application itself as its only window): "
+                f"{session_macos.SCREEN_LOCKED_TEXT}."
+            )
         # ``AXWindows`` answered, but every entry was the application
         # element itself: the OS accessibility state is malformed.
         return ComputerUseError(
@@ -1343,6 +1353,16 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
         return ComputerUseError(
             f"'{app.name}' (pid {app.pid}) exposed no accessible window "
             f"(AX error {err}): {session_macos.SCREEN_LOCKED_TEXT}."
+        )
+    if err == macos_ffi.AX_ERR_API_DISABLED:
+        # macOS answers this only to a process without the grant, so waiting cannot help.
+        return ComputerUseError(
+            f"'{app.name}' (pid {app.pid}) exposed no accessible window "
+            f"(AX error {err}): the app macOS holds responsible for this process "
+            "has no Accessibility permission, so waiting will not help. Turn it on "
+            "for that app in System Settings > Privacy & Security > Accessibility. "
+            "When macOS holds Kiro Crew's own program responsible, no switch helps: "
+            "start Kiro Crew from the desktop app or a terminal you keep open."
         )
     return ComputerUseError(
         f"'{app.name}' (pid {app.pid}) exposed no accessible window "

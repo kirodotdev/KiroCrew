@@ -30,6 +30,8 @@ from kiro_crew.atomic_write import (
     publish_replacement,
     stage_replacement,
 )
+from kiro_crew.history_files import _start_cleanup
+from kiro_crew.history_metadata_line import ROWS_BEFORE_WINDOW_KEY
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
 
 if TYPE_CHECKING:
@@ -97,8 +99,18 @@ def _streamable_head(path: Path) -> tuple[bytes, str] | None:
     return head_raw, head
 
 
-def _copy_rows(path: Path, head_raw: bytes, fd: int, digest: Any = None) -> None:
+class KeepHead:
+    """The type of :data:`KEEP_HEAD`."""
+
+
+#: Returned by a ``replace_head`` callback for a line 0 that stays as it is.
+KEEP_HEAD = KeepHead()
+
+
+def _copy_rows(path: Path, head_raw: bytes, fd: int | None, digest: Any = None) -> None:
     """Write the rows after *head_raw* in *path* to *fd*, one chunk at a time.
+
+    *fd* ``None`` writes nothing and only runs the checks below.
 
     Raises :class:`_NotStreamable` when line 0 differs from *head_raw*, or a row
     holds a ``\\r`` not followed by ``\\n`` or bytes that are not UTF-8. A
@@ -128,6 +140,8 @@ def _copy_rows(path: Path, head_raw: bytes, fd: int, digest: Any = None) -> None
                     raise _NotStreamable from None
             if digest is not None:
                 digest.update(chunk)
+            if fd is None:
+                continue
             view = memoryview(chunk)
             while view:
                 view = view[os.write(fd, view) :]
@@ -141,7 +155,7 @@ def _copy_rows(path: Path, head_raw: bytes, fd: int, digest: Any = None) -> None
 
 def rewrite_head_streaming(
     path: Path,
-    replace_head: Callable[[str], bytes | None],
+    replace_head: Callable[[str], bytes | KeepHead | None],
     *,
     fsync: bool,
     replace_budget_s: float | None,
@@ -154,7 +168,10 @@ def rewrite_head_streaming(
     The one difference: ``\\r\\n`` row ends (the rows ``append_line`` writes on
     Windows) are kept as they are, where the whole-file read turns them into
     ``\\n``. *replace_head* gets line 0 as text and returns the new line 0 as
-    bytes, or ``None`` to write nothing (then this returns False). Returns None,
+    bytes, or ``None`` to write nothing (then this returns False). It returns
+    :data:`KEEP_HEAD` for a line 0 that would be written back unchanged: the
+    rows still get every check the copy makes, nothing is written, and this
+    returns False, or None when a check fails. Returns None,
     having written nothing, for a file the chunked copy cannot handle: one that
     is absent or has no row after line 0, a line 0 that is not UTF-8 or holds
     another ``splitlines`` boundary, and rows with a ``\\r`` not followed by
@@ -172,6 +189,12 @@ def rewrite_head_streaming(
     head_raw, head = read
     new_head = replace_head(head)
     if new_head is None:
+        return False
+    if isinstance(new_head, KeepHead):
+        try:
+            _copy_rows(path, head_raw, None)
+        except _NotStreamable:
+            return None
         return False
 
     def copy_rows(fd: int) -> None:
@@ -228,12 +251,106 @@ def _drop_unlanded_archive(
         )
 
 
+#: The rows an append leaves in an open tab's unstamped file: twice what a restore
+#: loads (``chat_persistence._WINDOW_ROWS``), so a window loaded shortly before stays.
+_UNSTAMPED_KEEP_ROWS = 1000
+
+
+def _rows_before_window(metadata_line: str) -> int | None:
+    """The ``rows_before_window`` a dashboard save stamped on *metadata_line*, or None."""
+    try:
+        value = json.loads(metadata_line).get(ROWS_BEFORE_WINDOW_KEY)
+    except (ValueError, RecursionError, AttributeError):
+        return None
+    return value if type(value) is int and value >= 0 else None
+
+
+def _tab_closed(metadata_line: str) -> bool:
+    """Whether *metadata_line* marks its tab closed for good, so no open window is on the file."""
+    try:
+        return bool(json.loads(metadata_line).get("closed"))
+    except (ValueError, RecursionError, AttributeError):
+        return False
+
+
+def _tab_bound(metadata_line: str) -> bool:
+    """Whether an open tab's save wrote *metadata_line*: ``tab_id``, ``memory_mode``, no ``closed``.
+
+    Every tab save writes both. An append that creates a tab's file writes the
+    ``tab_id`` alone, so a file only appends ever wrote does not read as saved.
+    A tab closed for good (``closed``, which restore skips) has no window to
+    write back, so its file rotates on appends as any other.
+    """
+    try:
+        meta = json.loads(metadata_line)
+        value = meta.get("tab_id")
+    except (ValueError, RecursionError, AttributeError):
+        return False
+    return (
+        isinstance(value, str) and bool(value) and "memory_mode" in meta and not meta.get("closed")
+    )
+
+
+def _consolidated_rows(metadata_line: str) -> int | None:
+    """The rows memory consolidation has read (``last_consolidated``), or ``None``.
+
+    ``None`` when no pass will read the rows: the line records a mode that is
+    never consolidated. A line without a readable marker counts 0. Memory writes
+    being off does not lift the cap: the rows wait for a pass once writes resume.
+    """
+    # call-time: history imports this module
+    from kiro_crew.execution_context import MEMORY_MODES
+
+    try:
+        meta = json.loads(metadata_line) if metadata_line else {}
+        mode, marker = meta.get("memory_mode"), meta.get("last_consolidated")
+    except (ValueError, RecursionError, AttributeError):
+        return 0
+    if isinstance(mode, str) and mode.strip().lower() in set(MEMORY_MODES) - {"persistent"}:
+        return None
+    return marker if type(marker) is int and marker > 0 else 0
+
+
+def _first_line(path: Path) -> str:
+    """*path*'s first line (its metadata line when it has one), or ``""``."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            line = handle.readline()
+    except (OSError, ValueError):
+        return ""
+    return line if '"_type"' in line else ""
+
+
+def _leading_row_bytes(path: Path, count: int) -> int | None:
+    """The bytes *path*'s first *count* rows take, or ``None`` when no row follows them."""
+    with open(path, "rb") as handle:
+        handle.readline()
+        size = sum(len(handle.readline()) for _ in range(count))
+        return size if handle.read(1) else None
+
+
+def _lf(line: str) -> str:
+    """*line* with a CRLF or CR ending read as LF, as a text-mode read gives it."""
+    if line.endswith("\r\n"):
+        return line[:-2] + "\n"
+    return line[:-1] + "\n" if line.endswith("\r") else line
+
+
 def _rotation_generation(metadata: dict[str, Any]) -> int:
     """The stored ``rotation_generation`` as ``int()`` reads it, or 0 when it cannot."""
     try:
         return int(metadata.get("rotation_generation", 0) or 0)
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def _line_generation(line: str) -> int:
+    """The ``rotation_generation`` of the metadata line *line*, or 0 when it has none."""
+    try:
+        metadata = json.loads(line)
+    except (ValueError, RecursionError):
+        return 0
+    return _rotation_generation(metadata) if isinstance(metadata, dict) else 0
 
 
 #: ``build(path, head, rows)`` for :func:`rewrite_metadata_line`: *head* is line 0
@@ -486,9 +603,38 @@ def _facade_archive_lines(
     reason: str,
     *,
     base: Path | None = None,
+    retain: bool = False,
 ) -> Path | None:
     """Honor post-construction patches of the facade archive helper."""
-    return _history_facade()._archive_lines(key, lines, reason, base=base)
+    extra = {"retain": True} if retain else {}
+    return _history_facade()._archive_lines(key, lines, reason, base=base, **extra)
+
+
+def save_rotation_limit(path: Path, older: int) -> int:
+    """The most of the *older* rows ahead of a slot's window its rotation may move, or 0.
+
+    0 means the file is not due. Read from the file's size and metadata line alone,
+    so a save this holds back does not read the whole file under the lock.
+    """
+    keep = _facade_session_keep_lines()
+    # A prefix shorter than the rows a rotation keeps would cut a segment of a few
+    # rows: it waits until it is worth one.
+    if older < keep:
+        return 0
+    try:
+        if path.stat().st_size <= _facade_session_max_bytes():
+            return 0
+        # Consolidation reads the live file only, so the rows it has not read yet
+        # stay; they leave once a pass has read them.
+        consolidated = _consolidated_rows(_first_line(path))
+    except (OSError, ValueError):
+        return 0
+    if consolidated is None or consolidated >= older:
+        return older
+    # Each rotation rewrites the rows that stay, so while passes catch up on a long
+    # chat it waits for a quarter of the prefix, not for every few hundred rows a
+    # pass reads.
+    return consolidated if consolidated >= max(keep, older // 4) else 0
 
 
 class HistoryRewriteCoordinator:
@@ -586,28 +732,127 @@ class HistoryRewriteCoordinator:
         _history_facade()._restore_mtime(path, prev_mtime)
         self._log._invalidate_cache(key)
 
-    def _maybe_rotate(self, path: Path, key: str) -> None:
+    def _waits_for_expiry(self, path: Path, drop_limit: int) -> bool:
+        """Whether the segment the last save of *path* waited for still holds other rows.
+
+        It does while it is there, unmarked, and *drop_limit*, the rows this save may
+        drop, is below the count at which the live file has let go of all it holds. A
+        rotation or a rewrite, by any writer, moves the live rows, so it ends the wait.
+        Asked on each save of a chat over the size cap, so it reads one line. It asks for
+        the hourly sweep: only an archive write does otherwise, and a chat that waits
+        writes none.
+        """
+        from kiro_crew.history_archive_text import _segment_key
+
+        waited = self._log.rotation_waits.get(path.stem)
+        if waited is None:
+            return False
+        segment, key, enough, generation = waited
+        if (
+            (enough is None or drop_limit < enough)
+            and _segment_key(segment) == key
+            and _line_generation(_first_line(path)) == generation
+        ):
+            _start_cleanup(self._log._dir)
+            return True
+        del self._log.rotation_waits[path.stem]
+        return False
+
+    def _maybe_rotate(self, path: Path, key: str, *, drop_at_most: int | None = None) -> int:
         """Rotate an oversized transcript while its facade lock is held.
 
         ``key`` is the logical spelling used by cache readers.  The path stem is
         lossy, so invalidation must use ``key`` even though archive filenames
         continue to use ``path.stem`` for byte-compatible behavior.
+
+        ``drop_at_most`` bounds how many of the oldest rows may leave the file. A
+        slot save passes its frozen-prefix count, so the rows its open window
+        holds always stay in the live file, whatever their size. The segment such
+        a save cuts is marked ``retain``: archive retention leaves it, as it leaves
+        rows in the live file, and only deleting the chat removes it. So are the
+        segments that already hold rows it drops, which it does not archive again. It
+        waits while such a segment also holds a row it does not drop.
+
+        Returns how many message rows left the live file (0 when it did not rotate).
         """
-        try:
-            if path.stat().st_size <= _facade_session_max_bytes():
-                return
-        except OSError:
-            return
+        # The most rows that may leave: a save's own prefix count, or the one a
+        # dashboard save stamped on the file. Only a save's own marks the segment.
+        drop_limit = drop_at_most
+        if drop_at_most is not None:
+            drop_limit = save_rotation_limit(path, drop_at_most)
+            if not drop_limit or self._waits_for_expiry(path, drop_limit):
+                return 0
+        else:
+            try:
+                if path.stat().st_size <= _facade_session_max_bytes():
+                    return 0
+            except OSError:
+                return 0
+            # What keeps the file whole is judged from its first lines too: every
+            # append asks, and a whole read would repeat until the tab's next save.
+            first = _first_line(path)
+            stamp = None if _tab_closed(first) else _rows_before_window(first)
+            if stamp is None and _tab_bound(first):
+                # A tab's transcript that no full save stamped yet (written before
+                # the stamp existed): its open window is unknown, so it stays whole
+                # until the tab's next full save stamps it and rotates it. A tab
+                # with nothing to save is noted, so the periodic flush saves it. A
+                # file no loaded tab saves is rotated at twice the cap instead.
+                self._log.unstamped_tab_files.add(path.stem)
+                if path.stat().st_size <= 2 * _facade_session_max_bytes():
+                    return 0
+            if stamp is not None and stamp < _facade_session_keep_lines():
+                # Too few rows ahead of the window for a segment, and the rest fits.
+                ahead = _leading_row_bytes(path, stamp)
+                if ahead is not None and path.stat().st_size - ahead <= _facade_session_max_bytes():
+                    return 0
 
         # Rotation follows a genuine append.  Keep that append's mtime instead
         # of restamping the session when the retained tail is rewritten.
         prev_mtime = _history_facade()._safe_mtime(path)
-        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        # Read untranslated, so a line's size here is its size on disk (CRLF on
+        # Windows), the unit of the byte budget; rows are kept as a text read
+        # gives them.
+        with open(path, encoding="utf-8", newline="") as handle:
+            text = handle.read()
+        crlf = "\r" in text
+        disk_lines = text.splitlines(keepends=True)
+        del text
+        lines = [_lf(line) for line in disk_lines] if crlf else disk_lines
         metadata_line = lines[0] if lines and '"_type"' in lines[0] else ""
         message_lines = lines[1:] if metadata_line else lines[:]
         if not message_lines:
-            return
-        metadata_bytes = len(metadata_line.encode("utf-8"))
+            return 0
+        # A file with no metadata line gets one here, so a truncating save pinned
+        # at generation 0 sees this rotation too. Built before the rows are picked:
+        # its bytes count against the budget.
+        new_header = ""
+        if not metadata_line:
+            header = {
+                "_type": "metadata",
+                "last_consolidated": 0,
+                "rotated_at": _history_facade().metadata_now_iso(),
+                "rotation_generation": 1,
+            }
+            new_header = json.dumps(header) + "\n"
+        metadata_bytes = len((metadata_line or new_header).encode("utf-8"))
+        if drop_at_most is None and metadata_line:
+            # An append's rotation leaves the rows a dashboard save wrote as its
+            # open window (and those after it): the tab would write them back next
+            # to their archived copy. Not when those rows alone exceed the budget,
+            # so a stamp cannot stop the file shrinking, and not once the tab is
+            # closed: it has no window to write back.
+            closed = _tab_closed(metadata_line)
+            stamp = None if closed else _rows_before_window(metadata_line)
+            if stamp is None and _tab_bound(metadata_line):
+                stamp = max(0, len(message_lines) - _UNSTAMPED_KEEP_ROWS)
+            if stamp is not None and stamp < len(message_lines):
+                # Measured as on disk: the budget is the file's on-disk size.
+                skip = (1 if metadata_line else 0) + stamp
+                protected = sum(len(line.encode("utf-8")) for line in disk_lines[skip:])
+                disk_metadata = len(disk_lines[0].encode("utf-8")) if metadata_line else 0
+                if disk_metadata + protected <= _facade_session_max_bytes():
+                    drop_limit = stamp
 
         def kept_bytes(count: int) -> int:
             return metadata_bytes + sum(
@@ -616,13 +861,14 @@ class HistoryRewriteCoordinator:
 
         # First apply the line cap, then shrink the tail until it also fits the
         # byte budget.  This handles sessions made of a few very large rows.
-        keep_count = min(_facade_session_keep_lines(), len(message_lines))
-        while keep_count > 1 and kept_bytes(keep_count) > _facade_session_max_bytes():
+        floor = 1 if drop_limit is None else max(1, len(message_lines) - drop_limit)
+        keep_count = max(min(_facade_session_keep_lines(), len(message_lines)), floor)
+        while keep_count > floor and kept_bytes(keep_count) > _facade_session_max_bytes():
             keep_count -= 1
         if keep_count >= len(message_lines):
             # A single unsplittable message may exceed the complete budget.
             # Rewriting would drop nothing, so leave the transcript intact.
-            return
+            return 0
 
         kept = message_lines[-keep_count:]
         dropped = message_lines[:-keep_count]
@@ -634,11 +880,43 @@ class HistoryRewriteCoordinator:
 
         # A row an earlier rotation already archived (an open tab saved its whole
         # window back into the file) is not archived again: the segment that holds
-        # it stays, and a second copy per append is what filled disks.
+        # it stays, and a second copy per append is what filled disks. The full
+        # read folds such a copy only where it repeats the archive's end, so a
+        # second copy of rows from the middle of a segment would show twice.
         try:
-            copies = history_archive_text.already_archived(self._log._dir, path.stem, dropped)
+            copies, holders = history_archive_text.archived_copies(
+                self._log._dir, path.stem, dropped
+            )
         except (OSError, RecursionError):
-            copies = set()
+            copies, holders = set(), []
+        if drop_at_most is not None and holders:
+            # A save's rotation (``retain``) keeps every row it drops past
+            # retention, so the segments holding the copies it leaves out are
+            # marked to outlive it too. If one cannot be, the save does not
+            # rotate: the file stays over budget, and no row is lost or doubled.
+            # A mark keeps the whole segment, for good. So one that also holds a row
+            # this save does not drop gets none, with retention off too (it can be
+            # turned on later): a row only the archive has would outlive its expiry,
+            # and a prompt still in the file could not be edited any more. The save
+            # waits until that segment is removed, and then archives the rows it left
+            # out itself, or until it may drop every row the segment holds.
+            try:
+                other = history_archive_text.segment_with_other_rows(holders, dropped, kept)
+                if other is not None:
+                    segment, segment_key, more = other
+                    enough = None if more is None else (drop_limit or 0) + more
+                    generation = _line_generation(metadata_line)
+                    self._log.rotation_waits[path.stem] = segment, segment_key, enough, generation
+                    _start_cleanup(self._log._dir)
+                    return 0
+                history_archive_text.retain_segments(self._log._dir, path.stem, holders)
+            except (OSError, ValueError, RecursionError):
+                _HISTORY_LOGGER.warning(
+                    "Declining to rotate %s: an archived copy could not be retained",
+                    path.stem,
+                    exc_info=True,
+                )
+                return 0
         to_archive = [line for i, line in enumerate(dropped) if i not in copies]
         try:
             plan = history_archive_text.rotation_plan(self._log._dir, path, to_archive, kept)
@@ -650,6 +928,7 @@ class HistoryRewriteCoordinator:
                 to_archive,
                 reason="rotate",
                 base=self._log._dir,
+                retain=drop_at_most is not None,
             )
         except Exception:
             # Fail closed: until the archive lands this transcript is the rows'
@@ -662,7 +941,7 @@ class HistoryRewriteCoordinator:
                 path.stem,
                 exc_info=True,
             )
-            return
+            return 0
         history_archive_text.remember_segment(archived, to_archive)
 
         # Retained row offsets have changed.  Reset consolidation progress and
@@ -671,12 +950,36 @@ class HistoryRewriteCoordinator:
         if metadata_line:
             try:
                 metadata = json.loads(metadata_line)
-                metadata["last_consolidated"] = 0
+                # A save's rotation drops only rows older than its window, so the
+                # marker moves down by them and the kept rows are not consolidated
+                # again; the generation below still rejects an in-flight run.
+                marker = metadata.get("last_consolidated")
+                metadata["last_consolidated"] = (
+                    max(0, marker - len(dropped))
+                    if drop_at_most is not None and type(marker) is int
+                    else 0
+                )
                 metadata["rotated_at"] = _history_facade().metadata_now_iso()
-                metadata["rotation_generation"] = _rotation_generation(metadata) + 1
+                generation = _rotation_generation(metadata)
+                metadata["rotation_generation"] = generation + 1
+                # The message at the marker stayed, so how far consolidation has
+                # read into it stays true: carry that position over to the new
+                # generation. A marker reset to 0 points at another message.
+                if (
+                    drop_at_most is not None
+                    and type(marker) is int
+                    and marker >= len(dropped)
+                    and metadata.get("consolidation_sub_offset_generation") == generation
+                ):
+                    metadata["consolidation_sub_offset_generation"] = generation + 1
+                stamp = _rows_before_window(metadata_line)
+                if stamp is not None:
+                    metadata[ROWS_BEFORE_WINDOW_KEY] = max(0, stamp - len(dropped))
                 metadata_line = json.dumps(metadata) + "\n"
             except json.JSONDecodeError:
                 pass
+        else:
+            metadata_line = new_header
 
         # Synced before the rename, as compaction is: an unsynced replacement can
         # come back empty after a power loss, and the kept rows are in no archive.
@@ -698,6 +1001,7 @@ class HistoryRewriteCoordinator:
             len(lines),
             len(kept) + (1 if metadata_line else 0),
         )
+        return len(dropped)
 
 
 __all__ = ["HistoryRewriteCoordinator"]

@@ -300,7 +300,7 @@ def _memory_backup_cmd(action: str, args: argparse.Namespace) -> None:
 
         keep = getattr(args, "keep", None)
         if keep is None:
-            keep = KiroCrewConfig.load().memory.backup_keep
+            keep = memory_backup.configured_keep()
         only = getattr(args, "store", None)
         path = None
         if only is not None:
@@ -314,7 +314,7 @@ def _memory_backup_cmd(action: str, args: argparse.Namespace) -> None:
         # ``force``: the interval guard is for the heartbeat sweep. An operator typing
         # this verb wants a copy of the store as it is NOW, as the dashboard's
         # "back up now" and the pre-update snapshot do.
-        result = memory_backup.back_up_all_stores(int(keep), force=True, only=path)
+        result = memory_backup.back_up_all_stores(keep, force=True, only=path)
         # With the guard bypassed, ``skipped`` means the store was never opened or its
         # file is empty, so a pass that copied nothing says so.
         print(
@@ -1380,7 +1380,10 @@ def _memory_verb(args: argparse.Namespace) -> None:
                             if isinstance(r.get("tags"), str)
                             else r.get("tags", [])
                         )
-                        print(f"  [{r.get('importance', 0):.1f}] {r['text'][:120]}")
+                        print(
+                            f"  [{r.get('importance', 0):.1f}] "
+                            f"{safe_terminal_line(r['text'][:120])}"
+                        )
                         if tags:
                             print(f"        tags: {', '.join(tags)}")
                 if layer == "all":
@@ -1428,9 +1431,10 @@ def _memory_verb(args: argparse.Namespace) -> None:
                     print(f"⚠️  {len(findings)} suspicious entries:\n")
                     for f in findings:
                         print(
-                            f"  [{f['type']}] {f['key']}{_finding_store_suffix(f)}: {f['warning']}"
+                            f"  [{f['type']}] {safe_terminal_line(f['key'])}"
+                            f"{_finding_store_suffix(f)}: {f['warning']}"
                         )
-                        print(f"    {f['value'][:120]}\n")
+                        print(f"    {safe_terminal_line(f['value'][:120])}\n")
                 else:
                     print("✅ No suspicious content in memory.")
 
@@ -1537,7 +1541,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
                     for row in rows:
                         winner = row["superseded_by"] or "a fact change (key not recorded)"
                         print(f"  {row['id']}  superseded by {winner}")
-                        print(f"    {row['text'][:120]}")
+                        print(f"    {safe_terminal_line(row['text'][:120])}")
 
             elif action == "forget":
                 _memory_forget(store, args)
