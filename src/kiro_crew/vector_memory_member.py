@@ -596,8 +596,9 @@ def apply_consolidation(
 
     if self.algorithm_version != "v2" or not source_id:
         raise ValueError("Consolidation requires a member database and stable source id")
-    if type(source_total) is not int or source_total < len(messages):
-        raise ValueError("Consolidation source total cannot precede its message count")
+    # A marker position: below the message count while the rows come from the archive.
+    if type(source_total) is not int:
+        raise ValueError("Consolidation source total must be a row position")
     result = read_delete_flags(result, vm.logger)
     source_count = len(messages)
     source_digest = consolidation_source_digest(messages)

@@ -24,7 +24,7 @@ def log(tmp_path: Path) -> ConversationLog:
     return log
 
 
-@pytest.mark.parametrize("stored", [-2, "3", 3.0, None, "x", True], ids=repr)
+@pytest.mark.parametrize("stored", ["3", 3.0, None, "x", True], ids=repr)
 def test_an_unusable_offset_reads_the_whole_transcript_or_its_integer(
     log: ConversationLog, stored: object
 ) -> None:
@@ -38,11 +38,16 @@ def test_an_unusable_offset_reads_the_whole_transcript_or_its_integer(
     assert len(log.snapshot_for_consolidation("k")[0]) == 5 - expected
 
 
-def test_a_negative_offset_reads_as_zero(log: ConversationLog) -> None:
+def test_a_negative_offset_with_no_archive_reads_the_whole_transcript(
+    log: ConversationLog,
+) -> None:
+    """Below 0 counts archived rows; with none there, it is saved as 0."""
     log.update_metadata("k", {"last_consolidated": -2})
-    assert log.consolidated_offset("k") == 0
-    assert log.unconsolidated_count("k") == 5
     assert len(log.snapshot_for_consolidation("k")[0]) == 5
+    assert log.get_metadata("k")["last_consolidated"] == 0
+    assert log.unconsolidated_count("k") == 5
+    rows, total = log.get_unconsolidated("k")
+    assert (len(rows), total) == (5, 5)
 
 
 def test_a_valid_offset_is_unchanged(log: ConversationLog) -> None:

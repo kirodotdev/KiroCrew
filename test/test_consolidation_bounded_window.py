@@ -178,4 +178,7 @@ async def test_a_change_while_the_model_runs_still_discards_the_result(tmp_path,
     assert outcome is _CONSOLIDATION_STALE
     c._memory.append_history.assert_not_called()
     marker = int(log.get_metadata(KEY).get("last_consolidated", 0))
-    assert marker == (2 if mutation == "marker_moved" else 0)
+    if mutation == "user_append":
+        assert marker < 0  # the append rotated: the unread rows that left are counted
+    else:
+        assert marker == (2 if mutation == "marker_moved" else 0)

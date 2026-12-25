@@ -1175,11 +1175,9 @@ side is the irreversible false positive, which nothing undoes.
   `read_messages_chained` does not stitch them back; `read_messages_chained_full`
   does, and slot detail pages into them by row offset (`history_archive_rows.py`).
   A save rotates only the rows ahead of its open window, at least 200 of them,
-  and only rows memory consolidation has read (`last_consolidated`; a chat whose
-  `memory_mode` is never consolidated has no such limit). While that limit holds
-  rows back, it waits until a quarter of the rows ahead of the window are read,
-  because each rotation rewrites the rows that stay. It lowers the marker by
-  the rows that left. A save of a caller's own snapshot (a rewind, an edit) does
+  whether or not memory consolidation has read them. Every rotation, a save's or
+  an append's, lowers `last_consolidated` by the rows that left; see
+  **Consolidation reads the archive** below. A save of a caller's own snapshot (a rewind, an edit) does
   not rotate; the next ordinary save does. Nor does a save that a turn or a
   request awaits (`save_slot_off_loop`), the shutdown save, or one while the slot's turn runs, since
   moving a long chat's prefix holds the transcript lock for seconds: it marks the
@@ -3019,12 +3017,29 @@ no longer destroy older turns.
   by `dashboard.chat_entry_cache_max_entries` / `chat_entry_cache_max_bytes`
   (re-read after a config write) and a per-entry ceiling; a window longer than
   the entry bound, or whose content alone exceeds the byte bound, skips the memo.
-- **Consolidation offset & rotation generation**: `last_consolidated` is an
-  absolute message index. The readers that slice or count by it
+- **Consolidation reads the archive**: a `last_consolidated` below 0 counts unread
+  rows that a rotation moved out of the live file. `snapshot_for_consolidation`
+  reads them, oldest first, from the newest `rotate` segments
+  (`history_archive_tail.newest_archived`, one row at a time through the page
+  reader's offset index) before the live rows, giving them negative indexes.
+  Each rotation writes `archived_through`, the newest segment whose rows left the
+  file, in the same write as the live rows. A newer segment is from a rotation
+  killed before that write and is not read; `archive_skip` names such a segment
+  once a later rotation has passed it. Channel
+  migration keeps a dashboard copy whose marker is below 0, since it does not carry
+  the copy's archive over. When a rotation reuses such a segment and some of its rows
+  stay live, the marker moves back past them, so they are read twice and none is
+  skipped. A segment that cannot be read backs
+  consolidation off without charging an attempt. Row counts are then `total - marker` with no
+  other change. When the segments hold fewer rows (expired, deleted), the snapshot
+  raises the marker to what is there and saves it. A reset of the marker (a
+  generation that moved during a pass) never raises a negative marker to 0.
+- **Consolidation offset & rotation generation**: `last_consolidated` is a
+  message index counted from the first live row. The readers that slice or count by it
   (`consolidated_offset`, `unconsolidated_count`, `get_unconsolidated`,
   `snapshot_for_consolidation`) read it through one helper that answers 0 for a
-  value `int()` cannot read or a negative one, since a negative slice start would
-  skip the head of the transcript. When the snapshot repairs the marker that way it
+  value `int()` cannot read. `get_unconsolidated`, which reads the live file only,
+  never slices from below 0. When the snapshot repairs the marker it
   also returns a sub-offset of 0, because the stored sub-offset is a position in
   the row at the old marker. That pair has one reader, `_live_position`, which
   the snapshot slices by and the retry-span check (`_attempts_describe_current_span`)
@@ -3042,7 +3057,7 @@ no longer destroy older turns.
   save (regenerate, rewind, fork) and a channel transcript merge; absent
   field == 0 for legacy files: the consolidator snapshots it alongside the offset
   (`rotation_generation()`) and `mark_consolidated(key, total, generation=…)`
-  resets `last_consolidated` to 0 whenever the generation changed — **regardless
+  resets `last_consolidated` to 0 (a negative one stays) whenever the generation changed — **regardless
   of how many messages the rotation retained**. This closes the gap a pure
   `offset > msg_count` heuristic misses (a rotation retaining ≥ the offset leaves
   `offset ≤ msg_count` true yet still shifted every index, silently marking

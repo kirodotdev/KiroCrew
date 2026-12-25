@@ -336,7 +336,8 @@ def _invalidate_consolidation_offset(
         meta["rotation_generation"] = gen + 1
 
     offset = meta.get("last_consolidated") or 0
-    if not isinstance(offset, int):
+    # Below 0 counts unread archived rows, which a merge of live rows leaves alone.
+    if not isinstance(offset, int) or offset < 0:
         offset = 0
 
     # Whether the first ``offset`` messages are unchanged by the merge. A pure
@@ -476,7 +477,10 @@ def _migrate_one(
 
         # Only now, with every message durable in the channel transcript, is the
         # orphan expendable -- and only when the caller says it may go.
-        if not remove:
+        # A marker below 0 counts unread rows in the copy's archive, which this
+        # merge does not carry over: the copy stays until consolidation reads them.
+        marker = orphan_meta.get("last_consolidated")
+        if not remove or (type(marker) is int and marker < 0):
             logger.info(
                 "channel transcript migration: merged %s into %s; the copy stays for a "
                 "later pass to remove",

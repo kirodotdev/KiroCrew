@@ -142,4 +142,4 @@ def test_a_non_integer_rotation_generation_still_rotates(log: ConversationLog) -
 
     rotated = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
     assert rotated["rotation_generation"] == 1
-    assert rotated["last_consolidated"] == 0
+    assert rotated["last_consolidated"] < 0

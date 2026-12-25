@@ -237,12 +237,13 @@ class TestConversationLog:
         for i in range(rows):
             log.append("t1", "user", f"{content} msg {i}")
         log.mark_consolidated("t1", 200)
+        head = log.snapshot_for_consolidation("t1")[0][0]
         # Add more to trigger rotation again
         for i in range(100):
             log.append("t1", "user", f"{content} more {i}")
-        # After rotation, last_consolidated should be reset to 0
-        meta = log._read_metadata("t1")
-        assert meta.get("last_consolidated") == 0
+        # The marker moved down with the rows, so the same row is still next.
+        assert log._read_metadata("t1")["last_consolidated"] < 200
+        assert log.snapshot_for_consolidation("t1")[0][0] == head
 
     def test_corrupted_json_lines_skipped(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
@@ -730,7 +731,10 @@ class TestCanonicalKey:
         assert ConversationLog._canonical_key("dashboard_chat-1-100") == "dashboard_chat-1-100"
 
     def test_double_prefix_collapsed(self):
-        assert ConversationLog._canonical_key("dashboard_dashboard_chat-1-100") == "dashboard_chat-1-100"
+        assert (
+            ConversationLog._canonical_key("dashboard_dashboard_chat-1-100")
+            == "dashboard_chat-1-100"
+        )
 
     def test_triple_prefix_collapsed(self):
         assert ConversationLog._canonical_key("dashboard_dashboard_dashboard_x") == "dashboard_x"

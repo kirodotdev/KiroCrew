@@ -49,7 +49,8 @@ def test_a_rotation_of_a_headerless_file_advances_its_generation(tmp_path, monke
     log.append(key, "assistant", "a channel reply " * 20)
     first = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
     assert first["_type"] == "metadata"
-    assert (first["rotation_generation"], first["last_consolidated"]) == (1, 0)
+    # The rows that left, all unread.
+    assert (first["rotation_generation"], first["last_consolidated"]) == (1, -101)
     assert log.rotation_generation(key) == 1
     assert len(log.read_messages(key)) == 200
 

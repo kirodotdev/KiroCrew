@@ -27,6 +27,7 @@ from kiro_crew.consolidation_marker_keys import (
     _CONSOLIDATION_SUBOFFSET_META_KEYS,
     AttemptedSpan,
 )
+from kiro_crew.history_archive_tail import newest_archived
 from kiro_crew.history_files import transcript_lock_stems
 from kiro_crew.history_rewrite import rewrite_metadata_line
 from kiro_crew.history_schema import metadata_now_iso
@@ -116,8 +117,20 @@ def snapshot_for_consolidation(
         meta = self._read_metadata(key)
         generation = int(meta.get("rotation_generation", 0) or 0)
         offset, sub_offset = _live_position(meta, generation)
-        if plan is not None or recheck is not None:
-            return _bounded_snapshot(self, key, offset, generation, sub_offset, plan, recheck)
+        archived = None
+        if offset < 0:
+            found, archived = newest_archived(self, key, -offset, meta)
+            if found < -offset:
+                # Some are gone for good (expired, cut). Saved, so the marker and the
+                # rows agree for the sub-offset and the next count.
+                offset, sub_offset = -found, 0
+                self._update_metadata_locked(
+                    key, {"last_consolidated": offset, "consolidation_sub_offset": 0}
+                )
+        if plan is not None or recheck is not None or offset < 0:
+            return _bounded_snapshot(
+                self, key, offset, generation, sub_offset, plan, recheck, archived
+            )
         # Only the rows after the marker are decoded: a long transcript with a
         # short unconsolidated tail is not parsed whole for it.
         tail = self._read_projection.read_rows_from(key, offset)
@@ -128,11 +141,13 @@ def snapshot_for_consolidation(
         return list(messages[offset:]), len(messages), generation, sub_offset
 
 
-def _bounded_snapshot(log, key, offset, generation, sub_offset, plan, recheck):
+def _bounded_snapshot(log, key, offset, generation, sub_offset, plan, recheck, archived):
     """The *plan* / *recheck* reads of :func:`snapshot_for_consolidation` (lock held)."""
     reads = log._read_projection
 
     def _rows(start_of, enough_of):
+        if offset < 0:
+            return _rows_from_archive(log, key, offset, archived, start_of, enough_of)
         window = reads.read_rows_window(key, lambda total: (start_of(total), enough_of))
         if window is not None:
             return window
@@ -148,27 +163,62 @@ def _bounded_snapshot(log, key, offset, generation, sub_offset, plan, recheck):
         out = ConsolidationRows(rows[:count])
         out.appended = appended
     else:
-        enough_box: list = [None]
-
-        def _start(total: int) -> int:
-            marker = min(offset, total)
-            first, enough_box[0] = plan(marker, total, generation)
-            return max(marker, min(first, total))
-
-        window = reads.read_rows_window(key, lambda total: (_start(total), enough_box[0]))
-        if window is None:
-            messages = log._read_messages(key)
-            total = len(messages)
-            start = _start(total)
-            rows = list(messages[start:])
+        if plan is None:
+            rows, total, start = _rows(lambda _total: offset, None)
         else:
-            rows, total, start = window
+            enough_box: list = [None]
+
+            def _start(total: int) -> int:
+                marker = min(offset, total)
+                first, enough_box[0] = plan(marker, total, generation)
+                return max(marker, min(first, total))
+
+            # ``enough`` is only known once the plan has run, inside the read.
+            def _enough(got: list[dict]) -> bool:
+                return enough_box[0] is not None and enough_box[0](got)
+
+            rows, total, start = _rows(_start, _enough)
         out = ConsolidationRows(rows)
     out.start = start
     out.offset = min(offset, total)
     if recheck is None:
         out.appended = None
     return out, total, generation, sub_offset
+
+
+def _rows_from_archive(
+    log, key, offset, archived, start_of, enough_of
+) -> tuple[list[dict], int, int]:
+    """``(rows, live row count, start)`` for a marker below 0 (lock held).
+
+    Index 0 is the first live row; the *-offset* archived rows before it have negative
+    indexes. *enough_of* stops the read as in ``read_rows_window``.
+    """
+    reads = log._read_projection
+
+    def _live(plan):
+        window = reads.read_rows_window(key, plan)
+        if window is not None:
+            return window
+        messages = log._read_messages(key)
+        first, _enough = plan(len(messages))
+        return list(messages[first:]), len(messages), first
+
+    total = _live(lambda count: (count, None))[1]
+    start = max(offset, min(start_of(total), total))
+    rows: list[dict] = []
+    check = 64  # rows read at the next *enough_of* check; grows with them
+    if start < 0:
+        # ``offset`` is what the archive holds (the snapshot lowered it otherwise).
+        for row in archived(start - offset):
+            rows.append(row)
+            if enough_of is not None and len(rows) == check:
+                if enough_of(rows):
+                    return rows, total, start
+                check += max(64, check // 4)
+    enough = None if enough_of is None else (lambda got: enough_of(rows + got))
+    live = _live(lambda _count: (max(0, start), enough))[0]
+    return rows + live, total, start
 
 
 def _live_position(meta: dict, generation: int) -> tuple[int, int]:
@@ -232,6 +282,10 @@ def mark_consolidated(
             return None
         meta = json.loads(head)
         current_generation = int(meta.get("rotation_generation", 0) or 0)
+        # A reset rereads the live rows. It keeps a marker below 0, or the unread
+        # archived rows it counts would be dropped.
+        reset = min(0, _consolidated_offset_of(meta))
+        applied = False
         if generation is not None and current_generation != generation:
             # Content changed since the snapshot (rotation or rewrite). The
             # count check below misses both when ``offset <= msg_count``.
@@ -244,7 +298,7 @@ def mark_consolidated(
                 current_generation,
                 key,
             )
-            safe_offset = 0
+            safe_offset = reset
         elif offset > (msg_count := rows()):
             # Reconciles the caller's absolute *offset* against the messages
             # actually present now: every non-blank line after line 0.
@@ -259,16 +313,16 @@ def mark_consolidated(
                 msg_count,
                 key,
             )
-            safe_offset = 0
+            safe_offset = reset
         else:
-            safe_offset = offset
+            safe_offset, applied = offset, True
         meta["last_consolidated"] = safe_offset
         meta["updated_at"] = metadata_now_iso()
         # A marked span releases its retry accounting in the same locked write,
         # so the next span is not charged for its failures. Only when the
         # offset was APPLIED: the abandon-at-cap path also calls this, and
         # clearing on a reset would hand a capped span a fresh budget.
-        if safe_offset == offset:
+        if applied:
             for _acct_key in _CONSOLIDATION_META_KEYS:
                 meta.pop(_acct_key, None)
         # The marker moved past the head or was reset, so no partly extracted
@@ -368,7 +422,7 @@ def _prefs_position_of(meta: dict) -> tuple[int, int] | None:
         generation = int(meta["prefs_consolidated_generation"])
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
-    if end < 0 or generation < 0:
+    if generation < 0:
         return None
     return end, generation
 
@@ -433,25 +487,22 @@ def consolidated_offset(self: ConversationLog, key: str) -> int:
 
 
 def _consolidated_offset_of(meta: dict) -> int:
-    """``last_consolidated`` as a row count: 0 when unreadable or negative."""
+    """``last_consolidated``: 0 when unreadable, below 0 for unread archived rows."""
     return _read_consolidated_offset(meta)[0]
 
 
 def _read_consolidated_offset(meta: dict) -> tuple[int, bool]:
-    """``(row count, repaired)`` for ``last_consolidated``.
+    """``(marker, repaired)`` for ``last_consolidated``.
 
-    The value is caller-supplied JSON. A negative one used as a slice start would
-    count from the END of the transcript and skip the rows before it, and a
-    non-integer one would raise in the slice or the subtraction, so both read as
-    0 with ``repaired`` true.
+    The marker counts from the first live row; below 0 it counts unread rows in the
+    archive (a rotation moved them there). The value is caller-supplied JSON, so a
+    non-integer one reads as 0 with ``repaired`` true. A negative one the archive does
+    not back is raised to what it holds by the snapshot, never used as a slice start.
     """
     try:
-        value = int(meta.get("last_consolidated", 0) or 0)
+        return int(meta.get("last_consolidated", 0) or 0), False
     except (TypeError, ValueError, OverflowError):
         return 0, True
-    if value < 0:
-        return 0, True
-    return value, False
 
 
 def consolidation_retry_state(
@@ -567,7 +618,9 @@ def _attempts_describe_current_span(
     if message_count is not None and "consolidation_attempts_count" in meta:
         try:
             attempted = int(meta.get("consolidation_attempts_count", 0) or 0)
-            prompted = int(meta.get("consolidation_attempts_prompted", attempted) or attempted)
+            # 0 is a real position: a pass that stopped where the archived rows end.
+            stored = meta.get("consolidation_attempts_prompted")
+            prompted = attempted if stored is None else int(stored)
         except (TypeError, ValueError, OverflowError):
             return True
         if prompted >= attempted and message_count > attempted:
@@ -593,9 +646,9 @@ def _current_span_fields(self: ConversationLog, span: AttemptedSpan) -> dict:
     sub_bounded = 1 if span.sub_prompted > sub_offset else 0
     return {
         "consolidation_attempts_generation": span.generation,
-        "consolidation_attempts_offset": max(0, span.offset),
+        "consolidation_attempts_offset": span.offset,
         "consolidation_attempts_count": max(0, span.total),
-        "consolidation_attempts_prompted": max(0, span.prompted),
+        "consolidation_attempts_prompted": span.prompted,
         "consolidation_attempts_sub_offset": sub_offset,
         "consolidation_attempts_sub_bounded": sub_bounded,
     }

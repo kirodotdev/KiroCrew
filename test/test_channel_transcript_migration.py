@@ -227,6 +227,16 @@ class TestMigrateChannelTranscripts:
         assert not orphan.exists()
         assert channel.read_text(encoding="utf-8") == merged
 
+    def test_a_copy_with_unread_archived_rows_is_kept(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        channel = tmp_path / f"{CHANNEL_STEM}.jsonl"
+        orphan = tmp_path / f"{ORPHAN_STEM}.jsonl"
+        _write(channel, {"agent": "kirocrew"}, [_msg("user", "channel", "2026-08-01T10:00:00")])
+        _write(orphan, {"last_consolidated": -3}, [_msg("user", "tab", "2026-08-01T11:00:00")])
+
+        assert migrate_channel_transcripts(log) == 0
+        assert orphan.exists()
+
     def test_dashboard_born_lookalike_is_left_alone(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
         # A real dashboard session, plus a channel transcript whose name is NOT

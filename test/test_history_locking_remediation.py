@@ -874,15 +874,16 @@ class TestConsolidationOffsetAfterRotation:
         # the case the count heuristic misses.
         assert retained >= total_at_snapshot
         assert log.rotation_generation("k") > generation_at_snapshot
-        # last_consolidated is 0 after the rotation itself…
-        assert log.get_metadata("k")["last_consolidated"] == 0
+        # The rows the rotation moved out unread are counted below 0…
+        unread = retained - 300
+        assert log.get_metadata("k")["last_consolidated"] == unread
 
         # …the consolidator now writes back its stale pre-rotation offset with
         # the generation it snapshotted. The generation mismatch must force a
         # reset instead of applying the shifted index.
         log.mark_consolidated("k", total_at_snapshot, generation=generation_at_snapshot)
-        assert log.get_metadata("k")["last_consolidated"] == 0
-        assert log.unconsolidated_count("k") == retained
+        assert log.get_metadata("k")["last_consolidated"] == unread
+        assert log.unconsolidated_count("k") == 300
 
     def test_offset_stored_when_generation_matches(self, tmp_path: Path) -> None:
         """No rotation between snapshot and write (generation unchanged): the
