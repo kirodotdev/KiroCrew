@@ -273,7 +273,7 @@ def ensure_dev_dist_symlink() -> Optional[Path]:
     # The universal macOS app ships its bundle once, beside both backends.
     shared = served_dist.shared_dist_dir(kiro_crew_pkg_dir)
     if shared is not None:
-        return shared
+        return shared if _has_index(shared) else None
     tree_dist = kiro_crew_pkg_dir / "static" / "dist"
     repo_root = _repo_root(kiro_crew_pkg_dir)
 

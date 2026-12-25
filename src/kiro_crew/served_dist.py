@@ -7,39 +7,38 @@ stages it once, as plain files, at ``Resources/backend-dist/dashboard-dist`` and
 leaves ``static/dist`` out of both backends. It saves one copy of the bundle in
 the update zip, which must stay under 1 GiB (``docs/build/desktop-app.md``).
 
-The shared copy is used only when the package is the desktop bundle's own (its
-path runs through ``backend-dist``) and has no ``static/dist`` of its own, so a
-source checkout, a wheel and every single-arch app resolve exactly as before.
-The directory is found beside the backend tree, so a backend the desktop shell
-starts and one started from a terminal (the ``~/.local/bin/kirocrew`` shim) find
-the same copy.
+The choice is lexical and never touches the disk, because it runs while the
+gateway imports, before it serves anything: a package inside one of the universal
+app's two backend trees (``backend-dist/kirocrew-backend-arm64`` or ``-x64``, the
+names only a universal build uses) serves ``backend-dist/dashboard-dist``. Every
+other install, a source checkout, a wheel and a single-arch app's one
+``backend-dist/kirocrew-backend``, serves its package's ``static/dist`` as before.
+A backend the desktop shell starts and one started from a terminal (the
+``~/.local/bin/kirocrew`` shim) resolve the same copy.
 """
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
-#: The packaging layer's directory name for the shared bundle (build-desktop.sh,
-#: ``stage_dashboard_dist``) and for the bundled-runtime root, which must match
-#: ``platform_compat_runtime.BUNDLED_BACKEND_DIST_DIRNAME`` (a test pins both).
+#: The packaging layer's names (``packaging/build-desktop.sh``): the shared bundle,
+#: the bundled-runtime root, which must match
+#: ``platform_compat_runtime.BUNDLED_BACKEND_DIST_DIRNAME``, and the two backend
+#: trees only a universal build stages (tests pin all three to the script).
 SHARED_DIST_DIRNAME = "dashboard-dist"
 BACKEND_DIST_DIRNAME = "backend-dist"
+UNIVERSAL_BACKEND_DIRNAMES = frozenset({"kirocrew-backend-arm64", "kirocrew-backend-x64"})
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 
 
 def shared_dist_dir(package_dir: Path = _PACKAGE_DIR) -> Path | None:
     """The universal macOS app's shared dashboard bundle, or ``None`` on any other install."""
-    # lexists: a source checkout's dev link counts even while its target is unbuilt.
-    if os.path.lexists(package_dir / "static" / "dist"):
-        return None
     parts = package_dir.parts
-    if BACKEND_DIST_DIRNAME not in parts:
-        return None
-    root = Path(*parts[: len(parts) - parts[::-1].index(BACKEND_DIST_DIRNAME)])
-    shared = root / SHARED_DIST_DIRNAME
-    return shared if (shared / "index.html").is_file() else None
+    for i in range(len(parts) - 1):
+        if parts[i] == BACKEND_DIST_DIRNAME and parts[i + 1] in UNIVERSAL_BACKEND_DIRNAMES:
+            return Path(*parts[: i + 1]) / SHARED_DIST_DIRNAME
+    return None
 
 
 def dist_dir(package_dir: Path = _PACKAGE_DIR) -> Path:

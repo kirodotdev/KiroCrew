@@ -16,87 +16,61 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import platform_compat_runtime, sandbox_tiers, served_dist
-from kiro_crew.testing.links import make_dir_link
 
 SCRIPT = Path(__file__).parent.parent / "packaging" / "build-desktop.sh"
 
 
-def _backend_package(root: Path, *, with_static: bool) -> Path:
-    """A ``kiro_crew`` package inside a universal app's arm64 backend under *root*."""
-    pkg = (
-        root
-        / "backend-dist"
-        / "kirocrew-backend-arm64"
-        / "lib"
-        / "python3.12"
-        / "site-packages"
-        / "kiro_crew"
-    )
+def _backend_package(root: Path, backend: str = "kirocrew-backend-arm64") -> Path:
+    """A ``kiro_crew`` package inside the app backend tree *backend* under *root*."""
+    pkg = root / "backend-dist" / backend / "lib" / "python3.12" / "site-packages" / "kiro_crew"
     pkg.mkdir(parents=True)
-    if with_static:
-        (pkg / "static" / "dist").mkdir(parents=True)
-        (pkg / "static" / "dist" / "index.html").write_text("own", encoding="utf-8")
     return pkg
 
 
-def _shared(root: Path) -> Path:
-    shared = root / "backend-dist" / "dashboard-dist"
-    (shared / "vendor").mkdir(parents=True)
-    (shared / "index.html").write_text("shared", encoding="utf-8")
-    (shared / "vendor" / "tailwindcss-browser.js").write_text("tw", encoding="utf-8")
-    return shared
-
-
 def test_a_source_checkout_or_wheel_serves_its_own_static_dist(tmp_path: Path) -> None:
-    pkg = tmp_path / "src" / "kiro_crew"
-    pkg.mkdir(parents=True)
-    (tmp_path / "dashboard-dist").mkdir()
-    (tmp_path / "dashboard-dist" / "index.html").write_text("x", encoding="utf-8")
-    assert served_dist.shared_dist_dir(pkg) is None
-    assert served_dist.dist_dir(pkg) == pkg / "static" / "dist"
+    for pkg in (
+        tmp_path / "src" / "kiro_crew",
+        tmp_path / "venv" / "lib" / "python3.12" / "site-packages" / "kiro_crew",
+    ):
+        assert served_dist.shared_dist_dir(pkg) is None
+        assert served_dist.dist_dir(pkg) == pkg / "static" / "dist"
 
 
 def test_a_single_arch_backend_keeps_its_own_bundle(tmp_path: Path) -> None:
-    pkg = _backend_package(tmp_path, with_static=True)
-    _shared(tmp_path)
+    pkg = _backend_package(tmp_path, "kirocrew-backend")
     assert served_dist.dist_dir(pkg) == pkg / "static" / "dist"
 
 
-def test_a_universal_backend_serves_the_one_shared_bundle(tmp_path: Path) -> None:
-    pkg = _backend_package(tmp_path, with_static=False)
-    shared = _shared(tmp_path)
-    assert served_dist.dist_dir(pkg) == shared
+@pytest.mark.parametrize("backend", ["kirocrew-backend-arm64", "kirocrew-backend-x64"])
+def test_both_universal_backends_serve_the_one_shared_bundle(tmp_path: Path, backend: str) -> None:
+    pkg = _backend_package(tmp_path, backend)
+    assert served_dist.dist_dir(pkg) == tmp_path / "backend-dist" / "dashboard-dist"
 
 
-def test_a_universal_backend_without_the_shared_bundle_keeps_its_package_path(
-    tmp_path: Path,
-) -> None:
-    pkg = _backend_package(tmp_path, with_static=False)
-    assert served_dist.dist_dir(pkg) == pkg / "static" / "dist"
+def test_the_choice_reads_nothing_from_disk(tmp_path: Path) -> None:
+    """It runs at gateway import, so it is lexical: no path here exists."""
+    pkg = tmp_path / "absent" / "backend-dist" / "kirocrew-backend-x64" / "kiro_crew"
+    assert served_dist.dist_dir(pkg) == tmp_path / "absent" / "backend-dist" / "dashboard-dist"
+    assert not (tmp_path / "absent").exists()
 
 
-def test_a_dangling_dev_link_still_counts_as_the_packages_own(tmp_path: Path) -> None:
-    pkg = _backend_package(tmp_path, with_static=False)
-    _shared(tmp_path)
-    target = tmp_path / "not-built"
-    target.mkdir()
-    (pkg / "static").mkdir()
-    make_dir_link(pkg / "static" / "dist", target)
-    target.rmdir()
-    assert served_dist.dist_dir(pkg) == pkg / "static" / "dist"
-
-
-def test_the_runtime_root_name_matches_platform_compat() -> None:
+def test_the_layout_names_match_the_build_script_and_platform_compat() -> None:
+    text = SCRIPT.read_text(encoding="utf-8")
     assert served_dist.BACKEND_DIST_DIRNAME == platform_compat_runtime.BUNDLED_BACKEND_DIST_DIRNAME
+    for backend in served_dist.UNIVERSAL_BACKEND_DIRNAMES:
+        assert (
+            f'build_backend "$PBS_{"ARM64" if backend.endswith("arm64") else "X64"}" "$ELECTRON_DIR/backend-dist/{backend}"'
+            in text
+        )
+    assert f'"$ELECTRON_DIR/backend-dist/{served_dist.SHARED_DIST_DIRNAME}"' in text
 
 
-def test_the_shared_bundle_is_sealed_like_the_package(tmp_path: Path) -> None:
-    pkg = _backend_package(tmp_path, with_static=False)
-    shared = _shared(tmp_path)
-    targets = sandbox_tiers._shared_dashboard_dist_targets_cached.__wrapped__(str(pkg))
-    assert os.path.normpath(str(shared)) in targets
-    own = _backend_package(tmp_path / "single", with_static=True)
-    assert sandbox_tiers._shared_dashboard_dist_targets_cached.__wrapped__(str(own)) == ()
+def test_the_shared_bundle_is_sealed_with_the_package(tmp_path: Path) -> None:
+    pkg = _backend_package(tmp_path)
+    shared = os.path.normpath(str(tmp_path / "backend-dist" / "dashboard-dist"))
+    assert sandbox_tiers.install_root_targets_for(str(pkg)) == [os.path.normpath(str(pkg)), shared]
+    own = _backend_package(tmp_path / "single", "kirocrew-backend")
+    assert sandbox_tiers.install_root_targets_for(str(own)) == [os.path.normpath(str(own))]
 
 
 def _function(name: str) -> str:
