@@ -695,9 +695,12 @@ def _holds_text(path: str, fd: int | None, size: int, expected: str) -> bool:
     a read, and the read stops one byte past the longest match, so a file
     that grows meanwhile is not read whole. *fd* is the open leaf descriptor
     (left at its end; afterwards it serves metadata only); ``None`` reads by
-    name.
+    name. Text with a lone surrogate has no UTF-8 form, so no file holds it.
     """
-    want = expected.encode("utf-8", errors="surrogatepass")
+    try:
+        want = expected.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
     bom = b"\xef\xbb\xbf"
     if size not in (len(want), len(want) + len(bom)):
         return False

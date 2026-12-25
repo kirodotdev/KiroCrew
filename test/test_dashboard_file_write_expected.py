@@ -53,8 +53,10 @@ async def _save(f, on_disk: bytes, **extra) -> int:
         # An older client, or an explicit overwrite, sends no baseline.
         (b"agent wrote this", {}, 200),
         (OPENED.encode(), {"expected": 3}, 400),
-        # A lone surrogate encodes to bytes no UTF-8 file holds; an empty file.
+        # A lone surrogate has no UTF-8 form, even against its surrogatepass bytes.
         (OPENED.encode(), {"expected": "\ud800"}, 409),
+        (b"\xed\xa0\x80", {"expected": "\ud800"}, 409),
+        # An empty file.
         (b"", {"expected": ""}, 200),
     ],
 )
