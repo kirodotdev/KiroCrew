@@ -1480,8 +1480,14 @@ async def maybe_refresh(state: DashboardState, cache: TipsCache) -> None:
 async def api_tips_next(request: web.Request) -> web.Response:
     """GET /api/tips/next — return the next tip + glow flag.
 
-    Returns JSON: {"tip": <tip-or-null>, "glow": <bool>}
+    Returns JSON: {"tip": <tip-or-null>, "glow": <bool>}, plus
+    "doc_link_urls": true whenever a tip is served.
     - glow=true ONLY when cadence gate is open AND eligible tip exists.
+    - doc_link_urls=true says this gateway serves an http(s) doc_link only
+      from a hand-authored pool (generated tips have theirs cleared), so the
+      dashboard may render it as a URL. Without it (an older gateway, during
+      an update that stages the new dashboard first) the dashboard resolves
+      doc_link as a docs filename only.
     - 204 only for flag-off / optout.
 
     Offered-tip persistence: once a tip is selected, it is persisted as state["offered"]
@@ -1558,7 +1564,7 @@ async def api_tips_next(request: web.Request) -> web.Response:
             replay = _offer_to_replay(cache, st.offered, cfg.dashboard.tips_generated is True)
             if replay is not None and offered_id and _is_eligible(replay, st, now, snooze_hours):
                 offered_tip = _redact_tips([replay])[0]
-                return web.json_response({"tip": offered_tip, "glow": True})
+                return web.json_response({"tip": offered_tip, "glow": True, "doc_link_urls": True})
             # Offered tip became ineligible (dismissed/snoozed externally) — clear it
             st.offered = None
             await loop.run_in_executor(None, _save_state, st)
@@ -1675,7 +1681,7 @@ async def api_tips_next(request: web.Request) -> web.Response:
             await loop.run_in_executor(None, _save_state, st)
             record_context_pick(cache, tip_id, signals is not None, match)
 
-    return web.json_response({"tip": tip, "glow": True})
+    return web.json_response({"tip": tip, "glow": True, "doc_link_urls": True})
 
 
 async def api_tips_status(request: web.Request) -> web.Response:
