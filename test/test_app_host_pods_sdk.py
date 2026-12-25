@@ -901,6 +901,23 @@ def test_a_removal_while_an_open_runs_leaves_no_forward_open(
     assert hp._forwards(state) == {}
 
 
+def test_an_open_after_a_removal_that_left_the_host_live_works(
+    granted, rows, host, forwards, state, monkeypatch
+) -> None:
+    """A removal that closed the forwards and then failed keeps the host live: a later
+    open of its pod is not refused for that removal."""
+    job = _host_job(state, pods=(POD,))
+    monkeypatch.setattr(pods_sdk, "host_owner_refusal", _owner)
+    sdk = _sdk(state)
+
+    async def flow() -> None:
+        await hp.close_job_forwards(state, job.id)
+        await sdk.pod_open(job.id, POD, request={"owner": True})
+
+    _run(flow())
+    assert len(forwards["open"]) == 1 and len(hp._forwards(state)) == 1
+
+
 @pytest.mark.parametrize("same_pod", [False, True])
 def test_overlapping_opens_reserve_the_slot_and_pod_before_io(
     granted, rows, host, forwards, state, monkeypatch, same_pod

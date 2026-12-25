@@ -977,11 +977,15 @@ async def close_forward(
     return True
 
 
-def _removing(state: Any) -> set[str]:
-    """Host ids whose forwards a removal closed: an open of one still running publishes none."""
+def _removing(state: Any) -> dict[str, float]:
+    """When a removal last closed each host's forwards (``time.monotonic``).
+
+    An open that began before that time publishes no forward. A removal that then fails
+    leaves the host live, and an open that begins after it works again.
+    """
     hosts = getattr(state, "app_host_pod_removing", None)
     if hosts is None:
-        hosts = state.app_host_pod_removing = set()
+        hosts = state.app_host_pod_removing = {}
     return hosts
 
 
@@ -991,7 +995,7 @@ async def close_job_forwards(state: Any, job_id: str) -> None:
     The host is marked first, with no ``await`` before it: an open still running then
     sees the mark where it would publish its forward (:func:`_open`) and closes it.
     """
-    _removing(state).add(job_id)
+    _removing(state)[job_id] = time.monotonic()
     for app, jid, name in [key for key in _forwards(state) if key[1] == job_id]:
         await close_forward(state, app, jid, name)
 
@@ -1071,6 +1075,7 @@ async def _open(state: Any, key: tuple[str, str, str], lane: Any, row: hs._Row) 
     from kiro_crew.dashboard.urls import pod_link_origin
 
     app, jid, pod_name = key
+    began = time.monotonic()
     where = await _verb(lane, "url", pod_name, row=row)
     port = where.get("port")
     if where.get("status") != "up" or not isinstance(port, int) or not 0 < port < 65536:
@@ -1090,7 +1095,7 @@ async def _open(state: Any, key: tuple[str, str, str], lane: Any, row: hs._Row) 
     except BaseException:
         await asyncio.to_thread(_kill, forward)
         raise
-    if jid in _removing(state):
+    if _removing(state).get(jid, float("-inf")) >= began:
         # The host's removal closed its forwards while this one opened. The check and the
         # publication below share one step of the loop, so either the removal finds this
         # forward in the table or this open sees the mark.
