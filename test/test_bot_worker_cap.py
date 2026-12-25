@@ -556,12 +556,13 @@ def test_two_overlapping_restart_scans_send_the_rows_once(crewmate, monkeypatch)
 
     from kiro_crew.dashboard import state as state_facade
     from kiro_crew.dashboard.state import count_restored_workers
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
     state, caller, _execution = crewmate
     restored = state.get_or_create_slot("chat-restored-twice", agent="kirocrew")
     restored._created_by = caller.key
     restored.memory_store = caller.memory_store
-    both_reading = threading.Barrier(2, timeout=30)
+    both_reading = threading.Barrier(2, timeout=FALLBACK_TIMEOUT_SECS)
 
     def read_once_both_scans_selected_the_slot(_key):
         both_reading.wait()

@@ -16,7 +16,7 @@ from teammate_caller import TEAMMATE_SUBJECT, enable_teammates
 
 from kiro_crew.dashboard import answering_mode, deny_override
 from kiro_crew.shared_crew import ssm_invites
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 WHO = (TEAMMATE_SUBJECT,)
 _INVITE = TEAMMATE_SUBJECT.partition(":")[2]
@@ -79,7 +79,7 @@ async def test_stop_all_ends_a_sub_agent_a_teammates_turn_started(tmp_path, revo
             # The spawn the teammate's turn asked for: it follows the chat's mode for them.
             with deny_override.spawn_mode(state, True, WHO):
                 run = mgr.spawn("the teammate's work", parent_session_key=parent)
-            await asyncio.wait_for(parked.wait(), timeout=30)
+            await asyncio.wait_for(parked.wait(), timeout=FALLBACK_TIMEOUT_SECS)
             assert run.id in mgr._tasks and run._spawn_senders == WHO
             assert answering_mode.run_follows(run) is True
             if revoked:
