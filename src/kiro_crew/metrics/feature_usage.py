@@ -383,14 +383,14 @@ def personal_ids_wanted() -> bool:
 def personal_app_ids_known() -> bool:
     """Whether :func:`app_public_id` names each personal app as it will: a recorder build
     said whether they are named, and they are off, or a read of the install records
-    succeeded since they were turned on. A failed
-    read leaves it unknown, so an app with no name yet keeps its files (the inbox cap
-    bounds them) instead of losing them as private."""
+    succeeded since they were turned on. A failed read leaves it unknown, so an app with no
+    name yet keeps its files (the inbox cap bounds them) instead of losing them as private."""
     return _personal_ids_decided and (not _personal_ids_wanted or _personal_app_ids_filled)
 
 
 def app_record_read(app: str) -> bool:
-    """Whether the last scan read *app*'s install record, and its registry's index if any."""
+    """Whether the last scan read *app*'s install record, and its registry's index if any;
+    false too for a personal app whose kept id the last (failed) personal scan did not confirm."""
     return app not in _unread_app_ids
 
 
@@ -438,38 +438,43 @@ def refresh_public_app_ids() -> dict[str, str] | None:
 
     The gateway runs it at boot and after every app lifecycle change
     (``slots_push.refresh_app_state``), and a registry install runs it before it
-    counts the install. Returns the map this call read, so a caller can label from
-    its own scan even when a concurrent refresh swaps in an older one. Never raises;
-    a failed read keeps the last set and returns ``None``.
+    counts the install. Refreshes read and publish one at a time, so an older scan never
+    lands after a newer one. Returns the map this call read, so a caller can label from
+    its own scan even when a later refresh swaps in another. Never raises; a failed read
+    keeps the last set and returns ``None``.
 
     shortcut: only a gateway process fills the set, so a CLI process labels every
     app ``private``; fill it there too once a CLI path records an app metric.
     """
-    global _public_app_ids
-    try:
-        from kiro_crew.apps.store_origin import public_app_ids
-
-        ids = public_app_ids()
-    except Exception:
-        logger.debug("public app ids refresh failed", exc_info=True)
-        return None
-    global _personal_app_ids, _personal_app_ids_filled, _unread_app_ids
+    global _public_app_ids, _personal_app_ids, _personal_app_ids_filled, _unread_app_ids
+    from kiro_crew.apps.store_origin import public_app_ids
     from kiro_crew.metrics import app_consent
 
-    unread = frozenset(getattr(ids, "unread", frozenset()))
-
+    # The scan is read under the lock it is published under: a refresh that read before an
+    # app moved cannot publish after one that saw the move, and count a move back.
     with _personal_app_ids_refresh_lock:
+        try:
+            ids = public_app_ids()
+        except Exception:
+            logger.debug("public app ids refresh failed", exc_info=True)
+            return None
+        unread = frozenset(getattr(ids, "unread", frozenset()))
         personal, personal_unread = _read_personal_app_ids(ids)
         # Published under the app-event epoch lock, so a drain's hold sees one name per app
         # (each app's lines are bound to its name: app_events._app_epoch).
         with app_consent.publishing() as named:
             _public_app_ids = ids
-            _unread_app_ids = unread | personal_unread
             if personal is not None:
                 _personal_app_ids = personal
                 _personal_app_ids_filled = True
-            elif not _personal_ids_wanted and _personal_app_ids:
+            elif _personal_ids_wanted:
+                # The personal scan failed: a kept id may be another install's now (a
+                # reinstall under the same name), so each stays unknown until a scan reads it.
+                # The public names this scan confirmed stay known, so their moves still count.
+                personal_unread = personal_unread | frozenset(_personal_app_ids)
+            elif _personal_app_ids:
                 _personal_app_ids = {}
+            _unread_app_ids = unread | personal_unread
             # A failed read keeps the last ids, read or not: an unread app stays unknown.
             # Each app's known name, so a move (to or from private too) voids only that
             # app's queued lines; an app whose identity is unknown just now has not moved.

@@ -91,9 +91,10 @@ def _reset_app_event_consent_counts():
     """Start and end each test with no app-event consent epoch and no drain retries kept.
 
     ``app_consent`` keeps the epoch, its snapshot and the live recorder's snapshot in
-    memory, and ``app_events._ATTEMPTS`` / ``_GAVE_UP`` / ``_STRAYS`` keep state per inbox. Any
-    provider test that installs a recorder moves them, so a later drain test on the
-    worker would read them. Looked up, not imported, so a test that never touches
+    memory, and ``app_events._ATTEMPTS`` / ``_GAVE_UP`` / ``_STRAYS`` / ``_SHAPES`` keep state
+    per inbox. Any provider test that installs a recorder moves them, and a direct
+    ``drain_app`` test fills ``_SHAPES`` with no pass to prune it, so a later drain test on
+    the worker would read them. Looked up, not imported, so a test that never touches
     telemetry does not load either module.
     """
 
@@ -106,6 +107,7 @@ def _reset_app_event_consent_counts():
             drain._ATTEMPTS.clear()
             drain._GAVE_UP.clear()
             drain._STRAYS.clear()
+            drain._SHAPES.clear()
 
     clear()
     yield

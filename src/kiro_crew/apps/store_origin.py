@@ -111,8 +111,9 @@ def _registry_namespaces() -> dict[str, _NamedRegistry]:
     A key counts only when a pinned build row names a namespace AND the registry is
     served (``_effective_registries``): a name that an operator registry also
     claims is served by neither, so an app recorded from the operator's registry
-    of that name is not named. Empty when the edition declares none or its rows
-    cannot be read: a failure here can only leave an app private, never name one. A named
+    of that name is not named. Empty when the edition declares none. Raises when its
+    rows cannot be read, so the caller holds its registry apps' names unknown: a
+    failure here never names an app, and never makes one private. A named
     registry whose cached index is missing or does not read lists ``None``: its apps'
     names are unknown (:func:`_index_unread`), not private.
     """
@@ -134,6 +135,8 @@ def _registry_namespaces() -> dict[str, _NamedRegistry]:
     except PlatformCompositionError:
         # No composed context in this process: no edition names any registry.
         return {}
+    if rows is empty:  # the fallback itself: the rows did not read, which is not "none"
+        raise LookupError("edition default_registries() unavailable")
     if not rows or isinstance(rows, (str, bytes, dict)) or not hasattr(rows, "__iter__"):
         return {}
     served = {

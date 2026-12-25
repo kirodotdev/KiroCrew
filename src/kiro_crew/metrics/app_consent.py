@@ -237,6 +237,24 @@ def written_moves_held(app: str) -> Optional[int]:
     return _moves.get(app, 0)
 
 
+def named_apps() -> frozenset[str]:
+    """The apps whose last name or move count is kept under the current epoch."""
+    with _lock:
+        return frozenset(_named) | frozenset(_moves)
+
+
+def forget(apps: Iterable[str]) -> bool:
+    """Drop the kept name and move count of each of *apps*: uninstalled, with no queued line
+    left that its old token could count. Whether anything was dropped; then :func:`persist`.
+    Its next install starts at no move, as an app never named does."""
+    changed = False
+    with _lock:
+        for app in apps:
+            changed = _named.pop(app, None) is not None or changed
+            changed = _moves.pop(app, None) is not None or changed
+    return changed
+
+
 def _moves_key() -> tuple:
     return (tuple(sorted(_moves.items())), tuple(sorted(_named.items())))
 

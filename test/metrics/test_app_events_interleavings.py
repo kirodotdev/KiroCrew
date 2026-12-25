@@ -9,7 +9,8 @@ a file another process holds open, a gateway restart (plain, with recording pinn
 on again by the environment, or with consent flipped and back while no gateway ran, and
 rows queued across it, or with the personal-app scan failing for a few refreshes after
 it), a store app's install record unreadable for a few refreshes, the epoch file
-unwritable while a store app's name moves and back (and a restart after it), an app install and an app uninstall (a store app with a public
+unwritable while a store app's name moves and back (and a restart after it), a personal
+app reinstalled while the personal-app scan fails, an app install and an app uninstall (a store app with a public
 name or a personal app), a store app turned to dev mode (private) and back, a flood of
 files past the queue cap, rows with a wide non-ASCII undeclared attribute, a same-consent
 rebuild between two holds of one file, and rows of many shapes. The real drain
@@ -42,7 +43,9 @@ Invariants, checked on every point a recorder takes and at the end of the run:
   keep a row steady.
 * I2b: a store app's row is counted only under the name the app had when it was written;
   a row written while it was private (dev mode) is never counted.
-* I4: after an uninstall, the drain keeps no state for the app (memory stays bounded).
+* I2c: a personal app's row is never counted under another install's personal id.
+* I4: after an uninstall, the drain and the consent epoch keep no state for the app
+  (memory stays bounded).
 * I5: no row is counted twice.
 * I6: after a pass, an app's inbox holds at most the queue cap of published files.
 * I7: one gateway process records at most the series cap of distinct shapes per app.
@@ -130,6 +133,7 @@ OPS = (
     ("uninstall_other", 3),
     ("personal_unreadable", 3),
     ("epoch_unwritable", 3),
+    ("personal_reinstall", 3),
 )
 
 #: A transient read error, by the errno its OS reports. A Windows sharing violation (a
@@ -148,6 +152,8 @@ class _Row:
     faulted: bool = False
     #: A store app's exported name when the row was written; ``None`` while it was private.
     label: str | None = ""
+    #: A personal app's id in its install record when the row was written.
+    pid: str = ""
 
 
 @dataclass
@@ -406,6 +412,9 @@ class _World:
             self.flag("I2", f"row {row.rid} written while personal ids were off was named")
         if row.label != "" and attrs.get("app") != row.label:
             self.flag("I2b", f"row {row.rid} written as {row.label} was counted as {attrs['app']}")
+        named = str(attrs.get("app", ""))
+        if row.pid and named.startswith("personal.") and named != row.pid:
+            self.flag("I2c", f"row {row.rid} of install {row.pid} was counted as {named}")
         shape = tuple(
             sorted((k, v) for k, v in attrs.items() if k not in ("app", "entity_version"))
         )
@@ -522,7 +531,14 @@ class _World:
                 and app not in self.noisy
             )
             self.rows[rid] = _Row(
-                rid, app, self.recording, self.export, self.personal, steady, label=label
+                rid,
+                app,
+                self.recording,
+                self.export,
+                self.personal,
+                steady,
+                label=label,
+                pid=self.personal_ids.get(app, ""),
             )
             attrs: dict[str, str] = {"kind": rid}
             if wide:
@@ -558,9 +574,12 @@ class _World:
             self.unvouched = False  # the last pass found the epoch good and wrote so
         keys = {ae.inbox_key(d) for d in self.apps.values()}
         ae._prune(keys, keys)
+        ae._forget_removed(set(self.apps), lambda app: self.root / app / "data")
         kept = set(ae._ATTEMPTS) | set(ae._GAVE_UP) | set(ae._STRAYS)
         if kept - {ae.inbox_key(d) for d in self.apps.values()}:
             self.flag("I4", "drain state kept for an uninstalled app")
+        if (set(app_consent._named) | set(app_consent._moves)) - set(self.apps):
+            self.flag("I4", "consent epoch keeps a name for an uninstalled app")
 
     # -- one run ----------------------------------------------------------------------
 
@@ -751,6 +770,29 @@ class _World:
                 self.rebuild()
             self.counted_once(moved, before, "row queued over an unwritable epoch file")
             self.armed_epoch_writes = 0
+        elif op == "personal_reinstall":
+            # A personal app is reinstalled (a new id in its record) while the personal scan
+            # fails for a few refreshes, and it writes meanwhile: no row of the new install
+            # is counted under the old install's id.
+            mine = sorted(a for a in self.personal_ids if a in self.apps)
+            if not mine:
+                return
+            again = self.rng.choice(mine)
+            self.serial += 1
+            self.personal_ids[again] = f"personal.{self.serial:016x}"
+            for row in self.rows.values():
+                if row.app == again:
+                    row.steady = False  # the old install's id is gone: its rows may go
+            before = set(self.rows)
+            self.armed_scan = self.rng.randint(2, 4)
+            self.drain_all()
+            self.write(again)
+            self.drain_all()
+            for rid in set(self.rows) - before:
+                self.rows[rid].steady = False  # stamped with the old install's token
+            self.armed_scan = 0
+            self.refresh()  # the scan reads again: the new id is known before the next op
+            op = "personal_reinstall"
         elif op == "shapes":
             self.noisy.add(app)
             for row in self.rows.values():

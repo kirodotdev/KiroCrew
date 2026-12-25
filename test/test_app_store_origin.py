@@ -612,6 +612,8 @@ def test_a_raising_edition_leaves_every_other_id_as_it_was(tmp_path, labels, mon
     assert fu.app_public_id("weather-app") == "weather-app"
     assert fu.app_public_id("notes-app") == "private"
     assert "auto-improvement" in ids
+    # The registry app's name is unknown, not private: a lookup that failed is no answer.
+    assert ids.unread == {"notes-app"}
 
 
 def test_with_no_record_naming_a_registry_the_edition_is_never_asked(tmp_path, labels, monkeypatch):
@@ -700,7 +702,7 @@ def test_a_repo_only_row_names_its_apps(tmp_path, labels):
 
 
 @pytest.mark.parametrize("personal", [False, True], ids=["personal ids off", "personal ids on"])
-@pytest.mark.parametrize("broken", ["index missing", "rows raise"])
+@pytest.mark.parametrize("broken", ["index missing", "edition raises", "rows raise"])
 def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
     tmp_path, labels, monkeypatch, broken, personal
 ):
@@ -752,6 +754,8 @@ def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
             if broken == "index missing":
                 for reg in registry._pinned_registries():
                     _external_registry_cache_path(_external_registry_cache_identity(reg)).unlink()
+            elif broken == "edition raises":
+                _edition(RuntimeError("edition down"))  # default_registries() raises
             else:
                 unread.enter_context(
                     patch.object(

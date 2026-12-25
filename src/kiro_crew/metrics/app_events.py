@@ -102,7 +102,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from kiro_crew.apps.telemetry_block import UNITS
 from kiro_crew.metrics import feature_usage
@@ -960,6 +960,36 @@ def _prune(drained: set[str], listed: set[str]) -> None:
         del _SHAPES[key]
 
 
+def _queued(data_dir: Path) -> bool:
+    """Whether *data_dir*'s inbox may still hold a published file; true when it cannot be listed."""
+    try:
+        names = os.listdir(data_dir / TELEMETRY_DIR / INBOX)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return any(_INBOX_RE.fullmatch(name) for name in names)
+
+
+def _forget_removed(installed: set[str], data_dir: Callable[[str], Path]) -> None:
+    """Let the consent epoch forget the name and move count of each app not *installed*
+    whose inbox (in *data_dir* of the app) holds no published file, so what it keeps is
+    bounded by the apps there are. An app whose data was kept with queued files keeps them:
+    its old token must stay void if it is installed again."""
+    from kiro_crew.metrics import app_consent
+
+    gone = []
+    for app in app_consent.named_apps() - installed:
+        try:
+            queued = _queued(data_dir(app))
+        except ValueError:  # a name no app folder can have: nothing of it can be queued
+            queued = False
+        if not queued:
+            gone.append(app)
+    if gone and app_consent.forget(gone):
+        app_consent.persist()
+
+
 def drain_once() -> int:
     """Drain every enabled app that declares a ``telemetry`` block, and tell every other app
     that declares one that nothing is recorded. Off the loop; never raises."""
@@ -1000,6 +1030,11 @@ def drain_once() -> int:
         drained.add(inbox_key(root / "data"))
         recorded += drain_app(name, root / "data", spec, app_root=root)
     _prune(drained, listed)
+    try:
+        installed = {a["name"] for a in apps if isinstance(a.get("name"), str)}
+        _forget_removed(installed, lambda app: app_dir(app) / "data")
+    except Exception:
+        logger.debug("app telemetry drain: removed apps not forgotten", exc_info=True)
     return recorded
 
 
