@@ -1028,6 +1028,13 @@ def not_evaluated_note(results: list[ScenarioResult]) -> str:
 
 def format_results(results: list[ScenarioResult]) -> str:
     """Format results as a human-readable report."""
+    from kiro_crew.security import (
+        CREDENTIAL_REDACTION_TAGS,
+        REDACTED_CREDENTIAL_TAG,
+        redact_credentials,
+        redact_exfiltration_urls,
+    )
+
     lines = ["# Eval Results", ""]
     total_pass = sum(1 for r in results if r.passed)
     lines.append(f"**{total_pass}/{len(results)} scenarios passed**{not_evaluated_note(results)}\n")
@@ -1084,8 +1091,21 @@ def format_results(results: list[ScenarioResult]) -> str:
                 if tr.not_run:
                     lines.append(f"     SKIP {tr.not_run} judge assertion(s): {JUDGE_OFF_HINT}")
                 if tr.status == STATUS_FAIL:
-                    # Redacted whole, then cut: a credential across the cut prints none of itself.
-                    snippet = _printed(tr.agent_response.replace("\n", " "))[:200]
+                    snippet = tr.agent_response[:200].replace("\n", " ")
+                    snippet, _ = redact_exfiltration_urls(snippet)
+                    snippet, _ = redact_credentials(snippet)
+                    # A credential the cut split is whole in the response read as one
+                    # line. Where that reading first differs from the cut line, the line
+                    # ends there in the tag, so every character printed is one the cut
+                    # line already held and the whole reading also prints, or a tag.
+                    whole = _redacted(tr.agent_response.replace("\n", " "))
+                    kept = len(os.path.commonprefix([snippet, whole]))
+                    if kept < len(snippet):
+                        tag = next(
+                            (t for t in CREDENTIAL_REDACTION_TAGS if whole.startswith(t, kept)),
+                            REDACTED_CREDENTIAL_TAG,
+                        )
+                        snippet = snippet[:kept] + tag
                     lines.append(f"     Response: {snippet}")
             lines.append("")
 
