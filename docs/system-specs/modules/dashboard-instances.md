@@ -318,7 +318,8 @@ model wake waits for a host sign-in still runs them, `goal_reminder.refresh_with
 person presses the Dashboard tab's **Refresh data** button (`POST
 /api/members/{slug}/dashboard/refresh`, owner only, one press per 30 s per page;
 `GET` returns each script's latest `at`, `stale_after` and `failed_at`, the label of the
-field that shows it, and the seconds left before the next press). The state read marks an off job `off` and names each source's `job`, and the owner's
+field bound to its whole record (`latest.<type>` or its `.data`; one bound to a part, such
+as `latest.ci.data.failed` "Failed", names no source), and the seconds left before the next press). The state read marks an off job `off` and names each source's `job`, and the owner's
 bar links an off row straight to that job in Schedule (`/schedule?job=<id>`). Each notice
 has its own row below the ages and the button. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
 known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an off job as

@@ -784,7 +784,11 @@ def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
 
 
 def source_labels(package: Mapping[str, Any] | None) -> dict[str, str]:
-    """``{refresh type: label}``: the label of the field that binds ``custom.latest.<type>``."""
+    """``{refresh type: label}``: the label of the field that binds ``custom.latest.<type>``.
+
+    Only a field bound to the whole record (``latest.<type>`` or its ``.data``) names
+    the source: one bound to a part of it (``latest.ci.data.failed``, "Failed") names
+    that part, and would read on the bar as the source's state."""
     out: dict[str, str] = {}
     types = ((package or {}).get("model") or {}).get("types") or {}
     for name, spec in sorted(types.items()):
@@ -792,7 +796,8 @@ def source_labels(package: Mapping[str, Any] | None) -> dict[str, str]:
         if not isinstance(source, Mapping) or source.get("fold") != "custom":
             continue
         parts = str(source.get("path") or "").split(".")
-        if len(parts) >= 2 and parts[0] == "latest" and parts[1] not in out:
+        whole = len(parts) == 2 or (len(parts) == 3 and parts[2] == "data")
+        if whole and parts[0] == "latest" and parts[1] not in out:
             out[parts[1]] = str(spec.get("label") or name)
     return out
 

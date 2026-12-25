@@ -855,3 +855,22 @@ def test_the_bar_waits_for_a_cold_fold_as_long_as_the_page_does() -> None:
     from kiro_crew import dashboard_feed
 
     assert route._PRIME_WAIT_S == dashboard_feed.PRIME_WAIT_SECONDS
+
+
+def test_a_source_is_labelled_only_by_a_field_bound_to_its_whole_record() -> None:
+    """A field bound to a part of the record ("Failed", ``latest.ci.data.failed``)
+    would read on the bar as the source's state: it names no source."""
+
+    def field(path: str, label: str) -> dict[str, Any]:
+        return {"type": "number", "label": label, "source": {"fold": "custom", "path": path}}
+
+    package = {
+        "model": {
+            "types": {
+                "ci_failed": field("latest.ci.data.failed", "Failed"),
+                "deploys": field("latest.deploys.data", "Deploys"),
+                "prs": field("latest.prs", "Pull requests"),
+            }
+        }
+    }
+    assert page_refresh.source_labels(package) == {"deploys": "Deploys", "prs": "Pull requests"}
