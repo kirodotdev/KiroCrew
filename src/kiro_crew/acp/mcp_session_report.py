@@ -75,7 +75,7 @@ from kiro_crew.agent_sdk.mcp_problems import MCP_STATUS_CAP
 from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs
 from kiro_crew.agent_sdk.tool_search import TOOL_SEARCH_LOADER_TOOL
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS, mcp_entry_is_muted
-from kiro_crew.mcp_provenance import is_withheld_mute
+from kiro_crew.mcp_provenance import is_missing_mute, is_withheld_mute
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -1111,13 +1111,15 @@ class McpSessionReport:
 
         The other half of :meth:`record_declared`, read from the WHOLE spec: a
         muted server is never sent to the host, so a spec cut down to what was
-        sent does not name it. Set, not accumulated.
+        sent does not name it. Set, not accumulated. A server kept muted only
+        because its program was not found is not switched off: the drop record
+        names it as not found (``mcp_prune.spec_dropped_servers``).
         """
         servers = spec.get("mcpServers") if isinstance(spec, dict) else None
         muted = (
             raw
             for raw, entry in (servers.items() if isinstance(servers, dict) else ())
-            if mcp_entry_is_muted(entry)
+            if mcp_entry_is_muted(entry) and not is_missing_mute(entry)
         )
         self.switched_off, _ = self._keep("switched_off", _clean(muted))
         withheld = (

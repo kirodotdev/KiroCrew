@@ -52,14 +52,24 @@ from kiro_crew.mcp_gateway.secret_uri import (
 from kiro_crew.mcp_provenance import (
     COPIED_KEY,
     DERIVED_KEY,
+    MISSING_KEY,
     SOURCE_KEY,
     WITHHELD_KEY,
     command_is_ours,
+    is_missing_mute,
     is_withheld_mute,
     record_derived,
     recorded_source,
     source_view,
     without_marker,
+)
+from kiro_crew.mcp_rebuild_mutes import (
+    keeps_declaration,
+    lift_missing_mute,
+    lift_withheld_mute,
+    mute_missing,
+    mute_withheld,
+    scope_declares,
 )
 from kiro_crew.mcp_utils import kiro_oauth_wire_entry, mcp_server_alias, without_mcp_refs
 from kiro_crew.platform import safe_context_call
@@ -1129,32 +1139,6 @@ def seed_edition_servers(mcp: dict) -> None:
         mcp[name] = entry
 
 
-def _mute_withheld(entry: dict) -> dict:
-    """*entry* muted in place, with the record that this rebuild muted it.
-
-    Used for a server declared ONLY in the agent spec: this file is its one copy,
-    so dropping it would lose the declaration, while emitting it live would start
-    it with the literal reference. A user-written ``disabled`` is left as found
-    and gains no record, so it is never lifted.
-    """
-    if mcp_entry_is_muted(entry) and WITHHELD_KEY not in entry:
-        return entry
-    muted = dict(entry)
-    muted["disabled"] = True
-    muted[WITHHELD_KEY] = True
-    return muted
-
-
-def _lift_withheld_mute(entry: dict) -> dict:
-    """*entry* without a mute :func:`_mute_withheld` wrote; unchanged otherwise."""
-    if WITHHELD_KEY not in entry:
-        return entry
-    lifted = {k: v for k, v in entry.items() if k != WITHHELD_KEY}
-    if lifted.get("disabled") is True:
-        lifted.pop("disabled")
-    return lifted
-
-
 def _gateway_routed_names() -> frozenset[str]:
     """The servers the running MCP gateway starts for this agent; empty on any failure.
 
@@ -1267,11 +1251,13 @@ def entry_as_enabled(name: str, entry: dict) -> dict:
     the server is routed lifts as usual. Any other entry comes back without
     ``disabled`` and without a stale record.
     """
+    if is_missing_mute(entry):  # its program is still missing: the next pass lifts it
+        return entry
     live = {k: v for k, v in entry.items() if k not in ("disabled", WITHHELD_KEY)}
     if "command" in live and _unrouted_secret_reference(
         name, live, _gateway_routed_names, _app_owned_mcp_keys
     ):
-        return _mute_withheld(live)
+        return mute_withheld(live)
     return live
 
 
@@ -1442,6 +1428,8 @@ def resolve_mcp_servers(
             )
             for _label, _scope in _scopes
         )
+        if _scope_owned and spec.get(COPIED_KEY) is not True:  # a collision sibling is no owner
+            _scope_owned = scope_declares(name, _scopes)
         # Captured BEFORE the view rewrites anything: what the entry carried on the
         # way in, and the record's own pair. Together they decide what may be
         # recorded on the way out -- see the emit site below.
@@ -1484,6 +1472,7 @@ def resolve_mcp_servers(
         # and which therefore supplied nothing -- means we own nothing here, and
         # the entry's own wire values are the only copy of configuration written
         # in a file we do not control.
+        spec = lift_missing_mute(spec)  # before the url branch: a new url lifts it too
         if spec.get("url"):
             # An entry with no store owner is unmanaged: its own wire values are
             # the only copy of configuration written in a file we do not control,
@@ -1537,7 +1526,7 @@ def resolve_mcp_servers(
             continue
         # A mute this rebuild wrote on an earlier pass is lifted before anything
         # reads the entry, so the decision below is taken afresh every pass.
-        spec = _lift_withheld_mute(spec)
+        spec = lift_withheld_mute(spec)
         # Build candidate specs in priority order: the merged winner first,
         # then the same server from each source as a resolution fallback, and
         # the unit _merge_command_unit returned last, or after the winner for a _Pin.
@@ -1580,7 +1569,7 @@ def resolve_mcp_servers(
         # it: the entry this rebuild writes carries the user's spec-only fields
         # (``disabledTools``, ``autoApprove``), and an agent-only declaration has
         # no other copy. The mute lifts on the first pass after the server is
-        # routed; see _mute_withheld.
+        # routed; see mcp_rebuild_mutes.
         _mute_here = bool(resolved) and _unrouted_secret_reference(
             name, chosen, _routed, _app_owned
         )
@@ -1619,7 +1608,7 @@ def resolve_mcp_servers(
                     _derived = (_cmd_source, resolved)
             valid_servers[name] = record_derived(merged, _derived)
             if _mute_here:
-                valid_servers[name] = _mute_withheld(valid_servers[name])
+                valid_servers[name] = mute_withheld(valid_servers[name])
         elif not had_any_command and mcp_entry_is_registry_governed(spec):
             # A registry pointer (``{"type": "registry"}`` and no command anywhere)
             # is not a broken local entry: kiro-cli wrote it and resolves it by map
@@ -1649,6 +1638,10 @@ def resolve_mcp_servers(
             # this server's refs, through ResolvedServers.narrowed_away (see
             # prune_dangling_tool_refs for why a per-tool grant cannot be re-derived).
             _unresolved_this_pass.add(name)
+            _managed = name in sources.managed_names
+            _kept = keeps_declaration(spec, scope_owned=_scope_owned, managed=_managed)
+            if _kept:
+                valid_servers[name] = mute_missing(record_derived(spec, _keep_record))
             # A server the user switched off is not a drop: nothing would start it,
             # so it is neither recorded nor WARNed, and its row never tells them to
             # install a program for a server they turned off. Off in ANY scope,
@@ -1659,7 +1652,7 @@ def resolve_mcp_servers(
                 entry
                 for _label, _scope in _scopes
                 for key, entry in _scope.items()
-                if mcp_server_alias(key) == _alias_here
+                if (key == name if _kept else mcp_server_alias(key) == _alias_here)
             ):
                 agent_mod.logger.debug(
                     "MCP server %r is switched off; its command %s was not found",
@@ -1667,7 +1660,8 @@ def resolve_mcp_servers(
                     spec.get("command", ""),
                 )
                 continue
-            _unresolved_commands[name] = str(spec.get("command", ""))
+            _src = _keep_record[0] if _keep_record and not _scope_owned else None
+            _unresolved_commands[name] = str(_src or spec.get("command", ""))
             # The searched directories go in the WARNING so a default-level reader
             # can tell "installed outside this path" from "not installed". Built
             # from the paths ACTUALLY searched (a candidate's own env.PATH differs),
@@ -1868,11 +1862,12 @@ def sync_shared_server_refs(
         )
         rendered_entry = valid_servers.get(alias)
         withheld_here = isinstance(rendered_entry, dict) and WITHHELD_KEY in rendered_entry
+        missing_here = is_missing_mute(rendered_entry)  # refs kept: it lifts once found
         # A source scope muting the server makes the mute the user's: the
         # withheld record is dropped, or the rewriter would lift the mute the
         # moment the server is routed and start a server the user switched off.
         source_muted = muted_here or alias in _disabled_mounted_aliases
-        if source_muted or withheld_here:
+        if source_muted or withheld_here or missing_here:
             # The rendered entry says ``true`` whenever the server is muted --
             # over a merged ``false`` from a higher-priority scope as much as over
             # a raw ``null``/``0``/``"false"``. The file kiro-cli parses must
@@ -1883,11 +1878,12 @@ def sync_shared_server_refs(
                 rendered["disabled"] = True
                 if source_muted:
                     rendered.pop(WITHHELD_KEY, None)
+                    rendered.pop(MISSING_KEY, None)
             # A withheld mute alone strips only the bare refs: ``disabled``
             # already keeps the server from starting, and a per-tool grant the
             # user wrote cannot be re-derived once it is gone, while the mute
             # lifts on its own once the server is routed.
-            for key in ("tools", "allowedTools"):
+            for key in ("tools", "allowedTools") if source_muted or withheld_here else ():
                 if (
                     _strip_owned_refs(key, strip_per_tool=key == "allowedTools" and source_muted)
                     and ref not in _shared_removed

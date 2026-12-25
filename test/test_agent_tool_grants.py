@@ -15,6 +15,14 @@ from agent_helpers import _run_install
 from mcp_merge_helpers import bundled_defaults as _bundled_defaults
 
 
+def _withheld(config: dict, name: str) -> bool:
+    """*name* is not live: absent, or kept only under the missing-program mute."""
+    entry = config["mcpServers"].get(name)
+    return entry is None or (
+        entry.get("x-kirocrew-missing") is True and entry.get("disabled") is True
+    )
+
+
 class TestToolBloatFixesMountAndGrant:
     """Tool bloat prevention: which servers a rebuild mounts and which it grants.
 
@@ -219,7 +227,7 @@ class TestToolBloatFixesMountAndGrant:
 
         # The entry really was withheld, so the refs below are the dangling shape
         # the reconcile sees rather than a case it never reached.
-        assert "notinstalled" not in config["mcpServers"]
+        assert _withheld(config, "notinstalled")
         assert exempted and "notinstalled" in exempted[-1]
         # The mount survives the gap, on both the bare ref and the per-tool one.
         assert "@notinstalled" in config["tools"]
@@ -428,7 +436,7 @@ class TestToolBloatFixesMountAndGrant:
         )
 
         # Neither mounted, so the difference is ownership and nothing else.
-        assert "npm:foo" not in config["mcpServers"]
+        assert _withheld(config, "npm:foo")
         assert "npm:bar" not in config["mcpServers"]
         assert "@npm:foo" in config["tools"]
         assert "@npm:foo/run" in config["tools"]
@@ -573,7 +581,7 @@ class TestToolBloatFixesMountAndGrant:
 
         # Withheld from the map, so these refs are the dangling shape the reconcile
         # sees rather than a case it never reached.
-        assert "mine" not in config["mcpServers"]
+        assert _withheld(config, "mine")
         # The mount survives the unrelated failure, on the bare ref and the per-tool
         # one, because dropping either is permanent.
         assert "@mine" in config["tools"]

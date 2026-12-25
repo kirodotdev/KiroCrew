@@ -1088,6 +1088,9 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("spec_hooks_project_agent", "unknown"),
     ],
     "kiro_crew/agent_parts/spec_lookup.py": [("agent_spec_lookup", "unknown")],
+    # The env.PATH of each entry kept under the missing-program mute, which the
+    # spawn-time rebuild check searches too.
+    "kiro_crew/mcp_rebuild_mutes.py": [("mcp_missing_program_paths", "unknown")],
     "kiro_crew/agent_parts/spec_upgrades.py": [
         ("migrate_agent_specs", "unknown"),
         ("migrate_relocated_skill_uris", "unknown"),

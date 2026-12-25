@@ -77,6 +77,11 @@ exists and `clean=False`, so any server the user already customized survives
 kirocrew`), except an entry Kiro Crew copied from the Kiro global or the
 `~/.kiro/crew/mcp.json` store, which leaves with its source (*A server renamed or
 removed in the Kiro global* below; deleting its `x-kirocrew-copied` key keeps it).
+A stdio entry that only this file declares stays when its program is not found:
+the pass writes it with `disabled: true` and the record `x-kirocrew-missing`
+(`mcp_rebuild_mutes.py`), keeping its `args`, `env` and
+`disabledTools`, and the first pass that finds the program lifts that mute. An
+entry the user switched off there is kept as it is and stays off.
 Onto that base:
 
 1. **App-contributed servers** (`_collect_app_mcp_servers()`), keyed
@@ -1748,7 +1753,10 @@ with every server that pass left out because its declared command was not found
 is not a drop: it is not recorded and gets no log WARNING, and its `tools` refs
 are kept like any other server whose command did not resolve. Switched back on,
 the next rebuild records it. A dropped raw key is
-not recorded when its canonical alias survives in the final spec. The record is
+not recorded when its canonical alias survives in the final spec, unless that
+entry carries only the rebuild's missing-program mute (`x-kirocrew-missing`,
+*Merge order* above): it is still a drop, so the row keeps its note, a session
+names it as not found, and the program's return reruns the rebuild. The record is
 written immediately after the spec under the same agent-spec lock, so concurrent
 rebuilds cannot reorder their reports relative to their spec writes. The log WARNING
 for each drop is unchanged. Each response refreshes `agentDropped: {command, reason}`

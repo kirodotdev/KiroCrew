@@ -530,19 +530,24 @@ def server_path_rows(data: dict) -> set[tuple[str, str, str]]:
     }
 
 
-def spec_dead_paths(data: dict, spec: str) -> list[DeadPath]:
+def spec_dead_paths(data: dict, spec: str, *, skip_muted: bool = False) -> list[DeadPath]:
     """The dead absolute paths in parsed spec *data*'s ``mcpServers``, tagged with *spec*.
 
     The walk :func:`_walk_spec` performs after reading a file, exposed on the
     parsed object so a caller that already holds one (the derived-spec removal
-    doctor delegates to) judges it the same way doctor does.
+    doctor delegates to) judges it the same way doctor does. *skip_muted* leaves
+    out an entry that does not launch (``disabled``): the rebuild keeps such an
+    entry with its last path while its program is missing, and a rebuild cannot
+    clear that path, so the drop record reports it instead.
     """
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted  # noqa: PLC0415
+
     servers = data.get("mcpServers")
     if not isinstance(servers, dict):
         return []
     dead: list[DeadPath] = []
     for server, entry in servers.items():
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or (skip_muted and mcp_entry_is_muted(entry)):
             continue
         for dp in _walk_server_paths(str(server), entry):
             dp.spec = spec
@@ -595,7 +600,10 @@ def _walk_spec(spec_path: Path) -> _Walked | None:
         return _Walked(unreadable=f"malformed {form} ({exc})")
     if not isinstance(data, dict):
         return _Walked(unreadable=f"top-level {form} is not an object")
-    return _Walked(dead=spec_dead_paths(data, spec_path.name), derived=is_owned_readonly_spec(data))
+    return _Walked(
+        dead=spec_dead_paths(data, spec_path.name, skip_muted=True),
+        derived=is_owned_readonly_spec(data),
+    )
 
 
 def _default_repair() -> None:
