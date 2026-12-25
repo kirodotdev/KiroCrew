@@ -100,6 +100,25 @@ def _script_lines(summary: dict[str, Any]) -> list[str]:
     return [line for line in summary["items"] if "page scripts" in line]
 
 
+def _another_package_bound_to(bot: MadeBot) -> None:
+    """A second package here bound to *bot*: the import then rebuilds no page from the first."""
+    other = dashboard_package(bot.slug, "<p>other</p>")
+    ArtifactStore(data_home() / "artifacts").create(
+        name="other board",
+        content=dp.dump_package(dp.validate_package(other)),
+        kind=dp.DASHBOARD_KIND,
+        source="dashboard",
+    )
+
+
+def _in_force(bot: MadeBot) -> int | None:
+    """How many scripts the page in force for *bot* declares; ``None`` when none can be read."""
+    try:
+        return len(page_refresh.applied_refresh(bot.slug)[1])
+    except page_refresh.PageUnreadable:
+        return None
+
+
 @pytest.mark.asyncio
 async def test_a_page_with_scripts_arrives_whole_and_is_named(homes, tmp_path) -> None:
     homes.use("a")
@@ -344,13 +363,7 @@ async def test_a_record_from_the_archive_whose_page_an_old_snapshot_serves_names
     board = _apply(atlas, [_entry("ci", _CI)])
     archive = export_archive(tmp_path / "a.zip")
     shutil.rmtree(data_home() / "members" / atlas.slug / "dashboard")
-    other = dashboard_package(atlas.slug, "<p>other</p>")
-    ArtifactStore(data_home() / "artifacts").create(
-        name="other board",
-        content=dp.dump_package(dp.validate_package(other)),
-        kind=dp.DASHBOARD_KIND,
-        source="dashboard",
-    )
+    _another_package_bound_to(atlas)
 
     summary = apply_import_zip(archive, mode="merge")
 
@@ -371,6 +384,65 @@ async def test_a_record_from_the_archive_whose_page_an_old_snapshot_serves_names
     }
     [job] = await page_refresh.refresh_jobs(crons, atlas.slug)
     assert job.enabled is False
+
+
+def test_a_record_from_the_archive_whose_page_nothing_here_serves_names_nothing(
+    homes, tmp_path
+) -> None:
+    # As the test above, and the page's snapshot is lost too. The record the import
+    # installs pins a page that nothing here serves: no page is in force after the
+    # step, so none is named.
+    homes.use("a")
+    atlas = create_bot("Atlas")
+    board = _apply(atlas, [_entry("ci", _CI)])
+    archive = export_archive(tmp_path / "a.zip")
+    shutil.rmtree(data_home() / "members" / atlas.slug / "dashboard")
+    instance._page_snapshot_path(atlas.slug, board.digest).unlink()
+    _another_package_bound_to(atlas)
+
+    summary = apply_import_zip(archive, mode="merge")
+
+    row = _row(summary, "Atlas")
+    assert row["dashboard"] == "page_not_rebuilt", row
+    assert row["reasons"] == ["another_package_of_this_bot"], row
+    assert "page_scripts_off" not in row["notices"], row
+    assert "page_scripts" not in row, row
+    assert "bot_page_scripts_off" not in summary
+    assert _script_lines(summary) == []
+    assert instance.read(atlas.slug).package_digest == board.digest
+    with pytest.raises(page_refresh.PageUnreadable):
+        page_refresh.applied_refresh(atlas.slug)
+
+
+@pytest.mark.parametrize("snapshot_lost", [False, True])
+def test_a_kept_record_whose_carried_package_is_refused_names_nothing(
+    homes, tmp_path, snapshot_lost
+) -> None:
+    # The record is this install's own and the package it pins is lost. A second package
+    # here is bound to the same Bot, so the archive's package is refused and the import
+    # writes no page. With the snapshot here the page was in force all along. With it
+    # lost no page is in force before or after. Either way the import put none in force.
+    homes.use("a")
+    atlas = create_bot("Atlas")
+    board = _apply(atlas, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
+    archive = export_archive(tmp_path / "a.zip")
+    shutil.rmtree(data_home() / "artifacts" / board.package)
+    if snapshot_lost:
+        instance._page_snapshot_path(atlas.slug, board.digest).unlink()
+    _another_package_bound_to(atlas)
+    before = _in_force(atlas)
+    assert before == (None if snapshot_lost else 2)
+
+    summary = apply_import_zip(archive, mode="merge")
+
+    row = _row(summary, "Atlas")
+    assert row["dashboard"] == "page_not_rebuilt", row
+    assert row["reasons"] == ["another_package_of_this_bot"], row
+    assert "page_scripts_off" not in row["notices"], row
+    assert "page_scripts" not in row, row
+    assert "bot_page_scripts_off" not in summary
+    assert _script_lines(summary) == []
+    assert _in_force(atlas) == before
 
 
 @pytest.mark.asyncio
