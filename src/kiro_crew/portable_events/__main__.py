@@ -19,7 +19,7 @@ from .store import SqliteStore
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Send to an inbox, and look after one")
     parser.add_argument("--db", type=Path)
     parser.add_argument("--account")
     parser.add_argument("--url")
