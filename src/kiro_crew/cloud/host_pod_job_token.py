@@ -73,7 +73,15 @@ def _serve_job(j: Any, unit_name: str, name: str, port: str, digest: str, asked:
     if not 1024 <= int(port) <= 65535:
         raise j.JobError("invalid_argument", "port")
     j.prepare()
-    j.stop_job(unit_name, name)
+    if asked:
+        # Another read of this pod still holds this port: never stop it, the gateway
+        # draws another port. A token handout replaces the one before it.
+        systemd = j.backend() == "systemd"
+        info = j.unit_info_of(unit_name) if systemd else j.detached_info(unit_name, name)
+        if j.job_alive(info):
+            raise j.JobError("port_busy", port)
+    else:
+        j.stop_job(unit_name, name)
     j.reset_job(unit_name, name)
     j.port_free(int(port))
     marker = _marker(j, name, asked[0] if asked else "", port)

@@ -81,6 +81,9 @@ logger = logging.getLogger(__name__)
 VERBS = ("up", "status", "restart", "down", "logs")
 #: The most pods an app may have on one host.
 MAX_PODS_PER_HOST = 3
+#: How long the gateway waits for a host's ``down``: past the host's own bound on it
+#: (``host_pod_job.DOWN_SECS``; a test pins it), so the host has stopped before this ends.
+DOWN_WAIT_SECS = 600
 #: The most open forwards an app may hold at once.
 MAX_FORWARDS_PER_APP = 4
 #: How long a forward :func:`pod_open` opened stays open: the pod token's lifetime.
@@ -584,7 +587,7 @@ async def pod(
                 "job_log": hs._redacted(str(answer.get("job_log") or "")),
             }
         await close_forward(state, sdk.app_name, jid, pod_name)
-        answer = await _verb(lane, "down", pod_name, row=row, wait=300)
+        answer = await _verb(lane, "down", pod_name, row=row, wait=DOWN_WAIT_SECS)
         await _release(state, jid, pod_name)
         return {"job_id": jid, "name": pod_name, "outcome": str(answer.get("outcome") or "")}
 

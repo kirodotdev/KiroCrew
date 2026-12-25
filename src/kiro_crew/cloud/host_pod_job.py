@@ -497,7 +497,12 @@ RUNNING_STATES = ("active", "activating", "reloading")
 
 def unit_info(name: str) -> dict:
     """The :data:`UNIT_PROPERTIES` of the job's unit, read once."""
-    argv = ["systemctl", "--user", "show", unit(name)]
+    return unit_info_of(unit(name))
+
+
+def unit_info_of(unit_name: str) -> dict:
+    """The :data:`UNIT_PROPERTIES` of the unit *unit_name*, read once."""
+    argv = ["systemctl", "--user", "show", unit_name]
     for prop in UNIT_PROPERTIES:
         argv += ["-p", prop]
     done = run(argv, timeout=30)
@@ -1211,7 +1216,10 @@ def repo_lock(deadline: float, phase: str = "fetching"):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                left(deadline, phase)
+                if phase == "down":
+                    _until(deadline, "down")
+                else:
+                    left(deadline, phase)
                 time.sleep(0.2)
         yield
     finally:
@@ -1537,7 +1545,7 @@ def api(name: str, method: str, path: str) -> dict:
     return reply
 
 
-def stop_own(bin_: str, name: str) -> dict:
+def stop_own(bin_: str, name: str, timeout: float = 300) -> dict:
     """``pod down`` of *name* only while its checkout pin is this job's worktree.
 
     ``--expect-checkout`` makes the pod CLI refuse, under its own name lock and before
@@ -1547,7 +1555,7 @@ def stop_own(bin_: str, name: str) -> dict:
     this job's runs, and reads as stopped. Anything else raises ``down_failed``, so the
     caller keeps the checkout, the state and the name.
     """
-    done = run(guarded(bin_, "down", name, "--json"), timeout=300, pod=True)
+    done = run(guarded(bin_, "down", name, "--json"), timeout=timeout, pod=True)
     result = last_document(done.stdout)
     if done.returncode == 0 and result.get("outcome") in ("stopped", "reclaimed"):
         # A nonzero exit is no stop, whatever the document says.
@@ -1558,8 +1566,27 @@ def stop_own(bin_: str, name: str) -> dict:
     raise JobError("down_failed", str(detail)[-TAIL:], quoted=True)
 
 
+#: The most one ``down`` takes on the host, its wait for the clone's lock included. The
+#: gateway waits longer (``host_pods_sdk.DOWN_WAIT_SECS``; a test pins it), so a ``down``
+#: never goes on to remove files after the gateway gave up and an ``up`` of the same
+#: name started again.
+DOWN_SECS = 540
+
+
+def _until(deadline: float, verb: str) -> float:
+    """Seconds *verb* has before *deadline*, or ``<verb>_failed`` once it has none."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 1:
+        raise JobError("%s_failed" % verb, "%s ran out of its seconds" % verb)
+    return remaining
+
+
 def down(name: str) -> dict:
-    """Stop pod *name* and its jobs, and remove its worktree and folder."""
+    """Stop pod *name* and its jobs, and remove its worktree and folder.
+
+    All of it ends within :data:`DOWN_SECS`, or ``down_failed`` with the name kept.
+    """
+    deadline = time.monotonic() + DOWN_SECS
     for each in (unit(name), token_unit(name)):
         stop_job(each, name, if_active=True)
         reset_job(each, name)
@@ -1568,11 +1595,12 @@ def down(name: str) -> dict:
     # checkout is stopped, not left running while its name is released. A job whose
     # record says no ``pod up`` ran has no pod to stop (:func:`stopping_bin`).
     bin_ = stopping_bin(name)
-    result = stop_own(bin_, name) if bin_ else {"outcome": "stopped"}
+    stopping = min(300.0, _until(deadline, "down"))
+    result = stop_own(bin_, name, stopping) if bin_ else {"outcome": "stopped"}
     git = job_env.which("git", ROOT) or "git"
     tree = os.path.join(ROOT, "wt", name)
     repo = os.path.join(ROOT, "repo")
-    with repo_lock(time.monotonic() + PHASE_SECS["fetching"]):
+    with repo_lock(deadline, "down"):
         if os.path.isdir(tree):
             run([git, "-C", repo, "worktree", "remove", "--force", tree])
             shutil.rmtree(tree, ignore_errors=True)

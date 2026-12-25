@@ -1210,7 +1210,7 @@ def _record_job(monkeypatch, order: list) -> None:
     import contextlib
 
     @contextlib.contextmanager
-    def _lock(_deadline):
+    def _lock(_deadline, _phase="fetching"):
         order.append("lock")
         yield
         order.append("unlock")
@@ -1506,6 +1506,39 @@ def test_a_status_read_never_stops_the_job_of_a_pod_named_like_its_answer(
     assert launched == ["kchp-demo.answer-48123"]
     stopped = [c for c in host.calls if c[:3] == ["systemctl", "--user", "stop"]]
     assert not [c for c in stopped if "kchp-demo-answer-48123" in c], stopped
+
+
+def test_two_reads_of_one_pod_drawing_the_same_port(host, monkeypatch) -> None:
+    """The second is ``port_busy`` (the gateway draws another port); the first runs on."""
+    host.on(("loginctl", "show-user"), (0, "Linger=yes\n", ""))
+    host.on(("systemctl", "--user", "show", "kchp-demo.answer-48123"), _show(False))
+    launched: list = []
+    _listening_launch(host, monkeypatch, launched)
+    assert job_mod.answer("demo", "48123", "a" * 64, "status")["phase"] == "listening"
+    with pytest.raises(job_mod.JobError) as caught:
+        job_mod.answer("demo", "48123", "b" * 64, "logs")
+    assert caught.value.code == "port_busy" and launched == ["kchp-demo.answer-48123"]
+    assert not [c for c in host.calls if c[:3] == ["systemctl", "--user", "stop"]]
+
+
+def test_a_down_that_cannot_get_the_clone_lock_in_time_fails_and_keeps_the_name(
+    host, monkeypatch
+) -> None:
+    """The whole ``down`` ends within its own bound, which the gateway's wait outlasts."""
+    tree = Path(job_mod.ROOT) / "wt" / POD
+    tree.mkdir(parents=True)
+    host.on((job_mod.kirocrew(), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
+    monkeypatch.setattr(job_mod, "DOWN_SECS", 2)  # flake-ok: the bound under test must end
+    with job_mod.repo_lock(time.monotonic() + 60):
+        with pytest.raises(job_mod.JobError) as caught:
+            job_mod.down(POD)
+    assert caught.value.code == "down_failed" and tree.is_dir()
+
+
+def test_the_gateway_waits_past_the_hosts_own_bound_on_down() -> None:
+    from kiro_crew.apps import host_pods_sdk as hp
+
+    assert hp.DOWN_WAIT_SECS >= job_mod.DOWN_SECS + 2 * tr.RUN_GRACE_SECS
 
 
 def test_a_scripts_failure_never_quotes_a_commands_output(capsys) -> None:
