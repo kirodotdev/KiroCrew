@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest'
-import { renderHook } from '@testing-library/react'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -32,13 +32,23 @@ vi.mock('../../lib/haptic', () => ({ haptic: () => {} }))
 vi.mock('../../api/client', () => ({ api: { sttConfig: vi.fn().mockResolvedValue({}) } }))
 
 import { useComposerVoice } from './useComposerVoice'
+import { beginVoiceSession, endVoiceSession, setDuplexPicked } from '../../lib/duplexVoice'
 
-function streamingFor(cfg: Record<string, unknown>): boolean | undefined {
+afterEach(() => {
+  setDuplexPicked('')
+  endVoiceSession()
+})
+
+function composer(cfg: Record<string, unknown>) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   qc.setQueryData(['sttConfig'], { enabled: true, available: true, ...cfg })
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>
   const inputRef = { current: '' }
-  renderHook(() => useComposerVoice({ sessionId: 'slot-a', inputRef, setInput: () => {}, onAutoSubmit: () => {} }), { wrapper })
+  return renderHook(() => useComposerVoice({ sessionId: 'slot-a', inputRef, setInput: () => {}, onAutoSubmit: () => {} }), { wrapper }).result.current
+}
+
+function streamingFor(cfg: Record<string, unknown>): boolean | undefined {
+  composer(cfg)
   return fx.opts?.streaming
 }
 
@@ -57,5 +67,31 @@ describe('composer streaming follows the provider capability', () => {
 
   it('never streams when the preference is off', () => {
     expect(streamingFor({ provider: 'local', streaming: false, streaming_providers: ['local'] })).toBe(false)
+  })
+
+  /* The desktop agent panel's picked duplex provider listens by itself, so only the owner's
+   * voice switch counts: not whether speech-to-text is installed, nor whether it streams. */
+  it('listens over a picked duplex provider with no usable speech-to-text', () => {
+    const cfg = { provider: 'local', available: false, streaming: false, streaming_providers: [] }
+    expect(composer(cfg).sttReady).toBe(false)
+    expect(fx.opts?.streaming).toBe(false)
+    setDuplexPicked('acme')
+    expect(composer(cfg).sttReady).toBe(true)
+    expect(fx.opts?.streaming).toBe(true)
+    for (const off of [{ enabled: false }, { provider: 'off' }]) expect(composer({ ...cfg, ...off }).sttReady).toBe(false)
+  })
+
+  /* Streaming is off in all of these, so `true` is the provider's doing alone. */
+  it('an open conversation goes by what it opened with, not by what is picked since', () => {
+    setDuplexPicked('acme')
+    composer({ provider: 'local', streaming: false })
+    act(() => beginVoiceSession())
+    act(() => setDuplexPicked('')) // the gateway ends that conversation, and says so
+    expect(fx.opts?.streaming).toBe(true)
+    act(() => endVoiceSession())
+    expect(fx.opts?.streaming).toBe(false)
+    act(() => beginVoiceSession())
+    act(() => setDuplexPicked('acme'))
+    expect(fx.opts?.streaming).toBe(false)
   })
 })

@@ -37,6 +37,16 @@ _WRITE_NAMES = frozenset({"fs_write", "fs_append", "str_replace"})
 _WEB_FETCH = "web_fetch"
 
 
+def drive_relative(path: str) -> bool:
+    r"""Whether *path* names a drive letter but no root (``C:x``, ``C:``); False off Windows.
+
+    Win32 resolves such a path against that drive's own current directory, which
+    need not be the session directory, so it cannot be judged by joining it to *cwd*.
+    A UNC share and a device or verbatim prefix are not this shape."""
+    drive, rest = os.path.splitdrive(path)
+    return len(drive) == 2 and drive[1] == ":" and not rest.startswith(("\\", "/"))
+
+
 def _path_denied(
     target: str, patterns: Sequence[str], cwd: str, judged: set[str] | None = None
 ) -> bool | None:
@@ -92,6 +102,8 @@ def _path_denied(
     # breaks it; the cwd's names are judged as written; ``C:..\x`` is absolute only once
     # trimmed. A device form (``\\.\``, ``//?/``) is folded as written: the fold applies its
     # ``..`` as Win32 does, where ``normpath`` pins its prefix (``\\.\C:\..\UNC\h``).
+    if drive_relative(expanded):  # its drive's own current directory need not be *cwd*
+        return True if os.path.isabs(cwd) and denied(os.path.join(cwd, expanded)) else None
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return None
