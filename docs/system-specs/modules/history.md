@@ -200,6 +200,7 @@ binds from them. New work goes to the owner of its responsibility:
 | Owner | Owns |
 |---|---|
 | `history_archive_text.py` | the archive half of the search corpus: `rotated_segment_paths` (a key's segments, oldest first, shared with `read_rotated_messages`, listed through `history_files.archive_segments_listed`, so a chat whose stem is `<stem>__more` keeps its segments and an `archive/` folder that cannot be listed raises `OSError` instead of reading as never rotated), `iter_rotated_texts` (the `reason="rotate"` segments' message texts, streamed through `jsonl_util.bounded_records` so a record past `_SEGMENT_RECORD_CAP` is skipped, which `_iter_message_texts` yields before the live file's; each comes with its `row_identity`, the row's `meta.mid` or else a digest of its line, and a row an earlier segment held, or a live row the archive yielded, is skipped, so the rows a rotation that stopped between its archive write and its live rewrite leaves in two files, and the overlapping segment the next rotation writes, are counted once; index and chunk rows stored before that rule are not rebuilt for it, since only a chat left in that state differs and its rows are rebuilt once its transcript next changes) and `remove_expired_segments` (retention's delete: per chat, under that chat's `_locked(stem)`, the lock under which `index_session` and `chunk_session` write their rows (`history_index_hold.py`), it first drops the chat's search index rows, semantic chunk rows and chat history search cache (`chat_search_cache.drop`, which also removes every cache whose tab chain reads the chat; a cache built before a size rotation holds the rows the rotation moved into the segments) under every spelling its caches know (as `delete_session` does; the stores key rows by the transcript stem `list_sessions` returns), and unlinks the expired segments and moves the stem's cache generations only once all three drops succeeded, so an index pass that read a segment either finds the segment list changed when it takes the lock and writes nothing, or wrote before the purge and has its rows dropped by it, and a failed drop keeps the segments for the next sweep to retry; a chat whose lock times out keeps its segments too), and `finish_staged_archives` (the same sweep finishing a chat delete that left its staged folder behind; see `delete_session`) |
+| `history_archive_tail.py` | a chat's newest rows continued into its `rotate` segments: `newest_first` (the live rows, then each segment read from its end only as far as the reader goes) and `recent` (what `ConversationLog.recent` and `derive_recent` return when the live file holds fewer messages than asked). A chat with no archive is read from its live files alone (`live_or_archived`), and the archive is looked for again after that read, since a first rotation during it moves rows. An archive that cannot be read is logged; `derive_recent` then raises `ArchivedRowsUnreadable`, which carries the newest rows it did read. It does so too for a segment it gets to that holds fewer rows than were written, or is gone without a note from retention that it was clear |
 | `history_files.py` | transcript stems and their Slack aliases (`transcript_stem(s)`, `transcript_lock_stems`, `_safe_key`), the sessions and archive directories, the durable archive write (`_archive_lines`) and its retention sweep (`_cleanup_old_archives`), the file stamps (`_safe_mtime`, `_cache_identity`, `_restore_mtime`) |
 | `history_schema.py` | which metadata keys a rebuilding writer owns (`SLOT_OWNED_META_KEYS`, `ROWS_ONLY_*`, `carry_unowned_metadata`), row provenance (`carry_provenance`), `HUMAN_TURN_META_KEY`, `mint_row_mid`, and the spelling and order of transcript timestamps (`transcript_sort_key`, `metadata_now_iso`, `monotonic_transcript_ts`, `latest_transcript_ts`) |
 | `history_offload.py` | the on-loop persistence discipline (`OnLoopPersistError`, `allow_on_loop_persist`, `on_loop_persist_strict`) and the off-loop writers (`append_off_loop`, `append_if_absent_off_loop`, `append_rows_if_absent_off_loop`, `update_metadata_off_loop`) |
@@ -426,8 +427,9 @@ turns false once a page meets the floor: it holds a hidden row, or, on the resum
 starts after the floor still offers the rows between. `total` keeps counting the whole
 corpus. The rows stay on disk, so a cold-start replay and the agent's own session
 reads are unchanged. A cron tab hydrated without them (`read_cron_tab_rows`) counts
-them as its frozen prefix (`_disk_older_count`, `_disk_older_durable_count`), so a
-save keeps them even when it rewrites the window, as a rewind does. Only a cron
+them, and the older rows its 50-row window leaves out, as its frozen prefix
+(`_disk_older_count`, `_disk_older_durable_count`), so a save keeps them even when it
+rewrites the window, as a rewind does, and a session-control cursor still names its row. Only a cron
 job's `on_tab_close="fresh"` reopen writes one, and it first copies the rows the floor
 newly hides to a closed History chat of their own ([learn-cron-dashboard](learn-cron-dashboard.md), *Fresh Tab
 After a Close*).
@@ -1167,16 +1169,30 @@ by mtime, so a read-side scrub is bypassed by any warm entry. The residual cost 
 side is the irreversible false positive, which nothing undoes.
 
 - Append-only for LLM cache efficiency
-- Rotation at 10MB (keeps metadata + last 200 messages, atomic write), enforced
-  by `ConversationLog.append`. The dashboard whole-file save
-  (`_save_slot_to_history`) does NOT rotate: a transcript written only through
-  that path is bounded by `_MAX_SLOT_MESSAGES`, not by this byte cap. Rotation
-  moves the dropped lines to `archive/`, and no TRANSCRIPT read stitches them
-  back — `read_messages_chained` globs the sessions dir non-recursively, so an
-  archived row leaves the rendered conversation even though it stays retrievable
-  through the `/api/session/archive` endpoints. Rotating a session the dashboard
-  still displays therefore removes the head of that conversation from the chat,
-  which is why the save path does not do it.
+- Rotation at 10MB (keeps metadata + last 200 messages, atomic write), run by
+  `ConversationLog.append` and by the dashboard whole-file save
+  (`_save_slot_to_history`). Rotation moves the dropped lines to `archive/`.
+  `read_messages_chained` does not stitch them back; `read_messages_chained_full`
+  does, and slot detail pages into them by row offset (`history_archive_rows.py`).
+  A save rotates only the rows ahead of its open window, at least 200 of them,
+  and only rows memory consolidation has read (`last_consolidated`; a chat whose
+  `memory_mode` is never consolidated has no such limit). While that limit holds
+  rows back, it waits until a quarter of the rows ahead of the window are read,
+  because each rotation rewrites the rows that stay. It lowers the marker by
+  the rows that left. A save of a caller's own snapshot (a rewind, an edit) does
+  not rotate; the next ordinary save does. Nor does a save that a turn or a
+  request awaits (`save_slot_off_loop`), the shutdown save, or one while the slot's turn runs, since
+  moving a long chat's prefix holds the transcript lock for seconds: it marks the
+  slot `_rotation_owed`, and the periodic flush (every 5 s) rotates the file once
+  no turn runs. The flush does the same for a clean tab whose unstamped file an
+  append found over the cap (`ConversationLog.unstamped_tab_files`).
+  A full save writes `rows_before_window` (the rows ahead of its window) on the
+  metadata line. While the tab is open, an append's rotation moves at most that
+  many rows, so the window's rows stay in the live file, unless those rows alone
+  exceed the byte cap. An open tab's file without the stamp waits for the tab's
+  next full save; past twice the cap an append rotates it, leaving the newest
+  1,000 rows (`_UNSTAMPED_KEEP_ROWS`). A tab closed for good (`closed`) has no window to write back, so
+  an append rotates its file as any other, whatever its stamp.
   A rotation that fails after the append is logged and retried on the next
   append; it never fails the append, whose row is already durable, so a caller
   writing a turn's rows writes the rest. When the rewrite after the archive
@@ -1187,7 +1203,7 @@ side is the irreversible false positive, which nothing undoes.
   blocking the rotation.
 - **Cache-fill staleness guard** — transcript memos use a cache identity of `(st_mtime_ns, st_ctime_ns, st_size, st_ino)` (`_cache_identity`), rather than mtime alone. That makes the normal atomic rewrite visible even when housekeeping restores its pre-write mtime via `_restore_mtime`; the replacement inode or changed ctime forces a miss. `st_size` catches an in-place append that lands on the same clock tick, which the timestamps alone miss on NTFS (coarse write clock, and Windows `st_ctime` is creation time); it cannot catch a same-length rewrite, which the generation below (this process) and the flock witness (another process) cover. A per-key invalidation **generation** still closes in-process fill races: `_invalidate_cache` bumps it BEFORE dropping entries, and each fill snapshots it before `stat` then re-checks it around publish via `_publish_if_current`, discarding a fill if it moved. `_meta_cache`, `_title_scan_cache`, `_has_messages_cache`, `_recent_cache`, `_folded_cache`, `_snippet_cache`, and `_msg_cache` record both identity and generation; `_folded_cache`/`_snippet_cache` serialize stat → read → store under `_file_lock`, while `_msg_cache`'s unlocked on-loop fallback additionally needs a cross-process flock-hold witness. The generation table is process-wide (class-level, keyed by transcript directory + sanitized stem), and invalidation covers each spelling of one session — logical key, sanitized `path.stem`, and canonical/legacy Slack aliases in both directions (`_cache_key_identities`).
 - `recent(key)` — last 20 messages for context injection
-- `recent_with_provenance(key)` — entries with source citations. Never a display-only row (`DISPLAY_ONLY_ROLES`, the `notice` and `card` roles): notices are drawn for the reader, not conversation, and the consolidator's memory and skill-detection prompts skip them the same way while its offset still passes them (the Slack thread-parent row reaches a model only through its fenced block)
+- `recent_with_provenance(key)` — entries with source citations, newest first until it has enough and on into the rows a size rotation archived (`history_archive_tail.recent_cited`); an archived line that is surely not a cited row is passed over unparsed, and an archive that cannot be read ends the search with what was found. Never a display-only row (`DISPLAY_ONLY_ROLES`, the `notice` and `card` roles): notices are drawn for the reader, not conversation, and the consolidator's memory and skill-detection prompts skip them the same way while its offset still passes them (the Slack thread-parent row reaches a model only through its fenced block)
 - `list_sessions(*, keys=None)` — lists all sessions with title (first user message or LLM-generated). Rows are ordered by `modified`. Each row's ISO `created` string is in UTC (`+00:00`), so a reader that sorts by its text orders rows by instant: the metadata `created_at` converted to UTC (a dashboard slot writes UTC, `metadata_now_iso` the host's offset, an older build a naive stamp read as host local time), or the file's `st_mtime` when there is none; a `created_at` that does not parse is listed as stored. Each returned session's meta dict also carries `folder_id` when present in the persisted metadata line, so sessions can be grouped by the folder they were filed in. Given `keys`, it reads only those sessions' files (the app-ownership screen uses this). A whole-directory listing is memoized per directory, shared by every `ConversationLog` over it (`history_listing_memo`), keyed on the directory's `st_mtime_ns` and the process-wide write epoch (`_dir_write_epoch`), and served for at most `history_listing_memo.TTL_SECS` (2s) as fresh row copies. Every write through a log in this process moves the epoch, so it is seen at once; another process's write is seen within the TTL. A listing that was incomplete, raced an in-process write or raised while reading a metadata line or a head (a line that does not parse included) is not stored.
 - `list_sessions_indexed()` (the listing index) — the rows `list_sessions()` returns, in the same order, as fresh copies a caller may decorate, answered from `SessionListingIndex` (`history_listing_index.py`). The index holds one row per transcript, each read by `listing_row`, within two bounds. `MAX_ROWS` (100,000) bounds the transcript count. `MAX_RETAINED_BYTES` (256 MiB) bounds the charges from `_retained_bytes`. Each charge includes the row's compact JSON (`json.dumps(row, default=str, separators=(",", ":"))`), CPython allocation bounds per JSON token, the full allocated size of each non-ASCII string, and `_ROW_OVERHEAD` (1,400 bytes) for the entry and its share of the index maps. The charge includes keys and values at every nesting depth. Each entry's charge is computed once, when the entry is made. A typical row is charged about 4.3 KB, so the byte budget binds first, at about 62,000 typical rows. The index keeps the charges as a running total, moved on every insert, replace and drop, so a call checks it with one comparison. Rows are never clamped: the index lists the scan's rows or none. A pass that counts more than `MAX_ROWS` transcripts drops every row before it reads one. A build or reconcile whose fresh rows alone pass the byte budget stops before its next read, and a call or reconcile that leaves the total over the budget drops every row. Either way the index logs one warning per index, and each call then returns `list_sessions()` itself; `listing_has_messages` answers from its stamp memo, and the build is tried again at most every `RECONCILE_SECS`. Removing a transcript drops its row on the call that re-reads it, and the stem leaves the order at the next names pass or reconcile. The first build reads every transcript and opens each one once: `listing_row` reads an untitled session's head (`_scan_head_lines`) from the handle it read the metadata line from, and reads the head by path only when the metadata came from `_meta_cache` or that open raised. The dashboard gateway builds it in the startup restore, whose recent-session pass (`restore_recent_sessions_async`) lists through it; a gateway with no dashboard builds it at boot through `warm_listing_index` (`SessionListingIndex.warm`). Either way the first later call finds the index built; see "Session search index writer" for when it runs. `warm` acquires the index lock without waiting and returns False when a call holds it, because that call builds the index or finds it built. A call that arrives during the boot build waits on the index lock, as it waits on any other pass, and then reads no transcript. `warm` asks its `should_stop` before every `_STOP_CHECK_EVERY` (256) transcripts. A build that stops or raises commits nothing: the rows, the build state and the journal replay position stay as they were, so the next call builds the index. `warm` logs one line with its outcome (built, not built, or superseded by a listing), the transcripts it indexed and its wall time. After a build, four signals keep the rows current. A write through any `ConversationLog` in this process calls `_invalidate_cache`, which records the sanitized stem in `_dir_bumped_stems` (per directory, stem to the write epoch of its latest bump, in bump order), and each call re-reads only the stems bumped since the last call. The call then drops every record that each index over the directory has replayed. `_BUMP_JOURNAL_MAX` (8,192 records, about 200 bytes each) caps the rest per directory: past it the oldest records go and `_dir_bump_floors` records the newest epoch dropped, and an index that had not replayed up to that epoch re-reads every transcript on its next call, so no write is lost. A bumped stem the index does not hold, whose file exists, makes the call re-read the directory's names, because only the directory order places a new row. Each call also stats the directory once. When its `(st_dev, st_ino, st_mtime_ns)` moved since the last names pass, or its mtime is less than `_DIR_STAMP_SETTLE_NS` (2 s) old by the wall clock, the call re-reads the directory's names before it answers. So a file created, removed or renamed with no journal record (the trash's move and restore, a slot or archive import, another process) shows on that call, and Delete all reads the same rows. The settle rule covers a change in the same timestamp tick as the stamp's read. A names pass reads only the files the index holds no row for. A change to a file's content with no journal record (another process's append, a file replaced under a listed name) is found by a stat reconcile: a call that finds the last one at least `RECONCILE_SECS` (5 s) old hands one to the maintenance pool and answers from the rows it holds. The reconcile stats every transcript outside the index lock, re-reads only files whose cache identity moved, and swaps the result in under the lock, keeping any row a call re-read meanwhile and the order of any names pass that ran meanwhile. Such a change therefore shows on the first call after the reconcile that follows it; the bound assumes calls keep arriving, which the dashboard's history refreshes provide, and the design assumes this gateway makes nearly every write to its home. A read that failed with an I/O error is retried on every call. A head the read cannot interpret, such as a JSON line that is not an object, keeps its row until the file's stamp or generation moves, and the scan does not memoize a listing that holds it. A `scandir` error other than a missing directory keeps the rows, the order and the memoized listing, and the next pass tries again; only a missing directory empties the index. The listing is the scan's dedup and sort over the rows, in the directory order of the last pass, memoized until a row or the order changes. `GET /api/sessions` reads it for every request without an app claim, and so do `DELETE /api/sessions` and `GET /api/sessions/clearable/count`, so the pane and its Delete all read one listing. The callers that read titles, folders, agents, keys or the search window read it too: `suggestions._build_context`, `session_storage._titles_by_stem`, `session_status._created_history_roster`, `chat_follow_default._closed_lines`, `chat_folders_records._folder_history_counts` (the sidebar's folder counts) and `archived_session_names_in_folders`, `chat_folder_suggest._folder_sample_titles`, `session_documents._collect_session_docs`, the Shared Crew People, session list and access reads (`routes_identity._catalog_rows`), the channel folder backfill (`channel_slots.backfill_channel_folder`), the channel resume picker and its title fallback (`session_resume.resolve_session_choices`), the startup recent-session restore (`restore_recent_sessions_async`), the Webex `/sessions` command (`transport_dispatch_commands._handle_sessions`), the channel slot reconcile (`channel_slots._reconcile_channel_slots_locked`, through `list_sessions_status`), and `SessionCatalogProjection.agent_usage`, `_search_titles` and `_search_parsed`. Each of them sees another process's append to an existing transcript (or its metadata rewrite) only after the next reconcile, up to `RECONCILE_SECS` and only while calls keep arriving, where the scan saw it within `history_listing_memo.TTL_SECS`; files created or removed by anyone still show on the next call. An app-scoped listing keeps the direct scan, and so do `session_revive._consider` (it picks the newest stacked `dashboard_` file by mtime, which a stale mtime could get wrong), the synchronous recent-session restore (`restore_drivers._restore_recent_sessions_steps`, not used at boot), the one-shot crew-mode migration (`crew_mode_migration._closed_roots`), and the search index pass (`SessionCatalogProjection.backfill_index`): it runs in the index worker's own process, which writes no transcript, so every gateway append would reach its index only after a reconcile, up to two worker passes later. The MCP `list_sessions` tool reads the direct scan for the same reason: its tool-server process writes no transcript, so an index there would show a gateway append only on the listing after the reconcile that follows it.
 - `indexed_has_messages(key)` — what the `user_only` listing and the `user_only` bulk clear ask first of an untitled row that `list_sessions_indexed` returned. It returns the index's settled answer for the row's stem with no `stat`, after the index replays this process's bumps, so it is as current as the indexed row: another process's append shows after the next reconcile, as the row's title does. It returns None when the index holds no settled answer, and the caller then asks `listing_has_messages`.
@@ -1691,8 +1707,9 @@ fails takes its slot back.
 A row's window load reads that window through the page index
 (`dashboard/slot_window_tail.py`): the newest `_WINDOW_ROWS` rows from
 `read_messages_chained_page`, the older row count from its total, and the durable
-prefix count proved equal to it by a byte search for transient roles. A hit, or
-a page read that fails, takes the full chained read instead. The async paths that act on an existing tab await
+prefix count proved equal to it by a byte search for transient roles. A hit, a
+page read that fails, or an archive the chat's record does not vouch for takes the
+full chained read instead. The async paths that act on an existing tab await
 `state.load_window_off_loop` first, which reads on a worker thread: every
 `/api/chat/slots/{slot}` route but the close and a bounded open (`slot_ownership.load_routed_slot_window`),
 a send, a session-control send, retry, read, fork or generate-title, a message, file card, MCP app
@@ -1950,7 +1967,20 @@ no longer destroy older turns.
   many non-transient rows (`state._TRANSIENT_ROLES`) have left the window off
   the front. Maintained at every site that sets or advances
   `_disk_older_count` (restore/resume/rehydrate/channel rebuild recompute it
-  from disk; the trim path advances it by the durable rows in the WHOLE
+  from disk through `dashboard/restored_rows.py`, the durable rows a size rotation
+  archived included, and set `_disk_older_rotated_rows` to that part, so
+  `_disk_older_count` stays relative to the live file. The archived count comes
+  from the chat's record, `rotated_durable_count`, read before the live rows
+  and again after them when the live file changed, so that no rotation ran between
+  them; a segment recorded without its transient rows is searched for a transient
+  role once; when the record does not vouch, the
+  archive is read once against the same live rows, and an archive that cannot be
+  read is logged as an error and counts the rows that still read back. When a tab is a
+  chain of files and a later one rotated, that file's archived rows lie between the live
+  rows of the two, so the window starts no earlier than the live rows after the last
+  archived one (`restored_rows.window_start`). The earlier files' live rows count in the
+  base and in `_disk_older_chained_rows`, not in `_disk_older_count`, and a reader that
+  indexes the chained live rows adds them back (`restored_rows.chained_older`). The trim path advances it by the durable rows in the WHOLE
   evicted slice, unpersisted overflow included — it is a position base with no
   disk contract, so an uncounted lost row would silently shift every later
   position). It exists for absolute message positions
@@ -3184,7 +3214,12 @@ archived instead of being permanently deleted:
   the rotation that writes it, so a chat that rotates on every append does not
   read its segments again. A row it does not find is archived as before; when
   every dropped row is found, no segment is written.
-- **Atomic writes**: exclusive-create (`open mode 'x'`) avoids TOCTOU clobber
+- **Atomic writes**: the text is written and synced under a staged name
+  (`.deleting-*`, which no reader lists and the hourly sweep removes) and then takes
+  the segment's name in one step that never replaces a file (`_publish_segment`: a
+  hard link, a rename on Windows, and under the chat's lock a check and a rename on a
+  volume without hard links), so a crash leaves no cut or empty segment. A save marks
+  no segment with a line that does not read
 - **Durable before the replace**: `_archive_lines` fsyncs the archive file and
   syncs the archive directory and its parent (`atomic_write.fsync_dir`, a no-op
   on Windows) on every call before it returns, and raises if any sync fails.
@@ -3236,7 +3271,18 @@ archived instead of being permanently deleted:
 - **Retention**: configurable via `session.archive_retention_days` (default 30
   days; `-1` or `null` disables cleanup so the user manages deletion manually).
   `_cleanup_old_archives()` reads the value from config when called with no
-  explicit `retention_days`, and is rate-limited to once per hour. While
+  explicit `retention_days`, and is rate-limited to once per hour. A segment a
+  dashboard save cut, or one holding a row such a save dropped, has
+  `"retain": true` in its header: the sweep leaves it, and deleting the chat
+  removes it. The mark covers the whole segment, so a save does not rotate while a
+  segment it would mark also holds a row the save does not drop, one only the archive
+  has or one the live file keeps: the file stays over its size until retention removes
+  that segment, or until a save may drop every row it holds, and that save rotates it.
+  A rotation or a rewrite, by any process, also ends the wait, since the live rows it
+  was about have moved: the next save judges the file again.
+  Each save that waits asks for the hourly sweep.
+  With retention off it waits too: a mark would still be there once retention is on. A segment whose header is damaged may be one of those, so the sweep
+  leaves it too. While
   `config.json` or `config.local.json` does not read or parse (a link whose target
   is gone included), or the load raises, the
   value reads as `-1` (`config.unparsed.read_as_defaults`): the defaults' 30
@@ -3250,7 +3296,12 @@ archived instead of being permanently deleted:
   chunk rows and chat history search cache (a cache built before a rotation
   still holds the rows the rotation moved into the segments) in the same hold
   and before the files, so a failed drop leaves the segments for the next sweep
-  to retry. `_archive_lines` runs under the archived chat's
+  to retry. Before that hold the sweep judges
+  each segment as the sensitive-session guard does, in a hold of its own, and it
+  writes the verdicts to the chat's record (`_note_verdicts`), synced, before the
+  segments go: the guard reads them afterwards. A segment that could not be read or
+  noted, or that changed since, stays for the next sweep; one with a damaged row, or an
+  empty one, is noted as not clear. `_archive_lines` runs under the archived chat's
   lock, so it does not sweep inline: `_start_cleanup` runs the due sweep on its
   own thread (`ARCHIVE_RETENTION_THREAD`, one at a time), which holds no lock
   when it starts. Inline, a writer holding chat A that waits for chat B while
@@ -3288,11 +3339,10 @@ archived instead of being permanently deleted:
   already-open chat, carry the same cursor: `next_before` and `total` count the
   rotated rows ahead of the live window, so the next older page is the one slot
   detail serves. The count is `archived_prefix.count` while its record vouches
-  and the window loaded after the newest rotation; an open slot's window, or an
-  unvouched count, is placed in the full reader's deduplicated corpus instead
-  (`archived_prefix.live_offset`). A chain whose later member rotated keeps the
-  live-row cursor: its archive sits between live rows, so no flat offset places
-  the page. Plain `read_messages_chained` keeps its
+  and the window was counted on the file's current rotation generation; any other
+  window, an open one of a chain, or an unvouched count, is placed in the full
+  reader's deduplicated corpus instead (`archived_prefix.live_offset`), whichever
+  file of the chain rotated. Plain `read_messages_chained` keeps its
   archive-blind semantics: `_disk_older_count` and `last_consolidated` offsets
   are counted against the un-archived files and must not shift when a rotation
   lands. Rotated rows parse with a per-key cache invalidated on the segments'
@@ -3303,7 +3353,8 @@ archived instead of being permanently deleted:
   read whose page lies wholly in the live rows needs only how many archived rows
   come before them (`dashboard/archived_prefix.py`). Each chat keeps a record
   of them, `archive/.rotated/<stem>.json` (`history_archive_text`): every
-  segment's size, mtime and row count, and the identity of the live file's first
+  segment's size, mtime, row count and transient-row count (a segment recorded
+  without the last one still serves a page), and the identity of the live file's first
   row (`meta.mid`, else a digest of ts, role and content) that those rows all
   come before. `_maybe_rotate` adds its segment once its live rewrite has landed,
   and `read_messages_chained_full` writes the whole record once it has found no
@@ -3321,8 +3372,20 @@ archived instead of being permanently deleted:
   the prompt-above scan runs out of live rows with budget left, and when the
   window's oldest durable row is not the row at the slot's `_disk_older_count`
   (a rotation landed under a loaded window). A segment of another reason, or an
-  empty one, counts 0, recorded after one read of its header. Deleting a chat
-  removes its record. Retention still applies: archives past
+  empty one, counts 0, recorded after one read of its header. One whose first line
+  is a message or another record, or names no `reason`, has lost its header
+  (`history_files.damaged_segment_header`): every read takes it for damaged, never for
+  discarded rows. Deleting a chat
+  removes its record, once the transcript is gone. One file lock, `archive/.rotated/.lock`, covers every write of a
+  record and retention's note with the delete that follows, in all processes; a read
+  that cannot get it writes no record, and retention keeps the segments until its next
+  sweep. The entry of a segment that is gone stays in it, with a fifth
+  number when retention removed the segment: 1 for clear, else 0. The entry of a
+  segment that lost rows holds both counts, the rows it has now and the most it was
+  recorded with. This, with the header's own count, detects missing rows, not edited
+  ones. A rotation syncs the record it writes; a read that writes one syncs it only
+  when it holds one of those numbers, which no file gives back. A record that is
+  there but cannot be read counts as one that names a segment that is gone. Retention still applies: archives past
   `session.archive_retention_days` are deleted, and the history behind them
   becomes unreachable again — pageable-rotated-history is best-effort by design.
   The same corpus is what `memory_recall` `open` reads to find a member memory's
@@ -3962,7 +4025,7 @@ a near-span head is prompted about `N` times (≈ 512 KB of one message) and
 content whose lines advance well under a span can take up to roughly `2 * N` — a
 small constant either way, far past any genuine conversation turn.
 
-**Every rewrite must drop a live sub-offset.** `consolidation_sub_offset`
+**A rewrite that changes the head must drop a live sub-offset.** `consolidation_sub_offset`
 describes a character position inside ONE specific message — the head at
 `last_consolidated`. Anything that changes which message sits there, or changes
 that message's content, makes the offset describe a different (or shifted)
@@ -3983,6 +4046,12 @@ mechanisms enforce the drop:
   and the stale sub-offset is dropped — the head is re-sliced from its start
   rather than resumed at a character position that now describes different
   content.
+
+A dashboard save's rotation is the one bump that keeps a live sub-offset. It
+drops only rows older than the marker and moves the marker down by their count,
+so the same unchanged message still sits there; `_maybe_rotate` writes the new
+generation into `consolidation_sub_offset_generation` in the same rewrite, and
+the next pass resumes instead of paying for the slices already extracted.
 
 **Draining.** One history pass consolidates one budget's worth, so a tail larger
 than the budget needs several. In the gateway a history trigger, the idle sweep
@@ -4019,6 +4088,10 @@ synthesis is suppressed. `consolidate_now()` skips such a session outright, and
 because its drain prompts a tail the up-front check never saw — a live session
 keeps appending between passes — it re-runs the same whole-session check before
 every later pass and stops the drain once the session turns sensitive.
+Archived rows count (`_rotated_session_touched_sensitive`), and so does a segment
+the record counted that is gone or shorter than it was written: the session is then
+taken as sensitive, unless retention noted that segment as clear before it removed
+it. That is logged once per chat at INFO, without content.
 
 Prefs-only passes (`include_history=False`) are bounded the same way, against
 their own window. The window is the threshold pass's offset (in memory, and

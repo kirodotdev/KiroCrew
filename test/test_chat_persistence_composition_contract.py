@@ -442,7 +442,7 @@ _SIGNATURES: dict[str, str] = {
     "_restored_mode": "(raw: 'object') -> 'str'",
     "_retain_reasoning_effort_values": "(acp_levels: 'list[str]', *, source: 'str') -> 'list[str]'",
     "_sanitize_open_slot_key": "(raw: 'object') -> 'str | None'",
-    "_save_slot_to_history": "(state: 'DashboardState', slot: '_ChatSlot', messages: 'list[dict] | None' = None, *, closed: 'bool' = False, closed_at: 'float | None' = None, force: 'bool' = False, rewrite: 'bool' = False, expected_history_key: 'str | None' = None, expected_disk_older_count: 'int | None' = None, expected_rotation_generation: 'int | None' = None, expected_live_tail: '_rotated_edit.LiveTail | None' = None, expected_slot_name: 'str | None' = None, rows_only: 'bool' = False, pending_mode_slot: '_ChatSlot | None' = None, mutes_opened_override: 'bool | None' = None, muted_override: 'bool | None' = None, source_links_off_override: 'bool | None' = None, after_commit_under_lock: 'Callable[[], None] | None' = None, refuse_stale_empty_merge: 'bool' = False, turn_timeout_override: 'tuple[int | None] | None' = None, autocompact_override: 'tuple[float | None] | None' = None, after_commit_on_transcript: 'Callable[[], None] | None' = None, retired_rows: 'list[dict] | None' = None, takeover_basis: 'TakeoverBasis | None' = None, unless_unchanged: 'bool' = False) -> 'bool'",
+    "_save_slot_to_history": "(state: 'DashboardState', slot: '_ChatSlot', messages: 'list[dict] | None' = None, *, closed: 'bool' = False, closed_at: 'float | None' = None, force: 'bool' = False, rewrite: 'bool' = False, expected_history_key: 'str | None' = None, expected_disk_older_count: 'int | None' = None, expected_rotation_generation: 'int | None' = None, expected_live_tail: '_rotated_edit.LiveTail | None' = None, expected_slot_name: 'str | None' = None, rows_only: 'bool' = False, pending_mode_slot: '_ChatSlot | None' = None, mutes_opened_override: 'bool | None' = None, muted_override: 'bool | None' = None, source_links_off_override: 'bool | None' = None, after_commit_under_lock: 'Callable[[], None] | None' = None, refuse_stale_empty_merge: 'bool' = False, turn_timeout_override: 'tuple[int | None] | None' = None, autocompact_override: 'tuple[float | None] | None' = None, after_commit_on_transcript: 'Callable[[], None] | None' = None, retired_rows: 'list[dict] | None' = None, takeover_basis: 'TakeoverBasis | None' = None, unless_unchanged: 'bool' = False, rotate: 'bool' = True) -> 'bool'",
     "_stable_durable_queue": "(slot: '_ChatSlot') -> 'tuple[list[dict], int]'",
     "_tighten_carried_execution": "(meta_line: 'dict', mode: 'str') -> 'None'",
     "_validate_autocompact_pct": "(raw: 'object') -> 'float | None'",
@@ -1302,7 +1302,7 @@ def test_the_golden_bytes_are_sensitive_to_the_line_fold(tmp_path, monkeypatch, 
 _GOLDEN: dict[str, dict] = {
     "full_save": {
         "file": (
-            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "title": "Golden", "title_origin": "auto", "title_refresh_mark": 3, "title_low_signal": false, "agent": "writer", "model": "model-x", "autocompact_pct": 55.0, "mode": "focus", "project": "/srv/project", "folder_id": "folder-1", "pinned": true, "color_index": 2, "color_hex": "#aabbcc", "tags": ["tag-1"], "last_user_at": "2026-01-02T03:04:06", "tab_id": "tab-golden-full"}\n'
+            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "title": "Golden", "title_origin": "auto", "title_refresh_mark": 3, "title_low_signal": false, "agent": "writer", "model": "model-x", "autocompact_pct": 55.0, "mode": "focus", "project": "/srv/project", "folder_id": "folder-1", "pinned": true, "color_index": 2, "color_hex": "#aabbcc", "tags": ["tag-1"], "last_user_at": "2026-01-02T03:04:06", "tab_id": "tab-golden-full", "rows_before_window": 0}\n'
             '{"role": "user", "content": "hello", "ts": "2026-01-02T03:04:06", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-1", "human": true}}\n'
             '{"role": "assistant", "content": "the key is [REDACTED: credential]", "ts": "2026-01-02T03:04:07", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-2"}}\n'
             '{"role": "system", "content": "a notice", "ts": "2026-01-02T03:04:08", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-3"}}\n'
@@ -1318,7 +1318,7 @@ _GOLDEN: dict[str, dict] = {
     },
     "foreign_append": {
         "file": (
-            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "model": "", "autocompact_pct": null, "tab_id": "tab-golden-foreign"}\n'
+            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "model": "", "autocompact_pct": null, "tab_id": "tab-golden-foreign", "rows_before_window": 0}\n'
             '{"role": "user", "content": "first", "ts": "2026-01-02T03:04:06", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-1"}}\n'
             '{"role": "assistant", "content": "from cron", "ts": "2026-01-02T03:04:07", "source_thread": "cron"}\n'
             '{"role": "assistant", "content": "second", "ts": "2026-01-02T03:04:08", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-2"}}\n'
@@ -1333,7 +1333,7 @@ _GOLDEN: dict[str, dict] = {
     },
     "rows_only_handover": {
         "file": (
-            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "title": "Theirs", "tab_id": "tab-replacement", "folder_id": "their-folder", "memory_mode": "persistent"}\n'
+            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "title": "Theirs", "tab_id": "tab-replacement", "folder_id": "their-folder", "memory_mode": "persistent", "rows_before_window": 0}\n'
             '{"role": "user", "content": "unsaved tail", "ts": "2026-01-02T03:04:06", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-1"}}\n'
         ),
         "ok": True,
@@ -1345,7 +1345,7 @@ _GOLDEN: dict[str, dict] = {
             ]
         ],
         "file": (
-            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "model": "", "autocompact_pct": null, "tab_id": "tab-golden-rewrite", "rotation_generation": 1}\n'
+            '{"_type": "metadata", "created_at": "2026-01-02T03:04:05", "last_consolidated": 0, "memory_mode": "persistent", "model": "", "autocompact_pct": null, "tab_id": "tab-golden-rewrite", "rotation_generation": 1, "rows_before_window": 0}\n'
             '{"role": "user", "content": "q1", "ts": "2026-01-02T03:04:06", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-1"}}\n'
             '{"role": "assistant", "content": "a1", "ts": "2026-01-02T03:04:07", "source_thread": "dashboard", "source_user": "dashboard", "meta": {"mid": "m-2"}}\n'
         ),

@@ -17,6 +17,7 @@ every existing patch site.
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +27,11 @@ from urllib.parse import urlencode
 from kiro_crew import mcp_core
 from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
+from kiro_crew.history_archive_tail import (
+    ArchivedRowsUnreadable,
+    forget_parsed_rows,
+    has_archive,
+)
 from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
     _searchable,
@@ -48,6 +54,8 @@ from kiro_crew.validation import (
     sanitize_string,
     validate_tool_args,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Seconds a search waits for the gateway to split its Chinese runs. The first
 #: Chinese query on a host also loads the dictionary there (about 0.15 s).
@@ -333,7 +341,7 @@ def _release_search_log(cl: ConversationLog) -> None:
     """
     cl._folded_cache.clear()
     cl._snippet_cache.clear()
-    cl._msg_cache.clear()
+    forget_parsed_rows(cl)
     projection = cl._catalog_projection
     for store in (projection._index, projection._vectors):
         if store is not None:
@@ -445,6 +453,19 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
                 snippet = meta.get("snippet") or ""
             else:
                 snippet = mcp_core._extract_history_snippet(rows_for_snippet, snippet_query)
+                if (
+                    snippet_query.casefold() not in snippet.casefold()
+                    and meta.get("match") != "title"
+                    and has_archive(cl, key)
+                ):
+                    # A row a size rotation archived may hold a better match, or the only one.
+                    try:
+                        rows_for_snippet = cl.derive_messages_full(key)
+                        snippet = mcp_core._extract_history_snippet(rows_for_snippet, snippet_query)
+                    except (TranscriptBusy, OSError):
+                        logger.warning("archived rows of %s unread", key, exc_info=True)
+                    except TranscriptWithheld:
+                        continue
             results.append(
                 {
                     "session_key": key,
@@ -603,8 +624,11 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
     # Through the derivation seam: the line checked above is a snapshot, and a
     # writer can tighten it before the rows are read; the seam validates the
     # line with the rows under one lock. Same refusal as above.
+    whole = True
     try:
         messages = cl.derive_recent(key, max_messages=max_messages, roles=REPLAY_ROLES)
+    except ArchivedRowsUnreadable as exc:
+        messages, whole = exc.rows, False
     except TranscriptBusy:
         # The seam could not take the transcript lock in time (its own save, a
         # cron append, a second gateway). Not private -- say retry, not refused.
@@ -623,7 +647,9 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
             outcome="refused_incognito",
         )
         return "That conversation is private (incognito/temporary) and cannot be read."
-    if not messages:
+    finally:
+        forget_parsed_rows(cl)
+    if not messages and whole:
         mcp_core.sel().log_tool_invocation(
             session_key=session_key,
             source="mcp",
@@ -633,9 +659,10 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
         return mcp_core._redact_history_output(f"Conversation `{key}` has no readable messages.")
 
     title = meta.get("title") or key
-    output = _transcript_reply(
-        f"\U0001f4dc Conversation: **{title}**  ·  `{key}`", messages, budget
-    )
+    header = f"\U0001f4dc Conversation: **{title}**  ·  `{key}`"
+    if not whole:
+        header += "\n(Older messages of this conversation could not be read, so some are missing.)"
+    output = _transcript_reply(header, messages, budget)
     mcp_core.sel().log_tool_invocation(
         session_key=session_key,
         source="mcp",
