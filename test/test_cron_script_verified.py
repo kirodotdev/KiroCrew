@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -172,9 +173,10 @@ def test_an_intact_pinned_file_the_resolver_refuses_keeps_the_resolvers_error(
     assert spawned == []
 
 
+@pytest.mark.parametrize("granted", [False, True], ids=["plain", "granted"])
 @pytest.mark.parametrize("policy", ["schedule-mask", "body-scan"])
 def test_a_pinned_body_todays_policy_refuses_never_reaches_the_child(
-    spawned, monkeypatch, policy
+    spawned, monkeypatch, policy, granted
 ) -> None:
     """Policy on write, and again at run time, on the verified bytes the child gets."""
     from kiro_crew import mcp_cron
@@ -189,8 +191,19 @@ def test_a_pinned_body_todays_policy_refuses_never_reaches_the_child(
             mcp_cron, "_vet_script_contents", lambda text: "refused" if "today" in text else None
         )
     path = _script(body)
+    grant: dict[str, Any] = {}
+    if granted:
+        # A grant that verifies: the launcher then sends the verified body itself.
+        monkeypatch.setattr(
+            cron_script, "_secret_env_precheck", lambda *_a, **_k: ({"API_TOKEN": "x"}, None)
+        )
+        grant = {"secret_env": {"API_TOKEN": "vault:api"}}
     result = run_script_sandboxed(
-        f"{path}:run", "job10", timeout=FALLBACK_TIMEOUT_SECS, expected_sha256=_digest(body)
+        f"{path}:run",
+        "job10",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        expected_sha256=_digest(body),
+        **grant,
     )
     assert result["status"] == "error" and result["policy_refused"] is True
     assert result["integrity_refused"] is True and "current policy" in result["error"]

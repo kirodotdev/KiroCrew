@@ -292,14 +292,17 @@ def run_script_sandboxed(
         # Nothing ran: an integrity REFUSAL, the one the gates make before launch, so
         # the runner settles it as a denial and never counts it.
         return {"status": "error", "error": verify_err, "integrity_refused": True}
-    if expected_sha256 and checked_body is not None:
+    # The bytes the child gets: the granted path sends the verified ``script_body``
+    # (``verified_body`` then returns no buffer of its own), the plain one ``checked_body``.
+    sent = script_body if script_body is not None else checked_body
+    if expected_sha256 and sent is not None:
         # Policy on write, and again at run time, on the very bytes the child gets: a
         # body stored under an older policy is refused here too, after the gates.
         from kiro_crew.artifact_store.dashboard_refresh import script_policy_refusal
         from kiro_crew.dashboard.page_refresh import POLICY_SCRIPT_ERROR
 
         try:
-            refused = script_policy_refusal(checked_body.decode("utf-8-sig"))
+            refused = script_policy_refusal(sent.decode("utf-8-sig"))
         except UnicodeDecodeError:
             refused = "it is not valid UTF-8"
         if refused:
