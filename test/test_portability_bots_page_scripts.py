@@ -246,22 +246,28 @@ def _assert_named(summary: dict[str, Any], count: int) -> None:
     assert summary["bot_page_scripts_off"] == [f"Atlas ({count})"]
 
 
+@pytest.mark.parametrize("snapshot_lost", [False, True])
 def test_a_record_from_the_archive_over_a_package_already_here_names_its_scripts(
-    homes, tmp_path
+    homes, tmp_path, snapshot_lost
 ) -> None:
     # The Bot's dashboard folder is lost and its package is still here: the record comes
-    # from the archive, and its page is written from this install's own package.
+    # from the archive. The snapshot still here serves its page. When that is lost too,
+    # the page is written from this install's own package.
     homes.use("a")
     atlas = create_bot("Atlas")
     board = _apply(atlas, [_entry("ci", _CI)])
     archive = export_archive(tmp_path / "a.zip")
     shutil.rmtree(data_home() / "members" / atlas.slug / "dashboard")
     assert (data_home() / "artifacts" / board.package).is_dir()
+    snapshot = instance._page_snapshot_path(atlas.slug, board.digest)
+    if snapshot_lost:
+        snapshot.unlink()
 
     summary = apply_import_zip(archive, mode="merge")
 
     _assert_named(summary, 1)
     assert instance.read(atlas.slug).package_digest == board.digest
+    assert snapshot.is_file()
 
 
 def test_a_kept_record_whose_package_comes_back_from_the_archive_names_its_scripts(

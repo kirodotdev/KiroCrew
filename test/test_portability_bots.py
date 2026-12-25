@@ -408,8 +408,8 @@ class TestOrder:
         self, tmp_path, dest, monkeypatch, fake_replace
     ):
         # The stores step hands back, by Bot name, how many refresh scripts the page it
-        # wrote declares. Such a Bot gets the notice, the count on its row, one line
-        # with the count, and its name in ``bot_page_scripts_off``. A Bot with none
+        # put in force declares. Such a Bot gets the notice, the count on its row, one
+        # line with the count, and its name in ``bot_page_scripts_off``. A Bot with none
         # has no key on its row and no line. The notice does not make a Bot not whole.
         units = Units(monkeypatch, [_bot("Atlas"), _bot("Bea")])
         units.notices = {"install_bot_stores": {"Atlas": ["older_pages_not_restored"]}}

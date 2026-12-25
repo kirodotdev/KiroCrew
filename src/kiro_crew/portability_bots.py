@@ -1305,8 +1305,8 @@ def restore_bots(
     least one Bot, and ``bot_binding_claims_unread`` only when the archive holds more
     binding files than the import examines
     (``portability_bot_bindings.MAX_CLAIM_FILES``).
-    ``bot_page_scripts_off`` is written only when the stores step wrote, for a listed
-    Bot, a dashboard page that declares refresh scripts: one ``<Bot> (<count>)``
+    ``bot_page_scripts_off`` is written only when the stores step put in force, for a
+    listed Bot, a dashboard page that declares refresh scripts: one ``<Bot> (<count>)``
     string per such Bot, beside that Bot's ``page_scripts_off`` notice.
     ``PreparedBots.unproven_files`` is set right after the crewmate
     step, so it holds also when a later step fails. Never raises: a failure of the
@@ -1373,7 +1373,7 @@ def _restore_bots(
     # Each unit's call runs inside the capture, so one that raises costs that part
     # of every Bot, reported, and never the steps after it.
     store_notices: dict[str, list[str]] = {}
-    # Bot name -> how many refresh scripts the dashboard page the stores step wrote declares.
+    # Bot name -> how many refresh scripts the page the stores step put in force declares.
     page_scripts: dict[str, int] = {}
     outcomes += _per_bot(
         imported,
@@ -1632,7 +1632,7 @@ def _write_summary(
         slug = bots.slugs.get(name, "")
         # A notice says what an imported Bot arrived without; a skipped Bot has its row.
         notices = _notices_for(name, slug, abilities, records) if name in imported else []
-        # The stores step counted the refresh scripts of the page it wrote for this Bot.
+        # The stores step counted the refresh scripts of the page it put in force for this Bot.
         scripts = (page_scripts or {}).get(name, 0) if name in imported else 0
         if scripts:
             notices.append(PAGE_SCRIPTS_NOTICE)
