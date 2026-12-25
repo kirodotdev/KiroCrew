@@ -1551,7 +1551,7 @@ def _keep_pi_mcp_handoff(
 
 
 async def _discard_copilot_mcp_config(self: AcpClient) -> None:
-    """Remove this session's Copilot CLI launch MCP config and forget it.
+    """Remove this session's Copilot CLI launch MCP config and forget it once it is gone.
 
     Copilot CLI reads the file when its process starts, so once the session exists
     nothing reads it again, and it carries a session credential. Off-loop: an unlink.
@@ -1559,9 +1559,15 @@ async def _discard_copilot_mcp_config(self: AcpClient) -> None:
     from kiro_crew.acp.harness.copilot import discard_copilot_mcp_config
 
     path = getattr(self, "_copilot_mcp_config_path", "")
-    self._copilot_mcp_config_path = ""
-    if path:
+    if not path:
+        return
+    try:
         await asyncio.to_thread(discard_copilot_mcp_config, path)
+    except OSError as exc:
+        logger.warning("could not remove the launch MCP config %s: %s", path, exc)
+        raise
+    if self._copilot_mcp_config_path == path:
+        self._copilot_mcp_config_path = ""
 
 
 def _invalidate_session_mcp_projection(self: AcpClient) -> None:
