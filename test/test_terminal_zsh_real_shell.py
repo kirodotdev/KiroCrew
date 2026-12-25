@@ -13,7 +13,6 @@ import signal
 import stat
 import subprocess
 import threading
-from pathlib import Path
 
 import pytest
 from aiohttp import web
@@ -37,9 +36,8 @@ LOOP3 = "for i in 1 2\ndo echo $i\ndone"
 def real_tab(monkeypatch, tmp_path):
     for name in ("ZDOTDIR", "HISTFILE", "PROMPT", "PS1", "RPS1", "RPROMPT"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(terminal, "_PROBE_SECONDS", 60)
-    if terminal._moves_zdotdir(shutil.which("zsh"), os.environ, str(tmp_path)):
-        pytest.skip("this host's own zshenv chooses ZDOTDIR")
+    if not terminal._knows_system_start(shutil.which("zsh")):
+        pytest.skip("this host's own zshenv was edited")
     return _real_tabs(monkeypatch, tmp_path, "zsh", ".zshrc", "P%% ")
 
 
@@ -315,55 +313,21 @@ async def test_a_tab_without_the_start_file_is_as_before(real_tab, monkeypatch, 
         assert (tmp_path / "said").read_text() == "unset 0\n"
 
 
-@pytest.mark.parametrize(
-    "inherited,system,moved",
-    [
-        (None, "echo noise; echo noise >&2", False),
-        ("/own folder", "", False),
-        (None, "export ZDOTDIR=${ZDOTDIR:-/theirs}", True),
-        (None, "export ZDOTDIR=", True),
-        ("/own folder", "export ZDOTDIR=${ZDOTDIR:-/theirs}", False),
-        ("/own folder", "unset ZDOTDIR", True),
-        (None, "exit 0", True),
-    ],
-)
-async def test_zsh_is_asked_whether_the_system_chooses_the_folder(
-    real_tab, tmp_path, inherited, system, moved
-):
-    """A wrapper does before zsh starts what a system file does while it does."""
-    shell = tmp_path / "zsh-wrapped"
-    shell.write_text(f'#!/bin/sh\nenv >env; pwd >cwd\n{system}\nexec zsh "$@"\n')
-    shell.chmod(0o755)
-    env = {**os.environ, "KEEP": "this"} | ({} if inherited is None else {"ZDOTDIR": inherited})
-    at = tmp_path / "at"
-    at.mkdir()
-    assert await asyncio.to_thread(terminal._moves_zdotdir, str(shell), env, str(at)) is moved
-    assert Path((at / "cwd").read_text().strip()).samefile(at)
-    assert "KEEP=this" in (at / "env").read_text()
-    assert "KIROCREW_ZSH" not in (at / "env").read_text()
-
-
-async def test_a_system_start_file_that_hangs_costs_the_marks_and_is_killed(
+async def test_an_inherited_zdotdir_keeps_the_token_out_of_the_environment(
     real_tab, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(terminal, "_PROBE_SECONDS", 1)
-    shell = tmp_path / "zsh-wrapped"
-    shell.write_text(f"#!/bin/sh\nsleep 600 &\necho $! >'{tmp_path}/pid'\nwait\n")
-    shell.chmod(0o755)
-    env = dict(os.environ)
-    assert await asyncio.to_thread(terminal._moves_zdotdir, str(shell), env, str(tmp_path))
-    pid = int((tmp_path / "pid").read_text())
-    pids = terminal.platform_compat
-    await async_wait_until(lambda: not pids.pid_exists(pid) or pids.pid_is_zombie(pid))
-    assert await asyncio.to_thread(
-        terminal._moves_zdotdir, str(tmp_path / "no"), env, str(tmp_path)
-    )
+    """The gateway may have been started from a zsh that had it set."""
+    monkeypatch.setenv("ZDOTDIR", str(tmp_path))
+    async with real_tab() as tab:
+        out = await tab.run('env | grep -c KIROCREW_ZSH; env | grep "^ZDOTDIR="; (exit 3)')
+        assert (out.exit_code, out.text) == (3, f"0\nZDOTDIR={tmp_path}")
+        assert tab.sess.end_mark_token.encode() not in tab.seen
 
 
 async def test_the_start_files_are_not_read_on_the_event_loop(real_tab, monkeypatch):
-    look, seen = terminal._moves_zdotdir, []
+    look, seen = terminal._knows_system_start, []
     monkeypatch.setattr(
-        terminal, "_moves_zdotdir", lambda *a: seen.append(threading.get_ident()) or look(*a)
+        terminal, "_knows_system_start", lambda *a: seen.append(threading.get_ident()) or look(*a)
     )
     async with real_tab():
         assert seen and threading.get_ident() not in seen

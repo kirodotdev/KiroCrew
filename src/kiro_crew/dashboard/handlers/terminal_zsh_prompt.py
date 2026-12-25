@@ -13,14 +13,13 @@ patch these names through that facade.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
-import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers.terminal_session import PASTE_OFF
 
 if TYPE_CHECKING:
@@ -41,15 +40,15 @@ def is_zsh(shell: str) -> bool:
     return os.path.basename(shell) == "zsh"
 
 
-def _zsh_start_env(shell: str, token: str, env: Mapping[str, str], cwd: str) -> dict[str, str]:
+def _zsh_start_env(shell: str, token: str, env: Mapping[str, str]) -> dict[str, str]:
     """What to add to *env* so that zsh reads our start file first. Not for the event loop.
     Nothing when our file cannot be read, since zsh would then find none of the user's files
-    either, or when :func:`_moves_zdotdir` says so.
+    either, or unless :func:`_knows_system_start`.
 
     The user's own ``ZDOTDIR`` travels with *token*, as unset is not the same as empty. The
     start file takes both out of the environment before it reads any file of the user's.
     """
-    if not os.access(_ZSH_START_DIR / ".zshenv", os.R_OK) or _moves_zdotdir(shell, env, cwd):
+    if not os.access(_ZSH_START_DIR / ".zshenv", os.R_OK) or not _knows_system_start(shell):
         return {}
     own = env.get("ZDOTDIR")
     return {
@@ -58,35 +57,33 @@ def _zsh_start_env(shell: str, token: str, env: Mapping[str, str], cwd: str) -> 
     }
 
 
-#: How long a tab waits for the answer.
-_PROBE_SECONDS = 1.0
+#: Debian's own ``/etc/zsh/zshenv``, whole, the same from Ubuntu 20.04 to Debian 13. It sets
+#: ``PATH`` when that is empty.
+_DEBIAN_ZSHENV = "a01e6479dc788f17d26eedd7d32bbb6843400a6bba0fc840bdc0e9cf89030d66"
 
 
-def _moves_zdotdir(shell: str, env: Mapping[str, str], cwd: str) -> bool:
-    """Whether the system's own start file (``/etc/zshenv``), which *shell* reads before ours,
-    chooses the user's folder. It may do so only when ``ZDOTDIR`` is not set. True when it
-    cannot be told.
+def _knows_system_start(shell: str) -> bool:
+    """Whether the system's start file, which *shell* reads before ours, is one of three that
+    leave ``ZDOTDIR`` alone: none, only comments, or Debian's own.
 
-    *shell* itself is asked, as the tab starts it: ``-f`` leaves out every file of the user's
-    and still reads the system's, which thus runs once more for each tab. The answer is the
-    exit status, as that file may print.
+    Any other may choose the user's folder, which it may do only when ``ZDOTDIR`` is not set.
+    Neither reading such a file nor running it told that for sure, so none is guessed at.
+    Which file it is was fixed when *shell* was built, and is a plain text in the program.
     """
-    own = env.get("ZDOTDIR")
-    same = '(( ${+ZDOTDIR} == $1 )) && [[ ${ZDOTDIR-} == "$2" ]] && builtin exit 97'
     try:
-        done = platform_compat.run_killing_tree_on_timeout(
-            [shell, "-filc", same, "zsh", "0" if own is None else "1", own or ""],
-            env=dict(env),
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            timeout=_PROBE_SECONDS,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return True
-    return done.returncode != 97
+        named = re.findall(rb"(?<![^\0])/[^\0]*zshenv(?=\0)", Path(shell).read_bytes())
+        for path in {os.fsdecode(name) for name in named}:
+            if os.path.lexists(path + ".zwc"):  # compiled: zsh may read that instead
+                return False
+            if not os.path.lexists(path):
+                continue
+            text = Path(path).read_bytes()
+            code = [x for x in text.split(b"\n") if x.strip(b" \t")[:1] not in (b"", b"#")]
+            if code and hashlib.sha256(text).hexdigest() != _DEBIAN_ZSHENV:
+                return False
+    except OSError:
+        return False
+    return bool(named)
 
 
 def _zsh_output(sess: _TerminalSession, at: int, said: bytes) -> bytes | None:

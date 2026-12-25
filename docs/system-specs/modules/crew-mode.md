@@ -7039,7 +7039,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   | Paste marks are off (`unset zle_bracketed_paste`, `unsetopt zle`): nothing tells the typed line from the output, and as before no turn starts | the rest of the tab |
   | `PROMPT_EOL_MARK` is set, also to nothing, or `prompt_sp` or `prompt_cr` is off: the output's end cannot be told | the rest of the tab |
   | A hook is lost: `precmd_functions=(...)`, `preexec_functions=()`, `exec zsh`, `disable printf` | the rest of the tab |
-  | The system's own start file (`/etc/zshenv`), which zsh reads before ours, chooses `ZDOTDIR` (zsh itself is asked, at most 1 s; no clear answer counts as yes), or our start file is missing: ours is not used at all | the tab |
+  | The system's own start file (`/etc/zshenv`), which zsh reads before ours, is not missing, not comments alone and not Debian's own; or our start file is missing: ours is not used at all. So no marks where `/etc/zshenv` was edited, on Alpine and in some Nix setups | the tab |
   | No `zsh/system` or no `/dev/urandom` | the tab |
 
   Known limits: when one command sends the same output to a file and to the terminal
@@ -7048,8 +7048,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   the report can miss the first line's output; the exit code is right. A job a prompt hook starts does not count as
   the command's. A `preexec` hook that puts itself last at every prompt and prints text adds
   that text to the output; the end and the exit code stay right (powerlevel10k's is such a
-  hook and prints none). Their `DEBUG` trap fires for our hooks. `set` shows the id. A system start file that turns start files off (`unsetopt rcs`) keeps ours
-  from being read: our folder's name and the token then stay in that shell's environment.
+  hook and prints none). Their `DEBUG` trap fires for our hooks. `set` shows the id.
 - **One turn starts for it** (decided in `docs/decisions/2026-12-24-the-agent-continues-by-itself-when-a-terminal-command-the-user-ran-ends.md`;
   `dashboard/terminal_run_wake.py`, the same
   `enqueue_or_run_prompt` path as a workflow's follow-up: an `inject` row,

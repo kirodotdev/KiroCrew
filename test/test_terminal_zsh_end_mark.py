@@ -297,11 +297,70 @@ def test_the_start_file_is_shipped_and_nothing_else():
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Apple's own zsh")
-def test_apples_own_zsh_gets_the_start_file(monkeypatch, tmp_path):
+def test_apples_own_zsh_gets_the_start_file():
     """Else the marks would be off on every Mac, and the real-zsh tests only skipped."""
-    monkeypatch.setattr(terminal, "_PROBE_SECONDS", 60)
-    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
-    assert terminal._zsh_start_env("/bin/zsh", "t0k", env, str(tmp_path))
+    assert terminal._knows_system_start("/bin/zsh")
+
+
+#: Debian's own ``/etc/zsh/zshenv``, whole.
+DEBIAN = b"""\
+# /etc/zsh/zshenv: system-wide .zshenv file for zsh(1).
+#
+# This file is sourced on all invocations of the shell.
+# If the -f flag is present or if the NO_RCS option is
+# set within this file, all other initialization files
+# are skipped.
+#
+# This file should contain commands to set the command
+# search path, plus other important environment variables.
+# This file should not contain commands that produce
+# output or assume the shell is attached to a tty.
+#
+# Global Order: zshenv, zprofile, zshrc, zlogin
+
+if [[ -z "$PATH" || "$PATH" == "/bin:/usr/bin" ]]
+then
+\texport PATH="/usr/local/bin:/usr/bin:/bin:/usr/games"
+fi
+"""
+
+
+@pytest.mark.parametrize(
+    "text,known",
+    [
+        (None, True),
+        (b"", True),
+        (b"# comment\n\n  \t# export ZDOTDIR=/x\n", True),
+        (DEBIAN, True),
+        (DEBIAN + b"\n", False),
+        (DEBIAN.replace(b"/usr/games", b"/opt"), False),
+        (b"export ZDOTDIR=${ZDOTDIR:-~/.config/zsh}\n", False),
+        (b"# comment\nexport PATH=/bin\n", False),
+        (b"\0", False),
+    ],
+)
+def test_only_known_system_start_files_are_trusted(tmp_path, text, known):
+    program, system = tmp_path / "program", tmp_path / "zshenv"
+    program.write_bytes(b"\x7fELF\0.zshenv\0" + os.fsencode(system) + b"\0")
+    if text is not None:
+        system.write_bytes(text)
+    assert terminal._knows_system_start(str(program)) is known
+    assert bool(terminal._zsh_start_env(str(program), "t0k", {})) is known
+    (tmp_path / "zshenv.zwc").write_bytes(b"")
+    assert not terminal._knows_system_start(str(program))
+
+
+@pytest.mark.parametrize("what", ["no program", "a script", "names none", "a folder"])
+def test_a_system_start_file_that_cannot_be_told_or_read_is_not_trusted(tmp_path, what):
+    program = tmp_path / "program"
+    if what == "a script":
+        program.write_bytes(b"#!/bin/sh\nexec /opt/zsh\n")
+    elif what == "names none":
+        program.write_bytes(b"\x7fELF\0.zshenv\0")
+    elif what == "a folder":
+        (tmp_path / "zshenv").mkdir()
+        program.write_bytes(b"\0" + os.fsencode(tmp_path / "zshenv") + b"\0")
+    assert not terminal._knows_system_start(str(program))
 
 
 @pytest.mark.parametrize(
@@ -310,8 +369,8 @@ def test_apples_own_zsh_gets_the_start_file(monkeypatch, tmp_path):
     ids=["unset", "empty", "set"],
 )
 def test_the_users_zdotdir_is_handed_over(monkeypatch, inherited, want):
-    monkeypatch.setattr(terminal, "_moves_zdotdir", lambda *_: False)
-    assert terminal._zsh_start_env(ZSH, "t0k", inherited, "/") == {
+    monkeypatch.setattr(terminal, "_knows_system_start", lambda _: True)
+    assert terminal._zsh_start_env(ZSH, "t0k", inherited) == {
         "ZDOTDIR": str(terminal._ZSH_START_DIR),
         "_KIROCREW_ZSH": want,
     }
@@ -319,7 +378,7 @@ def test_the_users_zdotdir_is_handed_over(monkeypatch, inherited, want):
 
 @pytest.mark.parametrize("gone", ["folder", "file", "unreadable"])
 def test_without_the_start_file_nothing_is_set(monkeypatch, tmp_path, gone):
-    monkeypatch.setattr(terminal, "_moves_zdotdir", lambda *_: False)
+    monkeypatch.setattr(terminal, "_knows_system_start", lambda _: True)
     folder = tmp_path / "zsh"
     if gone != "folder":
         folder.mkdir()
@@ -327,4 +386,4 @@ def test_without_the_start_file_nothing_is_set(monkeypatch, tmp_path, gone):
         (folder / ".zshenv").write_text(":", encoding="utf-8")
         monkeypatch.setattr(os, "access", lambda *_: False)
     monkeypatch.setattr(terminal, "_ZSH_START_DIR", folder)
-    assert terminal._zsh_start_env(ZSH, "t0k", {"ZDOTDIR": "/z"}, "/") == {}
+    assert terminal._zsh_start_env(ZSH, "t0k", {"ZDOTDIR": "/z"}) == {}
