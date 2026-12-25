@@ -7972,7 +7972,8 @@
       "sign_in": "সাইন ইন করো",
       "use_kiro_cli": "আমার Kiro CLI সাইন-ইন ব্যবহার করো",
       "use_kiro_cli_failed": "Kiro CLI সাইন-ইন ব্যবহার করা যায়নি। এর বদলে সাইন ইন করো চাপো।",
-      "use_kiro_cli_hint": "এই কম্পিউটারের Kiro CLI, অর্থাৎ Kiro-র কমান্ড-লাইন টুল, থেকে সাইন-ইন কপি করে।",
+      "use_kiro_cli_hint_builder_id": "এই কম্পিউটারের Kiro CLI (Kiro-র কমান্ড-লাইন টুল) থেকে আপনার AWS Builder ID ব্যবহার করে।",
+      "use_kiro_cli_hint_company": "এই কম্পিউটারের Kiro CLI (Kiro-র কমান্ড-লাইন টুল) থেকে আপনার কোম্পানির সাইন-ইন, {{host}}, ব্যবহার করে।",
       "title_engine": "{{productName}}-এ একবার সাইন ইন করো"
     },
     "concurrencyCutChip": {

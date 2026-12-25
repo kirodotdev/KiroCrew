@@ -52,6 +52,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from kiro_crew.auth.login.endpoints import BUILDER_ID_START_URL, OIDC_SCOPES, OIDC_SCOPES_EXTRA_KEY
 from kiro_crew.auth.store import KasToken, TokenStore
@@ -73,6 +74,8 @@ ADOPTED = "adopted"
 NOT_OFFERED = "not_offered"
 ALREADY_SIGNED_IN = "already_signed_in"
 STORE_FAILED = "token_store_failed"
+#: The longest company sign-in host the strip names (a DNS name's limit).
+MAX_HOST_CHARS = 253
 SIGNED_OUT = "signed_out"
 
 
@@ -244,14 +247,25 @@ def _vault_is_empty(store: TokenStore) -> bool:
     return store.holds_no_identity()
 
 
-def offer(store: TokenStore) -> bool:
-    """Whether the owner may be offered the copy now. Blocking; never raises."""
+def offer(store: TokenStore) -> Optional[str]:
+    """Which sign-in the owner may be offered now. Blocking; never raises.
+
+    ``None`` when nothing is offered. Otherwise what the strip names: the host of
+    a company sign-in's start URL (``company.awsapps.com``), or ``""`` for an AWS
+    Builder ID. Never a token, an email or a profile ARN.
+    """
     try:
         if not _host_takes_the_vault() or not _vault_is_empty(store):
-            return False
+            return None
     except Exception:  # noqa: BLE001 - unknown answers no offer
-        return False
-    return read_kiro_cli_sign_in() is not None
+        return None
+    token = read_kiro_cli_sign_in()
+    if token is None:
+        return None
+    if token.identity == "builder_id":
+        return ""
+    start_url = str(token.extra.get(START_URL_EXTRA_KEY) or "")
+    return (urlsplit(start_url).hostname or start_url)[:MAX_HOST_CHARS]
 
 
 def adopt(store: TokenStore) -> str:

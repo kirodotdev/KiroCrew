@@ -299,6 +299,8 @@ export interface KasBundleStatus {
   chat_needs_sign_in?: boolean
   /** Beside `chat_needs_sign_in`, machine owner only: kiro-cli keeps an AWS sign-in on this computer that `kasLoginKiroCli` can copy. */
   kiro_cli_sign_in_offered?: boolean
+  /** Which sign-in is offered: a company sign-in's host, or "" for an AWS Builder ID. */
+  kiro_cli_sign_in_company?: string
   /**
    * A deployment policy denies every agent harness here, so no chat can start;
    * `policy_refusal` is the spawn's own sentence, shown verbatim.

@@ -1568,7 +1568,9 @@ started in a new process, runs on whatever account the vault holds then.
   When the same reply says `kiro_cli_sign_in_offered`, the strip also offers
   **Use my Kiro CLI sign-in** (`components/UseKiroCliSignIn.tsx`): one press sends
   `POST /api/kas-login/kiro-cli`, which copies the AWS sign-in kiro-cli keeps on
-  this computer into the vault, with no browser (#59304;
+  this computer into the vault, with no browser. Its line names which sign-in:
+  the host of a company sign-in's start URL (`kiro_cli_sign_in_company`), or an
+  AWS Builder ID when that is empty (#59304;
   `docs/request-for-change/rfc-use-the-kiro-cli-sign-in-once.md`). The flag is
   read only while `chat_needs_sign_in` is true and only for the machine owner's
   own request (`is_host_owner_dashboard_request`, never one the pane relay

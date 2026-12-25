@@ -5506,7 +5506,8 @@
       "sign_in": "Oturum aç",
       "use_kiro_cli": "Kiro CLI oturumumu kullan",
       "use_kiro_cli_failed": "Kiro CLI oturumu kullanılamadı. Bunun yerine Oturum aç'ı kullanın.",
-      "use_kiro_cli_hint": "Bu bilgisayardaki Kiro CLI'dan, yani Kiro'nun komut satırı aracından oturumu kopyalar.",
+      "use_kiro_cli_hint_builder_id": "Bu bilgisayardaki Kiro CLI'daki (Kiro'nun komut satırı aracı) AWS Builder ID'nizi kullanır.",
+      "use_kiro_cli_hint_company": "Bu bilgisayardaki Kiro CLI'daki (Kiro'nun komut satırı aracı) şirket oturumunuzu, {{host}}, kullanır.",
       "title_engine": "{{productName}} için bir kez oturum açın",
       "use_crew_sign_in": "{{productName}} oturumunu kullan"
     },

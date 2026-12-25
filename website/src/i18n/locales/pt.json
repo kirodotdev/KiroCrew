@@ -8122,7 +8122,8 @@
       "sign_in": "Entrar",
       "use_kiro_cli": "Usar meu login do Kiro CLI",
       "use_kiro_cli_failed": "Não foi possível usar o login do Kiro CLI. Use Entrar.",
-      "use_kiro_cli_hint": "Copia o login do Kiro CLI, a ferramenta de linha de comando do Kiro, neste computador.",
+      "use_kiro_cli_hint_builder_id": "Usa seu AWS Builder ID do Kiro CLI (a ferramenta de linha de comando do Kiro) neste computador.",
+      "use_kiro_cli_hint_company": "Usa o login da sua empresa, {{host}}, do Kiro CLI (a ferramenta de linha de comando do Kiro) neste computador.",
       "title_engine": "Entre no {{productName}} uma vez"
     },
     "concurrencyCutChip": {

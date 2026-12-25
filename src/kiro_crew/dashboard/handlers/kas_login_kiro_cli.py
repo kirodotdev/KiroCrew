@@ -10,6 +10,7 @@ read from either store.
 from __future__ import annotations
 
 import asyncio
+from typing import Optional
 
 from aiohttp import web
 
@@ -66,11 +67,11 @@ async def api_kas_login_kiro_cli(request: web.Request) -> web.Response:
     return web.json_response({"status": "authorized"})
 
 
-def kiro_cli_sign_in_offered() -> bool:
-    """Whether the strip may offer the copy now (:func:`kiro_cli_adopt.offer`). Blocking; never raises."""
+def kiro_cli_sign_in_offered() -> Optional[str]:
+    """Which sign-in the strip may offer now (:func:`kiro_cli_adopt.offer`). Blocking; never raises."""
     from kiro_crew.auth import kiro_cli_adopt
 
     try:
         return kiro_cli_adopt.offer(_store())
     except Exception:  # noqa: BLE001 - unknown answers no offer
-        return False
+        return None

@@ -8122,7 +8122,8 @@
       "sign_in": "Se connecter",
       "use_kiro_cli": "Utiliser ma connexion Kiro CLI",
       "use_kiro_cli_failed": "Impossible d’utiliser la connexion Kiro CLI. Utilise plutôt Se connecter.",
-      "use_kiro_cli_hint": "Copie la connexion de Kiro CLI, l’outil en ligne de commande de Kiro, sur cet ordinateur.",
+      "use_kiro_cli_hint_builder_id": "Utilise ton AWS Builder ID de Kiro CLI (l’outil en ligne de commande de Kiro) sur cet ordinateur.",
+      "use_kiro_cli_hint_company": "Utilise la connexion de ton entreprise, {{host}}, de Kiro CLI (l’outil en ligne de commande de Kiro) sur cet ordinateur.",
       "title_engine": "Connecte-toi une fois à {{productName}}"
     },
     "concurrencyCutChip": {

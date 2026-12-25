@@ -15,9 +15,11 @@ import { Btn } from './ui'
  * Crew holds no sign-in at all, kiro-cli's can renew). One press copies it into
  * Kiro Crew's own sign-in (`POST /api/kas-login/kiro-cli`), with no browser, so a
  * phone whose browser cannot open the sign-in page can still sign the Crew in.
+ * The line names which sign-in is copied: the company sign-in's host
+ * (`kiro_cli_sign_in_company`), or an AWS Builder ID when that is empty.
  * The strip goes away once the sign-in status reads authenticated.
  */
-export default function UseKiroCliSignIn() {
+export default function UseKiroCliSignIn({ company }: { company: string }) {
   const queryClient = useQueryClient()
   const resetSignInCache = useSignInCacheReset()
   const adopt = useMutation({
@@ -51,7 +53,9 @@ export default function UseKiroCliSignIn() {
         </Btn>
       </div>
       <p className="m-0 text-[13px] leading-relaxed text-muted">
-        {i18nT('components.kiroSignInPrompt.use_kiro_cli_hint')}
+        {company
+          ? i18nT('components.kiroSignInPrompt.use_kiro_cli_hint_company', { host: company })
+          : i18nT('components.kiroSignInPrompt.use_kiro_cli_hint_builder_id')}
       </p>
       {failed ? (
         <ErrorNotice

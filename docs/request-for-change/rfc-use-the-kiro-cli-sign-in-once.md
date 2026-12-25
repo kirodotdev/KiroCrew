@@ -166,8 +166,13 @@ it is due, through the same refresher as any other vault entry.
 | "Sign in to Kiro Crew once" and **Sign in** | the same, plus **Use my Kiro CLI sign-in** and one line under it |
 | **Sign in** opens a link the phone's browser refuses | the press signs the Crew in; the strip goes |
 
-The line under the button: "Copies the sign-in from Kiro CLI, the Kiro
-command-line tool, on this computer." A refusal shows "Couldn't use the Kiro CLI
+The line under the button names which sign-in is copied. For a company sign-in:
+"Uses your company sign-in, company.awsapps.com, from Kiro CLI (Kiro's
+command-line tool) on this computer.", with the host of the start URL. For an
+AWS Builder ID: "Uses your AWS Builder ID from Kiro CLI (Kiro's command-line
+tool) on this computer." `GET /api/kas-bundle` carries that host as
+`kiro_cli_sign_in_company` (empty for a Builder ID), owner-only like the offer;
+no token, email or profile ARN is shown. A refusal shows "Couldn't use the Kiro CLI
 sign-in. Use Sign in instead."
 
 The line does not warn about the risk in Open question 1. Kiro CLI may need a

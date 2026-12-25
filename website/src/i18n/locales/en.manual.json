@@ -4655,7 +4655,8 @@
       "sign_in": "Sign in",
       "use_kiro_cli": "Use my Kiro CLI sign-in",
       "use_kiro_cli_failed": "Couldn’t use the Kiro CLI sign-in. Use Sign in instead.",
-      "use_kiro_cli_hint": "Copies the sign-in from Kiro CLI, the Kiro command-line tool, on this computer.",
+      "use_kiro_cli_hint_builder_id": "Uses your AWS Builder ID from Kiro CLI (Kiro’s command-line tool) on this computer.",
+      "use_kiro_cli_hint_company": "Uses your company sign-in, {{host}}, from Kiro CLI (Kiro’s command-line tool) on this computer.",
       "title_engine": "Sign in to {{productName}} once"
     },
     "crew": {

@@ -8122,7 +8122,8 @@
       "sign_in": "Iniciar sesión",
       "use_kiro_cli": "Usar mi inicio de sesión de Kiro CLI",
       "use_kiro_cli_failed": "No se pudo usar el inicio de sesión de Kiro CLI. Usa Iniciar sesión.",
-      "use_kiro_cli_hint": "Copia el inicio de sesión de Kiro CLI, la herramienta de línea de comandos de Kiro, en este equipo.",
+      "use_kiro_cli_hint_builder_id": "Usa tu AWS Builder ID de Kiro CLI (la herramienta de línea de comandos de Kiro) en este equipo.",
+      "use_kiro_cli_hint_company": "Usa el inicio de sesión de tu empresa, {{host}}, de Kiro CLI (la herramienta de línea de comandos de Kiro) en este equipo.",
       "title_engine": "Inicia sesión en {{productName}} una vez"
     },
     "concurrencyCutChip": {

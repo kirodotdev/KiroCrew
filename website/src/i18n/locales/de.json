@@ -7972,7 +7972,8 @@
       "sign_in": "Anmelden",
       "use_kiro_cli": "Meine Kiro CLI-Anmeldung verwenden",
       "use_kiro_cli_failed": "Die Kiro CLI-Anmeldung ließ sich nicht verwenden. Nutze stattdessen Anmelden.",
-      "use_kiro_cli_hint": "Übernimmt die Anmeldung aus Kiro CLI, dem Kommandozeilen-Tool von Kiro, auf diesem Computer.",
+      "use_kiro_cli_hint_builder_id": "Verwendet deine AWS Builder ID aus Kiro CLI (dem Kommandozeilen-Tool von Kiro) auf diesem Computer.",
+      "use_kiro_cli_hint_company": "Verwendet deine Firmenanmeldung {{host}} aus Kiro CLI (dem Kommandozeilen-Tool von Kiro) auf diesem Computer.",
       "title_engine": "Melde dich einmal bei {{productName}} an"
     },
     "concurrencyCutChip": {

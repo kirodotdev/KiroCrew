@@ -120,7 +120,7 @@ def _lapsed_vault_entry(vault: TokenStore) -> None:
 def test_a_company_sign_in_is_copied_into_the_empty_vault(vault, kiro_cli) -> None:
     store_file = kiro_cli()
     before = store_file.read_bytes()
-    assert adopt.offer(vault) is True
+    assert adopt.offer(vault) == "company.awsapps.com"
 
     assert adopt.adopt(vault) == adopt.ADOPTED
 
@@ -134,12 +134,13 @@ def test_a_company_sign_in_is_copied_into_the_empty_vault(vault, kiro_cli) -> No
     # kiro-cli's store is only read.
     assert store_file.read_bytes() == before
     # Now Kiro Crew holds a sign-in: nothing more is offered.
-    assert adopt.offer(vault) is False
+    assert adopt.offer(vault) is None
 
 
 def test_a_builder_id_sign_in_needs_no_profile(vault, kiro_cli) -> None:
     kiro_cli(start_url="https://view.awsapps.com/start", profile_arn=None)
 
+    assert adopt.offer(vault) == ""
     assert adopt.adopt(vault) == adopt.ADOPTED
     saved = vault.load("builder_id")
     assert saved is not None and saved.provider == "BuilderId" and saved.profile_arn is None
@@ -155,7 +156,7 @@ def test_a_lapsed_kiro_crew_sign_in_is_never_replaced(vault, kiro_cli) -> None:
     kiro_cli()
     _lapsed_vault_entry(vault)
 
-    assert adopt.offer(vault) is False
+    assert adopt.offer(vault) is None
     assert adopt.adopt(vault) == adopt.ALREADY_SIGNED_IN
     assert vault.load("identity_center").access_token == "old"
 
@@ -168,7 +169,7 @@ def test_an_entry_that_will_not_read_still_counts_as_a_sign_in(
     # ``load`` answers None for an entry it cannot decrypt or parse.
     monkeypatch.setattr(vault, "load", lambda identity: None)
 
-    assert adopt.offer(vault) is False
+    assert adopt.offer(vault) is None
     assert adopt.adopt(vault) == adopt.ALREADY_SIGNED_IN
 
 
@@ -183,7 +184,7 @@ def test_a_vault_that_cannot_be_read_is_never_written(vault, kiro_cli, monkeypat
 
     monkeypatch.setattr(vault._vault, "list_names", unreadable)
 
-    assert adopt.offer(vault) is False
+    assert adopt.offer(vault) is None
     assert adopt.adopt(vault) == adopt.STORE_FAILED
     assert saved == []
 
@@ -202,13 +203,13 @@ def test_a_vault_that_cannot_be_read_is_never_written(vault, kiro_cli, monkeypat
 def test_a_sign_in_that_cannot_renew_is_not_offered(vault, kiro_cli, shape) -> None:
     kiro_cli(**shape)
 
-    assert adopt.offer(vault) is False
+    assert adopt.offer(vault) is None
     assert adopt.adopt(vault) == adopt.NOT_OFFERED
     assert vault.load("identity_center") is None
 
 
 def test_no_kiro_cli_store_offers_nothing(vault, kiro_cli) -> None:
-    assert adopt.offer(vault) is False
+    assert adopt.offer(vault) is None
     assert adopt.adopt(vault) == adopt.NOT_OFFERED
 
 
@@ -216,7 +217,7 @@ def test_an_lts_build_offers_nothing(vault, kiro_cli, monkeypatch) -> None:
     kiro_cli()
     monkeypatch.setattr("kiro_crew.edition.is_lts", lambda: True)
 
-    assert adopt.offer(vault) is False
+    assert adopt.offer(vault) is None
     assert adopt.adopt(vault) == adopt.NOT_OFFERED
 
 
@@ -339,6 +340,8 @@ def test_the_bundle_status_offers_the_copy_only_to_the_machine_owner(
     relayed = kas_bundle._reply_fields({}, owner=True, host_owner=True, notice_owner=False)
 
     assert owner["kiro_cli_sign_in_offered"] is True
+    assert owner["kiro_cli_sign_in_company"] == "company.awsapps.com"
+    assert relayed["kiro_cli_sign_in_company"] == ""
     assert teammate["kiro_cli_sign_in_offered"] is False
     assert relayed["kiro_cli_sign_in_offered"] is False
 

@@ -7822,7 +7822,8 @@
       "sign_in": "登录",
       "use_kiro_cli": "使用我的 Kiro CLI 登录",
       "use_kiro_cli_failed": "无法使用 Kiro CLI 登录。请改用“登录”。",
-      "use_kiro_cli_hint": "从这台电脑上的 Kiro CLI（Kiro 的命令行工具）复制登录。",
+      "use_kiro_cli_hint_builder_id": "使用这台电脑上 Kiro CLI（Kiro 的命令行工具）里的 AWS Builder ID。",
+      "use_kiro_cli_hint_company": "使用这台电脑上 Kiro CLI（Kiro 的命令行工具）里的公司登录 {{host}}。",
       "title_engine": "登录 {{productName}} 一次"
     },
     "concurrencyCutChip": {

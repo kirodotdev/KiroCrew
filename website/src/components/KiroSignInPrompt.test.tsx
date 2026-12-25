@@ -34,7 +34,7 @@ const CHAIN_TIMEOUT_MS = 5_000
 
 const SIGNED_OUT = { authenticated: false, provider: null, identity: null, transport: 'device' }
 
-function setup({ backend = 'kas', needs = true, moves = false, signedIn = false, keyIgnored = false, kiroCli = false } = {}) {
+function setup({ backend = 'kas', needs = true, moves = false, signedIn = false, keyIgnored = false, kiroCli = false, company = 'company.awsapps.com' } = {}) {
   kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
   kasBundleStatus.mockResolvedValue(
     {
@@ -42,6 +42,7 @@ function setup({ backend = 'kas', needs = true, moves = false, signedIn = false,
       sign_in_moves_to_engine: moves,
       api_key_ignored: keyIgnored,
       kiro_cli_sign_in_offered: kiroCli,
+      kiro_cli_sign_in_company: company,
     } as never,
   )
   kasLoginStatus.mockResolvedValue(
@@ -72,11 +73,18 @@ describe('KiroSignInPrompt', () => {
     const use = await screen.findByTestId('kiro-cli-sign-in-use', {}, { timeout: CHAIN_TIMEOUT_MS })
     expect(use).toHaveTextContent('Use my Kiro CLI sign-in')
     expect(screen.getByTestId('kiro-cli-sign-in')).toHaveTextContent(
-      'Copies the sign-in from Kiro CLI, the Kiro command-line tool, on this computer.',
+      'Uses your company sign-in, company.awsapps.com, from Kiro CLI (Kiro’s command-line tool) on this computer.',
     )
     expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
     fireEvent.click(use)
     await waitFor(() => expect(kasLoginKiroCli).toHaveBeenCalledTimes(1), { timeout: CHAIN_TIMEOUT_MS })
+  })
+
+  it('an AWS Builder ID sign-in is named as one', async () => {
+    setup({ kiroCli: true, company: '' })
+    renderWithProviders(<KiroSignInPrompt />)
+    await screen.findByTestId('kiro-cli-sign-in-use', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(screen.getByTestId('kiro-cli-sign-in')).toHaveTextContent('Uses your AWS Builder ID from Kiro CLI (Kiro’s command-line tool) on this computer.')
   })
 
   it('a refused copy says to use Sign in instead', async () => {

@@ -7,7 +7,8 @@
  * once" strip shows above the composer.
  *
  * Each frame ASSERTS what it documents before it writes the PNG:
- *   offered-<theme>-<width>  the strip holds Sign in AND Use my Kiro CLI sign-in, with its line
+ *   offered-<theme>-<width>  the strip holds Sign in AND Use my Kiro CLI sign-in, with its line (a company sign-in)
+ *   offered-builder-id-light-phone  the same line for an AWS Builder ID
  *   failed-light-phone       a refused copy says to use Sign in instead
  *   signed-in-dark-desktop   after the press, the status reads signed in: no strip
  *   not-offered-dark-desktop kiro-cli keeps nothing to copy: only Sign in (today's strip)
@@ -49,7 +50,7 @@ async function main() {
   const { srv, base } = await serveDist(DIST)
   const browser = await chromium.launch()
 
-  async function open({ theme, viewport, offered = true, copy = 'ok' }) {
+  async function open({ theme, viewport, offered = true, copy = 'ok', company = 'company.awsapps.com' }) {
     const context = await browser.newContext({ viewport, deviceScaleFactor: 2 })
     const page = await context.newPage()
     logPageProblems(page)
@@ -58,7 +59,7 @@ async function main() {
       if (path === '/api/config/kirocrew') { await json(route, KAS_CONFIG); return true }
       if (path === '/api/kas-login') { await json(route, signedIn ? SIGNED_IN : SIGNED_OUT); return true }
       if (path === '/api/kas-bundle') {
-        await json(route, { chat_needs_sign_in: !signedIn, kiro_cli_sign_in_offered: offered && !signedIn, sign_in_moves_to_engine: false, api_key_ignored: false })
+        await json(route, { chat_needs_sign_in: !signedIn, kiro_cli_sign_in_offered: offered && !signedIn, kiro_cli_sign_in_company: company, sign_in_moves_to_engine: false, api_key_ignored: false })
         return true
       }
       if (path === '/api/kas-login/kiro-cli') {
@@ -93,7 +94,7 @@ async function main() {
       check(text.includes('Sign in to Kiro Crew once'), `${tag} strip title`)
       check(await page.getByTestId('kiro-sign-in-open').isVisible(), `${tag} Sign in stays`)
       check(text.includes('Use my Kiro CLI sign-in'), `${tag} Kiro CLI button`)
-      check(text.includes('Copies the sign-in from Kiro CLI, the Kiro command-line tool, on this computer.'), `${tag} its line`)
+      check(text.includes('Uses your company sign-in, company.awsapps.com, from Kiro CLI (Kiro’s command-line tool) on this computer.'), `${tag} its line`)
       await page.screenshot({ path: `${OUT}/offered-${tag}.png` })
       if (tag === 'dark-desktop') {
         await page.getByTestId('kiro-cli-sign-in-use').click()
@@ -103,6 +104,14 @@ async function main() {
       }
       await context.close()
     }
+  }
+
+  {
+    const { page, context } = await open({ theme: 'light', viewport: WIDTHS.phone, company: '' })
+    await page.getByTestId('kiro-cli-sign-in-use').waitFor()
+    check((await page.getByTestId('kiro-cli-sign-in').innerText()).includes('Uses your AWS Builder ID from Kiro CLI (Kiro’s command-line tool) on this computer.'), 'builder-id-light-phone line')
+    await page.screenshot({ path: `${OUT}/offered-builder-id-light-phone.png` })
+    await context.close()
   }
 
   {

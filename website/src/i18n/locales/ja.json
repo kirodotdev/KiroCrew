@@ -7822,7 +7822,8 @@
       "sign_in": "サインイン",
       "use_kiro_cli": "Kiro CLI のサインインを使う",
       "use_kiro_cli_failed": "Kiro CLI のサインインを使えませんでした。代わりに「サインイン」を使ってください。",
-      "use_kiro_cli_hint": "このコンピューターの Kiro CLI（Kiro のコマンドラインツール）からサインインをコピーします。",
+      "use_kiro_cli_hint_builder_id": "このコンピューターの Kiro CLI（Kiro のコマンドラインツール）にある AWS Builder ID を使います。",
+      "use_kiro_cli_hint_company": "このコンピューターの Kiro CLI（Kiro のコマンドラインツール）にある会社のサインイン {{host}} を使います。",
       "title_engine": "{{productName}} に一度サインインしてください"
     },
     "concurrencyCutChip": {
