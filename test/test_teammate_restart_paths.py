@@ -616,3 +616,45 @@ async def test_a_teammates_words_to_a_run_of_a_closed_chat_are_not_sent(key) -> 
     req = _Req(state)
     publish_teammate(req)
     assert await deny_override.note_asking(state, req, "", key) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("route", ["spawn", "continue"])
+async def test_a_teammates_own_spawn_or_continue_names_them_on_the_run(
+    world, route  # noqa: F811
+) -> None:
+    """Before any restart: a teammate's direct request names them on the run it starts, as
+    a steer does (``deny_override.asking_senders``), so the run follows no mode once they
+    lose access."""
+    from kiro_crew.dashboard.handlers import messaging
+    from kiro_crew.testing.wait import async_wait_until
+
+    _owners_chat(world)
+    first = await _spawn(world)
+    req = _teammates_request(world, first.id, task="mine")
+    resp = await (messaging.api_spawn if route == "spawn" else messaging.api_spawn_continue)(req)
+    assert resp.status == 200, resp.text
+    run_id = json.loads(resp.text)["id"]
+    await async_wait_until(
+        lambda: world.subagents.get(run_id) is not None, describe=lambda: "the run's record"
+    )
+    assert world.subagents.get(run_id)._spawn_senders == turn_sender.sender_of(req)
+
+
+def test_no_route_reads_the_internal_callers_senders_alone() -> None:
+    """Spawn, continue, steer, follow-up and retry name who asks through one helper
+    (``deny_override.asking_senders``): a route that read only the internal caller's turn
+    would drop a teammate's own request."""
+    from pathlib import Path
+
+    import kiro_crew
+
+    root = Path(kiro_crew.__file__).parent
+    readers = sorted(
+        str(path.relative_to(root))
+        for path in root.rglob("*.py")
+        if path.name != "deny_override.py"
+        and "asking_turn_senders(" in path.read_text(encoding="utf-8")
+    )
+    assert readers == []

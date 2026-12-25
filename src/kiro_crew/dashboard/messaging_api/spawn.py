@@ -630,7 +630,7 @@ async def api_spawn(request: web.Request) -> web.Response:
     arrived_under = _session_turn_holding(request, state, caller_session or None)
     # Whether the issuing turn follows its chat's mode, read here for the same reason.
     arrived_follows = deny_override.asking_turn_follows(request, state)
-    arrived_senders = deny_override.asking_turn_senders(request, state)
+    arrived_senders = deny_override.asking_senders(request, state)
     # Whether the issuing turn's sender is denied the owner's grants, read here for
     # the same reason. The header only ever takes grants away.
     arrived_withheld = owner_grants.dispatch_withheld(state, caller_session, run_of_key=_run_of_key)
@@ -1328,7 +1328,7 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     caller_session = request.headers.get("X-Session-Key", "")
     # Both read before the handler awaits anything, as the spawn route reads them.
     arrived_follows = deny_override.asking_turn_follows(request, state)
-    arrived_senders = deny_override.asking_turn_senders(request, state)
+    arrived_senders = deny_override.asking_senders(request, state)
     arrived_withheld = owner_grants.dispatch_withheld(state, caller_session, run_of_key=_run_of_key)
     owner_denied = await require_owner_for_dashboard_caller(request, "spawn.continue")
     if owner_denied is not None:
