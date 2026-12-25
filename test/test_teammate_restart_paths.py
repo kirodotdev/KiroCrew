@@ -758,3 +758,21 @@ async def test_with_the_preview_off_the_owners_tailscale_login_is_the_owner(
     _wrote(chat, TEAMMATE)
     _restarted(chat)
     assert await _continued(_state(chat)) is False
+
+
+@pytest.mark.asyncio
+async def test_an_unnamed_person_next_to_a_tailscale_teammate_outlasts_the_preview(
+    records, _floor_monkeypatch
+) -> None:
+    """A list that names only a Tailscale login still takes the unnamed mark: with the
+    preview off that login reads as the owner, and the chat must still ask."""
+    from kiro_crew.shared_crew.contracts import Provenance
+    from kiro_crew.shared_crew.identity import tailnet_principal
+
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, tailnet_principal("ana@example.com", "laptop", Provenance.TAILSCALE_SERVE))
+    turn_sender.note_unnamed(chat)
+    _restarted(chat)
+    _floor_monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
+    records("r0", parent_session=KEY, conversation_key="")
+    assert await _continued(_state(chat)) is False

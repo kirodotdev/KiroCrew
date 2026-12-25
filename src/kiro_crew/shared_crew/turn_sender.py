@@ -496,7 +496,9 @@ def note_unnamed(slot: Any) -> None:
     try:
         from kiro_crew.shared_crew.participants import _dropped, _entries, _store
 
-        if _names_someone_else(slot, ""):
+        # Skipped only for a list that asks under either preview setting: with the
+        # preview off a Tailscale login reads as the owner.
+        if _names_someone_else(slot, "", preview_off=True):
             return
 
         ids, more = _dropped(slot)

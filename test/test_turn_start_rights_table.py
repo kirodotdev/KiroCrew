@@ -27,6 +27,7 @@ and who it rests on (``senders``).
 from __future__ import annotations
 
 import ast
+import functools
 import asyncio
 import json
 from pathlib import Path
@@ -41,6 +42,7 @@ from teammate_caller import TEAMMATE_INVITE, enable_teammates, publish_teammate
 from test_teammate_rights_routes import KEY, _request, _spawn, world  # noqa: F401
 from test_turn_owner_sent import _conversation, _rewinds_own_row
 
+from kiro_crew.dashboard import deny_override
 from kiro_crew.shared_crew import ssm_invites, turn_sender
 
 #: Whose words the row a rerun replays ran: another teammate's turn.
@@ -83,8 +85,12 @@ SITES: dict[str, str] = {
         "the turn's own: a slash command re-enters with the turn's marks"
     ),
     "dashboard/crew_api_bot_wake.py::_run_turn::_run_chat": "no person: a Bot's wake",
-    "dashboard/crew_api_responses.py::_run::_run_chat": "no person: the Crew API",
-    "dashboard/crew_api_responses.py::_start_nudge::_run_chat": "no person: the Crew API",
+    "dashboard/crew_api_responses.py::_run::_run_chat": (
+        "owner only: the Crew API takes the owner's token or a grant's, never a teammate's"
+    ),
+    "dashboard/crew_api_responses.py::_start_nudge::_run_chat": (
+        "owner only: the Crew API takes the owner's token or a grant's, never a teammate's"
+    ),
     "dashboard/crew_api_schedule_runs.py::_turn::_run_chat": "no person: a schedule",
     "dashboard/handlers/kas_workflows.py::_send_reconnect::enqueue_or_run_prompt": (
         "no person: a workflow's reconnect"
@@ -125,15 +131,24 @@ SITES: dict[str, str] = {
         "channel: a result delivered back"
     ),
     "slack/handler_runtime/inbound.py::_route_linked_thread::_run_chat": "channel: Slack",
+    "apps/chat_slot_sdk.py::send::run_chat": "no person: an app's own turn (its actor)",
+    "dashboard/computer_use_live_runs.py::live_session::run_chat": (
+        "not a turn: the chat key of a Computer Use run"
+    ),
+    "dashboard/computer_use_live_runs.py::note_driven::run_chat": (
+        "not a turn: the chat key of a Computer Use run"
+    ),
 }
 
-_CALLEES = {"_run_chat", "queue_insert", "enqueue_or_run_prompt", "spawn_mode"}
+#: ``run_chat`` is the turn entry as the app SDK resolves it from the host.
+_CALLEES = {"_run_chat", "run_chat", "queue_insert", "enqueue_or_run_prompt", "spawn_mode"}
 _SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
 
 
-def _calls() -> dict[str, ast.Call]:
-    """``file::function::callee`` for every call of a place in ``src``."""
-    found: dict[str, ast.Call] = {}
+@functools.lru_cache(maxsize=1)
+def _calls() -> dict[str, tuple[ast.Call, ...]]:
+    """``file::function::callee`` -> every call of a place in that function, in ``src``."""
+    found: dict[str, list[ast.Call]] = {}
     for path in sorted(_SRC.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for fn in ast.walk(tree):
@@ -146,8 +161,8 @@ def _calls() -> dict[str, ast.Call]:
                 name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
                 if name in _CALLEES:
                     rel = path.relative_to(_SRC).as_posix()
-                    found.setdefault(f"{rel}::{fn.name}::{name}", node)
-    return found
+                    found.setdefault(f"{rel}::{fn.name}::{name}", []).append(node)
+    return {key: tuple(calls) for key, calls in found.items()}
 
 
 def test_every_place_that_starts_a_turn_or_a_run_has_a_row() -> None:
@@ -158,10 +173,10 @@ def test_every_place_that_starts_a_turn_or_a_run_has_a_row() -> None:
 def test_a_place_no_person_presses_passes_no_teammate_origin(site: str) -> None:
     """A channel's, a peer's or automation's turn names no teammate as its sender, so it
     takes no teammate's turn rights (channel senders are no Shared Crew teammates)."""
-    call = _calls()[site]
-    names = {k.arg for k in call.keywords}
-    assert "_directive_teammate_origin" not in names
-    assert "directive_teammate_origin" not in names
+    for call in _calls()[site]:
+        names = {k.arg for k in call.keywords}
+        assert "_directive_teammate_origin" not in names
+        assert "directive_teammate_origin" not in names
 
 
 # -- the pressers -----------------------------------------------------------------------
@@ -383,3 +398,89 @@ async def test_each_run_route_names_who_pressed_it(world, route, who) -> None:  
     _owners_chat(world)
     _outcome, senders = await _run_press(world, route, who)
     assert senders == (_teammate() if who == "teammate" else ())
+
+
+#: Each ``route:`` row and what drives it here.
+DRIVEN = {
+    **{
+        route: "test_each_turn_route_gives_each_presser_their_own_rights" for route in TURN_EXPECTED
+    },
+    "queued": "test_each_turn_route_gives_each_presser_their_own_rights[continue-*]",
+    "retry": "test_a_turns_own_rests_on_reach_its_retry_and_its_children",
+    "completions": "test_a_completions_request_gives_each_presser_their_own_rights",
+    "spawn": "test_each_run_route_names_who_pressed_it",
+    "continue-run": "test_each_run_route_names_who_pressed_it",
+    "steer-run": "test_each_run_route_names_who_pressed_it",
+    "follow-up": "test_each_run_route_names_who_pressed_it[steer-run-*]",
+    "retry-run": "test_teammate_rights_routes / test_teammate_restart_paths (retry notes)",
+}
+
+
+def test_every_route_a_person_presses_is_driven() -> None:
+    routes = {v.partition(":")[2] for v in SITES.values() if v.startswith("route:")}
+    assert routes <= set(DRIVEN), sorted(routes - set(DRIVEN))
+
+
+@pytest.mark.asyncio
+async def test_a_turns_own_rests_on_reach_its_retry_and_its_children(tmp_path) -> None:
+    """Through the real turn entry: senders that ride as rests-on give the turn no
+    teammate rights, and are the turn's contributors, which its retry entry and a child
+    it spawns read (``turn_sender.of_turn``)."""
+    from test_acp_tool_identity import _stub_state
+    from test_turn_owner_sent import _one_turn
+
+    from kiro_crew.dashboard import chat_runner as cr
+
+    state = _stub_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot._titled = True
+    seen: list = []
+    _one_turn(state, slot, [])
+    real_stream = state.sessions.get_or_create.return_value[0].stream
+
+    async def _stream(msg):
+        seen.append(
+            (
+                slot._turn_teammate_sent,
+                turn_sender.of_turn(slot),
+                deny_override.turn_is_owners(slot),
+            )
+        )
+        async for event in real_stream(msg):
+            yield event
+
+    state.sessions.get_or_create.return_value[0].stream = _stream
+    await cr._run_chat(state, slot, "again", _directive_user_origin=True, _directive_rests_on=ROW)
+    assert seen == [(False, ROW, False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("who", "expected"),
+    [
+        ("owner", ("owner", ())),
+        ("teammate", ("teammate", "me")),
+        ("internal", ("none", ())),
+        ("app", ("refused", ())),
+    ],
+)
+async def test_a_completions_request_gives_each_presser_their_own_rights(
+    tmp_path, who, expected
+) -> None:
+    from test_openai_compat_sandboxed_caller import _app, _complete, _placed, _seed
+
+    state = _make_state(tmp_path)
+    _seed(state)
+    headers = {"X-Session-Key": "dashboard:s1"} if who == "internal" else {}
+    with _placed(False):
+        seen, status, _body = await _complete(state, _app(state, mode=who), headers)
+    if status in (401, 403, 404):
+        got = ("refused", ())
+    else:
+        assert status == 200
+        got = _gets(seen)
+    rights, senders = expected
+    if senders == "me":
+        senders = turn_sender.merge(seen.get("_directive_teammate_origin", ()))
+        assert senders, "the teammate is named"
+    assert got == (rights, senders)
