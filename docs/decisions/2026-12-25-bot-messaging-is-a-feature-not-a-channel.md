@@ -31,5 +31,9 @@ or off, each Bot's posting still asks `capabilities.messaging`, and a
 
 - ZEZHEN_DECISION_COMMENT_URL -- Zezhen's decision, stated in person on the
   pull request.
+- https://github.com/kirodotdev/KiroCrew/pull/57077#issuecomment-8073055879
+  -- Bolin's maintainer sign-off on the design: bot messaging stays on by
+  default and is governed by its own `bot_messaging` setting, not by the
+  channels policy.
 - https://github.com/kirodotdev/KiroCrew/issues/57106 -- closed as not planned:
   a named channels deny no longer applies to bot messaging.
