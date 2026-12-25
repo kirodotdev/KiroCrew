@@ -424,7 +424,8 @@ byte-order mark to the first field. Constrained Language Mode (an AppLocker or
 WDAC policy) refuses that assignment and keeps the code page, so a read that must
 work there writes ASCII instead: `process_command_line` has PowerShell print the
 UTF-16 code units in decimal (`[int[]][char[]]$text -join ' '`) and joins them
-back in Python.
+back in Python, and the desktop app's `windowsProcessCommand`
+(`website/electron/windows-port.js`) does the same in JavaScript.
 
 ## Frontend
 

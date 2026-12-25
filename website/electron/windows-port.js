@@ -340,6 +340,14 @@ function unwrapWmicProcessIdentity(stdout) {
   return processIdentity(executablePath, commandLine);
 }
 
+function decodeCodeUnits(output) {
+  const units = String(output).trim().split(/\s+/).filter(Boolean);
+  if (units.some((unit) => !/^\d{1,5}$/.test(unit) || Number(unit) > 0xffff)) {
+    throw new Error("PowerShell printed something other than UTF-16 code units");
+  }
+  return units.map((unit) => String.fromCharCode(Number(unit))).join("").toWellFormed();
+}
+
 /**
  * Return a process command line. PowerShell is preferred because WMIC is
  * optional on current Windows releases; WMIC remains the compatibility
@@ -358,20 +366,19 @@ async function windowsProcessCommand(
 ) {
   const safePid = positiveInteger(pid, "pid");
   // A redirected console writes in the OEM code page, which turns a non-ASCII
-  // install path into replacement characters once it is read back as UTF-8.
-  // Write UTF-8 without a BOM so the path arrives byte-for-byte.
+  // install path into replacement characters. Print the UTF-16 code units
+  // in decimal instead, which read the same in every code page.
   //
   // The script runs no cmdlet: the first cmdlet makes Windows PowerShell load
   // and analyse modules from PSModulePath, which an inherited PowerShell 7
   // path or a large module folder can stretch to 13-16 s, past the budget.
   // The [wmisearcher] accelerator asks WMI directly and costs ~0.2 s.
-  const script = `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); `
-    + `foreach ($p in ([wmisearcher]'SELECT ExecutablePath, CommandLine FROM Win32_Process `
+  const script = `foreach ($p in ([wmisearcher]'SELECT ExecutablePath, CommandLine FROM Win32_Process `
     + `WHERE ProcessId = ${safePid}').Get()) { `
     + `if ($p.ExecutablePath) { `
-    + `[Console]::Out.Write(('"' + $p.ExecutablePath + '" ' + $p.CommandLine).Trim()) } }`;
+    + `[int[]][char[]](('"' + $p.ExecutablePath + '" ' + $p.CommandLine).Trim()) -join ' ' } }`;
   try {
-    const command = (await execFileText(
+    const command = decodeCodeUnits(await execFileText(
       execFileFn,
       tools.powershell,
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
