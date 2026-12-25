@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import shutil
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -135,9 +136,9 @@ async def test_a_page_with_scripts_arrives_whole_and_is_named(homes, tmp_path) -
     }
     jobs = await page_refresh.refresh_jobs(crons, atlas.slug)
     assert [job.enabled for job in jobs] == [False, False]
-    # The preview never shows fewer chats than the import adds.
+    # The preview counts the Bot's one chat, and the import adds that one.
     previewed, added = manifest["contents"]["session_count"], summary["sessions_added"]
-    assert previewed >= added, (previewed, added)
+    assert (previewed, added) == (1, 1)
 
 
 def test_a_page_without_scripts_names_nothing(homes, tmp_path) -> None:
@@ -233,6 +234,51 @@ async def test_a_job_that_was_on_at_the_source_is_off_after_a_replace_and_after_
     }
     [job] = await page_refresh.refresh_jobs(_crons(), atlas.slug)
     assert job.enabled is False
+
+
+def _assert_named(summary: dict[str, Any], count: int) -> None:
+    """The import named *count* scripts for Atlas: the notice, the row, the line, the list."""
+    row = _row(summary, "Atlas")
+    assert row["dashboard"] == "restored", row
+    assert "page_scripts_off" in row["notices"], row
+    assert row["page_scripts"] == count, row
+    assert _script_lines(summary) == [_LINE.format(count=count)]
+    assert summary["bot_page_scripts_off"] == [f"Atlas ({count})"]
+
+
+def test_a_record_from_the_archive_over_a_package_already_here_names_its_scripts(
+    homes, tmp_path
+) -> None:
+    # The Bot's dashboard folder is lost and its package is still here: the record comes
+    # from the archive, and its page is written from this install's own package.
+    homes.use("a")
+    atlas = create_bot("Atlas")
+    board = _apply(atlas, [_entry("ci", _CI)])
+    archive = export_archive(tmp_path / "a.zip")
+    shutil.rmtree(data_home() / "members" / atlas.slug / "dashboard")
+    assert (data_home() / "artifacts" / board.package).is_dir()
+
+    summary = apply_import_zip(archive, mode="merge")
+
+    _assert_named(summary, 1)
+    assert instance.read(atlas.slug).package_digest == board.digest
+
+
+def test_a_kept_record_whose_package_comes_back_from_the_archive_names_its_scripts(
+    homes, tmp_path
+) -> None:
+    # The record is this install's own and the package it pins is lost: the archive's
+    # package is published, and the page is written from it.
+    homes.use("a")
+    atlas = create_bot("Atlas")
+    board = _apply(atlas, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
+    archive = export_archive(tmp_path / "a.zip")
+    shutil.rmtree(data_home() / "artifacts" / board.package)
+
+    summary = apply_import_zip(archive, mode="merge")
+
+    _assert_named(summary, 2)
+    assert (data_home() / "artifacts" / board.package).is_dir()
 
 
 #: Every top-level key a dashboard package may hold, and what the import does with it.
