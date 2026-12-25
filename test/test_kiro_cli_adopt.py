@@ -37,6 +37,9 @@ def _host_takes_the_vault(_floor_monkeypatch: pytest.MonkeyPatch):
     )
     _floor_monkeypatch.setattr(adopt, "_api_key_signs_in", lambda: False)
     _floor_monkeypatch.setattr(adopt, "idc_profile", lambda start_url: None)
+    _floor_monkeypatch.setattr(
+        "kiro_crew.agent_sdk.kas_bundle.kiro_cli_identity_store_is_relocated", lambda: False
+    )
 
 
 def _key() -> str:
@@ -489,3 +492,32 @@ async def test_a_non_ascii_offer_is_a_coded_refusal(route, vault, kiro_cli) -> N
 
     assert resp.status == 409 and json.loads(resp.text)["code"] == "offer_changed"
     assert [(r["outcome"], r["error"]) for r in rows] == [("failed", "offer_changed")]
+
+
+def test_a_relocated_kiro_cli_store_offers_nothing(vault, kiro_cli, monkeypatch) -> None:
+    # A leftover at the fixed path while kiro-cli keeps its live store elsewhere.
+    kiro_cli()
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.kas_bundle.kiro_cli_identity_store_is_relocated", lambda: True
+    )
+
+    assert adopt.offer(vault) is None
+    assert adopt.adopt(vault, "0" * 32) == adopt.NOT_OFFERED
+    assert vault.holds_no_identity()
+
+
+def test_the_managed_portal_check_uses_the_canonical_start_url(
+    vault, kiro_cli, monkeypatch
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(adopt, "idc_profile", lambda url: asked.append(url) or object())
+    kiro_cli(start_url="https://Company.AWSAPPS.com/start/#/")
+
+    assert adopt.offer(vault) is None
+    assert asked == [_COMPANY]
+
+
+def test_a_start_url_that_is_not_one_is_not_offered(vault, kiro_cli) -> None:
+    kiro_cli(start_url="https://company.awsapps.com/start x")
+
+    assert adopt.offer(vault) is None

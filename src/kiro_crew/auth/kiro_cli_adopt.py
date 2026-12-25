@@ -37,8 +37,11 @@ The rules:
 * No value leaves. Nothing here logs, raises or returns a token, a secret, a
   client id or a profile ARN. :func:`offer` answers what the strip names and an
   opaque key, and :func:`adopt` a code.
-* Never a portal an edition manages (``endpoints.idc_profile``): a sign-in there
-  is the edition's own, with its pinned profile, so the owner signs in as usual.
+* Never a portal an edition manages (``endpoints.idc_profile``, asked with the
+  canonical start URL every sign-in stores): a sign-in there is the edition's
+  own, with its pinned profile, so the owner signs in as usual.
+* Never a relocated kiro-cli store (``kas_bundle.kiro_cli_identity_store_is_relocated``):
+  the fixed path may hold a leftover of another account.
 * No network. The copied token is saved as read; a refresh happens on first use.
 
 Off in an LTS build (the LTS decision record: an LTS build never asks for kiro-cli), and
@@ -155,7 +158,7 @@ def _token_from(con: Any, prefix: str, now: datetime) -> Optional[KasToken]:
     client_id = _text(registration, "client_id")
     client_secret = _text(registration, "client_secret")
     region = _text(token, "region") or _text(registration, "region")
-    start_url = _text(token, "start_url")
+    start_url = _canonical_start_url(_text(token, "start_url"))
     expires_at = identity_stores.parse_token_expiry(
         token.get("expires_at") or token.get("expiresAt") or ""
     )
@@ -174,7 +177,7 @@ def _token_from(con: Any, prefix: str, now: datetime) -> Optional[KasToken]:
     secret_expires = _epoch(registration.get("client_secret_expires_at"))
     if secret_expires is not None and secret_expires <= now.timestamp():
         return None
-    builder_id = start_url.rstrip("/") == BUILDER_ID_START_URL
+    builder_id = start_url == BUILDER_ID_START_URL
     if not builder_id and idc_profile(start_url) is not None:
         return None
     profile_arn = "" if builder_id else _profile_arn(con)
@@ -204,6 +207,17 @@ def _token_from(con: Any, prefix: str, now: datetime) -> Optional[KasToken]:
     )
 
 
+def _canonical_start_url(raw: str) -> str:
+    """*raw* in the form a sign-in stores and editions key by, or ``""`` when it is not one."""
+    from kiro_crew.auth.service import InvalidStartUrlError
+    from kiro_crew.auth.service import _canonical_start_url as canonical
+
+    try:
+        return canonical(raw)
+    except InvalidStartUrlError:
+        return ""
+
+
 def _store_path() -> Path:
     """kiro-cli's store, chosen as the LTS sign-in reader chooses it (an unreachable anchor raises)."""
     from kiro_crew.lts_sign_in import _kiro_cli_store
@@ -220,9 +234,14 @@ def read_kiro_cli_sign_in() -> Optional[KasToken]:
     Blocking file IO.
     """
     from kiro_crew import hooks
+    from kiro_crew.agent_sdk.kas_bundle import kiro_cli_identity_store_is_relocated
     from kiro_crew.kiro_prerequisite_identity_store import _open_identity_db_readonly
 
     try:
+        # A relocated kiro-cli keeps its live sign-in elsewhere; one left at the
+        # fixed path may be another account's, and the redirect is never followed.
+        if kiro_cli_identity_store_is_relocated():
+            return None
         path = _store_path()
         os.lstat(path)
     except OSError:

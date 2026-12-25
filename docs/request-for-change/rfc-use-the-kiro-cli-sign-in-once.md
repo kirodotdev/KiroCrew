@@ -139,7 +139,9 @@ All of these must hold:
   token's own OAuth flow (kiro-cli refreshes only with such a pair) whose secret is
   in date, and for a company sign-in a profile ARN;
 - its region is an AWS region name, since it names the host the refresh goes to;
-- its start URL is not one an edition manages with a pinned profile.
+- its start URL, in the canonical form every sign-in stores, is not one an
+  edition manages with a pinned profile;
+- kiro-cli's store is not relocated, so the fixed path is its live store.
 
 `GET /api/kas-bundle` answers `kiro_cli_sign_in_offered`, the label the strip
 shows (`kiro_cli_sign_in_company`) and an opaque key for exactly that sign-in
