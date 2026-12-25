@@ -57,6 +57,7 @@ from kiro_crew.acp.harness import pi as pi_mod
 from kiro_crew.acp.harness import pi_node, strands_readback
 from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
 from kiro_crew.acp.harness.copilot import _config_directory
+from kiro_crew.acp.harness.copilot import discard_copilot_mcp_config as discard_strands_mcp_config
 from kiro_crew.acp.harness.strands_keys import (
     KEYS_DIR_PREFIX,
     KEYS_FILE_ENV,
@@ -867,16 +868,10 @@ def write_strands_mcp_config(document: dict[str, Any]) -> str:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(document, handle)
     except BaseException:
-        discard_strands_mcp_config(path)
+        with suppress(OSError):
+            discard_strands_mcp_config(path)
         raise
     return path
-
-
-def discard_strands_mcp_config(path: str) -> None:
-    """Remove a launch config; one already gone is the same outcome. Blocking."""
-    if path:
-        with suppress(FileNotFoundError):
-            os.remove(path)
 
 
 def strands_model_is_foreign(model: str) -> bool:

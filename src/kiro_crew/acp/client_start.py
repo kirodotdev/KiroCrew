@@ -956,7 +956,8 @@ async def _initialize_session(self: AcpClient, *, new_session_only: bool = False
             # credential, so it goes now, on a failed handshake too. The Strands CLI reads
             # its --mcp-config file at start as well, before it serves initialize.
             if self._is_copilot or self._is_strands:
-                await self._discard_copilot_mcp_config()
+                with contextlib.suppress(OSError):
+                    await self._discard_copilot_mcp_config()
         logger.info("ACP initialized (protocol=%s)", init_resp.get("protocolVersion"))
 
         # Whether this harness can restore a session at all, read the way the shared
@@ -1237,7 +1238,8 @@ async def _initialize_session(self: AcpClient, *, new_session_only: bool = False
     # Copilot CLI read its launch MCP config when its process started; the file
     # carries a session credential and nothing reads it again. Same for the Strands CLI.
     if self._is_copilot or self._is_strands:
-        await self._discard_copilot_mcp_config()
+        with contextlib.suppress(OSError):
+            await self._discard_copilot_mcp_config()
 
     # Seek to end of JSONL so we only read new tool results.
     # claude-agent-acp stores sessions via its own SDK, not ~/.kiro/ — skip.
