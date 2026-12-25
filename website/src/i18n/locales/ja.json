@@ -12488,7 +12488,12 @@
       "clear_search_scope": "{{folder}} だけでなく、すべてのフォルダーを検索",
       "search_in_folder_placeholder": "{{folder}} 内を検索…",
       "no_sessions_in_folder_match": "{{folder}} に一致するセッションはありません",
-      "search_scan_cut_short_folder": "{{folder}} 内の {{total}} 件のセッションのうち最新 {{searched}} 件を検索しました。それより古いセッションは検索していません。"
+      "search_scan_cut_short_folder": "{{folder}} 内の {{total}} 件のセッションのうち最新 {{searched}} 件を検索しました。それより古いセッションは検索していません。",
+      "search_older_window_other": "次の古いセッション {{number}} 件を検索",
+      "search_older_window_range": "セッション {{from}}〜{{to}}",
+      "search_older_window_failed": "古いセッションの検索に失敗しました。もう一度お試しください。",
+      "search_older_window_all_searched": "すべてのセッションを検索しました",
+      "search_older_window_all_searched_local": "このマシンのすべてのセッションを検索しました"
     },
     "connectionsPage": {
       "action_failed": "操作に失敗しました: {{error}}",

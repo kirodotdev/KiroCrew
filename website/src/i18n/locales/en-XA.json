@@ -12482,7 +12482,13 @@
       "clear_search_scope": "[Şèàŕçĥ àĺĺ ƒøĺðèŕş ìñşţèàð øƒ {{folder}} ·····················]",
       "search_in_folder_placeholder": "[Şèàŕçĥ ìñ {{folder}}… ··········]",
       "no_sessions_in_folder_match": "[Ñø şèşşìøñş ìñ {{folder}} ɱàţçĥ ···············]",
-      "search_scan_cut_short_folder": "[Şèàŕçĥèð ţĥè {{searched}} ɱøşţ ŕèçèñţ øƒ {{total}} şèşşìøñş ìñ {{folder}}; øĺðèŕ şèşşìøñş ţĥèŕè ẁèŕè ñøţ şèàŕçĥèð. ·························]"
+      "search_scan_cut_short_folder": "[Şèàŕçĥèð ţĥè {{searched}} ɱøşţ ŕèçèñţ øƒ {{total}} şèşşìøñş ìñ {{folder}}; øĺðèŕ şèşşìøñş ţĥèŕè ẁèŕè ñøţ şèàŕçĥèð. ·························]",
+      "search_older_window_one": "[Şèàŕçĥ ţĥè ñèẋţ {{number}} øĺðèŕ şèşşìøñ ·····················]",
+      "search_older_window_other": "[Şèàŕçĥ ţĥè ñèẋţ {{number}} øĺðèŕ şèşşìøñş ················]",
+      "search_older_window_range": "[Şèşşìøñş {{from}} ţø {{to}} ············]",
+      "search_older_window_failed": "[Şèàŕçĥìñğ øĺðèŕ şèşşìøñş ƒàìĺèð. Ţŕý àğàìñ. ······················]",
+      "search_older_window_all_searched": "[Èṽèŕý şèşşìøñ ẁàş şèàŕçĥèð ··················]",
+      "search_older_window_all_searched_local": "[Èṽèŕý şèşşìøñ øñ ţĥìş ɱàçĥìñè ẁàş şèàŕçĥèð ·····················]"
     },
     "contextBreakdown": {
       "axis_turn_n": "[Ţùŕñ {{n}} ········]",

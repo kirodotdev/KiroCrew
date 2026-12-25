@@ -12815,7 +12815,13 @@
       "clear_search_scope": "In allen Ordnern statt nur in {{folder}} suchen",
       "search_in_folder_placeholder": "In {{folder}} suchen…",
       "no_sessions_in_folder_match": "Keine Sitzungen in {{folder}} passen",
-      "search_scan_cut_short_folder": "Die {{searched}} neuesten von {{total}} Sitzungen in {{folder}} wurden durchsucht; ältere Sitzungen dort wurden nicht durchsucht."
+      "search_scan_cut_short_folder": "Die {{searched}} neuesten von {{total}} Sitzungen in {{folder}} wurden durchsucht; ältere Sitzungen dort wurden nicht durchsucht.",
+      "search_older_window_one": "Die nächste {{number}} ältere Sitzung durchsuchen",
+      "search_older_window_other": "Die nächsten {{number}} älteren Sitzungen durchsuchen",
+      "search_older_window_range": "Sitzungen {{from}} bis {{to}}",
+      "search_older_window_failed": "Die Suche in älteren Sitzungen ist fehlgeschlagen. Versuch es noch einmal.",
+      "search_older_window_all_searched": "Alle Sitzungen wurden durchsucht",
+      "search_older_window_all_searched_local": "Alle Sitzungen auf diesem Rechner wurden durchsucht"
     },
     "connectionsPage": {
       "action_failed": "Aktion fehlgeschlagen: {{error}}",

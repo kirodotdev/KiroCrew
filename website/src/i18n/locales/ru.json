@@ -13469,7 +13469,15 @@
       "clear_search_scope": "Искать во всех папках, а не только в {{folder}}",
       "search_in_folder_placeholder": "Искать в {{folder}}...",
       "no_sessions_in_folder_match": "В {{folder}} нет подходящих сессий",
-      "search_scan_cut_short_folder": "Просмотрено {{searched}} последних из {{total}} сессий в {{folder}}; более старые сессии там не просматривались."
+      "search_scan_cut_short_folder": "Просмотрено {{searched}} последних из {{total}} сессий в {{folder}}; более старые сессии там не просматривались.",
+      "search_older_window_few": "Искать в следующих {{number}} более старых сессиях",
+      "search_older_window_many": "Искать в следующих {{number}} более старых сессиях",
+      "search_older_window_one": "Искать в следующей {{number}} более старой сессии",
+      "search_older_window_other": "Искать в следующих {{number}} более старых сессиях",
+      "search_older_window_range": "Сессии с {{from}} по {{to}}",
+      "search_older_window_failed": "Не удалось выполнить поиск по более старым сессиям. Попробуй ещё раз.",
+      "search_older_window_all_searched": "Поиск выполнен по всем сессиям",
+      "search_older_window_all_searched_local": "Поиск выполнен по всем сессиям на этом компьютере"
     },
     "connectionsPage": {
       "action_failed": "Не удалось выполнить действие: {{error}}",

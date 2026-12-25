@@ -230,6 +230,7 @@ function ChatSidebarBody({
   const [newChatMenuOpen, setNewChatMenuOpen] = useState(false)
   const [slotFilter, setSlotFilter] = useState('')
   const [historyFilter, setHistoryFilter] = useState('')
+  const [historySearchRefresh, setHistorySearchRefresh] = useState(0)
   const searchScopeState = useSearchScopeState()
   // Folders via React Query. The scoped searches need this same cache before the
   // folder owners below so a subtree change can invalidate their backend results.
@@ -259,10 +260,17 @@ function ChatSidebarBody({
       .sort().join('\u0001') + (scopedSearch ? '\u0002' + folderScopeDigest : ''),
     [localSlots, scopedSearch, folderScopeDigest],
   )
+  const historySearchSignal = slotTitleDigest + '\u0003' + historySearchRefresh
   const {
-    historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, instancesList, instanceSessions, remoteSessionsError,
+    historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, historyOlder, instancesList, instanceSessions, remoteSessionsError,
     allRows, allLiveSlots, selectInstance, crewGroups,
-  } = useSessionSources({ historyFilter, slotTitleDigest, localSlots, searchScopeId: searchScopeState.folderId })
+  } = useSessionSources({ historyFilter, slotTitleDigest: historySearchSignal, localSlots, searchScopeId: searchScopeState.folderId })
+  const refreshNewestSearch = historyOlder.refreshNewest
+  useEffect(() => { setHistorySearchRefresh(refreshNewestSearch) }, [refreshNewestSearch])
+  // Folder membership can change while the selected scope id stays the same.
+  // Discard positional windows before the refreshed newest window answers.
+  const resetOlderSearch = historyOlder.reset
+  useEffect(() => { resetOlderSearch() }, [folderScopeDigest, resetOlderSearch])
   // Whether any row renders a runs-elsewhere chip, i.e. whether this sidebar
   // issues the ['instances'] read that RemoteCrewNamesError reports on.
   const hasRemoteExecutedRow = useMemo(
@@ -1095,7 +1103,11 @@ function ChatSidebarBody({
       body: i18nT('pages.chatSidebar.clear_closed_sessions_active_tabs_and_pinned_ses'),
       confirmLabel: i18nT('pages.chatSidebar.clear'),
     })
-    if (ok) { await dispatch(clearHistorySessions()); dispatch(fetchHistory(false)) }
+    if (ok) {
+      const action = await dispatch(clearHistorySessions())
+      if (clearHistorySessions.fulfilled.match(action)) historyOlder.reset()
+      dispatch(fetchHistory(false))
+    }
   }
   const deleteHistorySessionWithConfirm = (key: string) => {
     // A delete releases the jobs this chat owns (they keep running, ownerless).
@@ -1106,7 +1118,11 @@ function ChatSidebarBody({
         ? <div className="flex flex-col gap-2"><p className="m-0">{i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses')}</p><p className="m-0">{jobs}</p></div>
         : i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses'),
       confirmLabel: i18nT('pages.chatSidebar.delete_history_session'),
-    }).then(ok => { if (ok) dispatch(deleteHistorySession(key)) })
+    }).then(async ok => {
+      if (!ok) return
+      const action = await dispatch(deleteHistorySession(key))
+      if (deleteHistorySession.fulfilled.match(action)) historyOlder.drop(key)
+    })
   }
 
   // Above the search lane's rows: the match count (every row drawn, crew groups
@@ -1156,7 +1172,7 @@ function ChatSidebarBody({
     handleSidebarDragOver, handleSidebarDragStart, hasRemoteExecutedRow, heldDisplacedRef, heldLane,
     hiddenByContainer, hiddenFilters, hiddenFolderCount, hideEmptyFolderBody, hideEmptyFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
-    historySearchScan, historySearchSemantic, hoverPinRef, ime, installedAgents, instanceSessions, instantCloseId, isFolderFilteredOut,
+    historySearchScan, historySearchSemantic, historyOlder, hoverPinRef, ime, installedAgents, instanceSessions, instantCloseId, isFolderFilteredOut,
     isFolderHidden, isMobile, isStaleExempt, keepCrewWorkerShown, lane, laneRowWindow, laneScrollMemory, laneSlots,
     laneSwitchLabel, lineage, listNarrowed, localSlots, missingLanes, modelFilterInverted, modelFilterRows,
     moveByDrag, moveFolderTo, nativeSessionDrag, navigate, newChatError, newChatNotice, newChatMenuOpen, nextLane, prStatusRefreshError,

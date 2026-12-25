@@ -13142,7 +13142,14 @@
       "clear_search_scope": "Buscar en todas las carpetas en lugar de {{folder}}",
       "search_in_folder_placeholder": "Buscar en {{folder}}…",
       "no_sessions_in_folder_match": "Ninguna sesión de {{folder}} coincide",
-      "search_scan_cut_short_folder": "Se buscó en las {{searched}} sesiones más recientes de {{total}} en {{folder}}; las sesiones más antiguas de esa carpeta no se buscaron."
+      "search_scan_cut_short_folder": "Se buscó en las {{searched}} sesiones más recientes de {{total}} en {{folder}}; las sesiones más antiguas de esa carpeta no se buscaron.",
+      "search_older_window_many": "Buscar en las siguientes {{number}} sesiones más antiguas",
+      "search_older_window_one": "Buscar en la siguiente {{number}} sesión más antigua",
+      "search_older_window_other": "Buscar en las siguientes {{number}} sesiones más antiguas",
+      "search_older_window_range": "Sesiones {{from}} a {{to}}",
+      "search_older_window_failed": "No se pudo buscar en las sesiones más antiguas. Inténtalo de nuevo.",
+      "search_older_window_all_searched": "Se buscó en todas las sesiones",
+      "search_older_window_all_searched_local": "Se buscó en todas las sesiones de este equipo"
     },
     "connectionsPage": {
       "action_failed": "La acción falló: {{error}}",
