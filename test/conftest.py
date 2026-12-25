@@ -480,6 +480,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _reset_built_metrics_recorder,
     _reset_decision_burst_windows,
 )
+from conftest_resets_desktop_session import _no_desktop_session  # noqa: E402,F401
 from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_diag_ondemand_baseline,
 )
