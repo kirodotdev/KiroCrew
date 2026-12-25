@@ -687,6 +687,7 @@ from kiro_crew.dashboard.request_priority import owner_start_priority  # noqa: F
 from kiro_crew.dashboard.session_approval_refusal import (  # noqa: F401 -- read by chat_api.slot_approval
     session_approval_refusal,
 )
+from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SessionFolderError,
     create_session_folder,
@@ -964,6 +965,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         "noteId",
         "noteRowFor",
         CARD_ORIGIN_META_KEY,
+        DELIVERY_ID_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,

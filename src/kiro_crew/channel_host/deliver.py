@@ -32,6 +32,7 @@ import logging
 import re
 import sys
 import unicodedata
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE, _is_marker_ignorable
@@ -394,6 +395,7 @@ async def deliver_to_session(
     initiator: str = "",
     verified: bool = False,
     owner: bool = False,
+    delivery_id: str = "",
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -425,6 +427,11 @@ async def deliver_to_session(
     or steers the running one, with the owner's provenance, as the owner's text
     typed into the chat does (``session_deliver.Origin.owner``); never under the
     launch flag, and never for anyone else's words.
+    *delivery_id* (with *admit*) names a message its source may hand over again: the
+    row it starts a turn with carries the id, and a chat that holds that row answers
+    True once the row is on disk, with no second turn. Before a turn starts the whole
+    saved transcript is read too: another tab of the session, or a long chat, holds a
+    window without the row.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -452,6 +459,12 @@ async def deliver_to_session(
     if slot is None or slot.is_closing:
         logger.debug("channel host: session %r is not open; the message waits", session_key)
         return False
+    if delivery_id and _holds_delivery(slot.messages, delivery_id):
+        # A save that was refused may have cleared the mark while the row is still owed.
+        slot._dirty = True
+        return await _saved(state, slot, session_key)
+    if delivery_id and await asyncio.to_thread(_row_on_disk, state, slot, delivery_id):
+        return True
     # A session started with the workflow tools keeps them when the switch is
     # turned off, so its chat is held under a grant as well. Only a turn that
     # takes no grant waits for one to end: a listed sender's turn follows the
@@ -520,11 +533,32 @@ async def deliver_to_session(
                 owner=owner,
                 outside_text=not untrusted and not owner,
             ),
+            queue_meta=(
+                {session_deliver.DELIVERY_ID_META_KEY: delivery_id} if delivery_id else None
+            ),
             author=author,
         )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
     return await _saved(state, slot, session_key)
+
+
+def _holds_delivery(rows: Iterable[dict[str, Any]], delivery_id: str) -> bool:
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+
+    return any((row.get("meta") or {}).get(DELIVERY_ID_META_KEY) == delivery_id for row in rows)
+
+
+def _row_on_disk(state: Any, slot: Any, delivery_id: str) -> bool:
+    """Whether *slot*'s saved transcript holds the row of *delivery_id*. Blocking."""
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    log = state.conversation_log
+    return log is not None and bool(
+        log.read_newest_first(
+            slot_history_key(slot), lambda rows: _holds_delivery(rows, delivery_id), chained=True
+        )
+    )
 
 
 async def _steer_settled(slot: Any) -> None:

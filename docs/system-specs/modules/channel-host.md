@@ -1172,6 +1172,85 @@ server's own subscribe tools; one connection for several subscriptions of one
 server; `truncated` is not shown to the Bot; a harness with events gets no
 `_meta.kiro.eventSubscriptions` from Crew, so it subscribes only when its model does.
 
+## Durable inboxes (`channel_servers.inboxes`)
+
+Another machine, a script or another Crew can send a message into a session here. It
+is stored first, so it waits while the gateway is down or the session is busy.
+
+```
+sender -> inbox (SQLite file, or HTTP service) -> channel_host/inbox_worker.py -> session
+```
+
+Off by default: with `channel_servers.inboxes` empty the gateway imports neither
+`inbox_worker` nor `kiro_crew.portable_events`, and writes nothing. An LTS build ignores
+the setting. It is read at gateway start.
+
+**Set one up.** `python -m kiro_crew.portable_events --db FILE --account NAME create KEY`
+prints the address. A plain file name as `path` is under `<data home>/channel-host/`,
+which sandboxed agents cannot write. One gateway reads an inbox: two that read the same
+address split its messages, and each knows only what its own chats hold.
+
+```json
+{"channel_servers": {"inboxes": {
+  "build": {"session": "dashboard:review", "address": "<address>",
+            "path": "inbox.db", "account": "alice"},
+  "team":  {"session": "dashboard:ops", "address": "<address>",
+            "url": "https://inbox.example.org", "token": "secret://TEAM_INBOX"}
+}}}
+```
+
+**Send.** `... send ADDRESS` takes `{"id", "type", "data"}` as JSON on stdin, at most
+32 KB. The same id with the same content is one delivery and answers the same
+`delivery_id`, also after it was read (for 14 days). The same id with other content is
+refused (`conflict`).
+
+**Service.** `python -m kiro_crew.portable_events.http --db FILE --tokens FILE --port N`
+serves the same calls. It binds loopback only: reach it from another machine through an
+SSH port forward or an HTTPS proxy on its host. The tokens file maps a bearer token (32
+or more visible characters) to an account, and only that map picks the account. Whoever
+can read the database or the tokens file is every account in it, so keep both out of
+reach of agents. A token change needs a restart of the service.
+
+**Delivery.** `portable_events/worker.py` leases the first row and hands it to
+`inbox_worker._receive`, which answers one of three things:
+
+| Answer | Meaning | The row |
+|---|---|---|
+| None | the chat holds the message on disk: a turn started, now or on an earlier try | done, body removed |
+| `NotNow(reason)` | session closed, busy, paused, not permitted, gateway stopping or its memory not prepared, disk error | stays first, for as long as it takes; never counts towards parking |
+| an exception | something is wrong with this row | tried 5 times, then parked with its body; a try lost in a crash does not count |
+
+- Rows go in order. A leased row holds the ones behind it, for at most 60 s after a
+  crash.
+- `backlog` shows for each inbox how many wait, the first one with the reason it waits,
+  and the parked ones. `requeue DELIVERY_ID` puts a parked row back in its old place.
+- The turn is untrusted, as a chat message from an unlisted sender is
+  ([Inbound](#inbound)). The text names the sender's account and the delivery id.
+- The session key is all the setting names. The `mcp` ceiling is asked about
+  `@crew-inbox` for the agent and app the chat has now, and `admit` asks the slot that
+  takes the text whether it still has them. A chat that was replaced in between is
+  judged anew on the next try. A new or changed answer is audited.
+- While Kiro Workflows can run, a message waits in a chat with Trust or YOLO on, as a
+  chat message does: a workflow it starts would take that grant.
+
+**A repeat.** The user row of the turn carries the delivery id
+(`session_deliver.DELIVERY_ID_META_KEY`, reserved, so no client can write it). A
+delivery whose id the chat already holds, in its window or in its saved transcript, is
+acknowledged with no second turn.
+That covers a failed or lost ack, a slow save and a gateway that died after the save. A
+message can still run twice when:
+
+- the gateway dies between the start of the turn and the save of its row;
+- the row left the chat before the ack: cleared, rewound or deleted;
+- the inbox was pointed at another session between the two tries;
+- the chat closed and could not be saved within 120 s;
+- its sender sends the same id again more than 14 days after it was read.
+
+**The file.** `user_version` is `major * 100 + minor` beside an application id. A build
+opens every minor of its own major, so a later minor may only add tables and nullable
+columns, and an older build keeps working on the file after a rollback. Another major,
+or another program's file, is refused untouched.
+
 ## Tool approvals
 
 A channel server bot's tool prompts are answered in the dashboard, as any
