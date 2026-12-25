@@ -904,7 +904,10 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
             return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
         except ArtifactValidationError as exc:
             if not widgets:
-                raise
+                raise ArtifactValidationError(
+                    f"your stored refresh scripts no longer pass ({exc}). Send `refresh` "
+                    "with the entry changed, or [] to remove them; nothing was written"
+                ) from None
             raise ArtifactValidationError(
                 f"this save would break the widgets your stored package holds ({exc}). "
                 "Keep the fields they bind in model.types, or change the widgets with "
@@ -925,10 +928,15 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
             # binding lookup may have been rebound before this read, and the store's
             # fence checks only the token. So this snapshot must itself still carry
             # the caller's binding, and the update is fenced on its token.
+            # Decoded, NOT validated: a stored part a policy change refuses since (a
+            # refresh type the redactor now masks) must not hide the binding, or the
+            # save that repairs it is refused as "not bound". The replacement, with
+            # any omitted part carried forward, goes through the write gate below.
             try:
-                stored = _dashboard.parse_package(current.content or "")
+                decoded = _dashboard.decode_package(current.content or "")
             except ArtifactValidationError:
-                stored = {}
+                decoded = {}
+            stored = decoded if isinstance(decoded, dict) else {}
             if stored.get("bound_to") != binding:
                 raise ArtifactValidationError(
                     f"the dashboard package {existing!r} is not bound to you any more; "

@@ -73,3 +73,47 @@ async def test_a_script_that_reads_a_credential_file_is_refused_and_nothing_is_w
     assert resp.status == 400 and body["code"] == "invalid_package"
     assert "refresh[0].script" in body["error"]
     assert store.records == {}
+
+
+_MASKED = "zq_sync"
+_MASKED_ENTRY = {"type": _MASKED, "every_min": 10, "script": _SRC}
+
+
+def _mask_type(monkeypatch) -> None:
+    """An edition change after the save: today's redactor rewrites this one type."""
+    from kiro_crew import security
+
+    real = security.refuses
+    monkeypatch.setattr(
+        security, "refuses", lambda text, *a, **k: text == _MASKED or real(text, *a, **k)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_stored_type_masked_since_its_save_is_removed_by_an_empty_list(monkeypatch, store):
+    """The binding is read from the decoded snapshot, so the repair is not refused
+    as "not bound to you"."""
+    async with _client(monkeypatch) as client:
+        assert (await _save(client, {**_package_body(), "refresh": [_MASKED_ENTRY]})).status == 200
+        [slug] = store.records
+        _mask_type(monkeypatch)
+        repaired = await _save(client, {**_package_body(), "refresh": []})
+        assert repaired.status == 200, await repaired.text()
+    assert "refresh" not in parse_package(store.records[slug].content)
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_leaves_out_a_masked_stored_type_says_how_to_repair_it(
+    monkeypatch, store
+):
+    async with _client(monkeypatch) as client:
+        assert (await _save(client, {**_package_body(), "refresh": [_MASKED_ENTRY]})).status == 200
+        [slug] = store.records
+        before = store.records[slug].content
+        _mask_type(monkeypatch)
+        refused = await _save(client, _package_body())
+        body = await refused.json()
+    assert refused.status == 400
+    assert "stored refresh scripts no longer pass" in body["error"]
+    assert "not bound" not in body["error"]
+    assert store.records[slug].content == before  # nothing written

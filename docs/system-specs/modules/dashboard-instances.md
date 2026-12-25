@@ -117,7 +117,14 @@ roster, read whole, does not hold. A command or message job under the prefix is
 refused before its kind's own checks (`NOT_A_SCRIPT_ERROR`). A type the current
 redactor would rewrite is refused at fire and claim (`MASKED_TYPE_ERROR`), and a
 refresh job with no digest to pin is never launched (`UNPINNED_ERROR`, uncounted, with
-no changed-script alert, since no digest was compared). Their stored `member_id` is the cron store's
+no changed-script alert, since no digest was compared). Today's edition policy (the redactor on a
+type, the cron body scan, the Schedule mask) is checked where a package is WRITTEN
+(`canonical_package_content`: the save, apply of the Bot's own package, artifact
+writes), never where a stored one is READ (`parse_package`, shape only): a stored type
+a policy change masks leaves the page, its fields, snapshot, start-up sync, Bot delete
+and rollback working, the save reads its binding from the decoded snapshot
+(`decode_package`), so `refresh: []` or a renamed entry repairs it, and a save that
+leaves `refresh` out is refused saying so, while the run gate refuses the job. Their stored `member_id` is the cron store's
 resolved id for the Bot, a paused or auto-paused job stays paused with its history, and
 a job whose interval alone changed is rescheduled in place (`update_job_async`), keeping
 its id, history and on/off state.

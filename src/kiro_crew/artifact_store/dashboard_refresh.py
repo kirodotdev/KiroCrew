@@ -154,8 +154,14 @@ def refresh_type_ok(name: Any) -> bool:
     return refresh_type_syntax_ok(name) and not refuses(name, redact_via_context)
 
 
-def validate_refresh(raw: Any) -> list[dict[str, Any]]:
-    """The canonical ``refresh`` list (sorted by ``type``), or raise saying why not."""
+def validate_refresh(raw: Any, *, policy: bool = True) -> list[dict[str, Any]]:
+    """The canonical ``refresh`` list (sorted by ``type``), or raise saying why not.
+
+    *policy* runs the checks that read today's edition policy (the redactor on the
+    type, the cron body scan, the Schedule mask): the write gate's, at save. A read of
+    a stored package passes ``False`` and checks shape only, so a policy change after
+    a save never makes the page unreadable or the save that repairs it impossible;
+    the run gate refuses what the policy now refuses (``page_refresh.run_refusal``)."""
     from kiro_crew.crew_log.projection_dashboard import custom_type_name_ok
     from kiro_crew.mcp_cron import _vet_script_contents
 
@@ -182,7 +188,7 @@ def validate_refresh(raw: Any) -> list[dict[str, Any]]:
         from kiro_crew.platform.context import redact_via_context
         from kiro_crew.security import refuses
 
-        if refuses(type_name, redact_via_context):
+        if policy and refuses(type_name, redact_via_context):
             raise _refuse(
                 f"{path}.type", f"{redact_via_context(type_name)!r} is shaped like a credential"
             )
@@ -222,7 +228,7 @@ def validate_refresh(raw: Any) -> list[dict[str, Any]]:
                 "must be valid Python that defines def refresh(ctx); the gateway runs "
                 "it and the script writes with ctx.crew_log_append",
             )
-        vetted = _vet_script_contents(script)
+        vetted = _vet_script_contents(script) if policy else None
         if vetted:
             raise _refuse(f"{path}.script", vetted)
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -231,7 +237,7 @@ def validate_refresh(raw: Any) -> list[dict[str, Any]]:
         # the URLs the exfiltration filter matches; an ordinary https address is
         # shown as it is): a script Schedule cannot show as it is cannot be reviewed
         # (its turn-on would bless bytes the owner never saw), so it is not stored.
-        if redact_credentials(redact_exfiltration_urls(script)[0])[0] != script:
+        if policy and redact_credentials(redact_exfiltration_urls(script)[0])[0] != script:
             raise _refuse(
                 f"{path}.script",
                 "holds text the Schedule page masks (a credential-shaped value, such as "

@@ -1372,6 +1372,12 @@ def test_a_type_masked_since_its_page_was_applied_is_refused_and_still_owned(
     assert page_refresh.job_owner(job) == ("ada-bot", "ci")
     assert page_refresh.expected_digest(job) != ""
     assert page_refresh.run_refusal(job) == page_refresh.MASKED_TYPE_ERROR
+    # A sync (apply, rollback, Keep, start-up) keeps it refused, never removed or
+    # re-added on, and a Bot delete still finds it as the Bot's.
+    counts = asyncio.run(page_refresh.sync(store, "ada-bot", "ada"))
+    assert counts["kept"] == 1 and store.jobs == [job] and job.enabled is True
+    assert [j.id for j in asyncio.run(page_refresh.refresh_jobs(store, "ada-bot"))] == [job.id]
+    assert page_refresh.run_refusal(job) == page_refresh.MASKED_TYPE_ERROR
 
 
 def test_a_plain_user_cron_is_still_vetted_and_run_as_before(monkeypatch, tmp_path) -> None:

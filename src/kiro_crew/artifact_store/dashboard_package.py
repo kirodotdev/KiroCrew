@@ -896,7 +896,7 @@ def theme_stylesheet(raw: Any) -> str:
     return "\n".join(parts)
 
 
-def validate_package(raw: Any) -> dict[str, Any]:
+def validate_package(raw: Any, *, policy: bool = True) -> dict[str, Any]:
     """Return the CANONICAL form of a dashboard package, or raise saying why not.
 
     Canonical means: the five top-level keys in a fixed order (and ``widgets`` and
@@ -953,7 +953,7 @@ def validate_package(raw: Any) -> dict[str, Any]:
         from kiro_crew.artifact_store.dashboard_refresh import validate_refresh
 
         # The page's own refresh scripts, versioned with it; an empty list stores no key.
-        refresh = validate_refresh(package["refresh"])
+        refresh = validate_refresh(package["refresh"], policy=policy)
         if refresh:
             out["refresh"] = refresh
     return out
@@ -1051,8 +1051,19 @@ def _decode_package(content: str) -> Any:
 
 
 def parse_package(content: str) -> dict[str, Any]:
-    """Parse stored dashboard content into a canonical package, or raise."""
-    return validate_package(_decode_package(content))
+    """Parse stored dashboard content into a canonical package, or raise.
+
+    A READ: shape only, never today's edition policy (``validate_package(policy=
+    False)``), so a stored package stays readable, and can be rolled back or repaired,
+    after a policy change refuses something it holds. The write gate,
+    :func:`canonical_package_content`, keeps the policy checks."""
+    return validate_package(_decode_package(content), policy=False)
+
+
+def decode_package(content: str) -> Any:
+    """Stored dashboard content as plain decoded JSON, before any validator: what a
+    caller reads the binding from when the layout inside may be refused now."""
+    return _decode_package(content)
 
 
 def dump_package(package: Mapping[str, Any]) -> str:
@@ -1094,7 +1105,7 @@ def canonical_package_content(content: str) -> str:
     and the version history then read a package the author's whitespace cannot
     perturb.
     """
-    return dump_package(parse_package(content))
+    return dump_package(validate_package(_decode_package(content)))
 
 
 # --------------------------------------------------------------------------- #

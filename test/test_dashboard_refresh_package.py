@@ -30,7 +30,8 @@ def _package(refresh: Any = None) -> dict[str, Any]:
 
 
 def _canon(refresh: Any) -> dict[str, Any]:
-    return pkg.parse_package(json.dumps(_package(refresh)))
+    """Through the write gate's checks (policy on), as a save is."""
+    return pkg.validate_package(_package(refresh))
 
 
 def test_a_refresh_entry_is_stored_and_a_script_change_is_a_new_version():
@@ -226,3 +227,55 @@ def test_a_rollback_brings_the_older_script_back():
 def test_a_yield_inside_a_nested_function_is_not_a_generator_refresh() -> None:
     nested = "def refresh(ctx):\n    def pages():\n        yield 1\n    list(pages())\n"
     assert _canon([{"type": "ci", "every_min": 10, "script": nested}])
+
+
+_MASKED = "zq_sync"
+
+
+def _stored_with_masked_type(monkeypatch) -> str:
+    """Bytes saved while the type passed, then an edition change masks it."""
+    from kiro_crew import security
+
+    entry = {"type": _MASKED, "every_min": 10, "script": SCRIPT}
+    content = pkg.canonical_package_content(json.dumps(_package([entry])))
+    real = security.refuses
+    monkeypatch.setattr(
+        security, "refuses", lambda text, *a, **k: text == _MASKED or real(text, *a, **k)
+    )
+    return content
+
+
+def _clean() -> str:
+    return pkg.canonical_package_content(json.dumps(_package()))
+
+
+def _tab_read(content: str) -> Any:
+    from kiro_crew import dashboard_package as tab
+
+    read = tab._package_model("ada", "dashboard-1", 1, content, 1)
+    assert read.state != tab.STATE_ERROR, read
+    return read
+
+
+@pytest.mark.parametrize(
+    "reader, outcome",
+    [
+        (pkg.parse_package, "reads"),  # sync, start-up sync, fields, snapshot, write, Bot delete
+        (_tab_read, "reads"),  # the Dashboard tab's own read
+        (lambda c: pkg.revert_package(c, _clean()), "reads"),  # roll back away from it
+        (lambda c: pkg.revert_package(_clean(), c), "reads"),  # its old version, read for a revert
+        (pkg.decode_package, "reads"),  # the save's binding read
+        (pkg.canonical_package_content, "refused"),  # the write gate: save, apply, artifact writes
+    ],
+    ids=["read", "tab-read", "rollback-away", "rollback-onto", "save-binding", "write-gate"],
+)
+def test_a_type_masked_after_its_save_leaves_every_reader_working(monkeypatch, reader, outcome):
+    """Policy is checked where something is written, never where a stored package is
+    read: the Bot can always roll back or repair, and the run gate refuses the job
+    (``page_refresh.run_refusal``, MASKED_TYPE_ERROR)."""
+    content = _stored_with_masked_type(monkeypatch)
+    if outcome == "refused":
+        with pytest.raises(ArtifactValidationError):
+            reader(content)
+    else:
+        reader(content)
