@@ -1,8 +1,13 @@
 """Windows log reads and config-only diagnostics must not promise runtime health."""
 
 import argparse
+import codecs
+import io
 import logging.handlers
 import os
+import random
+import sys
+from collections import deque
 from types import SimpleNamespace
 
 import pytest
@@ -316,3 +321,181 @@ def test_logs_read_failure_has_guidance(windows_log, monkeypatch, capsys, error)
     assert "Unable to read gateway log" in output.err
     assert "kirocrew logs" in output.err
     assert "Traceback" not in output.err
+
+
+# What a log line can quote from another process: a bell, an 8-bit CSI, a window title,
+# a backspace, a NUL, a form feed, a DEL and a C1 control, around a bold code that stays.
+_QUOTED = "run\x1b[1mBOLD\x1b[0m\x07 and \x9b2J8-bit \x1b]0;title\x07a\x08b\x00\x0c\x7f \x85end\n"
+
+
+@pytest.mark.parametrize("follow", [False, True])
+def test_logs_drop_terminal_codes_other_than_colour(windows_log, monkeypatch, capsys, follow):
+    windows_log.write_text(_QUOTED + "\x1b[31mred\x1b[0m\ttab \ufffd\n", encoding="utf-8")
+
+    def tick(_seconds):
+        raise KeyboardInterrupt
+
+    _pin_sleep(monkeypatch, tick)
+    cli_server._logs_cmd(argparse.Namespace(lines=5, follow=follow))
+    assert capsys.readouterr().out == (
+        "run\x1b[1mBOLD\x1b[0m and 8-bit b end\n\x1b[31mred\x1b[0m\ttab \ufffd\n"
+    )
+
+
+def _follow_polls(windows_log, monkeypatch, capsys, start, steps, lines=1, tails=None):
+    """What each reader writes in follow mode, one entry per poll, as *steps* change the log.
+
+    The log holds *start* at the first read. A step is ``(kind, data)``: ``append`` adds
+    to the file, ``truncate`` rewrites it in place, ``replace`` rotates to a new file and
+    ``remove`` rotates and leaves none. *tails* defaults to ``_tail_log_file`` alone.
+    """
+    polls: list[str] = []
+    todo = iter(steps)
+
+    def tick(_seconds):
+        polls.append(capsys.readouterr().out)
+        kind, data = next(todo, ("stop", b""))
+        if kind == "stop":
+            raise KeyboardInterrupt
+        if kind in ("replace", "remove") and windows_log.exists():
+            windows_log.replace(windows_log.with_suffix(f".log.{len(polls)}"))
+        if kind != "remove":
+            with windows_log.open("wb" if kind == "truncate" else "ab") as log:
+                log.write(data)
+
+    _pin_sleep(monkeypatch, tick)
+    runs = []
+    for tail in tails or [cli_server._tail_log_file]:
+        polls, todo = [], iter(steps)
+        windows_log.unlink(missing_ok=True)
+        windows_log.write_bytes(start)
+        tail(windows_log, lines, True)
+        runs.append(polls)
+    return runs
+
+
+@pytest.mark.parametrize(
+    ("parts", "shown"),
+    [
+        ((b"a\x1b]0;ti", b"tle\x07b\n"), ["a", "b\n"]),
+        ((b"a\x1b", b"[2Jb\n"), ["a", "b\n"]),
+        ((b"a\x1b[", b"2", b"Jb\n"), ["a", "", "b\n"]),
+        ((b"a\xc2", b"\x9b2Jb\n"), ["a", "b\n"]),
+        ((b"a\xc2\x9b2", b"Jb\n"), ["a", "b\n"]),
+        ((b"a\x1bP1;2", b"payload\x1b\\b\n"), ["a", "b\n"]),
+        ((b"a", b"\x08b\n"), ["a", "b\n"]),
+        # A colour code cut by a read is written whole by the read that ends it.
+        ((b"a\x1b[3", b"1mred\x1b[0m\n"), ["a", "\x1b[31mred\x1b[0m\n"]),
+        # A code ends at its line's end at the latest, so the next line is not held.
+        ((b"a\x1b]0;ti", b"\nnext\n"), ["a", "\nnext\n"]),
+    ],
+)
+def test_follow_drops_a_code_split_across_reads(windows_log, monkeypatch, capsys, parts, shown):
+    steps = [("append", part) for part in parts[1:]]
+    assert _follow_polls(windows_log, monkeypatch, capsys, parts[0], steps) == [shown]
+
+
+@pytest.mark.parametrize(
+    ("kind", "first_line"),
+    [("replace", "title new line\n"), ("truncate", "title new line\n"), ("append", "\n")],
+)
+def test_follow_half_code_stops_at_a_new_file(windows_log, monkeypatch, capsys, kind, first_line):
+    """A code the old file never finished takes no text of the file that replaces it."""
+    steps = [(kind, b"title new line\n"), ("append", b"last \x1b[3")]
+    polls = _follow_polls(windows_log, monkeypatch, capsys, b"old line \x1b]0;half", steps)
+    assert polls == [["old line ", first_line, "last "]]
+
+
+def test_nonfollow_drops_a_half_code_at_the_end(windows_log, capsys):
+    windows_log.write_bytes(b"line\nlast \x1b[3")
+    cli_server._tail_log_file(windows_log, 2, False)
+    assert capsys.readouterr().out == "line\nlast "
+
+
+def _tail_before_filter(path, lines, follow):
+    """``_tail_log_file`` as it was before it filtered: what a log with no code must print."""
+    identity = None
+    offset = 0
+    first = True
+    decoder = io.IncrementalNewlineDecoder(
+        codecs.getincrementaldecoder("utf-8")(errors="replace"), translate=True
+    )
+    try:
+        while True:
+            try:
+                fd = platform_compat.open_file_for_shared_read(path)
+            except FileNotFoundError:
+                if not follow:
+                    raise
+            else:
+                with os.fdopen(fd, "rb") as log:
+                    info = os.fstat(log.fileno())
+                    current_identity = (info.st_dev, info.st_ino)
+                    if current_identity != identity or info.st_size < offset:
+                        offset = 0
+                        decoder.reset()
+                    if first:
+                        data = b"".join(deque(log, maxlen=abs(lines)))
+                        first = False
+                    else:
+                        log.seek(offset)
+                        data = log.read()
+                    offset = log.tell()
+                    identity = current_identity
+                sys.stdout.write(decoder.decode(data, final=not follow))
+                sys.stdout.flush()
+            if not follow:
+                return
+            cli_server.time.sleep(0.2)
+    except KeyboardInterrupt:
+        return
+
+
+# Text with no control code: plain words, a tab, wide, astral, combining and invisible
+# characters, every newline form, a byte that is not UTF-8 and no newline at the end.
+_PLAIN = (
+    "12:00:01 INFO gateway [PID 7]: started\n"
+    "tab\there [0m ]0;title 2J ~ \\ ^ _ `\r\n"
+    "日本語 👻 e\u0301 \u200b\u00ad\ufeff\u2028 \ufffd\rlone CR above\n"
+).encode() + b"bad byte \xff here\n\nno newline at the end"
+_COLOUR = b"\x1b[1;31mred\x1b[0m \x1b[38;5;208morange\x1b[m\n"
+
+
+def _steps(seed):
+    """The first read and the steps after it: ``_PLAIN`` cut at seeded byte offsets.
+
+    The cuts split words, CRLF and UTF-8 characters; whole colour codes, a rotation, a
+    gap with no file and a truncation come between the pieces.
+    """
+    rng = random.Random(seed)
+    at = sorted(rng.sample(range(1, len(_PLAIN)), rng.randint(2, 7)))
+    pieces = [_PLAIN[a:b] for a, b in zip([0, *at], [*at, len(_PLAIN)], strict=True)]
+    steps = [("append", piece) for piece in pieces[1:]]
+    for extra in (
+        ("append", _COLOUR),
+        ("replace", b"rotated in\n" + _COLOUR),
+        ("remove", b""),
+        ("truncate", b"cut\n"),
+    ):
+        steps.insert(rng.randint(0, len(steps)), extra)
+    return pieces[0], steps
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_follow_prints_text_without_a_code_as_before(windows_log, monkeypatch, capsys, seed):
+    """Same text in the same poll as the unfiltered reader, whatever the reads split."""
+    start, steps = _steps(seed)
+    tails = [_tail_before_filter, cli_server._tail_log_file]
+    before, after = _follow_polls(windows_log, monkeypatch, capsys, start, steps, seed % 4, tails)
+    assert after == before
+    assert len(before) == len(steps) + 1
+
+
+@pytest.mark.parametrize("lines", [0, 1, 2, 50])
+def test_nonfollow_prints_text_without_a_code_as_before(windows_log, capsys, lines):
+    windows_log.write_bytes(_PLAIN + _COLOUR)
+    _tail_before_filter(windows_log, lines, False)
+    before = capsys.readouterr().out
+    cli_server._tail_log_file(windows_log, lines, False)
+    assert capsys.readouterr().out == before
+    assert (before == "") == (lines == 0)
