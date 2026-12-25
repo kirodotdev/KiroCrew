@@ -625,6 +625,18 @@ def test_a_registry_reread_that_would_fail_is_never_taken(tmp_path, labels, monk
     assert fu.app_public_id("weather-app") == "acme.weather-app"
 
 
+def test_edition_rows_a_generator_yields_are_judged_whole(tmp_path, labels, monkeypatch):
+    """A one-shot iterable of rows is read once and judged whole: its apps keep their names."""
+    from kiro_crew.platform import current_context
+
+    _edition([_row()])
+    _install(tmp_path, "weather-app", registry_id="acme-index")
+    loader = current_context().apps_loader
+    monkeypatch.setattr(loader, "default_registries", lambda: (r for r in [_row()]))
+    ids = labels()
+    assert ids is not None and ids.names == {"weather-app": "acme.weather-app"}
+
+
 def test_the_registry_id_matches_like_the_build_pins_it(tmp_path, labels, monkeypatch):
     """The comparison key is the registry identity key, so case does not split one registry."""
     _edition([_row(name="Acme-Index")])

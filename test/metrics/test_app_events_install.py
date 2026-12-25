@@ -218,7 +218,7 @@ def test_a_record_the_published_version_does_not_come_from_is_no_pending_update(
         monkeypatch.setattr(
             "kiro_crew.apps.store_origin._shipped_builtin_ids", lambda: (("app-a", "1.0.0"),)
         )
-    assert ae._install_of("app-a") == ("1.0.0", "9.9.9", "t1", "", "")
+    assert ae._install_of("app-a") == ("1.0.0", "9.9.9", "t1", "")
 
 
 @pytest.fixture
@@ -266,53 +266,3 @@ def test_an_update_no_scan_has_published_tells_false_and_keeps_the_files(
     assert ae._install_of("app-a") is ae._UPDATING
     assert ae.drain_app("app-a", tmp_path, spec) == 0 and len(_inbox(tmp_path)) == 1
     assert _told(tmp_path) == {"v": 2, "recording": False}  # the update queues nothing doomed
-
-
-@pytest.fixture
-def declared(monkeypatch):
-    """The app's own ``app.json`` as read now: its ``telemetry`` block; ``None``: unread."""
-    box = {"block": BLOCK}
-    monkeypatch.setattr(
-        "kiro_crew.apps.manager.get_app_manifest",
-        lambda app: (
-            None
-            if box["block"] is None
-            else SimpleNamespace(version="1.0.0", extra={"telemetry": box["block"]})
-        ),
-    )
-    return box
-
-
-def _narrowed():
-    return {"events": {k: v for k, v in BLOCK["events"].items() if k != "el.run_started"}}
-
-
-def test_a_same_version_declaration_change_at_a_files_reread_voids_it(
-    tmp_path, spec, rec, record, declared, monkeypatch, caplog  # noqa: F811 -- the fixtures
-):
-    """``el.run_started`` is removed from ``app.json`` after the pass began, at one version:
-    the file's rows are never counted under the old declaration."""
-    _told_and_queued(tmp_path, spec)
-    reads = _after_read(monkeypatch, 1, lambda: declared.update(block=_narrowed()))
-    with caplog.at_level("WARNING", logger=ae.logger.name):
-        assert ae.drain_app("app-a", tmp_path, spec) == 0 and _inbox(tmp_path) == []
-    assert len(reads) == 2 and _dropped_old(caplog) and rec.counters == []
-
-
-def test_a_declaration_moved_before_the_pass_began_waits(
-    tmp_path, spec, rec, record, declared  # noqa: F811 -- the fixtures
-):
-    """The pass's spec was read before ``app.json`` changed: nothing is told or counted."""
-    told = _told_and_queued(tmp_path, spec)
-    declared["block"] = _narrowed()
-    assert ae.drain_app("app-a", tmp_path, spec) == 0 and len(_inbox(tmp_path)) == 1
-    assert rec.counters == [] and _told(tmp_path)["epoch"] == told
-
-
-def test_a_manifest_unread_at_a_files_reread_puts_it_back(
-    tmp_path, spec, rec, record, declared, monkeypatch  # noqa: F811 -- the fixtures
-):
-    _told_and_queued(tmp_path, spec)
-    reads = _after_read(monkeypatch, 1, lambda: declared.update(block=None))
-    assert ae.drain_app("app-a", tmp_path, spec) == 0 and len(_inbox(tmp_path)) == 1
-    assert len(reads) == 2 and rec.counters == []

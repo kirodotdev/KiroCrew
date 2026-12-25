@@ -199,7 +199,9 @@ def _spec_of(block: Any) -> Any:
     return _SPECS[key]
 
 
-def _app_epoch(epoch: str, label: str, moves: int, install: _Install, spec: Any) -> str:
+def _app_epoch(
+    epoch: str, label: str, moves: int, install: tuple[str, str, str, str], spec: Any
+) -> str:
     """The epoch an app is told and its lines must carry: the consent epoch bound to the
     name its points go out under, to how often that name moved (``app_consent``), to the
     install that is told it (*install*, :func:`_install_of`) and to the declaration its rows
@@ -207,7 +209,7 @@ def _app_epoch(epoch: str, label: str, moves: int, install: _Install, spec: Any)
     new personal id), an update, a reinstall or a changed ``telemetry`` block (a same-version
     update, an edit of ``app.json``) changes this app's token alone, so only its queued
     lines stop counting (``old_epoch``) and every other app's still do."""
-    exported, version, installed_at, own, _declared = install  # *spec* is the declaration
+    exported, version, installed_at, own = install
     text = f"{epoch}\0{label}\0{moves}\0{exported}\0{version}\0{installed_at}\0{own}"
     return hashlib.sha256(f"{text}\0{_spec_key(spec)}".encode()).hexdigest()[:16]
 
@@ -229,20 +231,15 @@ def _spec_key(spec: Any) -> str:
 #: What :func:`_install_of` returns for an app updated on disk whose new version no scan has
 #: published yet (compared by identity): it is told ``recording: false`` meanwhile, so the
 #: new install queues nothing under a token the next scan voids.
-#: :func:`_install_of`: exported version, recorded version, ``installedAt``, a self-managed
-#: app's own version, and its ``app.json`` declaration (``_spec_key``; ``""`` when unread).
-_Install = tuple[str, str, str, str, str]
-_UPDATING: _Install = ("", "", "", "", "")
+_UPDATING: tuple[str, str, str, str] = ("", "", "", "")
 
 
-def _install_of(app: str) -> _Install | None:
+def _install_of(app: str) -> tuple[str, str, str, str] | None:
     """Which install a token is told to: *app*'s exported version (the label its rows are
     counted under), its installed version as recorded (a personal or pre-release app's
     update moves it too), its ``installedAt`` and, for a self-managed app, the version its
     own ``app.json`` says (it bumps that with no new record, as ``list_apps`` shows). Reads
-    the record from disk, without the consent check, and the declaration its own ``app.json``
-    holds now (``""`` when that does not read: :func:`_drain_file` tells unknown from moved).
-    ``None`` while a record is there and
+    the record from disk, without the consent check. ``None`` while a record is there and
     does not read, is disabled, or a self-managed app's manifest does not: which install it is cannot be
     told, so the caller leaves the files and the last token alone. With no record at all
     the recorded parts are empty."""
@@ -268,14 +265,12 @@ def _install_of(app: str) -> _Install | None:
             # would be told a token its rows count under the old label. It waits a scan.
             return _UPDATING
         own = ""
-        manifest = get_app_manifest(app)
         if getattr(meta, "lifecycle", None) == "app":
+            manifest = get_app_manifest(app)
             if manifest is None:
                 return None
             own = manifest.version if isinstance(manifest.version, str) else ""
-        declared = "" if manifest is None else _spec_key(_spec_of(manifest.extra.get("telemetry")))
-        at = installed_at if isinstance(installed_at, str) else ""
-        return (exported, version, at, own, declared)
+        return (exported, version, installed_at if isinstance(installed_at, str) else "", own)
     except Exception:
         logger.debug("app telemetry: install of %s not read", app, exc_info=True)
         return None
@@ -644,8 +639,10 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
     listed = inbox.iter_names()
     queued = sorted(candidates(listed))  # at most MAX_NAMES_SCANNED
     for _, name in queued[MAX_QUEUED_FILES:]:
-        if _unlink_quietly(inbox, name):
+        removed = _unlink_quietly(inbox, name)
+        if removed:
             run.dropped["inbox_full"] += 1
+        if removed is not False:
             still_tried.discard(name)
     if len(queued) >= MAX_QUEUED_FILES:
         newest_kept = queued[MAX_QUEUED_FILES - 1][0]
@@ -684,12 +681,14 @@ def _wipe(inbox: _Folder) -> None:
         logger.debug("app telemetry inbox not listed", exc_info=True)
 
 
-def _unlink_quietly(folder: _Folder, name: str) -> bool:
+def _unlink_quietly(folder: _Folder, name: str) -> bool | None:
+    """True when this call removed *name*, ``None`` when it was already gone (nothing to
+    count), False when the delete failed (it is still there)."""
     try:
         folder.unlink(name)
         return True
     except FileNotFoundError:
-        return True
+        return None
     except OSError:
         logger.debug("app telemetry file not deleted", exc_info=True)
         return False
@@ -773,7 +772,7 @@ def _drain_file(
     run: _Pass,
     state: tuple[bool, str, int, Any],
     named: tuple[str, int],
-    install: _Install,
+    install: tuple[str, str, str, str],
     token: str,
 ) -> int:
     """Count the rows of one published file under *state*'s epoch, *app*'s name and move
@@ -796,9 +795,10 @@ def _drain_file(
         return 0
     except OSError as exc:
         if exc.errno in _NOT_A_FILE:  # a link, a FIFO, a device: it will never read
-            if _unlink_quietly(inbox, name):
+            removed = _unlink_quietly(inbox, name)
+            if removed:
                 run.dropped["not_a_file"] += 1
-            else:
+            elif removed is False:
                 _GAVE_UP.setdefault(inbox.key, set()).add(name)  # never picked; holds its place
         else:
             _failed(inbox.key, name, run)  # kept: a read error that may pass
@@ -819,9 +819,12 @@ def _drain_file(
     # The install record is read again once each file is taken, outside the epoch lock: an
     # update or reinstall since the token was told voids the rows (old_epoch); a record that
     # does not read now, or an owner's disable, puts the file back and ends the pass (it waits).
+    # shortcut: the declaration is not re-read per file; one changed at the same version
+    # mid-pass counts this pass's rows under the block they were told and validated against,
+    # and the next pass's token (``_spec_key``) voids the rest. Re-read it here if a count
+    # must stop inside the pass.
     install_now = _install_of(app)
-    # A declaration that read at the pass's start and does not now is unknown, not moved.
-    unknown = install_now is None or bool(install[4] and not install_now[4])
+    unknown = install_now is None
     same_install = install_now == install
     recorded = done = 0
     while done < len(rows):
@@ -1098,10 +1101,9 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         _write_consent_quietly(telemetry, None)
         _published(inbox, run)
         return 0
-    if install is None or (install[4] and install[4] != _spec_key(spec)):
-        # Its install record is there and did not read, or its ``app.json`` changed since
-        # this pass read *spec*: which install it is cannot be told, so its files and the
-        # last token it was told wait for a pass that reads them alike.
+    if install is None:
+        # Its install record is there and did not read: which install it is cannot be told,
+        # so its files and the last token it was told wait for a read that succeeds.
         logger.debug("app telemetry: %s waits, its install is not known this pass", app)
         _published(inbox, run)
         return 0
@@ -1298,11 +1300,6 @@ def _forget_removed(app_root: Callable[[str], Path]) -> None:
         app_consent.persist()
 
 
-def _declares(manifest: object) -> bool:
-    """Whether a listed manifest declares a ``telemetry`` block (``null`` is none)."""
-    return isinstance(manifest, dict) and manifest.get("telemetry") is not None
-
-
 def _admitted(name: str, manifest: Any) -> bool | None:
     """Whether the fleet's app policy admits *name* now, as at boot (a ban, an allowlist or a
     required signature the gateway skipped the app's start for), checked on *manifest*, the
@@ -1352,11 +1349,15 @@ def _gateway_told(data: Path, root: Path) -> "known_read.Read[bool | None]":
     except OSError as exc:
         # A link, a folder or a device there never reads: not a file the gateway wrote.
         return known_read.Known(None) if exc.errno in _NOT_A_FILE else known_read.UNKNOWN
+    # The gateway writes ``true`` only with the token it told, ``false`` only without one.
     ours = (
         isinstance(body, dict)
         and body.get("v") == 2
-        and isinstance(body.get("recording"), bool)
         and set(body) <= {"v", "recording", "epoch"}
+        and (
+            (body.get("recording") is True and isinstance(body.get("epoch"), str))
+            or (body.get("recording") is False and "epoch" not in body)
+        )
     )
     return known_read.Known(body["recording"] if ours else None)
 
@@ -1372,63 +1373,75 @@ def drain_once() -> int:
         logger.debug("app telemetry drain: listing failed", exc_info=True)
         return 0
     scanned = False
-    if any(_declares(a.get("manifest")) for a in apps):
-        # The app labels, read now: the first pass can run before anything else filled them,
-        # and an app counted as private then would lose its lines for good. A failed read
-        # skips the pass, so the files wait.
-        if feature_usage.refresh_public_app_ids() is None:
-            return 0
-        scanned = True
-    listings = dict.fromkeys(
-        row["name"]
-        for row in apps
-        if isinstance(row.get("name"), str) and isinstance(row.get("manifest"), dict)
-    )
+    # Each name once. One is read from its own folder unless every listing of it read and
+    # declares nothing (a listing that did not read lists ``{}``): only the folder's own
+    # ``app.json`` decides, and an app that never declared costs no read.
+    listings: dict[str, bool] = {}
+    for row in apps:
+        name, listed_manifest = row.get("name"), row.get("manifest")
+        if isinstance(name, str) and isinstance(listed_manifest, dict):
+            maybe = not listed_manifest or listed_manifest.get("telemetry") is not None
+            listings[name] = listings.get(name, False) or maybe
     recorded = 0
     drained: set[str] = set()
     listed: set[str] = set()
     off: bool | None = None
-    for name in listings:
-        # Each name once, read from its own folder: a record elsewhere that names this app
-        # adds a listing, never its declaration, its enabled flag or a skip.
+    for name in [n for n, maybe in listings.items() if maybe]:
+        # A record elsewhere that names this app adds a listing, never its declaration, its
+        # enabled flag or a skip.
         try:
             root = app_dir(name)
+        except Exception:
+            logger.debug("app telemetry: %s skipped, no folder", name, exc_info=True)
+            continue
+        key = inbox_key(root / "data")
+        try:
             # list_apps lists only folders holding a record, so none here means it went.
             meta = _read_installed(name, check_consent=False)
             if meta is None or meta.name != name:
                 logger.debug("app telemetry: %s skipped, its record is gone or names another", name)
                 continue
             manifest = get_app_manifest(name)  # the one read admission and the spec both use
-        except Exception:  # an unread record leaves its inbox alone
-            logger.debug("app telemetry: %s skipped, its record did not read", name, exc_info=True)
-            continue
+        except Exception:
+            manifest = meta = None
         if manifest is None:
-            # Its own manifest did not read: whether it declared the inbox at all is unknown
-            # (a listing's copy may be older), so nothing in its folder is counted or touched.
-            logger.debug("app telemetry: %s skipped, its app.json did not read", name)
+            # Its record or its own manifest did not read: whether it declared the inbox at
+            # all is unknown (a listing's copy may be older), so nothing in its folder is
+            # counted or touched, and what is kept for its inbox stays.
+            logger.debug("app telemetry: %s skipped, its record or app.json did not read", name)
+            listed.add(key)
+            drained.add(key)
             continue
         block = manifest.extra.get("telemetry")
         if block is None:
             # Declares nothing, ``null`` included. shortcut: a block an update removed leaves
             # its queued files on disk, never counted; the app's own folder holds them.
             continue
-        listed.add(inbox_key(root / "data"))
+        if not scanned:
+            # The app labels, read before the first app whose own app.json declares (not a
+            # listing's copy): the first pass can run before anything else filled them, and
+            # an app counted as private then would lose its lines for good. A failed read
+            # skips the pass before any app is drained, so the files wait.
+            if feature_usage.refresh_public_app_ids() is None:
+                return 0
+            scanned = True
+        listed.add(key)
         spec = _spec_of(block)
         enabled = getattr(meta, "enabled", False) is True
         admitted = spec is not None and enabled and _admitted(name, manifest)
         if admitted is None:
-            drained.add(inbox_key(root / "data"))  # its retry and stray marks stay
+            drained.add(key)  # its retry and stray marks stay
             _hold(root / "data", root)  # the fleet policy did not read: the files wait, capped
             continue
         if not admitted:
-            drained.add(inbox_key(root / "data"))  # its stray marks stay while it is capped
+            drained.add(key)  # its stray marks stay while it is capped
             if off is None:
                 # Read once per pass: while it is on, no stopped app reads it again; while it
                 # is off, each stopped app reads it once more just before its wipe.
                 off = _recording_off()
             stop_app(root / "data", root, off=off)
             continue
-        drained.add(inbox_key(root / "data"))
+        drained.add(key)
         recorded += drain_app(name, root / "data", spec, app_root=root)
     _prune(drained, listed)
     try:

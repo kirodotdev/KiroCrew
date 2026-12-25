@@ -387,3 +387,20 @@ def test_a_catalog_the_store_refused_is_no_answer(
     ids = fu.refresh_public_app_ids()
     assert "weather-app" in ids.event_unknown
     assert "weather-app" not in ids.event_private
+
+
+def test_a_catalog_whose_rows_name_no_clone_target_is_no_answer(
+    store_app, spec, rec  # noqa: F811 -- imported fixtures
+):
+    """Rows with no usable git source list no app, so its silence makes no app private."""
+    data, url, seed, cached = store_app
+    seed.append({"name": "weather-app", "repo": url})
+    fu.refresh_public_app_ids()
+    ae.drain_app("weather-app", data, spec)
+    queued = _publish(data, _line("el.run_started"))
+    seed.clear()
+    cached[:] = [{"name": "other-app", "source": {"type": "zip", "url": "x"}}]
+    fu.refresh_public_app_ids()
+    assert not fu.app_identity_known("weather-app")
+    assert ae.drain_app("weather-app", data, spec) == 0
+    assert queued.exists() and rec.counters == []

@@ -1605,7 +1605,13 @@ def test_what_the_caps_drop_is_counted_and_reported_once_per_pass(
     )
     with caplog.at_level("WARNING", logger=ae.logger.name):
         assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
-    (report,) = [r.getMessage() for r in caplog.records if "caps dropped" in r.getMessage()]
+    (report,) = [  # this drain's own report: another logger's or app's never counts here
+        r.getMessage()
+        for r in caplog.records
+        if r.name == ae.logger.name
+        and "caps dropped" in r.getMessage()
+        and "experiment-loop" in r.getMessage()
+    ]
     assert "amounts_over_cap=1" in report
     assert "series_over_cap=1" in report
     assert "bytes_over_cap=" in report

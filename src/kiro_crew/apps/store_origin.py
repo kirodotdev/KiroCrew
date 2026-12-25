@@ -165,7 +165,9 @@ def _registry_namespaces() -> dict[str, _NamedRegistry]:
         raise LookupError("edition default_registries() unavailable")
     if not rows or isinstance(rows, (str, bytes, dict)) or not hasattr(rows, "__iter__"):
         return {}
-    # The rows just read are the ones judged: a second read could fail into "none".
+    # The rows just read are the ones judged: a second read could fail into "none". Held
+    # as a list, since a one-shot iterable is walked twice below.
+    rows = list(rows)
     materialised = reg_mod._pinned_registries(rows)
     served = {
         reg_mod._registry_identity_key(r.name or r.repo)
@@ -277,7 +279,7 @@ def _record_there(path: Path) -> bool:
     folder, another kind, or a link to nothing (or to itself) is no record: it never reads."""
     from kiro_crew.metrics import known_read
 
-    found = known_read.stat(path)
+    found = known_read.stat(path, loop_is_nothing=True)
     if not isinstance(found, known_read.Known):
         return True
     return found.value is not None and stat.S_ISREG(found.value.st_mode)
@@ -325,9 +327,11 @@ def _event_store_listing() -> tuple[list[dict[str, Any]], float | None]:
     # shortcut: the cache is agent-writable; attribution resists an app's sandbox, not
     # the agent. Use protected provenance if this must become an agent trust boundary.
     cached, stamp = official_catalog.cached_entries(checked=True)
-    # A cache listing no app is no answer: a fetch caches a document before its check.
-    known = seed_known and stamp is not None and bool(cached)
-    return seed + edition + _catalog_targets(cached), stamp if known else None
+    # A cache listing no app is no answer: a fetch caches a document before its check, and
+    # rows with no usable clone target list none either.
+    targets = _catalog_targets(cached)
+    known = seed_known and stamp is not None and bool(targets)
+    return seed + edition + targets, stamp if known else None
 
 
 def _listed_after(installed_at: object, stamp: float) -> bool:

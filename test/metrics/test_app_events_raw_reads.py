@@ -155,3 +155,21 @@ def test_a_failed_read_is_unknown_and_only_a_missing_name_is_gone(
     assert known_read.gone(tmp_path / "x") is (answer == "gone")
     with pytest.raises(TypeError):
         bool(known_read.UNKNOWN)
+
+
+def test_a_followed_link_that_loops_is_unknown_unless_the_caller_says_otherwise(
+    monkeypatch, tmp_path
+):
+    """A looping link, followed, may be one being replaced: an app folder there is not
+    known absent (its inbox would read private) and a config file there is not absent (the
+    epoch would stay trusted). An install record there still never reads: no record."""
+    from kiro_crew.apps import store_origin
+    from kiro_crew.metrics import known_read
+
+    def loops(*_a, **_k):
+        raise OSError(errno.ELOOP, "probe")
+
+    monkeypatch.setattr(known_read.os, "stat", loops)
+    assert known_read.stat(tmp_path / "x") is known_read.UNKNOWN
+    assert store_origin._maybe_app_folder(tmp_path / "x") is True
+    assert store_origin._record_there(tmp_path / "x") is False

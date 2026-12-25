@@ -41,18 +41,25 @@ UNKNOWN = _Unknown()
 
 Read = Union[Known[T], _Unknown]
 
-#: The errors that answer "nothing usable is at this name": it is missing, a part of the
-#: path is not a folder, or a link there loops (it can never resolve).
-_NOTHING_THERE = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+#: The errors that answer "nothing usable is at this name": it is missing, or a part of
+#: the path is not a folder.
+_NOTHING_THERE = (errno.ENOENT, errno.ENOTDIR)
 
 
-def stat(path: Path, *, follow: bool = True) -> Read["os.stat_result | None"]:
+def stat(
+    path: Path, *, follow: bool = True, loop_is_nothing: bool = False
+) -> Read["os.stat_result | None"]:
     """*path*'s status (through a link when *follow*), ``Known(None)`` when nothing usable
-    is there, :data:`UNKNOWN` when that cannot be told."""
+    is there, :data:`UNKNOWN` when that cannot be told. A link that loops (``ELOOP``) is
+    nothing on the way to the name, and, followed at the name, unknown (it may be one being
+    replaced) unless *loop_is_nothing* says the caller's answer for it is none."""
     try:
         return Known(os.stat(path) if follow else os.lstat(path))
     except OSError as exc:
-        return Known(None) if exc.errno in _NOTHING_THERE else UNKNOWN
+        nothing = exc.errno in _NOTHING_THERE or (
+            exc.errno == errno.ELOOP and (loop_is_nothing or not follow)
+        )
+        return Known(None) if nothing else UNKNOWN
 
 
 def lexists(path: Path) -> Read[bool]:

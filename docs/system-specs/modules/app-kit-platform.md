@@ -19762,20 +19762,23 @@ the store, and a failed read of them counts as a failed seed read. A failed seed
 usable cached catalog unknown. Only usable reads of both sources with no match make
 an app private, and only when the cache was written after the app's `installedAt` (a
 CLI or default install writes no cache); a missing or unreadable cache, one listing no
-app, or one older than the install leaves a non-seed app unknown,
+app (no row with a usable clone target), or one older than the install leaves a non-seed app unknown,
 with its rows and consent untouched. The scan carries these results in memory
 (`PublicAppIds.event_private`, `event_unknown`); the event move count treats them as
 private or unknown respectively. Other app metrics keep their install-record ids.
 `drain_once` skips duplicate listing names and any row whose own directory's record
 cannot be read or names something else: no drain, stop, consent write or listed inbox
-key. The install record and the app's `app.json` declaration are read again once each file
-is taken (`_install_of`): an owner's disable, a record or a manifest that does not read puts
-that file back uncounted with its last token kept (the next disabled listing runs
-`stop_app`); an update, a reinstall or a changed declaration (one version included) drops
-its rows not yet counted as `old_epoch`. A declaration that moved between the pass's
-manifest read and its install read tells and counts nothing that pass. An app whose
-`app.json` does not read is skipped whole: no hold, cap or delete in a folder whose
-declaration is unknown. A name that turns unknown between two holds of
+key. The install record is read again once each file is taken: an owner's disable or a
+record that does not read puts that file back uncounted with its last token kept (the next
+disabled listing runs `stop_app`); an update or a reinstall drops its rows not yet counted
+as `old_epoch`. The declaration is bound in the token, not re-read per file (`shortcut:`):
+a same-version change mid-pass counts that pass's rows under the block they were told,
+and the next pass voids the rest. An app whose record or `app.json` does not read is
+skipped whole: no hold, cap or delete in a folder whose declaration is unknown, and what
+is kept for its inbox stays. An app every listing of which read and declares nothing is
+not read again that pass. The app labels are read
+once a pass, before the first app whose own `app.json` declares (never a listing's copy); a
+failed read drains nothing that pass. A name that turns unknown between two holds of
 one file (a record or the catalog that did not read) stops counting, and the rows not
 counted go back: unknown is not a move. A recorder that cannot record while consent is on
 (rebuilding, no SDK, a failed start) is not a withdrawal: nothing is told or deleted.

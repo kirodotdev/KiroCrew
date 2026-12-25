@@ -182,6 +182,19 @@ def test_a_keep_data_uninstall_leaves_an_apps_own_consent_file_alone(tmp_path):
     assert (tdir / ae.CONSENT).read_text() == '{"theme": "dark"}'
 
 
+@pytest.mark.parametrize(
+    "body", ['{"v":2,"recording":true}', '{"v":2,"recording":false,"epoch":"x"}']
+)
+def test_a_consent_file_the_gateway_never_writes_is_left_alone(tmp_path, body):
+    """The gateway writes ``true`` only with the token it told, ``false`` only without one."""
+    root = tmp_path / "gone-app"
+    tdir = root / "data" / ae.TELEMETRY_DIR
+    tdir.mkdir(parents=True)
+    (tdir / ae.CONSENT).write_text(body)
+    assert ae._forgettable(root)
+    assert (tdir / ae.CONSENT).read_text() == body
+
+
 def test_a_keep_data_uninstall_still_says_false_where_the_gateway_told(tmp_path):
     root = tmp_path / "gone-app"
     tdir = root / "data" / ae.TELEMETRY_DIR
@@ -341,6 +354,23 @@ def test_a_taken_file_a_stopped_gateway_left_is_counted_as_lost(
     assert "taken_left=1" in caplog.text
 
 
+@pytest.mark.usefixtures("public")
+def test_a_taken_file_already_gone_is_not_counted_as_lost(
+    tmp_path, spec, rec, caplog, monkeypatch  # noqa: F811 -- imported fixtures
+):
+    ae.drain_app(APP, tmp_path, spec)
+    inbox = tmp_path / ae.TELEMETRY_DIR / ae.INBOX
+    (inbox / (ae.TAKEN_PREFIX + "1-ab12.jsonl")).write_text("{}\n")
+
+    def gone(self, name):
+        raise FileNotFoundError(name)  # another pass removed it between listing and delete
+
+    monkeypatch.setattr(ae._Folder, "unlink", gone)
+    with caplog.at_level("INFO", logger=ae.logger.name):
+        ae.drain_app(APP, tmp_path, spec)
+    assert "taken_left" not in caplog.text
+
+
 def test_a_consent_file_that_does_not_read_keeps_a_removed_apps_name(tmp_path, monkeypatch):
     root = tmp_path / "gone-app"
     tdir = root / "data" / ae.TELEMETRY_DIR
@@ -478,3 +508,53 @@ def test_an_unread_manifest_leaves_the_folder_untouched(
     ae.drain_once()
     ae.drain_once()
     assert all(path.exists() for path in kept)
+
+
+@pytest.mark.usefixtures("public")
+def test_the_names_are_read_before_the_first_app_its_own_manifest_declares(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    """The listing's copy declared nothing (a read that failed), the app's own ``app.json``
+    does: the app labels are still read first, and a failed read drains nothing."""
+    _listing(monkeypatch, tmp_path, {})
+    monkeypatch.setattr(
+        manager, "get_app_manifest", lambda name: SimpleNamespace(extra={"telemetry": BLOCK})
+    )
+    calls = []
+    monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: calls.append(1))  # None: failed
+    drained = []
+    monkeypatch.setattr(ae, "drain_app", lambda *a, **k: drained.append(a) or 0)
+    assert ae.drain_once() == 0
+    assert calls == [1] and drained == []
+
+
+@pytest.mark.usefixtures("public")
+@pytest.mark.parametrize("unread", ["record", "manifest"])
+def test_an_app_unread_for_a_pass_keeps_its_stray_marks(
+    tmp_path, monkeypatch, spec, rec, unread  # noqa: F811 -- imported fixtures
+):
+    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK})
+    ae.drain_once()
+    stray = data / ae.TELEMETRY_DIR / ae.INBOX / "junk.tmp"
+    stray.write_text("x")
+    ae.drain_once()  # sees the stray once
+    key = ae.inbox_key(data)
+    assert ae._STRAYS.get(key) == {"junk.tmp"}
+
+    def broken(*_a, **_k):
+        raise OSError(5, "record locked")
+
+    if unread == "record":
+        monkeypatch.setattr(manager, "_read_installed", broken)
+    else:
+        monkeypatch.setattr(manager, "get_app_manifest", lambda name: None)
+    ae.drain_once()
+    assert ae._STRAYS.get(key) == {"junk.tmp"} and stray.exists()
+
+
+def test_an_app_every_listing_of_which_declares_nothing_is_not_read_again(tmp_path, monkeypatch):
+    _listing(monkeypatch, tmp_path, {"name": APP, "version": "0.47.0"})
+    reads = []
+    monkeypatch.setattr(manager, "_read_installed", lambda name, **_: reads.append(name))
+    ae.drain_once()
+    assert reads == []
