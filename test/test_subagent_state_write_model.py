@@ -87,6 +87,15 @@ _WRITE_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
     (
         "kiro_crew/subagent_persistence_state.py",
         "create_agent_folder",
+        "update_state",
+    ): (
+        1,
+        "off loop from its one event-loop caller (_log_spawned, through queue_record_write); "
+        "sets only the teammate mark on the conversation's first record, under its lock",
+    ),
+    (
+        "kiro_crew/subagent_persistence_state.py",
+        "create_agent_folder",
         "_atomic_write(state.json)",
     ): (
         1,

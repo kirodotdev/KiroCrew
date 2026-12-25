@@ -414,18 +414,23 @@ def run_steer_refused(info: Any, token: object) -> None:
     _run_steers_apply(info, holds)
 
 
-def queue_row_mark(carried: object, listed: object, from_queue: bool) -> bool:
+def queue_row_mark(
+    carried: object, listed: object, from_queue: bool, manager: Any, conversation_key: str
+) -> bool:
     """Whether a sub-agent's queue row says a teammate's words are in it
     (:data:`RECORD_MARK_KEY`): what the row it was drained from said (*carried*, or a
     non-empty sender list this branch's earlier builds kept, *listed*), else whether the
-    spawning route named anyone (``deny_override.SPAWN_SENDERS``)."""
+    spawning route named anyone (``deny_override.SPAWN_SENDERS``) or the conversation it
+    continues rests on anyone (:func:`of_conversation`)."""
     if carried is True or (isinstance(listed, list) and bool(listed)):
         return True
     if from_queue:
         return False
     from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
 
-    return bool(SPAWN_SENDERS.get())
+    kept = getattr(manager, "__dict__", {}).get("_conversation_senders")
+    held = of_conversation(getattr(manager, "_agents", None), conversation_key, kept)
+    return bool(SPAWN_SENDERS.get()) or bool(held)
 
 
 def of_follow_ups(info: Any, messages: Any) -> Senders:
@@ -474,42 +479,64 @@ def record_marked(record: Any) -> bool:
 
 
 def marked_conversation(conv_id: str) -> bool:
-    """Whether the sub-agent conversation of first run *conv_id* holds a teammate's words,
-    read from that run's record (every run of it marks it there). A record that exists
-    and cannot be read counts as marked; a missing one leaves nothing to continue.
-    BLOCKING."""
-    from kiro_crew.subagent_persistence import _agent_dir, read_state
+    """Whether the sub-agent conversation a continuation of run *conv_id* goes on holds a
+    teammate's words: that run's record or its conversation's first run's says so (every
+    run of it marks that one). A record that exists and cannot be read counts as marked;
+    a missing one leaves nothing to continue. Records this branch's earlier builds wrote
+    kept a sender list on each run instead, so those are read too. BLOCKING."""
+    from kiro_crew.subagent_persistence import _agent_dir, _subagents_dir, read_state
 
-    record = read_state(conv_id)
-    if record is None:
-        try:
-            return (_agent_dir(conv_id) / "state.json").exists()
-        except ValueError:
-            return True
-    return record_marked(record)
+    def marked(run_id: str) -> tuple[bool, dict[str, Any] | None]:
+        record = read_state(run_id)
+        if record is None:
+            try:
+                return (_agent_dir(run_id) / "state.json").exists(), None
+            except ValueError:
+                return True, None
+        return record_marked(record), record
+
+    found, record = marked(conv_id)
+    key = str((record or {}).get("conversation_key") or "") or f"subagent:{conv_id}"
+    root = key.partition(":")[2]
+    if not found and root and root != conv_id:
+        found, record = marked(root)
+    if found or not (isinstance(record, dict) and _RECORD_LIST_KEY in record):
+        return found
+    # shortcut: a scan of every record, for conversations this branch's earlier builds
+    # wrote only; drop it once no such record is left.
+    base = _subagents_dir()
+    for folder in base.iterdir() if base.is_dir() else ():
+        other = read_state(folder.name) if folder.is_dir() else None
+        if isinstance(other, dict) and str(other.get("conversation_key") or "") == key:
+            if record_marked(other):
+                return True
+    return False
 
 
-async def save_mark(manager: Any, run: Any, *, own: bool = True) -> bool:
-    """Set :data:`RECORD_MARK_KEY` on the sub-agent *run*'s record (*own*; a run not seeded
-    yet has none, and its session record carries the mark) and on its conversation's first
-    run's, before a teammate's words reach it. Set once per run. False when the run's own
-    record could not take it; the first run's record missing or unreadable reads as
-    marked anyway."""
+async def save_mark(manager: Any, run: Any) -> bool:
+    """Set :data:`RECORD_MARK_KEY` on the sub-agent *run*'s record and on its
+    conversation's first run's, before a teammate's words reach it. False when either
+    record could not take it; the caller then delivers nothing. A run whose record is
+    not written yet needs nothing: its folder is created with the mark
+    (``run_record.seed_run_folder``)."""
     import asyncio
 
+    if getattr(run, "_folder_seeded", False) is not True:
+        return True
     if getattr(run, "_teammate_mark_saved", False) is True:
         return True
     try:
-        if own and getattr(run, "_folder_seeded", False) is True:
-            if not await manager._write_state_off_loop(
-                run, "teammate words", **{RECORD_MARK_KEY: True}
-            ):
-                return False
+        if not await manager._write_state_off_loop(
+            run, "teammate words", **{RECORD_MARK_KEY: True}
+        ):
+            return False
         root = conversation_root(run)
         if root and root != getattr(run, "id", ""):
-            from kiro_crew.subagent_persistence import update_state
+            from kiro_crew.subagent_persistence import _agent_dir, update_state
 
-            await asyncio.to_thread(update_state, root, **{RECORD_MARK_KEY: True})
+            marked = await asyncio.to_thread(update_state, root, **{RECORD_MARK_KEY: True})
+            if not marked and await asyncio.to_thread((_agent_dir(root) / "state.json").exists):
+                return False
     except Exception:  # noqa: BLE001 -- refused by the caller as retryable
         logger.warning("could not mark %s's record", getattr(run, "id", ""), exc_info=True)
         return False

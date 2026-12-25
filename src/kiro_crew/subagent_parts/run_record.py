@@ -1231,6 +1231,11 @@ def seed_run_folder(
         memory_mode=info.memory_mode,
         app=info.app,
     )
+    if getattr(info, "_spawn_senders", ()):
+        # A teammate's words are in it: what comes through a restart takes no chat mode.
+        from kiro_crew.shared_crew.turn_sender import conversation_root
+
+        fields.update(teammate_words=True, mark_root=conversation_root(info))
 
     def _write() -> None:
         seed(info.id, **fields)

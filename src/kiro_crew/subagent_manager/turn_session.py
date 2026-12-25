@@ -1164,12 +1164,6 @@ async def persist_spawn_records(
         # session, so a marked run's record never names one without its mark.
         if getattr(info, "_owner_grants_withheld", False) is True:
             state_update["owner_grants_withheld"] = True
-        # A teammate's words are in it: what comes through a restart takes no chat mode.
-        from kiro_crew.shared_crew import turn_sender
-
-        _marked = bool(getattr(info, "_spawn_senders", ()))
-        if _marked:
-            state_update[turn_sender.RECORD_MARK_KEY] = True
         cleanup_cwd = str(getattr(info, "_session_cwd", ""))
         if cleanup_cwd:
             state_update["cwd"] = cleanup_cwd
@@ -1200,9 +1194,6 @@ async def persist_spawn_records(
                 _sa.logger.debug("Session record write skipped (unreadable state) for %s", info.id)
             except Exception:
                 _sa.logger.debug("Failed to record session_id for %s", info.id, exc_info=True)
-        if _session_record_written and _marked:
-            # And on its conversation's first run's record, the one a continuation reads.
-            await turn_sender.save_mark(self._manager, info, own=False)
         if not _session_record_written:
             _sa.logger.warning(
                 "Session record (session_id/cwd) was not persisted for %s after 2 attempts",

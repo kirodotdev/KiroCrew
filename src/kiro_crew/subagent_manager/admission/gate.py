@@ -797,7 +797,9 @@ class _GateMixin(ManagerComponent):
         _owner_grants_withheld = owner_grants.admitted_withheld(
             self._manager, parent_session_key, _owner_grants_withheld, _from_queue
         )
-        _row_mark = _turn_sender.queue_row_mark(_teammate_words, _spawn_senders, _from_queue)
+        _row_mark = _turn_sender.queue_row_mark(
+            _teammate_words, _spawn_senders, _from_queue, self._manager, conversation_key
+        )
         queue_params: dict = {
             "task": task,
             "parent_session_key": parent_session_key,

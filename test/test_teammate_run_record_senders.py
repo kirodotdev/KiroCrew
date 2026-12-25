@@ -117,20 +117,81 @@ def test_a_record_with_the_mark_reads_as_before(records) -> None:
     assert read_state("r0")[turn_sender.RECORD_MARK_KEY] is True, "a merge keeps the field"
 
 
+async def _write(run, _what, **fields):
+    return update_state(run.id, **fields)
+
+
+def _seed(run_id: str, *, teammate_words: bool, mark_root: str = "") -> None:
+    from kiro_crew.subagent_persistence_state import create_agent_folder
+
+    create_agent_folder(
+        run_id, memory_mode="persistent", teammate_words=teammate_words, mark_root=mark_root
+    )
+
+
+def test_a_run_is_created_marked_with_its_first_runs_record(records) -> None:
+    """Before it starts, so no continuation of it can run unmarked."""
+    records("r0", conversation_key="")
+    _seed("r1", teammate_words=True, mark_root="r0")
+    assert read_state("r1")[turn_sender.RECORD_MARK_KEY] is True
+    assert read_state("r0")[turn_sender.RECORD_MARK_KEY] is True
+    _seed("r2", teammate_words=False, mark_root="r0")
+    assert turn_sender.RECORD_MARK_KEY not in read_state("r2"), "an owner's run is not"
+
+
+def test_a_first_record_that_cannot_take_the_mark_fails_the_creation(records) -> None:
+    records("r0", raw="{not json")
+    with pytest.raises(ValueError, match="memory_unavailable"):
+        _seed("r1", teammate_words=True, mark_root="r0")
+
+
 @pytest.mark.asyncio
-async def test_a_continuations_mark_reaches_its_first_runs_record(records) -> None:
-    """So the one record a continuation after a restart reads names every run of it."""
+async def test_a_steer_marks_the_run_and_its_first_record_or_delivers_nothing(records) -> None:
     records("r0", conversation_key="")
     records("r1", conversation_key="subagent:r0")
-
-    async def write(run, _what, **fields):
-        return update_state(run.id, **fields)
-
     run = SimpleNamespace(id="r1", conversation_key="subagent:r0", _folder_seeded=True)
-    manager = SimpleNamespace(_write_state_off_loop=write)
+    manager = SimpleNamespace(_write_state_off_loop=_write)
     assert await turn_sender.save_mark(manager, run)
     assert read_state("r0")[turn_sender.RECORD_MARK_KEY] is True
     assert read_state("r1")[turn_sender.RECORD_MARK_KEY] is True
+    # A first record that cannot take it: nothing is delivered, and nothing is cached.
+    records("q0", raw="{not json")
+    records("q1", conversation_key="subagent:q0")
+    other = SimpleNamespace(id="q1", conversation_key="subagent:q0", _folder_seeded=True)
+    assert await turn_sender.save_mark(manager, other) is False
+    assert getattr(other, "_teammate_mark_saved", False) is False
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_no_record_yet_caches_nothing() -> None:
+    run = SimpleNamespace(id="r0", conversation_key="", _folder_seeded=False)
+    assert await turn_sender.save_mark(SimpleNamespace(), run)
+    assert getattr(run, "_teammate_mark_saved", False) is False
+
+
+@pytest.mark.asyncio
+async def test_a_continuation_of_a_later_run_reads_its_first_runs_mark(records) -> None:
+    """A continuation asked by a later run's id resumes the same conversation."""
+    records("r0", conversation_key="", **{turn_sender.RECORD_MARK_KEY: True})
+    records("r1", conversation_key="subagent:r0")
+    assert await _continued(_state(), "r1") == (False, turn_sender.UNNAMED)
+
+
+@pytest.mark.asyncio
+async def test_this_branchs_sender_lists_are_read_across_the_conversation(records) -> None:
+    """An owner's first run with an empty list and a teammate's continuation with one."""
+    records("r0", conversation_key="", spawn_senders=[])
+    records("r1", conversation_key="subagent:r0", spawn_senders=list(WHO))
+    assert await _continued(_state(), "r0") == (False, turn_sender.UNNAMED)
+
+
+def test_a_queued_continuation_of_a_conversation_resting_on_someone_is_marked() -> None:
+    manager = SimpleNamespace(
+        _agents={}, _conversation_senders={"subagent:r0": turn_sender.UNNAMED}
+    )
+    with deny_override.spawn_mode(None, True, ()):
+        assert turn_sender.queue_row_mark(False, None, False, manager, "subagent:r0") is True
+        assert turn_sender.queue_row_mark(False, None, False, manager, "subagent:r9") is False
 
 
 @pytest.mark.asyncio

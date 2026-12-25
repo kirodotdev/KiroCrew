@@ -204,14 +204,20 @@ class _World:
         )
         self.agents[run_id] = self.run
         self.follow_ups = []
-        # ``turn_session``'s session record: marked when a teammate's words are in it.
+        # ``create_agent_folder``: the record, and the first run's, marked when a
+        # teammate's words are in it.
         mark = {turn_sender.RECORD_MARK_KEY: True} if senders else {}
         self.records(run_id, conversation_key=conversation, **mark)
+        root = turn_sender.conversation_root(self.run)
+        if senders and root != run_id:
+            from kiro_crew.subagent_persistence import update_state
+
+            assert update_state(root, **mark)
         self.run._folder_seeded = True
 
-    async def mark(self, run, *, own: bool = True) -> None:
+    async def mark(self, run) -> None:
         """``turn_sender.save_mark`` on the run's record and its first run's."""
-        assert await turn_sender.save_mark(self.manager, run, own=own)
+        assert await turn_sender.save_mark(self.manager, run)
 
     async def continue_conversation(self, follows: bool, asking: tuple[str, ...]) -> None:
         with deny_override.spawn_mode(None, follows, asking):
@@ -221,8 +227,6 @@ class _World:
         if self.run is not None:
             self.run.done = True
         self.new_run(follows, senders, self.conversation)
-        if senders:
-            await self.mark(self.run, own=False)
 
     def restart(self) -> None:
         """Nothing in memory survives: rows, queue and records on disk do."""
