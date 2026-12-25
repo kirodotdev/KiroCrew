@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { KeyRound, ExternalLink, Loader2 } from 'lucide-react'
 
 import { acpBackendName } from '../../api/acpBackend'
@@ -107,6 +108,10 @@ type McpRowSignInProps = {
   /** The row's `harnessSignInUnused`: chats run on a harness that does not use
    *  the sign-in this row holds or offers, so the row says so. */
   harnessNote?: McpHarnessSignInUnused
+  /** Id of an element that takes this control's errors, for a host whose own box
+   *  is too narrow to read them in. It must be on the page as long as the control
+   *  is. Unset, the errors show in place. */
+  errorSlotId?: string
 }
 
 /**
@@ -121,9 +126,11 @@ type McpRowSignInProps = {
  */
 export default function McpRowSignIn({ kasChatNote, harnessNote, ...props }: McpRowSignInProps) {
   // One wrapper, with the control always its first child, so a list refetch
-  // that flips the line never remounts the control mid-sign-in.
+  // that flips the line never remounts the control mid-sign-in. `max-w-full` here and
+  // on the authorize form: `items-start` would size both to the one-line approval
+  // address, which has to scroll inside the row instead.
   return (
-    <span className="flex flex-col items-start gap-1">
+    <span className="flex max-w-full flex-col items-start gap-1">
       <McpRowSignInControl {...props} />
       {kasChatNote && (
         <span className="text-warn text-[12px]" data-testid="mcp-sign-in-kas-chat-note">
@@ -165,7 +172,10 @@ function McpRowSignInControl({
   target,
   serverName,
   again = false,
+  errorSlotId,
 }: Omit<McpRowSignInProps, 'kasChatNote' | 'harnessNote'>) {
+  const [errorSlot, setErrorSlot] = useState<HTMLElement | null>(null)
+  useEffect(() => { setErrorSlot(errorSlotId ? document.getElementById(errorSlotId) : null) }, [errorSlotId])
   const [phase, setPhase] = useState<Phase>('idle')
   const [oauthUrl, setOauthUrl] = useState('')
   const [error, setError] = useState('')
@@ -332,9 +342,9 @@ function McpRowSignInControl({
   }
 
   if (phase === 'error') {
-    return (
-      <div className="flex flex-col gap-1.5">
-        <ErrorNotice variant="inline" message={error} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
+    const notice = (
+      <>
+        <ErrorNotice variant="inline" actionPlacement="below-on-phone" message={error} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
         {rejectedEndpoint && (
           <span className="text-[12px] leading-4 text-muted">
             {i18nT('pages.connectionsPage.mint_failure_url_rejected_endpoint_detail', { endpoint: rejectedEndpoint })}{' '}
@@ -349,6 +359,11 @@ function McpRowSignInControl({
             </a>
           </span>
         )}
+      </>
+    )
+    return (
+      <div className="flex flex-col gap-1.5">
+        {errorSlot ? createPortal(notice, errorSlot) : notice}
         <button
           type="button"
           onClick={() => void startSignIn()}
@@ -363,7 +378,7 @@ function McpRowSignInControl({
 
   // phase === 'authorize'
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex max-w-full flex-col gap-2">
       <a
         href={oauthUrl}
         target="_blank"
@@ -374,7 +389,7 @@ function McpRowSignInControl({
         <ExternalLink className="lucide-inline" size={13} aria-hidden="true" />
       </a>
       <ShownLink url={oauthUrl} testId="mcp-row-sign-in-url" />
-      <OAuthRelayAffordance serverName={serverName} strings={relayStrings()} onDeadEnd={onDeadEnd} />
+      <OAuthRelayAffordance serverName={serverName} strings={relayStrings()} onDeadEnd={onDeadEnd} errorSlot={errorSlot} />
       {/* The row's badge is the source of truth for success, not this component:
           after the relay delivers the code (or a local authorize completes) the
           next probe repaints the row. Shown from the authorize phase onward so it
