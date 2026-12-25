@@ -316,6 +316,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``capabilities.tailnet_origin`` ceiling at the enforcement call, and
         # never reached from a tool dispatch path.
         "dashboard/tailnet_serve.py::_run",
+        # macOS loopback proxy proof: a fixed argv, ``netstat -anv -p tcp``, with the
+        # binary resolved by ``platform_compat.trusted_system_bin`` from fixed system
+        # directories. Nothing the agent supplies reaches the argv, the cwd or the
+        # environment, and the gateway runs it for its own authentication decision
+        # on a request, never on behalf of an agent tool call.
+        "dashboard/tailnet_proxy_proof_darwin.py::_netstat",
         # PID-reuse guard for app-backend reap and source-stable Browser
         # descendant checks. Only the macOS/other-POSIX arm spawns, and it uses
         # the fixed ``ps -o lstart= -p <pid>`` argv: no shell, the binary comes
@@ -903,8 +909,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``_update`` above).
         "git_divergence.py::count_divergence",
         "git_divergence.py::count_divergence_sync",
-        # The shared isolated update fetch: a `git fetch <url> <branch>` into a
-        # throwaway bare git dir this function builds and owns, so the checkout's
+        # The shared isolated update fetch: a `git fetch <url> <branch>`, then on a
+        # partial clone the ids of the files its caller names, into a throwaway bare
+        # git dir fetch_and_pin_upstream builds and owns, so the checkout's
         # own config can name no hook that fires on the fetch's ref write. git is
         # the trusted-bin absolute path the caller resolved (threaded as `git=`);
         # the env is `git_command_env()` (trusted PATH, built-in transports only,
@@ -914,7 +921,16 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # or cancellation. Same trust class as git_divergence.py::count_divergence;
         # it replaced the inline fetch spawns in _check_git_checkout and
         # _auto_apply_update.
-        "platform/update_fetch.py::fetch_and_pin_upstream",
+        "platform/update_fetch.py::_run_fetch",
+        # `kirocrew update` on a partial clone: two read-only git calls (literal
+        # argv plus the commit pinned right after the fetch), then a `git fetch` of
+        # the objects they name from the same `origin`, under the env and after the
+        # source-pin and exec-config checks of the fetch in
+        # cli_server_update.py::_update. The ids go in on stdin, each call has a
+        # timeout. Pinned by test_cli_update_partial_clone.py.
+        "platform/update_partial_clone.py::_is_partial_clone",
+        "platform/update_partial_clone.py::_missing_objects",
+        "platform/update_partial_clone.py::_download",
         "instances/ssh_tunnel_manager_child.py::start",
         # The one ssh spawn behind the token mint, the remote run, the two
         # diagnosis probes and the ssh tunnel: an argv built by token_mint's
@@ -1188,6 +1204,13 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # verb that already passed require_pod_safe_verb, run from the user's own
         # terminal, not from an agent turn.
         "pod/runtime_boot.py::_run_in_pod_as_child",
+        # The live-target hand-over on Windows. POSIX execve()s into the pinned
+        # checkout's kirocrew; Windows has no exec, so the gateway runs that same
+        # binary as a child with the same argv and env and exits with its status.
+        # The binary is derived from the keystone-fenced live_target.json pointer
+        # that only a human-driven dashboard action writes, and the argv is the
+        # gateway's own command line. Not agent-influenced.
+        "service/live_target.py::maybe_reexec",
         # Task Scheduler twin of launchctl above: the single chokepoint for
         # `schtasks.exe /<verb> /TN KiroCrewPod-<name> ...`. Argv is a fixed verb
         # set plus a task name built from a validate_name-checked pod name and a
@@ -1303,7 +1326,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "acp/user_manager_exit.py::manager_state",
         "service/linux_systemctl.py::_sudo_run",
         "service/linux_systemctl.py::_systemctl",
-        "service/linux_install.py::_write_unit_via_sudo",
+        "service/linux_install.py::_sudo_install_stdin",
         "service/macos.py::_launchctl",
         "session_pid.py::kill_orphan_mcps",
         "session_pid_orphan_scan.py::_our_orphan_pids",

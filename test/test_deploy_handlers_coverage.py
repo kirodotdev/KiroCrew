@@ -880,6 +880,19 @@ class TestDoDeployManifestFailure:
         assert status == 200
         assert "TTL manifest upload failed" in payload["warning"]
 
+    @pytest.mark.asyncio
+    async def test_local_dir_deploy_records_its_host_for_the_preview_frame(self, _site, monkeypatch):
+        # The artifact-deploy skill deploys a local_dir, then the agent back-fills
+        # public_url by hand: the host must already be recorded from the deploy.
+        from kiro_crew.deploy import deployed_hosts
+
+        self._arm(monkeypatch)
+        assert not deployed_hosts.is_deployed_host("d1.cloudfront.net")
+        status, _payload = await handlers._do_deploy(
+            {"site_id": "s", "local_dir": str(_site), "confirm": True, "ttl_hours": 0})
+        assert status == 200
+        assert deployed_hosts.is_deployed_host("d1.cloudfront.net")
+
 
 # --- recall / destroy / list ------------------------------------------------
 
@@ -950,6 +963,14 @@ class TestRecallDestroy:
 
 
 class TestDoList:
+    @pytest.fixture(autouse=True)
+    def _no_base_stack(self, _floor_monkeypatch):
+        # The listing also asks each profile for its shared base stack; answer
+        # "no stack" so no test here reaches a real AWS CLI.
+        _floor_monkeypatch.setattr(
+            engine, "run_aws", _aws_router([], default=(1, "", "no stack"))
+        )
+
     @pytest.mark.asyncio
     async def test_windows_returns_structured_unsupported(self, monkeypatch):
         class _NtOs:

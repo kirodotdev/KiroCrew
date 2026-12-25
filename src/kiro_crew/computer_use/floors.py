@@ -1,18 +1,15 @@
 """Always-on computer-use floors, platform-free, applied to EVERY backend.
 
 A rule kept inside one driver's files would bind only that driver, and a new
-backend (the upstream driver, a remote executor, a test double) could skip it by
-not re-implementing it. The floors below are enforced here, by :mod:`.service`, on
+backend (a remote executor, a test double) could skip it by not re-implementing it. The floors below are enforced here, by :mod:`.service`, on
 whatever a backend returns or before a backend is called, so swapping the driver
 cannot weaken them.
 
 One rule here is applied by the drivers instead: :func:`representative_window`,
-which every driver that keeps one window per process calls (the macOS driver, the
-native Linux driver and the upstream driver). Only the driver knows whether its
-input goes to a process or to one window. The Windows driver lists every window,
-because its input goes to one window, and keeps a denied title per window handle
-itself. The upstream driver's backend runs :func:`check_launch_query` a second
-time, with ``shell_syntax=True``.
+which every driver that keeps one window per process calls (the macOS driver and
+the Linux driver). Only the driver knows whether its input goes to a process or to
+one window. The Windows driver lists every window, because its input goes to one
+window, and keeps a denied title per window handle itself.
 The rules:
 
 * **Screenshot suppression** (:func:`screenshot_permitted`,
@@ -49,10 +46,9 @@ The rules:
   the deny cannot be dodged by asking about a sibling window.
 * **Launch by name only** (:func:`check_launch_query`, in
   ``service.launch_app``): a launch query is an application NAME; paths, flags and
-  URLs are refused before any backend or catalog is consulted. Shell syntax is
-  refused only on the downloaded driver's backend (``shell_syntax=True``): a native
-  driver just compares the query with its catalog's names, and an installed app's
-  name can hold a character such as ``&``.
+  URLs are refused before any backend or catalog is consulted. Shell syntax is not
+  refused: a driver only compares the query with its catalog's names, and an
+  installed app's name can hold a character such as ``&``.
 
 The JPEG spool rules (``mkstemp`` 0o600 inside a 0o700 directory, ring trim)
 are in ``service._persist_image``, which every backend that returns bytes goes
@@ -116,9 +112,6 @@ ERR_LAUNCH_NOT_A_NAME = (
 
 #: Characters that make a launch query a path, a URL or more than one line of text.
 _LAUNCH_NOT_A_NAME = frozenset("/\\:\n\r\t\0")
-#: Characters a shell reads as syntax. An installed app's name may hold one (the
-#: macOS bundle "Brother iPrint&Scan"), so only ``shell_syntax=True`` refuses them.
-_LAUNCH_SHELL_SYNTAX = frozenset('*?"<>|%$`;&~')
 
 
 def screenshot_withheld_reason(snap: Snapshot) -> "str | None":
@@ -373,16 +366,14 @@ def representative_window(
     return windows[0]
 
 
-def check_launch_query(query: str, *, shell_syntax: bool = False) -> "str | None":
+def check_launch_query(query: str) -> "str | None":
     """Refuse a launch query that is not a plain application name.
 
     A query that is empty, starts with ``-`` or ``.``, or holds a path separator, a
-    colon or a control character is refused. With *shell_syntax*, so is one that holds
-    a character a shell reads as syntax.
+    colon or a control character is refused.
     """
     text = query.strip()
-    forbidden = _LAUNCH_NOT_A_NAME | _LAUNCH_SHELL_SYNTAX if shell_syntax else _LAUNCH_NOT_A_NAME
-    if not text or text.startswith(("-", ".")) or any(ch in forbidden for ch in text):
+    if not text or text.startswith(("-", ".")) or any(ch in _LAUNCH_NOT_A_NAME for ch in text):
         return ERR_LAUNCH_NOT_A_NAME.format(query=query[:64])
     return None
 

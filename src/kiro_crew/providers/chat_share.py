@@ -271,6 +271,38 @@ def _self_signed_era(backend: str, env_overrides: Mapping[str, str] | None = Non
     return None
 
 
+#: The most bytes of one dsh or goose config file an era reads. The parse is
+#: linear in the bytes taken, so this bounds it; a larger file reads as one that
+#: cannot be read.
+_HARNESS_CONFIG_MAX_BYTES = 256 * 1024
+
+
+def _load_harness_config(path: Path) -> Any:
+    """The YAML document in the dsh or goose config file at *path*. Blocking file IO.
+
+    Another program writes these files. Only a regular file is opened, at most
+    ``_HARNESS_CONFIG_MAX_BYTES`` of it is taken, and it is loaded with
+    :class:`~kiro_crew.yaml_safe.NoAliasSafeLoader`, which refuses an alias and a
+    collection nested past its cap, so the value is a tree no larger than the file.
+
+    Raises ``FileNotFoundError`` for an absent file; ``OSError`` for one that cannot
+    be read, is not a regular file or is over the cap; ``UnicodeDecodeError``; and
+    ``yaml.YAMLError``. Both eras answer each of the last three as unreadable.
+    """
+    from kiro_crew.bounded_read import bounded_read_regular_file
+    from kiro_crew.yaml_safe import NoAliasSafeLoader
+
+    # One byte past the cap, so "at the cap" and "over it" differ by the length read.
+    raw = bounded_read_regular_file(str(path), _HARNESS_CONFIG_MAX_BYTES + 1)
+    if len(raw) > _HARNESS_CONFIG_MAX_BYTES:
+        raise OSError(f"{path.name} is over the {_HARNESS_CONFIG_MAX_BYTES}-byte read cap")
+    loader = NoAliasSafeLoader(raw.decode("utf-8"))
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 #: :func:`deepseek_spawn_identity`'s random token per credential set seen by this
 #: process. shortcut: never pruned, like ``_CODEX_ERA_TOKENS``; one entry per vault
 #: write of a mapped key, which stays a handful. Prune if rotations ever churn.
@@ -311,7 +343,9 @@ def _dsh_key_env_names(home: Path) -> set[str] | None:
 
     ``DEEPSEEK_API_KEY`` plus each ``apiKeyEnv`` the home and ACP profile layers
     name. Only the config layers are read, never ``.credentials.yaml`` or ``.env``.
-    A layer that exists but cannot be read or parsed is None: fail closed.
+    A layer that exists but cannot be read or parsed is None: fail closed. So is
+    one :func:`_load_harness_config` refuses: a YAML alias, nesting past the
+    loader's cap, a file over the read cap, or anything but a regular file.
     """
     import yaml  # type: ignore[import-untyped]
 
@@ -332,15 +366,12 @@ def _dsh_key_env_names(home: Path) -> set[str] | None:
 
     for relative in _DSH_CONFIG_FILES:
         try:
-            text = (home / relative).read_text(encoding="utf-8")
+            data = _load_harness_config(home / relative)
         except FileNotFoundError:
             continue
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
             return None
-        try:
-            _walk(yaml.safe_load(text), 0)
-        except yaml.YAMLError:
-            return None
+        _walk(data, 0)
     return names
 
 
@@ -441,7 +472,9 @@ def goose_spawn_identity(
     would ever join another.
 
     A config that cannot be read or parsed, or no provider at all, is ``""``,
-    which the placement turns into a key nothing can match: fail closed.
+    which the placement turns into a key nothing can match: fail closed. So is a
+    config :func:`_load_harness_config` refuses: a YAML alias, nesting past the
+    loader's cap, a file over the read cap, or anything but a regular file.
 
     With no *environ*, the environment goose is launched with: the gateway's, under
     ``agent.env`` (which can name the provider, and which a chat's child takes).
@@ -460,7 +493,7 @@ def goose_spawn_identity(
     env.update(env_overrides or {})
     path = goose_config_dir(env) / "config.yaml"
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = _load_harness_config(path)
     except FileNotFoundError:
         data = {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError):

@@ -27,6 +27,7 @@ from kiro_crew.dashboard.app_credential_cutoff import (
     remember_socket_credential,
 )
 from kiro_crew.dashboard.chat_utils import effective_session_key, subagent_event_slot
+from kiro_crew.dashboard.computer_use_live_runs import driving_fields
 from kiro_crew.dashboard.origin import check_ws_origin as _check_ws_origin
 from kiro_crew.dashboard.skill_read_ahead import read_ahead as read_skills_ahead
 from kiro_crew.dashboard.slot_list_pass import shared_slot_pass
@@ -395,6 +396,8 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
         "last_tool_call_id": _r(getattr(a, "last_tool_call_id", "") or ""),
         "tool_count": a.tool_count,
         "stalled": a.stalled,
+        # The run drives a window: a page that joins late still shows its live view.
+        **driving_fields(a),
     }
     # The wave this agent belongs to, when it is part of one. Mirrors the live
     # ``_subagent_event`` stamp so a reconnect replay keeps the panel's batch
@@ -549,6 +552,7 @@ def _handle_slot_focused(
 
     # deferred: keeps the embedding runtime out of this module's import
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
+    from kiro_crew.messaging.dispatch import is_guest_session_key
 
     if not owner:
         return prev_task
@@ -578,6 +582,11 @@ def _handle_slot_focused(
     if sessions is None:
         return None
     session_key = effective_session_key(slot)
+    if is_guest_session_key(session_key):
+        # A look at the tab does not start a channel guest's session: on a tab that names
+        # another agent the start would bind the key to that agent, and the channel then
+        # refuses the guest.
+        return None
     if sessions.has_session(session_key):
         return None  # already live (in-memory check) — nothing to prefetch
     # Loop-safe resumability HINT (in-memory membership, no disk, no pruning —
@@ -878,6 +887,8 @@ async def _serve_ws(
                 snapshot_frame["slotsHeldKeys"] = list(slot_pass.held_keys)
             if slot_pass.hold_channels:
                 snapshot_frame["slotsHoldChannels"] = True
+            if slot_pass.restoring is not None:
+                snapshot_frame["slotsRestoring"] = slot_pass.restoring
         # Same offender diagnostic as the slots broadcast.
         # ``send_json`` is ``send_str(dumps(data))``, so dumping here is
         # byte-identical on the healthy path. This whole connect block sits

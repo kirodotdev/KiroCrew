@@ -274,6 +274,7 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
             card_id: q.card_id,
             native: q.native,
             questions: q.questions as Parameters<typeof setQuestionCard>[0]['questions'],
+            ...(q.brief ? { brief: q.brief } : {}),
           }))
         }
         readOkRef.current = true

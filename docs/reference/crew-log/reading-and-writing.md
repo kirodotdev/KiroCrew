@@ -295,10 +295,12 @@ is checked across every boundary. A pruned front — an oldest segment starting 
 1 — is a supported state that `iter_from` reads and that `resolve` reports as
 `pruned`.
 
-The write side creates one segment. No code in `kiro_crew.crew_log` rolls a new
-segment or prunes an old one, so `log.jsonl` is the only segment a writer
-produces. A front gap is legal for a reader; a mid-chain gap is
-[`segment_gap`](errors.md#segment_gap).
+A session unit's writer rolls at a turn boundary. Once the newest nonempty segment
+holds 8 MiB (`SEGMENT_ROLL_BYTES`), a write whose first entry is `turn/started`,
+with no sub-agent outstanding, starts a new segment `log.<first_seq>.jsonl` with
+the same header. Crew and member units do not roll, so `log.jsonl` is their only
+segment. No code in `kiro_crew.crew_log` prunes an old segment. A front gap is
+legal for a reader; a mid-chain gap is [`segment_gap`](errors.md#segment_gap).
 
 Retention works on whole units, not segments: `store.sweep_expired` deletes a whole
 closed `session` unit once it is older than `session.archive_retention_days`. A

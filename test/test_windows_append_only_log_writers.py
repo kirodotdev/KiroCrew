@@ -30,6 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 from kiro_crew import (
     cli_log_files,
@@ -281,7 +282,10 @@ def _gatewayd_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pa
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
     monkeypatch.setattr(platform_compat, "restrict_to_owner", lambda path: None)
-    manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    # Under the short root, so the path fits sun_path however long tmp_path is. Never
+    # created: the fake spawn raises before anything would bind it.
+    socket_path = Path(short_tmp_base() or tmp_path) / f"{SHORT_TMP_PREFIX}unbound.sock"
+    manager = GatewayManager(GatewaySpec(socket_path=socket_path))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: log_path)
     monkeypatch.setattr(manager, "_credential_watch_paths", lambda: [])
     with pytest.raises(_SpawnCaptured):

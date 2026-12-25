@@ -658,9 +658,39 @@ def test_reboot_releases_reused_pid_and_start_ticks(now):
         assert not _lease_holder_is_live(record, now=now)
 
 
-def test_unknown_reboot_identity_and_future_stamp_retain_holder():
-    record = _live_lease(at=10000)
+def test_unknown_reboot_identity_and_a_small_future_lead_retain_holder():
+    """A lead under one ceiling may be another interpreter's clock: keep it."""
+    record = _live_lease(at=10 + _CONSOLIDATION_LEASE_CEILING_SECS - 1)
     with patch("kiro_crew.platform_compat.process_incarnation_id", return_value=None):
+        assert _lease_holder_is_live(record, now=10)
+
+
+@pytest.mark.parametrize("now", [600.0, 1_728_000.0])
+def test_a_stamp_from_an_earlier_boot_reads_free_with_unknown_identity(now):
+    """After a restart the clock restarts near zero, so a lease stamped
+    late in the old boot is far ahead of it. The PID now names an unreadable
+    process, so neither identity check runs; the lead alone must free it."""
+    record = _live_lease(at=2_592_000.0)
+    record[_LEASE_START] = "old-start"
+    record[_LEASE_INCARNATION] = "old-inc"
+    with (
+        patch("kiro_crew.platform_compat.pid_exists", return_value=True),
+        patch("kiro_crew.platform_compat.get_process_start_id", return_value=None),
+        patch("kiro_crew.platform_compat.process_incarnation_id", return_value=None),
+    ):
+        assert not _lease_holder_is_live(record, now=now)
+
+
+def test_a_far_future_stamp_from_a_confirmed_holder_still_holds():
+    """A holder whose incarnation matches is the same live process, even when
+    its clock runs more than a ceiling ahead (a time-namespace offset)."""
+    record = _live_lease(at=10 + 2 * _CONSOLIDATION_LEASE_CEILING_SECS)
+    record[_LEASE_INCARNATION] = "123:this-boot"
+    with (
+        patch("kiro_crew.platform_compat.pid_exists", return_value=True),
+        patch("kiro_crew.platform_compat.get_process_start_id", return_value=None),
+        patch("kiro_crew.platform_compat.process_incarnation_id", return_value="123:this-boot"),
+    ):
         assert _lease_holder_is_live(record, now=10)
 
 

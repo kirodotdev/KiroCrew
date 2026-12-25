@@ -320,6 +320,10 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/notifications"),
         ("GET", "/api/notifications/channels"),
         ("GET", "/api/notifications/dnd"),
+        # Smart notification's waiting list: every source it reads is a pane read
+        # already (approvals, pending questions, notifications, the slot list and
+        # the chat transcript), so it shows a pane nothing that pane cannot read.
+        ("GET", "/api/notifications/inbox"),
         ("GET", "/api/notifications/own"),
         ("GET", "/api/notifications/push/vapid-public-key"),
         ("GET", "/api/onboarding/import/scan"),

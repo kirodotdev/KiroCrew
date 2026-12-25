@@ -224,7 +224,8 @@ to 50; a long list stops being read. Durable cross-session preferences belong in
   602 KB and `meta` was the other 14.65 MB. Ignoring it rather than excerpting it
   is the single largest saving available. `meta` is read only to drop a whole
   row: a warm task brief, a steered wake (below), or a steer marked `steerState: superseded` whose
-  `supersededBy` successor is in the same list (the chat's own rule), here and
+  `supersededBy` successor is in the same list (the chat's own rule, kept in
+  `superseded_steer_rows` and read by the Crew API's chat items too), here and
   in the user-turn count. That steer's turn ended before reading it, so the text
   ran as its own turn under the successor row; reading both would count one
   message twice and call the turn that ran it a resend.

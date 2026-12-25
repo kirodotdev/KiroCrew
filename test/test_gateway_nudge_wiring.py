@@ -129,6 +129,31 @@ async def test_the_observer_tells_the_user_a_loop_is_held() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event, active, stalled, settled",
+    [
+        ("resumed", True, False, True),
+        ("removed", False, False, True),
+        ("fired", True, True, False),
+        ("expired", False, False, False),
+    ],
+)
+async def test_a_loop_that_runs_or_is_gone_settles_its_note(
+    monkeypatch: pytest.MonkeyPatch, event: str, active: bool, stalled: bool, settled: bool
+) -> None:
+    settle = MagicMock()
+    monkeypatch.setattr("kiro_crew.dashboard.inbox_settle.settle_loop", settle)
+    orch = _orchestrator()
+    wired = await _wire(orch)
+    loop = _loop("slack:111.222")
+    loop.active, loop.approval_stalled = active, stalled
+
+    wired.observer(event, loop)
+
+    assert [call.args[1] for call in settle.call_args_list] == ([loop.slot_key] if settled else [])
+
+
+@pytest.mark.asyncio
 async def test_the_monitor_tick_reaches_the_controller() -> None:
     orch = _orchestrator()
     wired = await _wire(orch)

@@ -1,4 +1,5 @@
 import { useEffect, useState, lazy, Suspense, isValidElement, type ReactNode } from 'react'
+import { waitingItemCount } from '../../components/notifications/notificationInboxModel'
 import { TOPBAR_FOCUS_Z, TOPBAR_Z } from '../../lib/themeDecorLayer'
 import { kiroSignInSegment, kiroUsageSegment } from './kiroUsageReadout'
 import { metricsSegment, MetricsErrorNotice } from './metricsReadout'
@@ -15,6 +16,7 @@ import { PackLoaderImage } from '../../pages/chat/PackLoaderImage'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useNotificationSheet, NotificationSheet } from '../notifications/notificationSheet'
+import { WithNotificationInbox, type NotificationInboxData } from '../../components/notifications/useNotificationInbox'
 import InstanceTabBar from '../../components/InstanceTabBar'
 import { getTopBarWidgets } from '../../apps/topBarWidgets'
 import { getCapsuleSegments } from '../../apps/capsuleSegments'
@@ -163,29 +165,36 @@ export function DoNotDisturbBadge() {
  * bell, so the window shows one bell while local notes still raise a banner
  * and count on the dock.
  */
-function NotificationsBellButton({ hidden = false, dndBadge = true }: { hidden?: boolean; dndBadge?: boolean }) {
+export function NotificationsBellButton(props: { hidden?: boolean; dndBadge?: boolean }) {
+  return <WithNotificationInbox>{inbox => <NotificationsBell {...props} inbox={inbox} />}</WithNotificationInbox>
+}
+
+/** The bell itself; `inbox` is Smart notification's list, null while it is off. */
+function NotificationsBell({ hidden = false, dndBadge = true, inbox }: { hidden?: boolean; dndBadge?: boolean; inbox: NotificationInboxData | null }) {
   // The Notifications surface is `hiddenFromNav`, so this bell — not a rail row —
   // is the control Alt+N operates. Resolved through the same route-keyed helper
   // the rail uses, so the chord has exactly one derivation in the dashboard.
   const shortcut = useNavShortcutHint('/notifications')
-  const sheet = useNotificationSheet()
+  const sheet = useNotificationSheet(!!inbox)
   const { items, open, containerRef, bellRef } = sheet
   // Badge counts attention-worthy rows only (RFC Phase 3): passive and
   // muted-channel (silenced) rows are excluded, mirroring the backend's
-  // unread_count semantics.
-  const unacked = items.filter(n => !n.acked && n.priority !== 'passive' && !n.silenced)
+  // unread_count semantics. With the inbox on it is the number of items waiting.
+  // A note Do Not Disturb or a mute silenced is listed but never counted.
+  const badge = inbox ? waitingItemCount(inbox.items) : items.filter(n => !n.acked && n.priority !== 'passive' && !n.silenced).length
 
   // RFC Phase 4: mirror the unread count onto the desktop dock/taskbar badge.
   useEffect(() => {
-    setNativeBadgeCount(unacked.length)
-  }, [unacked.length])
+    setNativeBadgeCount(badge)
+  }, [badge])
 
   return (
     <>
     {dndBadge && !hidden && <DoNotDisturbBadge />}
     <div ref={containerRef} className="relative" data-testid="notifications-bell-host">
       {!hidden && (
-      <HoverTip label={unacked.length > 0 ? i18nT('app.notification_count', { count: unacked.length }) : i18nT('app.notifications')}>
+      // No hint over the open inbox: it would cover Open inbox in the header.
+      <HoverTip label={open && inbox ? undefined : badge > 0 ? i18nT(inbox ? 'components.notifications.notificationInbox.bell_count' : 'app.notification_count', { count: badge }) : i18nT('app.notifications')}>
       <button
         className={`flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 relative ${open ? 'text-accent' : 'text-muted hover:text-text'}`}
         onClick={sheet.toggle}
@@ -201,9 +210,9 @@ function NotificationsBellButton({ hidden = false, dndBadge = true }: { hidden?:
         aria-expanded={open}
       >
         <Bell size={15} />
-        {unacked.length > 0 && (
+        {badge > 0 && (
           <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-accent text-accent-fg text-[10px] font-bold flex items-center justify-center shadow-[0_0_2px_var(--accent-glow)]" aria-hidden="true">
-            {unacked.length > 99 ? '99+' : unacked.length}
+            {badge > 99 ? '99+' : badge}
           </span>
         )}
       </button>
@@ -211,7 +220,7 @@ function NotificationsBellButton({ hidden = false, dndBadge = true }: { hidden?:
       )}
       {/* The sheet's scope owner, outside the sheet's own open conditional. */}
       <GuideRevealScope id="menu:shell.notifications" open={open}>
-        <NotificationSheet sheet={sheet} />
+        <NotificationSheet sheet={sheet} inbox={inbox} />
       </GuideRevealScope>
     </div>
     </>

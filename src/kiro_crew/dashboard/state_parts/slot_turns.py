@@ -368,6 +368,10 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # to the exact future it answered, so a reused id cannot inherit it. Written
     # where the rejection is accepted and taken where the runner reads it.
     self._rejection_reasons = {}
+    # Open cards whose turn went on, by request id, and the answers that came after
+    # it, by the call they are for. In memory only (``dashboard/deferred_approvals``).
+    self._deferred_approvals = {}
+    self._late_answers = {}
     self._trust = False  # auto-approve tools for this slot
     # True when ``_trust`` came from a Crew Mode conductor's approval card
     # ("Trust this crew member"). It covers what any Trust does, the sessions this slot
@@ -801,6 +805,10 @@ def flush_deferred_notes(
 def register_approval(
     self: _ChatSlot, request_id: str, future: asyncio.Future[str], permission_row: dict
 ) -> None:
+    from kiro_crew.dashboard import deferred_approvals  # circular: reads through state
+
+    if request_id in self._approval_futures:
+        deferred_approvals.retire(self, request_id)
     self._approval_futures[request_id] = future
     self._approval_instances.pop(request_id, None)
     mid = row_mid(permission_row)
@@ -903,10 +911,11 @@ def enqueue_or_run_prompt(
     ADMISSION for the drain to read later -- ``session_control.send_to_target``
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
-    immediately has no queue entry and no later drain to tell anything to. The one
-    exception is the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
+    immediately has no queue entry and no later drain to tell anything to. The two
+    exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
     user row carries it on either arm, so a regenerate or continue of that row stays
-    an untrusted turn. The
+    an untrusted turn; and the delivery id
+    (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
 
@@ -1010,9 +1019,12 @@ def enqueue_or_run_prompt(
         row_meta: dict[str, Any] = {}
         # Function-local, as this function's other dashboard imports are.
         from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+        from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 
         if (extra_meta or {}).get(CARD_ORIGIN_META_KEY) is True:
             row_meta[CARD_ORIGIN_META_KEY] = True
+        if delivery_id := (extra_meta or {}).get(DELIVERY_ID_META_KEY):
+            row_meta[DELIVERY_ID_META_KEY] = delivery_id
         if relay_meta:
             row_meta["relay"] = dict(relay_meta)
         if author:

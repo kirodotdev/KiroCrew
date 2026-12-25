@@ -7,6 +7,7 @@ import inspect
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard.chat_delivery import (
     EXPANSIONS_OFF_META_KEY,
     MIRROR_REPLY_ONLY_META_KEY,
@@ -30,6 +31,7 @@ from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_T
 from kiro_crew.dashboard.slot_queue_repository import (
     PROMPT_HOOKS_RAN_META,
     RECOVERY_SENDER_KEY,
+    stamp_live_sender,
     stamp_source_channels,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of, sole_user_segment
@@ -363,6 +365,8 @@ def _queue_recovery(
     # the channels admission judges it by. A restriction only, so it is kept
     # even on a turn whose channel-origin flag a restart removed.
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
+    # And a retry of the creator's send is still the creator's.
+    stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
     if _restamp:
         for _entry in slot._queue:
             if _entry.get("id") == _recovery_qid:
@@ -521,7 +525,9 @@ def _wt_maybe_cadence(turn) -> None:
 
 
 def _wt_note_approved(turn, event) -> None:  # noqa: ANN001 -- ACP event union
-    """Count one approved coding call without retaining its id."""
+    """Count one approved coding call without retaining its id, and spend the answer a
+    person gave this call after an earlier turn went on without it."""
+    deferred_approvals.note_call_approved(turn.slot, event)
     if turn._wt_deciding_coding:
         turn._wt_coded_this_turn = True
         _wt_maybe_cadence(turn)

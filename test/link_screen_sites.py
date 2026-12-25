@@ -76,17 +76,6 @@ DECLARED_SITES = frozenset(
         ("apps/bridges_skills.py", "reconcile_app_skills"),
         ("apps/builtin_adoption_apply.py", "_record_eligible"),
         ("apps/builtin_adoption_fetch.py", "_walk_tree"),
-        (
-            "apps/builtins/auto_improvement/backend/clone_setup.py",
-            "_prune_unsafe_clone_retirements",
-        ),
-        ("apps/builtins/auto_improvement/backend/clone_setup.py", "_quarantine_root"),
-        ("apps/builtins/auto_improvement/backend/clone_setup.py", "_repository_is_safe"),
-        ("apps/builtins/auto_improvement/backend/clone_setup.py", "_retire_unsafe_clone"),
-        ("apps/builtins/auto_improvement/backend/clone_setup.py", "_setup_safe_clone"),
-        ("apps/builtins/auto_improvement/backend/pr_watchers.py", "setup_isolated_clone"),
-        ("apps/builtins/auto_improvement/spine/gate.py", "_junctions_leaving.ignore"),
-        ("apps/builtins/auto_improvement/spine/pollute.py", "_hash_path"),
         ("apps/builtins/aws_control/backend/backup_parts/archive_inputs.py", "_add_tree"),
         (
             "apps/builtins/aws_control/backend/backup_parts/conversations.py",

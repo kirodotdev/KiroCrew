@@ -8,7 +8,7 @@ method: the class binds it by name, so it reads and writes the provider's own
 state on the instance, and a patch of the method on the class or on an instance
 reaches every caller.
 
-Instance fields read: ``_handle``.
+Instance fields read: ``_handle``, ``essential_delivery``.
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ async def stream_observe(
     :meth:`AcpSessionHandle.observe_turn` behind the same claim and the same
     exception translation as :meth:`AcpSessionProvider.stream`, so the chat turn
     that reads it handles approvals, failures and a dead runtime as it does for a
-    prompt. Nothing is sent, so the context-delivery receipt is neither consulted
-    nor advanced.
+    prompt. Nothing is sent, so no context-delivery receipt is consulted or
+    advanced; a compaction in the turn voids them all.
     """
     try:
         self.reclaim()
@@ -48,6 +48,7 @@ async def stream_observe(
     try:
         async with aclosing(self._handle.observe_turn(timeout)) as events:
             async for event in events:
+                self.essential_delivery.note_event(event)
                 yield event
     except AcpRuntimeDead as exc:
         raise self._translate_dead(exc) from exc

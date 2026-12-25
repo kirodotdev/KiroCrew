@@ -79,7 +79,7 @@ def test_a_steering_document_is_described_and_opened_in_the_drives_spelling(
         target = Stored(project + "\\.kiro\\steering\\a.md")
         monkeypatch.setattr(steering, "steering_roots", lambda *a: [("workspace", root)])
         monkeypatch.setattr(steering, "resolve_steering_file", lambda *a, **kw: target)
-        content, _, error = steering._resolve_and_read_blocking("workspace/a.md", Path(project))
+        content, _, error, _ = steering._resolve_and_read_blocking("workspace/a.md", Path(project))
         return content, error
 
     assert read(_PROJECT) == ("# Team rules\n", None)

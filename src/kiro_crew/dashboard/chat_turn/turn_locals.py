@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 _join_segments = "".join
 
 if TYPE_CHECKING:
+    import asyncio
     from asyncio import Task, TimerHandle
     from asyncio.locks import Lock
     from collections.abc import Awaitable, Callable
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _TurnDiedNote
     from kiro_crew.dashboard.chat_turn.turn_stats import _FirstVisibleClock
     from kiro_crew.dashboard.chat_utils import RecoveryProvenance
+    from kiro_crew.dashboard.deferred_approvals import LateAnswer
     from kiro_crew.dashboard.deny_override import DenyOverrideOffer
     from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
     from kiro_crew.dashboard.responsive_chat import ResponsiveTurn
@@ -133,6 +135,9 @@ class _ChatTurn:
     _sound_automation: "bool | None"
     # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
     _live_sender_key: "str"
+    # That key when it vouched as the turn opened, else empty: what a retry carries on,
+    # so Trust picked on the creator meanwhile does not speak for this turn's text.
+    _vouched_sender: "str"
     _outside_text: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
@@ -167,6 +172,10 @@ class _ChatTurn:
     _admission_slot: "Any"
     _activity_after_terminal: "int"
     _allocation_kwargs: "dict[str, Any]"
+    # The tab shows a channel guest's conversation (``is_guest_session_key``), whichever agent
+    # it names. The guest's next turn runs on this session, or resumes it, and reads what is in
+    # it, so the message goes in without what the owner keeps beside the chat. Set at admission.
+    _guest_session: "bool"
     # This attempt sent its hooks' agentSpawn output (a first prompt) or took the kept-copy
     # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
     _agent_spawn_context_sent: "bool"
@@ -174,6 +183,17 @@ class _ChatTurn:
     _applied_turn_effort: "str"
     _auth_required: "bool"
     _batch_cascade_steered: "bool"
+    # This turn went on without an answer to an approval card, and nobody has answered
+    # one since: a further card is not waited for (``approval_defer``).
+    _approval_deferred: "bool"
+    #: The calls the agent makes together, until its next output (``_BATCH_REJECT_CLEARED_BY``).
+    _tool_group: object
+    #: The card the turn last waited at: ``(request id, future)``.
+    _card_waited: "tuple[str, asyncio.Future[str]] | None"
+    # The yeses each of this turn's calls had, by tool call id (``approval_defer``).
+    _call_yeses: "dict[str, list[tuple[str, LateAnswer]]]"
+    #: Set as the turn ends: a card it left open tells no later turn by a steer.
+    _over: bool
     _builtin_identity_trusted: "bool"
     _child_lf_warning: "str"
     _compact_after_turn_noticed: "bool"
@@ -311,12 +331,23 @@ class _ChatTurn:
     _pending_tool_inputs: "dict[str, dict | None]"
     _pending_tools: "dict[str, str]"
     _person_steered_turn: "bool"
+    # The turn took a steer in and no text followed yet: ``_on_text_chunk`` cuts the
+    # open segment before the next text. The number is how many chunks of
+    # ``_echo_held`` came before the steer; ``None`` when no cut is owed.
+    _steer_break_owed: "int | None"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
     # __init__ so a turn that dies before the fire reads False.
     _prompt_hooks_fired: "bool"
     # The permission request being decided had its PreToolUse hooks fired by the
     # gate and they passed; reset at the start of each request's decision.
     _pre_tool_hooks_fired: "bool"
+    # The (hook name, note) pairs the request's PreToolUse hooks left for the model
+    # (``_fire``), steered once the call is approved; reset with the flag above.
+    _pre_tool_hook_notes: "list[tuple[str, str]]"
+    # The request being decided is a sub-agent's (its own ``sub_session_id`` or a
+    # native child's call): its notes are not steered, since the steer would reach
+    # this turn's own session, not the child that asked.
+    _pre_tool_hook_note_child: "bool"
     _produced_visible_output: "bool"
     _pending_budget_notice_text: "str | None"
     _provider_budget_banner: "bool"
@@ -430,6 +461,7 @@ class _ChatTurn:
     _turn_landed: "bool"
     _turn_lands: "bool"
     _turn_model: "str"
+    _turn_reasoning_effort: "str | None"
     _turn_msg_boundary: "int"
     _turn_native_activity: "bool"
     _turn_priority: "StartPriority"
@@ -600,6 +632,7 @@ class _ChatTurn:
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._vouched_sender = ""
         self._outside_text = _outside_text
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
@@ -611,6 +644,7 @@ class _ChatTurn:
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False
+        self._guest_session = False
         self._applied_turn_effort = ""
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
@@ -632,6 +666,11 @@ class _ChatTurn:
         self._carries_others_words = False
         self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
+        self._approval_deferred = False
+        self._tool_group = object()
+        self._card_waited = None
+        self._call_yeses = {}
+        self._over = False
 
     @property
     def assistant_text(self) -> str:

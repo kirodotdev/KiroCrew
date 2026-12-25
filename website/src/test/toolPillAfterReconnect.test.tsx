@@ -205,4 +205,23 @@ describe('tool pills after a reconnect re-read of a running turn', () => {
     expect(current).toHaveLength(1)
     expect(activityLines(store, current, SLOT)).toBe(1)
   })
+
+  it.each([['open', true], ['open', false], ['background', true], ['background', false]])('a page read before a restored call\'s frame does not take it back (%s chat, final: %s)', async (where, final) => {
+    const store = createTestStore()
+    store.dispatch(setActiveSlot(where === 'open' ? SLOT : 'T'))
+    const read = where === 'open' ? refreshSlot : warmSlotCache
+    PAGE = [userRow, toolRow('tc1', { output: 'line 1\n' })]
+    await store.dispatch(read(SLOT))
+    let open!: () => void
+    const readOut = new Promise<void>(reached => { GATE = { reached, open: new Promise<void>(r => { open = r }) } })
+    const stale = store.dispatch(read(SLOT))
+    await readOut
+    store.dispatch(sseToolResult({ slot: SLOT, tool_call_id: 'tc1', output: 'line 1\nline 2\n', final }))
+    open()
+    await stale
+    const { messages, slotMessages } = store.getState().chat
+    const row = (where === 'open' ? messages : slotMessages[SLOT]).find(m => m.role === 'tool')
+    expect(row?.meta?.output).toBe('line 1\nline 2\n')
+    expect(!!row?.meta?.done).toBe(final)
+  })
 })

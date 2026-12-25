@@ -10,6 +10,17 @@ When the scan finds nothing to import, the first-run chapter ends by itself and
 the flow moves on. A replay of the importer from Settings stays open on the
 "No supported setup found" result, so the click is answered. `/onboarding`
 replays all of first run, and its empty import step still ends by itself. The
+`/onboarding` address does the same as the slash command and lands on `/chat`
+(`OnboardingRoute` in `website/src/shell/routes.tsx`, through
+`requestOnboardingReplay`). The route waits for the owner check: a teammate, or
+anyone on a gateway that does not say who owns it, lands on `/chat` with no
+replay. The request is held until the host's completion flags and the owner check
+have answered, so late flags cannot close the replay. When the check fails, the
+shell shows the on-hold notice with **Try again**, also to an owner who finished
+first run, and a check that then confirms the owner starts the held replay. When
+the completion flags cannot be read and this browser holds none, a held replay
+shows the same notice, and **Try again** reads them again. Leaving the chat drops
+a held replay, so it never opens over another page. The
 host chooses in `website/src/shell/boot/firstRun.tsx` (`keepEmptyImport`) and
 passes it to `AgentImportFlow` as `keepOpenWhenEmpty`. First run has two
 chapters, Import setup and then the Customize tour. While a replayed importer is

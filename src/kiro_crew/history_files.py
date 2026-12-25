@@ -21,9 +21,14 @@ from pathlib import Path
 
 from kiro_crew.atomic_write import fsync_dir, rename_with_retry
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
+from kiro_crew.jsonl_util import RECORD_CAP
 from kiro_crew.messaging.link import canonical_key, is_legacy_slack_key, legacy_key
-from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
-from kiro_crew.platform_compat import remove_with_retry
+from kiro_crew.owner_only_files import (
+    _is_link_unsupported,
+    mkdirs_owner_only,
+    owner_only_opener,
+)
+from kiro_crew.platform_compat import IS_WINDOWS, remove_with_retry
 
 #: Moved code logs under the facade's own logger name.
 logger = logging.getLogger("kiro_crew.history")
@@ -98,8 +103,58 @@ def _archive_dir(base: Path | None = None) -> Path:
     return (base or _sessions_dir()) / ARCHIVE_DIR_NAME
 
 
+#: A segment's stamp, as :func:`_archive_lines` writes it.
+_SEGMENT_STAMP = re.compile(r"\d{8}-\d{6}")
+
+
+def _next_segment(adir: Path, stem: str, stamp: str) -> tuple[str, int]:
+    """The stamp and first ``-N`` for a segment of *stem* written now, at *stamp*.
+
+    Readers order a chat's segments by name, so the name sorts after every segment the
+    chat has, also when the local clock went back. A segment its record still counts
+    though the file is gone keeps its name too: a new file there would hide the gap.
+    Raises ``OSError`` when *adir* cannot be listed. The caller holds the chat's lock.
+    """
+    from kiro_crew.history_archive_text import recorded_rows, segment_stamp_order
+
+    names = [path.name for path in archive_segments_listed(adir, stem)]
+    names += recorded_rows(adir.parent, stem)
+    start = len(stem + ARCHIVE_SEGMENT_DELIMITER)
+    orders = [segment_stamp_order(name[start : -len(".jsonl")]) for name in names]
+    last, n = max((o for o in orders if _SEGMENT_STAMP.fullmatch(o[0])), default=("", 0))
+    return (last, n + 1) if last >= stamp else (stamp, 0)
+
+
+def _publish_segment(staged: Path, segment: Path) -> bool:
+    """Give the whole file *staged* the name *segment*; ``False`` when that is taken.
+
+    In one step that never replaces a file, so *segment* is absent or complete at
+    every moment. The caller holds the chat's lock.
+    """
+    try:
+        if IS_WINDOWS:
+            # Refuses an existing name there.
+            rename_with_retry(staged, segment)
+            return True
+        os.link(staged, segment)
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        if not _is_link_unsupported(exc):
+            raise
+        # A volume without hard links. The lock keeps this chat's names as they are.
+        if os.path.lexists(segment):
+            return False
+        rename_with_retry(staged, segment)
+        return True
+    # The second name. The hourly sweep removes one that stays.
+    with contextlib.suppress(OSError):
+        os.unlink(staged)
+    return True
+
+
 def _archive_lines(
-    key: str, lines: list[str], reason: str, base: Path | None = None
+    key: str, lines: list[str], reason: str, base: Path | None = None, *, retain: bool = False
 ) -> Path | None:
     """Append dropped message lines to archive/{key}.{YYYYMMDD-HHMMSS}.jsonl. Returns path or None.
 
@@ -113,6 +168,12 @@ def _archive_lines(
     parent (an earlier call may have created it and then failed that sync).
     A write or sync that fails removes the file this call created before it
     raises, so a lasting fault does not leave a copy behind on every retry.
+    A crash leaves no cut segment, which no read of the chat would get past: the
+    text is synced under a staged name, which no reader lists and the hourly sweep
+    removes, and then takes the segment's name in one step
+    (:func:`_publish_segment`).
+    With *retain*, the header carries ``"retain": true`` and the retention sweep
+    leaves the file (:func:`_cleanup_old_archives`).
     """
     if not lines:
         return None
@@ -123,46 +184,45 @@ def _archive_lines(
     now = datetime.now()
     stamp = now.strftime("%Y%m%d-%H%M%S")
     safekey = _safe_key(key)
-    header = (
-        json.dumps(
-            {
-                "_type": "archive",
-                "reason": reason,
-                "archived_at": now.isoformat(),
-                "count": len(lines),
-            }
-        )
-        + "\n"
-    )
+    stamp, first = _next_segment(adir, safekey, stamp)
+    fields: dict[str, object] = {
+        "_type": "archive",
+        "reason": reason,
+        "archived_at": now.isoformat(),
+        "count": sum(1 for line in lines if line.strip()),
+    }
+    if retain:
+        fields["retain"] = True
+    header = json.dumps(fields) + "\n"
     payload = header + "".join(lines)
-    # Atomic exclusive-create to avoid TOCTOU clobber when two archives land in the same second.
-    for n in itertools.count():
-        if n > 1000:
-            raise RuntimeError(f"Failed to create archive file after {n} attempts")
-        suffix = f"-{n}" if n else ""
-        candidate = adir / f"{safekey}{ARCHIVE_SEGMENT_DELIMITER}{stamp}{suffix}.jsonl"
-        try:
-            handle = open(candidate, "x", encoding="utf-8", opener=owner_only_opener)
-        except FileExistsError:
-            continue
-        break
+    staged = adir / f"{STAGED_ARCHIVE_PREFIX}{os.getpid()}-{secrets.token_hex(8)}"
+    made = [staged]
     try:
-        with handle as f:
+        with open(staged, "x", encoding="utf-8", opener=owner_only_opener) as f:
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
+        for n in itertools.count(first):
+            if n - first > 1000:
+                raise RuntimeError(f"Failed to create archive file after {n - first} attempts")
+            suffix = f"-{n}" if n else ""
+            candidate = adir / f"{safekey}{ARCHIVE_SEGMENT_DELIMITER}{stamp}{suffix}.jsonl"
+            if _publish_segment(staged, candidate):
+                break
+        made.append(candidate)
         fsync_dir(adir)
         fsync_dir(adir.parent)
     except BaseException:
         # A failed archive is reported to the caller, which keeps the rows in the
         # transcript and retries, so this file is not their only copy. Removing it
         # keeps a fault that lasts many retries from leaving one copy per retry.
-        try:
-            os.unlink(candidate)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            logger.warning("Could not remove the unsynced archive %s", candidate, exc_info=True)
+        for path in made:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.warning("Could not remove the unsynced archive %s", path, exc_info=True)
         raise
     logger.info(
         "Archived %d lines from session %s to %s (reason=%s)",
@@ -292,7 +352,7 @@ def _cleanup_old_archives(retention_days: int | None = None, base: Path | None =
         expired: dict[str, list[Path]] = {}
         for p in adir.glob("*.jsonl"):
             try:
-                if p.stat().st_mtime < cutoff:
+                if p.stat().st_mtime < cutoff and not _retained(p):
                     stem = p.name.rpartition(ARCHIVE_SEGMENT_DELIMITER)[0]
                     expired.setdefault(stem, []).append(p)
             except OSError:
@@ -303,6 +363,51 @@ def _cleanup_old_archives(retention_days: int | None = None, base: Path | None =
         logger.info("Cleaned %d expired archive files (>%dd)", removed, retention_days)
     _cleanup_expired_crew_logs(retention_days, now)
     return removed
+
+
+def damaged_segment_header(header: object) -> bool:
+    """Whether *header*, a segment's parsed first line, is not one a writer put there.
+
+    Every writer names its ``reason``. A first line that is a message or another record,
+    or names none, stands where the header was: what the rows after it are is not known.
+    """
+    if not isinstance(header, dict) or "role" in header:
+        return True
+    if header.get("_type", "archive") != "archive":
+        return True
+    reason = header.get("reason")
+    return not isinstance(reason, str) or not reason
+
+
+def is_rotate_header(header: object) -> bool:
+    """Whether *header*, a segment's parsed first line, says its rows are the chat's own."""
+    return (
+        isinstance(header, dict)
+        and header.get("reason") == "rotate"
+        and not damaged_segment_header(header)
+    )
+
+
+def _retained(path: Path) -> bool:
+    """Whether *path*'s archive header carries ``"retain": true`` (a slot save's rotation).
+
+    Such a segment holds rows a dashboard chat would otherwise keep in its live
+    file, so retention leaves it to the chat's delete. Raises ``OSError`` for a header
+    that does not read as one, which may have carried it: retention keeps that segment
+    too. An empty file, or an empty object with nothing after it, holds no row to keep.
+    """
+    with open(path, "rb") as f:
+        head = f.readline(RECORD_CAP)
+        rows_follow = bool(f.read(1))
+    if not head:
+        return False
+    try:
+        header = json.loads(head)
+    except (ValueError, RecursionError):
+        header = None
+    if (header != {} or rows_follow) and damaged_segment_header(header):
+        raise OSError(f"archive segment {path.name} has a damaged header")
+    return header.get("retain") is True
 
 
 def _remove_expired_segments(
