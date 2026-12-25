@@ -549,6 +549,11 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # session also gets a co-tenant's sessionless frame (``_owns_mcp_frame``).
         spawn_receipts=frame_sid == self._session_id,
     )
+    if frame_sid != self._session_id:
+        # It may be another session's and has just changed what this open call asked for.
+        changed = self._active_tool_calls.get(liveness_key(str(update.get("toolCallId") or "")))
+        if changed is not None:
+            changed[0].names_session = False
     if (
         session_update in (UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK)
         and not msg.fanout_no_owner

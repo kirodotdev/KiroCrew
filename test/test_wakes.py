@@ -1121,6 +1121,33 @@ async def test_a_frame_with_no_session_id_vouches_for_nothing(
     assert seen == [(True, False)]
 
 
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.asyncio
+async def test_an_update_with_no_session_id_ends_what_its_call_vouches_for(
+    monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    """Another session's frame with the same call id must not say what this call asked for."""
+    clock = install_tick_clock(monkeypatch)
+    seen: list[bool] = []
+    kiro = {"toolName": "wake_me", "mcpServerName": "kirocrew-core"}
+    call = _tool_call("c1", kind="other", kiro=kiro, raw={**_ARGS, "text": "other"})
+    update = _update({**call, "sessionUpdate": "tool_call_update", "rawInput": _ARGS})
+    if not named:
+        del update.params["sessionId"]
+
+    def script(tick: int, handle: Any) -> list[Any]:
+        if tick == 1:
+            return [_update(call), update]
+        if tick == 2:
+            provider = SimpleNamespace(_client=SimpleNamespace(_handle=handle))
+            seen.append(take_open_call(provider, "wake_me", _ARGS))
+            return [JsonRpcMessage(id=1, result={"stopReason": "end_turn"})]
+        return []
+
+    await _Turn(clock, script, backend="kas").run()
+    assert seen == [named]
+
+
 @pytest.mark.asyncio
 async def test_a_right_the_turn_loses_while_the_call_is_read_is_not_signed(
     chat_of: Any,  # noqa: F811
