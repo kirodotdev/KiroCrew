@@ -119,8 +119,8 @@ _BUNDLES = {
     _NOTES_PID: "com.apple.Notes",
     _MAIL_PID: "com.apple.mail",
 }
-_NOTES_FRONT = desktop_agent.FrontApp("Notes", "com.apple.Notes", "Groceries", _NOTES_PID)
-_MAIL_FRONT = desktop_agent.FrontApp("Mail", "com.apple.mail", "Inbox", _MAIL_PID)
+_NOTES_FRONT = desktop_agent.FrontApp("Notes", "com.apple.Notes", "Groceries", _NOTES_PID, 2)
+_MAIL_FRONT = desktop_agent.FrontApp("Mail", "com.apple.mail", "Inbox", _MAIL_PID, 3)
 
 
 class ElementCalls:
@@ -605,6 +605,7 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_str": (lambda: macos_ffi.ax_str(_d(), "AXTitle"), ""),
     "ax_bool": (lambda: macos_ffi.ax_bool(_d(), "AXEnabled"), True),
     "ax_bool_opt": (lambda: macos_ffi.ax_bool_opt(_d(), "AXFrontmost"), None),
+    "ax_switch_opt": (lambda: macos_ffi.ax_switch_opt(_d(), "AXValue"), None),
     "ax_is_settable": (lambda: macos_ffi.ax_is_settable(_d(), "AXValue"), False),
     "ax_settable_opt": (lambda: macos_ffi.ax_settable_opt(_d(), "AXValue"), None),
     "ax_parent": (lambda: macos_ffi.ax_parent(_d()), None),

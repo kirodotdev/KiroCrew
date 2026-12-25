@@ -228,10 +228,17 @@ def acting() -> None:
         drawn.acted()
 
 
-def note_target(name: str, pid: int) -> None:
+def note_target(name: str, pid: int, *, since_ask: bool = False) -> None:
     """Record the app a desktop session's mutating verb acts on."""
+    from kiro_crew.computer_use import structured
+
+    if not structured.may_go_on():
+        # A late call of a run that is over: the target is a newer run's.
+        return
     try:
-        hold.get_hold().note_target(name, pid)
+        # A fast run's window counts from the ask, also one that it had to open first.
+        since_ask = since_ask or structured.guarded()
+        hold.get_hold().note_target(name, pid, since_ask=since_ask)
     except Exception:
         logger.debug("desktop agent target note failed", exc_info=True)
 

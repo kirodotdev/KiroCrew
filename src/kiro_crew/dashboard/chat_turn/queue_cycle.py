@@ -24,6 +24,7 @@ from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
     from kiro_crew.computer_use.live_source import TurnRecord
+    from kiro_crew.dashboard import desktop_run
     from kiro_crew.dashboard.chat_runner import (
         SYNTHESIS_CLEAR,
         DashboardState,
@@ -1279,6 +1280,8 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
                 state, turn._drained_merge_contexts
             )
     slot._inflight_merge_contexts = []
+    if getattr(turn, "_desktop_run_told", ()) and _merge_cards_reached_the_model(turn):
+        desktop_run.delivered(turn)
     # First: hand back the session-switch lock if this turn exited between
     # its acquire and its post-registration release. Before anything that
     # can await, and before _restore_refusal_fallback (chat_turn/model_fallback.py) takes the

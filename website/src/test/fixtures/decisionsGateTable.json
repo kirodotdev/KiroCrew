@@ -714,6 +714,8 @@
   {"switch": "nudge_evidence", "given": {"judge": "jev", "address": "this machine"}, "recipients": [["none", "decision_model_here"], ["none", "session_provider"], ["own", "decision_model_here"]]},
   {"switch": "desktop_text", "given": {"judge": null, "address": "internet"}, "recipients": [["any", "decision_model"], ["any", "decision_model_here"]]},
   {"switch": "desktop_text", "given": {"judge": null, "address": "this machine"}, "recipients": [["any", "decision_model_here"]]},
+  {"switch": "desktop_app_text", "given": {"judge": null, "address": "internet"}, "recipients": [["any", "decision_model"], ["any", "decision_model_here"]]},
+  {"switch": "desktop_app_text", "given": {"judge": null, "address": "this machine"}, "recipients": [["any", "decision_model_here"]]},
   {"switch": "browser", "given": {"judge": null, "address": "internet"}, "recipients": [["any", "decision_model"], ["any", "decision_model_here"]]},
   {"switch": "browser", "given": {"judge": null, "address": "this machine"}, "recipients": [["any", "decision_model"], ["any", "decision_model_here"]]},
   {"switch": "browser_images", "given": {"judge": null, "address": "internet"}, "recipients": [["any", "decision_model"], ["any", "decision_model_here"]]},

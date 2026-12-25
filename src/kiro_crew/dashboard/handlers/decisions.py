@@ -311,6 +311,7 @@ def _points(
     (``gate._judge_authority``). ``None`` reads it as *denied*.
     """
     from kiro_crew.computer_use.desktop_agent import addressed as _addressed
+    from kiro_crew.computer_use.desktop_agent import decide as _desktop_run
     from kiro_crew.decisions import consent
     from kiro_crew.decisions import gate as _gate
 
@@ -397,8 +398,10 @@ def _points(
             status = _POINT_OFF
         elif scope is not None and not granted.get(scope, False):
             status = _POINT_NEEDS_SCOPE
-        elif name == _addressed.POINT and not _addressed.qualifies(_gate.capabilities(config)):
-            # The rule the point itself asks by, so the row and the point cannot
+        elif name in (_addressed.POINT, _desktop_run.POINT) and not _addressed.qualifies(
+            _gate.capabilities(config)
+        ):
+            # The rule both points ask by, so the row and the point cannot
             # disagree about a provider slower than the realtime wait.
             status = _POINT_TOO_SLOW
         else:
@@ -527,6 +530,8 @@ def _payload(
         "nudge_evidence": consent.consented_nudge_evidence(state),
         # What ``voice.addressed`` needs: strict, so absent reads false.
         "desktop_text": consent.consented_desktop_text(state),
+        # What ``computer.task`` needs, on the same terms.
+        "desktop_app_text": consent.consented_desktop_app_text(state),
         # The two ``browser.step`` scopes. Both read TRUE when absent: they are the
         # two scopes on by default once consent stands. ``browser_images`` reads
         # FALSE when absent under a ``sagemaker://`` consent, and the card draws that.
@@ -809,6 +814,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         "memory_text",
         "nudge_evidence",
         "desktop_text",
+        "desktop_app_text",
         "browser",
         "browser_images",
         "history_budget_chars",
@@ -878,6 +884,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         ("memory_text", consent.KEEP_MEMORY_TEXT),
         ("nudge_evidence", consent.KEEP_NUDGE_EVIDENCE),
         ("desktop_text", consent.KEEP_DESKTOP_TEXT),
+        ("desktop_app_text", consent.KEEP_DESKTOP_APP_TEXT),
         ("browser", consent.KEEP_BROWSER),
         ("browser_images", consent.KEEP_BROWSER_IMAGES),
     ):
@@ -1116,6 +1123,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             f"memory_text={consent.consented_memory_text(state)} "
             f"nudge_evidence={consent.consented_nudge_evidence(state)} "
             f"desktop_text={consent.consented_desktop_text(state)} "
+            f"desktop_app_text={consent.consented_desktop_app_text(state)} "
             f"browser={consent.consented_browser(state)} "
             f"browser_images={consent.consented_browser_images(state)}"
         ),

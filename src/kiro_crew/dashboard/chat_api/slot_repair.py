@@ -469,6 +469,8 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
         # The reports a Stop held for the old conversation do not reach the fresh one.
         stop_report_hold.drop(state, slot)
         terminal_run_output.drop(state, slot)
+        # And what a fast desktop run did for the old conversation.
+        slot._desktop_run = ()
     sel().log_api_access(
         caller=request.get("app", "") or "dashboard",
         operation="slot_reset_conversation",

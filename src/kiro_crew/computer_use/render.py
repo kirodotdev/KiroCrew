@@ -365,6 +365,37 @@ def describe_record(rec: ElementRec) -> str:
     return label
 
 
+def _named(rec: ElementRec, *, text_limit: int) -> str:
+    """A record's label and content as its line shows them, each clipped to *text_limit*."""
+    text = ""
+    label = rec.title or rec.value
+    if label:
+        text += f' "{_clip(label, text_limit)}"'
+    if rec.title and rec.value and rec.value != rec.title:
+        # A named field's CONTENT, which the label alone would hide: an editor named
+        # "Text Editor" holding typed text must show that text, or the model cannot
+        # read back what it typed.
+        text += f' = "{_clip(rec.value, text_limit)}"'
+    return text
+
+
+def record_words(rec: ElementRec, *, text_limit: int) -> str:
+    """A record as its role, its label and its state, with no index, action or frame.
+
+    The words of :func:`_render_record`'s line for a reader that is not given the line
+    itself (``structured``). A secure record is its role and :data:`SECURE_PLACEHOLDER`.
+    Not redacted: the caller redacts every record's words in one pass.
+    """
+    if rec.secure:
+        return f"{rec.short_role} {SECURE_PLACEHOLDER}"
+    line = rec.short_role + _named(rec, text_limit=text_limit)
+    if not rec.enabled:
+        line += " (disabled)"
+    if rec.traits:
+        line += f" ({', '.join(rec.traits)})"
+    return line
+
+
 def _render_record(rec: ElementRec, *, text_limit: int) -> str:
     """One tree line: ``<indent><index> <role> "<title>" [<actions>] <traits> <frame>``.
 
@@ -385,14 +416,7 @@ def _render_record(rec: ElementRec, *, text_limit: int) -> str:
         # frame either: `editable` would confirm the box accepts input, and a
         # rect locates it on screen for a coordinate click.
         return f"{line} {SECURE_PLACEHOLDER}"
-    label = rec.title or rec.value
-    if label:
-        line += f' "{_clip(label, text_limit)}"'
-    if rec.title and rec.value and rec.value != rec.title:
-        # A named field's CONTENT, which the label alone would hide: an editor named
-        # "Text Editor" holding typed text must show that text, or the model cannot
-        # read back what it typed.
-        line += f' = "{_clip(rec.value, text_limit)}"'
+    line += _named(rec, text_limit=text_limit)
     listed = [name for name in rec.actions if name not in UNLISTED_ACTIONS]
     if listed:
         line += f" [{', '.join(listed)}]"

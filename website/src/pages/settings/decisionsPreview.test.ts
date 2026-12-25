@@ -44,6 +44,7 @@ const OFF = {
   nudgeEvidence: false,
   // And what is heard near the desktop agent.
   desktopText: false,
+  desktopAppText: false,
   browser: false,
   browserImages: false,
   // Not reported: the card says it cannot tell, and names no lapsed grant.
@@ -83,6 +84,7 @@ describe('readConsent', () => {
         nudgeEvidence: false,
         // Nor what is heard near the desktop agent, which can be other people.
         desktopText: false,
+        desktopAppText: false,
         browser: false,
         browserImages: false,
         olderGateway: true,
@@ -118,6 +120,10 @@ describe('readConsent', () => {
     expect(readConsent({ ...base, desktop_text: true }).desktopText).toBe(true)
     expect(readConsent({ ...base, desktop_text: true }).nudgeEvidence).toBe(false)
     expect(readConsent({ ...base, memory_text: true }).desktopText).toBe(false)
+    expect(readConsent({ ...base, desktop_app_text: true }).desktopAppText).toBe(true)
+    // A yes to what is heard is not a yes to what an app shows, and the other way round.
+    expect(readConsent({ ...base, desktop_text: true }).desktopAppText).toBe(false)
+    expect(readConsent({ ...base, desktop_app_text: true }).desktopText).toBe(false)
     expect(readConsent({ ...base, compaction: true }).desktopText).toBe(false)
     for (const sloppy of [undefined, false, 'true', 1, 0, null, [], {}]) {
       expect(readConsent({ ...base, tool_args: sloppy }).toolArgs).toBe(false)
@@ -228,6 +234,7 @@ describe('readDecisions', () => {
         memoryText: false,
         nudgeEvidence: false,
         desktopText: false,
+        desktopAppText: false,
         browser: false,
         browserImages: false,
         olderGateway: true,

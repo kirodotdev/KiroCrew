@@ -100,6 +100,9 @@ export const DECISIONS_BROWSER_STEP_POINT = 'browser.step'
  */
 export const DECISIONS_VOICE_ADDRESSED_POINT = 'voice.addressed'
 
+/** The point that picks the next step of a short desktop task (Computer Use). */
+export const DECISIONS_COMPUTER_TASK_POINT = 'computer.task'
+
 /**
  * Config path of the sampling share. One of the six `decisions.*` values the config
  * PATCH accepts, beside the three `model_route` tiers and the two `nudge_wake` keys;
@@ -369,6 +372,12 @@ export interface DecisionsView {
    */
   desktopText: boolean
   /**
+   * Whether the owner granted `computer.task` its scope: the text of the app window a
+   * fast desktop run works in. An exact literal `true`, and never read off `desktopText`:
+   * a yes to what is heard is not a yes to what an app shows.
+   */
+  desktopAppText: boolean
+  /**
    * The two `browser.step` scopes: the page OUTLINE of the agent's tab, and
    * SCREENSHOTS of it. Read as the server reports them: both are reported true when
    * the keystone does not mention them (on by default once consent stands), so the
@@ -428,6 +437,7 @@ const UNSUPPORTED: DecisionsView = {
   memoryText: false,
   nudgeEvidence: false,
   desktopText: false,
+  desktopAppText: false,
   browser: false,
   browserImages: false,
   olderGateway: false,
@@ -489,6 +499,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
       memoryText: false,
       nudgeEvidence: false,
       desktopText: false,
+      desktopAppText: false,
       browser: false,
       browserImages: false,
       olderGateway: false,
@@ -523,6 +534,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
   // An exact `true` on the same terms: what is said near the desktop agent may be
   // talk between people, which no other yes covers.
   const desktopText = root.desktop_text === true
+  const desktopAppText = root.desktop_app_text === true
   // Exact `true`s as well; an older gateway omits both and they read as off.
   const browser = root.browser === true
   const browserImages = root.browser_images === true
@@ -555,6 +567,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
     memoryText,
     nudgeEvidence,
     desktopText,
+    desktopAppText,
     browser,
     browserImages,
     olderGateway,

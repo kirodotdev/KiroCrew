@@ -639,6 +639,8 @@ async def _consume_pending_reset(
             # So are the sub-agent reports a Stop held for it.
             stop_report_hold.drop(state, slot)
             terminal_run_output.drop(state, slot)
+            # And what a fast desktop run did for the old conversation.
+            slot._desktop_run = ()
             if slot._pending_discard_drops_plan:
                 # A /clear's discard: the completion turn it waited on may have re-sent
                 # the old conversation's plan, which goes with it as at a landed /clear.

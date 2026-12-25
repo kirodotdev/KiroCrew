@@ -1168,11 +1168,9 @@ def _walk(
                         stack.append((child, depth + 1, True, None, 0))
                     continue
                 visited += 1
-                title = macos_ffi.ax_str(element, AX_TITLE)
-                if not title and not secure and role in LABELLED_ROLES:
-                    # The lookup walks through here too, so its record carries the
-                    # same title and the drift check compares like with like.
-                    title = macos_ffi.ax_label_text(element, AX_TITLE_UI_ELEMENT)
+                # The lookup walks through here too, so its record carries the
+                # same title and the drift check compares like with like.
+                title = _title(element, role, secure=secure)
                 # A secure field's value is not read AT ALL. Not
                 # read-then-redacted: the bytes never enter the process, so no
                 # later bug — a debug log, an exception message, a serialization —
@@ -1217,6 +1215,9 @@ def _walk(
                         focused=focused is not None and macos_ffi.same_element(element, focused),
                     )
                 )
+                if records[-1].toggles and not secure:
+                    on = macos_ffi.ax_switch_opt(element, AX_VALUE)
+                    records[-1] = replace(records[-1], on=on)
                 if macos_ffi.ax_read_timed_out():
                     # A read of this record's own fields timed out: drop the row. A
                     # node whose reads timed out has no children to show, so it is
@@ -1516,6 +1517,56 @@ def _traits(element: object, *, secure: bool) -> tuple[str, ...]:
     if macos_ffi.ax_is_settable(element, AX_VALUE):
         words.append(TRAIT_EDITABLE)
     return tuple(words)
+
+
+def _title(element: object, role: str, *, secure: bool) -> str:
+    """*element*'s title, or the text of the label beside it."""
+    title = macos_ffi.ax_str(element, AX_TITLE)
+    if not title and not secure and role in LABELLED_ROLES:
+        title = macos_ffi.ax_label_text(element, AX_TITLE_UI_ELEMENT)
+    return title
+
+
+def read_again(element: object, rec: ElementRec) -> ElementRec:
+    """*rec* with what names *element* read once more, as :func:`_walk` reads it."""
+    role, subrole = macos_ffi.ax_str(element, AX_ROLE), macos_ffi.ax_str(element, AX_SUBROLE)
+    secure = _is_secure(role, subrole)
+    now = replace(
+        rec,
+        role=role,
+        subrole=subrole,
+        secure=secure,
+        title=_title(element, role, secure=secure),
+        value="" if secure else _first_text(element),
+        on=None,
+    )
+    if now.toggles and not secure:
+        now = replace(now, on=macos_ffi.ax_switch_opt(element, AX_VALUE))
+    return now
+
+
+def holds_focus(app: AppRef, element: object) -> bool:
+    """Whether *app*'s own focus is on *element*, or in the text field of the combo box it is.
+    An app that does not say reads as no, and so does a password field: one that shows its text
+    can hide it again and stay the same element."""
+    with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
+        if not app_elem:
+            return False
+        with _focused_element(app_elem) as focused:
+            if focused is None:
+                return False
+            role, subrole = (macos_ffi.ax_str(focused, name) for name in (AX_ROLE, AX_SUBROLE))
+            if not role or _is_secure(role, subrole):
+                return False
+            if macos_ffi.same_element(focused, element):
+                return True
+            if role != "AXTextField" or macos_ffi.ax_str(element, AX_ROLE) != "AXComboBox":
+                return False
+            parent = macos_ffi.ax_parent(focused)
+            try:
+                return macos_ffi.same_element(parent, element)
+            finally:
+                macos_ffi.release_all([parent] if parent else [])
 
 
 def _first_text(element: object) -> str:

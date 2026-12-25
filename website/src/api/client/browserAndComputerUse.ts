@@ -301,8 +301,10 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
     summonDesktopAgent: () =>
       post('/api/computer-use/desktop-agent/summon', {}).then(j) as Promise<{ front_app: { name: string; bundle_id: string } | null }>,
-    askDesktopAgent: async (fresh: boolean): Promise<DesktopAgentAskResult> => {
-      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true })
+    /** `sendId`: the id typed or spoken words go out under next, so only that message can be a
+     *  fast run. Left out for words the person did not say, such as a card's answer. */
+    askDesktopAgent: async (fresh: boolean, sendId?: string): Promise<DesktopAgentAskResult> => {
+      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, ...(sendId ? { send_id: sendId } : {}) })
       if (r.status === 409) {
         const body: unknown = await r.json().catch(() => null)
         const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined

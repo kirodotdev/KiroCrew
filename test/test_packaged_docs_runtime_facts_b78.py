@@ -62,6 +62,7 @@ _DECISIONS_NOT_LABELS = {
     "What a mid-turn message does.",
     "Whether a watching loop should wake its session.",
     "Whether speech was meant for the desktop agent.",
+    "Which step comes next in a short desktop task.",
     "Its default is `2000`, about the last two or three turns.",
     "ceiling",
     'Every level starts empty, which means "leave it alone".',

@@ -60,6 +60,7 @@ from kiro_crew.user_json import wide_bom_reason
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
+    from kiro_crew.dashboard import desktop_run
     from kiro_crew.dashboard.chat_runner import (
         _STARTUP_QUERY_PREWARM_SECS,
         MAX_PROMPT_BYTES,
@@ -1106,7 +1107,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         _turn_context = (
             TurnContext("", "", [])
             if turn._guest_session
-            else take_turn_context(state, slot, transcript_identity=_turn_identity)
+            else take_turn_context(
+                state, slot, transcript_identity=_turn_identity, also=desktop_run.tell(turn)
+            )
         )
         _ctx_prefix = _turn_context.prefix
         _ctx_prefix_without_cards = _turn_context.prefix_without_cards

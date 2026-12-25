@@ -1104,6 +1104,11 @@ class LaunchIdentity:
         )
 
 
+#: The elements that a press turns on or off.
+TOGGLE_ROLES: frozenset[str] = frozenset({"AXCheckBox", "AXRadioButton"})
+TOGGLE_SUBROLES: frozenset[str] = frozenset({"AXSwitch", "AXToggle"})
+
+
 @dataclass(frozen=True)
 class ElementRec:
     """One node of a rendered accessibility tree, addressed by ``index``.
@@ -1140,6 +1145,9 @@ class ElementRec:
     #: True when this record is the app's focused element (``AXFocusedUIElement``).
     #: At most one record per snapshot carries it.
     focused: bool = False
+    #: macOS: whether a switch (:attr:`toggles`) is on. ``None`` for every other element, and
+    #: for a switch that did not say or is in between. No tool's text shows it.
+    on: "bool | None" = None
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1
@@ -1151,6 +1159,11 @@ class ElementRec:
         """Compact role for rendering: ``AXButton`` -> ``button``."""
         role = self.role[2:] if self.role.startswith("AX") else self.role
         return role.lower() if role else "?"
+
+    @property
+    def toggles(self) -> bool:
+        """A press turns it on or off, so what a press does depends on how it is now."""
+        return self.role in TOGGLE_ROLES or self.subrole in TOGGLE_SUBROLES
 
 
 @dataclass(frozen=True)

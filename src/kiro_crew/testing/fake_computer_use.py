@@ -188,6 +188,7 @@ class FakeNode:
     frame: "tuple[float, float, float, float] | None" = None
     traits: tuple[str, ...] = ()
     focused: bool = False
+    on: "bool | None" = None
 
     @property
     def secure(self) -> bool:
@@ -830,6 +831,7 @@ def _walk(
                 frame=None if node.secure else node.frame,
                 traits=node.visible_traits,
                 focused=node.focused,
+                on=node.on,
             )
         )
         for child in reversed(node.children):

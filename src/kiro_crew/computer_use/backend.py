@@ -814,6 +814,8 @@ def run_launch(
     *window_timeout* and *window_poll_interval* bound the post-spawn window wait; they
     default to the production values and exist so tests can shrink the no-window wait.
     """
+    from kiro_crew.computer_use import structured
+
     try:
         target, name = resolve(query)
     except AmbiguousLaunchTarget as exc:
@@ -879,6 +881,7 @@ def run_launch(
         if refusal:
             return DriverResult(ok=False, text=refusal)
 
+    structured.gate()
     try:
         spawn(target)
     except OSError as exc:

@@ -236,7 +236,7 @@ describe('each sentence says what the gate does (test_decisions_gate_table.py wr
       'egress', 'egress_local', 'egress_others', 'tool_args', 'tool_args_desc', 'compaction', 'compaction_desc', 'memory_text', 'memory_text_desc', 'history_desc', 'history_desc_summary',
       'history_pointer', 'what_skills_select', 'what_message_steer', 'provider_jev_detail', 'provider_sagemaker_detail',
       'nudge_evidence', 'nudge_evidence_desc', 'nudge_evidence_desc_small', 'nudge_evidence_hint', 'judge_provider_auto_desc',
-      'browser', 'browser_desc', 'browser_desc_fast', 'browser_desc_limits', 'browser_images', 'browser_images_desc', 'desktop_text', 'desktop_text_desc', 'text_keys', 'text_limits',
+      'browser', 'browser_desc', 'browser_desc_fast', 'browser_desc_limits', 'browser_images', 'browser_images_desc', 'desktop_text', 'desktop_text_desc', 'desktop_app_text', 'desktop_app_text_desc', 'desktop_app_text_hint', 'text_keys', 'text_limits',
     ],
     'held to the table by SAYS above': ['egress_start_both', 'egress_start_outlines', 'egress_agree_both', 'egress_agree_outlines', 'egress_on_both', 'egress_on_outlines', 'egress_on_no_images'],
     'held to the table by the rule above': ['judge_lane_note', 'judge_lane_note_auto_on', 'judge_lane_note_every_loop', 'nudge_evidence_own_small', 'endpoint_moved', 'provider_none_detail', 'point_refused', 'points_refused'],

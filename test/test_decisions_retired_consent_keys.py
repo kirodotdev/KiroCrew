@@ -379,7 +379,14 @@ class TestTheReasonStaysUntilTheOwnerAnswers:
         readers = [name for name in dir(consent) if name.startswith("consented_")]
         _write(keystone)
         plain = {name: getattr(consent, name)() for name in readers}
-        every = ["memory_text", "nudge_evidence", "tool_args", "compaction", "desktop_text"]
+        every = [
+            "memory_text",
+            "nudge_evidence",
+            "tool_args",
+            "compaction",
+            "desktop_text",
+            "desktop_app_text",
+        ]
         for marker in (every, True, {"memory_text": True}, "memory_text"):
             _write(keystone, lapsed_scopes=marker)
             assert {name: getattr(consent, name)() for name in readers} == plain

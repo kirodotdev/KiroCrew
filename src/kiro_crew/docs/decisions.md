@@ -1,6 +1,6 @@
 # Decisions
 
-The decision model can answer six questions about a sampled conversation or what the desktop agent heard, and each one has to be switched on separately.
+The decision model can answer seven questions about a sampled conversation or what the desktop agent heard, and each one has to be switched on separately.
 
 **Which skill to load.** The decision model receives a short message excerpt and a menu of eligible skill names and descriptions. Its valid answer changes the selected skill; a timeout or failed request keeps the normal trigger-matching result.
 
@@ -14,7 +14,9 @@ The decision model can answer six questions about a sampled conversation or what
 
 **Whether speech was meant for the desktop agent.** While the Mac's desktop agent listens hands-free, it takes some speech by itself: speech that starts with its name, and speech that starts within 8 seconds after you said only its name or after a reply of its that ended on a question has played to its end. The decision model judges the rest: a request for the agent, a remark for it, or neither. A timeout, a failed request or an unsure answer means neither. See [Telling whether speech was meant for the desktop agent](#telling-whether-speech-was-meant-for-the-desktop-agent) below.
 
-All six are off by default. Turning on the Decisions switch does not start any of them: skill selection also needs `skills.max_triggered` above zero, model routing also needs a session that is not pinned to a model, mid-turn handling also needs you to pick **Auto (decision model)** on the send button, and memory narrowing also needs its own switch under the Decisions switch. The wake judge runs only on a loop that names its own wake brief, or on every screened loop once its own switch under the Decisions switch is on. The desktop agent's check also needs its own switch and a hands-free session you started.
+**Which step comes next in a short desktop task.** When you ask the Mac's desktop agent for a short task in one app, the decision model picks each step, so it is done in seconds. A slow model, a failed request or an unsure answer leaves the task to the agent, or stops it before a step that may be hard to undo. See [Doing short desktop tasks fast](#doing-short-desktop-tasks-fast) below.
+
+All seven are off by default. Turning on the Decisions switch does not start any of them: skill selection also needs `skills.max_triggered` above zero, model routing also needs a session that is not pinned to a model, mid-turn handling also needs you to pick **Auto (decision model)** on the send button, and memory narrowing also needs its own switch under the Decisions switch. The wake judge runs only on a loop that names its own wake brief, or on every screened loop once its own switch under the Decisions switch is on. The desktop agent's check also needs its own switch and a hands-free session you started, and its short tasks need a switch of their own.
 
 ## What changes
 
@@ -348,6 +350,16 @@ The desktop agent on a Mac can listen hands-free ([Computer Use](computer-use.md
 This needs **Also send what Kiro Crew hears on the desktop so the decision model can tell whether it was meant for it**, in the **Voice: speech meant for Kiro Crew** panel on the Decisions card. The switch records the `desktop_text` scope in `decisions_consent.json`. Absent means no, and granting any other scope does not grant this one. Without it, only the speech it takes without asking is taken. With it, the decision model receives what was heard, the agent's last line, whether it spoke in the last 8 seconds and the name of the app in front, each cut to the Computer Use text limit. What was heard can be people talking to each other.
 
 Only a decision model fast enough to answer within half a second is asked, and the agent waits half a second at most; with a slower one the Decisions card shows **Model too slow** for it. An act needs more certainty than a reply. A slow model, a timeout, a failed request or an unsure answer means none. Speech judged none is not kept, logged or sent to the chat: the decisions log keeps the answer only. Before this check, what it hears goes only to the speech recognizer: the panel finds the end of each utterance from the pause alone and does not run AI Cleanup on it. The ghost pulses once, and for 8 seconds a click on it, or on **Send “your words”** beside it, sends what you just said.
+
+## Doing short desktop tasks fast
+
+This needs **Also send the text of the app window so the decision model can do short desktop tasks fast. It acts without asking at each step, and stops before send, buy, delete or sign-in**, in the **Desktop: short tasks done fast** panel on the Decisions card. The switch records the `desktop_app_text` scope in `decisions_consent.json`. Absent means no, and the switch for what the desktop agent hears does not grant it.
+
+With it, the decision model gets the request you sent from the desktop agent's panel, the name of the app and the text of the window it works in, such as an open note. It gets no screenshot. It picks from the window's own buttons and fields, and says whether a step can be undone. It never writes text: what is typed is always a piece of your request. [Computer Use](computer-use.md), "The desktop agent", says what a fast task never does.
+
+A request to send, buy, delete or sign in goes to the agent as usual. If such a step comes up during a fast task, the task stops there and leaves it to you.
+
+Only a decision model that answers within half a second is asked; with a slower one the card shows **Model too slow**. When the model refuses its key, has none or has used up its quota, its rows on the card say so and what to do, and the agent does the task meanwhile. The hosted model is fast enough. Laya on this machine declares enough speed to be asked, but in our tests it was not sure enough to start a task, so the agent did each one, up to half a second later. The decisions log keeps which option was picked, by a short key, and none of the text.
 
 ## Basic logs
 
