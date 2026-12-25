@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import textwrap
@@ -435,7 +436,9 @@ def test_the_bootstrap_python_is_one_that_can_make_a_venv(tmp_path, monkeypatch)
     good = tmp_path / "b" / "python3"
     for path, guard in ((bad, 'case "$2" in *ensurepip*) exit 1;; esac\n'), (good, "")):
         path.parent.mkdir(parents=True)
-        path.write_text(f'#!/bin/sh\n{guard}exec "{real}" "$@"\n', encoding="utf-8")
+        path.write_text(
+            "#!/bin/sh\n" + guard + "exec " + shlex.quote(real) + ' "$@"\n', encoding="utf-8"
+        )
         path.chmod(0o755)
     monkeypatch.setattr(job_mod, "ROOT", str(tmp_path / "root"))
     monkeypatch.setattr(job_mod, "installed_kirocrew", lambda: "")

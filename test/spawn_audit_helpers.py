@@ -760,6 +760,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # The same program starting ITSELF (`sys.executable` and its own file, with a verb
         # and arguments it checked) as a detached job on a host not booted with systemd.
         "cloud/host_pod_job.py::launch",
+        # The same program reading one process's start time and state with the host's own
+        # `ps` (a fixed path from `_PS_PATHS`, a pid it parsed as an int, no shell).
+        "cloud/host_pod_job.py::_ps_start",
         # The same program reading this user's Linger property (fixed argv) once, before
         # its own env exists, to pick its runner on a host where it runs no sudo.
         "cloud/host_pod_job_env.py::linger_now",

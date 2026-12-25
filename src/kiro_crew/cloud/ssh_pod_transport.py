@@ -140,7 +140,7 @@ def _port_args(number: int) -> list[str]:
 
 
 _PIN_HOST = re.compile(r"[A-Za-z0-9._:-]{1,253}")
-_PIN_USER = re.compile(r"[A-Za-z0-9._@\\$-]{1,128}")
+_PIN_USER = re.compile(r"[A-Za-z0-9._@-]{1,128}")
 
 
 def pin(hostname: Any, user: Any) -> tuple[str, str]:
