@@ -74,6 +74,7 @@ DESKTOP_SLOTS = (DESK, DESK_B)
 PARENTS: dict[str, "str | None"] = {CHILD: DESK, CHILD_B: DESK_B, LOST: None}
 FILES = {"app": "Fake Files"}
 DRAW = {"app": "Fake Draw"}
+LOGIN = {"app": "Fake Login"}
 
 
 class Clock:
@@ -166,9 +167,10 @@ def _get_state(key: str) -> str:
 # ── the tool surface ──
 
 
-def test_the_tool_list_is_still_the_eleven_tools() -> None:
+def test_the_tool_list_is_still_the_twelve_tools() -> None:
     assert [tool["name"] for tool in mcp_computer._tool_definitions()] == [
         "computer_list_apps",
+        "computer_list_windows",
         "computer_launch_app",
         "computer_get_state",
         "computer_click",
@@ -350,6 +352,45 @@ def test_a_desktop_sessions_click_names_the_target_for_the_takeover_poll(fake, h
     assert (run.target_app, run.target_pid) == ("Fake Files", 4101)
 
 
+def test_a_desktop_sessions_window_listing_leaves_the_takeover_poll_where_it_is(fake, held) -> None:
+    """Listing another app's windows acts on nothing, so it does not name that app as
+    the run's target: the takeover poll stays on the app the run last acted on, and
+    the person taking that app back still pauses the run."""
+    _get_state(DESK)
+    held.start_run(DESK)
+    tools.dispatch_tool(
+        "computer_click", {**FILES, "element_index": 4}, session_key=DESK, attested=True
+    )
+    text = tools.dispatch_tool("computer_list_windows", LOGIN, session_key=DESK, attested=True)
+    assert "window_id 8802" in text, text
+    run = held.snapshot()
+    assert (run.target_app, run.target_pid) == ("Fake Files", 4101)
+
+
+@pytest.mark.parametrize(
+    "move, refusal",
+    [("stop", REFUSAL_STOPPED), ("pause", REFUSAL_PAUSED), ("turn_ended", REFUSAL_NOT_RUNNING)],
+)
+def test_a_held_run_refuses_the_desktop_sessions_window_listing_as_it_refuses_a_click(
+    fake, held, move: str, refusal: str
+) -> None:
+    """``computer_list_windows`` reads, but it is in ``MUTATING_TOOLS``, so the hold
+    refuses it in a stopped, paused or ended run as it refuses a click, before the
+    driver lists anything; another session still lists."""
+    _get_state(DESK)
+    held.start_run(DESK)
+    if move == "turn_ended":
+        held.turn_ended(DESK)
+    else:
+        getattr(held, move)()
+    text = tools.dispatch_tool("computer_list_windows", LOGIN, session_key=DESK, attested=True)
+    assert refusal in text, text
+    assert _calls(fake, "list_windows") == []
+    assert "window_id 8802" in tools.dispatch_tool(
+        "computer_list_windows", LOGIN, session_key=OTHER, attested=True
+    )
+
+
 def test_the_person_moving_the_mouse_refuses_only_a_pointer_moving_click(
     fake, held, idle: Idle
 ) -> None:
@@ -449,6 +490,8 @@ def test_a_desktop_launch_names_the_launched_app_for_the_takeover_poll(
         ("computer_launch_app", FILES, DESK, True),
         ("computer_click", {**FILES, "element_index": 4}, DESK, True),
         ("computer_get_state", FILES, DESK, False),
+        # Held like a verb, but it changes nothing on the screen.
+        ("computer_list_windows", FILES, DESK, False),
         ("computer_launch_app", DRAW, OTHER, False),
     ],
 )

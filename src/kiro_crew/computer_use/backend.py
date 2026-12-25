@@ -87,6 +87,12 @@ logger = logging.getLogger(__name__)
 WINDOWS_REASON = "the Windows UI Automation driver could not be loaded on this host"
 UNKNOWN_PLATFORM_REASON = "this operating system has no computer-use driver"
 DRIVER_IMPORT_REASON = "the native computer-use driver could not be loaded ({detail})"
+#: The refusal of a driver that does not enumerate an app's windows yet. Named
+#: after the tool, unlike ``REFUSAL_UNSUPPORTED``: computer use itself works there.
+LIST_WINDOWS_UNSUPPORTED = (
+    "computer_list_windows is not supported on this platform ({platform}) yet; "
+    "computer_get_state still reads the app's window"
+)
 
 
 class ComputerUseBackend(abc.ABC):
@@ -168,6 +174,19 @@ class ComputerUseBackend(abc.ABC):
         search: a ``pgrep``-style match returns short-lived helper processes
         whose accessibility trees are empty.
         """
+
+    def list_windows(self, app: AppRef) -> DriverResult:
+        """The on-screen windows of *app*, in ``DriverResult.windows``.
+
+        Front to back where the driver reads the stacking order.
+
+        The default refuses with :data:`LIST_WINDOWS_UNSUPPORTED`, so a driver that
+        does not enumerate windows yet refuses by inheritance, as :meth:`live_frame`
+        does for a driver that does not stream.
+        """
+        return DriverResult(
+            ok=False, text=LIST_WINDOWS_UNSUPPORTED.format(platform=self.platform_id)
+        )
 
     @abc.abstractmethod
     def launch_app(
@@ -594,6 +613,9 @@ class UnsupportedBackend(ComputerUseBackend):
         return self._refuse()
 
     def resolve_app(self, query: str) -> DriverResult:
+        return self._refuse()
+
+    def list_windows(self, app: AppRef) -> DriverResult:
         return self._refuse()
 
     def launch_app(
@@ -1139,3 +1161,22 @@ def platform_id_for_current_os() -> str:
     if platform_compat.IS_LINUX:
         return PLATFORM_LINUX
     return PLATFORM_UNSUPPORTED
+
+
+#: The platforms whose driver, the one :func:`select_default_backend` builds there,
+#: overrides ``list_windows``, so ``computer_list_windows`` answers there instead of
+#: refusing. Read without building a driver, like :func:`platform_could_be_supported`,
+#: because the computer MCP server lists its tools before any call and runs no driver
+#: of its own.
+#: ``test_the_window_listing_platforms_are_the_ones_whose_driver_overrides_list_windows``
+#: pins it to the driver classes.
+WINDOW_LISTING_PLATFORMS: frozenset[str] = frozenset({PLATFORM_MACOS})
+
+
+def driver_lists_windows() -> bool:
+    """Whether the driver for this OS lists an app's windows.
+
+    A driver that failed to load still refuses the call in band, so this decides only
+    what the model is offered.
+    """
+    return platform_id_for_current_os() in WINDOW_LISTING_PLATFORMS
