@@ -339,10 +339,9 @@ def _validate_private_profile_update(
     state: DashboardState, store: str, filename: str, content: str
 ) -> None:
     """Validate the candidate anchors before either profile file is replaced."""
-    from datetime import datetime
-
     from kiro_crew.config.loader import resolve_agent_bindings
     from kiro_crew.member_essential_context import ESSENTIAL_MAX_CHARS, MemberEssentialContextError
+    from kiro_crew.memory import memory_now
     from kiro_crew.memory_provider.contract import MAX_DOCUMENT_TEXT
 
     # A profile file is also a memory-provider document, so it must fit both
@@ -357,7 +356,7 @@ def _validate_private_profile_update(
     if builder is None:
         raise MemberEssentialContextError("The member context cannot be validated right now")
     if filename == "projects.md":
-        content = normalize_projects_document(content, today=datetime.now().strftime("%Y-%m-%d"))
+        content = normalize_projects_document(content, today=memory_now().strftime("%Y-%m-%d"))
     cfg = KiroCrewConfig.load()
     record = cfg.memory_stores.get(store)
     if record is None:
@@ -576,9 +575,9 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                     return _memory_document_undecodable_response("projects.md")
                 except (UnknownMemoryStore, OSError) as exc:
                     return _store_unavailable_response(store, exc)
-                from datetime import datetime
+                from kiro_crew.memory import memory_now
 
-                today = datetime.now().strftime("%Y-%m-%d")
+                today = memory_now().strftime("%Y-%m-%d")
                 overflow = projects_cap_overflow(normalize_projects_document(content, today=today))
                 if overflow:
                     # Saved whole, but session startup injects only the head: say so.
