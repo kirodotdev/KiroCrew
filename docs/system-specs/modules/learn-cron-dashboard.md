@@ -4991,6 +4991,21 @@ chunk-entry leak: without it, `_flush_segment`'s trailing-run walk stops at the
 mid-run steer user message and the pre-steer `chunk` entries stay in
 `slot.messages` for the life of the process.
 
+**Backend — segment cut where the turn takes the steer in.** The model can go on
+with the old answer after the first cut, so that text and the answer to the steer
+would share one segment. When the backend's echo settles a pending steer,
+`_on_steer_consumed` sets `turn._steer_break_owed`, and the next text chunk
+(`_on_text_chunk`) first cuts the open segment with `_notice_segment_cut`, so the
+answer is a row of its own and a credential split across the steer is still
+redacted whole. A backend control notice, or text held after a quiet end and
+replayed at the echo, leaves the cut owed. An open construct (a code fence, a
+widget) is not cut. Old text still in the alternation-placeholder hold is replayed
+before the cut; while the new text continues the placeholder, the hold goes on and
+the cut stays owed. `_steer_break_owed` counts the held chunks from before the
+steer, so the replay (`_settle_echo_hold`) keeps the later ones with the answer.
+The cut waits for the next text because the echo can arrive before the steer's row
+is written.
+
 **Backend — segment cut before a stuck-turn notice.** The turn also publishes
 `slot._notice_segment_cut` (`turn_reply_seams._notice_segment_cut`, same
 lifecycle). The stuck-turn notice (`session_events._on_stuck_turn`) calls it
@@ -7951,7 +7966,7 @@ polled by this watchdog.
 | `nav/navRow.tsx` | `NavItem`, one rail row, and `NavBadge`, its badge slot with the activity, run-state and count indicators |
 | `routes.tsx` | `lazyPage` (on `components/lazyRetry.tsx`) and the query-keeping redirect elements the route table mounts |
 | `boot/terminalRestore.ts` | The two looks at the terminal sessions that rule on the restored docked and side-panel terminal tabs; the ruling stays with `useBottomTerminal` and `usePanelTabs` |
-| `boot/firstRun.tsx` | The first-run chapters (Import setup, Privacy, the Customize tour) in `OnboardingShellHost`. They write owner-only state, so `shell/appShell.tsx` opens none of them until `/api/auth/me` says this tab is the owner (`useViewerIsNotOwner().owner`): a relay teammate's tab, an unanswered check and a failed one keep every chapter shut, and a failed check while first run is still owed shows a notice with Try again (`ownerCheckFailed`, `retryOwnerCheck`). In the look-preview frame (`utils/lookPreview.ts`: the scaled dashboard the Customize tour's "Pick your look" step embeds at `/chat?look-preview=1`) `App.tsx` mounts none of these hosts -- one block covering every self-opening launch surface, pinned by `test/App.lookPreviewFrame.test.tsx` -- so nothing ever shows over the dashboard inside its own preview |
+| `boot/firstRun.tsx` | The first-run chapters (Import setup, Privacy, the Customize tour) in `OnboardingShellHost`. They write owner-only state, so `shell/appShell.tsx` opens none of them until `/api/auth/me` says this tab is the owner (`useViewerIsNotOwner().owner`): a relay teammate's tab, an unanswered check and a failed one keep every chapter shut, and a failed check while first run is still owed shows a notice with Try again (`ownerCheckFailed`, `retryHeld`), as does a failed boot read while an `/onboarding` replay waits on it (`bootReadFailed`). In the look-preview frame (`utils/lookPreview.ts`: the scaled dashboard the Customize tour's "Pick your look" step embeds at `/chat?look-preview=1`) `App.tsx` mounts none of these hosts -- one block covering every self-opening launch surface, pinned by `test/App.lookPreviewFrame.test.tsx` -- so nothing ever shows over the dashboard inside its own preview |
 | `nav/navItems.ts`, `nav/navTip.ts`, `nav/appRail.tsx`, `nav/railBadges.ts`, `nav/routeActive.ts`, `nav/railChrome.tsx`, `nav/adaptiveMobileRail.tsx` | The rail (`adaptiveMobileRail` folds the secondary tiles into the Apps scroller on a short phone rail): its static descriptors, the collapsed-row hover label, `advertisedNavItems` and the Apps order (drag reorder, hidden slots), the app, approval, Discover and notification badge maps and the apps' run states (`NavBadge` in `nav/navRow.tsx` adds the registry's own counts and draws every indicator), the lit row, the brand row and community links, and the Bots and Apps section headers' disclosure and fold |
 | `nav/appRailMenu.tsx` | The actions menu on an installed app's rail row, the touch-hold opener, and the notice for a failed registry read |
 | `nav/appRailStatus.ts` | Each installed app's rail status (update version, attention cause, lifecycle) and the menu items it offers |
