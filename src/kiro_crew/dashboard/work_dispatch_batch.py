@@ -1289,6 +1289,9 @@ async def restart_unstarted(state: Any) -> int:
 #: :func:`carry_on`'s answer for an item no stored batch holds (a one-item dispatch).
 NOT_BATCH = "not a batch item"
 
+#: Why a recovery that waited its turn starts nothing: the setting went off meanwhile.
+AUTO_RESUME_OFF = "automatic resume is off"
+
 #: The tool gate's answers that stop a seed sent again: an explicit person or Bot rule
 #: (a deny, a hold, or a close-only refusal). "needs a person" does not, because the
 #: item's approval was spent at its start, and its worker's own calls meet the gate.
@@ -1331,7 +1334,8 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
     resumes a bound session, not a new start: the worker's own tool calls meet the
     live PreToolUse gate in the chat's current mode. ``""`` when it carried the item
     on, :data:`NOT_BATCH` for an item no stored batch holds, else why not. Never
-    raises an ``Exception``.
+    raises an ``Exception``. ``work_ledger.auto_resume`` is read again after each wait:
+    turned off meanwhile, nothing is sent.
     """
     from kiro_crew import session_ledger
     from kiro_crew.dashboard import worker_recovery as wr
@@ -1384,9 +1388,13 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
         prefaced = RESEED_PREFACE + seed
         async with STARTS.lane():
             async with STARTS.record_lane():  # appended by one start at a time, as _start_one's
+                if not wr.auto_resume_on():  # read again: turned off while this waited its turn
+                    return AUTO_RESUME_OFF
                 noted = await asyncio.to_thread(fabric.batch_note_start, conductor_key, item_id)
             if not noted:
                 return "its start could not be recorded on the board"
+            if not wr.auto_resume_on():
+                return AUTO_RESUME_OFF
             try:
                 message = prefaced if len(prefaced) <= MAX_SEND_MESSAGE_CHARS else seed
                 outside = stored[0].get(OUTSIDE_FIELD)

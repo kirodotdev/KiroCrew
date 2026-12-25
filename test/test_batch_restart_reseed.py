@@ -226,6 +226,23 @@ def test_auto_resume_off_files_todays_exact_report(monkeypatch) -> None:
     assert boot.sends == [] and boot.restored == [] and _starts(item_id) == 1
 
 
+@pytest.mark.parametrize("reads, starts", [(2, 1), (3, 2)], ids=["before-record", "before-send"])
+def test_auto_resume_turned_off_while_a_reseed_waits_sends_nothing(
+    monkeypatch, reads, starts
+) -> None:
+    """The sweep read the setting on; it is off at the *reads*-th reading, after a wait."""
+    gateway = _Gateway(monkeypatch)
+    item_id = _kill_at_the_seed(monkeypatch, gateway)
+    _next_boot(monkeypatch, gateway, worker_back=True)
+    boot = _Boot(monkeypatch, gateway)
+    answers = [True] * (reads - 1)
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: bool(answers) and answers.pop())
+    assert _boot(gateway) == 1
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.status == "blocked" and batch.AUTO_RESUME_OFF in item.summary
+    assert boot.sends == [] and _starts(item_id) == starts
+
+
 def test_a_one_item_dispatch_orphan_keeps_todays_exact_report(monkeypatch) -> None:
     """No stored batch holds the item (a one-item ``work_dispatch``): no seed to send."""
     gateway = _Gateway(monkeypatch)
