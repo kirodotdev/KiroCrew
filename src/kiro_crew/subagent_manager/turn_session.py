@@ -43,6 +43,8 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.tool_permission import Evidence, Hit, ParentPolicyAuto
 
+from .pid_record import pid_incarnation
+
 if TYPE_CHECKING:
     from ..subagent import SubagentInfo
     from .run import RunEventCoordinator
@@ -1096,7 +1098,11 @@ async def persist_spawn_records(
             # may start now (``_note_startup_progress``).
             self._manager._note_startup_progress(info)
             await self._manager._write_state_off_loop(
-                info, "PID record", pid=pid, pid_recorded_at=_sa.time.time()
+                info,
+                "PID record",
+                pid=pid,
+                pid_recorded_at=_sa.time.time(),
+                pid_incarnation=pid_incarnation(pid),
             )
     except Exception:
         _sa.logger.debug("Failed to record PID for %s", info.id, exc_info=True)
