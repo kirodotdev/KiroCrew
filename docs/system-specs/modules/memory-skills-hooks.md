@@ -9695,6 +9695,19 @@ needs the body most — one matching no metadata — would be the one that reads
 `SKILL.md` present, at a cost following total body bytes rather than the number of
 matches. Global metadata is persisted beside body terms with the same file identity
 fingerprint; a new loader can reuse both without reading unchanged skill files.
+A skill folder whose name is not valid UTF-8 reaches Python as a lone surrogate that
+SQLite cannot bind: `store_metadata` then rolls the whole write back and returns
+`False` (the listing marks every row it was storing in that call unindexed), and `sync` defers a
+row whose id or fingerprint cannot be bound (a mapped row's fingerprint ends with its
+resolved root, which can be such a path) so the caller reads the body directly; neither
+raises, and every other skill is listed and searched.
+Text that enters the prompt or a log shows such a name escaped (`caf\udce9`), never raw: the
+startup context (pinned heading, discovery pointer, summary and legacy lines), the
+trigger-time pointer, body heading and log line, and the unreadable-skill warnings, since a raw surrogate cannot be encoded for the model or shipped
+by a UTF-8 handler. The raw key stays the lookup key, and a required (`always: true`) skill
+in such a folder is still injected. An external mapping hashes such a path with
+`surrogatepass` for its `mapped/<digest>/` key, so one bad folder does not abort the
+mapping's other skills.
 Metadata rows are keyed by path and a listing only adds them, so after a catalog
 build has stored and published its list, the metadata prune drops the rows (and
 their `skill_meta_term` rows) whose `SKILL.md` is missing. The build releases its

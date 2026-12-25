@@ -157,16 +157,19 @@ def _index_row(skill: dict, description: str) -> str:
     nothing to the model, so its row keeps the name.
     """
     key, name = str(skill["key"]), str(skill["name"])
+    shown_key, shown_name = _listing.escape_surrogates(key), _listing.escape_surrogates(name)
     if _is_package_key(key):
-        label = f"**{name}**"
+        label = f"**{shown_name}**"
     else:
-        label = f"**{key}**" + ("" if name in (key, PurePosixPath(key).name) else f" ({name})")
+        label = f"**{shown_key}**" + (
+            "" if name in (key, PurePosixPath(key).name) else f" ({shown_name})"
+        )
     # A checkout's path is never offered: a direct read would skip the trust gate.
     # Spelled as a read: a bare argument is a search, which can miss the skill it names.
     load = (
         f"skill_search(action='read', key={key!r})"
         if skill.get("confine_root")
-        else f"`{skill['path']}`"
+        else f"`{_listing.escape_surrogates(skill['path'])}`"
     )
     return f"- {label}: {description} -> {load}"
 
@@ -186,7 +189,7 @@ def _family_line(skills: list[dict]) -> str:
     text = ", ".join(f"{label} ({count})" for label, count in shown)
     if rest:
         text += f", +{len(rest)} more"
-    return text
+    return _listing.escape_surrogates(text)
 
 
 def split_triggered(
@@ -298,8 +301,13 @@ def trigger_hint(
         meta = loader._readable_frontmatter(skill_file, within=within)
         if meta is None:
             continue
-        desc = loader._short_desc(meta.get("description", "") or name, suffix="…")
-        lines.append(f"- **{meta.get('name', name)}**: {desc} → `{skill_file}`")
+        desc = loader._short_desc(
+            meta.get("description", "") or _listing.escape_surrogates(name), suffix="…"
+        )
+        lines.append(
+            f"- **{_listing.escape_surrogates(meta.get('name', name))}**: {desc} → "
+            f"`{_listing.escape_surrogates(skill_file)}`"
+        )
     if not lines:
         return ""
     return (
@@ -421,7 +429,7 @@ def get_context(
                 "or their bodies and verify the file before retrying."
             )
         stripped = loader.strip_frontmatter(content)
-        rendered = f"### Skill: {s['key']}\n\n{stripped}"
+        rendered = f"### Skill: {_listing.escape_surrogates(s['key'])}\n\n{stripped}"
         pinned_spent += len(rendered.encode("utf-8")) + 8
         if pinned_spent + 64 > sk.PINNED_SKILL_BODIES_CAP:
             raise sk.SkillContextCapacityError(
@@ -511,7 +519,10 @@ def get_context(
         for skill in loader._user_first(sorted(by_key, key=loader._rank_key, reverse=True))[
             : sk._INDEX_HEAD_SLOTS
         ]:
-            line = f"- {skill['key']}: {loader._short_desc(skill['description'])[:100]}\n"
+            line = (
+                f"- {_listing.escape_surrogates(skill['key'])}: "
+                f"{loader._short_desc(skill['description'])[:100]}\n"
+            )
             if len(wrap([pointer + line])) <= optional_budget:
                 pointer += line
                 named.add(str(skill["key"]))
@@ -695,7 +706,7 @@ def _legacy_context(
         content = loader.load_skill(name, project_dir)
         if content:
             stripped = loader.strip_frontmatter(content)
-            parts.append(f"### Skill: {name}\n\n{stripped}")
+            parts.append(f"### Skill: {_listing.escape_surrogates(name)}\n\n{stripped}")
     loader._append_project_skill_bodies(parts, project_skills, project_dir, project_body_budget)
     # Summary for on-demand skills
     on_demand = [s for s in all_skills if s["name"] not in always and not s.get("confine_root")]
@@ -710,7 +721,8 @@ def _legacy_context(
         ]
         for s in on_demand:
             summary_lines.append(
-                f"- **{s['name']}**: {loader._short_desc(s['description'])} → `{s['path']}`"
+                f"- **{_listing.escape_surrogates(s['name'])}**: {loader._short_desc(s['description'])} → "
+                f"`{_listing.escape_surrogates(s['path'])}`"
             )
         parts.append("\n".join(summary_lines))
     return "[Skills:]\n" + "\n\n---\n\n".join(parts) + "\n[End of skills]\n\n"
@@ -746,7 +758,7 @@ def _append_project_skill_bodies(
 
     for skill in project_skills:
         key = str(skill["key"])
-        prefix = f"### Skill: {key}\n\n"
+        prefix = f"### Skill: {_listing.escape_surrogates(key)}\n\n"
         next_separator = separator_size if parts else 0
         max_bytes: int | None = None
         if budget is not None:

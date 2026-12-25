@@ -31,9 +31,23 @@ logger = logging.getLogger("kiro_crew.skills")
 # fingerprint, problem): an unchanged bad file does not repeat, and a re-saved
 # one -- a new mtime -- earns a fresh line, so the operator who fixes it wrongly
 # twice hears about it twice. Same shape as the HTML-page refusal's bound.
+def escape_surrogates(text: object) -> str:
+    """*text* with any lone surrogate (a non-UTF-8 folder name) shown escaped.
+
+    A log record or prompt that holds a raw surrogate cannot be encoded by a
+    UTF-8 handler or sent to the model. The raw key stays the lookup key; only
+    what is rendered changes.
+    """
+    return str(text).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 @functools.lru_cache(maxsize=256)
 def _warn_unreadable_skill(path: str, fingerprint: str, problem: str) -> None:
-    logger.warning("Skipping skill whose SKILL.md could not be read: %s (%s)", path, problem)
+    logger.warning(
+        "Skipping skill whose SKILL.md could not be read: %s (%s)",
+        escape_surrogates(path),
+        escape_surrogates(problem),
+    )
 
 
 # ``inclusion: always`` is the steering key: a skill that carries it instead of
@@ -43,7 +57,7 @@ def _warn_inclusion_ignored(path: str, fingerprint: str) -> None:
     logger.warning(
         "Skill %s sets inclusion: always, which only steering files read; "
         "add always: true to inject it into every session",
-        path,
+        escape_surrogates(path),
     )
 
 
@@ -382,7 +396,7 @@ def list_skills(
                 "mapping_root": mapping_root,
                 "key": name,
                 "name": meta.get("name", name),
-                "description": meta.get("description", name),
+                "description": meta.get("description", escape_surrogates(name)),
                 "path": str(skill_file),
                 "dir": str(skill_file.parent),
                 "always": always,
