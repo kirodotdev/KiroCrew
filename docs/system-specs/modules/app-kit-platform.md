@@ -6255,18 +6255,30 @@ provider reads that hold itself (`keptAppReloadHold.ts`), a routed page and a ch
 side-panel tab alike; `appHostRenderSites.test.ts` lists each render site. A hidden kept host is released
 instead of reloading. The automatic updater's idle check runs on the gateway and
 cannot see a kept page, so its frame carries `unattended: true`, and for that frame
-neither step runs: a mounted host on screen neither reloads nor shows the notice,
-and a hidden kept host is not released. The page keeps the module it loaded until
-it is released or the window reloads, because a reload nobody asked for would end
-what the page is doing. A document that
+neither step runs: a mounted host on screen neither reloads nor replaces the app
+with the notice, and a hidden kept host is not released. The page keeps the module
+it loaded until it is released or the window reloads, because a reload nobody asked
+for would end what the page is doing. Instead the host shows a dismissible warning
+`StatusNotice` above the running app, with the existing `app_updated_reload_to_open`
+text ("This app was updated. Reload the page to open the new version.") and a
+Reload page button; it never reloads by itself. A hidden kept host runs with
+`suppressReload` and does not hear the frame, so when it is on screen again it reads
+`appBundleReplacementCount` and shows the same warning; a startup mount never leaves
+`suppressReload` and shows nothing
+([2026-12-09 decision](../../decisions/2026-12-09-an-app-page-open-during-an-automatic-update-shows-an-updated-warning.md)).
+A desktop window (a host with `onFailure`) keeps running and shows nothing either: an
+overlay is click-through outside the hit regions its app reports, so the notice's
+buttons could not be clicked there.
+A document that
 imported the app's bundle earlier and hears the announcement while no host shows
 the app records it, and the next host that mounts that app reloads the window
 instead of importing, because the import would return the module the page already
 holds. In the app's place it shows a "reload to open the new version" notice with a
 Reload page button, so a reload that a page's unsaved-changes prompt cancels leaves
-a way to retry rather than an empty host. A host reads that record once per bundle
-it loads, never on a later render, so a host already showing the app keeps showing
-it when the user cancels the reload its own handler started. A view that says the
+a way to retry rather than an empty host. A host reads that record, and
+picks the entry it imports, once per mount or retry, never on a later render, so a
+host already showing the app keeps showing it when the user cancels the reload its own
+handler started, or when an updated app record names another entry. A view that says the
 app is not installed (`AppPage` after a 404, `BuiltinAppRoute`'s released state) has
 no host to reload, so it listens too, through `useAppInstalledElsewhere`: an
 announcement naming its app fires `mc:apps-changed`, so the shell re-reads the
@@ -18633,7 +18645,24 @@ folder. Four more `hostData` entries give it: `export.snapshot` is `snapshot()`,
 snapshot `kirocrew snapshot` builds with every default component but `app-data`, then always redacted by the snapshot format's own egress
 pass (`snapshot.redacted_bundle_copy`: credentials and exfiltration URLs through the
 tool-output redactor's shared pair and then the active credential policy (`snapshot_redact.for_app_policy`,
-`apps.app_redaction.redacted_for_app`), the signing key and salt dropped, and a file that cannot
+`apps.app_redaction.redacted_for_app`), the signing key and salt dropped. A file that cannot
+be shown clean, such as a picture, is left out of this copy and never sent unchecked: the
+answer counts the paths in `leftOut` (a folder that could not be read is one, for everything
+in it) and lists the first 200 in `leftOutNames` (an app's backup runs
+with nobody there to choose, and one picture would stop it for good, where the upload path
+refuses). A file past the pass's read limit is left out the same way,
+and so is one that the snapshot's build could not read (`lost_in_staging`). The archive's manifest names
+every one (`left_out_names`), and the copy is refused when it cannot. When the copy
+is left with no file of the memory component, the manifest does not declare `memory`, so a restore
+brings the rest; a Replace still stops when it would clear memory of this home
+(`without_memory`). A Replace from it would
+remove the live file at such a path and put nothing there, so it is refused before anything
+moves while the home still has one in a folder it replaces (`snapshot_left_out.why_not_replace`),
+with the `-wal` and `-journal` beside it, naming the first 12 (not a file that this Replace leaves alone or puts back); on a new computer there is none and it runs as from any bundle. A dry run gives the same answer. The dashboard's import takes no such copy
+(it is a tar archive). A file manager's own
+file (`.DS_Store`) stops nothing. Merge removes nothing, so it is never refused for this. A file or folder whose path holds
+a credential is not left out: it refuses the whole export as `redaction_failed`, the message giving each path with the credential masked
+(`snapshot_redact.CredentialInPath`). A database the snapshot exists to carry that cannot
 be shown clean refuses the whole export as `redaction_failed`, its message naming the files
 and no remedy: the upload's advice, `--components` and the backup directory's switch, is
 added only on the upload path, `_redacted_upload_copy`), whatever the operator's upload
@@ -19142,7 +19171,8 @@ the running scheduler's crons, the backend start and the new version's
 for its failure note) follow. A local-source app is
 taken down before its copy. After an update it applied, the loop sends the
 `app_reload` frame the Update route sends (§18) with `unattended: true`, so a tab
-leaves a page of the app it has mounted running and loads the new files the next
+leaves a page of the app it has mounted running, with a warning that it was
+updated, and loads the new files the next
 time it mounts the app, and calls `bot_chat_app_tools.after_app_change` as every update route does,
 so a Bot chat whose app tools the new version moved catches up on its next turn.
 Once it holds the lock,

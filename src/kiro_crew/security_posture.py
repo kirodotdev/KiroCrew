@@ -237,6 +237,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # orchestration and reporting names (`_redacted_upload_copy`,
         # `_report_redaction`, `_report_redacted_bundle`).
         "snapshot.py",
+        # Prints what a bundle's manifest says about its redaction
+        # (``_report_redacted_bundle``). It calls no redactor.
+        "snapshot_left_out.py",
         # Defines the shared external-text redactor used by output boundaries and
         # creation guards. It emits nothing itself.
         "external_text.py",

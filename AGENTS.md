@@ -214,8 +214,12 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   without a new decision entry that quotes the owner and links their comment
   ([2026-12-22](docs/decisions/2026-12-22-only-the-owner-adds-an-approval-card.md)).
   A new kind of session or turn follows this table from its first version. A scope check that closes a leak to a caller the
-  decision does not name is allowed. A grant reaching a teammate's turn, a turn a
-  Dashboard card's reply, an app or an untrusted channel sender opened, or an app-bound
+  decision does not name is allowed. A grant reaching a Shared Crew teammate's turn
+  (except that, while Shared Crew roles are off, an admitted Shared Crew teammate's turn
+  in a session counts as the owner's turn; a session is a plain dashboard chat or a
+  conductor chat, never a Bot's chat), by
+  [2026-12-22](docs/decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md),
+  a turn a Dashboard card's reply, an app or an untrusted channel sender opened, or an app-bound
   slot, or skipping hooks, the transport floor or the audit, is still a defect. One
   exception: on a Bot connected to Slack through a channel server, a message its own server proved live, from a sender whose id is
   written in the Bot's `allow_senders`, starts a turn whose tool calls follow the

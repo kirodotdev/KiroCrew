@@ -322,6 +322,14 @@ Two consequences worth knowing before you turn it on:
   The shape is complete and the databases are valid; the fields that authenticate are not.
   Re-enter them after restoring. The restore prints what was redacted, so you are told
   rather than left to discover it.
+- **A backup that an app made can go without some files.** A picture or another file that
+  Kiro Crew cannot check for credentials is not in it. The restore names those files. On a
+  new computer they are missing. On the same computer a Replace stops while one of them is
+  still there, because it would remove it. Close the programs that use them, move all the
+  files it names out of the Kiro Crew home, run the Replace, and put them back. `--mode merge`
+  removes nothing, but it does not bring uploads, artifacts and Bot folders.
+  A file or folder whose name holds a key or another credential stops such a backup. The app
+  shows where it is, with the credential hidden. Rename it, then back up again.
 - **Redaction is pattern-based, so it can over-reach.** A note holding something that
   merely looks like a key can lose that text in the off-host copy. The local archive is
   unaffected, and the per-path replacement counts are printed at upload and again at
