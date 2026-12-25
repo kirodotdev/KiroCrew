@@ -616,16 +616,16 @@ class _JobsStore(_Crons):
     def __init__(self, jobs: list[Any], starts: bool = True, running: bool = True) -> None:
         self.jobs, self.starts, self.running, self.reported = jobs, starts, running, []
 
-    def running_since(self, _job_id: str) -> float | None:
-        return 1.0 if self.running else None
-
     async def list_jobs_async(self, include_disabled: bool = False, **_kw: Any) -> list[Any]:
         return list(self.jobs)
 
     def list_jobs(self, include_disabled: bool = False) -> list[Any]:
         return list(self.jobs)
 
-    def trigger_run(self, _job_id: str) -> bool:
+    def trigger_run(self, _job_id: str, refusal: list[str] | None = None) -> bool:
+        # A no carries the scheduler's own reason, as ``CronService.trigger_run`` gives it.
+        if not self.starts and refusal is not None:
+            refusal.append("running" if self.running else "held")
         return self.starts
 
     async def report_changed_script_async(self, job_ids: list[str], _reason: str) -> None:
@@ -748,11 +748,12 @@ class _TableStore(_JobsStore):
         # not moved yet. Either way the held jobs are the cache, and strict refuses.
         raise CronStoreUnreadable(f"the cron store is {self.store}")
 
-    def running_since(self, job_id: str) -> float | None:
-        return 1.0 if job_id in self.running_ids else None
-
-    def trigger_run(self, job_id: str) -> bool:
-        return job_id in self.started
+    def trigger_run(self, job_id: str, refusal: list[str] | None = None) -> bool:
+        if job_id in self.started:
+            return True
+        if refusal is not None:
+            refusal.append("running" if job_id in self.running_ids else "held")
+        return False
 
 
 #: What a press on a fine store answers for each script outcome, and whether it is spent.
@@ -785,7 +786,11 @@ def test_a_press_answers_one_way_for_each_store_and_script_outcome(
     monkeypatch, store, outcome
 ) -> None:
     """The press table: the store decides first, then what the scripts did. Spent
-    (the next press is too soon) only when a script started."""
+    (the next press is too soon) only when a script started.
+
+    ``trigger_run``'s every no is a column, by the reason it gives
+    (``test_trigger_run_names_each_no_it_gives``): "running" (a run holds the claim)
+    is ``running``, "held" (a restart holds every claim) is ``held``."""
     _wire(monkeypatch)
     ManualClock(monotonic_start=1000.0).install(monkeypatch, route)
     monkeypatch.setattr(page_refresh, "run_page_refresh", _REAL_RUN)
@@ -914,3 +919,30 @@ def test_a_started_press_whose_state_read_failed_says_what_is_left_of_its_window
         1,
         0,
     )
+
+
+@pytest.mark.parametrize(
+    "state, reason",
+    [("claimed", "running"), ("held", "held"), ("idle", None)],
+    ids=["a-run-holds-the-claim", "a-restart-holds-claims", "free"],
+)
+def test_trigger_run_names_each_no_it_gives(monkeypatch, tmp_path, state, reason) -> None:
+    """``trigger_run`` says no in exactly two places: a run of the job holds its claim
+    (``is_running``, a run being torn down included) or a restart holds every claim.
+    Each no names itself, and the press table above answers each: "running" is
+    ``refresh_not_started``, "held" is ``refresh_start_failed``."""
+    from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.service import run_registry
+
+    svc = CronService(base_dir=tmp_path)
+    monkeypatch.setattr(svc, "is_running", lambda _id: state == "claimed")
+    monkeypatch.setattr(svc, "discard_finished_run", lambda _id: None)
+    svc._claims_held = state == "held"
+    started: list[str] = []
+    monkeypatch.setattr(svc, "run_job", lambda job_id, **_kw: started.append(job_id))
+    monkeypatch.setattr(run_registry.asyncio, "create_task", lambda coro: coro)
+    monkeypatch.setattr(svc, "attach_run_task", lambda *_a: None)
+    why: list[str] = []
+    assert svc.trigger_run("j-ci", refusal=why) is (reason is None)
+    assert why == ([] if reason is None else [reason])
+    assert reason in (None, run_registry.RUN_REFUSED_RUNNING, run_registry.RUN_REFUSED_HELD)

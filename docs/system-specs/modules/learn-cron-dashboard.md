@@ -841,7 +841,7 @@ The downstream `_is_restricted_session` check can still reject the call with HTT
 | `cron_service/service/job_writes.py` | adding and changing jobs (`add_job` and its if-absent, managed and `_async` forms, `update_job`, `enable_job`, `ack_job`, `unack_job`; an ack may carry an entry id, kept in `acked_item_ids` beside `acked_items`, and `unack_job` with that id removes only that entry) |
 | `cron_service/service/job_removal.py` | removing jobs: one, a batch, every job an owner holds, the deferred one-shot drain, grant epochs, the child release |
 | `cron_service/service/job_ownership.py` | who owns a job: `adopt_job`, `release_jobs_owned_by`, the strict owner-key and chat-folder reads |
-| `cron_service/service/run_registry.py` | the runs in flight: active session keys, the claim doors, `trigger_run`, `run_job` |
+| `cron_service/service/run_registry.py` | the runs in flight: active session keys, the claim doors, `trigger_run` (its optional `refusal=` list names a no: `running`, a claim is held, or `held`, a restart holds every claim), `run_job` |
 | `cron_service/service/wake_timer.py` | when the scheduler wakes: next wake, the delay cap, `_arm_timer`, the tick scan, `_on_timer` |
 | `cron_service/service/run_execution.py` | running one job: `_run_job_isolated`, `_execute_with_timeout` (the other run-deadline sum, and the run's trace root: metrics.md "Surface roots"), `_execute`, `job_kind` |
 | `cron_service/service/run_merge.py` | landing a run's result: held run records, `_merge_job_result`, the terminal-state merge, `_saved_job_state` |

@@ -158,6 +158,8 @@ async def run_page_refresh(
             raise
         logger.warning("page refresh for %s: the cron list could not be read", slug, exc_info=True)
         return 0
+    from kiro_crew.cron_service.service.run_registry import RUN_REFUSED_RUNNING
+
     started = 0
     changed: list[Any] = []
     for job in jobs:
@@ -185,11 +187,13 @@ async def run_page_refresh(
             logger.warning("page refresh for %s: job %s is refused: %s", slug, job.id, refusal)
             continue
         try:
-            if crons.trigger_run(job.id):
+            # The scheduler's own reason for a no, from the decision itself.
+            why: list[str] = []
+            if crons.trigger_run(job.id, refusal=why):
                 started += 1
-            elif refusals is not None and _not_running(crons, job.id):
-                # Not started, and no run of it is in flight (a restart holds new
-                # claims): not "already running".
+            elif refusals is not None and why != [RUN_REFUSED_RUNNING]:
+                # Not started, and not because a run of it holds the job (a restart
+                # holds new claims, or no reason was given): not "already running".
                 refusals.append(NOT_STARTED_UNKNOWN)
         except Exception:
             logger.warning("page refresh for %s: job %s did not start", slug, job.id, exc_info=True)
@@ -202,17 +206,6 @@ async def run_page_refresh(
 #: In ``run_page_refresh(refusals=)``: a job that did not start for no reason a gate
 #: gave (its check raised, or a start was refused with no run in flight).
 NOT_STARTED_UNKNOWN: Final[str] = ""
-
-
-def _not_running(crons: Any, job_id: str) -> bool:
-    """Whether *crons* knows *job_id* has no run in flight. ``False`` when it cannot say."""
-    running_since = getattr(crons, "running_since", None)
-    if running_since is None:
-        return False
-    try:
-        return running_since(job_id) is None
-    except Exception:
-        return False
 
 
 def _scripts_root() -> Path:
