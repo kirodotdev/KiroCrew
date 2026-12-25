@@ -59,7 +59,7 @@ in the **same commit** when you change what it documents.
 | `stt/`, `transcribe.py` and its `transcribe_*.py` owners, `voice_reply.py`, the mic, dictation, TTS | [stt-streaming](docs/system-specs/modules/stt-streaming.md) + [voice-streaming](docs/system-specs/modules/voice-streaming.md) |
 | cron, learn, dashboard handlers | [learn-cron-dashboard](docs/system-specs/modules/learn-cron-dashboard.md) |
 | Slack, Discord, any channel, messaging, approvals | [messaging](docs/system-specs/modules/messaging.md) + [slack-gateway](docs/system-specs/modules/slack-gateway.md) |
-| `channel_host/`, `kirocrew_channel_slack/`, a chat app served as a channel MCP server | [channel-host](docs/system-specs/modules/channel-host.md) |
+| `channel_host/`, `kirocrew_channel_kit/`, `kirocrew_channel_slack/`, a chat app served as a channel MCP server | [channel-host](docs/system-specs/modules/channel-host.md) |
 | subagents, spawn, orphan recovery | [subagent](docs/system-specs/modules/subagent.md) |
 | crews, `select_crew`, crew bindings, conductor mode slots | [crew-mode](docs/system-specs/modules/crew-mode.md) |
 | the pipeline conductor agent or its skill | [pipeline-conductor](docs/system-specs/modules/pipeline-conductor.md) |
@@ -213,10 +213,8 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   without a new decision entry that quotes the owner and links their comment
   ([2026-12-22](docs/decisions/2026-12-22-only-the-owner-adds-an-approval-card.md)).
   A new kind of session or turn follows this table from its first version. A scope check that closes a leak to a caller the
-  decision does not name is allowed. A grant reaching a teammate's turn outside a
-  session (in a session a Shared Crew teammate's turn is the owner's,
-  [2026-12-22](docs/decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md)),
-  a turn a Dashboard card's reply, an app or an untrusted channel sender opened, or an app-bound
+  decision does not name is allowed. A grant reaching a teammate's turn, a turn a
+  Dashboard card's reply, an app or an untrusted channel sender opened, or an app-bound
   slot, or skipping hooks, the transport floor or the audit, is still a defect. One
   exception: on a Bot connected to Slack through a channel server, a message its own server proved live, from a sender whose id is
   written in the Bot's `allow_senders`, starts a turn whose tool calls follow the
