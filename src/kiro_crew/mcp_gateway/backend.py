@@ -1392,6 +1392,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _emit_call_metric,
         _listen_stream_frame,
         _progress_frame,
+        _routed_update,
+        _without_update_text,
         _write_metric_line,
     )
     from kiro_crew.mcp_gateway.backend_stubs import (  # noqa: F401

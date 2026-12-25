@@ -435,6 +435,8 @@ class TestRunning:
         assert entry["meta"] == {
             "resourceServer": "srv",
             "resourceSubscription": RESOURCE_ID,
+            # Server-written text: its drained turn runs no slash command.
+            "commands_off": True,
             **admission,
         }
 
