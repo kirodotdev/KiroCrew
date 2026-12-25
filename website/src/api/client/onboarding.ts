@@ -297,12 +297,10 @@ export interface KasBundleStatus {
    * and from an older gateway that sends no such key.
    */
   chat_needs_sign_in?: boolean
-  /** Beside `chat_needs_sign_in`, machine owner only: kiro-cli keeps an AWS sign-in on this computer that `kasLoginKiroCli` can copy. */
-  kiro_cli_sign_in_offered?: boolean
-  /** Which sign-in is offered: a company sign-in's host, or "" for an AWS Builder ID. */
-  kiro_cli_sign_in_company?: string
-  /** An opaque key for the offered sign-in, sent back by `kasLoginKiroCli`. Never shown. */
-  kiro_cli_sign_in_offer?: string
+  /** Machine owner only: a gateway start copied kiro-cli's sign-in into Kiro Crew's; the one-time banner is owed. */
+  kiro_cli_sign_in_copied?: boolean
+  /** Which account was copied: a company sign-in's host, or "" for an AWS Builder ID. */
+  kiro_cli_sign_in_copied_company?: string
   /**
    * A deployment policy denies every agent harness here, so no chat can start;
    * `policy_refusal` is the spawn's own sentence, shown verbatim.
@@ -649,13 +647,6 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     // afterwards, which is the single authority on state.
     kasLoginLogout: (identity: string) =>
       post('/api/kas-login/logout', { identity }).then(j) as Promise<{ ok: boolean }>,
-    // Copies the AWS sign-in kiro-cli keeps on this computer into Kiro Crew's empty
-    // sign-in, once (machine owner only). Answers `{status: 'authorized'}`, or
-    // throws with the refusal's code (`not_offered`, `already_signed_in`, ...).
-    // `offer` is the key of the offer the strip showed (`kiro_cli_sign_in_offer`):
-    // the gateway copies only that sign-in, never one kiro-cli switched to since.
-    kasLoginKiroCli: (offer: string) =>
-      post('/api/kas-login/kiro-cli', { offer }).then(j) as Promise<{ status: 'authorized' }>,
     // Kiro Crew's own KAS engine. The switch is the ordinary config PATCH of
     // `agent.kas_bundle`; these two only read and install the pinned engine. The
     // install answers 202 with the same status shape and runs in the background.
@@ -669,6 +660,9 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     kasBundleInstall: () => post('/api/kas-bundle/install').then(j) as Promise<KasBundleStatus>,
     kiroCliRemovedNoticeDismiss: () =>
       post('/api/kas-bundle/kiro-cli-notice/dismiss').then(j) as Promise<{ kiro_cli_removed_notice: boolean }>,
+    // Closes the one-time banner that Kiro Crew signed in with the Kiro CLI account.
+    kiroCliCopiedNoticeDismiss: () =>
+      post('/api/kas-bundle/kiro-cli-copied/dismiss').then(j) as Promise<{ kiro_cli_sign_in_copied: boolean }>,
     onboardingImportScan: () =>
       get('/api/onboarding/import/scan').then(j) as Promise<AgentImportScanResponse>,
     onboardingImportApply: (body: AgentImportApplyRequest) =>

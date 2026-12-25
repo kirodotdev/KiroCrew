@@ -1,5 +1,5 @@
 ---
-title: A button copies the kiro-cli sign-in into Kiro Crew's own sign-in, once
+title: Kiro Crew copies the kiro-cli sign-in into its own sign-in, once per install
 status: proposed
 author: buluoray, with kirocrew-worker
 created: 2026-12-25
@@ -12,20 +12,22 @@ supersedes: []
 superseded-by: []
 ---
 
-# RFC: A button copies the kiro-cli sign-in into Kiro Crew's own sign-in, once
+# RFC: Kiro Crew copies the kiro-cli sign-in into its own sign-in, once per install
 
 ## Summary
 
 Since 0.17, a user who only ever signed in to kiro-cli must sign in to Kiro Crew
-once before any Kiro Agent chat starts. That sign-in needs a browser that can open
+before any Kiro Agent chat starts. That sign-in needs a browser that can open
 the sign-in page. A user who reaches the dashboard only from a phone may have no
 such browser, and is then locked out until they reach a laptop (#59304).
 
-This RFC adds one button, **Use my Kiro CLI sign-in**, beside **Sign in** on the
-chat's "Sign in to Kiro Crew once" strip. The machine owner presses it, and Kiro
-Crew copies the AWS sign-in kiro-cli keeps on this computer into its own sign-in.
-No browser is needed. From then on Kiro Crew renews that sign-in on its own, as
-after `kirocrew kas login`.
+This RFC has Kiro Crew copy the AWS sign-in kiro-cli keeps on this computer into
+its own sign-in by itself, once per install, at gateway start, and only while
+Kiro Crew's sign-in store has never held a sign-in. No button and no browser. An
+upgrade to this release is a restart, so the blocked user is signed in by the
+upgrade itself. The machine owner then sees a one-time banner, "Signed in with
+your Kiro CLI account (company.awsapps.com)." with **Switch account**. From then
+on Kiro Crew renews that sign-in on its own, as after `kirocrew kas login`.
 
 ## What it reverses
 
@@ -36,10 +38,10 @@ Two lines that record the same choice:
 - `docs/request-for-change/rfc-kiro-crew-drops-kiro-cli.md`, line 219:
   "**kiro-cli sign-in.** It is not copied, as today."
 
-This RFC changes only "not copied" into "copied when the owner presses a button".
-Everything else stays: one sign-in store, no kiro-cli process, no fallback to
-kiro-cli at spawn time, and a lapsed Kiro Crew sign-in is never swapped for
-kiro-cli's.
+This RFC changes only "not copied" into "copied once, into a store that never
+held a sign-in". Everything else stays: one sign-in store, no kiro-cli process, no
+fallback to kiro-cli at spawn time, and a lapsed or signed-out Kiro Crew sign-in
+is never refilled from kiro-cli's.
 
 ## Motivation
 
@@ -52,7 +54,7 @@ Android phone, through a managed work browser. kiro-cli is signed in on the host
 |---|---|
 | 2026-12-20 01:25 | #55007 merged: KAS runs only Kiro Crew's own engine |
 | 2026-12-24 22:01 | v0.17.0 released |
-| 2026-12-25 14:42 | the report: the chat is blocked by "Sign in to Kiro Crew once" |
+| 2026-12-25 14:42 | the report: the chat is blocked by "Sign in to Kiro Crew once" (now "Sign in to Kiro Crew to chat") |
 
 Before #55007, a spawn with an empty Kiro Crew vault ran on kiro-cli's sign-in.
 Now it never does:
@@ -82,27 +84,29 @@ Measured from code and release data, without a sign-in:
 |---|---|
 | v0.17.0 release to the report | 16 h 41 min |
 | kiro-cli store rows the copy reads | 3 (token, client registration, profile) |
-| kiro-cli store reads added per dashboard poll while signed in | 0 |
-| ... while the strip shows, for the machine owner | 1 (audited) |
+| kiro-cli store reads per dashboard poll | 0 |
+| kiro-cli store reads per gateway start, store never written | at most 1 (audited) |
+| kiro-cli store reads per gateway start, any later start | 0 |
 | network calls the copy makes | 0 |
 
 ## Goals
 
-- A phone-only owner with a renewable kiro-cli sign-in can start a chat again
-  with one press.
-- No sign-in Kiro Crew holds is ever replaced or quietly swapped.
+- A phone-only owner with a renewable kiro-cli sign-in can chat after the upgrade
+  with no step at all.
+- No sign-in Kiro Crew holds, or held, is ever replaced, refilled or quietly
+  swapped. A sign-out is never undone.
 - kiro-cli's files are only read, and no secret leaves the gateway.
 
 ## Non-goals
 
-- A copy at gateway start, or any copy the owner did not press for.
+- A copy from a dashboard request, a timer or a watch on kiro-cli's store.
+- A second copy, ever, on the same install.
 - Social (Google, GitHub) and external-IdP sign-ins in kiro-cli. Only an AWS
   sign-in (IAM Identity Center or AWS Builder ID) is read.
 - The managed browser's refusal of the sign-in page. That is the browser's policy.
 - An LTS build. It never asks for kiro-cli
   (`2026-12-17-an-lts-build-never-asks-for-kiro-cli.md`).
-- Settings > Kiro account. The button is on the chat strip only, where the
-  blocked user is.
+- Any re-copy when a copied sign-in stops renewing (see Risk).
 
 ## Design
 
@@ -125,114 +129,131 @@ prefix. The `kirocli:odic:device-registration` name matches the store shape the
 repository's tests already model (`test/external_logout_detection_helpers.py`).
 It is not confirmed against a kiro-cli binary.
 
-### When it is offered
+### What triggers the copy
 
-All of these must hold:
+`dashboard/server_runtime/maintenance._kick_kiro_cli_carry_over` runs once per
+gateway start, after the listener is serving, off the event loop, beside the MCP
+sign-in copy. It calls `auth/kiro_cli_adopt.copy_at_gateway_start`. Nothing else
+calls it: no request, no timer, no file watch.
 
-- the caller is the machine owner (`is_host_owner_dashboard_request`);
-- `chat_needs_sign_in` is true, so the next chat would fail;
-- the vault holds no entry in any slot, a lapsed one included;
-- new chats do not sign in with the API key;
-- not an LTS build, not KAS machine mode, not a workload identity, not a pod that
-  borrows its host's sign-in;
-- kiro-cli's sign-in can renew: a refresh token, a client registration of the
-  token's own OAuth flow (kiro-cli refreshes only with such a pair) whose secret is
-  in date, and for a company sign-in a profile ARN;
-- its region is an AWS region name, since it names the host the refresh goes to;
-- its start URL, in the canonical form every sign-in stores, is not one an
-  edition manages with a pinned profile;
-- kiro-cli's store is not relocated, so the fixed path is its live store.
+It copies only when all of these hold:
 
-`GET /api/kas-bundle` answers `kiro_cli_sign_in_offered`, the label the strip
-shows (`kiro_cli_sign_in_company`) and an opaque key for exactly that sign-in
-(`kiro_cli_sign_in_offer`, an HMAC under a secret of the gateway process). It reads kiro-cli's
-store only while the first two hold, so a signed-in Crew's poll never reads it.
+- **The store never held a sign-in.** `kas/.vault/secrets.enc` has never existed
+  (`TokenStore.never_written`, an `lstat` that finds nothing), and neither
+  generation marker (`kas/signed-in`, `kas/signed-out`) has been written. A
+  sign-out empties the entry map but leaves the file, so this holds even for a
+  sign-out made on a release older than both markers.
+- **The data home is the default one** (`beacon.is_default_home`). A test
+  gateway, a worktree preview or a pod runs on a non-default `KIROCREW_HOME`
+  and never takes the owner's account. `--approval yolo` is not excluded: it is a
+  normal mode and adds no power over the sign-in.
+- **A new chat would fail without it** (`agent_sdk.kas_bundle.chat_needs_sign_in`):
+  KAS is the main harness, its next spawn takes the bundle route with no usable
+  Kiro Crew sign-in, and no `KIRO_API_KEY` signs in.
+- **The edition can answer.** `platform.context.current_context()` does not
+  raise: standalone, or an edition profile whose context is installed.
+- **The host's engine takes the vault**: not an LTS build, not KAS machine mode,
+  not a workload identity, not a pod that borrows its host's sign-in.
+- **kiro-cli's sign-in can renew**: a refresh token, a client registration of the
+  token's own OAuth flow whose secret is in date, and for a company sign-in a
+  profile ARN; its region is an AWS region name; its canonical start URL is not
+  one an edition manages, nor any company portal while the edition cannot say;
+  kiro-cli's store is not relocated.
 
-### What the press does
+Then, under the vault's sign-out lock (the lock every sign-in save and sign-out
+holds, in every process), it checks the store again, bumps the sign-in
+generation, saves the token in the `identity_center` (or `builder_id`) slot with
+the client registration, region, profile ARN and start URL, and creates the
+banner marker `kas/kiro-cli-sign-in-copied` with `O_EXCL`. A sign-in or sign-out
+that lands meanwhile wins, and nothing is copied.
 
-`POST /api/kas-login/kiro-cli` (machine owner only, SEL-audited) runs
-`auth/kiro_cli_adopt.adopt`:
+No route reaches it and no operator setting turns it off. No governance scope
+gates a sign-in today (`kirocrew kas login` has none either), and the route
+labels in `dashboard/route_access.py` decide nothing about who may call a route.
 
-1. Read the three rows again, in one read transaction. Each read is an
-   audit-only SEL read event (`kiro_cli_adopt.kiro_cli_store`); a read whose
-   `success` event cannot be recorded is dropped. The press sends the key of the
-   sign-in the strip offered (`{offer}`); if kiro-cli now keeps another one,
-   another profile or account on the same portal included, answer
-   `offer_changed` and copy nothing. If new chats now sign in with the API key,
-   answer `already_signed_in`.
-2. Under the vault's sign-out lock, the lock every sign-in save and sign-out
-   holds: if a sign-out landed since step 1, answer `signed_out`. If the vault is
-   still empty, bump the sign-in generation and save the
-   token in the `identity_center` (or `builder_id`) slot, with the client
-   registration, region, profile ARN and start URL. Otherwise answer
-   `already_signed_in`.
-3. Answer `{status: "authorized"}` or a code. No value is logged or answered.
+### Why once
 
-No refresh runs on the press. The engine's first token request refreshes it if
-it is due, through the same refresher as any other vault entry.
+The copy reads the owner's other tool. Doing that more than once would let a
+sign-out in Kiro Crew be undone by a gateway restart, or let kiro-cli's later
+account switch move Kiro Crew's account without a word. So the store's own
+history is the gate: once `secrets.enc` exists, or a generation marker does, it
+never copies again. A start that copies nothing (kiro-cli not signed in yet, a
+sign-in that cannot renew, a condition above that does not hold) writes nothing
+and uses nothing up, so the next start tries again.
 
 ### What the user sees
 
 | Before | After |
 |---|---|
-| "Sign in to Kiro Crew once" and **Sign in** | the same, plus **Use my Kiro CLI sign-in** and one line under it |
-| **Sign in** opens a link the phone's browser refuses | the press signs the Crew in; the strip goes |
+| "Sign in to Kiro Crew once" and **Sign in** on every chat | after the upgrade, nothing to do: chats start |
+| | a one-time banner: "Signed in with your Kiro CLI account (company.awsapps.com)." |
+| the strip shows on a chat that runs on another harness | it shows only on a KAS chat |
 
-The line under the button names which sign-in is copied. For a company sign-in:
-"Uses your company sign-in, company.awsapps.com, from Kiro CLI (Kiro's
-command-line tool) on this computer.", with the host of the start URL. For an
-AWS Builder ID: "Uses your AWS Builder ID from Kiro CLI (Kiro's command-line
-tool) on this computer." `GET /api/kas-bundle` carries that host as
-`kiro_cli_sign_in_company` (empty for a Builder ID), owner-only like the offer;
-no token, email or profile ARN is shown. A refusal shows "Couldn't use the Kiro CLI
-sign-in. Use Sign in instead."
+The banner names a company sign-in by the host of its start URL, or "AWS Builder
+ID". It is the machine owner's only (`GET /api/kas-bundle`
+`kiro_cli_sign_in_copied`, `kiro_cli_sign_in_copied_company`), shows only while
+the stored sign-in is still the copied one (the sign-in generation the marker
+recorded), and never comes back once closed
+(`POST /api/kas-bundle/kiro-cli-copied/dismiss`, owner only, never relayed). Its
+**Switch account** opens the same dialog Settings > Kiro's Switch account opens
+(`KiroSignInDialog reauth`). No token, email or profile ARN is shown.
 
-The line does not warn about the risk in Open question 1. Kiro CLI may need a
-new sign-in after the copy. That is not known yet, and it stops no Kiro Crew
-chat, because Kiro Crew no longer runs kiro-cli. The rotation check under
-Verification still owed decides this. If it shows kiro-cli signed out, the line
-gets a second sentence that says so: "Kiro CLI then needs a new sign-in."
+The strip's title becomes "Sign in to Kiro Crew to chat", and the onboarding line
+"Install Kiro CLI, sign in once, ..." becomes "Install Kiro CLI and sign in to
+it. Kiro Crew takes it from here.". The strip reads the chat's own harness (the
+slot's selection capabilities), not only the main one.
 
 ## Security considerations
 
 - **Same actor, same power.** The machine owner can already run
-  `kirocrew kas login` or `kiro-cli login` on the host. The button adds no
-  account and no reach: it moves a credential the owner's own CLI holds into the
-  owner's own vault, on the owner's press.
-- **No quiet switch.** It never writes beside an existing entry, so the
+  `kirocrew kas login` or `kiro-cli login` on the host. The copy moves a
+  credential the owner's own CLI holds into the owner's own vault, on the owner's
+  own default data home, once.
+- **No quiet switch.** It never writes into a store that held anything, so the
   2026-10-30 rule ("a lapsed vault entry is not signed in rather than a reason to
-  read kiro-cli") holds.
+  read kiro-cli") holds, and a sign-out is never undone.
 - **Read only, audited, no values out.** As for the existing readers of the same
   store (`lts_sign_in.kiro_cli_store`, `mcp_grant_import`).
-- **A teammate cannot press it.** `_require_machine_owner` refuses a Shared Crew
-  teammate with an audited 403, and the flag is false for them.
+- **No request reaches it.** A teammate, a relayed pane or an app token has no
+  route to trigger it. The banner's close route is the machine owner's and the
+  pane relay denies it.
 
-## Open questions
+## Stated limits
 
-1. **Refresh-token rotation.** After the copy, kiro-cli and Kiro Crew hold the
-   same refresh token. If SSO-OIDC invalidates a refresh token once it is used,
-   the first side to refresh signs the other out. Amazon Q CLI saves the
-   refresh token the response carries (`builder_id.rs` line 503) and deletes its
-   own token on a refused refresh (line 457), so kiro-cli would then ask to sign
-   in again. Kiro Crew keeps the old token when the response carries none
-   (`auth/refresh.py` `_refresh_sso_oidc`) and records a refused one as a lapsed
-   sign-in. Whether SSO-OIDC rotates is **unknown**: it is not documented and was
-   not measured. The button's line leaves this out until it is known (see What the
-   user sees). Since Kiro Crew no longer runs kiro-cli, a kiro-cli sign-out does
-   not stop any Kiro Crew chat.
-2. **The kiro-cli row name.** `kirocli:odic:device-registration` is inferred
-   from the Amazon Q CLI source and the test fixtures, not read from kiro-cli. A
-   kiro-cli that names it otherwise is simply not offered the button, and
-   **Sign in** stays.
+- **A `kirocrew kas login` in the same seconds.** At gateway start no dashboard
+  sign-in can be pending. A `kirocrew kas login` in a shell whose approval lands
+  in the seconds the copy runs keeps both accounts, and the store's ranking picks
+  one. Its owner can sign out and in again.
+- **The kiro-cli row name.** `kirocli:odic:device-registration` is inferred from
+  the Amazon Q CLI source and the test fixtures, not read from kiro-cli. A
+  kiro-cli that names it otherwise is simply not copied, and **Sign in** stays.
+
+## Risk: a renewal by Kiro Crew may sign kiro-cli out
+
+After the copy, kiro-cli and Kiro Crew hold the same refresh token. If SSO-OIDC
+invalidates a refresh token once it is used, the first side to refresh signs the
+other out. Amazon Q CLI saves the refresh token the response carries
+(`builder_id.rs` line 503) and deletes its own token on a refused refresh (line
+457), so kiro-cli would then ask to sign in again. Kiro Crew keeps the old token
+when the response carries none (`auth/refresh.py` `_refresh_sso_oidc`) and records
+a refused one as a lapsed sign-in, which is never refilled.
+
+Whether SSO-OIDC rotates is **unverified**: it is not documented and was not
+measured. This PR adds no re-copy logic for it. **It is the merge gate**: before
+merge, a real machine must show that kiro-cli is still signed in after Kiro Crew
+renews the copied sign-in (Verification still owed, step 4). If it is not, the
+design goes back for a decision.
 
 ## Verification still owed
 
-On a real machine with a signed-in kiro-cli and an empty Kiro Crew vault (the
-PR body pins the commits):
+On a fresh real machine with a signed-in kiro-cli, the default data home and an
+empty Kiro Crew vault (the PR body pins the commits):
 
-1. On `main`: the strip shows only **Sign in**; a chat fails "not signed in".
-2. On the PR head: the strip shows **Use my Kiro CLI sign-in**; one press, then a
+1. On `main`: the strip shows **Sign in**; a chat fails "not signed in".
+2. Install the PR head and restart the gateway: the banner names the account; a
    chat answers; `kirocrew doctor` names the Kiro Crew sign-in.
-3. After the access token's expiry (about an hour): a chat still answers (Kiro
-   Crew renewed it), and `kiro-cli whoami` shows whether kiro-cli is still signed
-   in, which answers Open question 1.
+3. Restart again: nothing is copied (the store was written).
+4. After the access token's expiry (about an hour), or a forced refresh: a chat
+   still answers (Kiro Crew renewed it), and a real `kiro-cli` prompt still runs
+   without a new sign-in. This answers the Risk above.
+5. `kirocrew kas logout`, restart: Kiro Crew stays signed out.

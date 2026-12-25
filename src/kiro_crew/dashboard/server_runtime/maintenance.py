@@ -173,16 +173,22 @@ def _kick_kiro_cli_carry_over(state: DashboardState) -> None:
 
     Remembers that the install used Kiro CLI (``kiro_cli_install.remember``), then
     copies the MCP sign-ins the Kiro CLI harness kept into the grant vault
-    (``mcp_grant_import``), once per data home. Both read the config and
-    the file system, so they run on a worker thread once the listener is serving.
+    (``mcp_grant_import``), once per data home, and kiro-cli's Kiro sign-in into a
+    Kiro Crew vault that never held one (``auth.kiro_cli_adopt``). Each reads the
+    config and the file system, so they run on a worker thread once the listener
+    is serving.
     """
 
     def _carry_over_in_thread() -> None:
+        from kiro_crew.auth.kiro_cli_adopt import copy_at_gateway_start
         from kiro_crew.kiro_cli_install import remember
         from kiro_crew.mcp_grant_import import copy_kiro_cli_sign_ins
 
         remember()
         copy_kiro_cli_sign_ins()
+        # Once per install, and only while Kiro Crew's vault has never held a
+        # sign-in: kiro-cli's Kiro sign-in, so a chat runs with no browser sign-in.
+        copy_at_gateway_start()
 
     async def _kiro_cli_carry_over() -> None:
         try:

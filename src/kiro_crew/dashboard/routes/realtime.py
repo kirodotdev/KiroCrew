@@ -124,10 +124,6 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/kas-login/poll", _lazy_kas("api_kas_login_poll"))
     app.router.add_post("/api/kas-login/cancel", _lazy_kas("api_kas_login_cancel"))
     app.router.add_post("/api/kas-login/logout", _lazy_kas("api_kas_login_logout"))
-    # Copy kiro-cli's sign-in into Kiro Crew's, once, on the machine owner's press.
-    app.router.add_post(
-        "/api/kas-login/kiro-cli", _lazy_kas("api_kas_login_kiro_cli", "kas_login_kiro_cli")
-    )
     # Save or remove the KIRO_API_KEY the built-in engine signs in with.
     app.router.add_post("/api/kas-login/api-key", _lazy_kas("api_kas_api_key_save", "kas_api_key"))
     app.router.add_post(
@@ -149,6 +145,10 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/kas-bundle/kiro-cli-notice/dismiss",
         _lazy_kas_bundle("api_kiro_cli_removed_notice_dismiss"),
+    )
+    app.router.add_post(
+        "/api/kas-bundle/kiro-cli-copied/dismiss",
+        _lazy_kas_bundle("api_kiro_cli_copied_notice_dismiss"),
     )
     app.router.add_get("/api/governance/channels", handlers.api_governance_channels)
 

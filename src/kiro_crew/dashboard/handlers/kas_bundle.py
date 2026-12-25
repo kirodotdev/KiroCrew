@@ -2,7 +2,9 @@
 
 Two routes thin over :mod:`kiro_crew.agent_sdk.kas_bundle`, plus the owner's
 ``POST /api/kas-bundle/kiro-cli-notice/dismiss``, which closes the one-time Kiro CLI
-removal notice the status reply carries (:mod:`kiro_crew.kiro_cli_removed_notice`):
+removal notice the status reply carries (:mod:`kiro_crew.kiro_cli_removed_notice`),
+and ``POST /api/kas-bundle/kiro-cli-copied/dismiss``, which closes the one-time
+banner that a gateway start copied kiro-cli's sign-in (:mod:`kiro_crew.auth.kiro_cli_adopt`):
 
 * ``GET /api/kas-bundle`` -- the pinned version, whether it is installed, whether
   ``agent.kas_bundle`` is on and whether the last KAS spawn ran on that choice, the
@@ -121,22 +123,10 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
 
 
 def _chat_needs_sign_in() -> bool:
-    """Whether a new chat would fail for lack of Kiro Crew's own sign-in.
-
-    True only with KAS as the main harness and the next spawn on the bundle
-    route with no usable Crew sign-in and no ``KIRO_API_KEY`` the engine signs in
-    with. The gateway decides, so the dashboard never guesses the route. Blocking;
-    False when it cannot be worked out.
-    """
+    """``agent_sdk.kas_bundle.chat_needs_sign_in``: a new chat would fail without a sign-in."""
     from kiro_crew.agent_sdk import kas_bundle
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-    from kiro_crew.config.loader import KiroCrewConfig
 
-    try:
-        kas = KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
-    except Exception:  # noqa: BLE001 - unreadable config: no prompt
-        return False
-    return kas and kas_bundle.bundle_route_lacks_sign_in()
+    return kas_bundle.chat_needs_sign_in()
 
 
 def _reply_fields(
@@ -158,25 +148,6 @@ def _reply_fields(
         # (``kas_login._require_machine_owner``), so the dashboard offers a
         # teammate no sign-in for it.
         payload["chat_needs_sign_in"] = owner and _chat_needs_sign_in()
-        # Only beside that sign-in, and only for the machine owner's own request,
-        # who alone may sign the Crew in (never a pane the relay forwards, whose
-        # copy would outlive the pane): whether kiro-cli keeps a sign-in the strip's
-        # "Use my Kiro CLI sign-in" can copy (``auth.kiro_cli_adopt``). Read only
-        # then, so the poll of a signed-in Crew never opens kiro-cli's store for it.
-        # ``kiro_cli_sign_in_company`` names which one: a company sign-in's host,
-        # or "" for an AWS Builder ID. ``kiro_cli_sign_in_offer`` is the opaque key
-        # the press sends back, so only this very sign-in is copied.
-        payload["kiro_cli_sign_in_offered"] = False
-        payload["kiro_cli_sign_in_company"] = ""
-        payload["kiro_cli_sign_in_offer"] = ""
-        if payload["chat_needs_sign_in"] and notice_owner:
-            from kiro_crew.dashboard.handlers.kas_login_kiro_cli import kiro_cli_sign_in_offered
-
-            offered = kiro_cli_sign_in_offered()
-            payload["kiro_cli_sign_in_offered"] = offered is not None
-            if offered is not None:
-                payload["kiro_cli_sign_in_company"] = offered.label
-                payload["kiro_cli_sign_in_offer"] = offered.key
         # Owner only as well: which sign-in this host's chats run on is the owner's
         # to see. warn=False: the dashboard polls this.
         signin = engine_sign_in(warn=False) if owner else None
@@ -195,6 +166,13 @@ def _reply_fields(
     # Crew teammate the owner gate admits never sees it, and neither does a pane the
     # relay forwards (notice_owner is False there).
     payload["kiro_cli_removed_notice"] = notice_owner and kiro_cli_removed_notice.should_show()
+    # The machine owner only, as that notice: the one-time banner that a gateway
+    # start copied kiro-cli's sign-in into Kiro Crew's (``auth.kiro_cli_adopt``).
+    # ``kiro_cli_sign_in_copied_company`` names it: a company sign-in's host, or ""
+    # for an AWS Builder ID. Reads two small markers, never kiro-cli's store.
+    copied = _kiro_cli_copied_notice() if notice_owner else None
+    payload["kiro_cli_sign_in_copied"] = copied is not None
+    payload["kiro_cli_sign_in_copied_company"] = copied or ""
     from kiro_crew.agent_sdk.backends import FLOOR_DENIED_REFUSAL, floor_denied_by_policy
 
     # A policy that denies every harness keeps KAS listed only as a placeholder
@@ -255,6 +233,48 @@ async def api_kiro_cli_removed_notice_dismiss(request: web.Request) -> web.Respo
             status=500,
         )
     return web.json_response({"kiro_cli_removed_notice": False})
+
+
+def _kiro_cli_copied_notice() -> str | None:
+    """``kiro_cli_adopt.copied_notice`` on the gateway's vault. Blocking; never raises."""
+    from kiro_crew.auth import kiro_cli_adopt
+    from kiro_crew.auth.bridge import default_token_store
+
+    try:
+        return kiro_cli_adopt.copied_notice(default_token_store())
+    except Exception:  # noqa: BLE001 - no vault shows no banner
+        return None
+
+
+async def api_kiro_cli_copied_notice_dismiss(request: web.Request) -> web.Response:
+    """``POST /api/kas-bundle/kiro-cli-copied/dismiss``: close the copied-sign-in banner for good.
+
+    The machine owner only, like the banner: a Shared Crew teammate and a pane the
+    relay forwards are refused. One marker in ``<data_home>/kas/``, so it stays
+    closed in every browser.
+    """
+    if not _notice_owner(request):
+        return _owner_denial_response(
+            request, "Only the dashboard owner can close the Kiro CLI sign-in notice."
+        )
+    from kiro_crew.auth import kiro_cli_adopt
+    from kiro_crew.auth.bridge import default_token_store
+
+    def _close() -> bool:
+        try:
+            return kiro_cli_adopt.close_copied_notice(default_token_store())
+        except Exception:  # noqa: BLE001 - reported as the failure below
+            return False
+
+    if not await asyncio.to_thread(_close):
+        return web.json_response(
+            {
+                "error": "Could not save that the notice was closed; see the gateway log.",
+                "code": "notice_dismiss_failed",
+            },
+            status=500,
+        )
+    return web.json_response({"kiro_cli_sign_in_copied": False})
 
 
 async def _audit(request: web.Request, outcome: str, error: str = "") -> None:

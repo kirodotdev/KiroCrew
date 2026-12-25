@@ -2048,7 +2048,7 @@
       "could_not_check_kiro_cli": "Could not check Kiro CLI.",
       "gateway": "gateway",
       "gateway_setup_required": "Gateway setup required",
-      "install_kiro_cli_sign_in_once_and_kiro_crew_will": "Install Kiro CLI, sign in once, and {{productName}} will take it from here.",
+      "install_kiro_cli_and_sign_in_to_it": "Install Kiro CLI and sign in to it. {{productName}} takes it from here.",
       "or_run_in_terminal": "or run in terminal:",
       "refresh": "Refresh",
       "retry_the_gateway_check_before_starting_a_sessio": "Retry the gateway check before starting a session.",

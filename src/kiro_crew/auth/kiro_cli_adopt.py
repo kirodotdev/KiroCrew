@@ -1,13 +1,15 @@
-"""Copy kiro-cli's Kiro sign-in into Kiro Crew's own sign-in, once, on the owner's press.
+"""Copy kiro-cli's Kiro sign-in into Kiro Crew's own sign-in, by itself, once per install.
 
 Kiro Crew runs only its own KAS engine (see its record in ``docs/decisions/``), so
 a user who only ever signed in to kiro-cli must sign in to Kiro Crew once. That
 sign-in needs a browser that can open the sign-in page, which a phone's managed
-browser may refuse. This module lets the machine owner press one button instead: the AWS sign-in kiro-cli keeps on this computer (a company
-sign-in through IAM Identity Center, or an AWS Builder ID) is copied into Kiro
-Crew's vault, and Kiro Crew renews it on its own from then on, as after
-``kirocrew kas login``. The design is ``rfc-use-the-kiro-cli-sign-in-once.md`` in
-``docs/request-for-change/``.
+browser may refuse. So when a gateway starts on an install whose Kiro Crew vault
+has never held a sign-in, :func:`copy_at_start` copies the AWS sign-in kiro-cli
+keeps on this computer (a company sign-in through IAM Identity Center, or an AWS
+Builder ID) into Kiro Crew's vault, and Kiro Crew renews it on its own from then
+on, as after ``kirocrew kas login``. The owner is told once, in a banner they
+close (:func:`copied_notice`). The design is ``rfc-use-the-kiro-cli-sign-in-once.md``
+in ``docs/request-for-change/``.
 
 What it reads, from kiro-cli's own store (``identity_stores.selected_store``):
 
@@ -20,14 +22,20 @@ What it reads, from kiro-cli's own store (``identity_stores.selected_store``):
 
 ``<prefix>`` is ``kirocli`` (kiro-cli) or ``codewhisperer`` (Amazon Q CLI), the
 same pair :data:`kiro_crew.identity_stores.AUTH_TOKEN_KEYS` names. A social or
-external-IdP sign-in in kiro-cli is not offered: those rows are not read.
+external-IdP sign-in in kiro-cli is not copied: those rows are not read.
 
 The rules:
 
-* Never automatic. Only :func:`adopt`, called by the owner's dashboard request,
-  writes, and only while Kiro Crew's vault holds no sign-in at all, a lapsed one
-  included, so a stored Kiro Crew sign-in is never replaced or quietly swapped for
-  another account.
+* Gateway start only, never from a request. An upgrade is a restart.
+* Once per install: only while ``kas/.vault/secrets.enc`` has never existed and
+  neither generation marker (``signed-in``, ``signed-out``) has been written. A
+  sign-out leaves the file, so a vault that ever held a sign-in, on any release,
+  is never filled again; a start that copies nothing uses nothing up.
+* The default data home only: a test gateway, a worktree preview or a pod (a
+  non-default ``KIROCREW_HOME``) never takes the owner's account.
+* Only where a new chat would fail for lack of it: KAS is the main harness, its
+  next spawn takes the bundle route with no usable sign-in and no
+  ``KIRO_API_KEY`` signs in (``agent_sdk.kas_bundle.chat_needs_sign_in``).
 * Read only. kiro-cli's store is opened read-only without following a link at its
   name (``kiro_prerequisite_identity_store._open_identity_db_readonly``) and is
   never changed.
@@ -35,12 +43,12 @@ The rules:
   in ``hooks._AUDIT_ONLY_READ_IDS``); a read whose ``success``
   event cannot be recorded is dropped.
 * No value leaves. Nothing here logs, raises or returns a token, a secret, a
-  client id or a profile ARN. :func:`offer` answers what the strip names and an
-  opaque key, and :func:`adopt` a code.
+  client id or a profile ARN; the banner names only a company sign-in's host.
 * Never a portal an edition manages (``endpoints.edition_manages``, asked with
   the canonical start URL every sign-in stores), nor any company portal while
-  the edition's answer is unknown: a sign-in there is the edition's own, with
-  its pinned profile, so the owner signs in as usual.
+  the edition's answer is unknown, nor anything on an edition profile whose
+  context is not installed: a sign-in there is the edition's own, with its
+  pinned profile, so the owner signs in as usual.
 * Never a relocated kiro-cli store (``kas_bundle.kiro_cli_identity_store_is_relocated``):
   the fixed path may hold a leftover of another account.
 * No network. The copied token is saved as read; a refresh happens on first use.
@@ -53,15 +61,12 @@ identity, a pod that borrows its host's sign-in.
 from __future__ import annotations
 
 import contextlib
-import hashlib
-import hmac
 import json
 import logging
 import os
-import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NamedTuple, Optional
+from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from kiro_crew.auth.login.endpoints import (
@@ -85,27 +90,27 @@ KEY_PREFIXES: tuple[str, ...] = ("kirocli", "codewhisperer")
 #: A blob longer than this is not one kiro-cli wrote.
 MAX_BLOB_CHARS = 64 * 1024
 
-#: Answers of :func:`adopt`.
-ADOPTED = "adopted"
-NOT_OFFERED = "not_offered"
-ALREADY_SIGNED_IN = "already_signed_in"
+#: Answers of :func:`copy_at_start`.
+COPIED = "copied"
+#: The vault has held a sign-in before, or a generation marker exists.
+USED = "used"
+#: This start may not copy: not the default home, no edition context, a host
+#: whose engine does not take the vault, or no chat needs a sign-in.
+SKIPPED = "skipped"
+#: kiro-cli keeps no sign-in Kiro Crew can renew.
+NOTHING = "nothing"
 STORE_FAILED = "token_store_failed"
-#: The longest company sign-in host the strip names (a DNS name's limit).
+
+#: The longest company sign-in host the banner names (a DNS name's limit).
 MAX_HOST_CHARS = 253
-SIGNED_OUT = "signed_out"
-OFFER_CHANGED = "offer_changed"
 
-#: Keys :func:`offer_key` in this process only, so a key names nothing outside it.
-_OFFER_KEY_SECRET = os.urandom(32)
-#: The shape of an :func:`offer_key`; anything else is no offer.
-_OFFER_KEY_RE = re.compile(r"[0-9a-f]{32}")
-
-
-class Offer(NamedTuple):
-    """What the strip offers: ``label`` to show, ``key`` to send back on the press."""
-
-    label: str
-    key: str
+#: In ``<data_home>/kas/``, created with ``O_EXCL`` by a real copy only, under the
+#: sign-out lock: the banner's label and the sign-in generation the copy wrote.
+COPIED_MARKER = "kiro-cli-sign-in-copied"
+#: In the same directory, created when the owner closes the banner.
+COPIED_CLOSED_MARKER = "kiro-cli-sign-in-copied-closed"
+#: A copied marker longer than this is not one :func:`copy_at_start` wrote.
+MAX_MARKER_BYTES = 1024
 
 
 def _flow(value: object) -> str:
@@ -289,119 +294,170 @@ def _host_takes_the_vault() -> bool:
     return configured_machine_auth() is None
 
 
-def _api_key_signs_in() -> bool:
-    """Whether a new chat's engine signs in with the API key (``engine_sign_in``)."""
-    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+def _edition_context_ready() -> bool:
+    """Whether the edition's answers can be trusted here: standalone, or its context installed.
 
-    return engine_sign_in(warn=False).kind == API_KEY
-
-
-def _vault_is_empty(store: TokenStore) -> bool:
-    """True only when the vault was read and holds no identity entry, even one that will not decrypt.
-
-    :meth:`TokenStore.holds_no_identity`, not ``load``, which answers ``None`` for
-    an entry it cannot read. Raises when the vault cannot be read.
+    ``current_context`` raises on an edition profile whose context is not
+    installed, where every portal would read as unmanaged.
     """
-    return store.holds_no_identity()
+    from kiro_crew.platform.context import current_context
 
-
-def offer(store: TokenStore) -> Optional[Offer]:
-    """Which sign-in the owner may be offered now. Blocking; never raises.
-
-    ``None`` when nothing is offered. Otherwise the :class:`Offer`: its label is
-    what the strip names, the host of a company sign-in's start URL
-    (``company.awsapps.com``) or ``""`` for an AWS Builder ID, and its key is
-    :func:`offer_key`. Never a token, an email or a profile ARN.
-    """
     try:
-        if not _host_takes_the_vault() or _api_key_signs_in() or not _vault_is_empty(store):
-            return None
-    except Exception:  # noqa: BLE001 - unknown answers no offer
-        return None
-    token = read_kiro_cli_sign_in()
-    return None if token is None else Offer(_label(token), offer_key(token))
+        current_context()
+    except Exception:  # noqa: BLE001 - no context answers nothing
+        return False
+    return True
 
 
-def offer_key(token: KasToken) -> str:
-    """An opaque key for exactly this sign-in: its account, profile and refresh token.
+def _this_start_may_copy() -> bool:
+    """Every condition of this start that is not about the vault. Blocking."""
+    from kiro_crew.agent_sdk.kas_bundle import chat_needs_sign_in
+    from kiro_crew.beacon import is_default_home
 
-    Keyed with a secret this process draws at import, so it reveals nothing and
-    matches nothing in another process. Another account, profile or sign-in on
-    the same portal gets another key.
-    """
-    parts = [token.identity, str(token.extra.get(START_URL_EXTRA_KEY) or "")]
-    parts += [token.profile_arn or "", token.region or "", token.refresh_token or ""]
-    digest = hmac.new(_OFFER_KEY_SECRET, "\0".join(parts).encode(), hashlib.sha256)
-    return digest.hexdigest()[:32]
+    return (
+        is_default_home()
+        and _edition_context_ready()
+        and _host_takes_the_vault()
+        and chat_needs_sign_in()
+    )
+
+
+def _never_signed_in(store: TokenStore) -> bool:
+    """Whether this vault has never held a sign-in. Raises when that cannot be read."""
+    return (
+        store.never_written()
+        and store.signin_generation() == ""
+        and store.signout_generation() == ""
+    )
 
 
 def _label(token: KasToken) -> str:
-    """What the strip names for *token*: a company sign-in's host, ``""`` for a Builder ID."""
+    """What the banner names for *token*: a company sign-in's host, ``""`` for a Builder ID."""
     if token.identity == "builder_id":
         return ""
     start_url = str(token.extra.get(START_URL_EXTRA_KEY) or "")
     return (urlsplit(start_url).hostname or start_url)[:MAX_HOST_CHARS]
 
 
-def adopt(store: TokenStore, offered: Optional[str]) -> str:
-    """Copy kiro-cli's sign-in into the empty vault. Blocking; never raises.
+def _write_copied_marker(store: TokenStore, token: KasToken) -> None:
+    """Record the copy for the banner. Never raises: a missing banner loses no sign-in."""
+    from kiro_crew.platform_compat import is_link_or_junction
 
-    Answers :data:`ADOPTED`, :data:`NOT_OFFERED` (nothing to copy, or a host whose
-    engine does not take the vault), :data:`ALREADY_SIGNED_IN` (the vault holds a
-    sign-in, lapsed or not, or one landed while this ran, or new chats now sign
-    in with the API key), :data:`SIGNED_OUT` (a sign-out landed while this ran),
-    :data:`OFFER_CHANGED` (kiro-cli now keeps another sign-in than *offered*, the
-    :attr:`Offer.key` the strip showed) or
-    :data:`STORE_FAILED`.
-    The emptiness check and the save run under the vault's sign-out lock, the lock
-    every sign-in save and sign-out holds, so a sign-in that lands at the same time
-    is never overwritten.
-    """
-    from kiro_crew.auth.store import TokenStoreError
-
+    body = json.dumps({"label": _label(token), "generation": store.signin_generation()})
     try:
-        if not _host_takes_the_vault():
-            return NOT_OFFERED
-    except Exception:  # noqa: BLE001
-        return NOT_OFFERED
-    # Read before kiro-cli's store, compared under the lock: a sign-out that lands
-    # in between (any process, ``kirocrew kas logout`` included) is never undone,
-    # as for every login (``TokenStore.signout_generation``).
-    began = store.signout_generation()
+        directory = store.kas_dir()
+        if is_link_or_junction(directory):
+            return
+        fd = os.open(directory / COPIED_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except (OSError, ValueError):
+        logger.warning("could not record the kiro-cli sign-in copy for its notice", exc_info=True)
+        return
+    try:
+        os.write(fd, body.encode("utf-8"))
+    except OSError:
+        logger.warning("could not record the kiro-cli sign-in copy for its notice", exc_info=True)
+    finally:
+        os.close(fd)
+
+
+def copy_at_start(store: TokenStore) -> str:
+    """Copy kiro-cli's sign-in into a vault that never held one. Blocking; never raises.
+
+    Run once per gateway start, off the event loop. Answers :data:`COPIED`,
+    :data:`USED`, :data:`SKIPPED`, :data:`NOTHING` or :data:`STORE_FAILED`. The
+    vault checks run again under the sign-out lock, which every sign-in save and
+    sign-out holds, so a sign-in or sign-out that lands meanwhile, from any
+    process, is never overwritten or undone. Shortcut: a ``kirocrew kas login``
+    whose approval lands in the same seconds keeps both accounts, and the
+    store's ranking picks one; the RFC records it.
+    """
+    try:
+        if not _never_signed_in(store):
+            return USED
+        if not _this_start_may_copy():
+            return SKIPPED
+    except Exception:  # noqa: BLE001 - an unknown answer copies nothing
+        return SKIPPED
     token = read_kiro_cli_sign_in()
     if token is None:
-        return NOT_OFFERED
-    if offered is None or not _OFFER_KEY_RE.fullmatch(offered):
-        return OFFER_CHANGED
-    if not hmac.compare_digest(offer_key(token), offered):
-        return OFFER_CHANGED
-    try:
-        if _api_key_signs_in():
-            return ALREADY_SIGNED_IN
-    except Exception:  # noqa: BLE001 - unknown copies nothing
-        return NOT_OFFERED
-    answer = [ADOPTED]
+        return NOTHING
+    answer = [COPIED]
 
-    def _save_if_empty() -> None:
-        if store.signout_generation() != began:
-            answer[0] = SIGNED_OUT
-            return
-        if not _vault_is_empty(store):
-            answer[0] = ALREADY_SIGNED_IN
+    def _save_if_never_signed_in() -> None:
+        if not _never_signed_in(store):
+            answer[0] = USED
             return
         # As every sign-in does (``KasLoginService._save_token``): the marker moves
         # first, so the account fingerprint reads the copy as a new sign-in.
         store.bump_signin_generation()
         store.save(token)
+        _write_copied_marker(store, token)
 
     try:
-        store.with_signout_lock(_save_if_empty)
-    except TokenStoreError as exc:
+        store.with_signout_lock(_save_if_never_signed_in)
+    except Exception as exc:  # noqa: BLE001 - TokenStoreError or worse; never a value in a log
         logger.warning("could not save the kiro-cli sign-in copy (%s)", type(exc).__name__)
         return STORE_FAILED
-    except Exception as exc:  # noqa: BLE001 - never a 500 with a value in it
-        logger.warning("could not save the kiro-cli sign-in copy (%s)", type(exc).__name__)
-        return STORE_FAILED
-    if answer[0] == ADOPTED:
+    if answer[0] == COPIED:
         logger.info("copied kiro-cli's %s sign-in into Kiro Crew's vault", token.identity)
     return answer[0]
+
+
+def copy_at_gateway_start() -> str:
+    """:func:`copy_at_start` on the gateway's own vault. Blocking; never raises."""
+    from kiro_crew.auth.bridge import default_token_store
+
+    try:
+        store = default_token_store()
+    except Exception:  # noqa: BLE001 - a vault that cannot open copies nothing
+        return STORE_FAILED
+    return copy_at_start(store)
+
+
+def copied_notice(store: TokenStore) -> Optional[str]:
+    """The banner's label while it shows, else ``None``. Blocking; never raises.
+
+    It shows after a real copy until the owner closes it, and only while the
+    vault still holds that very sign-in: another sign-in or a sign-out moves the
+    sign-in generation the copy recorded. The label is a company sign-in's host,
+    or ``""`` for an AWS Builder ID.
+    """
+    from kiro_crew.platform_compat import is_link_or_junction
+
+    try:
+        directory = store.kas_dir()
+        if is_link_or_junction(directory) or os.path.lexists(directory / COPIED_CLOSED_MARKER):
+            return None
+        path = directory / COPIED_MARKER
+        if is_link_or_junction(path) or os.lstat(path).st_size > MAX_MARKER_BYTES:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        label, generation = data.get("label"), data.get("generation")
+        if not isinstance(label, str) or not isinstance(generation, str) or not generation:
+            return None
+        if generation != store.signin_generation():
+            return None
+        return label[:MAX_HOST_CHARS]
+    except (OSError, ValueError):
+        return None
+
+
+def close_copied_notice(store: TokenStore) -> bool:
+    """Record that the owner closed the banner. True once closed. Blocking; never raises."""
+    from kiro_crew.platform_compat import is_link_or_junction, make_owner_only_dir
+
+    try:
+        directory = store.kas_dir()
+        if is_link_or_junction(directory):
+            return False
+        make_owner_only_dir(directory)
+        fd = os.open(directory / COPIED_CLOSED_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return True
+    except (OSError, ValueError):
+        logger.warning("could not record the kiro-cli sign-in notice as closed", exc_info=True)
+        return False
+    os.close(fd)
+    return True

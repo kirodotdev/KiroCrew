@@ -4458,7 +4458,7 @@
       "how_to_fix": "Как исправить",
       "if_this_keeps_happening": "Если это повторяется",
       "if_you_are_diagnosing_this_from_a_terminal_kiro": "Если вы диагностируете это из терминала, учтите, что kiro-cli diagnostic ничего не сообщает, пока не запущено само приложение Kiro CLI — сначала запустите его командой kiro-cli launch. Этот отказ не является причиной проблемы.",
-      "install_kiro_cli_sign_in_once_and_kiro_crew_will": "Установите Kiro CLI, войдите один раз — дальше всё сделает {{productName}}.",
+      "install_kiro_cli_and_sign_in_to_it": "Установите Kiro CLI и войдите в него. Дальше всё сделает {{productName}}.",
       "kiro_cli_is_installed_but_too_old": "Kiro CLI установлен, но эта версия старше команды acp, через которую {{productName}} запускает каждый сеанс. Обнови его, и эта страница продолжит работу сама.",
       "the_agent_sandbox_could_not_be_started": "Не удалось запустить песочницу агента",
       "kiro_cli_is_installed_finish_signing_in_to_conti": "Kiro CLI установлен. Заверши вход, чтобы продолжить.",
@@ -8263,6 +8263,12 @@
       "config_unavailable_detail": "Перезагрузи страницу, чтобы попробовать снова, или попроси агента разобраться.",
       "load_failed": "Не удалось загрузить часть панели. Перезагрузи страницу, чтобы попробовать снова."
     },
+    "kiroCliCopiedNotice": {
+      "message_company": "Вход выполнен с вашей учётной записью Kiro CLI ({{host}}).",
+      "message_builder_id": "Вход выполнен с вашей учётной записью Kiro CLI (AWS Builder ID).",
+      "switch_account": "Сменить учётную запись",
+      "dismiss_failed": "Не удалось сохранить, что уведомление закрыто. Оно появится снова."
+    },
     "kiroSignInPrompt": {
       "copy_request_id": "Скопировать ID запроса",
       "use_crew_sign_in": "Войти через {{productName}}",
@@ -8270,11 +8276,7 @@
       "copy_request_id_failed": "Не удалось скопировать. Выдели ID запроса и скопируй его сам: {{id}}",
       "keep_title": "Войди в Kiro, чтобы продолжить чат",
       "sign_in": "Войти",
-      "use_kiro_cli": "Использовать мой вход в Kiro CLI",
-      "use_kiro_cli_failed": "Не удалось использовать вход в Kiro CLI. Нажми «Войти».",
-      "use_kiro_cli_hint_builder_id": "Использует ваш AWS Builder ID из Kiro CLI (инструмента командной строки Kiro) на этом компьютере.",
-      "use_kiro_cli_hint_company": "Использует вход вашей компании, {{host}}, из Kiro CLI (инструмента командной строки Kiro) на этом компьютере.",
-      "title_engine": "Войди в {{productName}} один раз"
+      "title_engine": "Войди в {{productName}}, чтобы общаться в чате"
     },
     "concurrencyCutChip": {
       "exec_reduced": "<0>Под нагрузкой:</0> <1>до {{cap}} агентов одновременно на полосу вместо {{configured}}</1>",

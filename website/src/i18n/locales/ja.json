@@ -4203,7 +4203,7 @@
       "how_to_fix": "修正方法",
       "if_this_keeps_happening": "問題が続く場合",
       "if_you_are_diagnosing_this_from_a_terminal_kiro": "ターミナルからこれを診断している場合、Kiro CLI アプリ自体が実行されるまでkiro-cli診断レポートは何も返さないことに注意してください。まずkiro-cli launchで起動してください。その拒否はこれの原因ではありません。",
-      "install_kiro_cli_sign_in_once_and_kiro_crew_will": "Kiro CLI をインストールして一度サインインすれば、あとは {{productName}} が処理します。",
+      "install_kiro_cli_and_sign_in_to_it": "Kiro CLI をインストールしてサインインしてください。あとは {{productName}} が処理します。",
       "kiro_cli_is_installed_but_too_old": "Kiro CLI はインストール済みですが、このバージョンは {{productName}} が各セッションで使用する acp コマンドより古いものです。更新すると、このページは自動的に続行します。",
       "the_agent_sandbox_could_not_be_started": "エージェントのサンドボックスを起動できませんでした",
       "kiro_cli_is_installed_finish_signing_in_to_conti": "Kiro CLI がインストールされました。続行するにはサインインを完了してください。",
@@ -7813,6 +7813,12 @@
       "config_unavailable_detail": "ページを再読み込みしてもう一度お試しいただくか、エージェントに調査を依頼してください。",
       "load_failed": "ダッシュボードの一部を読み込めませんでした。ページを再読み込みしてもう一度お試しください。"
     },
+    "kiroCliCopiedNotice": {
+      "message_company": "Kiro CLI のアカウントでサインインしました（{{host}}）。",
+      "message_builder_id": "Kiro CLI のアカウントでサインインしました（AWS Builder ID）。",
+      "switch_account": "アカウントを切り替え",
+      "dismiss_failed": "この通知を閉じたことを保存できませんでした。再び表示されます。"
+    },
     "kiroSignInPrompt": {
       "copy_request_id": "リクエスト ID をコピー",
       "use_crew_sign_in": "{{productName}} のサインインを使う",
@@ -7820,11 +7826,7 @@
       "copy_request_id_failed": "コピーできませんでした。リクエスト ID を選択して自分でコピーしてください: {{id}}",
       "keep_title": "チャットを続けるには Kiro にサインインしてください",
       "sign_in": "サインイン",
-      "use_kiro_cli": "Kiro CLI のサインインを使う",
-      "use_kiro_cli_failed": "Kiro CLI のサインインを使えませんでした。代わりに「サインイン」を使ってください。",
-      "use_kiro_cli_hint_builder_id": "このコンピューターの Kiro CLI（Kiro のコマンドラインツール）にある AWS Builder ID を使います。",
-      "use_kiro_cli_hint_company": "このコンピューターの Kiro CLI（Kiro のコマンドラインツール）にある会社のサインイン {{host}} を使います。",
-      "title_engine": "{{productName}} に一度サインインしてください"
+      "title_engine": "チャットするには {{productName}} にサインインしてください"
     },
     "concurrencyCutChip": {
       "exec_reduced": "<0>高負荷:</0> <1>同時実行はレーンごとに最大 {{cap}} エージェント（{{configured}} から削減）</1>",

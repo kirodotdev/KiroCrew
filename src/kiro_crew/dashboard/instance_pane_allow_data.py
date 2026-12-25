@@ -752,7 +752,6 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/kas-login/api-key/remove"),
         ("POST", "/api/kas-login/cancel"),
         ("POST", "/api/kas-login/device"),
-        ("POST", "/api/kas-login/kiro-cli"),
         ("POST", "/api/kas-login/logout"),
         ("POST", "/api/kas-login/loopback"),
         ("POST", "/api/kas-login/poll"),

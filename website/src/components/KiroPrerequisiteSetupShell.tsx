@@ -36,7 +36,7 @@ export function SetupShell({
   // primary button reads as a rendering defect rather than a scroll affordance.
   footer?: ReactNode
   cardLabel?: string
-  // The default aside says "Install Kiro CLI, sign in once…", which contradicts
+  // The default aside says "Install Kiro CLI and sign in to it…", which contradicts
   // a state whose headline is "already installed" and which deliberately offers
   // no install action. States like that pass their own copy so the two columns
   // of the same screen do not disagree.
@@ -60,7 +60,7 @@ export function SetupShell({
             // An empty string shows no body; only an absent one gets the default.
             panelBody:
               asideBody
-              ?? i18nT('components.kiroPrerequisiteGate.install_kiro_cli_sign_in_once_and_kiro_crew_will'),
+              ?? i18nT('components.kiroPrerequisiteGate.install_kiro_cli_and_sign_in_to_it'),
             panelFootnote: i18nT(
               'components.kiroPrerequisiteGate.secure_setup_on_your_gateway_host',
             ),

@@ -1,7 +1,9 @@
-"""Copying kiro-cli's Kiro sign-in into Kiro Crew's own sign-in.
+"""Kiro Crew copies kiro-cli's Kiro sign-in into its own, by itself, once per install.
 
 kiro-cli's store is a real SQLite file and the vault a real ``TokenStore``, both
-in the test's temporary directory.
+in the test's temporary directory. The start conditions that are not about the
+vault (default data home, edition context, a chat that needs a sign-in) hold by
+default; each test that is about one of them turns it off.
 """
 
 from __future__ import annotations
@@ -13,12 +15,18 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.agent_sdk import kas_bundle as kas_bundle_module
 from kiro_crew.auth import kiro_cli_adopt as adopt
 from kiro_crew.auth.store import KasToken, TokenStore
 
 _ARN = "arn:aws:codewhisperer:us-east-1:123456789012:profile/ABCDEFGHIJKL"
 _COMPANY = "https://company.awsapps.com/start"
 _HOST = "company.awsapps.com"
+_BUILDER_ID = "https://view.awsapps.com/start"
+
+# The real answers, before the fixture below replaces them for every test.
+_REAL_EDITION_CONTEXT_READY = adopt._edition_context_ready
+_REAL_CHAT_NEEDS_SIGN_IN = kas_bundle_module.chat_needs_sign_in
 
 
 @pytest.fixture(autouse=True)
@@ -28,24 +36,20 @@ def _own_sel_root(sel_private_root):
 
 
 @pytest.fixture(autouse=True)
-def _host_takes_the_vault(_floor_monkeypatch: pytest.MonkeyPatch):
+def _this_start_may_copy(_floor_monkeypatch: pytest.MonkeyPatch):
     _floor_monkeypatch.setattr("kiro_crew.edition.is_lts", lambda: False)
     _floor_monkeypatch.setattr("kiro_crew.workload_identity.active", lambda *a, **k: False)
     _floor_monkeypatch.setattr("kiro_crew.pod_host_sign_in.active", lambda: False)
     _floor_monkeypatch.setattr(
         "kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: None
     )
-    _floor_monkeypatch.setattr(adopt, "_api_key_signs_in", lambda: False)
+    _floor_monkeypatch.setattr("kiro_crew.beacon.is_default_home", lambda: True)
+    _floor_monkeypatch.setattr(adopt, "_edition_context_ready", lambda: True)
+    _floor_monkeypatch.setattr("kiro_crew.agent_sdk.kas_bundle.chat_needs_sign_in", lambda: True)
     _floor_monkeypatch.setattr(adopt, "edition_manages", lambda start_url: False)
     _floor_monkeypatch.setattr(
         "kiro_crew.agent_sdk.kas_bundle.kiro_cli_identity_store_is_relocated", lambda: False
     )
-
-
-def _key() -> str:
-    """The key the strip would carry for what kiro-cli keeps now."""
-    token = adopt.read_kiro_cli_sign_in()
-    return "" if token is None else adopt.offer_key(token)
 
 
 @pytest.fixture(name="vault")
@@ -130,12 +134,28 @@ def _lapsed_vault_entry(vault: TokenStore) -> None:
     )
 
 
-def test_a_company_sign_in_is_copied_into_the_empty_vault(vault, kiro_cli) -> None:
+def _signed_out_before_the_markers(vault: TokenStore) -> None:
+    """A sign-in and sign-out on a release older than both generation markers."""
+    _lapsed_vault_entry(vault)
+    vault.delete("identity_center")
+
+
+def _reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    reads: list[str] = []
+
+    def audit(read_id, outcome):
+        reads.append(read_id)
+        return True
+
+    monkeypatch.setattr("kiro_crew.hooks.emit_internal_read_audit", audit)
+    return reads
+
+
+def test_a_company_sign_in_is_copied_into_a_vault_that_never_held_one(vault, kiro_cli) -> None:
     store_file = kiro_cli()
     before = store_file.read_bytes()
-    assert adopt.offer(vault) == ("company.awsapps.com", _key())
 
-    assert adopt.adopt(vault, _key()) == adopt.ADOPTED
+    assert adopt.copy_at_start(vault) == adopt.COPIED
 
     saved = vault.load("identity_center")
     assert saved is not None
@@ -146,244 +166,116 @@ def test_a_company_sign_in_is_copied_into_the_empty_vault(vault, kiro_cli) -> No
     assert saved.extra["start_url"] == _COMPANY
     # kiro-cli's store is only read.
     assert store_file.read_bytes() == before
-    # Now Kiro Crew holds a sign-in: nothing more is offered.
-    assert adopt.offer(vault) is None
+    assert adopt.copied_notice(vault) == _HOST
+
+
+def test_it_never_copies_again_once_it_copied(vault, kiro_cli) -> None:
+    kiro_cli()
+    assert adopt.copy_at_start(vault) == adopt.COPIED
+    kiro_cli(start_url=_BUILDER_ID, profile_arn=None)
+
+    assert adopt.copy_at_start(vault) == adopt.USED
+    assert vault.load("builder_id") is None
+
+
+def test_it_never_copies_after_a_sign_out(vault, kiro_cli) -> None:
+    kiro_cli()
+    assert adopt.copy_at_start(vault) == adopt.COPIED
+
+    def sign_out() -> None:
+        vault.delete("identity_center")
+        vault.bump_signout_generation()
+
+    vault.with_signout_lock(sign_out)
+    assert vault.holds_no_identity()
+
+    assert adopt.copy_at_start(vault) == adopt.USED
+    assert vault.holds_no_identity()
+
+
+def test_a_sign_out_from_before_the_markers_counts_as_a_sign_in_held(vault, kiro_cli) -> None:
+    kiro_cli()
+    _signed_out_before_the_markers(vault)
+    # What the "never held" test alone would have read as a fresh install.
+    assert vault.holds_no_identity()
+    assert vault.signin_generation() == vault.signout_generation() == ""
+
+    assert adopt.copy_at_start(vault) == adopt.USED
+    assert vault.holds_no_identity()
+
+
+@pytest.mark.parametrize("marker", ["bump_signin_generation", "bump_signout_generation"])
+def test_a_generation_marker_alone_counts_as_a_sign_in_held(vault, kiro_cli, marker) -> None:
+    kiro_cli()
+    getattr(vault, marker)()
+
+    assert adopt.copy_at_start(vault) == adopt.USED
+    assert vault.holds_no_identity()
+
+
+def test_a_start_that_copies_nothing_uses_nothing_up(vault, kiro_cli) -> None:
+    assert adopt.copy_at_start(vault) == adopt.NOTHING
+    kiro_cli(registration=False)
+    assert adopt.copy_at_start(vault) == adopt.NOTHING
+
+    kiro_cli()
+    assert adopt.copy_at_start(vault) == adopt.COPIED
 
 
 def test_a_builder_id_sign_in_needs_no_profile(vault, kiro_cli) -> None:
-    kiro_cli(start_url="https://view.awsapps.com/start", profile_arn=None)
+    kiro_cli(start_url=_BUILDER_ID, profile_arn=None)
 
-    assert adopt.offer(vault) == ("", _key())
-    assert adopt.adopt(vault, _key()) == adopt.ADOPTED
+    assert adopt.copy_at_start(vault) == adopt.COPIED
     saved = vault.load("builder_id")
     assert saved is not None and saved.provider == "BuilderId" and saved.profile_arn is None
+    assert adopt.copied_notice(vault) == ""
 
 
 def test_amazon_q_cli_key_names_are_read(vault, kiro_cli) -> None:
     kiro_cli(prefix="codewhisperer")
 
-    assert adopt.adopt(vault, _key()) == adopt.ADOPTED
-
-
-def test_a_lapsed_kiro_crew_sign_in_is_never_replaced(vault, kiro_cli) -> None:
-    kiro_cli()
-    _lapsed_vault_entry(vault)
-
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _key()) == adopt.ALREADY_SIGNED_IN
-    assert vault.load("identity_center").access_token == "old"
-
-
-def test_an_entry_that_will_not_read_still_counts_as_a_sign_in(
-    vault, kiro_cli, monkeypatch
-) -> None:
-    kiro_cli()
-    _lapsed_vault_entry(vault)
-    # ``load`` answers None for an entry it cannot decrypt or parse.
-    monkeypatch.setattr(vault, "load", lambda identity: None)
-
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _key()) == adopt.ALREADY_SIGNED_IN
-
-
-def test_a_vault_that_cannot_be_read_is_never_written(vault, kiro_cli, monkeypatch) -> None:
-    kiro_cli()
-    _lapsed_vault_entry(vault)
-    saved = []
-    monkeypatch.setattr(vault, "save", lambda token: saved.append(token))
-
-    def unreadable() -> list[str]:
-        raise ValueError("vault key does not open any stored entry")
-
-    monkeypatch.setattr(vault._vault, "list_names", unreadable)
-
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _key()) == adopt.STORE_FAILED
-    assert saved == []
+    assert adopt.copy_at_start(vault) == adopt.COPIED
 
 
 @pytest.mark.parametrize(
-    "shape",
+    "off",
     [
-        {"refresh_token": None},
-        {"registration": False},
-        {"registration_flow": "Pkce"},
-        {"secret_expires": "2001-01-01T00:00:00Z"},
-        {"profile_arn": None},
+        ("kiro_crew.beacon.is_default_home", lambda: False),
+        ("kiro_crew.auth.kiro_cli_adopt._edition_context_ready", lambda: False),
+        ("kiro_crew.agent_sdk.kas_bundle.chat_needs_sign_in", lambda: False),
+        ("kiro_crew.edition.is_lts", lambda: True),
+        ("kiro_crew.pod_host_sign_in.active", lambda: True),
     ],
-    ids=["no-refresh-token", "no-registration", "other-flow", "secret-lapsed", "no-profile"],
+    ids=["test-home", "no-edition-context", "no-chat-needs-it", "lts", "pod"],
 )
-def test_a_sign_in_that_cannot_renew_is_not_offered(vault, kiro_cli, shape) -> None:
-    kiro_cli(**shape)
-
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _key()) == adopt.NOT_OFFERED
-    assert vault.load("identity_center") is None
-
-
-def test_no_kiro_cli_store_offers_nothing(vault, kiro_cli) -> None:
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _key()) == adopt.NOT_OFFERED
-
-
-def test_an_lts_build_offers_nothing(vault, kiro_cli, monkeypatch) -> None:
+def test_a_start_that_may_not_copy_never_reads_kiro_cli(vault, kiro_cli, monkeypatch, off) -> None:
     kiro_cli()
-    monkeypatch.setattr("kiro_crew.edition.is_lts", lambda: True)
+    reads = _reads(monkeypatch)
+    monkeypatch.setattr(*off)
 
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, _key()) == adopt.NOT_OFFERED
-
-
-def test_a_read_that_cannot_be_audited_is_dropped(vault, kiro_cli, monkeypatch) -> None:
-    kiro_cli()
-    monkeypatch.setattr("kiro_crew.hooks.emit_internal_read_audit", lambda *a: False)
-
-    assert adopt.adopt(vault, _key()) == adopt.NOT_OFFERED
+    assert adopt.copy_at_start(vault) == adopt.SKIPPED
+    assert reads == [] and vault.never_written()
 
 
-def test_no_secret_reaches_the_log(vault, kiro_cli, caplog) -> None:
-    kiro_cli()
-    caplog.set_level("DEBUG")
+def test_an_edition_profile_without_its_context_may_not_copy(monkeypatch) -> None:
+    def no_context():
+        raise RuntimeError("edition profile, no context installed")
 
-    adopt.adopt(vault, _key())
-
-    for secret in ("cli-access", "cli-refresh", "cli-secret", "cli-client", _ARN):
-        assert secret not in caplog.text
-
-
-def test_the_read_id_is_registered_for_audit() -> None:
-    from kiro_crew.hooks import _AUDIT_ONLY_READ_IDS
-
-    assert adopt.READ_ID in _AUDIT_ONLY_READ_IDS
+    monkeypatch.setattr("kiro_crew.platform.context.current_context", no_context)
+    assert _REAL_EDITION_CONTEXT_READY() is False
+    monkeypatch.setattr("kiro_crew.platform.context.current_context", lambda: object())
+    assert _REAL_EDITION_CONTEXT_READY() is True
 
 
-class _State:
-    owner_id = ""
-
-
-class _Request:
-    """The two claims the owner gates read: the app scope and the caller."""
-
-    def __init__(
-        self, user: str, headers: dict[str, str] | None = None, body: object = None
-    ) -> None:
-        self.app = {"state": _State()}
-        self.path = "/api/kas-login/kiro-cli"
-        self.headers = headers or {}
-        self._items = {"app": "", "user": user}
-        self._body = body
-
-    async def json(self):
-        return {"offer": _key()} if self._body is None else self._body
-
-    def __getitem__(self, key):
-        return self._items[key]
-
-    def __contains__(self, key):
-        return key in self._items
-
-    def get(self, key, default=""):
-        return self._items.get(key, default)
-
-
-@pytest.fixture(name="route")
-def route_fixture(vault, monkeypatch):
-    from kiro_crew.dashboard.handlers import kas_login, kas_login_kiro_cli
-
-    rows: list[dict] = []
-
-    class _Sel:
-        def log_api_access(self, **kwargs):
-            rows.append(kwargs)
-
-    monkeypatch.setattr(kas_login, "sel", lambda: _Sel())
-    monkeypatch.setattr(kas_login_kiro_cli, "_store", lambda: vault)
-    return kas_login_kiro_cli, rows
-
-
-@pytest.mark.asyncio
-async def test_the_machine_owner_copies_the_sign_in(route, vault, kiro_cli) -> None:
-    module, rows = route
+def test_a_linked_kas_directory_is_never_written(tmp_path, kiro_cli) -> None:
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "kas").symlink_to(real, target_is_directory=True)
     kiro_cli()
 
-    resp = await module.api_kas_login_kiro_cli(_Request("local-app"))
-
-    assert resp.status == 200 and json.loads(resp.text) == {"status": "authorized"}
-    assert vault.load("identity_center") is not None
-    assert [(r["operation"], r["outcome"]) for r in rows] == [("kas_login_kiro_cli", "success")]
-    assert "cli-" not in resp.text
-
-
-@pytest.mark.asyncio
-async def test_a_teammate_cannot_copy_it(route, vault, kiro_cli, monkeypatch) -> None:
-    from kiro_crew.shared_crew import teammate_access
-
-    module, rows = route
-    kiro_cli()
-    monkeypatch.setattr(
-        teammate_access, "teammate_passes_owner_gate", lambda r: r.get("user") == "teammate"
-    )
-
-    resp = await module.api_kas_login_kiro_cli(_Request("teammate"))
-
-    assert resp.status == 403 and json.loads(resp.text)["code"] == "owner_only"
-    assert vault.load("identity_center") is None
-    assert [r["outcome"] for r in rows] == ["denied"]
-
-
-@pytest.mark.asyncio
-async def test_a_refusal_is_coded_and_carries_no_value(route, vault, kiro_cli) -> None:
-    module, _rows = route
-    kiro_cli()
-    _lapsed_vault_entry(vault)
-
-    resp = await module.api_kas_login_kiro_cli(_Request("local-app"))
-
-    assert resp.status == 409 and json.loads(resp.text)["code"] == "already_signed_in"
-    assert vault.load("identity_center").access_token == "old"
-
-
-def test_the_bundle_status_offers_the_copy_only_to_the_machine_owner(
-    vault, kiro_cli, monkeypatch
-) -> None:
-    from kiro_crew.dashboard.handlers import kas_bundle, kas_login_kiro_cli
-
-    kiro_cli()
-    monkeypatch.setattr(kas_login_kiro_cli, "_store", lambda: vault)
-    monkeypatch.setattr(kas_bundle, "_chat_needs_sign_in", lambda: True)
-    monkeypatch.setattr(kas_bundle, "_status_payload", lambda app: {})
-
-    owner = kas_bundle._reply_fields({}, owner=True, host_owner=True, notice_owner=True)
-    teammate = kas_bundle._reply_fields({}, owner=True, host_owner=False)
-    # A pane the relay forwards carries the owner's session, but not the offer.
-    relayed = kas_bundle._reply_fields({}, owner=True, host_owner=True, notice_owner=False)
-
-    assert owner["kiro_cli_sign_in_offered"] is True
-    assert owner["kiro_cli_sign_in_company"] == "company.awsapps.com"
-    assert owner["kiro_cli_sign_in_offer"] == _key() != ""
-    assert relayed["kiro_cli_sign_in_company"] == ""
-    assert relayed["kiro_cli_sign_in_offer"] == teammate["kiro_cli_sign_in_offer"] == ""
-    assert teammate["kiro_cli_sign_in_offered"] is False
-    assert relayed["kiro_cli_sign_in_offered"] is False
-
-
-@pytest.mark.asyncio
-async def test_a_relayed_pane_cannot_copy_it(route, vault, kiro_cli) -> None:
-    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
-
-    module, _rows = route
-    kiro_cli()
-
-    resp = await module.api_kas_login_kiro_cli(_Request("local-app", {PANE_RELAY_MARKER: "1"}))
-
-    assert resp.status == 403
-    assert vault.load("identity_center") is None
-
-
-def test_the_pane_relay_denies_the_copy_route() -> None:
-    from kiro_crew.dashboard.instance_pane_route_class import _DENY_CREDENTIAL
-
-    assert ("POST", "/api/kas-login/kiro-cli") in _DENY_CREDENTIAL
+    assert adopt.copy_at_start(TokenStore(tmp_path / "home")) == adopt.SKIPPED
+    assert list(real.iterdir()) == []
 
 
 def test_a_sign_out_during_the_copy_is_never_undone(vault, kiro_cli, monkeypatch) -> None:
@@ -398,110 +290,110 @@ def test_a_sign_out_during_the_copy_is_never_undone(vault, kiro_cli, monkeypatch
 
     monkeypatch.setattr(adopt, "read_kiro_cli_sign_in", read_then_sign_out)
 
-    assert adopt.adopt(vault, _key()) == adopt.SIGNED_OUT
+    assert adopt.copy_at_start(vault) == adopt.USED
     assert vault.holds_no_identity()
+    assert adopt.copied_notice(vault) is None
 
 
-def test_a_sign_in_other_than_the_offered_one_is_never_copied(vault, kiro_cli) -> None:
+def test_a_sign_in_during_the_copy_is_never_overwritten(vault, kiro_cli, monkeypatch) -> None:
     kiro_cli()
-    offered = _key()
-    # The strip offered the company sign-in; kiro-cli switched to a Builder ID since.
-    kiro_cli(start_url="https://view.awsapps.com/start", profile_arn=None)
+    real_read = adopt.read_kiro_cli_sign_in
 
-    assert adopt.adopt(vault, offered) == adopt.OFFER_CHANGED
-    assert adopt.adopt(vault, _HOST) == adopt.OFFER_CHANGED
-    assert adopt.adopt(vault, None) == adopt.OFFER_CHANGED
-    assert vault.holds_no_identity()
+    def read_then_sign_in():
+        token = real_read()
+        vault.bump_signin_generation()
+        _lapsed_vault_entry(vault)
+        return token
+
+    monkeypatch.setattr(adopt, "read_kiro_cli_sign_in", read_then_sign_in)
+
+    assert adopt.copy_at_start(vault) == adopt.USED
+    assert vault.load("identity_center").access_token == "old"
 
 
-@pytest.mark.asyncio
-async def test_a_press_that_names_no_offer_copies_nothing(route, vault, kiro_cli) -> None:
-    module, _rows = route
+def test_a_vault_that_cannot_be_saved_reports_the_failure(vault, kiro_cli, monkeypatch) -> None:
+    from kiro_crew.auth.store import TokenStoreError
+
     kiro_cli()
 
-    resp = await module.api_kas_login_kiro_cli(_Request("local-app", body={}))
+    def refuse(token):
+        raise TokenStoreError("disk full")
 
-    assert resp.status == 409 and json.loads(resp.text)["code"] == "offer_changed"
-    assert vault.holds_no_identity()
+    monkeypatch.setattr(vault, "save", refuse)
+
+    assert adopt.copy_at_start(vault) == adopt.STORE_FAILED
+    assert adopt.copied_notice(vault) is None
 
 
 @pytest.mark.parametrize(
-    "change",
+    "shape",
     [
-        {"profile_arn": "arn:aws:codewhisperer:us-east-1:111122223333:profile/OTHER"},
-        {"refresh_token": "another-account-refresh"},
+        {"refresh_token": None},
+        {"registration": False},
+        {"registration_flow": "Pkce"},
+        {"secret_expires": "2001-01-01T00:00:00Z"},
+        {"profile_arn": None},
+        {"region": "evil.example.com/x"},
+        {"region": "us-east-1.evil.example"},
+        {"start_url": "https://company.awsapps.com/start x"},
     ],
-    ids=["another-profile", "another-account"],
+    ids=[
+        "no-refresh-token",
+        "no-registration",
+        "other-flow",
+        "secret-lapsed",
+        "no-profile",
+        "region-path",
+        "region-host",
+        "not-a-start-url",
+    ],
 )
-def test_another_sign_in_on_the_same_portal_is_never_copied(vault, kiro_cli, change) -> None:
+def test_a_sign_in_that_cannot_renew_is_not_copied(vault, kiro_cli, shape) -> None:
+    kiro_cli(**shape)
+
+    assert adopt.copy_at_start(vault) == adopt.NOTHING
+    assert vault.never_written()
+
+
+def test_a_read_that_cannot_be_audited_is_dropped(vault, kiro_cli, monkeypatch) -> None:
     kiro_cli()
-    offered = adopt.offer(vault)
-    kiro_cli(**change)
+    monkeypatch.setattr("kiro_crew.hooks.emit_internal_read_audit", lambda *a: False)
 
-    assert adopt.offer(vault).label == offered.label
-    assert adopt.adopt(vault, offered.key) == adopt.OFFER_CHANGED
-    assert vault.holds_no_identity()
+    assert adopt.copy_at_start(vault) == adopt.NOTHING
 
 
-@pytest.mark.parametrize("region", ["evil.example.com/x", "us-east-1.evil.example", "us-east-1#"])
-def test_a_region_that_is_not_an_aws_region_is_not_offered(vault, kiro_cli, region) -> None:
-    kiro_cli(region=region)
+def test_no_secret_reaches_the_log(vault, kiro_cli, caplog) -> None:
+    kiro_cli()
+    caplog.set_level("DEBUG")
 
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, "x") == adopt.NOT_OFFERED
-    assert vault.holds_no_identity()
+    adopt.copy_at_start(vault)
+
+    for secret in ("cli-access", "cli-refresh", "cli-secret", "cli-client", _ARN):
+        assert secret not in caplog.text
 
 
-def test_a_portal_an_edition_manages_is_not_offered(vault, kiro_cli, monkeypatch) -> None:
+def test_the_read_id_is_registered_for_audit() -> None:
+    from kiro_crew.hooks import _AUDIT_ONLY_READ_IDS
+
+    assert adopt.READ_ID in _AUDIT_ONLY_READ_IDS
+
+
+def test_a_portal_an_edition_manages_is_not_copied(vault, kiro_cli, monkeypatch) -> None:
     kiro_cli()
     monkeypatch.setattr(adopt, "edition_manages", lambda url: url.startswith(_COMPANY))
 
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, "x") == adopt.NOT_OFFERED
-    kiro_cli(start_url="https://view.awsapps.com/start", profile_arn=None)
-    assert adopt.offer(vault) is not None
+    assert adopt.copy_at_start(vault) == adopt.NOTHING
+    kiro_cli(start_url=_BUILDER_ID, profile_arn=None)
+    assert adopt.copy_at_start(vault) == adopt.COPIED
 
 
-def test_an_api_key_sign_in_is_never_displaced(vault, kiro_cli, monkeypatch) -> None:
+def test_an_edition_that_cannot_answer_copies_no_company_sign_in(
+    vault, kiro_cli, monkeypatch
+) -> None:
     kiro_cli()
-    offered = _key()
-    # The owner turned the API key on in another tab after the strip appeared.
-    monkeypatch.setattr(adopt, "_api_key_signs_in", lambda: True)
+    monkeypatch.setattr(adopt, "edition_manages", lambda url: None)
 
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, offered) == adopt.ALREADY_SIGNED_IN
-    assert vault.holds_no_identity()
-
-
-@pytest.mark.parametrize("offered", ["é" * 32, "\ud800", "A" * 32, "0" * 33])
-def test_an_offer_of_another_shape_is_refused_not_raised(vault, kiro_cli, offered) -> None:
-    kiro_cli()
-
-    assert adopt.adopt(vault, offered) == adopt.OFFER_CHANGED
-    assert vault.holds_no_identity()
-
-
-@pytest.mark.asyncio
-async def test_a_non_ascii_offer_is_a_coded_refusal(route, vault, kiro_cli) -> None:
-    module, rows = route
-    kiro_cli()
-
-    resp = await module.api_kas_login_kiro_cli(_Request("local-app", body={"offer": "é" * 32}))
-
-    assert resp.status == 409 and json.loads(resp.text)["code"] == "offer_changed"
-    assert [(r["outcome"], r["error"]) for r in rows] == [("failed", "offer_changed")]
-
-
-def test_a_relocated_kiro_cli_store_offers_nothing(vault, kiro_cli, monkeypatch) -> None:
-    # A leftover at the fixed path while kiro-cli keeps its live store elsewhere.
-    kiro_cli()
-    monkeypatch.setattr(
-        "kiro_crew.agent_sdk.kas_bundle.kiro_cli_identity_store_is_relocated", lambda: True
-    )
-
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, "0" * 32) == adopt.NOT_OFFERED
-    assert vault.holds_no_identity()
+    assert adopt.copy_at_start(vault) == adopt.NOTHING
 
 
 def test_the_managed_portal_check_uses_the_canonical_start_url(
@@ -511,58 +403,192 @@ def test_the_managed_portal_check_uses_the_canonical_start_url(
     monkeypatch.setattr(adopt, "edition_manages", lambda url: asked.append(url) or True)
     kiro_cli(start_url="https://Company.AWSAPPS.com/start/#/")
 
-    assert adopt.offer(vault) is None
+    assert adopt.copy_at_start(vault) == adopt.NOTHING
     assert asked == [_COMPANY]
 
 
-def test_a_start_url_that_is_not_one_is_not_offered(vault, kiro_cli) -> None:
-    kiro_cli(start_url="https://company.awsapps.com/start x")
+def test_a_relocated_kiro_cli_store_is_not_copied(vault, kiro_cli, monkeypatch) -> None:
+    # A leftover at the fixed path while kiro-cli keeps its live store elsewhere.
+    kiro_cli()
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.kas_bundle.kiro_cli_identity_store_is_relocated", lambda: True
+    )
 
-    assert adopt.offer(vault) is None
+    assert adopt.copy_at_start(vault) == adopt.NOTHING
 
 
-def test_a_signed_out_owner_poll_reads_the_kiro_cli_store_once(
+def test_the_gateway_start_copies_on_the_gateways_own_vault(vault, kiro_cli, monkeypatch) -> None:
+    kiro_cli()
+    monkeypatch.setattr("kiro_crew.auth.bridge.default_token_store", lambda: vault)
+
+    assert adopt.copy_at_gateway_start() == adopt.COPIED
+
+
+def test_the_gateway_start_runs_the_copy() -> None:
+    import inspect
+
+    from kiro_crew.dashboard.server_runtime import maintenance
+
+    assert "copy_at_gateway_start()" in inspect.getsource(maintenance._kick_kiro_cli_carry_over)
+
+
+# ── the banner ──
+
+
+def test_the_banner_shows_until_the_owner_closes_it(vault, kiro_cli) -> None:
+    assert adopt.copied_notice(vault) is None
+    kiro_cli()
+    adopt.copy_at_start(vault)
+    assert adopt.copied_notice(vault) == _HOST
+
+    assert adopt.close_copied_notice(vault) is True
+    assert adopt.copied_notice(vault) is None
+    assert adopt.close_copied_notice(vault) is True
+    assert adopt.copied_notice(vault) is None
+
+
+def test_the_banner_goes_once_another_sign_in_replaces_the_copy(vault, kiro_cli) -> None:
+    kiro_cli()
+    adopt.copy_at_start(vault)
+
+    # Switch account: every sign-in moves the generation the copy recorded.
+    vault.bump_signin_generation()
+
+    assert adopt.copied_notice(vault) is None
+
+
+def test_the_banner_marker_is_never_written_without_a_copy(vault, kiro_cli) -> None:
+    kiro_cli()
+    vault.bump_signout_generation()
+    adopt.copy_at_start(vault)
+
+    assert not (vault.kas_dir() / adopt.COPIED_MARKER).exists()
+
+
+class _State:
+    owner_id = ""
+
+
+class _Request:
+    """The two claims the owner gates read: the app scope and the caller."""
+
+    def __init__(self, user: str, headers: dict[str, str] | None = None) -> None:
+        self.app = {"state": _State()}
+        self.path = "/api/kas-bundle/kiro-cli-copied/dismiss"
+        self.headers = headers or {}
+        self._items = {"app": "", "user": user}
+
+    def __getitem__(self, key):
+        return self._items[key]
+
+    def __contains__(self, key):
+        return key in self._items
+
+    def get(self, key, default=""):
+        return self._items.get(key, default)
+
+
+def test_the_bundle_status_shows_the_banner_only_to_the_machine_owner(
     vault, kiro_cli, monkeypatch
 ) -> None:
+    from kiro_crew.dashboard.handlers import kas_bundle
+
+    kiro_cli()
+    adopt.copy_at_start(vault)
+    monkeypatch.setattr("kiro_crew.auth.bridge.default_token_store", lambda: vault)
+    monkeypatch.setattr(kas_bundle, "_chat_needs_sign_in", lambda: False)
+    monkeypatch.setattr(kas_bundle, "_status_payload", lambda app: {})
+    reads = _reads(monkeypatch)
+
+    owner = kas_bundle._reply_fields({}, owner=True, host_owner=True, notice_owner=True)
+    teammate = kas_bundle._reply_fields({}, owner=True, host_owner=False)
+    # A pane the relay forwards carries the owner's session, but not the banner.
+    relayed = kas_bundle._reply_fields({}, owner=True, host_owner=True, notice_owner=False)
+
+    assert owner["kiro_cli_sign_in_copied"] is True
+    assert owner["kiro_cli_sign_in_copied_company"] == _HOST
+    for other in (teammate, relayed):
+        assert other["kiro_cli_sign_in_copied"] is False
+        assert other["kiro_cli_sign_in_copied_company"] == ""
+    # The poll never opens kiro-cli's store for it.
+    assert adopt.READ_ID not in reads
+
+
+@pytest.mark.asyncio
+async def test_the_machine_owner_closes_the_banner(vault, kiro_cli, monkeypatch) -> None:
+    from kiro_crew.dashboard.handlers import kas_bundle
+
+    kiro_cli()
+    adopt.copy_at_start(vault)
+    monkeypatch.setattr("kiro_crew.auth.bridge.default_token_store", lambda: vault)
+
+    resp = await kas_bundle.api_kiro_cli_copied_notice_dismiss(_Request("local-app"))
+
+    assert resp.status == 200 and json.loads(resp.text) == {"kiro_cli_sign_in_copied": False}
+    assert adopt.copied_notice(vault) is None
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_or_a_relayed_pane_cannot_close_it(vault, kiro_cli, monkeypatch) -> None:
+    from kiro_crew.dashboard.handlers import kas_bundle
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+    from kiro_crew.shared_crew import teammate_access
+
+    kiro_cli()
+    adopt.copy_at_start(vault)
+    monkeypatch.setattr("kiro_crew.auth.bridge.default_token_store", lambda: vault)
+    monkeypatch.setattr(
+        teammate_access, "teammate_passes_owner_gate", lambda r: r.get("user") == "teammate"
+    )
+
+    teammate = await kas_bundle.api_kiro_cli_copied_notice_dismiss(_Request("teammate"))
+    relayed = await kas_bundle.api_kiro_cli_copied_notice_dismiss(
+        _Request("local-app", {PANE_RELAY_MARKER: "1"})
+    )
+
+    assert teammate.status == relayed.status == 403
+    assert adopt.copied_notice(vault) == _HOST
+
+
+def test_the_dismiss_route_is_labelled_and_never_relayed() -> None:
+    from kiro_crew.dashboard.instance_pane_allow_data import PANE_ALLOW_ROUTES
+    from kiro_crew.dashboard.route_access import ROUTES
+
+    route = ("POST", "/api/kas-bundle/kiro-cli-copied/dismiss")
+    assert ROUTES[route].action == "kas_bundle.kiro_cli_copied.dismiss"
+    assert route not in PANE_ALLOW_ROUTES
+
+
+def test_the_old_press_route_is_gone() -> None:
+    from kiro_crew.dashboard.route_access import ROUTES
+
+    assert ("POST", "/api/kas-login/kiro-cli") not in ROUTES
+
+
+# ── the start conditions themselves ──
+
+
+def test_chat_needs_sign_in_only_for_kas(monkeypatch) -> None:
     from types import SimpleNamespace
 
+    import kiro_crew.agent_sdk.kas_bundle as bundle
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-    from kiro_crew.dashboard.handlers import kas_bundle, kas_login_kiro_cli
 
-    path = kiro_cli()
-    monkeypatch.setattr("kiro_crew.lts_sign_in._kiro_cli_store", lambda: path)
-    monkeypatch.setattr(kas_login_kiro_cli, "_store", lambda: vault)
-    monkeypatch.setattr(kas_bundle, "_status_payload", lambda app: {})
-    monkeypatch.setattr(
-        "kiro_crew.config.loader.KiroCrewConfig.load",
-        lambda *a, **k: SimpleNamespace(agent=SimpleNamespace(acp_backend=ACP_BACKEND_KAS)),
-    )
-    monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda *a, **k: False)
-    monkeypatch.setattr("kiro_crew.acp.kas_route.sign_in.vault_selection", lambda warn: None)
-    reads: list[str] = []
-
-    def audit(read_id, outcome):
-        reads.append(read_id)
-        return True
-
-    monkeypatch.setattr("kiro_crew.hooks.emit_internal_read_audit", audit)
-
-    reply = kas_bundle._reply_fields({}, owner=True, host_owner=True, notice_owner=True)
-
-    assert reply["chat_needs_sign_in"] is True
-    assert reply["kiro_cli_sign_in_offered"] is True
-    assert reads == [adopt.READ_ID]
+    monkeypatch.setattr(bundle, "bundle_route_lacks_sign_in", lambda pin="": True)
+    for backend, expected in ((ACP_BACKEND_KAS, True), ("another-harness", False)):
+        monkeypatch.setattr(
+            "kiro_crew.config.loader.KiroCrewConfig.load",
+            lambda *a, _b=backend, **k: SimpleNamespace(agent=SimpleNamespace(acp_backend=_b)),
+        )
+        assert _REAL_CHAT_NEEDS_SIGN_IN() is expected
 
 
-def test_an_edition_that_cannot_answer_offers_no_company_sign_in(
-    vault, kiro_cli, monkeypatch
-) -> None:
-    kiro_cli()
-    monkeypatch.setattr(adopt, "edition_manages", lambda url: None)
+def test_a_vault_that_once_held_a_file_is_written(tmp_path) -> None:
+    vault = TokenStore(tmp_path / "vault")
+    assert vault.never_written()
+    _signed_out_before_the_markers(vault)
 
-    assert adopt.offer(vault) is None
-    assert adopt.adopt(vault, "0" * 32) == adopt.NOT_OFFERED
-    assert vault.holds_no_identity()
+    assert not vault.never_written()
 
 
 def test_a_contributor_that_raises_is_unknown_not_unmanaged(monkeypatch) -> None:

@@ -359,6 +359,24 @@ def bundle_route_lacks_sign_in(pin: str = "") -> bool:
     return lacks(pin=pin)
 
 
+def chat_needs_sign_in() -> bool:
+    """Whether a new chat would fail for lack of Kiro Crew's own sign-in.
+
+    True only with KAS as the main harness and the next spawn on the bundle
+    route with no usable Crew sign-in and no ``KIRO_API_KEY`` the engine signs in
+    with. The gateway decides, so the dashboard never guesses the route. Blocking;
+    False when it cannot be worked out.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        kas = KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
+    except Exception:  # noqa: BLE001 - unreadable config: no sign-in asked for
+        return False
+    return kas and bundle_route_lacks_sign_in()
+
+
 def crew_sign_in_lapsed(pin: str = "") -> bool:
     """Whether the stored Kiro Crew sign-in a KAS spawn takes does not resolve.
 

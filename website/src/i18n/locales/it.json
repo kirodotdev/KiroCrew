@@ -4373,7 +4373,7 @@
       "how_to_fix": "Come risolvere",
       "if_this_keeps_happening": "Se il problema persiste",
       "if_you_are_diagnosing_this_from_a_terminal_kiro": "Se stai diagnosticando il problema da un terminale, tieni presente che kiro-cli diagnostic non segnala nulla finché l'app Kiro CLI non è in esecuzione — avviala prima con kiro-cli launch. Quel rifiuto non è la causa di questo problema.",
-      "install_kiro_cli_sign_in_once_and_kiro_crew_will": "Installa Kiro CLI, accedi una volta e {{productName}} farà il resto.",
+      "install_kiro_cli_and_sign_in_to_it": "Installa Kiro CLI e accedi. {{productName}} farà il resto.",
       "kiro_cli_is_installed_but_too_old": "Kiro CLI è installato, ma questa versione è precedente al comando acp che {{productName}} utilizza in ogni sessione. Aggiornalo e questa pagina continuerà da sola.",
       "the_agent_sandbox_could_not_be_started": "Impossibile avviare la sandbox dell'agente",
       "kiro_cli_is_installed_finish_signing_in_to_conti": "Kiro CLI è installato. Completa l'accesso per continuare.",
@@ -8113,6 +8113,12 @@
       "config_unavailable_detail": "Ricarica la pagina per riprovare, oppure chiedi all’agente di verificare.",
       "load_failed": "Non è stato possibile caricare una parte della dashboard. Ricarica la pagina per riprovare."
     },
+    "kiroCliCopiedNotice": {
+      "message_company": "Accesso effettuato con il tuo account Kiro CLI ({{host}}).",
+      "message_builder_id": "Accesso effettuato con il tuo account Kiro CLI (AWS Builder ID).",
+      "switch_account": "Cambia account",
+      "dismiss_failed": "Impossibile salvare la chiusura di questo avviso. Verrà mostrato di nuovo."
+    },
     "kiroSignInPrompt": {
       "copy_request_id": "Copia ID richiesta",
       "use_crew_sign_in": "Usa l’accesso di {{productName}}",
@@ -8120,11 +8126,7 @@
       "copy_request_id_failed": "Impossibile copiare. Seleziona l’ID della richiesta e copialo tu: {{id}}",
       "keep_title": "Accedi a Kiro per continuare a chattare",
       "sign_in": "Accedi",
-      "use_kiro_cli": "Usa il mio accesso a Kiro CLI",
-      "use_kiro_cli_failed": "Impossibile usare l’accesso a Kiro CLI. Usa invece Accedi.",
-      "use_kiro_cli_hint_builder_id": "Usa il tuo AWS Builder ID da Kiro CLI (lo strumento da riga di comando di Kiro) su questo computer.",
-      "use_kiro_cli_hint_company": "Usa l’accesso aziendale {{host}} da Kiro CLI (lo strumento da riga di comando di Kiro) su questo computer.",
-      "title_engine": "Accedi una volta a {{productName}}"
+      "title_engine": "Accedi a {{productName}} per chattare"
     },
     "concurrencyCutChip": {
       "exec_reduced": "<0>Sotto carico:</0> <1>fino a {{cap}} agenti alla volta per corsia, invece di {{configured}}</1>",

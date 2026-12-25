@@ -966,9 +966,6 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/kas_login.py). Lists the stored company sign-in's
     # Kiro profiles and registers a login that waits for a pick; stores nothing itself.
     ("POST", "/api/kas-login/profiles"): RouteAccess("kas_login.begin_profile_choice", UNSTABLE),
-    # Owner dashboard only (handlers/kas_login_kiro_cli.py), the machine owner alone:
-    # copies the AWS sign-in kiro-cli keeps into Kiro Crew's empty vault.
-    ("POST", "/api/kas-login/kiro-cli"): RouteAccess("kas_login.kiro_cli_adopt", UNSTABLE),
     # Owner dashboard only (handlers/kas_api_key.py): save the KIRO_API_KEY the
     # built-in engine signs in with, with its settings, or take it out again.
     ("POST", "/api/kas-login/api-key"): RouteAccess("kas_login.api_key_save", UNSTABLE),
@@ -977,6 +974,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # that the Kiro CLI removal notice was read (kiro_cli_removed_notice).
     ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"): RouteAccess(
         "kas_bundle.kiro_cli_notice.dismiss", UNSTABLE
+    ),
+    # Owner dashboard only (handlers/kas_bundle.py). Writes the one marker that the
+    # banner about the kiro-cli sign-in a gateway start copied was closed
+    # (auth/kiro_cli_adopt.py).
+    ("POST", "/api/kas-bundle/kiro-cli-copied/dismiss"): RouteAccess(
+        "kas_bundle.kiro_cli_copied.dismiss", UNSTABLE
     ),
     # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
     # like the channel list; the write takes the channel settings gate (owner or
