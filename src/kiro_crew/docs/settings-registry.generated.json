@@ -2654,6 +2654,15 @@
       "guidable": true
     },
     {
+      "id": "memory.show-removed-lesson-notice-in-chat",
+      "label": "Show removed-lesson notice in chat",
+      "tab": "memory",
+      "route": "/settings/memory?focus=settings&highlight=key%3Amemory.show_lesson_sweep_notice",
+      "hint": "Your agent still learns about each removal.",
+      "configKey": "memory.show_lesson_sweep_notice",
+      "guidable": true
+    },
+    {
       "id": "memory.weekly-note-in-the-bell",
       "label": "Weekly note in the bell",
       "tab": "memory",

@@ -8482,6 +8482,8 @@
         "pinned_memory": "Pinned memory",
         "pinned_memory_help": "Ask the agent in a chat to pin a memory. The agent then sees that memory for the whole chat.",
         "pinned_memory_preview": "Preview",
+        "lesson_sweep_notice_label": "Show removed-lesson notice in chat",
+        "lesson_sweep_notice_hint": "Your agent still learns about each removal.",
         "persistent_lessons_injected_into_every_session_a": "Sent to every chat that uses Global memory. With vector memory on, lessons live in the Memories tab.",
         "save": "Save",
         "skipped_incognito_session_one": "incognito session",

@@ -42,6 +42,13 @@ def _index_key_filename(key: str) -> str:
     return key.replace(":", "_", 1) + ".jsonl"
 
 
+def warm_tab_id_index(proj: "TranscriptReadProjection") -> None:
+    """Build the index now if it is not built (``maintenance._kick_tab_index_warm``)."""
+    with proj._log._lock:
+        if proj._log._tab_id_index is None:
+            proj._log._rebuild_tab_id_index()
+
+
 def rebuild_tab_id_index(proj: "TranscriptReadProjection") -> None:
     """Main's rebuild, recording the names whose tab id (or none) it read, or None when it
     could not read one of them: no write then keeps or amends the index in place. Under the owner lock.

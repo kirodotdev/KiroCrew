@@ -3901,6 +3901,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Ask the agent in a chat to pin a memory. The agent then sees that memory for the whole chat."
   },
   {
+    "id": "memory.show-removed-lesson-notice-in-chat",
+    "label": "Show removed-lesson notice in chat",
+    "labelKey": "pages.overview.memoryTab.lesson_sweep_notice_label",
+    "hint": "Your agent still learns about each removal.",
+    "tab": "memory",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "focus": "settings"
+    },
+    "configKey": "memory.show_lesson_sweep_notice"
+  },
+  {
     "id": "memory.weekly-note-in-the-bell",
     "label": "Weekly note in the bell",
     "labelKey": "pages.overview.memoryFailuresCard.notice_label",

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover
     from kiro_crew.dashboard.server import DashboardState
@@ -29,14 +29,13 @@ def kick_tab_index_warm(state: DashboardState) -> None:
     """
     log = getattr(state, "conversation_log", None)
     projection = getattr(log, "_read_projection", None)
-    warm = getattr(projection, "warm_tab_id_index", None)
-    if not callable(warm):
+    if projection is None:
         return
-    build: Callable[[], None] = warm
+    from kiro_crew.history_projection_reads_fabric import warm_tab_id_index  # noqa: PLC0415
 
     async def _tab_index_warm() -> None:
         try:
-            await asyncio.to_thread(build)
+            await asyncio.to_thread(warm_tab_id_index, projection)
         except Exception:  # noqa: BLE001 -- a cold index is only slower
             logger.warning("Transcript tab index warm failed", exc_info=True)
 

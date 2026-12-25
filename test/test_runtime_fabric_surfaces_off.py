@@ -219,8 +219,11 @@ def test_off_the_post_bind_tab_index_warm_starts_nothing(monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.dashboard.server_runtime.maintenance import _kick_tab_index_warm
 
+    from kiro_crew import history_projection_reads_fabric
+
     warm = MagicMock()
-    log = SimpleNamespace(_read_projection=SimpleNamespace(warm_tab_id_index=warm))
+    monkeypatch.setattr(history_projection_reads_fabric, "warm_tab_id_index", warm)
+    log = SimpleNamespace(_read_projection=object())
     state = SimpleNamespace(conversation_log=log, _background_tasks=set())
 
     async def run() -> None:

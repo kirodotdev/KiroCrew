@@ -436,6 +436,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # The weekly repeated-failures bell note: a reminder to the owner, which
         # writes no memory and grants nothing.
         "memory.repeated_failures_notice",
+        # The chat line naming a lesson the contradiction sweep removed: display
+        # only; the sweep and the agent's own notice run either way.
+        "memory.show_lesson_sweep_notice",
         # How long the idle embedding model stays loaded: memory use only, grants nothing.
         "memory.embedding_idle_evict_secs",
         # Local recording only: the write route refuses the enable on a host
