@@ -109,6 +109,7 @@ from kiro_crew.acp.kas_tool_limits import (
     with_switched_off_tools,
 )
 from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN, build_kas_bundle_argv
+from kiro_crew.acp.kas_user_only_skills import as_subagent_parent
 from kiro_crew.acp.kas_withheld_notice import (
     names_withheld_server,
     withheld_credentials_notice,
@@ -181,6 +182,7 @@ _PROJECTION_NAMES = (
     _excluding_switched_off,
     _kiro_cli_builtin_reason,
     _missing_agent_reason,
+    as_subagent_parent,
     build_reuse,
     deny_refused_targets,
     excluded_whole,

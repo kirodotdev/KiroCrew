@@ -75,7 +75,6 @@ class ProjectionResult(NamedTuple):
 def project(req: ProjectionRequest) -> ProjectionResult:
     """Build *req*'s KAS agent batch. Blocking: run it in a worker thread."""
     from kiro_crew.acp.harness import kas as _k
-    from kiro_crew.acp.kas_user_only_skills import as_subagent_parent
     from kiro_crew.acp.session_handle import AcpAgentUnavailable, AcpRuntimeError
 
     agent = req.agent
@@ -100,6 +99,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     _kiro_cli_builtin_reason = _k._kiro_cli_builtin_reason
     _missing_agent_reason = _k._missing_agent_reason
     _skill_scope = _k._skill_scope
+    as_subagent_parent = _k.as_subagent_parent
     folder_hook_checkout = _k.folder_hook_checkout
     agent_mod = _k.agent_mod
     deny_refused_targets = _k.deny_refused_targets
