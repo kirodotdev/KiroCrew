@@ -27,6 +27,9 @@ from kiro_crew.testing.wait import async_wait_until, finished
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="stops with SIGSTOP")
 
 _IDLE = "import sys; sys.stdout.write('up\\n'); sys.stdout.flush(); sys.stdin.read()"
+#: As the daemon, which handles SIGTERM: one sent while it is stopped does not end it. With
+#: the default action macOS ends it there, and two reapers race for its exit status.
+_HOLDS_TERM = f"import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); {_IDLE}"
 _BUSY = "import sys; sys.stdout.write('up\\n'); sys.stdout.flush()\nwhile True: pass"
 
 
@@ -118,7 +121,7 @@ async def test_a_stopped_daemon_is_killed_without_the_three_cycles_or_the_grace(
     """The ping interval and the grace stay at their real 30 s and 25 s."""
     monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
     monkeypatch.setattr(manager_stopped_fabric, "_CHECK_SECS", 0.0)
-    child = await children()
+    child = await children(_HOLDS_TERM)
     m = _manager(tmp_path, child)
     reaped: list[str] = []
 
@@ -133,9 +136,7 @@ async def test_a_stopped_daemon_is_killed_without_the_three_cycles_or_the_grace(
     monkeypatch.setattr(m, "_ping_payload", silent)
     await _stop(child)
     await finished(m._run_watchdog(), "the stopped daemon is replaced")
-    # On macOS the SIGTERM sent first ends a stopped process; Linux holds it until SIGCONT.
-    ended = {-signal.SIGKILL, -signal.SIGTERM} if sys.platform == "darwin" else {-signal.SIGKILL}
-    assert child.returncode in ended and len(reaped) == 1
+    assert child.returncode == -signal.SIGKILL and len(reaped) == 1
 
 
 @pytest.mark.asyncio
