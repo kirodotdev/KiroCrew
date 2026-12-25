@@ -572,7 +572,7 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
         total,
         recent,
         window_may_predate_rotation=False,
-        generation=slot._disk_older_generation,
+        generation=outcome.generation,
     )
     next_before, total = next_before + archived, total + archived
     from kiro_crew.dashboard.responsive_chat import written_queue_ids
@@ -1635,6 +1635,7 @@ async def _resume_slot_from_history_noted(
     # unsaved interruption row, and the wrapper's paging cursor has to account
     # for it or the next older page repeats a row.
     total = restored_rows.chained_older(slot) + len(slot.messages)
+    generation = slot._disk_older_generation
     if reserved:
         # Retract while the tail awaits, keep the construction mark: a lookup
         # finds nothing, the payload shows nothing, and a create on this key is
@@ -1996,4 +1997,4 @@ async def _resume_slot_from_history_noted(
         from kiro_crew.coder.retention import schedule_reopened
 
         schedule_reopened((history_key, effective_session_key(slot)))
-    return ResumeOutcome(slot=slot, total=total)
+    return ResumeOutcome(slot=slot, total=total, generation=generation)
