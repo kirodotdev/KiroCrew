@@ -1,4 +1,4 @@
-"""A codex sub-agent's parsed read, search or list-files approval under Trust.
+"""A codex sub-agent's parsed read, search or list-files approval, judged by its command.
 
 codex-acp 2.13.0 sends the ``tool_call`` frame of such a command with a kind and a
 title but no ``rawInput``. To a client that is not an AIR client (Crew) it renders
@@ -240,6 +240,13 @@ async def test_trust_approves_a_plain_child_read():
         _child(_rebuilt("nl -ba README.md"), "r1"), _MODES["trust"]
     )
     assert (approved, cards) == (1, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["cat README.md", "ls"])
+async def test_reads_mode_approves_a_rebuilt_child_read(command):
+    outcome = await _outcome(_child(_rebuilt(command), "r1"), _MODES["reads"])
+    assert outcome[:3] == (1, 0, 0)
 
 
 @pytest.mark.asyncio

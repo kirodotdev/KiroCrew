@@ -9492,8 +9492,9 @@ stays downgraded for such a child exactly as before.
 **A codex child's parsed read, judged as its unknown command** (`acp/codex_child_reads.py`,
 issue #54524). codex-acp sends the `tool_call` frame of a command Codex parsed as
 one read, search or file listing with no `rawInput`, so every such child request
-was low-fidelity and Trust never applied, while the same child's other commands
-(which carry `rawInput`) were auto-approved. Its approval request states
+was low-fidelity: the deny rules, the audit and Reads mode saw only its title,
+while the same child's other commands (which carry `rawInput`) were judged on
+their text. Its approval request states
 `rawInput: {command, cwd}`. Under the guards in `acp-client.md`, the session
 handle rebuilds a child's request exactly as the same child's `unknown` command
 with that text and cwd is built (Crew's own parser over the frame codex-acp sends
