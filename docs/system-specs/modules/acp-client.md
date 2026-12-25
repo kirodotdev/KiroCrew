@@ -5023,6 +5023,29 @@ with background jobs on read such a turn. Design record:
   also needs an engine that lists `_kiro/job/cancel`,
   `_kiro/job/output` and `_kiro/job/moveToBackground` (`engine_has_jobs`) and, on the
   relay route, a kiro-cli at or past `KAS_JOBS_MIN_KIRO_CLI`.
+- **The contract.** A session whose start stated the setting on, with
+  `autoMoveToBackground` on, is told how its jobs behave. The start records the value
+  per session key (`kas_jobs_on`, `background_tasks.record_session_jobs`):
+  `MOVED_JOBS` when the person's Auto background switch is off, since KAS's shell tool
+  then takes no `start_in_background`, and the start's request reads the same record
+  (`moves_long_calls`). The contract renderer replaces the process-lifetime rule and
+  the `wait` advice of `config/prompt.md`
+  (`context_assembly/sections.background_jobs_section`): in a run's words for a cron
+  run or sub-agent that reads its own jobs, in a chat's for every other session
+  (`background_tasks.contract_jobs_mode`). Both say to start a command likely to run
+  over a minute with `start_in_background: true`, although the shell tool's own text
+  keeps that flag for servers, and never with `&` or `nohup`, whose end nothing
+  reports; to start independent ones at once and go on with work that does not need
+  their results; and that each result arrives by itself, between two tool calls or as
+  a new turn. An outside system a command can check is watched by one such job that
+  loops the check, prints a line each round (KAS starts a check-in turn for a job
+  silent for minutes) and is bounded; `wait` is kept for a state no command can
+  check. On native Windows the loop is put in words (`sections.windows_cron_section`).
+  A run's text adds that the run waits for every job, that a turn started while a job
+  still runs ends without text, and that the full report is written once, when no job
+  runs. A sub-agent's own line on waiting says the same. The `wait` tool's
+  description shows no `cmd &` recipe in any session. Every other session, a chat
+  whose Auto background switch is off included, keeps the contract word for word.
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
   (`acp/session_handle_agent_turns.frame_queue_for`): the KAS `SessionFrameQueue`
   that also tells its handle about each frame. Every other KAS session keeps a plain
