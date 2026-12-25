@@ -386,7 +386,7 @@ class TestMoveAsideRefreshesMtimeBeforeRename:
 
         trace: list[str] = []
         real_utime = os.utime
-        real_rename = Path.rename
+        real_rename = os.rename
 
         def _traced_utime(path, *args, **kwargs):
             # Only the retention refresh (targeting the live dest) is of
@@ -395,15 +395,15 @@ class TestMoveAsideRefreshesMtimeBeforeRename:
                 trace.append("utime(dest)")
             return real_utime(path, *args, **kwargs)
 
-        def _traced_rename(self, target, *args, **kwargs):
-            if Path(self) == dest:
+        def _traced_rename(source, target, *args, **kwargs):
+            if Path(source) == dest:
                 trace.append("rename(dest)")
-            return real_rename(self, target, *args, **kwargs)
+            return real_rename(source, target, *args, **kwargs)
 
         log_lines: list[str] = []
         with (
             patch.object(reg.os, "utime", side_effect=_traced_utime),
-            patch.object(reg.Path, "rename", autospec=True, side_effect=_traced_rename),
+            patch.object(reg.os, "rename", side_effect=_traced_rename),
         ):
             aside = await reg._move_checkout_aside(dest, log_lines)
 

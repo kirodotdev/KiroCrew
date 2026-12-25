@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from types import ModuleType
 from typing import Any, NoReturn
 
+from kiro_crew import platform_compat
 from kiro_crew.pod import read_json
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
@@ -242,9 +243,12 @@ def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
             print(handed_over)
             return
         # Clear the pinned CHECKOUT= / SEED= so the next `up` re-resolves cleanly.
-        env_file = cfg.env_file(name)
-        if env_file.exists():
-            env_file.unlink()
+        with contextlib.suppress(FileNotFoundError):
+            platform_compat.remove_with_retry(
+                cfg.env_file(name),
+                retry_hint="Delete it by hand once nothing has it open.",
+                file_only=True,
+            )
     _facade()._audit("pod.down", "allowed", f"name={name} was_up={was_up}")
     if report is not None:
         print(json.dumps(report.document(STOPPED if was_up else RECLAIMED)))

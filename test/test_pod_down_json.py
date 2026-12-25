@@ -29,7 +29,7 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
 )
 
 from conftest import requires_symlinks
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, platform_compat_files
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import cli_down, read_json
 from kiro_crew.pod import runtime as rt
@@ -160,6 +160,36 @@ class TestOutcomes:
             ("pod.down", "allowed", "name=demo was_up=True", "")
         ]
         assert not plane.env_file("demo").exists()
+
+    def test_a_held_env_file_is_removed_once_the_hold_ends(
+        self,
+        plane: PodConfig,
+        tmp_path: Path,
+        events: list[object],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys,
+    ) -> None:
+        checkout = _ready_worktree(tmp_path / "wts", "demo")
+        rt.write_env_file(plane, "demo", {"CHECKOUT": str(checkout)})
+        env_file = plane.env_file("demo")
+        real_unlink = os.unlink
+        faults: list[object] = []
+
+        def held_unlink(path, *args, **kwargs) -> None:
+            if Path(path) == env_file and len(faults) < 2:
+                faults.append(path)
+                exc = PermissionError(13, "The process cannot access the file", str(path))
+                setattr(exc, "winerror", 32)
+                raise exc
+            real_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(platform_compat_files, "_RMTREE_BACKOFF_SECONDS", 0)
+        monkeypatch.setattr(os, "unlink", held_unlink)
+        _down(plane, events)
+        assert _document(capsys)["outcome"] == cli_down.STOPPED
+        assert len(faults) == 2
+        assert not env_file.exists()
+        assert events[-1] == ("pod.down", "allowed", "name=demo was_up=True", "")
 
     def test_a_home_left_behind_is_reclaimed(
         self, plane: PodConfig, monkeypatch: pytest.MonkeyPatch, events: list[object], capsys
