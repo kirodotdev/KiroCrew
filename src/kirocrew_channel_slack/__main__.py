@@ -47,14 +47,14 @@ def main() -> None:
 
     # First, before the imports below take their time: the host waits for it.
     secret = host_secret()
+    host_pid = os.environ.get("CHANNEL_HOST_PID", "")
+    exit_with_parent(int(host_pid) if host_pid.isdigit() else None)
     from kirocrew_channel_slack.server import create_server, quiet_sdk_log
 
     quiet_sdk_log()
     port = int(os.environ.get("CHANNEL_PORT", "0"))
     if port <= 0:
         raise SystemExit("CHANNEL_PORT is not set")
-    host_pid = os.environ.get("CHANNEL_HOST_PID", "")
-    exit_with_parent(int(host_pid) if host_pid.isdigit() else None)
     lock = (
         hold_state_dir(Path(os.environ["CHANNEL_STATE_DIR"]))
         if os.environ.get("CHANNEL_STATE_DIR")

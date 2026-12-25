@@ -422,8 +422,11 @@ def _with_post_scrub_markers(argv: list[str], managed_env: Mapping[str, str]) ->
     return [*env_argv, *assignments, server, *argv[1:]]
 
 
-async def _reap_windows_tree(probe_pid: Any, name: str) -> None:
+async def _reap_windows_tree(probe_pid: Any, name: str, start_token: str | None = None) -> None:
     """``taskkill /T /F`` the probe's tree rooted at *probe_pid*.
+
+    With *start_token*, for a root that may have exited, the tree is ended only
+    while the pid still names the process that was spawned.
 
     Never raises. Skipped when *probe_pid* is not a real pid (a mock stand-in must
     never reach taskkill); a root already gone or a failed reap is logged at debug.
@@ -438,9 +441,17 @@ async def _reap_windows_tree(probe_pid: Any, name: str) -> None:
         # discovery pass with several unreachable servers serializes that many
         # process spawns onto the loop and the dashboard's health check starts
         # dropping. The POSIX reap is a bare ``killpg`` syscall and needs no offload.
-        await asyncio.to_thread(
-            platform_compat.kill_process_tree, probe_pid, platform_compat.SIGKILL
-        )
+        if start_token is None:
+            await asyncio.to_thread(
+                platform_compat.kill_process_tree, probe_pid, platform_compat.SIGKILL
+            )
+        else:
+            await asyncio.to_thread(
+                platform_compat.kill_process_tree_pinned,
+                probe_pid,
+                start_token,
+                platform_compat.SIGKILL,
+            )
     except ProcessLookupError:
         # ``taskkill /T /F`` returned rc=128 and kill_process_tree mapped it to
         # ProcessLookupError (the Windows analog of POSIX ESRCH): the root had
@@ -583,6 +594,7 @@ async def probe_server(
     # unless the fallback below says otherwise.
     server.probe_mode = "handshake"
     proc = None
+    start_token: str | None = None
     sandbox_cleanup: str | None = None
     probe_tmp: "Path | None" = None
     # The child-facing half of ``probe_tmp``; the finally block reads its length.
@@ -968,6 +980,8 @@ async def probe_server(
 
                 await asyncio.to_thread(sweep_backend_tmp, probe_tmp)
             raise
+        if platform_compat.IS_WINDOWS and isinstance(proc.pid, int) and proc.pid > 1:
+            start_token = platform_compat.get_process_start_id(proc.pid)
         if probe_tmp is not None:
             # Re-record the owner as the PROBE's pid. The provisional owner
             # written at allocation is THIS gateway process, which stays alive
@@ -1358,7 +1372,8 @@ async def probe_server(
             # Windows has no process groups; reap the probe's whole tree via
             # taskkill /T so the launcher's grandchildren (npx/node -> real MCP
             # server) don't leak one tree per failed probe per discovery cycle.
-            await _reap_windows_tree(proc.pid, server.name)
+            if start_token is not None:
+                await _reap_windows_tree(proc.pid, server.name, start_token)
         if sandbox_cleanup:
             Path(sandbox_cleanup).unlink(missing_ok=True)
         if probe_tmp is not None:

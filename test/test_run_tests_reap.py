@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -189,3 +190,36 @@ async def test_reap_process_group_kills_member_that_ignores_sigterm(monkeypatch)
                     proc.wait(), timeout=10
                 )
         task_executor._close_proc_pipes(proc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root_reaped", [False, True])
+async def test_windows_retries_a_failed_tree_kill_only_while_the_root_is_unreaped(
+    monkeypatch, root_reaped
+) -> None:
+    calls: list[float] = []
+    proc = SimpleNamespace(pid=4242, returncode=None)
+
+    async def wait() -> int:
+        proc.returncode = 1
+        return 1
+
+    proc.wait = wait
+
+    def kill(_pid: int, _sig: int, *, timeout: float) -> bool:
+        calls.append(timeout)
+        if len(calls) == 1:
+            if root_reaped:
+                proc.returncode = 1
+            raise TimeoutError("taskkill /T did not finish")
+        return True
+
+    async def never() -> int:
+        raise asyncio.TimeoutError
+
+    replies = iter([never, never] if root_reaped else [never, wait])
+    proc.wait = lambda: next(replies)()
+    monkeypatch.setattr(task_executor.platform_compat, "IS_POSIX", False)
+    monkeypatch.setattr(task_executor.platform_compat, "kill_process_tree", kill)
+    await task_executor._reap_process_group(proc)
+    assert calls == [30.0] * (1 if root_reaped else 2)

@@ -507,6 +507,18 @@ def test_publisher_identity_never_confuses_access_failure_with_death(kernel, mon
     assert (("close", 9100) in kernel.calls) is (outcome not in {"denied", "gone"})
 
 
+def test_a_reused_pid_reads_as_gone_when_full_access_is_denied(kernel, monkeypatch):
+    monkeypatch.setattr(
+        kernel, "OpenProcess", lambda access, *_a: 9100 if access == 0x1000 else 0, raising=False
+    )
+    monkeypatch.setattr(jobs, "_last_error", lambda: 5)
+    monkeypatch.setattr(pc, "_windows_process_handle_identity", lambda *_a: (4242, 200, None))
+    assert jobs.open_identity(4242, "100") is None
+    monkeypatch.setattr(pc, "_windows_process_handle_identity", lambda *_a: (4242, 100, None))
+    with pytest.raises(OSError):
+        jobs.open_identity(4242, "100")
+
+
 @pytest.mark.parametrize("outcome", ["exited", "retired", "timeout", "query_error", "kill_error"])
 def test_retirement_requires_a_signaled_exact_handle(kernel, monkeypatch, outcome):
     results = iter(
