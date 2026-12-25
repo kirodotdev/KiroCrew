@@ -10985,7 +10985,8 @@
         "kas_route_lead": "{{route}} {{message}}",
         "resource_wake_budget_paused": "Das Ressourcenabo {{subscription}} auf {{server}} hat seine {{limit}} Weckaufrufe für {{day}} (UTC) erreicht und pausiert bis zum nächsten UTC-Tag. Updates aus der Zwischenzeit werden nach der Pause zu einem Weckaufruf zusammengefasst.",
         "terminal_output_not_queued_full": "Füge die Ausgabe des Befehls in deine Nachricht ein, wenn der Agent sie braucht.",
-        "terminal_output_not_queued_secret": "Füge die Ausgabe selbst ein, wenn der Agent sie braucht. Sie sah wie ein Passwort oder Schlüssel aus."
+        "terminal_output_not_queued_secret": "Füge die Ausgabe selbst ein, wenn der Agent sie braucht. Sie sah wie ein Passwort oder Schlüssel aus.",
+        "program_wake_failed": "Dieser Bot ist an der Anfrage deines Programms (ref: {{ref}}) gescheitert und versucht es nicht erneut. Prüfe, was er bereits getan hat, und lass dein Programm die Anfrage dann erneut senden."
       },
       "turnBlock": {
         "earlier_step_one": "{{count}} früherer Schritt",
@@ -15597,6 +15598,10 @@
         "scope_hint_no_project": "Für den Workspace-Bereich ist ein Projekt erforderlich. Öffne einen Chat, wähle mit der Projekt-Schaltfläche neben dem Eingabefeld einen Ordner aus und öffne diesen Dialog erneut.",
         "scope_hint_project_conflict": "Deine offenen Chats verwenden unterschiedliche Projekte, daher gilt kein einzelnes Projekt. Schließe einen davon oder richte ihn auf ein anderes Projekt aus und öffne diesen Dialog erneut.",
         "conflict_while_editing": "Diese Datei gehört zu einem Projekt, das nicht mehr aktiv ist, und kann hier nicht gespeichert werden. Sichere deine Änderungen an einem anderen Ort, bevor du den Editor schließt.",
+        "content_conflict_hint": "Nicht gespeichert: Diese Datei wurde geändert, nachdem du sie geöffnet hast. Kopiere den Text, den du behalten möchtest, und drücke dann auf „Abbrechen“. „Bearbeiten“ öffnet die neueste Version, sobald sie geladen ist.",
+        "edit_loading": "Lädt…",
+        "file_too_large_hint": "Nicht gespeichert: Diese Datei ist jetzt größer als die 256 KB, die der Editor öffnen kann. Kopiere den Text, den du behalten möchtest, und drücke dann auf „Abbrechen“. Um sie hier wieder zu bearbeiten, verkleinere sie in einem anderen Editor.",
+        "saving": "Wird gespeichert…",
         "conflict_list_refreshed": "Das aktive Projekt hat sich geändert, daher wurde diese Liste neu geladen."
       },
       "tokenDailyChart": {

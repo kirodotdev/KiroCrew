@@ -313,9 +313,9 @@ def _queued_entry_id(slot: Any, delivery_id: str) -> str:
 
 
 def find_written_steer_row(
-    slot: Any, message: str, siblings: list[str] | None = None
+    slot: Any, message: str, siblings: list[str] | None = None, was: str = STEER_STATE_WRITTEN
 ) -> dict[str, Any] | None:
-    """Return the persisted row for *message* still in the WRITTEN state, or None.
+    """Return the persisted row for *message* still in the state *was*, or None.
 
     The lifecycle transitions need the row they are correcting, and the delivery
     id cannot supply it: the successful-steer path is terminal for that id and
@@ -372,7 +372,7 @@ def find_written_steer_row(
         m
         for m in slot.messages
         if isinstance(m.get("meta"), dict)
-        and m["meta"].get("steerState") == STEER_STATE_WRITTEN
+        and m["meta"].get("steerState") == was
         and m.get("content") in (target, message)
     ]
     # Newest wins: an older match is a row whose own steer already died without
@@ -583,6 +583,7 @@ async def steer_into_running_turn(
     # Only api_chat's owner/member gate grants this mode. Keep the wire prefix
     # out of pending identity, transcript rows, mirrors and send receipts.
     from kiro_crew.dashboard import responsive_chat
+    from kiro_crew.dashboard.crew_api_owner_bot_wake import kept_steers
 
     responsive = responsive and user_origin and not channel_origin
     send_id = normalize_send_id(send_id)
@@ -689,7 +690,7 @@ async def steer_into_running_turn(
         logger.info("identical steer already pending for slot %s; queueing instead", slot.key)
         return STEER_UNAVAILABLE
 
-    retained_steer_count = len(
+    retained_steer_count = kept_steers(state, slot, message) + len(
         set(slot._pending_steers).union(
             slot._steer_delivery_ids,
             slot._steer_send_ids,

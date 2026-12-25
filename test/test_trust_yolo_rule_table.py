@@ -56,6 +56,7 @@ from kiro_crew.dashboard import session_approvals
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_runner import AGENT_STARTED_ACTOR
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+from kiro_crew.dashboard.crew_api_owner_bot_wake import _ACTOR as OWNER_WAKE_ACTOR
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_META_KEY,
     DENY_OVERRIDE_ONCE,
@@ -141,6 +142,14 @@ _JOB_WAKE = {
     "_synthetic_payload": True,
 }
 
+#: The owner's program wakes a Bot in its own chat (``mate_welcome.dispatch_hidden_turn``).
+_PROGRAM_WAKE = {
+    "_turn_actor": OWNER_WAKE_ACTOR,
+    "_synthetic_payload": True,
+    "_text_injected": True,
+    "_sound_automation": True,
+}
+
 #: The owner types in a chat whose kind opens its turns another way.
 _AS_TYPED = {"_agent_started": False, "_turn_actor": "", "_synthetic_payload": False, **_TYPED}
 #: A sub-agent's request whose arguments its transport routed: judged like the agent's.
@@ -168,6 +177,7 @@ KINDS = (
     Kind("subagent_completion", {"_turn_actor": "subagent", "_synthetic_payload": True}),
     Kind("cron_delivery", {"_turn_actor": "cron"}),
     TERMINAL_RUN,
+    Kind("owner_program_wake", _PROGRAM_WAKE, key="member-alice"),
 )
 
 #: The mode of a chat on neither.

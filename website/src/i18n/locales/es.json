@@ -11232,7 +11232,8 @@
         "kas_route_lead": "{{route}} {{message}}",
         "resource_wake_budget_paused": "La suscripción al recurso {{subscription}} en {{server}} alcanzó sus {{limit}} activaciones del {{day}} (UTC) y queda en pausa hasta el siguiente día UTC. Las actualizaciones de mientras tanto se agrupan en una sola activación después de la pausa.",
         "terminal_output_not_queued_full": "Pega la salida del comando en tu mensaje si el agente la necesita.",
-        "terminal_output_not_queued_secret": "Pega tú mismo la salida si el agente la necesita. Parecía una contraseña o una clave."
+        "terminal_output_not_queued_secret": "Pega tú mismo la salida si el agente la necesita. Parecía una contraseña o una clave.",
+        "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} pasos anteriores",
@@ -15995,6 +15996,10 @@
         "scope_hint_no_project": "El ámbito de espacio de trabajo necesita un proyecto. Abre un chat, elige una carpeta con el botón de proyecto junto al editor de mensajes y vuelve a abrir este diálogo.",
         "scope_hint_project_conflict": "Tus chats abiertos están en proyectos distintos, así que no se aplica ningún proyecto único. Cierra uno o reasígnalo a otro proyecto y vuelve a abrir este diálogo.",
         "conflict_while_editing": "Este archivo pertenece a un proyecto que ya no está activo, así que no se puede guardar aquí. Copia tus cambios en un lugar seguro antes de cerrar el editor.",
+        "content_conflict_hint": "No se guardó: este archivo cambió después de que lo abriste. Copia el texto que quieras conservar y pulsa Cancelar. Editar abre la versión más reciente cuando haya terminado de cargarse.",
+        "edit_loading": "Cargando…",
+        "file_too_large_hint": "No se guardó: este archivo ahora supera los 256 KB que el editor puede abrir. Copia el texto que quieras conservar y pulsa Cancelar. Para volver a editarlo aquí, reduce su tamaño en otro editor.",
+        "saving": "Guardando…",
         "conflict_list_refreshed": "El proyecto activo cambió, así que esta lista se actualizó."
       },
       "tokenDailyChart": {

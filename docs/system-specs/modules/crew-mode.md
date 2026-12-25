@@ -6801,7 +6801,10 @@ the thread's own turn task, so a report is delivered once, never twice; pending
 reports live in memory. The same flush delivers the refs an installed app sent
 the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
 [app-kit-platform](app-kit-platform.md) §32c) as one turn with crew-log actor
-`app`, after an owed upgrade notice and after the reports. While the app is stopping
+`app`, after an owed upgrade notice and after the reports. The refs of the machine
+owner's own program wait there too, under a name no app can have, and run as their own
+turn ([learn-cron-dashboard](learn-cron-dashboard.md), "Waking a Bot in its own chat").
+While the app is stopping
 (`mate_welcome.app_is_stopping`) no hidden turn starts and reports stay pending.
 A person's Stop holds the thread the same way: `POST /api/chat/slots/{slot}/stop`
 without an app token marks it (`hold_after_stop`, `_mate_stop_holds`, in memory),

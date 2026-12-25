@@ -11708,7 +11708,8 @@
         "work_in_progress_ended": "Bu tur, model işin hâlâ sürdüğünü söyledikten sonra sona erdi. Bir Stop kancası açıkça sınırlı bir devam istemediği sürece, tamamlanan bu turdan başka ana ajan adımı çalıştırılmaz. Varsa ayrı olarak gösterilen alt ajanlar veya izleyici döngüleri kendi başlarına devam eder; aksi takdirde sürdürmek için bir mesaj gönderin.",
         "workflow_no_reply": "Kiro Agent bu sohbette iş akışına yanıt vermedi.",
         "terminal_output_not_queued_full": "Ajanın ihtiyacı varsa komutun çıktısını mesajına yapıştır.",
-        "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu."
+        "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu.",
+        "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın."
       },
       "initialPrompt": {
         "copied": "Kopyalandı",
@@ -17380,6 +17381,10 @@
         "cloud_truncated": "Kiro bu listede görünenden daha fazla dosya eşitler.",
         "conflict_list_refreshed": "Etkin proje değişti, bu nedenle bu liste yenilendi.",
         "conflict_while_editing": "Bu dosya artık etkin olmayan bir projeye ait, bu nedenle burada kaydedilemez. Düzenleyiciyi kapatmadan önce değişikliklerinizi güvenli bir yere kopyalayın.",
+        "content_conflict_hint": "Kaydedilmedi: bu dosya siz açtıktan sonra değişti. Saklamak istediğiniz metni kopyalayın, ardından İptal’e basın. Düzenle, en son sürüm yüklendikten sonra onu açar.",
+        "edit_loading": "Yükleniyor…",
+        "file_too_large_hint": "Kaydedilmedi: bu dosya artık düzenleyicinin açabildiği 256 KB sınırından büyük. Saklamak istediğiniz metni kopyalayın, ardından İptal’e basın. Burada yeniden düzenlemek için dosyayı başka bir düzenleyicide küçültün.",
+        "saving": "Kaydediliyor…",
         "content": "İçerik",
         "create": "Oluştur",
         "declaration_too_long": "Bu değer, belgenin ön bilgi bölümü için çok uzun.",

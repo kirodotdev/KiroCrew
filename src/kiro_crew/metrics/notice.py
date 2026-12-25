@@ -99,11 +99,16 @@ def maybe_print_notice(
     except Exception:
         logger.debug("usage notice check failed; not printing", exc_info=True)
         return False
+    logger.info(text)
+    written = getattr(out, "written", None)  # the gateway's stderr only queues (console_streams)
     try:
         print(text, file=out, flush=True)
+        if written is not None:
+            written().result()  # as long as the terminal is paused; a stop leaves no stamp
     except Exception:  # a closed stderr must not stop a start
         logger.debug("usage notice print failed", exc_info=True)
-    logger.info(text)
+        if written is not None:
+            return False  # the queued line was lost: the next start prints it
     try:
         from kiro_crew.atomic_write import atomic_write
 

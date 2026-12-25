@@ -11232,7 +11232,8 @@
         "kas_route_lead": "{{route}} {{message}}",
         "resource_wake_budget_paused": "A assinatura do recurso {{subscription}} em {{server}} atingiu seus {{limit}} despertares de {{day}} (UTC) e está pausada até o próximo dia UTC. As atualizações nesse meio-tempo são reunidas em um único despertar após a pausa.",
         "terminal_output_not_queued_full": "Cole a saída do comando na sua mensagem se o agente precisar dela.",
-        "terminal_output_not_queued_secret": "Cole você mesmo a saída se o agente precisar dela. Ela parecia uma senha ou chave."
+        "terminal_output_not_queued_secret": "Cole você mesmo a saída se o agente precisar dela. Ela parecia uma senha ou chave.",
+        "program_wake_failed": "Este bot não conseguiu concluir a solicitação do seu programa (ref: {{ref}}) e não vai tentar de novo. Verifique o que ele já fez e faça seu programa enviá-la novamente."
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} etapas anteriores",
@@ -15995,6 +15996,10 @@
         "scope_hint_no_project": "O escopo de workspace precisa de um projeto. Abra um chat, escolha uma pasta com o botão de projeto ao lado do campo de mensagem e reabra esta caixa de diálogo.",
         "scope_hint_project_conflict": "Seus chats abertos estão em projetos diferentes, portanto nenhum projeto único se aplica. Feche um deles ou aponte-o para outro projeto e reabra esta caixa de diálogo.",
         "conflict_while_editing": "Este arquivo pertence a um projeto que não está mais ativo, então ele não pode ser salvo aqui. Copie suas alterações para um lugar seguro antes de fechar o editor.",
+        "content_conflict_hint": "Não salvo: este arquivo mudou depois que você o abriu. Copie o texto que quiser manter e pressione Cancelar. Editar abre a versão mais recente depois que ela for carregada.",
+        "edit_loading": "Carregando…",
+        "file_too_large_hint": "Não salvo: este arquivo agora é maior que os 256 KB que o editor consegue abrir. Copie o texto que quiser manter e pressione Cancelar. Para editá-lo aqui de novo, reduza o arquivo em outro editor.",
+        "saving": "Salvando…",
         "conflict_list_refreshed": "O projeto ativo mudou, então esta lista foi atualizada."
       },
       "tokenDailyChart": {
