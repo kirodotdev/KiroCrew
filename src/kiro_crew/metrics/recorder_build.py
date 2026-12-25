@@ -6,7 +6,9 @@ re-exports both names and stays the import path callers and tests use.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple, Optional
+import hashlib
+import json
+from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional
 
 from kiro_crew.metrics.recorder import MetricsRecorder
 
@@ -30,8 +32,8 @@ class _Build(NamedTuple):
     outbound: Optional[bool] = None
     # Whether personal apps are labelled ``personal.<id>`` (``feature_usage``).
     personal_ids: bool = False
-    # Whether any destination receives the points, the built-in one included (``app_consent``).
-    exports: bool = False
+    # The destinations that receive the points, the built-in one included (``export_key``).
+    exports: str = ""
 
 
 def _agent_key(cfg: object) -> object:
@@ -48,3 +50,30 @@ def _agent_key(cfg: object) -> object:
         return (getattr(agent, "acp_backend", None), getattr(agent, "provider", None))
     except Exception:
         return None
+
+
+def export_key(destinations: Iterable[Any]) -> str:
+    """A fingerprint of where points go and what each destination may see (its name, its
+    endpoint and its disclosure settings), ``""`` for none: the app-event epoch is bound to
+    it (``app_consent``), so a swapped collector voids rows queued for the old one. The
+    endpoint is hashed, never kept or logged."""
+    parts = sorted(
+        json.dumps(
+            [getattr(d, key, None) for key in _DISCLOSURE],
+            sort_keys=True,
+            default=lambda v: sorted(map(str, v)) if isinstance(v, (set, frozenset)) else str(v),
+        )
+        for d in destinations
+    )
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16] if parts else ""
+
+
+#: What an ``OtlpDestination`` says about where points go and what reaches it.
+_DISCLOSURE = (
+    "name",
+    "endpoint",
+    "allow",
+    "point_attributes",
+    "resource_allow",
+    "named_entity_namespaces",
+)

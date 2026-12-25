@@ -829,9 +829,12 @@ def test_one_pass_looks_at_a_bounded_number_of_names(tmp_path, spec, rec, monkey
 
 @pytest.mark.parametrize("after_detach", [False, True], ids=["live", "after-a-detach"])
 @pytest.mark.parametrize("what", ["harness", "endpoints"])
-def test_a_rebuild_that_moves_no_consent_keeps_the_app_event_epoch(monkeypatch, what, after_detach):
-    """The consent worker rebuilds for a moved harness or OTLP endpoint too; that is no
-    consent change, so what apps queued under the epoch still counts."""
+def test_a_rebuild_for_a_harness_keeps_the_epoch_and_one_for_endpoints_moves_it(
+    monkeypatch, what, after_detach
+):
+    """The consent worker rebuilds for a moved harness or OTLP endpoint too. A harness is no
+    consent change, so what apps queued under the epoch still counts; moved endpoints send
+    the points elsewhere, so the epoch goes stale."""
     from types import SimpleNamespace
 
     from kiro_crew.metrics import provider
@@ -868,7 +871,7 @@ def test_a_rebuild_that_moves_no_consent_keeps_the_app_event_epoch(monkeypatch, 
         monkeypatch.setattr(provider, "_built_consent", None)  # a watcher detach cleared it
     with pytest.raises(RuntimeError):  # the rebuild itself is not this test's business
         provider._consent_worker(provider._build_generation)
-    assert app_consent._stale is False
+    assert app_consent._stale is (what == "endpoints")
 
 
 @pytest.mark.parametrize(
@@ -1699,7 +1702,7 @@ def test_drain_once_reads_only_enabled_apps_and_forgets_apps_that_left(tmp_path,
     monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda name: tmp_path / name)
     monkeypatch.setattr(
         "kiro_crew.apps.manager._read_installed",
-        lambda name, **_: SimpleNamespace(name=name, version="1.0.0"),
+        lambda name, **_: SimpleNamespace(name=name, version="1.0.0", enabled=name != "off-app"),
     )
     monkeypatch.setattr(fu, "_public_app_ids", {a["name"]: "1.0.0" for a in apps})
     refreshed = []
@@ -1754,12 +1757,12 @@ def test_the_provider_marks_each_install_and_detach_for_the_epoch(monkeypatch):
     monkeypatch.setattr(fu, "set_personal_ids_wanted", lambda wanted: None)
     with provider._lock:
         provider._install_locked(_Build(MetricsRecorder(None), None, True, None, None, True, False))
-    assert app_consent._live == (True, app_consent.EXPORT_OPTED_IN, False)
+    assert app_consent._live == (True, f"{app_consent.EXPORT_OPTED_IN}:", False)
     with provider._lock:  # the built-in destination alone, with no explicit opt-in
         provider._install_locked(
-            _Build(MetricsRecorder(None), None, True, None, None, False, exports=True)
+            _Build(MetricsRecorder(None), None, True, None, None, False, exports="kiro")
         )
-    assert app_consent._live == (True, app_consent.EXPORT_BUILTIN, False)
+    assert app_consent._live == (True, f"{app_consent.EXPORT_BUILTIN}:kiro", False)
     with provider._lock:
         provider._take_provider_locked()
     assert app_consent._live is None
@@ -1793,7 +1796,7 @@ def test_a_withdrawal_the_consent_worker_applies_marks_and_writes_the_epoch_stal
     written = []
     monkeypatch.setattr(app_consent, "persist", lambda: written.append(app_consent._stale))
     provider._consent_worker(provider._build_generation)
-    assert app_consent._live == (False, False, False)
+    assert app_consent._live == (False, f"{app_consent.EXPORT_NONE}:", False)
     assert written == [True]
 
 

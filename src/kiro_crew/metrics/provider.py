@@ -70,7 +70,7 @@ from kiro_crew.metrics.consent_pins import (  # noqa: F401
 from kiro_crew.metrics.consent_worker_stacks import CONSENT_THREAD_NAME, describe_consent_workers
 from kiro_crew.metrics.otlp_session import _destination_headers, _OwnHeadersOnly  # noqa: F401
 from kiro_crew.metrics.recorder import MetricsRecorder
-from kiro_crew.metrics.recorder_build import _agent_key, _Build  # noqa: F401
+from kiro_crew.metrics.recorder_build import _agent_key, _Build, export_key  # noqa: F401
 from kiro_crew.platform.context import (
     PlatformCompositionError,
     current_context,
@@ -901,7 +901,7 @@ def _build_recorder() -> _Build:
             "to recording (telemetry.enabled: true in config.json, or KIROCREW_TELEMETRY=1)"
         )
     destinations = kiro_export.exported(destinations, outbound)
-    exports = bool(destinations)  # the app-event epoch's export level (app_consent)
+    exports = export_key(destinations)  # where points go, for the app-event epoch
     from kiro_crew.metrics import feature_usage, personal_app_ids
 
     personal_ids = personal_app_ids.wanted_by(cfg, destinations)
@@ -1064,7 +1064,7 @@ def _build_recorder() -> _Build:
         # joins its ticker with the SDK's 30s default.
         _reap_readers_detached(started_readers)
         failed = (MetricsRecorder(None), None, consent, agent_key, endpoints_key, outbound)
-        return _Build(*failed, False, exports)
+        return _Build(*failed, personal_ids, exports)  # what a good build would say
 
 
 def _egress_degraded() -> tuple:
@@ -1666,7 +1666,7 @@ def _consent_worker(generation: int) -> None:
             _recorder = MetricsRecorder(None)
             _initialized = True
             _built_consent = consent
-            app_consent.note_built(consent, export_moved=outbound_moved)  # stale if consent moved
+            app_consent.note_built(consent, export_moved=outbound_moved or endpoints_moved)
             rebuild_generation = _build_generation
 
         app_consent.persist()  # outside the lock, before a restart can lose the change

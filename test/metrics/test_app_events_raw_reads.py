@@ -2,8 +2,12 @@
 
 A read that fails must never pass for absent or empty in code that deletes files: an
 existence check such as ``Path.exists()`` answers false for any error, and an
-``except OSError`` that returns an empty value does the same by hand. Each such read in
-these modules goes through :mod:`kiro_crew.metrics.known_read`, which says unknown.
+``except OSError`` that returns or sets an empty value (an empty container, or a tuple of
+only those and ``None``) does the same by hand. Each such read in these modules goes
+through :mod:`kiro_crew.metrics.known_read`, which says unknown. What it checks is those
+shapes in the modules listed; a read that answers ``False`` by hand is the reviewer's to
+catch, and ``apps/official_catalog.py`` (main's module, read here only through
+``cached_entries``, whose failure answers no stamp) is not scanned.
 """
 
 import ast
@@ -35,6 +39,11 @@ OS_ERRORS = {"OSError", "IOError", "EnvironmentError"}
 
 
 def _empty(node: ast.expr | None) -> bool:
+    """An empty container literal, or a tuple of nothing but empty values and ``None``."""
+    if isinstance(node, ast.Tuple) and node.elts:
+        return all(
+            _empty(e) or (isinstance(e, ast.Constant) and e.value is None) for e in node.elts
+        )
     if isinstance(node, (ast.Dict, ast.List, ast.Set, ast.Tuple)):
         return not getattr(node, "elts", None) and not getattr(node, "keys", None)
     return (
@@ -72,9 +81,11 @@ def _raw_reads(tree: ast.AST, *, owner: bool) -> list[tuple[int, str]]:
             and node.type is not None
             and _catches_os_error(node)
         ):
-            for stmt in node.body:
+            for stmt in (sub for top in node.body for sub in ast.walk(top)):
                 if isinstance(stmt, ast.Return) and _empty(stmt.value):
                     found.append((stmt.lineno, "except OSError returns an empty value"))
+                elif isinstance(stmt, (ast.Assign, ast.AnnAssign)) and _empty(stmt.value):
+                    found.append((stmt.lineno, "except OSError sets an empty value"))
         for child in ast.iter_child_nodes(node):
             visit(child, primitive)
 
@@ -103,6 +114,9 @@ def test_the_owner_has_no_raw_existence_check():
         "p.stat()",
         "try:\n    x()\nexcept OSError:\n    return {}",
         "try:\n    x()\nexcept (ValueError, OSError):\n    return set()",
+        "try:\n    x()\nexcept OSError:\n    return [], None",
+        "try:\n    x()\nexcept OSError:\n    rows = []",
+        "try:\n    x()\nexcept OSError:\n    if y:\n        return {}",
     ],
 )
 def test_the_check_catches_each_raw_read(source):

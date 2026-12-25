@@ -48,9 +48,10 @@ logger = logging.getLogger(__name__)
 #: The file in the data home that keeps the epoch across restarts.
 EPOCH_FILE = "app_telemetry_epoch.json"
 
-#: Recording on; where export goes (:data:`EXPORT_NONE`, :data:`EXPORT_BUILTIN` or
-#: :data:`EXPORT_OPTED_IN`); personal apps named by id.
-Snapshot = tuple[bool, int, bool]
+#: Recording on; where export goes (``"<level>:<destinations>"``: :data:`EXPORT_NONE`,
+#: :data:`EXPORT_BUILTIN` or :data:`EXPORT_OPTED_IN`, then a fingerprint of the destinations
+#: the points reach); personal apps named by id.
+Snapshot = tuple[bool, str, bool]
 
 #: Nothing leaves the machine.
 EXPORT_NONE = 0
@@ -110,20 +111,21 @@ def note_built(
     personal: object = _UNSET,
     *,
     export_moved: bool = False,
-    exports: bool = False,
+    exports: str = "",
 ) -> None:
     """A recorder was installed with *consent*, *outbound* (``outbound_consented``, ``None``
-    with no destination), *personal* (``personal_ids``) and *exports* (any destination
-    receives its points, the built-in one included). Called under the provider's lock.
+    with no destination), *personal* (``personal_ids``) and *exports* (a fingerprint of the
+    destinations that receive its points, the built-in one included; ``""`` for none, see
+    ``recorder_build.export_key``). Called under the provider's lock.
     With *outbound* unset it is the consent worker's placeholder before a rebuild: an off
     recorder for a withdrawal, nothing live yet otherwise. That makes the epoch stale when
     recording or where export goes moved against the last recorder installed (a rebuild
-    for a harness or an endpoint keeps it)."""
+    for a harness keeps it; one for moved endpoints passes *export_moved*)."""
     global _live, _last, _stale, _generation
     with _lock:
         _generation += 1
         if outbound is _UNSET:
-            _live = (False, EXPORT_NONE, False) if consent is False else None
+            _live = (False, f"{EXPORT_NONE}:", False) if consent is False else None
             if export_moved or _last is None or _last[0] != (consent is True):
                 _stale = True
             if consent is False:
@@ -132,8 +134,8 @@ def note_built(
         if consent is None:
             _live = None  # consent unknown (config unreadable): nothing counts, nothing goes
             return
-        export = EXPORT_OPTED_IN if outbound is True else EXPORT_BUILTIN if exports else EXPORT_NONE
-        _live = _last = (consent is True, export, personal is True)
+        level = EXPORT_OPTED_IN if outbound is True else EXPORT_BUILTIN if exports else EXPORT_NONE
+        _live = _last = (consent is True, f"{level}:{exports if level else ''}", personal is True)
         if _snapshot is not None and _live != _snapshot:
             _stale = True
 
@@ -334,7 +336,7 @@ def _load() -> bool:
         and isinstance(snap, list)
         and len(snap) == 3
         and isinstance(snap[0], bool)
-        and type(snap[1]) is int
+        and isinstance(snap[1], str)
         and isinstance(snap[2], bool)
     )
     with _lock:

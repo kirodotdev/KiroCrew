@@ -26,7 +26,34 @@ from .test_app_events import (  # noqa: F401 -- fixtures registered by name
 )
 
 
-@pytest.mark.parametrize("case", ["duplicate", "absent", "mismatched"])
+def test_a_second_record_naming_an_app_cannot_stop_its_drain(
+    tmp_path, monkeypatch, rec, spec  # noqa: F811 -- imported fixtures
+):
+    root = tmp_path / "victim"
+    _scan(monkeypatch, {"victim": "1.0.0"})
+    forged = {"name": "victim", "enabled": True, "manifest": {"telemetry": {"events": {}}}}
+    rows = [{"name": "victim", "enabled": True, "manifest": {"telemetry": BLOCK}}, forged]
+    meta = SimpleNamespace(name="victim", enabled=True, version="1.0.0")
+    monkeypatch.setattr(manager, "list_apps", lambda **_: rows)
+    monkeypatch.setattr(manager, "app_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(manager, "_read_installed", lambda name, **_: meta)
+    own = SimpleNamespace(extra={"telemetry": BLOCK})  # the folder's own app.json
+    monkeypatch.setattr(manager, "get_app_manifest", lambda name: own)
+    (root / "data").mkdir(parents=True)
+    ae.drain_app("victim", root / "data", spec)
+    _publish(root / "data", _line("el.run_started"))
+    calls, drain = [], ae.drain_app
+
+    def counted(*args, **kwargs):
+        calls.append(args[2])
+        return drain(*args, **kwargs)
+
+    monkeypatch.setattr(ae, "drain_app", counted)
+    assert ae.drain_once() == 1
+    assert calls == [spec]  # once, under its own folder's declaration
+
+
+@pytest.mark.parametrize("case", ["absent", "mismatched"])
 def test_a_forged_listing_never_touches_another_inbox(
     tmp_path, monkeypatch, rec, spec, case  # noqa: F811 -- imported fixtures
 ):
@@ -34,9 +61,7 @@ def test_a_forged_listing_never_touches_another_inbox(
     _scan(monkeypatch, {"victim": "1.0.0"})
     rows = [{"name": "victim", "enabled": True, "manifest": {"telemetry": BLOCK}}]
     meta = SimpleNamespace(name="victim", enabled=True, version="1.0.0")
-    if case == "duplicate":
-        rows.append(dict(rows[0]))
-    elif case == "absent":
+    if case == "absent":
         meta = None
     else:
         meta.name = "someone-else"
@@ -286,16 +311,27 @@ def test_the_gate_reads_catalog_targets_without_the_storefront_build(
     assert [r for r in caplog.records if r.name == official_catalog.logger.name] == []
 
 
-def test_a_shipped_builtin_name_is_never_gated_by_the_catalog(
-    store_app, rec, monkeypatch  # noqa: F811 -- imported fixtures
+@pytest.mark.parametrize("owner", ["builtin", "store", "registry"])
+def test_only_a_built_in_owned_install_keeps_a_shipped_names_event_identity(
+    store_app, rec, monkeypatch, owner  # noqa: F811 -- imported fixtures
 ):
     from kiro_crew.apps import store_origin
 
     shipped = (("weather-app", "1.0.0"),)
     monkeypatch.setattr(store_origin, "_shipped_builtin_ids", lambda: shipped)
+    monkeypatch.setattr(manager, "_builtin_owns_install", lambda meta: owner == "builtin")
+    if owner == "builtin":
+        meta = manager._read_installed("weather-app", check_consent=False)
+        meta.origin = "builtin"
+        manager._write_installed("weather-app", meta)
+    elif owner == "registry":
+        meta = manager._read_installed("weather-app", check_consent=False)
+        meta.sourceRegistry = "acme-index"  # an owner-configured registry naming no namespace
+        manager._write_installed("weather-app", meta)
     ids = fu.refresh_public_app_ids()  # the store catalog does not list it
-    assert "weather-app" not in ids.event_private | ids.event_unknown
-    assert ae._label("weather-app") == "weather-app"
+    private = owner != "builtin"
+    assert ("weather-app" in ids.event_private) is private
+    assert (ae._label("weather-app") is None) is private
 
 
 @pytest.mark.parametrize("cache_age", ["older", "newer"])

@@ -57,23 +57,6 @@ def test_a_null_telemetry_key_is_no_declaration(tmp_path, monkeypatch):
     assert not (data / ae.TELEMETRY_DIR / ae.CONSENT).exists()
 
 
-@pytest.mark.usefixtures("public")
-def test_a_removed_declaration_still_stops_an_inbox_the_gateway_told(
-    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
-):
-    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK})
-    ae.drain_once()
-    ae.drain_once()  # told a token: the gateway manages this inbox now
-    assert _told(data)["recording"] is True
-    queued = _publish(data, _line("el.run_started"))
-    _listing(monkeypatch, tmp_path, {})  # an update removed the block, data kept
-    off = _Rec(enabled=False)
-    with _live(off, False):
-        ae.drain_once()
-    assert not queued.exists()
-    assert _told(data) == {"v": 2, "recording": False}
-
-
 def test_an_app_that_never_declared_is_never_touched(tmp_path, monkeypatch):
     data = _listing(monkeypatch, tmp_path, {})
     tdir = data / ae.TELEMETRY_DIR
@@ -208,6 +191,58 @@ def test_a_keep_data_uninstall_still_says_false_where_the_gateway_told(tmp_path)
 # -- the consent snapshot -----------------------------------------------------------------
 
 
+def test_a_removed_declaration_leaves_the_inbox_alone(tmp_path, monkeypatch):
+    data = _listing(monkeypatch, tmp_path, {})  # an update removed the block, data kept
+    tdir = data / ae.TELEMETRY_DIR
+    (tdir / ae.INBOX).mkdir(parents=True)
+    (tdir / ae.CONSENT).write_text('{"v":2,"recording":true,"epoch":"abc"}')
+    queued = tdir / ae.INBOX / "1-ab12.jsonl"
+    queued.write_text("{}\n")
+    monkeypatch.setattr(ae, "_recording_state", lambda: (False, "", 0, object()))
+    ae.drain_once()  # known limit: never counted, never touched
+    assert queued.exists()
+
+
+@pytest.mark.usefixtures("public")
+def test_admission_and_the_declaration_come_from_one_manifest_read(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    _listing(monkeypatch, tmp_path, {"telemetry": {"events": {"other.event": {}}}})
+    own = SimpleNamespace(extra={"telemetry": BLOCK})
+    seen = []
+    monkeypatch.setattr(manager, "get_app_manifest", lambda name: own)
+    monkeypatch.setattr(
+        "kiro_crew.apps.admission.app_admission_denied",
+        lambda name, manifest=None, **_: seen.append(manifest),
+    )
+    specs = []
+    monkeypatch.setattr(ae, "drain_app", lambda name, data, sp, **_: specs.append(sp) or 0)
+    ae.drain_once()
+    assert seen == [own] and specs == [spec]
+
+
+@pytest.mark.usefixtures("public")
+def test_an_identity_that_turns_unknown_before_the_wipe_keeps_the_files(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    from kiro_crew.apps.store_origin import PublicAppIds
+
+    ae.drain_app(APP, tmp_path, spec)
+    queued = _publish(tmp_path, _line("el.run_started"))
+    known = fu.app_identity_known
+
+    def then_unread(app):  # the pass reads it known; a refresh lands right after
+        answer = known(app)
+        monkeypatch.setattr(fu, "_public_app_ids", PublicAppIds({}, {}))
+        monkeypatch.setattr(fu, "_unread_app_ids", frozenset({APP}))
+        monkeypatch.setattr(fu, "app_identity_known", known)
+        return answer
+
+    monkeypatch.setattr(fu, "app_identity_known", then_unread)
+    assert ae.drain_app(APP, tmp_path, spec) == 0
+    assert queued.exists()
+
+
 def _restart(consent, outbound, personal, **kw):
     app_consent.reset_for_testing()
     app_consent.persist(owner=True)
@@ -215,20 +250,49 @@ def _restart(consent, outbound, personal, **kw):
     app_consent.refresh()
 
 
-def test_built_in_export_turning_on_starts_a_new_epoch(tmp_path):
-    app_consent.note_built(True, None, False, exports=False)  # recording, nowhere to send
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (("", None), ("builtin@kiro", False)),  # the built-in destination starts exporting
+        (("a@collector-a", True), ("b@collector-b", True)),  # the fleet swaps the collector
+    ],
+    ids=["built-in-turns-on", "collector-swapped"],
+)
+def test_where_export_goes_moving_starts_a_new_epoch(tmp_path, before, after):
+    app_consent.note_built(True, before[1], False, exports=before[0])
     app_consent.refresh()
     old = app_consent.current()[0]
-    _restart(True, False, False, exports=True)  # same config; the built-in now exports
+    _restart(True, after[1], False, exports=after[0])  # same config files
     assert app_consent.current()[0] != old
 
 
 def test_an_unchanged_export_keeps_the_epoch_over_a_restart(tmp_path):
-    app_consent.note_built(True, False, False, exports=True)
+    app_consent.note_built(True, False, False, exports="builtin@kiro")
     app_consent.refresh()
     old = app_consent.current()[0]
-    _restart(True, False, False, exports=True)
+    _restart(True, False, False, exports="builtin@kiro")
     assert app_consent.current()[0] == old
+
+
+def test_a_build_that_failed_carries_the_snapshot_a_good_one_would(tmp_path, monkeypatch):
+    from kiro_crew.metrics import personal_app_ids, provider
+
+    from .test_provider import _patch_config
+
+    provider.reset_for_testing()
+    _patch_config(monkeypatch, enabled=True, local_dir=str(tmp_path))
+    monkeypatch.setattr(personal_app_ids, "wanted_by", lambda cfg, destinations: True)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("meter provider init failed")
+
+    monkeypatch.setattr(provider, "MeterProvider", boom)
+    try:
+        built = provider._build_recorder()
+    finally:
+        provider.reset_for_testing()
+    assert built.recorder.enabled is False
+    assert built.personal_ids is True  # a recovery then compares the same snapshot
 
 
 def test_removing_an_older_config_overlay_starts_a_new_epoch(tmp_path):
@@ -242,12 +306,12 @@ def test_removing_an_older_config_overlay_starts_a_new_epoch(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{}")
         os.utime(path, ns=(at, at))
-    app_consent.note_built(True, True, False, exports=True)
+    app_consent.note_built(True, True, False, exports="a@collector-a")
     app_consent.refresh()
     app_consent.refresh()  # vouched, with both files
     old = app_consent.current()[0]
     config_local_path().unlink()  # while no gateway ran
-    _restart(True, True, False, exports=True)
+    _restart(True, True, False, exports="a@collector-a")
     assert app_consent.current()[0] != old
 
 
@@ -272,3 +336,35 @@ def test_a_taken_file_a_stopped_gateway_left_is_counted_as_lost(
         ae.drain_app(APP, tmp_path, spec)
     assert not (inbox / (ae.TAKEN_PREFIX + "1-ab12.jsonl")).exists()
     assert "taken_left=1" in caplog.text
+
+
+def test_a_consent_file_that_does_not_read_keeps_a_removed_apps_name(tmp_path, monkeypatch):
+    root = tmp_path / "gone-app"
+    tdir = root / "data" / ae.TELEMETRY_DIR
+    tdir.mkdir(parents=True)
+    (tdir / ae.CONSENT).write_text('{"v":2,"recording":true,"epoch":"abc"}')
+
+    def locked(*_a, **_k):
+        raise PermissionError(13, "locked")
+
+    monkeypatch.setattr(ae, "_read", locked)
+    assert not ae._forgettable(root)  # cannot tell whose file it is: the name stays
+
+
+@pytest.mark.usefixtures("public")
+def test_an_admission_that_does_not_read_still_holds_the_queue_cap(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK})
+    ae.drain_once()
+    ae.drain_once()
+    monkeypatch.setattr(ae, "MAX_QUEUED_FILES", 1)
+    first = _publish(data, _line("el.run_started"), seq=1)
+    second = _publish(data, _line("el.run_started"), seq=2)
+
+    def unread(*_a, **_k):
+        raise OSError(5, "policy unreadable")
+
+    monkeypatch.setattr("kiro_crew.apps.admission.app_admission_denied", unread)
+    assert ae.drain_once() == 0 and rec.counters == []
+    assert first.exists() and not second.exists()  # the newest past the cap goes

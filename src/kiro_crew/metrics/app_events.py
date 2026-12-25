@@ -617,7 +617,8 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
             if match is None:
                 # A taken file a pass left goes now: a gateway that stopped while it counted
                 # it may have counted part of it, so its rows are lost, never counted twice
-                # (``taken_left``). Any other name no app publishes is never read either; it
+                # (``taken_left``, an upper bound: a file counted whole whose delete failed
+                # counts there too). Any other name no app publishes is never read either; it
                 # goes once a pass saw it before, so a temp file an app is writing in the
                 # inbox (whole in milliseconds) is not deleted under it, and junk cannot hold
                 # the window for good.
@@ -1066,6 +1067,9 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         _published(inbox, run)
         return 0
     if not state[0] or _label(app) is None:
+        if state[0] and not feature_usage.app_identity_known(app):
+            _published(inbox, run)  # turned unknown since the check above (a refresh): wait
+            return 0
         # Off, or a private app (dev mode, a personal app no destination names): it is told
         # ``false``, so it queues nothing that a later public name could carry out.
         _write_consent_quietly(telemetry, None)
@@ -1222,7 +1226,10 @@ def _forgettable(root: Path) -> bool:
                 return _refused(data)
             if known_read.maybe_there(root / APP_MANIFEST_FILENAME):
                 return False  # installed again meanwhile: it is told its own token
-            if _gateway_told(data, root):  # never the app's own file of that name
+            told = _gateway_told(data, root)
+            if not isinstance(told, known_read.Known):
+                return False  # whose file it is cannot be told: the name stays for a later pass
+            if told.value is True:  # never the app's own file of that name
                 _write_consent(folders[0], None)
     except OSError:
         return False
@@ -1284,43 +1291,63 @@ def _declares(manifest: object) -> bool:
     return isinstance(manifest, dict) and manifest.get("telemetry") is not None
 
 
-def _admitted(name: str) -> bool | None:
-    """Whether the fleet's app policy admits *name* now, as at boot (a ban or an allowlist
-    the gateway skipped the app's start for); ``None`` when that cannot be told."""
+def _admitted(name: str, manifest: Any) -> bool | None:
+    """Whether the fleet's app policy admits *name* now, as at boot (a ban, an allowlist or a
+    required signature the gateway skipped the app's start for), checked on *manifest*, the
+    read the drain takes the declaration from; ``None`` when that cannot be told."""
     try:
         from kiro_crew.apps.admission import app_admission_denied
-        from kiro_crew.apps.manager import get_app_manifest
 
-        denied = app_admission_denied(name, manifest=get_app_manifest(name), action="boot")
+        denied = app_admission_denied(name, manifest=manifest, action="boot")
     except Exception:
         logger.debug("app telemetry: %s waits, its admission did not read", name, exc_info=True)
         return None
     return denied is None
 
 
-def _gateway_told(data: Path, root: Path) -> bool:
-    """Whether the consent file in *data*'s telemetry folder is one the gateway wrote (its
-    shape): false when it is the app's own file, absent, or cannot be read."""
+def _hold(data: Path, root: Path) -> None:
+    """Keep an app's inbox under the queue cap without counting, telling or deleting
+    anything else: its files wait for a pass that can tell what to do. Never raises."""
+    try:
+        with _opened(data, root, create=False) as folders:
+            if folders is not None and folders[1] is not None:
+                run = _Pass()
+                _published(folders[1], run)
+                run.report(data.parent.name)
+    except Exception:
+        logger.debug("app telemetry inbox not held", exc_info=True)
+
+
+def _gateway_told(data: Path, root: Path) -> "known_read.Read[bool | None]":
+    """What the consent file in *data*'s telemetry folder says, when it is one the gateway
+    wrote (its shape): ``Known(True)`` or ``Known(False)`` for its ``recording``,
+    ``Known(None)`` when it is absent, the app's own file, or behind a name the drain refuses;
+    :data:`known_read.UNKNOWN` when it cannot be read just now."""
     try:
         with _opened(data, root, create=False) as folders:
             if folders is None:
-                return False
+                return known_read.Known(None)
             body = json.loads(_read(folders[0], CONSENT, 4096))
-    except (OSError, ValueError, RecursionError):
-        return False
-    return (
+    except FileNotFoundError:
+        return known_read.Known(None)
+    except (ValueError, RecursionError):
+        return known_read.Known(None)  # not JSON: not a file the gateway wrote
+    except OSError:
+        return known_read.UNKNOWN
+    ours = (
         isinstance(body, dict)
         and body.get("v") == 2
         and isinstance(body.get("recording"), bool)
         and set(body) <= {"v", "recording", "epoch"}
     )
+    return known_read.Known(body["recording"] if ours else None)
 
 
 def drain_once() -> int:
     """Drain every enabled app that declares a ``telemetry`` block, and tell every other app
     that declares one that nothing is recorded. Off the loop; never raises."""
     try:
-        from kiro_crew.apps.manager import _read_installed, app_dir, list_apps
+        from kiro_crew.apps.manager import _read_installed, app_dir, get_app_manifest, list_apps
 
         apps = list_apps(grant_rows=False)
     except Exception:
@@ -1334,40 +1361,45 @@ def drain_once() -> int:
         if feature_usage.refresh_public_app_ids() is None:
             return 0
         scanned = True
-    names = collections.Counter(a.get("name") for a in apps if isinstance(a.get("name"), str))
+    listings: dict[str, list[dict[str, Any]]] = {}
+    for row in apps:
+        if isinstance(row.get("name"), str) and isinstance(row.get("manifest"), dict):
+            listings.setdefault(row["name"], []).append(row)
     recorded = 0
     drained: set[str] = set()
     listed: set[str] = set()
     off: bool | None = None
-    for app in apps:
-        manifest = app.get("manifest")
-        name = app.get("name")
-        if not isinstance(manifest, dict) or not isinstance(name, str) or names[name] != 1:
-            continue
+    for name, rows in listings.items():
+        # Each name once, read from its own folder: a record elsewhere that names this app
+        # adds a listing, never its declaration, its enabled flag or a skip.
         try:
             root = app_dir(name)
-            if not _declares(manifest) and known_read.gone(root / "data" / TELEMETRY_DIR / CONSENT):
-                continue  # never told here: an app that declares nothing is not touched
             # list_apps lists only folders holding a record, so none here means it went.
             meta = _read_installed(name, check_consent=False)
             if meta is None or meta.name != name:
                 logger.debug("app telemetry: %s skipped, its record is gone or names another", name)
                 continue
+            manifest = get_app_manifest(name)  # the one read admission and the spec both use
         except Exception:  # an unread record leaves its inbox alone
             logger.debug("app telemetry: %s skipped, its record did not read", name, exc_info=True)
             continue
-        if not _declares(manifest):
-            # An update removed the block: an inbox the gateway told is stopped, never drained.
-            if _gateway_told(root / "data", root):
-                if off is None:
-                    off = _recording_off()
-                stop_app(root / "data", root, off=off)
+        if manifest is not None:
+            block = manifest.extra.get("telemetry")
+        elif len(rows) == 1:
+            block = rows[0]["manifest"].get("telemetry")
+        else:
+            continue  # which listing is its own cannot be told without its manifest: wait
+        if block is None:
+            # Declares nothing, ``null`` included. shortcut: a block an update removed leaves
+            # its queued files on disk, never counted; the app's own folder holds them.
             continue
         listed.add(inbox_key(root / "data"))
-        spec = _spec_of(manifest.get("telemetry"))
-        admitted = spec is not None and app.get("enabled") is True and _admitted(name)
+        spec = _spec_of(block)
+        enabled = getattr(meta, "enabled", False) is True
+        admitted = spec is not None and enabled and _admitted(name, manifest)
         if admitted is None:
-            continue  # the fleet policy did not read: the files wait
+            _hold(root / "data", root)  # the fleet policy did not read: the files wait, capped
+            continue
         if not admitted:
             if off is None:
                 # Read once per pass: while it is on, no stopped app reads it again; while it

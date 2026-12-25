@@ -5,8 +5,8 @@ never pass for "absent", "empty" or "private". Every file-system read it acts on
 through this module and returns :class:`Known` with what it found, or :data:`UNKNOWN`
 when the read failed for a reason that may pass (a lock, an access fault, an I/O error).
 The caller then says, at its own site, what unknown means there: the files wait.
-``test_app_events_raw_reads.py`` fails a raw existence check or an ``except OSError``
-that returns an empty value in the drain's modules, so a new read cannot skip this.
+``test_app_events_raw_reads.py`` fails a raw existence check or stat, and an
+``except OSError`` that returns or sets an empty value, in the drain's modules.
 """
 
 from __future__ import annotations

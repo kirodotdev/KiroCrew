@@ -19715,7 +19715,8 @@ the file's own name, as they were written (re-encoding could push a line past
 `MAX_LINE_BYTES`); when the epoch itself moved they are dropped as `old_epoch`. Any read or take error keeps the file for the next pass, up to
 `MAX_FILE_ATTEMPTS` passes. A link, a FIFO or a device at a published name, a taken file a
 pass left (a gateway that stopped mid-file: its rows not counted yet are lost, counted as
-`taken_left`, never counted twice) and an empty folder are removed at once; any other name is never read and is
+`taken_left`, never counted twice; a file counted whole whose delete failed counts there
+too, so the counter is an upper bound) and an empty folder are removed at once; any other name is never read and is
 removed when a second pass sees it (`_STRAYS`), so a temp file an app is still writing in the
 inbox is not deleted under it (a pass looks at most at `MAX_NAMES_SCANNED` names); a file that would cross the pass's line cap waits whole, unless it is the pass's
 first. Nothing reads a file's time, so order is the sequence and the retry bound is a
@@ -19737,18 +19738,24 @@ window shrinks each pass and keeps its oldest files
 in its data folder). A private app (no public name and no personal id: dev mode or any
 other personal app while personal ids are off) is told `recording: false` and its inbox is
 deleted unread, as is a disabled app's (`app_events.stop_app`) while recording is off, and
-one the fleet's app policy no longer admits (`app_events._admitted`, the boot check). A
-`"telemetry": null` declares nothing. An app whose block an update removed is still
-stopped where the gateway told it (`app_events._gateway_told`: the consent file there has
-the gateway's shape), never drained; an app that never declared one is not touched, nor is
-a consent file of its own. Every file-system read the drain acts on goes through
+one the fleet's app policy no longer admits (`app_events._admitted`, the boot check, made
+on the same manifest read the declaration is taken from). `drain_once` reads each listed
+name once, from its own folder (its record, its enabled flag, its `app.json`), so a record
+elsewhere that names the app adds a listing but never its declaration or a skip. A
+`"telemetry": null` declares nothing. An app that declares nothing is not touched
+(`shortcut:` a block an update removed leaves its queued files on disk, never counted). Every file-system read the drain acts on goes through
 `metrics/known_read.py`, which answers a value or `UNKNOWN`; a read that fails is never
-absent or empty (`test_app_events_raw_reads.py` fails a raw existence check or an
-`except OSError` that returns an empty value in these modules).
+absent or empty (`test_app_events_raw_reads.py` fails a raw existence check or stat, and
+an `except OSError` that returns or sets an empty value, in these modules). A consent file
+whose owner cannot be read keeps a removed app's name for a later pass, and a keep-data
+uninstall writes `false` only into a consent file of the gateway's shape
+(`_gateway_told`); an app whose admission cannot be read keeps its files under the queue
+cap (`_hold`); a name that turns unknown just before a private wipe keeps its files.
 For app events alone, a store install must also be listed at its recorded clone target
 in the bundled seed or cached official catalog (no network; a cached document the store's
-own envelope rules refuse is no answer, `cached_entries(checked=True)`). A local or dev
-install under a shipped built-in's name is private for its events, never the built-in.
+own envelope rules refuse is no answer, `cached_entries(checked=True)`). Under a shipped
+built-in's name only a built-in-owned install keeps the shipped event identity; any other
+(local, dev, a registry's) is private for its events until its own provenance names it.
 The gate reads the seed
 once, strictly, and uses that snapshot; the edition's store rows join it ADD-only, as in
 the store, and a failed read of them counts as a failed seed read. A failed seed read leaves apps absent from the
@@ -19816,10 +19823,13 @@ present.
 **Consent: an epoch.** Every line carries the epoch its writer read from the app's
 `consent.json` (`metrics/app_consent.py`). An epoch is a random token issued for one consent
 snapshot: recording on, where export goes (`EXPORT_NONE`, `EXPORT_BUILTIN` for the
-built-in Kiro destination alone, `EXPORT_OPTED_IN`), personal apps named. A config write the watcher
+built-in Kiro destination alone, `EXPORT_OPTED_IN`, with a fingerprint of the destinations
+and what each may see, `recorder_build.export_key`), personal apps named. A config write the watcher
 applies that can move the snapshot (`note_config_write`, before it detaches; a write to
 only where and how often metrics are kept, or the harness, cannot), a withdrawal or opt-in the consent worker
-applies, and an install whose snapshot differs (`note_built`) make it stale; the next pass
+applies (moved endpoints included), and an install whose snapshot differs (`note_built`)
+make it stale; a build that failed carries the snapshot a good one would, so a recovery
+keeps the epoch; the next pass
 issues a new epoch for the live recorder's snapshot (`refresh`) and deletes lines of any other
 epoch unread. So an off, an export opt-in or personal ids turned on, however briefly and
 however many changes came between two passes, starts a new epoch once the watcher or the

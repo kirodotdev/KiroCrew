@@ -404,12 +404,11 @@ def public_app_ids() -> PublicAppIds:
             if _record_there(entry / INSTALLED_META_FILENAME):
                 unread.add(entry.name)  # a record there that did not read
             continue
-        if entry.name in shipped and (meta.origin != "registry" or meta.dev):
-            if not _builtin_owns_install(meta):
-                # A local or dev install under a shipped name: its events are its own, never
-                # the built-in's (other app metrics keep the shipped id, as on main).
-                event_private.add(entry.name)
-            continue
+        if entry.name in shipped and not _builtin_owns_install(meta):
+            # Any other install under a shipped name (local, dev, a registry's): its events
+            # are its own, never the built-in's, until its own provenance names it below
+            # (other app metrics keep the shipped id, as on main).
+            event_private.add(entry.name)
         if meta.origin != "registry" or meta.dev:
             continue
         # The update check's own reading of a registry record: (sourceUrl, sourceRegistry).
@@ -424,8 +423,6 @@ def public_app_ids() -> PublicAppIds:
             continue
         if recorded[1] == "":
             ids[entry.name] = meta.version
-            if entry.name in shipped:
-                continue
             if event_listing is None:
                 try:
                     event_listing = _event_store_listing()
@@ -433,12 +430,16 @@ def public_app_ids() -> PublicAppIds:
                     logger.debug("public app ids: event listing unreadable", exc_info=True)
                     event_listing = ([], None)
             rows, stamp = event_listing
-            if not any(
+            if any(
                 row.get("name") == entry.name and _same_git_target(_entry_git_url(row), recorded[0])
                 for row in rows
             ):
-                private = stamp is not None and _listed_after(meta.installedAt, stamp)
-                (event_private if private else event_unknown).add(entry.name)
+                event_private.discard(entry.name)  # listed: its own provenance names it
+            elif stamp is None or not _listed_after(meta.installedAt, stamp):
+                event_private.discard(entry.name)
+                event_unknown.add(entry.name)
+            else:
+                event_private.add(entry.name)
             continue
         if namespaces is None:
             try:
@@ -453,6 +454,7 @@ def public_app_ids() -> PublicAppIds:
         if public is not None:
             ids[entry.name] = meta.version
             names[entry.name] = public
+            event_private.discard(entry.name)  # its registry names it, under its namespace
     return PublicAppIds(
         ids, names, frozenset(unread), frozenset(event_private), frozenset(event_unknown)
     )
