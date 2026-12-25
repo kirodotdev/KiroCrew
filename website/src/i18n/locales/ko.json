@@ -21088,7 +21088,6 @@
       "bot_channels_status_preview_off": "연결 안 됨: 이 채팅 앱의 기능 미리 보기를 켜고 다시 시작하세요.",
       "bot_channels_status_taken_over": "중지됨: 다른 프로그램이 이 WeCom AI 봇을 가져갔습니다. 예를 들어 내장 WeCom이나 같은 봇을 쓰는 다른 {{productName}}입니다. 그것을 멈춘 다음 이 연결을 다시 시작하세요.",
       "bot_channels_status_credentials_rejected": "연결 안 됨: WeCom이 이 Bot ID 또는 Secret을 거부했습니다. 둘 다 확인한 다음 저장하세요.",
-      "bot_channels_live_list_caption": "변경 사항은 저장하는 즉시 적용됩니다.",
       "bot_channels_status_same_bot_twice": "연결 안 됨: 다른 Bot의 WeCom 연결이 이 WeCom AI 봇을 쓰고 있습니다. Bot마다 자체 WeCom AI 봇을 주세요.",
       "bot_channels_status_unreachable": "WeCom에 연결할 수 없습니다. 다시 시도하는 중입니다."
     },

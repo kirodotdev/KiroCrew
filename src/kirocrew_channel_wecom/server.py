@@ -74,6 +74,8 @@ STATUS_FILE = "status.json"
 TAKEN_OVER = "taken_over"
 CREDENTIALS_REJECTED = "credentials_rejected"
 UNREACHABLE = "unreachable"
+#: The longest one file's fetch and decrypt may take.
+FETCH_LIMIT_S = 120.0
 #: What download_file says of a file it no longer holds.
 NO_LONGER_HERE = "This file is no longer here. Ask the sender to send it again."
 #: How long the reconnect must keep failing before the Bots page says WeCom cannot be
@@ -102,6 +104,12 @@ def _vet_url(url: str, real: bool) -> str:
     if parsed.scheme != "ws" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit("WECOM_WS_URL must be a loopback ws:// fake unless CHANNEL_REAL=1")
     return url
+
+
+def file_id(msgid: str, n: int) -> str:
+    """The handle of a message's *n*th file: 24 characters whatever WeCom's message id,
+    so the store, the line the Bot reads and the lookup use the same one."""
+    return hashlib.sha256(f"{msgid}\0{n}".encode("utf-8")).hexdigest()[:24]
 
 
 def account_dir(state_dir: Path, bot_id: str) -> Path:
@@ -217,8 +225,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             else None
         ),
     )
+    # Senders by id: "*" never admits a one-to-one chat, live or restored from the
+    # inbox after a restart, so it is not kept for anything here.
     allow = {
-        str(b): [str(u) for u in users]
+        str(b): [str(u) for u in users if str(u) != "*"]
         for b, users in json_env(env, "CHANNEL_ALLOW_SENDERS").items()
     }
     if len(set(allow) | {str(b) for b in json_env(env, "CHANNEL_ACTION_KEYS").values()}) > 1:
@@ -243,9 +253,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     account = account_dir(state_dir, bot_id) if state_dir else None
     # This process's own memory, never the disk: an allowed sender's files are
     # fetched into it as each message arrives (WeCom's link lives about 5 minutes).
-    store = media_store.MemoryStore(
-        file_max, int(env.get("WECOM_MEDIA_TOTAL_MAX_BYTES") or media_store.TOTAL_MAX_BYTES)
-    )
+    store = media_store.MemoryStore(file_max)
     unheard: set[str] = set()
     queue = PushQueue()
     inbox = Inbox(
@@ -316,7 +324,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         rows = []
         missed = ""
         for n, (att, aeskey) in enumerate(m.attachments[: kit_files.MAX_FILES_PER_MESSAGE]):
-            fid = f"{m.msgid}-{n}"
+            fid = file_id(m.msgid, n)
             name = kit_files.safe_name(att.name)
             kept = await keep_file(fid, conversation, name, att.mimetype, att.url, aeskey)
             if isinstance(kept, str):
@@ -349,7 +357,14 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         from kiro_crew.wecom.media import WeComMediaError
 
         try:
-            data = await _media(url, aeskey, real, file_max, client.proxy)
+            # One fetch-and-decrypt at a time for the whole server, so memory holds at
+            # most one download besides what is kept; each is bounded in time, so a
+            # download that hangs holds the other chats up by that much at most.
+            async with fetching:
+                with anyio.fail_after(FETCH_LIMIT_S):
+                    data = await _media(url, aeskey, real, file_max, client.proxy)
+        except TimeoutError:
+            return "the download took too long"
         except WeComMediaError as exc:
             return str(exc)
         except Exception as exc:  # noqa: BLE001 - any failure must still deliver the message
@@ -361,6 +376,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             return str(exc)
         return len(data)
 
+    fetching = anyio.Lock()
     client = WeComClient(bot_id=bot_id, secret=bot_secret, ws_url=url, on_message=on_message)
 
     #: The state status.json holds now, and the pending "cannot reach" mark.
@@ -391,24 +407,31 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 asyncio.get_running_loop().call_later(UNREACHABLE_AFTER_S, mark_unreachable)
             )
 
+    def on_subscribe_answer(accepted: bool) -> None:
+        # WeCom's own word on each subscribe, not the client's "healthy", which the
+        # built-in channel reads when the subscribe is sent.
+        log("wecom_subscribed" if accepted else "wecom_refused")
+        if accepted:
+            # Signed in: whatever the page said (a past refusal included) is over.
+            show("")
+        else:
+            # The Bots page says so, not "Connected". It stays the reason until a
+            # later answer, or a minute of attempts with none (``arm_unreachable``).
+            show(CREDENTIALS_REJECTED)
+            arm_unreachable()
+
     def on_status(healthy: bool, reason: str) -> None:
         # Called on the client's loop; the client reports each change once.
         log("wecom_connected" if healthy else "wecom_disconnected", reason=reason)
-        if healthy:
-            # WeCom accepted the subscribe: whatever the page said (a past refusal
-            # included) is over.
-            show("")
-        elif "disconnected_event" in reason:
+        if "disconnected_event" in reason:
             # Another connection took this bot over. The client stopped and will not
             # fight it; a person decides, from the Bots page.
             show(TAKEN_OVER)
-        elif "credentials rejected" in reason:
-            # WeCom refused the Bot ID or Secret: the Bots page says so, not "Connected".
-            show(CREDENTIALS_REJECTED)
-        else:
+        elif not healthy:
             arm_unreachable()
 
     client.on_status = on_status
+    client.on_subscribe_answer = on_subscribe_answer
 
     async def expire_files() -> None:
         """An idle server releases each file at its time too, not only on a read."""

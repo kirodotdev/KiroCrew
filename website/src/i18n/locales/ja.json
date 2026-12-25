@@ -21088,7 +21088,6 @@
       "bot_channels_status_preview_off": "未接続：このチャットアプリの機能プレビューをオンにして再起動してください。",
       "bot_channels_status_taken_over": "停止中：別のプログラムがこの WeCom AI ボットを引き継ぎました。たとえば組み込みの WeCom や、同じボットを使う別の {{productName}} です。それを止めてから、この接続を再起動してください。",
       "bot_channels_status_credentials_rejected": "未接続：WeCom がこの Bot ID または Secret を拒否しました。両方を確認して保存してください。",
-      "bot_channels_live_list_caption": "変更は保存するとすぐに反映されます。",
       "bot_channels_status_same_bot_twice": "未接続：別の Bot の WeCom 接続がこの WeCom AI ボットを使っています。Bot ごとに専用の WeCom AI ボットを与えてください。",
       "bot_channels_status_unreachable": "WeCom に接続できません。再試行しています。"
     },

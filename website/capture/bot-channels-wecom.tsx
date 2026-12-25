@@ -6,7 +6,7 @@
  * real clash or takeover. Here the real BotChannelsSection renders with both
  * previews on; the capture script stubs `/api/members/momo/channels` per scene.
  *
- *   ?theme=dark|light
+ *   ?theme=dark|light   ?wecom=off: the WeCom v2 preview off (the Bots page's own row)
  */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -20,10 +20,10 @@ import { PREVIEW_MCP_EVENTS, PREVIEW_WECOM_V2, setPreviewFlag } from '../src/uti
 import '../src/index.css'
 
 initI18n('en')
-setPreviewFlag(PREVIEW_MCP_EVENTS, true)
-setPreviewFlag(PREVIEW_WECOM_V2, true)
-
 const params = new URLSearchParams(location.search)
+setPreviewFlag(PREVIEW_MCP_EVENTS, true)
+setPreviewFlag(PREVIEW_WECOM_V2, params.get('wecom') !== 'off')
+
 document.documentElement.setAttribute('data-theme', params.get('theme') === 'light' ? 'kiro-light' : 'kiro-dark')
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

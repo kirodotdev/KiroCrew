@@ -167,17 +167,6 @@ class WeComInbound:
     person_origin: bool = False
 
 
-def _status_kind(healthy: bool, reason: str) -> str:
-    """A report's kind: healthy, a refused credential, a takeover, or down."""
-    if healthy:
-        return "healthy"
-    if "credentials rejected" in reason:
-        return "credentials"
-    if "disconnected_event" in reason:
-        return "kicked"
-    return "down"
-
-
 class WeComClient:
     """WeCom AI Bot WebSocket client with auto-reconnect.
 
@@ -254,11 +243,10 @@ class WeComClient:
         # anti-kick), the server kicks the bot, or a healthy connection closes
         # cleanly (that report also resets the dedupe, see _run_loop).
         self.on_status: Callable[[bool, str], None] | None = None
+        #: Told WeCom's answer to each subscribe, True when it accepted it. Unset for
+        #: the built-in channel; the WeCom channel server's "Connected" waits for it.
+        self.on_subscribe_answer: Callable[[bool], None] | None = None
         self._last_status: bool | None = None
-        #: What the last report was about (``_status_kind``), for the dedupe.
-        self._last_kind = ""
-        #: Whether WeCom refused this attempt's subscribe (``_run_loop``).
-        self._rejected = False
 
     @property
     def proxy(self) -> str | None:
@@ -272,16 +260,10 @@ class WeComClient:
         return self._proxy
 
     def _notify_status(self, healthy: bool, reason: str) -> None:
-        """Report a connection-state transition to on_status (deduped, safe).
-
-        Deduped by kind as well: a refused credential or a takeover after a plain
-        network failure is still reported, since no healthy report comes between
-        them (healthy waits for WeCom to accept the subscribe)."""
-        kind = _status_kind(healthy, reason)
-        if healthy == self._last_status and kind == self._last_kind:
+        """Report a connection-state transition to on_status (deduped, safe)."""
+        if healthy == self._last_status:
             return
         self._last_status = healthy
-        self._last_kind = kind
         cb = self.on_status
         if cb is None:
             return
@@ -813,9 +795,6 @@ class WeComClient:
         while not self._closed and not self._kicked:
             started = time.monotonic()
             reason: object | None = None
-            # This attempt's own result: a refused subscribe stays the reason shown
-            # through the close of its socket, until the next attempt says its own.
-            self._rejected = False
             try:
                 await self._connect_and_serve()
             except asyncio.CancelledError:
@@ -852,7 +831,6 @@ class WeComClient:
                     # run: the healthy reconnect, or a failed one's real error.
                     self._notify_status(False, "server closed the connection; reconnecting")
                     self._last_status = None
-                    self._last_kind = ""
                     continue
                 reason = "server closed connection immediately (check bot ID / secret)"
 
@@ -862,10 +840,8 @@ class WeComClient:
             # would end this loop.
             delay = min(1.0 * (2 ** min(attempt - 1, 16)), 30.0)
             # Keep the settings badge truthful: surface the failure reason
-            # (deduped — only the transition and the first reason report). A
-            # refused subscribe already said why this socket closed.
-            if not self._rejected:
-                self._notify_status(False, f"{reason}"[:120])
+            # (deduped — only the transition and the first reason report).
+            self._notify_status(False, f"{reason}"[:120])
             logger.warning(
                 "WeCom WS disconnected (%s), reconnect in %.1fs",
                 reason,
@@ -892,9 +868,11 @@ class WeComClient:
             subscribe_frame = _build_subscribe_frame(self._bot_id, self._secret)
             await self._ws_send(ws, subscribe_frame)
             logger.info("WeCom WS connected and subscribed")
-            # Not healthy yet: only WeCom's answer to the subscribe says the bot is
-            # signed in (``_handle_subscribe_ack``). A socket WeCom closes before it
-            # answers stays not healthy, however often it reconnects.
+            # Healthy transition: the WS is up and the subscribe frame was
+            # accepted by the socket. If the server rejects the credentials it
+            # closes this connection immediately and the run loop reports
+            # not-healthy with a reason (deduped transition back).
+            self._notify_status(True, "")
 
             ping_task = asyncio.create_task(self._ping_loop(ws))
             try:
@@ -1063,16 +1041,18 @@ class WeComClient:
         the dashboard while the gateway runs, and the backoff already prevents a
         hot loop.
         """
+        if self.on_subscribe_answer is not None:
+            try:
+                self.on_subscribe_answer(errcode in (0, None))
+            except Exception:  # never let an observer break the WS loop
+                logger.exception("WeCom on_subscribe_answer callback failed")
         if errcode in (0, None):
-            # The healthy transition: WeCom accepted the bot id and secret.
-            self._notify_status(True, "")
             return
         # The code and message are externally-derived frame content, so neither
         # is logged and neither is put on the badge (the same posture the reply
         # ACK keeps). The operator's action does not depend on the number: a
         # rejected subscribe means the bot id or secret is wrong.
         logger.error("WeCom WS: subscribe rejected by the server")
-        self._rejected = True
         self._notify_status(False, "bot credentials rejected by WeCom (check bot ID / secret)")
 
     async def _handle_kick(self) -> None:

@@ -42,7 +42,8 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   anything is fetched, kept or queued (`dropped_group`); a tool that names anything
   but `u:<user id>` is refused.
 - **Senders.** A one-to-one chat needs the sender's own id in the Bot's list; `*`
-  never admits one, and the Bots page refuses `*` for WeCom. WeCom sends a plain
+  never admits one, a DM restored from the inbox after a restart included (the
+  server drops `*` from every sender set), and the Bots page refuses `*` for WeCom. WeCom sends a plain
   user id only when the company's super admin created the AI bot, otherwise a
   coded one, so the server logs each sender it drops once (`dropped_sender`, with
   the id), capped at 200.
@@ -64,11 +65,16 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   arrives (WeCom's link lives about 5 minutes; a Bot is often busy longer) into the
   server's own memory, never the disk (`kirocrew_channel_wecom/store.py`,
   `MemoryStore`): each file at most `CHANNEL_FILE_MAX_BYTES` (20 MB), all of them at
-  most `WECOM_MEDIA_TOTAL_MAX_BYTES` (200 MB, the oldest out first), each gone 24
+  most `store.TOTAL_MAX_BYTES` (200 MB, the oldest out first), each gone 24
   hours after it arrived and at any restart (the tool's help says so); then
   `download_file` says "This file is no longer here. Ask the sender to send it again." The fetch is the built-in `download_media`: https on
   443, every resolved address public, the connection pinned, no redirect, the size
-  capped while reading; a fake run reads loopback to its end under the same cap. A
+  capped while reading; a fake run reads loopback to its end under the same cap.
+  One fetch and decrypt runs at a time for the whole server (`fetching`), each
+  within `FETCH_LIMIT_S` (120 s), so memory holds one download at most and a
+  download that hangs holds the other chats up by that much; each chat keeps its
+  order. A file's handle is `server.file_id` (24 hex of a hash of the message id
+  and its index), the same for the store, the Bot's `(file)` line and the lookup. A
   fetch that fails or is too large keeps the message: its text gets
   `(file not fetched) <name>: <why>`. A stranger's file is never fetched.
   `download_file` writes the kept file into the asking Bot's `received/`
@@ -83,15 +89,14 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
 - **Proxy.** The host hands the WeCom server (and no other) the gateway's
   `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` (`host._PROXY_MEMBERS`),
   which the built-in client and the file fetch read.
-- **Healthy.** The client reports healthy only when WeCom accepts the subscribe
-  (`WeComClient._handle_subscribe_ack`), not when it sends it, so a socket WeCom
-  closes before answering keeps the outage timer running; the timer also runs from
-  the start, so a first connection that never signs in reads "cannot reach" after
-  a minute. Reports are deduped by kind (`_status_kind`: healthy, credentials,
-  kicked, down), so a refused Secret after a network failure is still reported, and
-  a refused Secret stays the reason through its socket's close, until the next
-  attempt has its own result.
-  The built-in WeCom channel's badge follows the same answers.
+- **Connected.** The built-in client is unchanged: it reports healthy when it sends
+  the subscribe, as the built-in WeCom channel reads it. The WeCom server passes the
+  client's one optional hook, `on_subscribe_answer`, and its "Connected" waits for
+  WeCom's answer to the subscribe: an accepted one clears the page's state, a
+  refused one shows `credentials_rejected` until a later answer or a minute of
+  attempts with none. The minute's wait runs from the start and after each drop,
+  so a socket WeCom closes before answering, or a first connection that never
+  signs in, reads "cannot reach" after a minute.
 - **Takeover.** WeCom keeps one connection per bot; a new one gets the bot and the
   old one is told `disconnected_event`. The client then stops for good and the
   server writes `status.json` (`{"state": "taken_over"}`) in its state folder; the
@@ -123,7 +128,9 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   keeps it. Event ids keep rising across the entry's bot-id
   folders (`_highest_id`), so the host's cursor, which is the entry's, hides none;
   back on a bot id, what it still holds gets ids above the others' (`Inbox.lift_above`),
-  so it is read, never acked unseen.
+  so it is read, never acked unseen. shortcut: a DM the host had delivered but not
+  acked when the bot id changed is delivered once more after switching back; a
+  cursor per bot id in the host would end that.
   The server itself refuses to start an entry with more than one Bot: one Bot's named
   sender would reach the other through its `*`.
 - **Approvals.** On the dashboard card only; WeCom gets no card.

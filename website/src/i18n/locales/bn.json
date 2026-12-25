@@ -21596,7 +21596,6 @@
       "bot_channels_status_preview_off": "সংযুক্ত নয়: এই চ্যাট অ্যাপের ফিচার প্রিভিউ চালু করে রিস্টার্ট করো।",
       "bot_channels_status_taken_over": "থেমে আছে: অন্য একটি প্রোগ্রাম এই WeCom AI বটটি নিয়ে নিয়েছে, যেমন বিল্ট-ইন WeCom বা একই বট ব্যবহার করা আরেকটি {{productName}}। সেটি থামাও, তারপর এই সংযোগ রিস্টার্ট করো।",
       "bot_channels_status_credentials_rejected": "সংযুক্ত নয়: WeCom এই Bot ID বা Secret মানেনি। দুটোই দেখে নিয়ে সেভ করো।",
-      "bot_channels_live_list_caption": "পরিবর্তন সেভ হওয়ামাত্র কার্যকর হয়।",
       "bot_channels_status_same_bot_twice": "সংযুক্ত নয়: অন্য একটি Bot-এর WeCom সংযোগ এই WeCom AI বটটি ব্যবহার করছে। প্রতিটি Bot-কে তার নিজের WeCom AI বট দাও।",
       "bot_channels_status_unreachable": "WeCom-এ পৌঁছানো যাচ্ছে না। আবার চেষ্টা চলছে।"
     },

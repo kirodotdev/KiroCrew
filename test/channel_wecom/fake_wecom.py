@@ -47,6 +47,11 @@ class FakeWeCom:
         #: While cleared, a media request waits: a slow download, held open.
         self.media_open = asyncio.Event()
         self.media_open.set()
+        #: Media names whose request is held open for good: a download that hangs.
+        self.media_hang: set[str] = set()
+        self._unhang = asyncio.Event()
+        #: When each media request arrived (loop time), by name.
+        self.media_at: dict[str, float] = {}
         self.ws: web.WebSocketResponse | None = None
         self.subscribed = asyncio.Event()
         #: How many connections subscribed, over the fake's life.
@@ -82,6 +87,7 @@ class FakeWeCom:
         self.port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
 
     async def stop(self) -> None:
+        self._unhang.set()
         if self.ws is not None:
             await self.ws.close()
         if self._runner is not None:
@@ -93,6 +99,9 @@ class FakeWeCom:
     async def _media(self, request: web.Request) -> web.Response:
         name = request.match_info["name"]
         self.media_gets.append(name)
+        self.media_at[name] = asyncio.get_running_loop().time()
+        if name in self.media_hang:
+            await self._unhang.wait()
         await self.media_open.wait()
         if name not in self.media:
             # WeCom's link lives about 5 minutes; a dead one is refused.

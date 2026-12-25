@@ -187,7 +187,9 @@ How it behaves:
   sender it dropped, so you can list the ID it really sends.
 - **Strangers** (anyone not on the list by their own ID) are dropped.
 - **Tools always ask.** A WeCom message never runs a tool without your approval on
-  the dashboard, whatever the Bot chat's approval setting.
+  the dashboard, whatever the Bot chat's approval setting. That includes the Bot's
+  reply: each one waits for your yes on the dashboard, and "Always allow this
+  tool" does not change that for a WeCom message.
 - **Files.** A file someone on the list sends is kept in memory as the message
   arrives, so the Bot can open it later even though WeCom's link dies after about 5
   minutes. It is gone 24 hours later, after a restart, or when newer files need the

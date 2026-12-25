@@ -265,8 +265,7 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
   // Slack over the Kiro relay takes no token of a Bot's own.
   const slackRelay = read.data?.slack_transport === 'relay'
   const waiting = connections.some((c) => waitsForRestart(c, slackRelay))
-  // The list has no Save of its own: its caption says a saved change applies.
-  const caption = live ? t('pages.membersPage.bot_channels_live_list_caption') : t('pages.membersPage.bot_channels_restart_caption')
+  const caption = live ? t('pages.membersPage.bot_channels_live_caption') : t('pages.membersPage.bot_channels_restart_caption')
   // A denied row keeps its button: the denial is the host's last read, and a
   // restart reads the policy again (409 while it still denies). A row that
   // needs tokens has none: the host does not start it, so no restart connects it.

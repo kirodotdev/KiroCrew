@@ -21596,7 +21596,6 @@
       "bot_channels_status_preview_off": "कनेक्ट नहीं: इस चैट ऐप का फ़ीचर प्रीव्यू चालू करके रीस्टार्ट करो।",
       "bot_channels_status_taken_over": "रुका हुआ: किसी दूसरे प्रोग्राम ने यह WeCom AI बॉट ले लिया, जैसे बिल्ट-इन WeCom या उसी बॉट वाला दूसरा {{productName}}। उसे रोको, फिर यह कनेक्शन रीस्टार्ट करो।",
       "bot_channels_status_credentials_rejected": "कनेक्ट नहीं: WeCom ने यह Bot ID या Secret नहीं माना। दोनों जाँचो, फिर सेव करो।",
-      "bot_channels_live_list_caption": "बदलाव सेव होते ही लागू हो जाता है।",
       "bot_channels_status_same_bot_twice": "कनेक्ट नहीं: किसी दूसरे Bot का WeCom कनेक्शन यही WeCom AI बॉट इस्तेमाल कर रहा है। हर Bot को उसका अपना WeCom AI बॉट दो।",
       "bot_channels_status_unreachable": "WeCom तक नहीं पहुँच पा रहे। फिर से कोशिश हो रही है।"
     },

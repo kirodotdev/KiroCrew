@@ -259,10 +259,11 @@ async def unreachable(run: Run) -> None:
 async def file_in(run: Run) -> None:
     await run.fake.callback(_file(run, "m12", "report.pdf", b"%PDF report"))
     [(_, _, text)] = await run.delivered()
-    assert f"m12-0 report.pdf application/pdf {len(b'%PDF report')} bytes" in text
+    fid = wecom_server.file_id("m12", 0)
+    assert f"{fid} report.pdf application/pdf {len(b'%PDF report')} bytes" in text
     # The link dies about 5 minutes on; the Bot asks later and gets the kept copy.
     run.fake.media.clear()
-    got = await run.tool("download_file", file_id="m12-0")
+    got = await run.tool("download_file", file_id=wecom_server.file_id("m12", 0))
     assert Path(got["path"]).read_bytes() == b"%PDF report"
     assert Path(got["path"]).parent == run.work / kit_files.RECEIVED
 
@@ -279,13 +280,38 @@ async def in_order(run: Run) -> None:
     assert [t.split("\n")[0] for t in seen] == ["A", "", "C"] and "b.pdf" in seen[1]
 
 
+async def one_fetch_at_a_time(run: Run) -> None:
+    # One download at a time for the whole server, each with a time limit: a file
+    # that hangs in Alice's chat delays Bob's by that limit, never for good.
+    run.mp.setattr(wecom_server, "FETCH_LIMIT_S", 0.5)  # flake-ok: the limit must pass
+    run.fake.media_hang.add("ha")
+    calls: list[tuple[str, str]] = []
+    fetch = wecom_server._media
+
+    async def recorded(url: str, *args: Any) -> bytes:
+        name = url.rsplit("/", 1)[-1]
+        calls.append(("start", name))
+        try:
+            return await fetch(url, *args)
+        finally:
+            calls.append(("end", name))
+
+    run.mp.setattr(wecom_server, "_media", recorded)
+    await run.fake.callback(_file(run, "ha", "a.pdf", b"%PDF a"))
+    await run.fake.callback(_file(run, "hb", "b.pdf", b"%PDF b", user="bob"))
+    texts = sorted(text for _, _, text in await run.delivered(2))
+    assert "(file not fetched) a.pdf: the download took too long" in texts[0] + texts[1]
+    # Bob's download began only once Alice's had run out of time.
+    assert calls == [("start", "ha"), ("end", "ha"), ("start", "hb"), ("end", "hb")]
+
+
 async def file_too_big(run: Run) -> None:
     await run.fake.callback(_file(run, "m13", "big.bin", b"x" * 100))
     [(_, _, text)] = await run.delivered()
     # The message arrives; the Bot reads which file is missing and why.
     assert "(file not fetched) big.bin:" in text
     with pytest.raises(ToolError, match="no longer here"):
-        await run.tool("download_file", file_id="m13-0")
+        await run.tool("download_file", file_id=wecom_server.file_id("m13", 0))
 
 
 async def file_link_dead(run: Run) -> None:
@@ -302,7 +328,7 @@ async def file_expired(run: Run) -> None:
     later = media_store._now() + media_store.KEEP_S + 60
     run.mp.setattr(media_store, "_now", lambda: later)
     with pytest.raises(ToolError, match="no longer here"):
-        await run.tool("download_file", file_id="m15-0")
+        await run.tool("download_file", file_id=wecom_server.file_id("m15", 0))
 
 
 async def file_out(run: Run) -> None:
@@ -367,6 +393,7 @@ ROWS: list[tuple[str, list[str], dict[str, str], Scenario]] = [
     ("unreachable", ["alice"], {}, unreachable),
     ("file_in", ["alice"], {}, file_in),
     ("in_order", ["alice"], {}, in_order),
+    ("one_fetch_at_a_time", ["alice", "bob"], {}, one_fetch_at_a_time),
     ("file_too_big", ["alice"], {"CHANNEL_FILE_MAX_BYTES": "50"}, file_too_big),
     ("file_link_dead", ["alice"], {}, file_link_dead),
     ("file_expired", ["alice"], {}, file_expired),

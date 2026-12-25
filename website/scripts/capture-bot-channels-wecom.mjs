@@ -9,6 +9,9 @@
  *   04-taken-over-<theme>       stopped: another connection took the bot over
  *   07-same-bot-twice-<theme>   held back: another Bot's WeCom connection uses this bot
  *   08-unreachable-<theme>      WeCom has not answered for about a minute; still trying
+ *   09-preview-off-row-<theme>  held: this chat app's Feature preview is off
+ *   10-wrong-id-error-<theme>   the dialog after a save with an ID WeCom cannot have
+ *   11-bots-page-preview-off-<theme> the Channels group with the WeCom v2 preview off
  *   06-credentials-rejected-<theme> WeCom refused the Bot ID or Secret
  *   05-settings-row-<theme>     Feature previews: the WeCom v2 row (MCP events off)
  *
@@ -40,16 +43,23 @@ function check(name, ok) {
   if (!ok) failed = true
 }
 
-async function botPage(theme, body) {
+async function botPage(theme, body, extra = '') {
   const page = await browser.newPage({ viewport: { width: 520, height: 900 }, deviceScaleFactor: 1 })
   await page.route(u => new URL(u).pathname.startsWith('/api/'), route => {
     const path = new URL(route.request().url()).pathname
+    if (path.startsWith('/api/members/momo/channels') && route.request().method() === 'PUT') {
+      // The server's refusal of a WeCom ID with a character it cannot have.
+      return route.fulfill({
+        status: 400, contentType: 'application/json',
+        body: JSON.stringify({ error: 'invalid id', code: 'invalid_allow_senders' }),
+      })
+    }
     if (path.startsWith('/api/members/momo/channels')) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
     }
     return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
   })
-  await page.goto(`${BASE}/capture/bot-channels-wecom.html?theme=${theme}`)
+  await page.goto(`${BASE}/capture/bot-channels-wecom.html?theme=${theme}${extra}`)
   return page
 }
 
@@ -90,6 +100,31 @@ for (const theme of ['dark', 'light']) {
   await twice.waitFor()
   check(`${theme} same bot twice: says so`, /another Bot's WeCom connection uses this WeCom AI bot/.test(await twice.textContent()))
   await shot(page, `07-same-bot-twice-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([{ ...ROW, held: 'preview_off' }]))
+  const off = page.getByTestId('bot-channel-wecom')
+  await off.waitFor()
+  check(`${theme} preview off: says so`, /Feature preview/.test(await off.textContent()))
+  await shot(page, `09-preview-off-row-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([]))
+  await page.getByTestId('bot-channel-connect-wecom').click()
+  await page.getByTestId('bot-channel-dialog').waitFor()
+  await page.getByTestId('bot-channel-bot_id').fill('aib-1')
+  await page.getByTestId('bot-channel-secret').fill('s3cret')
+  await page.getByTestId('bot-channel-allow_senders').fill('zhang san!')
+  await page.getByTestId('bot-channel-save').click()
+  const error = page.getByTestId('bot-channel-save-error')
+  await error.waitFor()
+  check(`${theme} wrong id: names the characters`, /letters, digits/.test(await error.textContent()))
+  await shot(page, `10-wrong-id-error-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([]), '&wecom=off')
+  await page.getByTestId('bot-channels-preview-off').waitFor()
+  await shot(page, `11-bots-page-preview-off-${theme}`)
   await page.close()
 
   page = await botPage(theme, read([{ ...ROW, taken_over: true }]))

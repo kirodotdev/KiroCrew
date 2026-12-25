@@ -21088,7 +21088,6 @@
       "bot_channels_status_preview_off": "未连接：打开这个聊天应用的功能预览后重启。",
       "bot_channels_status_taken_over": "已停止：另一个程序接管了这个企业微信智能机器人，比如内置企业微信，或用同一机器人的另一台 {{productName}}。先停掉它，再重启这个连接。",
       "bot_channels_status_credentials_rejected": "未连接：企业微信拒绝了这个 Bot ID 或 Secret。检查两者后保存。",
-      "bot_channels_live_list_caption": "保存后，改动立即生效。",
       "bot_channels_status_same_bot_twice": "未连接：另一个 Bot 的企业微信连接正在使用这个企业微信智能机器人。给每个 Bot 各配一个智能机器人。",
       "bot_channels_status_unreachable": "无法连接企业微信，正在重试。"
     },

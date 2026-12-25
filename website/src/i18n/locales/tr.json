@@ -16327,7 +16327,6 @@
       "bot_channels_status_preview_off": "Bağlı değil: bu sohbet uygulamasının özellik önizlemesini açıp yeniden başlatın.",
       "bot_channels_status_taken_over": "Durdu: başka bir program bu WeCom yapay zekâ botunu devraldı; örneğin yerleşik WeCom ya da aynı botu kullanan başka bir {{productName}}. Onu durdurun, sonra bu bağlantıyı yeniden başlatın.",
       "bot_channels_status_credentials_rejected": "Bağlı değil: WeCom bu Bot ID'yi veya Secret'ı reddetti. İkisini de kontrol edip kaydedin.",
-      "bot_channels_live_list_caption": "Bir değişiklik kaydedildiği anda uygulanır.",
       "bot_channels_status_same_bot_twice": "Bağlı değil: başka bir Bot'un WeCom bağlantısı bu WeCom yapay zekâ botunu kullanıyor. Her Bot'a kendi WeCom yapay zekâ botunu verin.",
       "bot_channels_status_unreachable": "WeCom'a ulaşılamıyor. Yeniden deneniyor."
     },

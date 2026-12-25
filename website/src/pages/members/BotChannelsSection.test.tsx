@@ -242,7 +242,7 @@ describe('BotChannelsSection', () => {
     expect(button.textContent).toBe(i18nT('pages.membersPage.bot_channels_restart_connection', { channel: i18nT('pages.membersPage.bot_channels_slack') }))
     expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
     expect(screen.getByTestId('bot-channel-slack').textContent).toContain(i18nT('pages.membersPage.bot_channels_status_apply'))
-    expect(screen.getByTestId('bot-channels-group').textContent).toContain(i18nT('pages.membersPage.bot_channels_live_list_caption'))
+    expect(screen.getByTestId('bot-channels-group').textContent).toContain(i18nT('pages.membersPage.bot_channels_live_caption'))
     fireEvent.click(button)
     await waitFor(() => expect(api.restartBotChannel).toHaveBeenCalledWith('momo', 'momo', 'slack-momo'))
     await waitFor(() => expect(screen.getByTestId('bot-channel-slack').textContent).toContain(i18nT('pages.membersPage.bot_channels_status_connected')))

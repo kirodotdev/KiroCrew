@@ -22104,7 +22104,6 @@
       "bot_channels_status_preview_off": "Non connesso: attiva l’anteprima di questa app di chat e riavvia.",
       "bot_channels_status_taken_over": "Fermato: un altro programma ha preso questo bot IA WeCom, come il WeCom integrato o un altro {{productName}} con lo stesso bot. Fermalo, poi riavvia questa connessione.",
       "bot_channels_status_credentials_rejected": "Non connesso: WeCom ha rifiutato questo Bot ID o questo Secret. Controlla entrambi, poi salva.",
-      "bot_channels_live_list_caption": "Una modifica vale appena viene salvata.",
       "bot_channels_status_same_bot_twice": "Non connesso: la connessione WeCom di un altro Bot usa questo bot IA WeCom. Dai a ogni Bot il suo bot IA WeCom.",
       "bot_channels_status_unreachable": "Impossibile raggiungere WeCom. Nuovo tentativo in corso."
     },

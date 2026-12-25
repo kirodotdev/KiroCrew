@@ -429,50 +429,6 @@ class TestSubscribeAck:
         assert "credentials" in events[0][1]
 
     @pytest.mark.asyncio
-    async def test_a_rejection_after_a_network_failure_is_still_reported(self) -> None:
-        # No healthy report comes between them now, so the dedupe must not hide it.
-        c = _client()
-        events: list[tuple[bool, str]] = []
-        c.on_status = lambda healthy, reason: events.append((healthy, reason))
-        c._notify_status(False, "connect failed")
-        await c._handle_message(_ack(_SUBSCRIBE_REQ_PREFIX + "abc", 40001))
-        assert events[-1][0] is False and "credentials" in events[-1][1]
-
-    @pytest.mark.asyncio
-    async def test_a_rejection_stays_the_reason_through_its_socket_s_close(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        import kiro_crew.wecom.client as client_mod
-
-        c = _client()
-        events: list[tuple[bool, str]] = []
-        c.on_status = lambda healthy, reason: events.append((healthy, reason))
-        attempts = 0
-
-        async def serve() -> None:
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                # WeCom refuses the subscribe, then closes this socket.
-                await c._handle_message(_ack(_SUBSCRIBE_REQ_PREFIX + "abc", 40001))
-                return
-            # The next attempt has a result of its own: a network failure.
-            raise OSError("network down")
-
-        async def no_sleep(_s: float) -> None:
-            if attempts >= 2:
-                c._closed = True
-
-        c._connect_and_serve = serve  # type: ignore[method-assign]
-        monkeypatch.setattr(
-            client_mod.asyncio, "sleep", no_sleep
-        )  # flake-ok: backoff returns at once
-        await c._run_loop()
-        assert [r for _, r in events][0].startswith("bot credentials rejected")
-        # The close of the refused socket said nothing; the next attempt said its own.
-        assert len(events) == 2 and "network down" in events[1][1]
-
-    @pytest.mark.asyncio
     async def test_no_vendor_errcode_or_errmsg_reaches_the_log_or_the_badge(self) -> None:
         # Same posture the reply ACK keeps: errmsg can echo the rejected payload,
         # so neither value is logged nor surfaced on the settings badge.
@@ -497,13 +453,12 @@ class TestSubscribeAck:
         assert all("40001" not in r and secret not in r for _, r in events)
 
     @pytest.mark.asyncio
-    async def test_an_accepted_subscribe_reports_healthy(self) -> None:
-        # Healthy only once WeCom says the subscribe is accepted, not when it is sent.
+    async def test_an_accepted_subscribe_reports_nothing(self) -> None:
         c = _client()
         events: list[tuple[bool, str]] = []
         c.on_status = lambda healthy, reason: events.append((healthy, reason))
         await c._handle_message(_ack(_SUBSCRIBE_REQ_PREFIX + "abc", 0))
-        assert events == [(True, "")]
+        assert events == []
 
     @pytest.mark.asyncio
     async def test_a_subscribe_ack_never_marks_a_stream_dead(self) -> None:

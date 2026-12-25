@@ -22612,7 +22612,6 @@
       "bot_channels_status_preview_off": "Не подключено: включи предварительную функцию этого чат-приложения и перезапусти.",
       "bot_channels_status_taken_over": "Остановлено: другая программа забрала этого ИИ-бота WeCom, например встроенный WeCom или другой {{productName}} с тем же ботом. Останови её, затем перезапусти это подключение.",
       "bot_channels_status_credentials_rejected": "Не подключено: WeCom отклонил этот Bot ID или Secret. Проверь оба и сохрани.",
-      "bot_channels_live_list_caption": "Изменение действует сразу после сохранения.",
       "bot_channels_status_same_bot_twice": "Не подключено: подключение WeCom другого Bot использует этого ИИ-бота WeCom. Дай каждому Bot своего ИИ-бота WeCom.",
       "bot_channels_status_unreachable": "Не удаётся связаться с WeCom. Пробуем снова."
     },

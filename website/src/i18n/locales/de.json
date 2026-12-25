@@ -21596,7 +21596,6 @@
       "bot_channels_status_preview_off": "Nicht verbunden: Schalte die Funktionsvorschau dieser Chat-App ein und starte neu.",
       "bot_channels_status_taken_over": "Angehalten: Ein anderes Programm hat diesen WeCom-KI-Bot übernommen, etwa das eingebaute WeCom oder ein anderes {{productName}} mit demselben Bot. Halte es an und starte dann diese Verbindung neu.",
       "bot_channels_status_credentials_rejected": "Nicht verbunden: WeCom hat diese Bot ID oder dieses Secret abgelehnt. Prüfe beides und speichere dann.",
-      "bot_channels_live_list_caption": "Eine Änderung gilt, sobald sie gespeichert ist.",
       "bot_channels_status_same_bot_twice": "Nicht verbunden: Die WeCom-Verbindung eines anderen Bot nutzt diesen WeCom-KI-Bot. Gib jedem Bot seinen eigenen WeCom-KI-Bot.",
       "bot_channels_status_unreachable": "WeCom ist nicht erreichbar. Neuer Versuch läuft."
     },

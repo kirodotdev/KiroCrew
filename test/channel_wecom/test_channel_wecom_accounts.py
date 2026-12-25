@@ -92,7 +92,9 @@ def test_a_new_bot_id_starts_empty_and_a_new_secret_keeps_the_inbox(tmp_path: Pa
             async with other.settings.lifespan(other):
                 assert await _pending(other) == []
                 with pytest.raises(ToolError):
-                    await _tool(other, "download_file", MODEL, file_id="m1-0")
+                    await _tool(
+                        other, "download_file", MODEL, file_id=wecom_server.file_id("m1", 0)
+                    )
                 new = await _one_dm(fake, other, "m2")
                 # Its ids go on above the first bot's, so the host's cursor hides none.
                 assert int(new["cursor"]) > int(old["cursor"])
@@ -102,30 +104,35 @@ def test_a_new_bot_id_starts_empty_and_a_new_secret_keeps_the_inbox(tmp_path: Pa
                 assert [e["data"]["message_id"] for e in await _pending(again)] == ["m1"]
                 # Files live in the server's memory only: after a restart, gone.
                 with pytest.raises(ToolError, match="no longer here. Ask the sender"):
-                    await _tool(again, "download_file", MODEL, file_id="m1-0")
+                    await _tool(
+                        again, "download_file", MODEL, file_id=wecom_server.file_id("m1", 0)
+                    )
         finally:
             await fake.stop()
 
     anyio.run(main)
 
 
-def test_the_client_is_healthy_only_once_wecom_accepts_the_subscribe() -> None:
+def test_the_server_hears_wecom_s_answer_and_the_built_in_health_is_main_s() -> None:
+    # The built-in channel's "healthy" is unchanged (at subscribe-send); only the
+    # WeCom server passes the hook, so its "Connected" waits for WeCom's answer.
     from kiro_crew.wecom.client import WeComClient
 
     async def main() -> None:
         fake = FakeWeCom()
         fake.ack_subscribe = False
         await fake.start()
-        seen: list[bool] = []
+        healthy: list[bool] = []
+        answers: list[bool] = []
         client = WeComClient(bot_id=BOT_ID, secret=SECRET, ws_url=fake.url, on_message=None)
-        client.on_status = lambda healthy, reason: seen.append(healthy)
+        client.on_status = lambda ok, reason: healthy.append(ok)
+        client.on_subscribe_answer = answers.append
         try:
             await client.start()
-            # Three subscribes: the second one's whole round, sent and closed, is over.
-            await async_wait_until(lambda: len(fake.sent("aibot_subscribe")) >= 3)
-            assert True not in seen
+            await async_wait_until(lambda: len(fake.sent("aibot_subscribe")) >= 2)
+            assert True in healthy and answers == []
             fake.ack_subscribe = True
-            await async_wait_until(lambda: True in seen)
+            await async_wait_until(lambda: answers == [True])
         finally:
             await client.close()
             await fake.stop()
@@ -201,12 +208,57 @@ def test_nothing_decrypted_touches_the_disk(tmp_path: Path) -> None:
             mcp = wecom_server.create_server(_env(state, fake.url))
             async with mcp.settings.lifespan(mcp):
                 await _one_dm(fake, mcp, "m1", file=True)
-                got = await _tool(mcp, "download_file", MODEL, file_id="m1-0")
+                got = await _tool(
+                    mcp, "download_file", MODEL, file_id=wecom_server.file_id("m1", 0)
+                )
                 assert Path(got["path"]).read_bytes() == b"%PDF old"
             # Only the Bot's own copy, written after the check; none in the state.
             assert not [
                 p for p in state.rglob("*") if p.is_file() and b"%PDF old" in p.read_bytes()
             ]
+        finally:
+            await fake.stop()
+
+    anyio.run(main)
+
+
+def test_a_removed_sender_s_queued_dm_starts_no_turn_under_star(tmp_path: Path) -> None:
+    # "*" never admits a one-to-one chat, a DM restored from before a restart included.
+    state = tmp_path / "servers" / "wecom-momo"
+
+    async def main() -> None:
+        fake = FakeWeCom()
+        await fake.start()
+        try:
+            first = wecom_server.create_server(_env(state, fake.url))
+            async with first.settings.lifespan(first):
+                await _one_dm(fake, first, "m1")
+            env = {**_env(state, fake.url), "CHANNEL_ALLOW_SENDERS": json.dumps({"momo": ["*"]})}
+            again = wecom_server.create_server(env)
+            async with again.settings.lifespan(again):
+                assert await _pending(again) == []
+        finally:
+            await fake.stop()
+
+    anyio.run(main)
+
+
+def test_a_long_message_id_gives_a_file_handle_that_downloads(tmp_path: Path) -> None:
+    # One short id of fixed length, the same for the store, the line shown and the lookup.
+    state = tmp_path / "servers" / "wecom-momo"
+    msgid = "m" * 60
+
+    async def main() -> None:
+        fake = FakeWeCom()
+        await fake.start()
+        try:
+            mcp = wecom_server.create_server(_env(state, fake.url))
+            async with mcp.settings.lifespan(mcp):
+                event = await _one_dm(fake, mcp, msgid, file=True)
+                [row] = json.loads(event["data"]["files"])
+                assert row["id"] in event["data"]["text"]
+                got = await _tool(mcp, "download_file", MODEL, file_id=row["id"])
+                assert Path(got["path"]).read_bytes() == b"%PDF old"
         finally:
             await fake.stop()
 
