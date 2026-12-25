@@ -40,7 +40,11 @@ def main() -> None:
     parser.add_argument("--token-file", type=Path)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("create").add_argument("key")
-    commands.add_parser("send").add_argument("address")
+    commands.add_parser(
+        "send",
+        description="Send the event on stdin. The same id again is one delivery, until 14 days "
+        "after it was read or 50,000 later events were. Then it is a new one.",
+    ).add_argument("address")
     commands.add_parser("backlog").add_argument("address", nargs="?")
     commands.add_parser("requeue").add_argument("delivery_id")
     args = parser.parse_args()

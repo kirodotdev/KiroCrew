@@ -1202,7 +1202,8 @@ address split its messages, and each knows only what its own chats hold.
 **Send.** `... send ADDRESS` takes `{"id", "type", "data"}` as JSON on stdin, at most
 32 KB. The same id with the same content is one delivery and answers the same
 `delivery_id`, also after it was read (for 14 days, and for the account's last 50,000
-messages). The same id with other content is refused (`conflict`).
+messages). The same id with other content is refused (`conflict`). After that time the id
+is new, and its message runs.
 
 **Limits.** An account keeps at most 64 MiB of unread messages (parked ones included, and
 1 KB more for each) and 1,000 inboxes, so one stuck session cannot fill the disk for

@@ -30,6 +30,9 @@ class Port(Protocol):
     def send(self, *, address: str, event: dict) -> dict:
         """``{delivery_id}`` once the event is stored; a repeat answers the same id.
 
+        A repeat is caught until 14 days after the first one was read, or until 50,000 more
+        of the account's events were. After that the same id is a new event.
+
         ``full`` while the account's unread events take all the room it has: nothing of
         this one is stored, so send it again later. A repeat of a stored one still works."""
 
