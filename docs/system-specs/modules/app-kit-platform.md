@@ -1055,8 +1055,9 @@ allows. Each app's gate, `test/test_core_<app>_decoupling.py`, calls it with its
 package and names (aws-control, Files, Design Critique, Auto-Improvement and Code
 Review Sage among them), and the next app to leave adds a gate that does the same,
 never another scanner. An app that core never calls, as with Auto-Improvement, needs no
-seam: its gate pins that direction and the reasoned rows left (see `auto-improvement.md`,
-"Repository boundary").
+seam: its gate (`test/test_core_auto_improvement_decoupling.py`) pins that direction,
+with no row left. Auto-Improvement ships no wheel copy: it runs from its repository
+at the commit its pin row names.
 Issue Radar ships no wheel copy, and its gate (`test/test_core_issue_radar_decoupling.py`)
 pins the rows that still name it (the work-dir sweep's key shapes for the directories its
 built-in's model calls left, and a retired tip doc); its three agent tools are its own,
@@ -1443,6 +1444,43 @@ for every ENABLED app on every gateway start: through
 `reconcile_enabled_app_resources` for an admitted app, and in the revoke of a denied
 one. Scrubbing only on deregister meant an already-enabled app kept leaking until the
 user happened to disable it.
+
+**The writer asks the shared-home ownership guard.** `kirocrew.json` is the spec
+`agent._decline_shared_agent_home` protects. `_write_mcp_json_unlocked`
+(`bridges_mcp_config.py`) asks
+`agent._declined_foreign_spec_removal` for every app MCP write and removal. A
+foreign-owned shared directory is left byte-identical. The writer returns `False`,
+so `_register_mcp_servers` returns `[]` and `_deregister_mcp_servers` returns `0`.
+An unreadable provenance read raises `OSError`, so registration and scrub paths
+report the reconcile as unlanded and retry. A default-home instance, an instance
+whose provenance is in the specs, a private redirected target and the dedicated
+`isolated_agents_dir` write as before (`test_app_bridges_home_guard.py`).
+
+On the first shared-directory write from a relocated home, the writer includes the
+existing `kirocrew-core` managed entry. Its `KIROCREW_HOME` pin makes the
+app-created file recognizable on later register, deregister and prune writes. If
+that owner pin cannot be resolved, the writer raises `OSError` and leaves the file
+unchanged.
+
+The agent removals scan before taking `agents_spec_lock`. An empty scan ends
+the sweep without a lock or an ownership read. A nonempty scan takes the lock
+and repeats the scan before it asks `_declined_foreign_spec_removal`; the
+second scan, ownership answer and every unlink share one critical section, so
+ownership cannot change between the check and a delete. The sweeps are
+`_deregister_agents` (which the boot reconcile runs for every app this instance
+denies) and the agent half of `_prune_stale_app_resources`, each of which also
+removes the app's launch copies. When another home owns the directory they
+delete nothing and `_deregister_agents` returns `0`, as
+`_deregister_mcp_servers` does. That is a settled no-op, not an error:
+`_register_agents` declines every write there, so nothing in the directory is
+this home's to remove, and a retry gets the same answer until ownership changes.
+An unreadable owned spec is not foreign ownership: the removal raises, leaves
+the app entries in place, and `deregister_app` records incomplete cleanup so
+the health watch retries. The same handling applies when the agent-spec lock
+cannot be opened or acquired after the candidate scan. The upgrade prune logs
+the agent failure and continues the MCP stale-entry prune. The boot reconcile's
+denied-app branch revokes each resource kind independently, so a failed agent
+sweep does not skip skill or MCP server revocation.
 
 **The dashboard's whole-config PUT merges rather than replaces, for exactly this
 reason.** `PUT /api/agent/config` persists a whole-file snapshot the client read
@@ -3018,6 +3056,14 @@ scripts run under the app lifecycle lock, so the cap is what bounds how long one
 manifest can hold an enable or disable request and every same-app operation queued
 behind it.
 
+**Every hook runs through one bash.** `run_lifecycle_script` and the `onInstall` run
+both take it from `registry_pipeline/install.py::hook_bash`: `/bin/bash` where it
+exists, else `platform_compat.trusted_system_bin_quiet("bash")` (NixOS keeps bash in
+`/run/current-system/sw/bin`), never `PATH`, not even to log a miss: a stalled mount
+there would hang the lookup, which no hook timeout covers. Both call it in a worker
+thread, so a stalled system directory does not block the event loop. When neither has one, the hook fails
+with `NO_BASH_HOOK_REFUSAL` before anything is spawned.
+
 **Compatibility rule: every value the old bare `int()` accepted still installs,
 and parses to the same `int`.** `SetupConfig.from_dict` keeps `int(raw)` unclamped
 (an int, a numeric string such as `"60"`, a float truncated, `int(True)` = 1),
@@ -3518,6 +3564,15 @@ stale entry serves the previous value while refreshing.
 `exposeToApps` are list-valued; a JSON scalar is refused rather than coerced,
 because iterating a string yields its characters (`"*"` → the wildcard, and
 `"/api/chat"` → the prefix `"/"`, which matches every path).
+
+**An unknown `permissions` key grants nothing and is named, not refused.**
+`Permissions.from_dict` keeps the raw keys no field reads in `unknown_keys`
+(sorted, never serialized). `app_redaction.unknown_permissions_warnings` links the
+manifest reference and names each key, masked by the active credential policy, or
+withholds the names when that policy cannot run. `install_app` ends its message with
+it; `update_app`, `enable_app` and a self-managed registry install answer it in
+`warnings`, which the dashboard and the CLI show. Refusing the key would break a
+manifest written for a newer host.
 
 **`permissions.mcpTools` scopes the app's own agents.** When it is non-empty,
 `bridges_agents._register_agents` → `_enforce_declared_mcp_tools` adds every
@@ -4498,7 +4553,10 @@ colon-bearing SSH userinfo to OpenSSH as the complete username rather than
 treating the suffix as a password, so executable and governance paths reject it
 instead of rewriting it to a different identity. Git also percent-decodes a
 non-HTTP URI before it splits out user and host, so a `%` escape in an `ssh://`,
-`git+ssh://` or `git://` authority is rejected the same way. SCP likewise has no password
+`git+ssh://` or `git://` authority is rejected the same way. A target that starts
+with `-`, or an `ssh://`/`git+ssh://` authority that does, is rejected too: git
+or ssh would read it as an option (`--upload-pack=` names a program), and each
+registry `git clone` also puts `--` before the URL. SCP likewise has no password
 field: in a no-scheme target whose first colon precedes `@`, Git treats the text
 before that colon as the host and everything after it as the path. Such an
 ambiguous target is rejected rather than rewritten to a different host. URI
@@ -7429,7 +7487,7 @@ and dispatches the row; no app markup or code runs in the menu.
   the first turn's forced full save does, and a restart restores it. A fork never
   copies it. `chat_title.title_then_refresh` ends with `after_title_check`, which
   reads the title state then standing: a title call in flight, no title yet, or a
-  low-signal title whose early refresh has not reached its attempt keep the record;
+  low-signal title that no call has judged with the reply in view keep the record;
   a non-`auto` origin (any `apply_manual_title`), the placeholder, or a project moved
   since birth drop it; anything else sends. "Regenerate title" drops it in
   `apply_regenerated_title`. A drop clears it in memory on every tab of the
@@ -7715,7 +7773,7 @@ change lands in its owner.
 | `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`) |
 | `registry_pipeline/install_clone.py` | Clone and build under the per-app lock: clone or pull, the identity, admission and downgrade gates before the build (`_refuse_identity_mismatch`, `_downgrade_refusal`), the facade's build step, the restore of a same-origin previous checkout when the build fails, the verb-named refusal lines (`_refusal_line`), and the report of the move-asides the install's exits leave retained (`_report_retained_stale_checkouts`) |
 | `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally` |
-| `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether `git` resolves on the `PATH` every registry git spawn inherits (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
+| `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether the registry has a `git` to run, on the `PATH` every registry git spawn inherits or, on Windows, in an install folder (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
 
 Imports only point down this order: `subprocess_env`, `git_targets`, `gh_credential`, `caches`,
 `sources`, `recovery`, `clone_metadata`, `process_wait`, `checkout`, `prewarm_batch`, `store_art`, `indexes`, `manifests`, `catalog`,
@@ -8696,7 +8754,10 @@ denial row (`adopted_seams._activation_refusal`). It imports the hook under a na
 (`adopted_seams.namespace_root`), apart from the one the gateway loads the app's hooks
 under, so `module_loader.unload_app_modules` never removes what these providers import
 at call time, and calls it with `OwnIdRegistry`, which serves the registry's `SEAM_*`
-names and refuses a registration under any id but the record's own. The providers are
+names and refuses a registration under any id but the record's own. A hook that takes no
+positional parameter, as the `register()` of a tree adopted at an earlier pin does
+(it registers through `kiro_crew.apps.seams` itself), is called with none, since an
+adopted record is never moved to a newer pin by itself. The providers are
 kept in `_builtin_providers`, so `release_app` hands a seam back to them after a
 disable, as it hands one back to a wheel copy's. A third-party record, a record
 installed from another source under the pinned name, a record whose execution grant
@@ -10444,9 +10505,9 @@ credential pass), `apps/app_turn_transcripts.py`, `session_map_selection.py` (th
 
 `AppContext.lifecycle` is part of level 2 (§37 raises `APP_SDK_LEVEL` to 3): an
 `AppLifecycleSDK` (`apps/lifecycle_sdk.py`) bound to `ctx.name`, the public form of
-the `apps.manager.is_app_enabled` / `app_lifecycle_lock` pair that the auto-improvement
-and aws-control built-ins read for their own name (auto-improvement's
-external copy still reaches that pair by private name through its `_host`).
+the `apps.manager.is_app_enabled` / `app_lifecycle_lock` pair that the aws-control
+built-in reads for its own name (Auto-Improvement's repository still reaches that pair by
+private name through its `_host`).
 
 - `is_enabled()` is `apps.manager.is_app_enabled(ctx.name)`: blocking, read-only,
   no record reads `False`.
@@ -11545,14 +11606,21 @@ gateway's `PATH` predates a git installed after it started, so `git_on_path` als
 asks `trusted_git_bin` (Git for Windows' fixed install folders) and puts a hit at
 the front of the process `PATH`, which is what lets that Retry, and the git spawns
 after it, find it. That `PATH` change is deliberate and process-wide: every child
-the gateway spawns afterwards inherits it. A git outside those folders (a per-user
-install, or one on another drive) is found only once the gateway restarts with
-the new `PATH`. Each `git_on_path` answer logs one INFO line
+the gateway spawns afterwards inherits it. When that misses, `git_on_path` looks in
+the per-user install folder, `%LOCALAPPDATA%\Programs\Git\cmd` (`per_user_git`). The
+user, and so an agent, can write there, so it never goes on `PATH`, where every other
+program lookup would search it. The registry's own git spawns (`_trusted_git`,
+`_resolve_gh_git`) run that `git.exe` by its absolute path instead, and
+`trusted_git_bin` never answers with it: the callers that need a trusted git still
+refuse it. A git outside those folders (one in a custom folder, or
+on another drive) is found only once the gateway restarts with the new `PATH`. Each
+`git_on_path` answer logs one INFO line
 (`program_resolution.resolution_record`, home folder written `~`): the git found
 on `PATH` with `via=path[<index>]`, a `trusted_git_bin` hit as a fixed
 `via=trusted_git_bin` line saying its folder went to the front of `PATH` (no
-path: the next answer finds that git on `PATH` and names it), or
-`via=not_found`. Pin-follow is deferred to the first release that bumps a pin.
+path: the next answer finds that git on `PATH` and names it), a per-user one with
+`via=per_user_install`, or `via=not_found`. Pin-follow is deferred to the first
+release that bumps a pin.
 
 **An adopted former built-in renders its own bundle at its legacy route.** When the
 gateway's `/api/apps` row carries `adoption.state === 'adopted'` with a `legacyNav`
@@ -13114,7 +13182,7 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
 | In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
-| In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.cli_required()` and `await ctx.pods.cli(args, *, timeout, expected_checkout=None)` (level 107, detached-pod hosts only; `apps/pods_cli.py`), `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.METHODS` (`READ_METHODS` `"GET"`, `"HEAD"` and `WRITE_METHODS` `"POST"`, `"PUT"`, `"PATCH"`, `"DELETE"`) refused as `write_not_allowed`, then `api_path`, a read's body or a write's non-text body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one call on the seam's own pool (`mc-pods`), `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped), or a write as named with its write switch on and its body (every answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `read_json.url`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
+| In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.cli_required()` and `await ctx.pods.cli(args, *, timeout, expected_checkout=None)` (level 107, detached-pod hosts only; `apps/pods_cli.py`), `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.METHODS` (`READ_METHODS` `"GET"`, `"HEAD"` and `WRITE_METHODS` `"POST"`, `"PUT"`, `"PATCH"`, `"DELETE"`) refused as `write_not_allowed`, then `api_path`, a read's body or a write's non-text body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one call on the seam's own pool (`mc-pods`), `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped), or a write as named with its write switch on and its body (every answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `pod.link.browser_origin`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
 | In-process context (level 97) | `await ctx.source.pull_request(url, *, refresh=False)`, `await ctx.source.pull_request_checks(url)`, `ctx.source.Refused`, `ctx.source.Failed` | `apps.source_sdk.AppSourceSDK`, gated by `pull_requests_grant.PULL_REQUESTS.refusal` (`permissions.pullRequests`) on every call, in a worker thread, after a *url* that is not a `str` or a *refresh* that is not a `bool` is refused; then `dashboard.source_providers.cache.fetch_pull_request` or `fetch_pull_request_checks`, looked up on the module at each call, whose `links.parse_source_url` and `_require_change_ref` refuse any URL that is not a pull request on an accepted host; the answer through `app_redaction.redacted_value_for_app`, a new structure; one `source.pull_request.read` or `source.pull_request.checks` row as `app:<name>` per call, with no URL |
 | In-process context (level 105) | `await ctx.hosts.overview()`, `providers()`, `limits()`, `list()`, `launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True)`, `status(job_id)`, `remove(job_id)`, `ctx.hosts.Refused`, `ctx.hosts.Failed` | `apps.hosts_sdk.AppHostsSDK`, gated by `hosts_grant.HOSTS.refusal` (`permissions.hosts`) on every call; the owner's `app_hosts` limits; `dashboard.cloud_launch_start.start_launch` (the limit read again in its `admit` hook, inside the launch lock), `cancel_launch` and `destroy_crew` on the gateway's `DashboardState`; one `hosts.*` row as `app:<name>` per call |
 | In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
@@ -14969,7 +15037,8 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   `/api/file-diff/summary`, `/hunks`, `/lines` and `/blob` beside `/api/file-diff`): a file's content at a path the
   caller names (`/api/file-read` and the other file readers, `/api/file-watch`, an
   outbox file, a skill file), a stored channel credential's preview
-  (`/api/<channel>/config`), an MCP server's stored env, header and argument values
+  (`/api/<channel>/config`), each webhook token's preview with the webhook list that
+  carries it (`/api/webhooks`), an MCP server's stored env, header and argument values
   (`/api/cards/pending`, `/api/mcp-gateway/status`, `/api/mcp-gateway/servers/launch`)
   and the config's env maps (`/api/config/kirocrew`). Every other answer takes the app
   credential pass (`app_redaction.redacted_for_app`, registered as the sink "An app's pod
@@ -15042,7 +15111,17 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   app's claim (the app's own included), then `require_owner_dashboard_request`, whose own
   refusal leaves its `non_owner_block` row, and `is_host_owner_dashboard_request`, so a
   Shared Crew teammate who passes the owner gate is refused too (`not_owner`). It returns
-  `PodSignIn(token, base_url)`, a two-hour token for that one response; the gateway logs
+  `PodSignIn(token, base_url)`, a two-hour token for that one response and the pod's
+  link from `pod.link.browser_origin` (`http://kc-pod-<port>.localhost:<port>`, a host no
+  dashboard is served on, so the browser sends the pod no dashboard cookie and the pod's
+  cookies stay in their own jar; a pod gateway's (`KIROCREW_POD=1`) origin floor admits
+  it). The name reaches both loopback families, so the call fails as `pod_failed`, before
+  any token is minted, unless the pod's `run/` listener secrets for `127.0.0.1` and
+  `[::1]` on its port both equal the per-port credential the mint then sends (one live
+  gateway generation holds both, the evidence `run_marker.read_listener_secret` reads for
+  `localhost`), or this host has no `[::1]` and the `127.0.0.1` one does.
+  Those records are read as regular files only, never blocking on a FIFO. A pod on a checkout from before this link refuses its `Host`
+  (`403`); the gateway logs
   and keeps none of it. The pod must answer the mint within the hold's budget, or the call
   fails as `pod_failed`.
 * *Failures.* A gateway that cannot prove which process holds the pod's port withholds the
@@ -17590,7 +17669,11 @@ directly rather than through the gate.
   one link; otherwise the pointer is unlinked again and the write fails, leaving the safe
   default (no pointer: the gateway boots its own image). A plain `atomic_write` would
   stage beside the target, in the data-home root every sandbox can see, where a same-uid
-  process can `link(2)` the temp before the rename.
+  process can `link(2)` the temp before the rename. On POSIX a staging directory with any
+  group or other bit is refused, never repaired. The refusal says to `chmod 700` or remove
+  it, unless a scratch directory in the data home still reads back wider after its own
+  `chmod 700`: then the volume ignores modes (FAT, exFAT), and it says to move the data
+  home or mount the volume with `umask=077`.
 - **Absent-equivalent document.** `mount(2)` cannot target a path that does not exist, so
   an absent pointer would be an unmasked pointer, and an agent namespace spawned while it
   was absent could *create* one the next boot execs. Before every Linux namespace spawn
@@ -18134,8 +18217,8 @@ read from the sandbox-sealed marker `host_exec_grants.host_exec_granted`, never 
 (`official_catalog._DISCLOSED_PERMISSIONS`), and the CLI's install summary prints a `Bots:`
 line (`permissions.format_permissions_summary`). An adopted former built-in may declare it
 only where the wheel copy it replaces does (E9, `builtin_adoption_checks.widening_refusal`),
-so the Auto-Improvement wheel copy declares it, and the frozen `deletedCopy` carries it with
-the copy's `permissions`.
+so the Auto-Improvement wheel copy declared it before it was deleted, and the row's frozen
+`deletedCopy` carries it with the copy's `permissions`.
 
 **What makes a Bot the app's own.** Its roster record names the app as its `source`. The
 host writes that value when the app creates the Bot, under the name the gateway gave the

@@ -20,7 +20,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
-import { sseSlots, sseConnected, setSidebarOrder, addSlotOptimistic } from '../store/dashboardSlice'
+import { sseSlots, sseSlotsPartial, sseConnected, setSidebarOrder, addSlotOptimistic } from '../store/dashboardSlice'
 import { createSlot, deleteSlot, setActiveSlot, switchSlot } from '../store/chatSlice'
 import { api } from '../api/client'
 
@@ -115,6 +115,8 @@ function renderChat() {
   act(() => {
     // Connected first: `sseConnected` also clears `slotsLoaded`.
     store.dispatch(sseConnected())
+    // The socket's first frame: its label is applied before its list.
+    store.dispatch(sseSlotsPartial(false))
     store.dispatch(sseSlots(KEYS.map((key, i) => ({ key, title: `Session ${i}` })) as never))
     store.dispatch(setSidebarOrder(KEYS))
     store.dispatch(setActiveSlot('slot-0'))

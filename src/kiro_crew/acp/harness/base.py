@@ -978,7 +978,8 @@ class HarnessAdapter(LaunchAdapter):
         """Prepare one session before its ``session/new`` or ``session/load`` goes out.
 
         *options* are the caller's per-session choices this host reads (a permission
-        mode, for one), or None when the caller made none.
+        mode, for one), or None when the caller made none. The runtime adds
+        ``restored`` for a ``session/load``.
 
         Returns the session's state, handed back to every seam below, or None.
         Off-loop work (a settings file this host reads per session) belongs here.

@@ -50,6 +50,29 @@ TOOLLESS_TURN_AGENT = "kirocrew-guest"
 TOOLLESS_TURN_REFUSAL_NOTE = "This account cannot answer you on its current setup. Ask its owner."
 
 
+async def toolless_prompt_agent(agent: str) -> str:
+    """The agent whose own prompt a ``deny_all_tools`` turn's message carries.
+
+    An agent the owner wrote keeps its text, because it can hold what the sender asks
+    about (opening hours, prices): a named agent, and the default agent once the owner has
+    a ``prompt.md`` of their own. The shipped default prompt teaches tools, files and jobs
+    that a session on :data:`TOOLLESS_TURN_AGENT` does not have, so its place goes to the
+    tool-less agent's own prompt. So does that of a ``prompt.md`` that cannot be read,
+    which the message builder would replace with the shipped one.
+    """
+    from kiro_crew.agent import _user_prompt_path
+    from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.hooks import safe_read_file
+
+    if agent and not is_kirocrew_default_agent(agent):
+        return agent
+    try:
+        own_prompt = await asyncio.to_thread(safe_read_file, str(_user_prompt_path()))
+    except (OSError, UnicodeDecodeError):
+        own_prompt = ""
+    return (agent or "kirocrew") if own_prompt else TOOLLESS_TURN_AGENT
+
+
 def toolless_turns_supported(backend: str) -> bool:
     """Whether a ``deny_all_tools`` turn can be driven on *backend* at all.
 
@@ -128,7 +151,9 @@ def build_tool_gate(
     evaluation that raises refuses the call instead of allowing it.
 
     ``served_agent`` is the gate's keyword of that name: a surface that passes the
-    agent serving the session has a bound grant's launch checked.
+    agent serving the session has a bound grant's launch checked. The gate
+    carries it as its ``served_agent`` attribute, which the ``TurnDriver`` moves
+    to the agent a switch of the session's own names.
     """
 
     def _tool_gate(event: Any) -> str:
@@ -137,7 +162,7 @@ def build_tool_gate(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=agent,
-                served_agent=served_agent,
+                served_agent=_tool_gate.served_agent,  # type: ignore[attr-defined]
                 **hook_gate_kwargs(event),
             )
         denied = result.action == TOOL_DENY
@@ -153,6 +178,7 @@ def build_tool_gate(
 
     _tool_gate.last_deny_reason = ""  # type: ignore[attr-defined]
     _tool_gate.last_deny_rule = ""  # type: ignore[attr-defined]
+    _tool_gate.served_agent = served_agent  # type: ignore[attr-defined]
     return _tool_gate
 
 
@@ -431,15 +457,20 @@ def _without_deny_reason(gate: Callable[[Any], str]) -> Callable[[Any], str]:
     """*gate* as a plain callable, so the driver finds no ``last_deny_reason`` on it.
 
     It keeps *gate*'s ``last_deny_rule``: the rule name goes only to the driver's
-    refusal row, never to the model.
+    refusal row, never to the model. It also carries *gate*'s ``served_agent``,
+    passing a switch the driver records on to *gate*.
     """
 
     def _plain_gate(event: Any) -> str:
+        if hasattr(_plain_gate, "served_agent"):
+            gate.served_agent = _plain_gate.served_agent  # type: ignore[attr-defined]
         verdict = gate(event)
         rule = getattr(gate, "last_deny_rule", "")
         _plain_gate.last_deny_rule = rule  # type: ignore[attr-defined]
         return verdict
 
+    if hasattr(gate, "served_agent"):
+        _plain_gate.served_agent = gate.served_agent  # type: ignore[attr-defined]
     return _plain_gate
 
 

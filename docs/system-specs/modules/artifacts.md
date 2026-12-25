@@ -3511,7 +3511,12 @@ serves the app's local copy (`webapp_metadata.app_dir`) through a token-gated
 static route, working for every lifecycle state including expired and
 not-yet-deployed; (2) a sandboxed iframe of the **live CloudFront deployment**
 (`framablePreviewUrl` gate: https + `<dist-id>.cloudfront.net` host shape
-only, mirrored by the server CSP `frame-src https://*.cloudfront.net`);
+only, mirrored by the server CSP `frame-src https://*.cloudfront.net`), and
+only for the `remote_url` the gateway vetted: a host this install deployed
+(`deploy/deployed_hosts.py`, written from each `engine.deploy` result and from
+the owner's Deployments listing, never from artifact metadata), while it still
+equals the artifact's `public_url`; a hand-typed URL for a site this install
+never deployed gets the hero and a link;
 (3) a status hero.
 
 ### WebApp Metadata Schema
@@ -3541,7 +3546,7 @@ only, mirrored by the server CSP `frame-src https://*.cloudfront.net`);
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/artifacts/{slug}/app-preview` | standard dashboard auth | Validate the artifact + `app_dir` and mint a short-lived (15 min) HMAC path token. Returns `{available: true, base, expires_in}`. A caller that is not direct-local gets `{available: false}`; every other miss (no oracle) gets `{available: false, remote_framable}`, which tells the card whether it may frame the live deployment (a 3 s `HEAD` of the deployment's public URL, sent through the outbound proxy `http_proxy.resolve_proxy` picks for it, that finds no `X-Frame-Options` and no `frame-ancestors` shutting out a local origin; a failed request reads as not framable). Only Linux and macOS serve the local copy (`_PLATFORM_SUPPORTED`); elsewhere every mint is a miss. |
+| `GET` | `/api/artifacts/{slug}/app-preview` | standard dashboard auth | Validate the artifact + `app_dir` and mint a short-lived (15 min) HMAC path token. Returns `{available: true, base, expires_in}`. A caller that is not direct-local gets `{available: false}`; every other miss (no oracle) gets `{available: false, remote_framable}` (plus `remote_url` when true), which tells the card whether it may frame the live deployment (the host must be in `deploy/deployed_hosts.py`'s record of hosts this install deployed, then a 3 s `HEAD` of the deployment's public URL, sent through the outbound proxy `http_proxy.resolve_proxy` picks for it, that finds no `X-Frame-Options` and no `frame-ancestors` shutting out a local origin; a failed request reads as not framable). Only Linux and macOS serve the local copy (`_PLATFORM_SUPPORTED`); elsewhere every mint is a miss. |
 | `GET` | `/artifact-app/{slug}/{token}/{path}` | HMAC path token (auth-middleware bypass) | Serve one static file from the app's web root — **`app_dir/public` is mandatory** (deploy-contract layout); an app_dir without a contained `public/` directory reports the preview unavailable, it is never served directly. Sandboxed preview iframes carry no cookies, so the token IS the auth. |
 
 Serve-time security (fail-closed 404 for every rejection): allow-listed local

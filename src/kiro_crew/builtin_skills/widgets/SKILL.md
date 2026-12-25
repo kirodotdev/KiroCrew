@@ -1,6 +1,6 @@
 ---
 name: widgets
-description: Render rich HTML inline via `<mcwidget>` tags with theme-aware styling. Load when emitting an mcwidget so the iframe inherits the dashboard theme instead of clashing with light / dark / custom palettes.
+description: "Load when emitting an `<mcwidget>`: render rich HTML inline with theme-aware styling, so the iframe inherits the dashboard theme instead of clashing with light, dark or custom palettes."
 triggers: mcwidget, widget iframe, chart, visual, dashboard, render widget
 ---
 

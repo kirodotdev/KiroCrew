@@ -940,7 +940,8 @@ def _prepare_spawn_workspace(self: AcpClient) -> None:
     cannot fail the spawn (see :meth:`_read_mcp_ref_spec`), and it is skipped
     outright when the mkdir raises -- a session with no work dir has no
     diagnostic to report. It carries the names of the ``mcp.json`` servers the
-    spec's opt-in mounts, a read that never raises either.
+    spec's opt-in mounts, a read that never raises either. On a mirrored host it
+    leaves out the ``kirocrew-mate`` the array withholds from this session.
     """
     # First, before anything is made or written in a conversation's folders.
     launch_mod.refuse_moved_workspace(self._session_key)
@@ -959,6 +960,18 @@ def _prepare_spawn_workspace(self: AcpClient) -> None:
     # The servers the spec writer dropped for a command not found: the array never
     # carries them, so the report names them (``_begin_session_report``).
     self._mcp_spec_dropped = spec_dropped_servers(self._agent, self._mcp_ref_spec)
+    from kiro_crew.providers.mirrors import has_mirror
+
+    if has_mirror(self.backend):
+        # A mirrored array leaves kirocrew-mate out of a session no tool of it answers
+        # (``_resolve_session_mcp_servers``), and only the array satisfies a ref on
+        # this host, so the guard judges the spec that array is built for. Taken after
+        # the drop record above, which the spec's own entry still answers.
+        from kiro_crew.member_mate_tools import without_idle_mate_server
+
+        self._mcp_ref_spec = without_idle_mate_server(
+            self._mcp_ref_spec, self._agent, self._session_key
+        )
 
 
 def _agent_env_for_spawn(self: AcpClient) -> dict[str, str]:

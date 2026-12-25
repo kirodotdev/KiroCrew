@@ -50,6 +50,8 @@ The electron-builder configuration lives in
   localization, the per-user default, and the no-UAC default path. The installer
   cross-fades the native top-level dialog at page boundaries with Win32's
   alpha-blended window animation, honoring the client-area animation preference.
+  Each page is painted once more after its fade-in, so the version text stands
+  over the bottom divider line.
   It performs no timer-driven bitmap work or `Sleep` on the NSIS UI thread;
   Windows CI installs the real artifact, records its duration, and enforces a
   5-minute ceiling. Auto-updates skip the assisted wizard's decision pages but
@@ -388,13 +390,27 @@ KiroCrew.app/Contents/
 ├── MacOS/ + Frameworks/…                 ← fat binaries (arm64 + x86_64)
 └── Resources/backend-dist/
     ├── kirocrew-backend-arm64/           ← full PBS bundle, arm64
-    └── kirocrew-backend-x64/             ← full PBS bundle, x86_64
+    ├── kirocrew-backend-x64/             ← full PBS bundle, x86_64
+    └── dashboard-dist/                   ← the dashboard bundle, once for both
 ```
 
 The build runs the normal backend steps twice: natively for
 `kirocrew-backend-arm64/`, then again with an x86_64 PBS interpreter
 (`uv python install cpython-3.12-macos-x86_64-none`, executed under Rosetta)
-for `kirocrew-backend-x64/`. The frontend is built once (arch-independent).
+for `kirocrew-backend-x64/`. The frontend is built once (arch-independent) and
+staged once: `stage_dashboard_dist` copies `website/dist` to
+`backend-dist/dashboard-dist/` as plain files (a symlink or hardlink fails the
+build, because the signing service refuses one, #21842/#22016), and neither
+backend carries its own `kiro_crew/static/dist`. A second copy cost about
+42 MB of the update zip. A package inside `kirocrew-backend-arm64/` or
+`kirocrew-backend-x64/` serves `backend-dist/dashboard-dist/`
+(`kiro_crew.served_dist`). The choice is made from the path alone, with no disk
+read on the gateway's import path, so a start from the desktop shell and one from
+a terminal agree. Each universal backend also drops the `static/dist` that pip may
+install from a checkout that ran `make build`. The sandbox seals the shared copy
+read-only with the package directory (`sandbox_tiers.install_root_targets_for`).
+Single-arch macOS (`kirocrew-backend/`), Linux and Windows builds keep the
+bundle inside their one backend.
 Each backend passes the same self-containment gate as a per-arch build — the
 x64 gate doubles as proof the bundle runs under Rosetta. In
 `website/electron/package.json`, `build.mac.x64ArchFiles` lists the Mach-O

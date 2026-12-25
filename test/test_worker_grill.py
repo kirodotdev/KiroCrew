@@ -2,9 +2,11 @@
 
 A conductor's dashboard turn carries the offer, the ``[GRILL:]`` line and the
 pointer to the quick-chat protocol, whatever a stored ``worker_grill`` switch from
-when it was a Feature Preview says; any other agent's turn carries nothing. In the
-LTS edition a conductor's turn carries none of it, and the goal-conductor skill
-keeps its own debate rule for that case.
+when it was a Feature Preview says; any other agent's turn carries nothing. What
+happens after a pick (the start, the card key, one moderator, the brief, the
+rerun) is in the reference the pointer names, not in the turn. In the LTS edition
+a conductor's turn carries none of it, and the goal-conductor skill keeps its own
+debate rule for that case.
 """
 
 from __future__ import annotations
@@ -57,23 +59,56 @@ def test_a_conductor_turn_carries_the_offer_and_the_card_line(monkeypatch, agent
     text = _guidance(monkeypatch, agent=agent, previews={})
     assert grill.GUIDANCE in text
     assert "Let workers grill it first" in text
+    assert "Size alone is not a reason." in text
     assert "[GRILL: {" in text
-    assert "references/worker-grill.md" in text
-    assert "may be in any language" in text
-    assert "three labelled lines (question, must, not discussing)" in text
-    assert "in whatever language it comes" in text and "never a second moderator" in text
-    # The grill ends in a brief with a rerun choice, never in questions.
-    assert "ends with a brief, never questions" in text
-    assert "run another grill" in text
     # The card line comes with plain start/skip choices in the owner's language,
     # so the owner can answer on a surface that draws no discussion card.
     assert "[OPTIONS:] line of two choices in the owner's language" in text
-    # The card's key line is a wire value the conductor dedupes on, via the item title.
-    assert "`key: <value>` line" in text
-    assert "never translated, matched only as a whole line, its value opaque" in text
-    assert "end its item title with `grill key:<value>`" in text
-    assert "ends in exactly" in text
-    assert "open or closed" in text and "with no key line" in text
+    # Every step after a pick, the rerun included, sends the conductor to the reference.
+    assert "references/worker-grill.md" in text
+    assert "follow its conductor's part" in text
+    assert "a grill start, skip or decline (any language" in text
+    assert "a pick of the run-another-grill choice" in text
+    assert "the moderator's done" in text
+    # Not only after a pick: no formal debate unless the owner names one.
+    assert "A formal debate runs only when the owner names one." in text
+
+
+#: What the turn leaves to the reference, in the words the reference's conductor's part
+#: states it: the start's shape, the card key, one moderator, the brief, the rerun.
+_MOVED_TO_THE_REFERENCE = (
+    "so they may be in any language",
+    "three labelled lines: question, must and not discussing",
+    "start with two spaces",
+    "each picture's absolute path as written",
+    "starts the grill with the card as you wrote it",
+    "`key: <value>`",
+    "never translated: only a whole line exactly `key: <value>` counts",
+    "the value is opaque",
+    "end the moderator item's title with `grill key:<value>`",
+    "ends in exactly that `grill key:<value>`",
+    "open or closed",
+    "A start without a key line",
+    "whatever language it is in, dispatch no second moderator",
+    "The skip choice or the card's decline, in any language, drops the grill.",
+    "Not satisfied, run another grill",
+    "a new `[GRILL: {...}]` card whose `q` is that point",
+)
+
+
+@pytest.mark.parametrize("phrase", _MOVED_TO_THE_REFERENCE)
+def test_every_rule_after_a_pick_is_in_the_reference(phrase) -> None:
+    ref = (SKILL_DIR / "references" / "worker-grill.md").read_text(encoding="utf-8")
+    part = ref.split("## The conductor's part", 1)[1].split("## The moderator's part", 1)[0]
+    assert phrase in part
+
+
+def test_the_guidance_stays_small() -> None:
+    assert len(grill.GUIDANCE) <= 1460
+    ref = (SKILL_DIR / "references" / "worker-grill.md").read_text(encoding="utf-8")
+    assert "It ends in a brief, never in questions" in ref
+    for moved in ("three labelled lines", "`key: <value>`", "second moderator", "two spaces"):
+        assert moved not in grill.GUIDANCE, moved
 
 
 def test_the_example_minutes_stay_15() -> None:
@@ -166,5 +201,3 @@ def test_a_multi_line_start_and_its_pictures_reach_the_moderator() -> None:
     start = ref.split("3. **Start.**", 1)[1].split("**Card key.**", 1)[0]
     assert "start with two spaces" in start
     assert "each picture's absolute path as written" in start
-    assert "two spaces continues the labelled line" in grill.GUIDANCE
-    assert "each picture's absolute" in grill.GUIDANCE

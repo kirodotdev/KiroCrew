@@ -1673,7 +1673,8 @@ paths:
         retention setting and the instance ceiling on concurrent streams are not built.
         The instance stream also holds bot.turn.completed for the wakes of POST /v1/crew/bots/{bot_id}/wake: the
         owner''s own wakes on the owner''s stream, and a grant''s wakes on its own stream, served to a local app
-        credential whose token holds bots:wake. It also holds, proposed 2026-12-21, the end of each POST
+        credential whose token holds bots:wake. The owner''s stream also holds it for the
+        wakes of POST /v1/crew/owner/bots/{slug}/wake (amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713). It also holds, proposed 2026-12-21, the end of each POST
         /v1/responses turn sent with background: true, as response.completed, response.failed,
         response.incomplete or response.cancelled, on the stream of the caller that started it: the owner''s,
         or the grant''s, served to a local app credential whose token holds conversations:read. While a conversation''s stream or a grant''s

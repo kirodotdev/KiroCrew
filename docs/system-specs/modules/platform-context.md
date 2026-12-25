@@ -1335,7 +1335,10 @@ Wired sites:
   the headless API server builds none, so the relay client does not start there.
   The client binds the host connection in that ingress once `ready` arrives, with
   the Crew kind and owner the host token names, and unbinds it when the connection
-  ends. When the relay sends `reconnect` (`max-age` or `drain`), the client opens
+  ends. Each connection records its host credential, which a service source answers
+  with (`relay_client/services.py::host_credential`), at `ready`, and drops it as
+  soon as it starts to close.
+  When the relay sends `reconnect` (`max-age` or `drain`), the client opens
   the next connection before the old one closes (`client.py::RelayClient._move`).
   A move whose replacement is ready while the old connection still serves leaves
   no gap, so it keeps `connected_at` and the status uptime goes on; a move whose

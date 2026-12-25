@@ -1416,13 +1416,10 @@ class TestTerminalWsIntegration:
         monkeypatch,
         tmp_path,
     ):
-        """The readiness hook withdraws ITSELF, never the user's own prompt hook.
+        """Our prompt line never takes the user's own prompt hook with it.
 
         Bash 5.1+ lets `PROMPT_COMMAND+=(...)` turn the exported scalar into an
-        array whose element zero is still the hook, so a scalar-equality test
-        alone would match and unset the WHOLE array — taking the profile's own
-        element with it and silently disabling it after the first prompt. The hook
-        drops only element zero and shifts the rest down. A systemd host's
+        array whose element zero is still our line; every element stays. A systemd host's
         ``/etc/profile.d`` appends its own element ahead of this profile's, so the
         probe reads the LAST element rather than a fixed index.
         """
@@ -1464,8 +1461,7 @@ class TestTerminalWsIntegration:
                                     return
                             elif msg.type == web.WSMsgType.TEXT:
                                 if json.loads(msg.data).get("type") == "ready":
-                                    # First prompt reached, so the hook has fired and
-                                    # made its keep-or-withdraw decision by now.
+                                    # First prompt reached, so our line has run once.
                                     # EXECUTION-only marker: the typed bytes carry
                                     # PC''1= so the line-discipline echo of our own
                                     # keystrokes cannot satisfy the match below.
@@ -1489,14 +1485,8 @@ class TestTerminalWsIntegration:
 
         tail = bytes(out)
         assert b"PC1=true." in tail, (
-            "the profile's own PROMPT_COMMAND element did not survive the "
-            f"readiness hook's self-withdrawal. PTY tail: {tail[-400:]!r}"
-        )
-        # The hook withdrew its own element instead of staying in front of the
-        # profile's: the probe printed every element, and none is the hook.
-        assert b"PCALL=[" in tail and b"KIROCREW_TERMINAL_READY" not in tail, (
-            "the readiness hook stayed in the PROMPT_COMMAND array after the "
-            f"first prompt. PTY tail: {tail[-600:]!r}"
+            "the profile's own PROMPT_COMMAND element did not survive our "
+            f"prompt line. PTY tail: {tail[-400:]!r}"
         )
 
     @pytest.mark.skipif(
@@ -1642,7 +1632,7 @@ class TestTerminalWsIntegration:
         Replacing it loses data rather than a nicety: `history -a` is what makes
         concurrent shells append to HISTFILE instead of the last one to exit
         overwriting it. Drives a real Bash and asks the live shell what
-        PROMPT_COMMAND holds once the hook has withdrawn.
+        PROMPT_COMMAND holds after the first prompt.
         """
         home = tmp_path / "home"
         home.mkdir()
@@ -1713,13 +1703,10 @@ class TestTerminalWsIntegration:
             "the gateway's exported PROMPT_COMMAND did not run at the first "
             f"prompt, so it was not appended after the hook. PTY: {tail[:600]!r}"
         )
-        # (2) The withdrawal restored it instead of unsetting the variable.
-        assert b"PCNOW=[builtinprintfPREV_RAN]" in flat, (
-            "the gateway's exported PROMPT_COMMAND was not restored after the "
-            f"readiness hook withdrew. PTY tail: {tail[-500:]!r}"
+        # (2) It is still there, after our line.
+        assert b"2>/dev/nullbuiltinprintfPREV_RAN]" in flat, (
+            "the gateway's exported PROMPT_COMMAND did not stay. " f"PTY tail: {tail[-500:]!r}"
         )
-        # The Kiro Crew names are gone from the session either way.
-        assert b"KIROCREW_TERMINAL_READY" not in tail
 
     @pytest.mark.asyncio
     async def test_rest_create_list_delete(self, monkeypatch, tmp_path):

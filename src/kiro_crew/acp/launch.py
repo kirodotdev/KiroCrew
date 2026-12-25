@@ -49,7 +49,9 @@ from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
+from kiro_crew.acp.npm_windows_shim import _npm_windows_shim_target  # noqa: F401
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
+from kiro_crew.acp.spawn_env_record import log_spawn_env
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
 from kiro_crew.agent_sdk.backends import launch_for
@@ -63,6 +65,7 @@ from kiro_crew.env import (
     _validated_bin_dir,
     append_mcp_path_dirs,
     describe_search_path,
+    fit_child_path,
     mise_data_dir,
     mise_data_dirs,
 )
@@ -270,29 +273,6 @@ def _resolve_node_for_script(script_path: str) -> str | None:
     if platform_compat.is_executable_file(node_bin):
         return str(node_bin)
     return None
-
-
-def _npm_windows_shim_target(shim: str, bin_name: str, package_target: Path) -> str | None:
-    """The file an npm Windows bin shim launches, or ``None`` when *shim* is not one.
-
-    On Windows, ``npm i -g`` cannot symlink a package's ``bin``, so it writes text
-    shims into the global bin directory -- ``<bin_name>.cmd`` among them -- each
-    running ``<that dir>/node_modules/<package_target>``. Python's ``CreateProcess``
-    runs such a ``.cmd``, but a Node child does not: since the CVE-2024-27980 fix
-    ``child_process.spawn``/``execFile`` refuse a ``.cmd`` or ``.bat`` without a shell
-    (``spawn EINVAL``). A path Crew hands to a Node child to run is therefore the
-    target the shim names, never the shim, with no shell in between.
-
-    Matched by layout, not by reading the shim: a shim whose name is *bin_name* (any
-    extension) sitting next to ``node_modules/<package_target>``. Reading the shim's
-    text would trust a script anything on PATH can write; the layout check accepts
-    only the file npm itself would have put there.
-    """
-    path = Path(shim)
-    if path.stem.casefold() != bin_name.casefold():
-        return None
-    target = path.parent / "node_modules" / package_target
-    return str(target) if target.is_file() else None
 
 
 def _npm_windows_shim_argv(
@@ -1794,10 +1774,10 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # scrub, which still removes any denied name. Off-loop (reads config);
     # guarded because the sandbox launcher above is live. A driver that already
     # read it for this spawn hands that snapshot over instead.
-    if request.agent_env is not None:
-        env.update(request.agent_env)
-    else:
-        env.update(await host._to_thread_guarding_sandbox(tools.agent_env_overlay))
+    agent_env = request.agent_env
+    if agent_env is None:
+        agent_env = await host._to_thread_guarding_sandbox(tools.agent_env_overlay)
+    env.update(agent_env)
     if request.extra_env:
         env.update(request.extra_env)
     # The contributed MCP launcher dirs go LAST, after everything the gateway's
@@ -1806,8 +1786,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # from a non-login shell). Read from the snapshot the config load above just
     # refreshed, and never persisted: see ``env.append_mcp_path_dirs``. Off-loop:
     # validating a ``~user`` entry expands it through a directory-service lookup.
-    env["PATH"] = await host._to_thread_guarding_sandbox(
-        append_mcp_path_dirs, tools.augmented_path(env.get("PATH", ""))
+    inherited = env.get("PATH", "")
+    env["PATH"] = fit_child_path(
+        await host._to_thread_guarding_sandbox(
+            append_mcp_path_dirs, tools.augmented_path(inherited)
+        ),
+        inherited,
     )
     env = await request.env_before_scrub(env, spawned_binary)
     # Whether the child would have had an agent socket before the scrub, read
@@ -1818,7 +1802,9 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # point there. Kept after the driver's credential repair so no resolver can
     # reintroduce a denied variable. forward_ssh_auth_sock is the verdict the wrap
     # applied, handed back above.
+    before_scrub = frozenset(env)
     env = tools.scrub_agent_subprocess_env(env, forward_ssh_auth_sock=forward_ssh_auth_sock)
+    scrubbed = len(before_scrub - frozenset(env))
     if had_ssh_auth_sock and not forward_ssh_auth_sock:
         await _note_ssh_auth_sock_withheld(host, tools, request)
     # ACP harnesses can start their own managed MCP children, which boot an
@@ -1940,6 +1926,14 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     if tools.retrying_spawn_factory is not None:
         factory = functools.partial(tools.retrying_spawn_factory, factory)
     try:
+        log_spawn_env(
+            tools.logger,
+            env,
+            scrubbed=scrubbed,
+            from_agent_env=len(agent_env),
+            from_extra_env=len(request.extra_env or {}),
+            fold_case=not tools.platform_compat.IS_POSIX,
+        )
         process = await tools.platform_compat.create_windows_cleanup_owned_process(factory)
     except BaseException as exc:
         if is_windows_spawn_blocked(exc):

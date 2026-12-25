@@ -16,8 +16,13 @@ def test_no_rule_variant_teaches_the_close_tag():
 
 
 def test_the_options_last_line_rule_allows_nothing_after_it_on_every_surface():
-    for variant in (oc._CRITICAL_RULES, oc._CRITICAL_RULES_CHANNEL):
-        assert "NOTHING after it -- no closing remark" in variant
+    for variant in (
+        oc._CRITICAL_RULES,
+        oc._CRITICAL_RULES_CHANNEL,
+        oc._CRITICAL_RULES_ASK_HELD,
+        oc._CRITICAL_RULES_CHANNEL_ASK_HELD,
+    ):
+        assert "NOTHING follows it (no closing remark" in variant
 
 
 def test_a_close_tag_in_an_older_reply_is_still_stripped():

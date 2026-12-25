@@ -1196,9 +1196,12 @@ the fuse exists to break; a directory that cannot take a small file cannot take 
 model download either, so the cost falls only on a host that already could not use
 speech.
 
-`WhisperEngine.capabilities()` is gated on the same verdict, because reading the build
-is itself a native call. On a refused host the status endpoint's acceleration block
-comes from the child's copy of the feature string, or reads `unknown`.
+`WhisperEngine.capabilities()` reads the build only through the same verdict, never in
+the gateway process: reading the build is itself a native call, and it holds the GIL
+until it returns, so a stall there (Metal device init on macOS) would freeze every
+thread past every timeout. The acceleration block is parsed from the child's copy of
+the feature string; a refused host, or a child that timed out or exited with an error,
+leaves that copy empty and reads `unknown`.
 
 **Deliberately not a worker process.** Running the recogniser in its own process would
 also survive a fault mid-decode, but it means shipping PCM frames, partial results and
@@ -1551,10 +1554,10 @@ Five properties, each with a test:
   runs first, which bounds the alignment's cost on a pathological reply.
 
   `GET /api/stt/status` skips the acceleration probe unless the local provider is BOTH
-  selected and enabled. Reading it calls `whisper_print_system_info()`, which on macOS
-  runs `ggml_metal_device_init` -- +31.8 MB resident held for the process lifetime and
-  a one-off 6.4 s library build on a cold cache -- so an operator who turned voice off
-  would otherwise pay that for one visit to Settings. The `backend` block is ABSENT
+  selected and enabled. Reading it runs the preflight child, whose
+  `whisper_print_system_info()` on macOS runs `ggml_metal_device_init` and a one-off
+  6.4 s library build on a cold cache, so an operator who turned voice off would
+  otherwise pay that for one visit to Settings. The `backend` block is ABSENT
   rather than null in that case, so the panel renders nothing instead of an unknown.
 
   The PROMPT is narrow for the same reason. Asking a model to fix "words the recogniser

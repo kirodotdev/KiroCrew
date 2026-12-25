@@ -1742,6 +1742,7 @@ async def _get_or_create_impl(
                 session.required_pick = extra_factory_kwargs.get("required_pick")
                 session.app_launch_agent = app_launch_agent
                 session.include_memory = extra_factory_kwargs.get("include_memory") is not False
+                session.subagent_run = extra_factory_kwargs.get("subagent_run") or ""
                 session.extra_env = dict(caller_env) if caller_env else None
                 session.reasoning_effort_override = extra_factory_kwargs.get(
                     "reasoning_effort_override"

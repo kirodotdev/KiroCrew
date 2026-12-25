@@ -1892,6 +1892,10 @@ a frontend consumer to extract:
 | `[STEERING steer-<id>: …]` | the agent acknowledging a mid-turn steer |
 | `[GRILL: {json}]` | a conductor's proposed worker discussion, drawn by the dashboard as an editable card (one line of its own; invalid JSON, a field over its cap or a second marker leaves the line as prose) |
 
+`|` separates choices. A marker with no `|` splits at its commas only when every part starts
+with a capital letter and has at most 8 words: `[OPTIONS: Merge, Rebase, Hold]` gives three
+choices, and `[OPTIONS: Updated it, check the install]` gives one.
+
 A marker line inside a closed code fence is a sample shown as code: `parseOptions` leaves it in
 `text` and offers no choices from it, as the gateway reads a finished reply. One in an unclosed
 fence, or after a line that leaves the pairing in doubt (such as a fence on a list line), counts.
@@ -3085,7 +3089,7 @@ async def pod_status(ctx, pod, checkout):
 | Method | Returns | Description |
 |---|---|---|
 | `await api(name, method, path, body=None, *, expected_checkout)` | `PodApiAnswer(status, body)` | Sends one request to pod *name*'s API and returns its HTTP status and body text, a non-2xx answer included. *method* is exactly one of `"GET"`, `"HEAD"`, `"POST"`, `"PUT"`, `"PATCH"` or `"DELETE"`. Both reads reach the pod as `GET`, a `HEAD` answer has an empty body, and a read with a *body* is refused. A write is sent as named, with *body* (JSON text, or `None`) as its JSON body, and acts as the pod's owner, only to drive the pod's chats: `POST /api/chat` (`message`, `slot`; sent with `ws=1`, `launch_origin: "software"`, `turn_origin: "agent"` and a fresh `meta.sendId`, so the answer is its receipt and the pod's open tabs show the message; a new `slot` key opens the chat), `PATCH /api/chat/slots/{slot}/title` (`title`) and `POST /api/chat/mode` (`mode`, required, one of `normal`, `trust_reads`, `trust` or `yolo`; `slot`) and `POST /api/chat/yolo-scope` (`scope`, only `gateway`: YOLO for the whole pod, which `/api/chat/mode` refuses with `yolo_off` while YOLO is off in the pod's Settings). The path must be exactly that (no query, no other spelling) and the body a JSON object of strings naming only those fields; any other write or field is refused as `"write_not_allowed"`: a pod runs with its owner's home. A message that opens with `/` (a slash command) or `@` (a saved prompt) is refused too, and so is a message to a pod whose gateway is older than 0.15.0 or does not say its version: such a pod would run it with a person's rights or read a picture it names. Writes need level 106: read `ctx.sdk_level` first, since an older host refuses every write as `"write_not_allowed"`; reads need level 79. Approving `permissions.pods` is the owner's one consent; no click per write follows. No header of yours is sent. *path* is rooted under `/api` as `kirocrew pod api` roots it, and a `token` query parameter is refused, as is a route that mints, returns or manages a credential (a sign-in link, an invite, a secret, a terminal, a cron job) and a read whose answer no redaction can bound (a file's content, a channel's stored credential, an MCP server's stored values, the config's env maps). The Gateway mints the pod's credential, spends it on this one request over the pod's private socket and drops it, and the answer never carries it. Like every text the Gateway hands your app, the answer passes its credential redaction first. The whole answer must arrive within 60 seconds, so a route that streams (`/api/stream`, an events or log stream) cannot be read here: it raises `ctx.pods.Failed` |
-| `await mint_token(name, *, expected_checkout, request)` | `PodSignIn(token, base_url)` | For the machine owner alone: a two-hour sign-in token for pod *name* and its URL, to hand back in the one response to *request*, the dashboard request your app's route is answering. The Gateway runs the owner gate on *request* itself; a request with an app's token, a Shared Crew teammate's and a missing one are refused. The pod must answer within 60 seconds, or the call raises `ctx.pods.Failed`. Never store or log the token |
+| `await mint_token(name, *, expected_checkout, request)` | `PodSignIn(token, base_url)` | For the machine owner alone: a two-hour sign-in token for pod *name* and its link, `http://kc-pod-<port>.localhost:<port>`, to hand back in the one response to *request*, the dashboard request your app's route is answering. The Gateway runs the owner gate on *request* itself; a request with an app's token, a Shared Crew teammate's and a missing one are refused. The pod must answer within 60 seconds, or the call raises `ctx.pods.Failed`. Never store or log the token |
 
 Both act only on a pod pinned to *expected_checkout*, the absolute real path of the
 checkout your app checked, such as the `checkout` of the handle
@@ -5484,6 +5488,26 @@ it must be an app token or a session the Gateway issued: a sign-in link
 (`kirocrew token`) is refused there until it is traded for a session with one
 `GET /api/status?token=<link>` (redirects off; keep the `mc_token_<port>`
 `Set-Cookie` value).
+
+When the Gateway refuses the app secret exchange with 401, 403 or 429, the client
+waits before it asks again. The wait is the refusal's `Retry-After` in seconds, and at
+least 1 s doubling to 30 s over refusals in a row, never more than 300 s. The client
+reads only a number of seconds, so an HTTP date or another value adds no wait. Any other
+failed answer, a 5xx included, holds nothing. An exchange that the client sends and the
+Gateway refuses raises `AUTH_EXPIRED` for every status, as in earlier versions. Inside
+the wait, `authenticate()` returns
+`False` and a 401 or 403 is raised without a new exchange, so an app whose secret went
+stale stops asking on every request. The wait is per Gateway, app and secret, so a
+corrected secret is tried at once, and a new client in the same process shares it. A
+refusal that arrives after a longer wait was set never shortens it. A grant does not
+change any wait, so a grant that arrives late cannot clear the wait of a later
+refusal. At each exchange and each refusal the client first forgets the waits that ended
+300 s ago or more, so a replaced secret leaves no entry behind for long, also while its
+replacement is refused, and it keeps at most 256 waits. Clients
+on several threads share the waits, and one lock keeps each change whole. The Gateway answers every refusal
+at the secret check with a 403 with `code` `missing_secret` or `invalid_secret`, `Retry-After: 60`, and
+`retryAfter` 60 in the body. The answer is the same for a first refusal and a repeat,
+so it does not show that another caller was refused.
 
 Token authentication uses the Gateway's port-scoped `mc_token_<port>` cookie. If
 `base_url` omits the port, the client uses the scheme default (443 for HTTPS/WSS,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import OnboardingFlow from '../../components/OnboardingFlow'
 import AgentImportFlow from '../../components/AgentImportFlow'
 import { OnboardingShellHost } from '../../components/OnboardingChapterShell'
@@ -10,6 +10,41 @@ import { i18nT } from '../../i18n/t'
 import { reportOnboardingStep } from '../../lib/onboardingTelemetry'
 import { safeGetItem } from '../../utils/safeStorage'
 
+// The `/onboarding` address asks for the same replay as the slash command. On a
+// fresh load it asks before the host's completion flags and the owner check have
+// answered. A replay started then would be shut by the late flags, so the
+// request is held here and served once the first-run host below is ready.
+let replayHostReady = false
+let replayPending = false
+const replayListeners = new Set<() => void>()
+function setReplayPending(pending: boolean) {
+  replayPending = pending
+  replayListeners.forEach(notify => notify())
+}
+function subscribeReplay(notify: () => void) {
+  replayListeners.add(notify)
+  return () => { replayListeners.delete(notify) }
+}
+
+/** Replay all of first run (the import gate, then the tour), as `/onboarding` does. */
+export function requestOnboardingReplay() {
+  if (!replayHostReady) {
+    setReplayPending(true)
+    return
+  }
+  window.dispatchEvent(new CustomEvent('mc-start-import', { detail: { continueOnboarding: true } }))
+}
+
+/** Forget a held replay: the person left the chat it was to play over. */
+export function dropHeldOnboardingReplay() {
+  if (replayPending) setReplayPending(false)
+}
+
+/** Whether a replay was asked for and still waits for the first-run host. */
+export function useOnboardingReplayHeld(): boolean {
+  return useSyncExternalStore(subscribeReplay, () => replayPending)
+}
+
 /** The completion flags and writers `useTheme` owns, read afresh every render. */
 interface FirstRunFlags {
   onboarded: boolean
@@ -18,9 +53,13 @@ interface FirstRunFlags {
   /** The host's first-run state could not be read, or this tab may not write it
    *  (not the owner); nothing may open from this browser's flags. */
   hostStateUnread?: boolean
-  /** The owner check failed while first run is still owed: say so, with a retry. */
+  /** The owner check failed while first run is still owed or a replay is
+   *  held: say so, with a retry. */
   ownerCheckFailed?: boolean
-  retryOwnerCheck?: () => void
+  /** A held replay waits on the host's completion flags, whose read failed. */
+  bootReadFailed?: boolean
+  /** Read again whichever of the two failed. */
+  retryHeld?: () => void
   markOnboarded: () => void
 }
 
@@ -29,7 +68,7 @@ interface FirstRunFlags {
  * Derived from the completion flags on every change, so the hand-offs below and
  * the derive effect cannot disagree.
  */
-export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady, hostStateUnread = false, ownerCheckFailed = false, retryOwnerCheck, markOnboarded }: FirstRunFlags) {
+export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady, hostStateUnread = false, ownerCheckFailed = false, bootReadFailed = false, retryHeld, markOnboarded }: FirstRunFlags) {
   // The E2E Playwright suite depends on this onboarding gate: playwright/auth.setup.ts
   // seeds localStorage['mc-onboarded']='1' so the first-run "Choose your look" modal
   // never overlays the shell and intercepts every spec's interactions. If this flag is
@@ -117,10 +156,21 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
     window.addEventListener('mc-start-import', replay)
     return () => window.removeEventListener('mc-start-import', replay)
   }, [])
+  // Declared after the listener and the derive, so a held replay is heard and
+  // has the last word on which chapter is open.
+  useEffect(() => {
+    if (!themeBootReady) return
+    replayHostReady = true
+    if (replayPending) {
+      setReplayPending(false)
+      requestOnboardingReplay()
+    }
+    return () => { replayHostReady = false }
+  }, [themeBootReady])
   return {
     showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
     continueTourAfterImport, openTour, endFirstRun,
-    ownerCheckFailed, retryOwnerCheck, importOnboarded,
+    ownerCheckFailed, bootReadFailed, retryHeld, importOnboarded,
   }
 }
 
@@ -134,7 +184,7 @@ export function FirstRunChapters({ firstRun, onboarded, markOnboarded, markImpor
   const {
     showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
     continueTourAfterImport, openTour, endFirstRun,
-    ownerCheckFailed, retryOwnerCheck, importOnboarded,
+    ownerCheckFailed, bootReadFailed, retryHeld, importOnboarded,
   } = firstRun
   // A chapter's exit is counted only while its own completion flag is still
   // unset: that is first run's one pass through it. A replay (Settings,
@@ -148,25 +198,30 @@ export function FirstRunChapters({ firstRun, onboarded, markOnboarded, markImpor
   // Dismissed for this page load: the notice sits over the composer's corner,
   // and an outage that outlasts Try again must not keep send out of reach.
   const [ownerNoticeDismissed, setOwnerNoticeDismissed] = useState(false)
+  // A held replay is what the person came for, so its failure is blocking.
+  const replayHeld = useOnboardingReplayHeld()
   return (
     <>
-    {/* First run is owed but held: the owner check failed, so no chapter may
-        open. Said, with a retry, instead of a dashboard that looks finished. */}
-    {ownerCheckFailed && !ownerNoticeDismissed && (
+    {/* First run is owed or asked for but held: the owner check or the boot read
+        failed, so no chapter may open. Said, with a retry, instead of a
+        dashboard that looks finished. */}
+    {(ownerCheckFailed || bootReadFailed) && !ownerNoticeDismissed && (
       <OverlayPortal>
         <div
           className="fixed bottom-safe-offset-4 right-safe-offset-4 z-[9999] w-[min(360px,calc(100vw-2rem-var(--safe-area-x)-var(--safe-area-x)))] rounded-lg shadow-lg"
           style={{ background: 'var(--bg)' }}
-          data-testid="first-run-owner-check-error"
+          data-testid={ownerCheckFailed ? 'first-run-owner-check-error' : 'first-run-boot-read-error'}
         >
           <ErrorNotice
-            message={i18nT('components.onboardingChapterShell.owner_check_failed')}
-            impact="partial"
+            message={ownerCheckFailed
+              ? i18nT('components.onboardingChapterShell.owner_check_failed')
+              : i18nT('components.kiroPrerequisiteGate.setup_check_unavailable')}
+            impact={replayHeld ? 'blocking' : 'partial'}
             askAgent
             actionPlacement="below"
             onDismiss={() => setOwnerNoticeDismissed(true)}
-            actions={retryOwnerCheck && (
-              <Btn type="button" onClick={() => { void retryOwnerCheck() }}>
+            actions={retryHeld && (
+              <Btn type="button" onClick={retryHeld}>
                 {i18nT('components.agentImportFlow.try_again')}
               </Btn>
             )}

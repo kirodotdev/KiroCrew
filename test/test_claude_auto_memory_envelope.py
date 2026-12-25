@@ -269,7 +269,11 @@ def _run_kwargs(include_memory: bool) -> dict:
 
 def test_a_memory_withholding_run_hands_the_flag_to_its_session():
     assert _run_kwargs(include_memory=False).get("include_memory") is False
-    assert "include_memory" not in _run_kwargs(include_memory=True)
+    kept = _run_kwargs(include_memory=True)
+    assert "include_memory" not in kept
+    # The run names no agent, so it is a focused sub-agent as well
+    # (test_claude_focused_subagent_builtins.py).
+    assert kept.get("subagent_run") == "focused"
 
 
 @pytest.mark.asyncio

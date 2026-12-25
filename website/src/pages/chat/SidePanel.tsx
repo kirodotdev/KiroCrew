@@ -40,7 +40,7 @@ import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import type { usePanelTabs, ViewKind, PanelTab, TabKind } from '../../hooks/usePanelTabs'
 import { offerPanelView, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePinnedViews } from './usePinnedViews'
-import { usePanelTabDescriptors, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
+import { usePanelTabDescriptors, isEditionPanelTabKind, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { appIcon } from '../../apps/appIcons'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useDiffSplit } from '../../hooks/useDiffSplit'
@@ -424,6 +424,8 @@ export default function SidePanel({
     () => (hiddenViews?.has('app') ? [] : allPanelTabDescriptors),
     [hiddenViews, allPanelTabDescriptors],
   )
+  // A pinned edition tab is always in the strip, so the + menu and launcher never offer it.
+  const menuPanelTabDescriptors = useMemo(() => panelTabDescriptors.filter(d => !d.pinned), [panelTabDescriptors])
   // EVERY app frame, every slot, rendered from one stable-keyed list below so a
   // chat switch cannot change a frame's React key and remount its iframe.
   const allAppTabs = useAllAppTabs()
@@ -1044,10 +1046,10 @@ export default function SidePanel({
                 app's own literals — the core has no i18n key for a tab it does not
                 know — so they render descriptor.menuLabel directly rather than
                 through NEW_MENU_LABEL_KEY. No contributing app ⇒ nothing. */}
-            {panelTabDescriptors.length > 0 && (
+            {menuPanelTabDescriptors.length > 0 && (
               <Fragment key="app-panel-tabs">
                 <DropdownMenuSeparator />
-                {panelTabDescriptors.map(d => (
+                {menuPanelTabDescriptors.map(d => (
                   <DropdownMenuItem
                     key={d.kind}
                     className="gap-2.5 py-2"
@@ -1189,7 +1191,7 @@ export default function SidePanel({
               {/* App-contributed tabs share the launcher grid, so it presents the
                   full set rather than the "+" menu carrying tabs the launcher
                   hides. This is the one surface that renders menuDescription. */}
-              {panelTabDescriptors.map(d => (
+              {menuPanelTabDescriptors.map(d => (
                 <button
                   key={d.kind}
                   className="flex flex-col items-start gap-1.5 px-3.5 py-3 rounded-xl border border-border bg-transparent hover:bg-bg-hover hover:border-border-strong text-left cursor-pointer transition-colors"
@@ -1225,6 +1227,13 @@ export default function SidePanel({
           // rendering them here too would mount the same body twice. Both
           // body-owning kinds skip: an MCP frame's iframe and an app-contributed
           // tab's `AppHost` are equally destroyed by a key change on chat switch.
+          // An edition tab (`registerPanelTabs`) is the exception: it is not in
+          // `allAppTabs`, so it renders here, mounted only while it is the shown tab.
+          if (isEditionPanelTabKind(t.kind)) return isActive && !isWithheld(t.kind) ? (
+            <div key={`${t.id}:${slot}`} className="absolute inset-0">
+              <AppPanelTabBody kind={t.kind} active={!panelHidden} slot={t.slot ?? slot} />
+            </div>
+          ) : null
           if (t.kind === 'app' || isPanelTabKind(t.kind)) return null
           // Keep the authored document and per-question drafts alive on tab switches.
           // A conductor mode chat keeps the body only while it holds an unsent answer.

@@ -560,6 +560,7 @@ OWNER_ONLY_READS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/webex/config"),
         ("GET", "/api/wecom/config"),
         ("GET", "/api/feishu/config"),
+        ("GET", "/api/webhooks"),
         ("GET", "/api/cards/pending"),
         ("GET", "/api/mcp-gateway/servers/launch"),
         ("GET", "/api/mcp-gateway/status"),
