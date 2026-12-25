@@ -1434,7 +1434,7 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         retry_delay=_retry_delay,
         throttled=_throttled,
     )
-    if runtime_fabric_on() and _stop_pressed(turn) and not slot._posttoken_retry_used:
+    if runtime_fabric_on() and not slot._posttoken_retry_used and _stop_pressed(turn):
         # On, the item of a bound worker hears that a Stop ended the retry; else silent.
         turn.died_notice = "chat_stopped_error"
     if _fb_candidate and not slot._posttoken_retry_used:
