@@ -12744,6 +12744,7 @@
         "in_use": "使用中。",
         "in_use_status": "使用中。{{status}}",
         "install_check_failed": "このマシンにインストールされているか確認できませんでした。",
+        "saved_path_unread": "新しいインストールを確認できませんでした。{{productName}} を起動したターミナルまたはデスクトップアプリを終了してから、{{productName}} をもう一度起動してください。",
         "install_check_failed_can_still_switch": "このマシンにインストールされているか確認できませんでした。それでも切り替えられます。未インストールなら、セッション開始時に知らせます。",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",

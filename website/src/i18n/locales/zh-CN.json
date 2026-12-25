@@ -12744,6 +12744,7 @@
         "in_use": "正在使用。",
         "in_use_status": "正在使用。{{status}}",
         "install_check_failed": "无法检查本机是否已安装。",
+        "saved_path_unread": "无法检查是否有新安装的程序。请退出启动了 {{productName}} 的终端或桌面应用，然后重新启动 {{productName}}。",
         "install_check_failed_can_still_switch": "无法检查本机是否已安装。仍然可以切换到它。如果未安装，会话启动时会说明。",
         "kas_kiro_agent": "Kiro Agent",
         "kiro_cli": "Kiro CLI",
